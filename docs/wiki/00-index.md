@@ -91,9 +91,8 @@ graph TD
 ## 🔄 Real-time Codebase Sync Status
 
 <!-- RECENT_SYNC_LOG_START -->
-### 🕒 Last Sync Event: 2026-11-28 08:12:26 UTC (Multi-Workspace: superagent, t-line)
+### 🕒 Last Sync Event: 2026-11-29 23:06:03 UTC (Multi-Workspace: superagent, t-line)
 | Modified Source File | Impacted Wiki Section | Change Trigger |
 |:---|:---|:---|
-| `package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |
-| `src/server.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | API Endpoint Route Handler modified |
+| `backend/src/server.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | API Endpoint Route Handler modified |
 <!-- RECENT_SYNC_LOG_END -->

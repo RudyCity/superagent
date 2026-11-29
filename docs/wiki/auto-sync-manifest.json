@@ -37,7 +37,7 @@
       "updatedAt": "2026-08-15T02:09:42.094Z"
     }
   },
-  "lastSync": "2026-11-28T08:12:26.831Z",
+  "lastSync": "2026-11-29T23:06:03.679Z",
   "workspaces": [
     {
       "name": "superagent",
@@ -49,31 +49,15 @@
     }
   ],
   "lastModifiedFiles": [
-    "[superagent] apps/superagent-tray/src-tauri/Cargo.lock",
-    "[superagent] apps/superagent-tray/src-tauri/Cargo.toml",
-    "[superagent] apps/superagent-tray/src-tauri/tauri.conf.json",
-    "[superagent] docs/wiki/05-infrastructure-and-devops.md",
-    "[superagent] package.json",
-    "[superagent] src/core/commands/terminalDoctorView.ts",
-    "[superagent] src/core/runtime/coreBoot.ts",
-    "[superagent] src/core/runtime/coreSupervisor.ts",
-    "[superagent] src/core/utils/runtimeLog.ts",
-    "[superagent] src/server.ts",
-    "[superagent] src/serverRoutes.ts",
-    "[superagent] tests/runtimeLog.test.ts",
-    "[superagent] tests/terminalDoctor.test.ts",
-    "[superagent] tests/coreRuntimeLogEcho.test.ts",
-    "[superagent] tests/serverRoutesRuntimeLog.test.ts",
-    "[t-line] desktop-tauri/src-tauri/src/lib.rs",
-    "[t-line] frontend/src/App.tsx",
-    "[t-line] frontend/src/components/RightSidebar.tsx",
-    "[t-line] frontend/src/components/SuperAgentInputContainer.tsx",
-    "[t-line] frontend/src/hooks/useAuth.ts",
-    "[t-line] frontend/src/styles/components.css",
-    "[t-line] frontend/src/hooks/__tests__/useAuth.test.ts"
+    "[superagent] docs/wiki/04-features-and-workflows.md",
+    "[superagent] src/components/common/thinking-word.ts",
+    "[superagent] tests/thinking-word.test.ts",
+    "[t-line] backend/src/auth.ts",
+    "[t-line] backend/src/server.ts",
+    "[t-line] tests/auth.test.ts"
   ],
   "impactSummary": {
-    "architecture": true,
+    "architecture": false,
     "domainData": false,
     "apiContracts": true,
     "features": false,

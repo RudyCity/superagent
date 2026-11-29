@@ -1,4 +1,4 @@
-import React from "react";
+﻿import React from "react";
 import fs from "node:fs";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -88,7 +88,7 @@ describe("thinking-word frames", () => {
       const line = renderThinkingFrame(index);
       expect(line).toHaveLength(THINKING_WINDOW_WIDTH);
       expect(line).not.toContain("\n");
-      expect(line).toMatch(/^[A-Z. ]{12}$/);
+      expect(line).toMatch(/^[A-Z.: ]{12}$/);
       expect(frames[index]).toHaveLength(THINKING_WINDOW_WIDTH);
     }
     expect(buildThinkingFrame(0, 20)).toHaveLength(20);
@@ -123,18 +123,24 @@ describe("thinking-word frames", () => {
     expect(letters.size).toBeGreaterThan(1);
   });
 
-  it("leaves a single ASCII wake glyph in the vacated cell", () => {
-    const starts = frames.map((_, index) => renderThinkingFrame(index).indexOf(THINKING_WORD));
-    for (let index = 0; index < THINKING_FRAME_COUNT; index += 1) {
-      const line = renderThinkingFrame(index);
+  it("leaves a two-level ASCII fade in the cells the word just vacated", () => {
+    const golden = [
+      "THINKING:.  ",
+      ":THINKING   ",
+      ".:THINKING  ",
+      " .:THINKING ",
+      "  .:THINKING",
+      "   THINKING:",
+      "  THINKING:.",
+      " THINKING:. ",
+    ];
+    expect(frames.map((_, index) => renderThinkingFrame(index))).toEqual(golden);
+    // A cell the word has since covered is absorbed rather than drawn over a letter.
+    expect(renderThinkingFrame(1).split("").filter((char) => char === ".")).toHaveLength(0);
+    expect(renderThinkingFrame(5).split("").filter((char) => char === ".")).toHaveLength(0);
+    for (const line of golden) {
+      expect(line.split(":").length - 1).toBeLessThanOrEqual(1);
       expect(line.split(".").length - 1).toBeLessThanOrEqual(1);
-      const expectedWake =
-        index <= 4
-          ? starts[index] > 0
-            ? starts[index] - 1
-            : starts[index] + THINKING_WORD.length
-          : starts[index] + THINKING_WORD.length;
-      expect(line.indexOf(".")).toBe(expectedWake);
     }
   });
 
@@ -209,7 +215,7 @@ describe("LoadingIndicator ink render", () => {
     await vi.waitFor(() => expect(output.read()).toContain(THINKING_WORD));
     const frame = output.lastFrame();
     expect(frame).not.toContain("\n");
-    expect(frame).toMatch(/^\[R\] [A-Z. ]*THINKING[A-Z. ]*$/);
+    expect(frame).toMatch(/^\[R\] [A-Z.: ]*THINKING[A-Z.: ]*$/);
     expect(frame.length).toBeLessThanOrEqual(4 + THINKING_WINDOW_WIDTH);
   });
 
@@ -241,7 +247,7 @@ describe("ThinkingWord ink render", () => {
     await vi.waitFor(() => expect(output.read()).toContain(THINKING_WORD));
     const frame = output.lastFrame();
     expect(frame).not.toContain("\n");
-    expect(frame).toMatch(/^[A-Z. ]*THINKING[A-Z. ]*$/);
+    expect(frame).toMatch(/^[A-Z.: ]*THINKING[A-Z.: ]*$/);
     expect(frame.length).toBeLessThanOrEqual(THINKING_WINDOW_WIDTH);
   });
 
@@ -284,3 +290,4 @@ describe("ThinkingWord remount continuity", () => {
     third.dispose();
   });
 });
+

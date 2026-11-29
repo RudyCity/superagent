@@ -6,11 +6,25 @@ export const THINKING_HIGHLIGHT_COLUMN = 5;
 
 export type ThinkingCell = { char: string; bright: boolean };
 
-const TRAIL_GLYPH = ".";
+// Wake glyphs, newest first: the cell vacated on the previous tick, then the one
+// vacated a tick earlier. Two levels of fade soften the handover when the word
+// reverses, instead of a single dot that teleports across the word.
+const WAKE_GLYPHS = [":", "."] as const;
 
 export function thinkingFrameAt(timestampMs: number): number {
   const ticks = Math.floor(timestampMs / THINKING_TICK_MS);
   return ((ticks % THINKING_FRAME_COUNT) + THINKING_FRAME_COUNT) % THINKING_FRAME_COUNT;
+}
+
+function normaliseStep(step: number): number {
+  return ((step % THINKING_FRAME_COUNT) + THINKING_FRAME_COUNT) % THINKING_FRAME_COUNT;
+}
+
+function wordColumnAt(step: number, width: number): number {
+  const normalised = normaliseStep(step);
+  // 8 frames, one column per tick; the word turns around at column 4.
+  const offset = normalised <= 4 ? normalised : 8 - normalised;
+  return Math.min(offset, Math.max(0, width - THINKING_WORD.length));
 }
 
 export function buildThinkingFrame(frame: number, width: number = THINKING_WINDOW_WIDTH): ThinkingCell[] {
@@ -19,11 +33,9 @@ export function buildThinkingFrame(frame: number, width: number = THINKING_WINDO
     cells.push({ char: " ", bright: false });
   }
 
-  const step = ((frame % THINKING_FRAME_COUNT) + THINKING_FRAME_COUNT) % THINKING_FRAME_COUNT;
-  // 8 frames, one column per tick; the word turns around at column 4 and slides
-  // under a fixed scanner highlight.
-  const offset = step <= 4 ? step : 8 - step;
-  const pos = Math.min(offset, Math.max(0, width - THINKING_WORD.length));
+  const step = normaliseStep(frame);
+  const pos = wordColumnAt(step, width);
+  // The word slides under a scanner highlight that never moves.
   const highlightColumn = Math.min(THINKING_HIGHLIGHT_COLUMN, width - 1);
 
   for (let index = 0; index < THINKING_WORD.length; index += 1) {
@@ -32,16 +44,16 @@ export function buildThinkingFrame(frame: number, width: number = THINKING_WINDO
     cells[column] = { char: THINKING_WORD[index], bright: column === highlightColumn };
   }
 
-  const movingLeft = step > 4;
-  // The wake marks the cell the word vacated on the previous tick. At the
-  // right-hand turnaround that cell is the one just ahead of the word, so the
-  // left side falls out of bounds and the far side carries the wake instead.
-  let trailColumn = movingLeft ? pos + THINKING_WORD.length : pos - 1;
-  if (trailColumn < 0 || trailColumn >= width) {
-    trailColumn = pos + THINKING_WORD.length;
-  }
-  if (trailColumn >= 0 && trailColumn < width) {
-    cells[trailColumn] = { char: TRAIL_GLYPH, bright: false };
+  // Each wake marks a cell the word vacated. A cell the word has since covered is
+  // absorbed, so the trail can never overwrite a letter.
+  let currentColumn = pos;
+  for (let age = 0; age < WAKE_GLYPHS.length; age += 1) {
+    const previousColumn = wordColumnAt(step - age - 1, width);
+    const vacated = currentColumn > previousColumn ? currentColumn - 1 : currentColumn + THINKING_WORD.length;
+    currentColumn = previousColumn;
+    if (vacated < 0 || vacated >= width) continue;
+    if (cells[vacated].char !== " ") continue;
+    cells[vacated] = { char: WAKE_GLYPHS[age], bright: false };
   }
 
   return cells;
