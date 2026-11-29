@@ -1,3 +1,9 @@
+## [1.14.138] - 2026-11-29
+### Test hygiene: anchored listener readiness and guardian trigger coverage
+- `mcpTunnelAnchorManagedOwner` treated a single-shot OS-evidence read as stable. `probeMcpTunnelAnchor()` performs `netstat`/`Get-NetTCPConnection` and process-birth probes with 4 s child-process budgets; under CPU saturation those reads time out and the product correctly fails closed (`MCP_ANCHOR_OS_LISTENER_UNVERIFIED`) even though the anchor is listening and owned by the test process. The test now polls the product's own probe every 250 ms up to 60 s, fails with `MCP_ANCHOR_PROBE_EVIDENCE_TIMEOUT` plus the last probe error rather than a bare transient, and adds a negative case proving a lease whose PID does not match the kernel listener is still refused immediately and without retry.
+- `core-guardian.yml` now watches `src/core/utils/**` in both the `push` and `pull_request` lists (it previously watched only the single `runtimeLog.ts` entry), so a change to a utility module the Core lifecycle reads re-runs the guardian acceptance instead of silently skipping it.
+- The six `tests/runtimeLog.test.ts` failures reported by a local audit were an artifact of that audit running while another agent was rewriting the module on disk — the module and the test file were at different revisions. Re-verified on a clean tree: 16/16 pass inside the full parallel suite, so no code change was made.
+
 ## [1.14.137] - 2026-11-28
 ### Core Guardian coverage: the runtime log is now a trigger path
 - `Core Guardian and Restart Acceptance` lists its trigger paths explicitly and `src/core/utils/runtimeLog.ts` was missing from both the `push` and `pull_request` lists — the exact file whose asynchronous append broke that acceptance on `ubuntu-24.04` for three commits. As a result the `1.14.136` fix never ran in the workflow that needed it.

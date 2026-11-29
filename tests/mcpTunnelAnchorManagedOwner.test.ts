@@ -30,6 +30,38 @@ async function freePort():Promise<number>{
     });
   });
 }
+const ANCHOR_PROBE_TIMEOUT_MS=60_000;
+const ANCHOR_PROBE_INTERVAL_MS=250;
+/**
+ * probeMcpTunnelAnchor() is the product's fail-closed verification, and it
+ * performs single-shot OS evidence reads (kernel listener PID plus Windows
+ * process birth) with 4s child-process budgets. On a loaded machine those
+ * reads can transiently time out and return "unverified" even though the
+ * anchor is genuinely listening and owned by this process. Poll the same
+ * product probe until it observes that evidence, without weakening it: an
+ * unverified listener is still refused, and a genuine mismatch surfaces as
+ * the last probe error after a bounded timeout.
+ */
+async function probeVerifiedAnchor(
+  lease:McpTunnelAnchorLease,
+):Promise<Awaited<ReturnType<typeof probeMcpTunnelAnchor>>>{
+  const deadline=Date.now()+ANCHOR_PROBE_TIMEOUT_MS;
+  let attempts=0,lastError:unknown=null;
+  while(true){
+    attempts++;
+    try{
+      return await probeMcpTunnelAnchor(lease);
+    }catch(error){
+      lastError=error;
+      if(Date.now()>=deadline)break;
+      await new Promise(resolve=>setTimeout(resolve,ANCHOR_PROBE_INTERVAL_MS));
+    }
+  }
+  throw Error("MCP_ANCHOR_PROBE_EVIDENCE_TIMEOUT: no successful probeMcpTunnelAnchor() "+
+    "evidence for lease port "+lease.port+" after "+attempts+" attempt(s)/"+
+    ANCHOR_PROBE_TIMEOUT_MS+"ms; last error: "+
+    (lastError instanceof Error?lastError.message:String(lastError)));
+}
 describe.skipIf(process.platform!=="win32")("Anchor and OS-managed independent owner (disposable profile)",()=>{
   afterEach(()=>vi.clearAllMocks());
   it("starts a private child owner behind an authenticated anchor without creating another Quick Tunnel",async()=>{
@@ -49,9 +81,13 @@ describe.skipIf(process.platform!=="win32")("Anchor and OS-managed independent o
     let managedPid:number|null=null;
     try{
       writeMcpTunnelAnchorLease(lease);
-      const proof=await probeMcpTunnelAnchor(lease);
+      const proof=await probeVerifiedAnchor(lease);
       expect(proof.ready).toBe(false);
       expect(proof.publicUrl).toBe(anchor.publicUrl);
+      // The bounded wait must never bypass verification: a lease that does not
+      // match the kernel listener is still refused, without any retry.
+      await expect(probeMcpTunnelAnchor({...lease,pid:lease.pid+1}))
+        .rejects.toThrow("MCP_ANCHOR_OS_LISTENER_UNVERIFIED");
       const started=await startManagedMcpTunnelOwner([
         "--port",String(ownerPort),"--anchor-port",String(port),
         "--provider","cloudflare","--mcp-auth","static-bearer",
@@ -84,7 +120,7 @@ describe.skipIf(process.platform!=="win32")("Anchor and OS-managed independent o
           expectedNextOwnerPid:owner!.pid,expectedNextOwnerPort:owner!.port}),
       });
       expect(activated.status).toBe(200);
-      expect((await probeMcpTunnelAnchor(lease)).currentOwnerPid).toBe(managedPid);
+      expect((await probeVerifiedAnchor(lease)).currentOwnerPid).toBe(managedPid);
       expect(tunnel.startQuickTunnel).toHaveBeenCalledTimes(1);
       expect(tunnel.stopQuickTunnel).not.toHaveBeenCalled();
       // A second owner must not initialize an OAuth writer for an issuer
@@ -112,7 +148,7 @@ describe.skipIf(process.platform!=="win32")("Anchor and OS-managed independent o
       expect(stopped.stopped).toBe(true);
       managedPid=null;
       expect(tunnel.stopQuickTunnel).not.toHaveBeenCalled();
-      expect((await probeMcpTunnelAnchor(lease)).publicUrl).toBe(anchor.publicUrl);
+      expect((await probeVerifiedAnchor(lease)).publicUrl).toBe(anchor.publicUrl);
     }finally{
       if(managedPid){
         try{await stopManagedMcpTunnelOwner(ownerPort);}catch{}
@@ -126,5 +162,5 @@ describe.skipIf(process.platform!=="win32")("Anchor and OS-managed independent o
       if(!stillOwned)fs.rmSync(root,{recursive:true,force:true});
     }
     expect(tunnel.stopQuickTunnel).toHaveBeenCalledTimes(1);
-  },85_000);
+  },120_000);
 });
