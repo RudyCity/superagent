@@ -1,3 +1,11 @@
+## [1.14.140] - 2026-11-30
+### Interactive input: the render path no longer decrypts the DPAPI secret
+- Remaining cause of "typing is still heavy" after `1.14.139`: `isMuseRunnerActive()` runs **three times per App render** (`app.tsx:3693`, `:3713`, `:3739`) and `loadRemoteAgentConfig()` resolved `botTokenSecretRef` on every call. On Windows that resolution is `spawnSync("powershell.exe", ...)` for DPAPI decryption. Measured against the real profile: `loadRemoteAgentConfig()` **2159 / 2950 / 2440 ms** and `isMuseRunnerActive()` **616-2226 ms** per call, i.e. seconds of main-thread blocking per keystroke.
+- Activity checks now load with `{ hydrateSecrets: false }` and treat `botTokenSecretRef` presence as "configured", so they never spawn PowerShell. The non-WebSocket runner check keeps its behaviour through that presence test.
+- The parsed document is cached by path + mtime + size, and the hydrated variant additionally by the secret file's mtime, so real Muse/Telegram operations still decrypt exactly once until either file changes. Writers invalidate the cache.
+- Measured after the change, same profile: `isMuseRunnerActive()` **0.01-0.03 ms** (first call 0.67 ms), `loadRemoteAgentConfig({hydrateSecrets:false})` **0.01-0.05 ms**, hydrated load **381 ms once then 0.04-0.16 ms**.
+- `tests/remoteAgentConfigCache.test.ts` pins the contract: thirty activity checks resolve zero secrets, a hydrated load spawns the loader exactly once, `hydrateSecrets:false` never loads, a rewritten config file is picked up, and an explicit cache clear re-hydrates.
+
 ## [1.14.139] - 2026-11-29
 ### Interactive input: configuration reads no longer wait on the writer lock
 - Reported symptom: since the stdin resume fix, typing registered again but the input line still froze while typing. `superagent.log` recorded `handleInputChange` at **866.53 ms** for a two-character input and **4119.85 ms** for a fifteen-character input, both while `isProcessing=false` and no agent turn, reasoning flush or memory sync was writing log lines.

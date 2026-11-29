@@ -54,31 +54,92 @@ export function getRemoteAgentConfigPath(customPath?: string): string {
   }
 }
 
-export function loadRemoteAgentConfig(customPath?: string): RemoteAgentConfig {
-  const filePath = getRemoteAgentConfigPath(customPath);
+type RemoteAgentConfigCacheEntry = {
+  path: string;
+  mtimeMs: number;
+  size: number;
+  raw: RemoteAgentConfig;
+  hydrated?: RemoteAgentConfig;
+  secretsMtimeMs?: number;
+};
+
+let remoteAgentConfigCache: RemoteAgentConfigCacheEntry | null = null;
+
+/** Drop the parsed-config cache (used by writers and by tests). */
+export function clearRemoteAgentConfigCache(): void {
+  remoteAgentConfigCache = null;
+}
+
+function safeStat(filePath: string): { mtimeMs: number; size: number } | null {
   try {
-    if (fs.existsSync(filePath)) {
-      const raw = fs.readFileSync(filePath, "utf-8");
-      const parsed = JSON.parse(raw) as RemoteAgentConfig;
-      const loaded: RemoteAgentConfig = {
-        ...DEFAULT_CONFIG,
-        ...parsed,
-      };
-      if (!loaded.botToken && loaded.botTokenSecretRef) {
-        try {
-          loaded.botToken = loadRemoteAgentSecret(loaded.botTokenSecretRef);
-        } catch {
-          // Fail closed: a secret reference that cannot be decrypted does not
-          // fall back to any guessed credential.
-          loaded.botToken = undefined;
-        }
-      }
-      return loaded;
-    }
-  } catch (err: any) {
-    // If parsing fails, return default empty config.
+    const stat = fs.statSync(filePath);
+    return { mtimeMs: stat.mtimeMs, size: stat.size };
+  } catch {
+    return null;
   }
-  return { ...DEFAULT_CONFIG };
+}
+
+/**
+ * Load the remote-agent configuration.
+ *
+ * `hydrateSecrets: false` returns the config exactly as persisted, without
+ * resolving `botTokenSecretRef`. That matters on the interactive render path:
+ * resolving the reference on Windows spawns PowerShell synchronously for DPAPI
+ * decryption (measured 0.6-3.0 s per call), and `isMuseRunnerActive()` runs
+ * three times per App render. Activity checks therefore never hydrate.
+ *
+ * The parsed document is cached by mtime+size, and the hydrated variant is
+ * additionally keyed by the secret file's mtime, so repeated calls cost one
+ * `statSync` instead of a file read plus a PowerShell spawn.
+ */
+export function loadRemoteAgentConfig(
+  customPath?: string,
+  options: { hydrateSecrets?: boolean } = {}
+): RemoteAgentConfig {
+  const hydrate = options.hydrateSecrets !== false;
+  const filePath = getRemoteAgentConfigPath(customPath);
+  const stat = safeStat(filePath);
+
+  if (!stat) {
+    return { ...DEFAULT_CONFIG };
+  }
+
+  let entry = remoteAgentConfigCache;
+  if (!entry || entry.path !== filePath || entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size) {
+    let parsed: RemoteAgentConfig = {};
+    try {
+      const raw = fs.readFileSync(filePath, "utf-8");
+      parsed = JSON.parse(raw) as RemoteAgentConfig;
+    } catch {
+      // Invalid JSON: behave like the original loader (empty config).
+      return { ...DEFAULT_CONFIG };
+    }
+    entry = { path: filePath, mtimeMs: stat.mtimeMs, size: stat.size, raw: { ...DEFAULT_CONFIG, ...parsed } };
+    remoteAgentConfigCache = entry;
+  }
+
+  if (!hydrate) {
+    return { ...entry.raw };
+  }
+
+  const secretsPath = path.join(getRootConfigDir(), "remote-agent-secrets.json");
+  const secretsMtimeMs = safeStat(secretsPath)?.mtimeMs ?? -1;
+  if (!entry.hydrated || entry.secretsMtimeMs !== secretsMtimeMs) {
+    const loaded: RemoteAgentConfig = { ...entry.raw };
+    if (!loaded.botToken && loaded.botTokenSecretRef) {
+      try {
+        loaded.botToken = loadRemoteAgentSecret(loaded.botTokenSecretRef);
+      } catch {
+        // Fail closed: a secret reference that cannot be decrypted does not
+        // fall back to any guessed credential.
+        loaded.botToken = undefined;
+      }
+    }
+    entry.hydrated = loaded;
+    entry.secretsMtimeMs = secretsMtimeMs;
+  }
+
+  return { ...entry.hydrated };
 }
 
 export function saveRemoteAgentConfig(config: RemoteAgentConfig, customPath?: string): void {
@@ -93,6 +154,7 @@ export function saveRemoteAgentConfig(config: RemoteAgentConfig, customPath?: st
     if (persisted.botTokenSecretRef) delete persisted.botToken;
     fs.writeFileSync(filePath, JSON.stringify(persisted, null, 2), {encoding:"utf-8",mode:0o600});
     try { fs.chmodSync(filePath, 0o600); } catch {}
+    remoteAgentConfigCache = null;
   } catch (err: any) {
     throw new Error(`Failed to save remote agent config: ${err.message}`);
   }
@@ -263,12 +325,16 @@ export function isMuseWsActive(customPath?: string): boolean {
  * Requires asRunner to be true and either Telegram or WebSocket properly configured.
  */
 export function isMuseRunnerActive(customPath?: string): boolean {
-  const cfg = loadRemoteAgentConfig(customPath);
+  // Called from the App render path three times per frame: never hydrate the
+  // DPAPI secret here (resolving it spawns PowerShell synchronously).
+  const cfg = loadRemoteAgentConfig(customPath, { hydrateSecrets: false });
   if (!cfg.asRunner) return false;
   if (cfg.transport === "websocket") {
     return isMuseWsActive(customPath);
   }
-  return Boolean(cfg.botToken && cfg.groupId && cfg.museBotId);
+  // Presence of a secret reference means the token is configured even though
+  // it is not decrypted on this path.
+  return Boolean((cfg.botToken || cfg.botTokenSecretRef) && cfg.groupId && cfg.museBotId);
 }
 
 /**
