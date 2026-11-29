@@ -1,5 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
+import { ThinkingWord } from "./common/LoadingIndicators.js";
 import { wrapTextForDisplay, visibleLength } from "../utils/responseScroll.js";
 import { resolveCarriageReturns } from "../utils/text.js";
 import type { WrappedChatLine } from "./chat-area.js";
@@ -136,8 +137,7 @@ export function wrapThinkingToLines({
     const streamingNode = (
       <Box flexDirection="row">
         <Text color="gray" dimColor>{marginSpaces}│ </Text>
-        <Text color="yellow" dimColor>⠋ </Text>
-        <Text color="gray" dimColor italic>thinking...</Text>
+        <ThinkingWord brightColor="yellow" />
       </Box>
     );
     result.push({ node: streamingNode, lineIndex, type: "thinking", isThinking: true });

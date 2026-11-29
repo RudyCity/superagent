@@ -1,47 +1,61 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useReducer } from "react";
 import { Text, Box } from "ink";
+import { buildThinkingFrame, THINKING_TICK_MS, thinkingFrameAt } from "./thinking-word.js";
 
 const rPulseColors = ["cyan", "cyanBright", "yellow", "white", "magenta", "yellow"];
 
-export function LoadingIndicator({ text }: { text?: string } = {}) {
-  const [frame, setFrame] = useState(0);
-  const [thinkingIndex, setThinkingIndex] = useState(0);
-
-  const thinkingPhrases = [
-    "Thinking...",
-    "Analyzing request context...",
-    "Formulating implementation plan...",
-    "Searching local files...",
-    "Querying codebase structures...",
-    "Checking constraints & instructions...",
-    "Processing logic tokens...",
-    "Evaluating trade-offs...",
-    "Synthesizing response...",
-    "Preparing execution context..."
-  ];
+export function ThinkingWord({ brightColor = "cyanBright" }: { brightColor?: string } = {}) {
+  const [, repaint] = useReducer((count: number) => count + 1, 0);
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      setFrame((prev) => (prev + 1) % 6);
-    }, 240);
+    const interval = setInterval(repaint, THINKING_TICK_MS);
     return () => clearInterval(interval);
   }, []);
+
+  // The phase comes from the clock, so a remount resumes mid-animation instead
+  // of restarting at frame 0 (chat-area rebuilds row keys while reasoning streams).
+  const cells = buildThinkingFrame(thinkingFrameAt(Date.now()));
+
+  return (
+    <Text wrap="truncate-end">
+      {cells.map((cell, index) => (
+        <Text key={index} bold={cell.bright} color={cell.bright ? brightColor : "gray"} dimColor={!cell.bright}>
+          {cell.char}
+        </Text>
+      ))}
+    </Text>
+  );
+}
+
+export function LoadingIndicator({ text }: { text?: string } = {}) {
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
     if (text) return;
     const interval = setInterval(() => {
-      setThinkingIndex((prev) => (prev + 1) % thinkingPhrases.length);
-    }, 2000);
+      // Only the [R] pulse ticks here; the animated word takes its phase from the clock.
+      setTick((prev) => (prev + 1) % 6);
+    }, THINKING_TICK_MS);
     return () => clearInterval(interval);
-  }, [text, thinkingPhrases.length]);
+  }, [text]);
 
+  const frame = tick % 6;
   const rColor = rPulseColors[frame % rPulseColors.length];
-  const displayText = text || thinkingPhrases[thinkingIndex];
+
+  if (text) {
+    return (
+      <Text color="yellow">
+        <Text bold color={rColor}>[R]</Text>
+        <Text color="gray"> {text}</Text>
+      </Text>
+    );
+  }
 
   return (
-    <Text color="yellow">
+    <Text wrap="truncate-end">
       <Text bold color={rColor}>[R]</Text>
-      <Text color="gray"> {displayText}</Text>
+      <Text color="gray"> </Text>
+      <ThinkingWord brightColor={rColor} />
     </Text>
   );
 }
