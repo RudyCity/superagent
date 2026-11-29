@@ -157,6 +157,19 @@ export function clearModelConfigCache(): void {
   cachedConfigMtimeMs = -1;
 }
 
+/**
+ * Read model-config.json.
+ *
+ * Reads are lock-free by design. Every writer publishes with
+ * `writeConfigAtomically` (unique temp file + rename), so a reader either sees
+ * the previous complete document or the next complete document — never a torn
+ * one. Taking the exclusive `.lock` here used to make an *interactive* read wait
+ * behind any other Superagent process that was writing, and that wait runs on
+ * the TUI thread: `acquireLockSync` sleeps 50-150 ms per retry for up to 5 s.
+ * The measured result was a frozen input line (866 ms and 4119 ms stalls inside
+ * `handleInputChange`) while the agent was completely idle. The lock stays on
+ * the write path, where it serializes read-modify-write sequences.
+ */
 export function loadModelConfig(): GlobalModelConfig {
   const configPath = getModelConfigPath();
   if (cachedConfig) {
@@ -177,13 +190,8 @@ export function loadModelConfig(): GlobalModelConfig {
   }
 
   ensureGlobalConfigDir();
-  const lockPath = getLockPath(configPath);
-  const hasLock = acquireLockSync(lockPath);
-  if (!hasLock) {
-    console.warn(`[WARNING] Could not acquire lock to read model-config.json, proceeding without lock`);
-  }
 
-  try {
+  {
     let lastError: any = null;
     const maxLoadAttempts = 5;
     for (let attempt = 0; attempt < maxLoadAttempts; attempt++) {
@@ -380,8 +388,10 @@ export function loadModelConfig(): GlobalModelConfig {
       } catch (error: any) {
         lastError = error;
         if (attempt < maxLoadAttempts - 1) {
-          // Wait and retry
-          const waitMs = (attempt + 1) * 50;
+          // Writers publish by rename, so a failed parse is either a corrupt
+          // file or the rare non-atomic fallback copy. Keep the retry window
+          // short: this path can run on the interactive TUI thread.
+          const waitMs = Math.min(20 + attempt * 20, 60);
           sleepSync(waitMs);
           continue;
         }
@@ -434,8 +444,6 @@ export function loadModelConfig(): GlobalModelConfig {
       cachedConfigMtimeMs = -1;
     }
     return cachedConfig!;
-  } finally {
-    releaseLockSync(lockPath);
   }
 }
 

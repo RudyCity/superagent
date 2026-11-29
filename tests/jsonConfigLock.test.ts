@@ -56,34 +56,36 @@ describe("jsonConfigLock", () => {
     expect(testProvider?.apiKey).toBe("sk-reentrant");
   });
 
-  it("should respect locks owned by other processes and acquire after release", async () => {
+  it("should not wait on a lock owned by another process when reading", async () => {
     // Write a base configuration
     const config = loadModelConfig();
     saveModelConfig(config);
 
-    // Create a temporary script inside isolated config dir to release the lock
-    const releaseScript = path.join(path.dirname(configPath), "release-lock.mjs");
+    // A child process holds the lock with its real PID for ~400 ms. Reads are
+    // lock-free by contract: writers publish atomically (temp file + rename),
+    // and waiting here means waiting on the interactive TUI thread.
+    const holdScript = path.join(path.dirname(configPath), "hold-lock.mjs");
     fs.writeFileSync(
-      releaseScript,
+      holdScript,
       `
       import fs from 'fs';
+      const lockPath = ${JSON.stringify(lockPath)};
+      fs.writeFileSync(lockPath, process.pid + ":0:" + Date.now(), { flag: 'wx' });
       console.log("READY");
       setTimeout(() => {
         try {
-          if (fs.existsSync(${JSON.stringify(lockPath)})) {
-            fs.unlinkSync(${JSON.stringify(lockPath)});
+          if (fs.existsSync(lockPath)) {
+            fs.unlinkSync(lockPath);
           }
-          console.log("UNLINK_SUCCESS");
         } catch (e) {
           console.error("UNLINK_ERROR: " + e.message);
           process.exit(1);
         }
-      }, 220);
+      }, 400);
       `
     );
 
-    // Spawn the background process and wait until it is running
-    const child = execa("node", [releaseScript]);
+    const child = execa("node", [holdScript]);
     await new Promise<void>((resolve) => {
       const onData = (d: Buffer) => {
         if (d.toString().includes("READY")) {
@@ -96,37 +98,31 @@ describe("jsonConfigLock", () => {
     });
 
     try {
-      // Create a lock file held by the child process's real PID
-      fs.writeFileSync(lockPath, `${child.pid}:0:${Date.now()}`);
-
-      // Clear config cache to force real disk read and lock acquisition
+      expect(fs.existsSync(lockPath)).toBe(true);
       clearModelConfigCache();
 
       const startTime = Date.now();
-
-      // loadModelConfig should block until the lock file is deleted by the child process
       const reloaded = loadModelConfig();
       const duration = Date.now() - startTime;
 
       expect(reloaded).toBeDefined();
-      expect(duration).toBeGreaterThanOrEqual(150); // should have waited at least 150ms
-      expect(fs.existsSync(lockPath)).toBe(false); // lock file should be cleaned up after loading
+      expect(duration).toBeLessThan(150); // reads must not queue behind a writer
+      expect(fs.existsSync(lockPath)).toBe(true); // and must not steal the lock
     } finally {
       await child.catch(() => {});
     }
   });
 
-  it("should automatically clear and override stale locks", () => {
+  it("should clear a stale lock before writing", () => {
+    const config = loadModelConfig();
+
     // Write a stale lock file (created 10 seconds ago)
     const staleTime = Date.now() - 10000;
     fs.writeFileSync(lockPath, `99999:0:${staleTime}`);
 
-    // Clear config cache to force real disk read and lock acquisition
-    clearModelConfigCache();
-
-    // loadModelConfig should detect it's stale, remove it, and load successfully
-    const reloaded = loadModelConfig();
-    expect(reloaded).toBeDefined();
+    // The write path owns lock arbitration, so a stale lock must not block it.
+    const saved = saveModelConfig(config);
+    expect(saved).toBe(true);
     expect(fs.existsSync(lockPath)).toBe(false); // stale lock should be removed
   });
 
