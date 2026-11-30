@@ -60,9 +60,10 @@ export function skipIfMissingPythonModules(ctx: SkipContext, modules: string[]):
 }
 
 /**
- * An office engine converts DOCX/XLSX/PPTX to PDF and rasterises pages: either
- * LibreOffice (`soffice`) or, on Windows, a registered MS Office COM server.
- * This is a pure probe — it never launches the application.
+ * An office engine converts DOCX/XLSX/PPTX to PDF and rasterises pages. Mirror the
+ * product's own gate (`mediaPlanner`): a LibreOffice `soffice` binary, or on Windows
+ * a registered MS Office COM server reachable through pywin32 (`win32com`). Probing
+ * the registry alone is not enough — `mediaEngine` needs the Python bridge too.
  */
 export function hasOfficeEngine(): boolean {
   if (officeEngineCache !== undefined) return officeEngineCache;
@@ -70,7 +71,7 @@ export function hasOfficeEngine(): boolean {
     hasExecutable("soffice") ||
     hasExecutable("soffice.com") ||
     LIBRE_OFFICE_PATHS.some((candidate) => existsSync(candidate));
-  if (!present && process.platform === "win32") {
+  if (!present && process.platform === "win32" && hasPythonModule("win32com")) {
     for (const progId of ["Excel.Application", "Word.Application"]) {
       const result = spawnSync("reg", ["query", `HKCR\\${progId}\\CLSID`], {
         stdio: "ignore",
