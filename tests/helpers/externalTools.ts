@@ -1,9 +1,16 @@
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 
 type SkipContext = { skip: (note?: string) => void };
 
 const executableCache = new Map<string, boolean>();
 const pythonModuleCache = new Map<string, boolean>();
+let officeEngineCache: boolean | undefined;
+
+const LIBRE_OFFICE_PATHS = [
+  "C:\\Program Files\\LibreOffice\\program\\soffice.exe",
+  "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe",
+];
 
 function isMissingBinary(error: Error): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -49,5 +56,39 @@ export function skipIfMissingPythonModules(ctx: SkipContext, modules: string[]):
   const missing = modules.filter((name) => !hasPythonModule(name));
   if (missing.length > 0) {
     ctx.skip(`missing host Python module(s): ${missing.join(", ")}`);
+  }
+}
+
+/**
+ * An office engine converts DOCX/XLSX/PPTX to PDF and rasterises pages: either
+ * LibreOffice (`soffice`) or, on Windows, a registered MS Office COM server.
+ * This is a pure probe — it never launches the application.
+ */
+export function hasOfficeEngine(): boolean {
+  if (officeEngineCache !== undefined) return officeEngineCache;
+  let present =
+    hasExecutable("soffice") ||
+    hasExecutable("soffice.com") ||
+    LIBRE_OFFICE_PATHS.some((candidate) => existsSync(candidate));
+  if (!present && process.platform === "win32") {
+    for (const progId of ["Excel.Application", "Word.Application"]) {
+      const result = spawnSync("reg", ["query", `HKCR\\${progId}\\CLSID`], {
+        stdio: "ignore",
+        windowsHide: true,
+        timeout: 15000,
+      });
+      if (!result.error && result.status === 0) {
+        present = true;
+        break;
+      }
+    }
+  }
+  officeEngineCache = present;
+  return present;
+}
+
+export function skipIfMissingOfficeEngine(ctx: SkipContext): void {
+  if (!hasOfficeEngine()) {
+    ctx.skip("no office engine: neither LibreOffice (soffice) nor a registered MS Office COM server is available");
   }
 }

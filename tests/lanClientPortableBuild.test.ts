@@ -55,7 +55,10 @@ describe("Portable Cross-Platform LAN Client Build Matrix", () => {
     }
     expect(fs.existsSync(sumsPath)).toBe(true);
     const lines = fs.readFileSync(sumsPath, "utf8").trim().split(/\r?\n/);
-    expect(lines.length).toBeGreaterThanOrEqual(10);
+    expect(
+      lines.length,
+      "incomplete LAN release artifact matrix: stage or download the full release assets so SHA256SUMS lists every published artifact",
+    ).toBeGreaterThanOrEqual(10);
 
     for (const line of lines) {
       const match = line.match(/^([a-f0-9]{64})\s+(.+)$/);

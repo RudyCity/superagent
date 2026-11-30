@@ -25,7 +25,16 @@ describe("Release Named MCP launcher bundle (SHA-256 and version gates)",()=>{
   beforeAll(()=>{fixture=copyFixture();});
   afterAll(()=>{if(fixture)fs.rmSync(fixture,{recursive:true,force:true});});
   it("requires two independently SHA-256-pinned Bun entrypoints",()=>{
-    expect(verifyMcpNamedLauncherArtifacts(fixture)).toMatchObject({
+    let bundle:ReturnType<typeof verifyMcpNamedLauncherArtifacts>;
+    try{
+      bundle=verifyMcpNamedLauncherArtifacts(fixture);
+    }catch(error){
+      throw new Error(
+        "dist/scripts named-launcher bundles are stale or do not match package.json. "+
+        "Run `bun run build` first: postbuild regenerates the named-launcher bundles and the core build manifest. "+
+        "Original error: "+(error as Error).message);
+    }
+    expect(bundle).toMatchObject({
       schemaVersion:1,package:"superagent",target:"bun",
       scripts:{
         "mcp-tunnel-anchor.js":expect.stringMatching(/^[a-f0-9]{64}$/),
@@ -37,7 +46,9 @@ describe("Release Named MCP launcher bundle (SHA-256 and version gates)",()=>{
     const root=copyFixture();
     try{
       fs.appendFileSync(path.join(root,"dist/scripts/mcp-named-owner.js"),"//tampered\n");
-      expect(()=>verifyMcpNamedLauncherArtifacts(root)).toThrow(
+      expect(()=>verifyMcpNamedLauncherArtifacts(root),
+        "dist/scripts named-launcher bundles are stale: run `bun run build` first, otherwise the manifest version gate fires before the SHA-256 mismatch this case is testing"
+      ).toThrow(
         "MCP_NAMED_LAUNCHER_SHA256_MISMATCH");
     }finally{fs.rmSync(root,{recursive:true,force:true});}
   });

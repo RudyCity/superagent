@@ -19,8 +19,14 @@ describe("Visible LAN Client build identifiers", () => {
     if (fs.existsSync(metadataPath)) {
       const metadata: { elements: { versionCode: number; versionName: string }[] } =
         JSON.parse(read(metadataPath));
-      expect(metadata.elements[0].versionCode).toBe(Number(versionCode));
-      expect(metadata.elements[0].versionName).toBe(versionName);
+      expect(
+        metadata.elements[0].versionCode,
+        "stale local Android APK metadata: rebuild the LAN client debug APK (Android SDK + Gradle) so output-metadata.json matches app/build.gradle",
+      ).toBe(Number(versionCode));
+      expect(
+        metadata.elements[0].versionName,
+        "stale local Android APK metadata: rebuild the LAN client debug APK (Android SDK + Gradle) so output-metadata.json matches app/build.gradle",
+      ).toBe(versionName);
     }
   });
 

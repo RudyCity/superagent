@@ -487,105 +487,112 @@
     "document": "06-developer-onboarding.md",
     "section": "06. Developer Onboarding & Contribution Guide",
     "content": "This guide contains everything new developers and contributing AI agents need to know to set up, build, test, and write code for the Superagent codebase.\n\n---",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-28787b214a9a2455",
     "document": "06-developer-onboarding.md",
     "section": "1. Prerequisites & Environment Setup",
     "content": "- **Node.js**: v20.x or v22.x LTS\n- **Package Manager**: [Bun](https://bun.sh) (preferred) or `npm` / `pnpm`\n- **Git**: Git 2.30+ (required for git worktree operations)\n- **Shell**: Git Bash or Windows PowerShell",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-efad67d736200bf8",
     "document": "06-developer-onboarding.md",
     "section": "Clone repository",
     "content": "git clone https://github.com/RudyCity/superagent.git\ncd superagent",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-6abcf544a30b1ae1",
     "document": "06-developer-onboarding.md",
     "section": "2. Core Development Commands",
     "content": "| Command | Description |\n|---|---|\n| `bun run dev` | Launch local Superagent CLI using `tsx` on `src/cli.tsx` |\n| `bun run build` | Compile TypeScript source code to `dist/` |\n| `bun test` | Execute Vitest unit test suite across `tests/` |\n| `bun run verify:all` | Run complete validation gate (`build` + extension check + `test`) |\n| `bun run wiki:serve` | Launch local Docsify wiki viewer at `http://localhost:3333` |\n| `bun run wiki:sync` | Incremental wiki documentation sync on changed codebase files |\n| `bun run wiki:validate` | Validate wiki markdown links, anchors, and Mermaid fence structure |\n\n---",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-4e0905dd5c22d59f",
     "document": "06-developer-onboarding.md",
     "section": "1. English Only Standard",
     "content": "All user-facing text, UI labels, log entries, code comments, variable and function names, documentation, and prompt strings **MUST** be written in English.",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-143d5ac2d0b3d14b",
     "document": "06-developer-onboarding.md",
     "section": "2. Zero `process.env` Configuration",
     "content": "Never use `process.env.MODEL`, `process.env.OPENAI_API_KEY`, or `process.env.ACTIVE_PROVIDER`. All configuration flows through JSON helper functions:\n- `getEffectiveMasterModel(mode)`\n- `getTierModel(mode, tier)`\n- `getSettings()` / `updateSettings()`\n- `getConfiguredProviders()` / `addProvider()`",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-149fcd0c0ae0944f",
     "document": "06-developer-onboarding.md",
     "section": "3. Test Location Rule",
     "content": "All test files **MUST** be placed in the `tests/` root directory (e.g. `tests/contextManager.test.ts`, `tests/tools.test.ts`). **Never** create test files inside the `src/` folder.",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-0e0bcc354f2efc71",
     "document": "06-developer-onboarding.md",
     "section": "4. Circular Dependency Prevention",
     "content": "`toolsets.ts` and `prompts.ts` are imported by multiple tools. Any tool file in `src/core/tools/` needing to import from `toolsets.ts` or `prompts.ts` **MUST** use dynamic `import()` inside the `execute()` function body rather than top-level static imports.",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-44fe826152ef8202",
     "document": "06-developer-onboarding.md",
     "section": "5. File Size Limit",
     "content": "Keep all source code files strictly under **1000 lines** to maintain readability, modularity, and maintainability.",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-46451a2364802966",
     "document": "06-developer-onboarding.md",
     "section": "6. Shell Command Separation on Windows",
     "content": "- In PowerShell, use `;` to separate multiple commands (e.g., `bun run build ; bun test`).\n- In Git Bash, `&&` is supported normally.\n\n---",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-16eab71cbbb1cf74",
     "document": "06-developer-onboarding.md",
     "section": "4. System Prompt Design Guidelines",
     "content": "All system prompts in `src/core/tools/prompts.ts` must follow three core design principles:",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-973c823a66765b94",
     "document": "06-developer-onboarding.md",
     "section": "Concept A: Telegraphic English (Minified Prose)",
     "content": "- Eliminate polite filler, unnecessary conversational pronouns, and verbose descriptions.\n- Use direct imperative verbs (`FETCH`, `EVALUATE`, `DISPATCH`, `VERIFY`).",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-c194b2754f7a100c",
     "document": "06-developer-onboarding.md",
     "section": "Concept B: Clean Markdown Structure",
     "content": "- Organize instructions under clear Markdown headers (`# ROLE`, `# CRITICAL RULES`, `# WORKFLOW`).\n- Use single-level bullet points for crisp readability.",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-d28d04c00ac7de1a",
     "document": "06-developer-onboarding.md",
     "section": "Concept C: Pseudocode & Logic Gates",
     "content": "- Formulate conditional decisions and branching routines using programming-style logic gates:\n\n```text\nif token_usage > 0.80 * context_limit:\n    CALL compact_context()\nif branch_dirty:\n    CALL commit_changes(message)\n    CALL mergeSuperagentsTool(feature_name)\n```\n\n---",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-33932964504208f1",
     "document": "06-developer-onboarding.md",
     "section": "5. Documentation and Wiki Synchronization",
     "content": "When changing MCP tool schemas, permission classifications, transport contracts, or Muse workflows:\n\n1. Update `README.md` for user-facing setup and examples.\n2. Update `.agents/AGENTS.md` when agent implementation rules or architecture conventions change.\n3. Update the relevant technical wiki pages: `03-api-and-contracts.md` for tool contracts, `04-features-and-workflows.md` for behavior, and `06-developer-onboarding.md` for contributor workflow.\n4. Run wiki sync and validation from the repository root:\n\n```bash\nbun run wiki:sync\nbun run wiki:validate\n```\n\n5. Review `docs/wiki/00-index.md` and `docs/wiki/auto-sync-manifest.json`. Treat a failed sync or validation as incomplete documentation work.\n\nMCP-specific maintenance rules:\n\n- Derive tool counts from the actual registered and filtered tool list. Do not add or maintain hardcoded totals.\n- Keep tool schemas and safe/dangerous classifications in sync. Dangerous remote mutations must remain opt-in.\n- Test direct-chat correlation using `reply_to`, and verify timeout and disconnected behavior.\n- Keep MCP HTTP and Muse WebSocket tunnel statuses distinct; one being active does not prove the other is connected.",
-    "updatedAt": "2026-10-14T01:09:25.639Z"
+    "updatedAt": "2026-11-30T01:49:53.414Z"
+  },
+  {
+    "id": "wiki-fa65efd8e40ccc9e",
+    "document": "06-developer-onboarding.md",
+    "section": "Terminal Status Animation Reference",
+    "content": "The thinking indicator is one animated ASCII word rendered at a fixed 12-column width. Use these eight rows as the visual reference when changing its copy, timing or styling; the machine-readable contract lives in `src/components/common/thinking-word.ts` and `tests/thinking-word.test.ts`, and the behaviour is described in [features and workflows](./04-features-and-workflows.md#8-terminal-status-line-animation).\n\n```text\nframe 0  THINKING:.\nframe 1  :THINKING\nframe 2  .:THINKING\nframe 3   .:THINKING\nframe 4    .:THINKING\nframe 5     THINKING:\nframe 6    THINKING:.\nframe 7   THINKING:.\n```\n\n- Column 5 (zero-based) is the stationary highlight. It never moves; the word slides under it one column per 240 ms tick.\n- `:` marks the cell vacated on the previous tick, `.` the one before it. A cell the word has re-covered is absorbed rather than painted over a letter, which is why frames 1 and 5 carry only one fade level.\n- Every row is exactly 12 characters and exactly one terminal row. `chat-area.tsx` maps terminal rows to mouse hit tests, so anything that wraps breaks navigation.\n- The accent colour belongs to the caller (`[R] THINKING` uses the pulsing brand colour, the reasoning box uses yellow, the status bar uses cyan); the glyphs themselves never change.",
+    "updatedAt": "2026-11-30T01:49:53.414Z"
   },
   {
     "id": "wiki-b2d92fcf0c1ebf00",

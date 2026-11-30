@@ -1,5 +1,5 @@
 import { beforeEach, describe, it, expect, afterAll } from "vitest";
-import { skipIfMissingPythonModules } from "./helpers/externalTools.js";
+import { hasOfficeEngine, skipIfMissingPythonModules } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -11,7 +11,10 @@ afterAll(async () => { await Promise.all(dirs.map(dir => fs.rm(dir, { recursive:
 beforeEach((ctx) => skipIfMissingPythonModules(ctx, ["docx", "openpyxl", "pptx"]));
 
 describe("Office conversions (local installed backend)", () => {
-  it("exports DOCX/XLSX/PPTX to PDF and Word to PNG without overwriting sources", async () => {
+  // PDF conversion and page rasterisation need a real office engine (LibreOffice or
+  // MS Office COM), not only the Python document writers, so gate this case on the
+  // engine probe instead of on the Python modules alone.
+  it.skipIf(!hasOfficeEngine())("exports DOCX/XLSX/PPTX to PDF and Word to PNG without overwriting sources", async () => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "superagent-office-"));
     dirs.push(cwd);
     await sharp({ create: { width: 300, height: 200, channels: 3, background: "#4477cc" } })

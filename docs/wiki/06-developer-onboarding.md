@@ -118,3 +118,23 @@ MCP-specific maintenance rules:
 - Keep tool schemas and safe/dangerous classifications in sync. Dangerous remote mutations must remain opt-in.
 - Test direct-chat correlation using `reply_to`, and verify timeout and disconnected behavior.
 - Keep MCP HTTP and Muse WebSocket tunnel statuses distinct; one being active does not prove the other is connected.
+
+## Terminal Status Animation Reference
+
+The thinking indicator is one animated ASCII word rendered at a fixed 12-column width. Use these eight rows as the visual reference when changing its copy, timing or styling; the machine-readable contract lives in `src/components/common/thinking-word.ts` and `tests/thinking-word.test.ts`, and the behaviour is described in [features and workflows](./04-features-and-workflows.md#8-terminal-status-line-animation).
+
+```text
+frame 0  THINKING:.
+frame 1  :THINKING
+frame 2  .:THINKING
+frame 3   .:THINKING
+frame 4    .:THINKING
+frame 5     THINKING:
+frame 6    THINKING:.
+frame 7   THINKING:.
+```
+
+- Column 5 (zero-based) is the stationary highlight. It never moves; the word slides under it one column per 240 ms tick.
+- `:` marks the cell vacated on the previous tick, `.` the one before it. A cell the word has re-covered is absorbed rather than painted over a letter, which is why frames 1 and 5 carry only one fade level.
+- Every row is exactly 12 characters and exactly one terminal row. `chat-area.tsx` maps terminal rows to mouse hit tests, so anything that wraps breaks navigation.
+- The accent colour belongs to the caller (`[R] THINKING` uses the pulsing brand colour, the reasoning box uses yellow, the status bar uses cyan); the glyphs themselves never change.

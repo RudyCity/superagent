@@ -36,7 +36,10 @@ describe("MCP hot reload through durable ingress (no live external tunnel)", () 
     const port = await nextPort();
     const nonce = "f".repeat(64);
     const cliEntry = path.resolve("dist/cli.js");
-    expect(fs.existsSync(cliEntry)).toBe(true);
+    expect(
+      fs.existsSync(cliEntry),
+      "dist/cli.js is missing or stale: run `bun run build` first — the reloadable owner refuses an unverified build (CORE_BUILD_STALE_OR_UNVERIFIED)",
+    ).toBe(true);
     const owner = await startReloadableMcpTunnelOwner({
       port, nonce, createdAt: Date.now(), cliEntry,
       authMode: "static-bearer", allowDangerous: false, toolExposure: "full",
@@ -431,7 +434,15 @@ describe("MCP hot reload through durable ingress (no live external tunnel)", () 
       fs.copyFileSync("package.json",path.join(incoming,"package.json"));
       const {inspectCoreBuild} = await import("../src/core/runtime/coreBuildIdentity.js");
       const {backendReleaseDirectory} = await import("../src/core/runtime/mcpBackendReleasePolicy.js");
-      const digest=inspectCoreBuild(path.join(incoming,"dist","cli.js"),{requireFreshCompiled:true}).digest;
+      const digest = (() => {
+        try {
+          return inspectCoreBuild(path.join(incoming,"dist","cli.js"),{requireFreshCompiled:true}).digest;
+        } catch (error) {
+          throw new Error(
+            "dist/ is stale relative to src/: run `bun run build` first so the manifest-verified side-by-side backend can be inspected. "+
+            "Original error: "+(error as Error).message);
+        }
+      })();
       const releaseRoot=backendReleaseDirectory(digest,profile);
       fs.mkdirSync(path.dirname(releaseRoot),{recursive:true});
       fs.renameSync(incoming,releaseRoot);
