@@ -4875,6 +4875,17 @@ export async function handleServerRoute(
   // Fetch Tasks
   if (pathname === "/api/tasks" && req.method === "GET") {
     const session = resolveSession(req);
+    // Fail closed when the caller names a session but that session is not
+    // registered yet (a brand-new chat): the workspace task.md is a project
+    // document, not that chat's checklist. Requests without a session id keep
+    // the legacy workspace fallback for CLI/legacy clients.
+    const requestedSessionId = parsedUrl.searchParams.get("sessionId")
+      || (typeof req.headers["x-session-id"] === "string" ? req.headers["x-session-id"] : "");
+    if (!session && requestedSessionId) {
+      const missingSession: ReadChecklistResult = { tasks: [], missing: true };
+      sendJSON(res, 200, missingSession);
+      return true;
+    }
     let taskPath = "";
     if (session) {
       taskPath = session.agent.getTaskFilePath();
@@ -4903,7 +4914,10 @@ export async function handleServerRoute(
       logs: inst.logs || [],
       prompt: inst.prompt,
       currentTask: inst.prompt,
-      completedAt: inst.completedAt
+      completedAt: inst.completedAt,
+      // Owning chat session of this subagent; omitted until the parent agent
+      // is bound to a session (never invented, never workspace-guessed).
+      sessionId: inst.parentAgent?.sessionId || undefined
     }));
     const superagents = Array.from(superagentInstances.entries()).map(([id, inst]) => ({
       id,
@@ -4917,7 +4931,10 @@ export async function handleServerRoute(
       currentTask: inst.task,
       branch: inst.branch,
       worktreePath: inst.worktreePath,
-      completedAt: inst.completedAt
+      completedAt: inst.completedAt,
+      // Owning chat session of this superagent; omitted until the parent agent
+      // is bound to a session (never invented, never workspace-guessed).
+      sessionId: inst.parentAgent?.sessionId || undefined
     }));
     const procs = Array.from(backgroundTasks.values())
       .filter(t => !t.isHidden)

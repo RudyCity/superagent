@@ -32,10 +32,12 @@ import {
   testFileContent,
   apiUrl,
 } from "./serverTestHelper.js";
+import { subagentInstances } from "../src/core/tools/state.js";
 
 // ─── Server lifecycle (separate port & workspace from Part 1) ─────────────────
 let port: number;
 let serverInstance: any;
+let activeSessionId = "";
 const server2TestWorkspace = path.join(os.tmpdir(), `sa-server2-ws-${Date.now()}`);
 fs.mkdirSync(server2TestWorkspace, { recursive: true });
 fs.writeFileSync(path.join(server2TestWorkspace, testFileName), testFileContent);
@@ -56,7 +58,8 @@ beforeAll(async () => {
   await new Promise((r) => setTimeout(r, 100));
 
   // Ensure the server2TestWorkspace has an active session for endpoint tests
-  await postJSON(port, "/api/init", { workspace: server2TestWorkspace, mode: "single" });
+  const initRes = await postJSON(port, "/api/init", { workspace: server2TestWorkspace, mode: "single" });
+  activeSessionId = initRes.body.sessionId;
 }, 20000);
 
 afterAll(() => {
@@ -221,6 +224,65 @@ describe("GET /api/tasks", () => {
     expect(status).toBe(200);
     expect(Array.isArray(body.tasks)).toBe(true);
   });
+
+  it("fails closed for an unknown ?sessionId even when the workspace task.md has pending items", async () => {
+    const workspaceTaskFile = path.join(server2TestWorkspace, "task.md");
+    fs.writeFileSync(workspaceTaskFile, "# Tasks\n- [ ] pending workspace item\n", "utf-8");
+    try {
+      const { status, body } = await getJSON(
+        port,
+        `/api/tasks?sessionId=sess_not_registered_${Date.now()}`,
+        { "x-workspace-path": server2TestWorkspace }
+      );
+      expect(status).toBe(200);
+      expect(body).toEqual({ tasks: [], missing: true });
+    } finally {
+      try { fs.rmSync(workspaceTaskFile, { force: true }); } catch {}
+    }
+  });
+
+  it("fails closed for an unknown x-session-id header", async () => {
+    const workspaceTaskFile = path.join(server2TestWorkspace, "task.md");
+    fs.writeFileSync(workspaceTaskFile, "# Tasks\n- [ ] pending workspace item\n", "utf-8");
+    try {
+      const { status, body } = await getJSON(port, "/api/tasks", {
+        "x-workspace-path": server2TestWorkspace,
+        "x-session-id": "sess_not_registered_header",
+      });
+      expect(status).toBe(200);
+      expect(body).toEqual({ tasks: [], missing: true });
+    } finally {
+      try { fs.rmSync(workspaceTaskFile, { force: true }); } catch {}
+    }
+  });
+
+  it("returns the active session checklist when its sessionId is supplied", async () => {
+    expect(activeSessionId).not.toBe("");
+    const { status, body } = await getJSON(
+      port,
+      `/api/tasks?sessionId=${encodeURIComponent(activeSessionId)}`,
+      { "x-workspace-path": server2TestWorkspace }
+    );
+    expect(status).toBe(200);
+    expect(Array.isArray(body.tasks)).toBe(true);
+    expect(typeof body.missing).toBe("boolean");
+  });
+
+  it("keeps the workspace task.md fallback for requests without a session id", async () => {
+    const legacyWorkspace = path.join(server2TestWorkspace, `legacy-${Date.now()}`);
+    fs.mkdirSync(legacyWorkspace, { recursive: true });
+    fs.writeFileSync(path.join(legacyWorkspace, "task.md"), "# Tasks\n- [ ] legacy workspace item\n", "utf-8");
+    try {
+      const { status, body } = await getJSON(port, "/api/tasks", {
+        "x-workspace-path": legacyWorkspace,
+      });
+      expect(status).toBe(200);
+      expect(body.missing).toBe(false);
+      expect(body.tasks).toEqual([{ status: " ", text: "legacy workspace item" }]);
+    } finally {
+      try { fs.rmSync(legacyWorkspace, { recursive: true, force: true }); } catch {}
+    }
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -232,6 +294,45 @@ describe("GET /api/instances", () => {
     expect(status).toBe(200);
     expect(Array.isArray(body.subagents)).toBe(true);
     expect(Array.isArray(body.superagents)).toBe(true);
+  });
+
+  it("exposes the owning chat sessionId on subagent entries", async () => {
+    subagentInstances.set("sa_test_1", {
+      id: "sa_test_1",
+      typeName: "test",
+      role: "Tester",
+      agent: {},
+      parentAgent: { sessionId: "sess_parent_test" },
+      status: "running",
+      logs: [],
+    } as any);
+    subagentInstances.set("sa_test_unbound", {
+      id: "sa_test_unbound",
+      typeName: "test",
+      role: "Tester",
+      agent: {},
+      status: "running",
+      logs: [],
+    } as any);
+    try {
+      const { status, body } = await getJSON(port, "/api/instances");
+      expect(status).toBe(200);
+      const entry = (body.subagents as any[]).find((s: any) => s.id === "sa_test_1");
+      expect(entry).toBeDefined();
+      expect(entry.sessionId).toBe("sess_parent_test");
+      // Additive field: the pre-existing fields keep their values.
+      expect(entry.typeName).toBe("test");
+      expect(entry.role).toBe("Tester");
+      expect(entry.status).toBe("running");
+      expect(Array.isArray(entry.logs)).toBe(true);
+      // Unknown ownership is omitted rather than guessed.
+      const unbound = (body.subagents as any[]).find((s: any) => s.id === "sa_test_unbound");
+      expect(unbound).toBeDefined();
+      expect("sessionId" in unbound).toBe(false);
+    } finally {
+      subagentInstances.delete("sa_test_1");
+      subagentInstances.delete("sa_test_unbound");
+    }
   });
 });
 
