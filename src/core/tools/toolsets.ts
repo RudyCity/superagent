@@ -1,9 +1,8 @@
 /**
- * toolsets.ts — Per-tier tool definitions for the 3-tier multi-agent system.
+ * toolsets.ts — Per-tier tool definitions for the single-agent runtime.
  *
- * Master Agent  (depth 0): orchestration only — no direct coding
- * Superagent    (depth 1): full dev toolset, scoped to own worktree
- * Subagent      (depth 2): restricted toolset per specialization type
+ * Single agent (depth 0): full dev toolset, scoped to its authorized workspace
+ * Subagent     (depth 1): restricted toolset per specialization type
  */
 
 import { Tool } from "./types.js";
@@ -79,7 +78,6 @@ import {
   searchPinnedKnowledgeTool,
   gitWorktreeTool,
   manageTasksTool,
-  listPeerSuperagentsTool,
   managePlanTool,
   getSkillsTool,
   useSkillTool,
@@ -124,16 +122,6 @@ import { desktopUiTool } from "./desktopUiTools.js";
 import { runListTools, runDescribeTool } from "./toolDiscoveryTools.js";
 
 import {
-  invokeSuperagentTool,
-  awaitSuperagentsTool,
-  mergeSuperagentsTool,
-  manageSuperagentsTool,
-  defineSuperagentTool,
-  sendMessageToSuperagentTool,
-  readPeerSuperagentFileTool,
-} from "./superagentTools.js";
-
-import {
   rmemoryStatusTool,
   rmemorySearchTool,
   rmemoryConversationSearchTool,
@@ -173,111 +161,8 @@ import { switchModeTool } from "./modeTools.js";
 import { getRemoteServiceStatusTool } from "./remoteServiceTools.js";
 import { getMuseDirectChatReadinessTool } from "./remoteChatTools.js";
 
-// ─── Master Agent Toolset (depth 0) ─────────────────────────────────────────
-// Orchestration only. The Master Agent MUST NOT directly modify code or
-// Arbitrary shell execution and direct code editing belong to Superagent.
-// The Master retains guarded file-write tools only for its own plan/task/
-// walkthrough artifacts under ~/.superagent-r; enforceMasterWriteAllowlist()
-// blocks codebase paths at execution time. See AGENTS.md §"Master Agent Planning".
-export const masterToolset: Tool[] = [
-  // ── Superagent orchestration (the core job of the Master) ──
-  switchModeTool,
-  askQuestionTool,
-  invokeSuperagentTool,
-  awaitSuperagentsTool,
-  mergeSuperagentsTool,
-  manageSuperagentsTool,
-  defineSuperagentTool,
-  sendMessageToSuperagentTool,
-  manageSubagentsTool,
-  // ── Read-only inspection ──
-  readTool,
-  readDocumentTool,
-  pdfInspectTool,
-  pdfExtractTool,
-  pdfOcrTool,
-  pdfVerifyTool,
-  pdfVerifySignatureTool,
-  globTool,
-  grepTool,
-  ripgrepSearchTool,
-  webSearchTool,
-  searchJournalTool,
-  fetchUrlTool,
-  searchHistoryTool,
-  loadPinnedSessionTool,
-  searchPinnedKnowledgeTool,
-  inspectSessionTool,
-  listToolsTool,
-  describeToolTool,
-  inspectPortTool,
-  findProcessTool,
-  getRemoteServiceStatusTool,
-  getMuseDirectChatReadinessTool,
-  inspectBackgroundLogTool,
-  officeCliTool,
-  mediaInspectTool,
-  mediaCapabilitiesTool,
-  mediaPlanTool,
-  // ── Planning & session management (writes only to ~/.superagent-r/) ──
-  scheduleTool,
-  manageTasksTool,
-  managePlanTool,
-  getSkillsTool,
-  useSkillTool,
-  synthesizeSkillTool,
-  // The three write tools below ARE allowed in the master toolset because
-  // the Master owns its own plan/task/walkthrough artifacts. The runtime
-  // path-allowlist in the write tools' .execute() blocks writes to the
-  // codebase for tier==="master" callers, so the Master cannot directly
-  // edit source files. Codebase edits MUST be delegated to Superagents.
-  writeToFileTool,
-  replaceFileContentTool,
-  multiReplaceFileContentTool,
-  // ── Long-term memory & shared state (read+write, scoped to memory store) ──
-  rmemoryStatusTool,
-  rmemorySearchTool,
-  rmemoryConversationSearchTool,
-  rmemoryReadCosTool,
-  rmemorySaveTool,
-  rmemoryConversationAddTool,
-  rmemoryInspectTool,
-  rmemoryExportTool,
-  rmemoryDeleteTool,
-  rmemoryMigrateLegacyTool,
-  rmemoryReviseTool,
-  rmemoryMemoryReviewTool,
-  rmemoryRetentionReviewTool,
-  rmemoryTaskSummaryTool,
-  rmemoryArchiveRecoveryTool,
-  rmemorySuggestTool,
-  saveSharedMemoryTool,
-  readSharedMemoryTool,
-  // ── Lock visibility (read-only stats; unlock/cross-workspace tools
-  //    are intentionally NOT here — the Master delegates file edits to
-  //    Superagents, which own their worktree's locks). ──
-  getLockStatsTool,
-  generateLockReportTool,
-  // ── Worktree topology (read+add, NOT cross-workspace exec) ──
-  gitWorktreeTool,
-  // ── MCP is a master-tier concern (cross-tool integration setup) ──
-  manageMcpTool,
-  manageCoreTool,
-  manageServicesTool,
-];
-
-// Defense-in-depth runtime allowlist. The MasterAgent runner consults
-// this set before executing any tool call. If a tool name is not in
-// ORCHESTRATION_TOOL_NAMES, the call is rejected with a clear error —
-// even if the model is prompt-injected into trying to call it. This
-// closes the gap between the static masterToolset (which may drift) and
-// the intent in AGENTS.md.
-export const ORCHESTRATION_TOOL_NAMES: ReadonlySet<string> = new Set(
-  masterToolset.map((t) => t.name)
-);
-
-// ─── Superagent Toolset (depth 1) ────────────────────────────────────────────
-// Full development toolset. Scoped to own worktree at runtime via permission layer.
+// ─── Single-Agent Toolset (depth 0) ─────────────────────────────────────────
+// Full development toolset for the single agent; scoped to its workspace at runtime via permission layer.
 export const superagentToolset: Tool[] = [
   studioGenerateTool,
   studioReviseTool,
@@ -347,7 +232,6 @@ export const superagentToolset: Tool[] = [
   manageMcpTool,
   manageCoreTool,
   manageServicesTool,
-  listPeerSuperagentsTool,
   defineSubagentTool,    // define specialized subagents
   invokeSubagentTool,    // spawn subagents (depth 2)
   sendMessageTool,
@@ -360,7 +244,6 @@ export const superagentToolset: Tool[] = [
   inspectSessionTool,
   androidCliTool,
   playwrightScreenshotTool,
-  readPeerSuperagentFileTool, // read files from peer Superagent worktrees
   rmemoryStatusTool,
   rmemorySearchTool,
   rmemoryConversationSearchTool,
@@ -396,7 +279,7 @@ export const superagentToolset: Tool[] = [
   describeToolTool,
 ];
 
-// ─── Chrome Extension Toolset (depth 1) ──────────────────────────────────────
+// ─── Chrome Extension Toolset ────────────────────────────────────────────────
 // --- Visible ONLY in chrome-extension chat mode --------------------------------
 // The 12 browser tools below require the Superagent Chrome Extension on the
 // TARGET Chrome. They are registered ONLY when this server serves the extension
@@ -473,7 +356,7 @@ export function withModeAwareDiscoveryTools(tools: Tool[], isExtensionChatMode: 
   return visible;
 }
 
-// Dedicated delegate extension RPC tools. Not part of Master or its allowlist.
+// Dedicated delegate extension RPC tools; not part of the main agent toolset.
 export const delegateToolset: Tool[] = [
   delegateCreateChatTool,
   delegateReadChatTool,
@@ -592,7 +475,7 @@ export const chromeExtensionToolset: Tool[] = [
 ];
 
 
-// ─── Subagent Toolsets (depth 2) — keyed by type name ───────────────────────
+// ─── Subagent Toolsets — keyed by type name ──────────────────────────────────
 export const subagentToolsets: Record<string, Tool[]> = {
   researcher: [
     readTool,

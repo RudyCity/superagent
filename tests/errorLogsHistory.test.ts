@@ -9,7 +9,7 @@ vi.spyOn(os, "homedir").mockReturnValue(tempHome);
 
 import { Agent } from "../src/core/agent.js";
 import { Conversation } from "../src/core/conversation.js";
-import { superagentInstances, subagentInstances } from "../src/core/tools/state.js";
+import { subagentInstances } from "../src/core/tools/state.js";
 
 describe("Error Logs Persistence and Restoration", () => {
   let tempDir: string;
@@ -21,12 +21,10 @@ describe("Error Logs Persistence and Restoration", () => {
     }
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "superagent-error-test-"));
     tempFilePath = path.join(tempDir, "session.json");
-    superagentInstances.clear();
     subagentInstances.clear();
   });
 
   afterEach(async () => {
-    superagentInstances.clear();
     subagentInstances.clear();
     try {
       await fs.rm(tempDir, { recursive: true, force: true });
@@ -74,7 +72,7 @@ describe("Error Logs Persistence and Restoration", () => {
       timestamp: Date.now(),
     });
     
-    // Simulate multi-agent-dashboard history loading logic
+    // Simulate dashboard history loading logic
     const msgs = conv.getMessages();
     const loadedLogs: string[] = [];
     for (const m of msgs) {

@@ -17,9 +17,8 @@ export const resumeCommand: SlashCommand = {
   name: "resume",
   description: "Resume a conversation session from history via wizard dialog",
   execute(args, ctx) {
-    const isMulti = ctx.agent?.isMultiAgent || false;
     const wsId = getCurrentWorkspaceIdentifier(ctx.agent?.workingDirectory);
-    const sessions = listHistorySessions(isMulti, false, wsId, 20).slice(0, 10);
+    const sessions = listHistorySessions(false, false, wsId, 20).slice(0, 10);
     const now = Date.now();
     if (sessions.length === 0) {
       ctx.addLine({ type: "system", content: "No previous sessions found. Start a conversation first!", timestamp: now });
@@ -95,7 +94,7 @@ export const searchHistoryCommand: SlashCommand = {
 
     ctx.setIsProcessing?.(true);
     try {
-      const result = await searchHistory(query, ctx.agent?.isMultiAgent || false, hasAllFlag, onDebug);
+      const result = await searchHistory(query, false, hasAllFlag, onDebug);
       ctx.addLine({
         type: "system",
         content: result,
@@ -521,9 +520,8 @@ export const sessionSlashCommand: SlashCommand = {
 
     if (action === "list" || action === "ls") {
       const isAll = parts.includes("--all") || parts.includes("-a");
-      const isMulti = ctx.agent?.isMultiAgent || false;
       const wsId = getCurrentWorkspaceIdentifier(ctx.agent?.workingDirectory);
-      const sessions = listHistorySessions(isMulti, isAll, wsId, 20);
+      const sessions = listHistorySessions(false, isAll, wsId, 20);
 
       if (sessions.length === 0) {
         ctx.addLine({ type: "system", content: "No conversation sessions found.", timestamp: now });

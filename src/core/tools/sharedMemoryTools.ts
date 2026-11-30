@@ -50,34 +50,20 @@ export const saveSharedMemoryTool: Tool = {
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
 
-    // Tier guard (audit fix M5): only Master Agent and Superagent may
-    // write to shared memory. Subagents (researcher, coder, reviewer,
-    // etc.) MUST be read-only so a single subagent cannot poison
-    // cross-session knowledge that other agents consume. The toolset
-    // already filters these tools out of subagent definitions; this is
-    // the runtime belt-and-suspenders check.
-    if (
-      currentAgent &&
-      currentAgent.tier !== "master" &&
-      currentAgent.tier !== "superagent" &&
-      currentAgent.tier !== "single"
-    ) {
-      return `Error: save_shared_memory is restricted to Master Agent and Superagent tiers. Current tier: ${currentAgent.tier}. To record findings, return them to your parent Superagent and let it decide what to persist.`;
+    // Tier guard: only the primary (single) agent may write shared memory.
+    // Subagents (researcher, coder, reviewer, etc.) MUST be read-only so one
+    // subagent cannot poison cross-session knowledge. The toolset already
+    // filters these tools out of subagent definitions; this is the runtime
+    // belt-and-suspenders check.
+    if (currentAgent && currentAgent.tier !== "single") {
+      return `Error: save_shared_memory is restricted to the primary agent tier. Current tier: ${currentAgent.tier}. To record findings, return them to the parent agent and let it decide what to persist.`;
     }
 
     let source = "system";
     if (currentAgent) {
-      if (currentAgent.tier === "master") {
-        source = "master";
-      } else if (currentAgent.tier === "superagent") {
-        const { superagentInstances } = await import("./state.js");
-        const inst = [...superagentInstances.values()].find(i => i.agent === currentAgent);
-        source = inst ? inst.role : "superagent";
-      } else if (currentAgent.tier === "subagent") {
-        source = currentAgent.subagentType || "subagent";
-      } else {
-        source = currentAgent.tier;
-      }
+      source = currentAgent.tier === "subagent"
+        ? (currentAgent.subagentType || "subagent")
+        : currentAgent.tier;
     }
 
     const configDir = getRootConfigDir();

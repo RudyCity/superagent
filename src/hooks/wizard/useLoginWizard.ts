@@ -826,12 +826,11 @@ Generate ONLY a raw markdown document that maps precisely to this structure:
           timestamp: Date.now(),
         });
         // Persist the selected model after successful test
-        const isMulti = ctx.agentRef.current?.isMultiAgent ?? false;
         const providerProfileId = data.providerId || "";
-        setAllTierModels(isMulti ? "multi" : "single", selectedModel, providerProfileId || undefined);
+        setAllTierModels("single", selectedModel, providerProfileId || undefined);
         const limit = getContextWindowLimit(selectedModel);
         setContextLimit(limit);
-        const effectiveModel = getEffectiveMasterModel(isMulti ? "multi" : "single") || selectedModel;
+        const effectiveModel = getEffectiveMasterModel("single") || selectedModel;
         setActiveModel(effectiveModel);
       } catch (err: any) {
         const errorMessage = err?.message || String(err);

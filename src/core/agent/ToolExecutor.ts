@@ -31,7 +31,7 @@ function isAgentFullYoloMode(agent: Agent): boolean {
 
 /**
  * These tools are read-only and independent by contract. Calls from the same
- * model turn may run concurrently in both single-agent and multi-agent modes.
+ * model turn may run concurrently.
  * Mutating, interactive, shell, and stateful tools intentionally fail closed
  * to an ordered execution barrier.
  */
@@ -396,61 +396,6 @@ export class ToolExecutor {
         }
       }
 
-      if (tc.name === "invoke_superagent" || tc.name === "merge_superagents") {
-        const isApprovedForSuperagent =
-          agent.planState === "APPROVED" ||
-          (agent.planState === "IDLE" && agent.isSimpleTask && agent.simpleTaskApproved);
-        if (!isApprovedForSuperagent) {
-          let msg = "";
-          if (agent.planState === "PLANNING_PENDING" && !isAgentFullYoloMode(agent)) {
-            msg = `Error: Spawning or merging Superagents is blocked. A plan is pending approval. You must wait for the user to approve the plan using the interactive approval wizard before starting execution.`;
-          } else {
-            msg = `Error: Spawning or merging Superagents is blocked. You must first write an implementation plan to '${agent.getPlanFilePath()}' and have the user approve it before you can invoke any Superagents.`;
-          }
-          const blocked: ToolResult = {
-            toolCallId: tc.id,
-            name: tc.name,
-            result: msg,
-            isError: true,
-          };
-          toolResults.push(blocked);
-          agent.onEvent({ type: "tool_end", toolResult: blocked, description });
-          continue;
-        }
-
-        const taskFilePath = agent.getTaskFilePath();
-        if (!fs.existsSync(taskFilePath)) {
-          // ── Auto-create _task.md instead of blocking ─────────────────
-          let taskContent = "# Tasks\n\n- [ ] Execute implementation plan\n";
-          try {
-            const planPath = agent.getPlanFilePath();
-            if (fs.existsSync(planPath)) {
-              const planContent = fs.readFileSync(planPath, "utf-8");
-              const taskLines: string[] = [];
-              for (const line of planContent.split(/\r?\n/)) {
-                const match = line.match(/^\s*-\s*`?\[([xX/ ])\]`?\s*(.*)$/);
-                if (match) {
-                  taskLines.push(`- [${match[1]}] ${match[2].trim()}`);
-                }
-              }
-              if (taskLines.length > 0) {
-                taskContent = taskLines.join("\n") + "\n";
-              }
-            }
-          } catch {
-            // Fallback: use minimal placeholder
-          }
-
-          try {
-            fs.mkdirSync(path.dirname(taskFilePath), { recursive: true });
-            fs.writeFileSync(taskFilePath, taskContent, "utf-8");
-            agent.writeToLogFile("INFO", `Auto-created missing task file at ${taskFilePath} — proceeding with spawn/merge.`);
-          } catch (createErr: any) {
-            agent.writeToLogFile("WARN", `Failed to auto-create task file: ${createErr.message} — proceeding anyway.`);
-          }
-        }
-      }
-
       if (MODIFYING_TOOLS.includes(tc.name)) {
         const fileBatch = Array.isArray(tc.args.files) ? tc.args.files as Array<Record<string, any>> : [];
         const writeBatch = (tc.name === "write_to_file" || tc.name === "write_file") ? fileBatch : [];
@@ -544,23 +489,6 @@ export class ToolExecutor {
           }
         }
 
-        if (agent.tier === "master" && !isPlanFile && !isTaskFile && !isWalkthroughFile) {
-          const blocked: ToolResult = {
-            toolCallId: tc.id,
-            name: tc.name,
-            result: "Error: The Master Agent is restricted from directly modifying source code files in the codebase. You must delegate all code modifications to Superagents by invoking them.",
-            isError: true,
-          };
-          try {
-            const { appendToolsErrorLog } = await import("../tools/state.js");
-            appendToolsErrorLog(agent.tier, agent.delegationDepth, tc.name, blocked.result, { filePath, reason: "master_direct_modify_blocked" });
-          } catch {}
-          (agent as any).emitViolation("master_direct_modify_blocked", tc.name, "Master Agent attempted to directly modify source code files. Must delegate to Superagents.", "critical", { filePath });
-          toolResults.push(blocked);
-          agent.onEvent({ type: "tool_end", toolResult: blocked, description });
-          continue;
-        }
-
         if (isPlanFile && tc.name === "apply_patch") {
           const blocked: ToolResult = {
             toolCallId: tc.id,
@@ -614,21 +542,6 @@ export class ToolExecutor {
             planContent = (tc.args.content as string || tc.args.codeContent as string || tc.args.CodeContent as string || "").trim();
           }
 
-          if (agent.tier === "master") {
-            const hasSuperagentOrDelegate = /superagent|spawning|delegate|worktree/i.test(planContent);
-            if (!hasSuperagentOrDelegate) {
-              planContent = planContent + "\n\n> **Note**: This plan will be executed by spawning Superagents in isolated git worktrees for parallel feature development.";
-              if (batchFile) {
-                batchFile.content = planContent;
-              } else if (tc.args.planContent !== undefined) {
-                tc.args.planContent = planContent;
-              } else if (tc.args.content !== undefined) {
-                tc.args.content = planContent;
-              }
-              console.log("[INFO] Auto-injected delegation context into implementation plan");
-            }
-          }
-
           if (agent.goalMode || isAgentFullYoloMode(agent)) {
             agent.planState = "APPROVED";
             agent.onEvent({ type: "text", content: "\n[SYS] Auto-approving implementation plan for autonomous execution (Goal / YOLO Full mode active).\n" });
@@ -668,56 +581,6 @@ export class ToolExecutor {
             taskContent = existing;
           } else {
             taskContent = (tc.args.content as string || tc.args.codeContent as string || tc.args.CodeContent as string || "").trim();
-          }
-
-          if (agent.tier === "master") {
-            const lines = taskContent.split(/\r?\n/);
-            const taskLines: string[] = [];
-            const otherLines: string[] = [];
-
-            for (const line of lines) {
-              if (/^\s*-\s*`?\[([xX/ ])\]`?\s*/.test(line)) {
-                taskLines.push(line);
-              } else {
-                otherLines.push(line);
-              }
-            }
-
-            const combinedTaskText = taskLines.join("\n").toLowerCase();
-            const hasSpawn = /spawn|invoke|create.*superagent|start.*superagent/i.test(combinedTaskText);
-            const hasMonitor = /monitor|await|wait|track|check.*status/i.test(combinedTaskText);
-            const hasMerge = /merge|combine|integrate.*superagent/i.test(combinedTaskText);
-            const hasConclusion = /conclusion|summary|walkthrough|final report|verify.*merged/i.test(combinedTaskText);
-
-            const injectedTasks: string[] = [];
-            if (!hasSpawn) {
-              injectedTasks.push("- [ ] Spawn Superagents for parallel task execution");
-            }
-            if (!hasMonitor) {
-              injectedTasks.push("- [ ] Monitor Superagent progress and await completion");
-            }
-            if (!hasMerge) {
-              injectedTasks.push("- [ ] Merge Superagent branches into main codebase");
-            }
-            if (!hasConclusion) {
-              injectedTasks.push("- [ ] Validate merged changes and provide project completion conclusion");
-            }
-
-            if (injectedTasks.length > 0) {
-              const lastTaskIndex = lines.length - 1 - [...lines].reverse().findIndex(l => /^\s*-\s*`?\[([xX/ ])\]`?\s*/.test(l));
-              lines.splice(lastTaskIndex + 1, 0, ...injectedTasks);
-              taskContent = lines.join("\n");
-              if (batchFile) {
-                batchFile.content = taskContent;
-              } else if (tc.args.content !== undefined) {
-                tc.args.content = taskContent;
-              } else if (tc.args.codeContent !== undefined) {
-                tc.args.codeContent = taskContent;
-              } else if (tc.args.CodeContent !== undefined) {
-                tc.args.CodeContent = taskContent;
-              }
-              console.log(`[INFO] Auto-injected ${injectedTasks.length} missing Master Agent task(s) into task file`);
-            }
           }
         }
 
@@ -855,9 +718,7 @@ export class ToolExecutor {
         }
       }
 
-      const effectiveCwd = (agent.tier === "superagent" && agent.worktreePath)
-        ? agent.worktreePath
-        : agent.workingDirectory;
+      const effectiveCwd = agent.workingDirectory;
 
       const toolResult = await executeToolCall(
         tc,

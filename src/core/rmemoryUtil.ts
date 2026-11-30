@@ -1225,7 +1225,7 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
     }
     const now = new Date().toISOString();
     const metadata = createMemoryRecordMetadata({ memoryId: options.targetId, memoryType: "fact", scope: options.scope, projectId: options.projectId,
-      source: "legacy_owner_mapping", agentTier: options.agentTier || "master", now,
+      source: "legacy_owner_mapping", agentTier: options.agentTier || "single", now,
       existingMetadata: { mappedFromLegacyId: options.sourceId, mappedAt: now, mappingReason: String(options.reason || "owner_confirmed_legacy_mapping").slice(0, 200), reviewState: "unreviewed", validationStatus: "unverified" } });
     const latestSource = typeof rMemory.db?.getById === "function" ? rMemory.db.getById(options.sourceId) : null;
     if (!latestSource || this.legacySourceFingerprint(latestSource) !== options.expectedSourceFingerprint) return { status: "source_changed" as const, sourceId: options.sourceId, targetId: options.targetId };

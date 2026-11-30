@@ -18,7 +18,6 @@ import {
 } from "./motionAgentTools.js";
 import { registerSubagentType } from "./state.js";
 import {
-  masterToolset,
   superagentToolset,
   subagentToolsets,
   defaultSubagentToolset,
@@ -85,16 +84,6 @@ import {
 } from "./subagentTools.js";
 
 import {
-  invokeSuperagentTool,
-  awaitSuperagentsTool,
-  mergeSuperagentsTool,
-  manageSuperagentsTool,
-  defineSuperagentTool,
-  sendMessageToSuperagentTool,
-  readPeerSuperagentFileTool,
-} from "./superagentTools.js";
-
-import {
   rmemoryStatusTool,
   rmemorySearchTool,
   rmemoryConversationSearchTool,
@@ -129,7 +118,6 @@ import {
   searchPinnedKnowledgeTool,
   manageTasksTool,
   gitWorktreeTool,
-  listPeerSuperagentsTool,
   managePlanTool,
   getSkillsTool,
   useSkillTool,
@@ -315,12 +303,6 @@ export const allTools: Tool[] = [
   invokeSubagentTool,
   sendMessageTool,
   manageSubagentsTool,
-  invokeSuperagentTool,
-  awaitSuperagentsTool,
-  mergeSuperagentsTool,
-  manageSuperagentsTool,
-  defineSuperagentTool,
-  sendMessageToSuperagentTool,
   applyPatchTool,
   listToolsTool,
   describeToolTool,
@@ -333,7 +315,6 @@ export const allTools: Tool[] = [
   loadPinnedSessionTool,
   searchPinnedKnowledgeTool,
   manageTasksTool,
-  listPeerSuperagentsTool,
   managePlanTool,
   getSkillsTool,
   useSkillTool,
@@ -363,7 +344,6 @@ export const allTools: Tool[] = [
   getLockStatsTool,
   resolveConflictTool,
   generateLockReportTool,
-  readPeerSuperagentFileTool,
   manageWorkspaceChainTool,
   crossWorkspaceExecTool,
   transferSshFileTool,
@@ -503,7 +483,6 @@ export function refreshDynamicHooks(): void {
     };
 
     if (Array.isArray(allTools)) filterArray(allTools);
-    if (Array.isArray(masterToolset)) filterArray(masterToolset);
     if (Array.isArray(superagentToolset)) filterArray(superagentToolset);
     if (Array.isArray(chromeExtensionToolset)) filterArray(chromeExtensionToolset);
     if (Array.isArray(defaultSubagentToolset)) filterArray(defaultSubagentToolset);
@@ -521,7 +500,6 @@ export function refreshDynamicHooks(): void {
     loadedDynamicTools = loadDynamicHooks();
     if (loadedDynamicTools.length > 0) {
       if (Array.isArray(allTools)) allTools.push(...loadedDynamicTools);
-      if (Array.isArray(masterToolset)) masterToolset.push(...loadedDynamicTools);
       if (Array.isArray(superagentToolset)) superagentToolset.push(...loadedDynamicTools);
       if (Array.isArray(chromeExtensionToolset)) chromeExtensionToolset.push(...loadedDynamicTools);
       if (Array.isArray(defaultSubagentToolset)) defaultSubagentToolset.push(...loadedDynamicTools);

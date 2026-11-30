@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import http from "http";
 import { URL } from "url";
-import { superagentInstances, subagentInstances } from "../src/core/tools/state.js";
+import { subagentInstances } from "../src/core/tools/state.js";
 import { handleServerRoute } from "../src/serverRoutes.js";
 
 function makeResponse() {
@@ -17,11 +17,7 @@ function makeContext(overrides: Record<string, any> = {}) {
   const activeSessions = new Map([["session-a", session], ["session-b", {
     sessionId: "session-b", workspace: "D:\\project-b", agent: otherAgent
   }]]);
-  superagentInstances.clear();
   subagentInstances.clear();
-  superagentInstances.set("sa-a", { status: "running", agent: sessionAgent });
-  superagentInstances.set("sa-b", { status: "running", agent: otherAgent });
-  const superagents = superagentInstances;
   const subagents = subagentInstances;
   const pendingPermissions = new Map([["permission-b", vi.fn()]]);
   const pendingQuestions = new Map([["question-b", vi.fn()]]);
@@ -51,7 +47,7 @@ function makeContext(overrides: Record<string, any> = {}) {
     killVisionServerProcess: vi.fn(),
     ...overrides
   };
-  return { ctx, response, events, sessionAgent, otherAgent, superagents, subagents, pendingPermissions, pendingQuestions, session };
+  return { ctx, response, events, sessionAgent, otherAgent, subagents, pendingPermissions, pendingQuestions, session };
 }
 
 function makeReq(workspace?: string) {
@@ -61,7 +57,6 @@ function makeReq(workspace?: string) {
 describe("POST /api/abort session isolation", () => {
   afterEach(() => {
     vi.restoreAllMocks();
-    superagentInstances.clear();
     subagentInstances.clear();
   });
 
@@ -74,15 +69,13 @@ describe("POST /api/abort session isolation", () => {
   });
 
   it("aborts only the matching session and preserves other sessions' pending prompts", async () => {
-    const { ctx, response, sessionAgent, otherAgent, superagents, pendingPermissions, pendingQuestions } = makeContext();
+    const { ctx, response, sessionAgent, otherAgent, pendingPermissions, pendingQuestions } = makeContext();
     ctx.resolveSession = vi.fn(() => ctx.activeSessions.get("session-a"));
     await handleServerRoute(makeReq("D:\\project-a"), {} as any, "/api/abort", new URL("http://localhost/api/abort"), ctx);
 
     expect(response.status).toBe(200);
     expect(sessionAgent.abort).toHaveBeenCalledOnce();
     expect(otherAgent.abort).not.toHaveBeenCalled();
-    expect(superagents.get("sa-a").status).toBe("terminated");
-    expect(superagents.get("sa-b").status).toBe("running");
     expect(pendingPermissions.has("permission-b")).toBe(true);
     expect(pendingQuestions.has("question-b")).toBe(true);
     expect(response.data.scope).toBe("session");

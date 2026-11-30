@@ -8,7 +8,7 @@
   - **Never Overwrite or Discard**: NEVER run `git restore`, `git checkout`, `git clean -fd`, or overwrite uncommitted files belonging to another agent.
   - **No Broad Staging**: NEVER use blanket staging commands like `git add .` or `git add -A`. Stage ONLY the exact files explicitly modified for your assigned task.
   - **Preserve Concurrent Work**: Do not refactor, auto-format, or touch files that another agent has modified or is actively working on.
-  - **Worktree Isolation**: If your task requires extensive changes, clean builds, or test isolation while another agent is working on the main working tree, use isolated git worktrees (`superagent` tier or git worktree commands) to prevent collisions.
+  - **Worktree Isolation**: If your task requires extensive changes, clean builds, or test isolation while another agent is working on the main working tree, use isolated git worktrees (git worktree commands) to prevent collisions.
 
 ## Response Formatting
 
@@ -18,7 +18,7 @@
 
 ## Mandatory Skills
 
-- **ALL TASKS — ALWAYS REQUIRED: Instruction Fidelity**: Every SuperAgent agent (Master Agent, Superagent, Subagent, AGY/CLI Bridge worker, and T-Line-connected agent working in this workspace) MUST read and apply `.agents/skills/instruction-fidelity/SKILL.md` at the start of every task, including investigation, implementation, testing, audits, delegation, and commits. Follow its Model 1 interactive approval cycle: articulate intent & action plan → wait for user confirmation ('Lanjut') → preflight → execute → verify → report, always confirming the user's prompt intent and obtaining confirmation at the start of every task/turn, preserving user constraints in delegated work, and never claiming success without evidence. This skill does not override project permissions, safety constraints or higher-priority instructions.
+- **ALL TASKS — ALWAYS REQUIRED: Instruction Fidelity**: Every SuperAgent agent (Superagent, Subagent, AGY/CLI Bridge worker, and T-Line-connected agent working in this workspace) MUST read and apply `.agents/skills/instruction-fidelity/SKILL.md` at the start of every task, including investigation, implementation, testing, audits, delegation, and commits. Follow its Model 1 interactive approval cycle: articulate intent & action plan → wait for user confirmation ('Lanjut') → preflight → execute → verify → report, always confirming the user's prompt intent and obtaining confirmation at the start of every task/turn, preserving user constraints in delegated work, and never claiming success without evidence. This skill does not override project permissions, safety constraints or higher-priority instructions.
 - **Design Tasks (r-ui v3.5.0)**: When building, designing, auditing, or refactoring user interfaces, layouts, components, desktop/web applications, or styling, you MUST treat the r-ui skill (.agents/skills/r-ui/SKILL.md) as a mandatory skill and read its instructions using the view_file tool before proceeding. Strictly enforce the 12 Anti-Slop Visual Laws (zero bloated/oversized buttons, strict button height harmony & optical precision, zero generic purple haze, asymmetric bento spans, anti-Inter monoculture, max 6-8px blur with crisp 1px borders, purposeful micro-interactions, realistic domain data, zero heavy muddy shadows, zero neon/cyberpunk glow rings, zero unstyled native forms, zero color hijacking/rogue hex, zero thick left borders/asymmetric accent strips on rounded cards), apply dual-layer theming (5 Canvas Themes + 8 Calibrated Color Themes), calibrate the 4 Project-Adaptive Dials (Density, Radius, Motion, Contrast), leverage actionable notifications (toasts with one-click copy buttons and above-form contextual page alerts), and leverage the 9-Pillar Dashboard Kit Architecture. Reference the 5 Curated Design Standards: [jiro.build](https://jiro.build) (components/bento via MCP `jiro`), [designspells.com](https://designspells.com) (delight/micro-interactions), [styles.refero.design](https://styles.refero.design) (color/type pairings), [supahero.io](https://supahero.io) (hero architecture), and [mobbin.com](https://mobbin.com) (real app UX flows via MCP `mobbin`). On new layouts or UI flows, actively query MCP `jiro` for asymmetric bento blocks/sections and MCP `mobbin` for real-world interactive flows and screen transitions before writing markup. Follow the operational guide in [r-ui-mcp-workflow.md](.agents/skills/r-ui/references/r-ui-mcp-workflow.md).
 - **Debugging Tasks**: When investigating bugs, runtime errors, failures, or diagnosing issues, you MUST treat the non-linear-debugging skill (.agents/skills/non-linear-debugging/SKILL.md) as a mandatory skill and read its instructions using the view_file tool before proceeding.
 
@@ -28,7 +28,7 @@ This file contains key information about the project for AI agents to study and 
 
 ## Project Overview
 - **Name**: Superagent
-- **Description**: An interactive, terminal-based AI coding assistant featuring a cyberpunk style terminal UI, context token tracking, and a 3-tier multi-agent orchestration system (Master Agent → Superagent → Subagent).
+- **Description**: An interactive, terminal-based AI coding assistant featuring a cyberpunk style terminal UI, context token tracking, and a single-agent runtime with ephemeral subagents.
 - **Technology Stack**: Node.js, TypeScript, React, Ink (Terminal UI Components), Vercel AI SDK, Execa, Vitest
 - **Desktop Client Integration (t-line)**: Superagent integrates with [t-line](file:///D:/backup%20from%20pc%20asus/Documents%20Development/t-line), which is the desktop version of the superagent CLI. This is supported via a client/server bridge mode (`superagent --server [port] --client-mode tline`).
 
@@ -66,31 +66,28 @@ T-Line implements the other side in `backend/src/superAgentRuntimeTarget.ts`,
 - **Extension and release integrity:** ship Delegate and SidePanel as separate manifest-pinned MV3 ZIPs with verified receipts. Never include historical cached ZIPs. Require Windows NSIS, Linux DEB **and** AppImage, macOS DMG, Chrome ZIPs/receipts, Windows LAN GUI, Android LAN APK/metadata, the versioned MCP backend bundle, Windows LAN portable archives, and SHA256SUMS (**15 public assets in the current release contract**) before marking a unified prerelease published. If only the publish gate fails after all six native/extension jobs succeed, use the strict `recover-unified-release.yml` path with immutable tag/SHA checks, never rebuild or mix artifacts arbitrarily. The legacy `publish-verified-unix.yml` recovery workflow lacks the newer AppImage gate; do not use it for full AppImage certification unless independently updated and tested.
 - **Preserve concurrent ownership:** never reset or stage unrelated dirty files, create unnecessary branches/worktrees, restart active Core/MCP services, silently promote prereleases or change OAuth ownership while preparing a release. R0–R7 authorization still applies. Report real run IDs, tag/commit parity, released asset inventory, checksum evidence and remaining signing/production blockers.
 
-## 3-Tier Multi-Agent Architecture
+## Single-Agent Runtime (+ Ephemeral Subagents)
 
-Superagent supports a full 3-tier agent hierarchy activated via `superagent --multi`:
+Superagent has exactly one execution mode: a single primary agent that can spawn ephemeral subagents for atomic work. There is no Master Agent tier and no per-Superagent git worktree lifecycle.
 
 ```
-Master Agent  (orchestrator)
-  └── Superagent  (per-feature, isolated in git worktree)
-        └── Subagent  (atomic ops, ephemeral)
+Superagent  (primary agent: session loop, implementation, verification)
+  └── Subagent  (atomic ops, ephemeral, role-scoped toolset)
 ```
 
-### Tier Responsibilities
-| Tier | Role | Toolset | Isolation |
-|------|------|---------|-----------|
-| **Master Agent** | Orchestration, planning, result merging | `invokeSuperagentTool`, `awaitSuperagentsTool`, `mergeSuperagentsTool`, `manageSuperagentsTool`, `manageSubagentsTool`, `gitWorktreeTool` | Main repo |
-| **Superagent** | Feature-level development | Shell + File tools + `invokeSubagentTool`, `manageSubagentsTool`, `gitWorktreeTool` | Isolated git worktree (`~/.superagent-r/worktrees/<name>`) |
-| **Subagent** | Ephemeral subagent types (e.g. `researcher`, `coder`, `reviewer`, `software-tester`, `chrome-agent`). Note that Chrome/browser control is isolated to `chrome-agent`. | Tools allowed per subagent type | Ephemeral, within parent worktree |
+### Responsibilities
+| Agent | Role | Toolset | Isolation |
+|-------|------|---------|-----------|
+| **Superagent (primary)** | Session loop, planning, file edits, command execution, verification, subagent dispatch | `superagentToolset`: shell + file + search + browser/MCP tools + `define_subagent`, `invoke_subagent`, `send_message`, `manage_subagents`, `git_worktree` | Session working directory |
+| **Subagent** | Ephemeral atomic work (e.g. `researcher`, `coder`, `reviewer`, `software-tester`, `security-engineer`, `chrome-agent`). Chrome/browser control is isolated to `chrome-agent`. | Tools allowed per subagent type (`subagentToolsets`) | Ephemeral, session working directory; no worktree is provisioned |
 
 ### Key Files
-- `src/core/masterAgent.ts` — Master Agent entry point and orchestrator logic
+- `src/core/agent.ts` — Primary agent loop and dispatcher
 - `src/core/tools/types.ts` — Shared types: `AgentTier`, `SubagentInstance`, `ToolSet`
-- `src/core/tools/toolsets.ts` — ToolSet definitions keyed per tier (`masterToolset`, `superagentToolsets`, `subagentToolsets`)
-- `src/core/tools/prompts.ts` — System prompts per tier with dynamic context injection
+- `src/core/tools/toolsets.ts` — ToolSet definitions (`superagentToolset`, `subagentToolsets`, `delegateToolset`)
+- `src/core/prompts.ts` — System prompts with dynamic context injection
 - `src/core/tools/state.ts` — Shared subagent registry, instances map, event emitters
-- `src/core/tools/superagentTools.ts` — Master tier tools: invoke/list/merge/manage Superagents
-- `src/core/tools/subagentTools.ts` — Superagent tier tools: spawn ephemeral Subagents
+- `src/core/tools/subagentTools.ts` — Primary-agent tools: define/invoke/message/manage ephemeral Subagents
 - `src/core/context/ContextManager.ts` — Central orchestrator for context window management (state machine, strategy selection, recovery)
 - `src/core/context/TokenTracker.ts` — Model-specific token counting via tiktoken (includes tool calls/results)
 - `src/core/context/CompactionStrategy.ts` — Pluggable strategy interface for compaction algorithms
@@ -159,12 +156,12 @@ Master Agent  (orchestrator)
 - **Language — English Only**: All user-facing text strings, UI labels, log messages, comments, variable names, documentation, and any other text content MUST be written in English. No exceptions.
 - **Shell Commands**: On Windows, the actual shell is auto-detected (Git Bash is preferred over PowerShell). If using PowerShell, use `;` to separate commands instead of `&&`. Git Bash supports `&&` normally. The system prompt reports the detected shell accurately.
 - **Strict Naming Rules**: Do NOT mention proprietary brand names like "Claude Code" or generic "CLI" terms in user-facing documentation or UI descriptions. Refer to the project as a terminal-based AI coding assistant.
-- **Workspace Isolation & Database**: Session history, metadata, and cross-session search are indexed using SQLite (`~/.superagent-r/history.db` via `src/core/storage/historyDb.ts`). **SQLite is the single source of truth for chat transcripts** — messages are stored in the `messages` table with FTS5 full-text search. Artifacts (plans, tasks, walkthroughs) are stored in `~/.superagent-r/history/<mode>/<sessionId>/`. Superagent worktrees are stored under `~/.superagent-r/worktrees/<name>`. Configuration (`model-config.json`) and logs (`superagent.log`) remain in `~/.superagent-r/`.
-  - **IMPORTANT**: The `.json` file at `~/.superagent-r/history/<mode>/<sessionId>/sess_*.json` is **NOT** a transcript storage file. It is a **0-byte placeholder** — its filePath is used only as a session key/identifier and for deriving plan/task/walkthrough file paths. **Do NOT read or write transcript data to/from the JSON file.** Always use SQLite (`loadSessionFromDb()` / `saveSessionToDb()` from `src/core/storage/historyDb.ts`) for chat transcript operations.
-- **Model Config & Credentials — JSON ONLY, NO process.env**: All provider credentials, model configurations, active presets, tier models, profiles, and system settings are stored exclusively in `~/.superagent-r/model-config.json`. There is **NO** use of `process.env` for model, provider, or settings data anywhere in production code. This is a hard rule with NO exceptions:
+- **Workspace Isolation & Database**: Session history, metadata, and cross-session search are indexed using SQLite (`~/.superagent-r/history.db` via `src/core/storage/historyDb.ts`). **SQLite is the single source of truth for chat transcripts** — messages are stored in the `messages` table with FTS5 full-text search. Artifacts (plans, tasks, walkthroughs) are stored in `~/.superagent-r/history/single/<sessionId>/`. Configuration (`model-config.json`) and logs (`superagent.log`) remain in `~/.superagent-r/`.
+  - **IMPORTANT**: The `.json` file at `~/.superagent-r/history/single/<sessionId>/sess_*.json` is **NOT** a transcript storage file. It is a **0-byte placeholder** — its filePath is used only as a session key/identifier and for deriving plan/task/walkthrough file paths. **Do NOT read or write transcript data to/from the JSON file.** Always use SQLite (`loadSessionFromDb()` / `saveSessionToDb()` from `src/core/storage/historyDb.ts`) for chat transcript operations.
+- **Model Config & Credentials — JSON ONLY, NO process.env**: All provider credentials, model configurations, active presets, model assignments, profiles, and system settings are stored exclusively in `~/.superagent-r/model-config.json`. There is **NO** use of `process.env` for model, provider, or settings data anywhere in production code. This is a hard rule with NO exceptions:
   - **Reading models**: Use helper functions from `src/core/config/providers.ts`:
-    - `getEffectiveMasterModel(mode)` — returns the primary model name for the given mode (`"multi"`, `"single"`, or `"auto"`)
-    - `getTierModel(mode, tier)` — returns a specific tier's model (`tier`: `"master"`, `"superagent"`, `"subagent"`, `"researcher"`, `"coder"`, `"reviewer"`, or any custom subagent name)
+    - `getEffectiveMasterModel(mode)` — returns the effective primary model name; `mode` accepts `"single"` or `"auto"` (both resolve to the single-agent preset)
+    - `getTierModel(mode, tier)` — returns a specific model (`tier`: `"superagent"`, `"subagent"`, `"researcher"`, `"coder"`, `"reviewer"`, or any custom subagent name)
     - `getAllTierModels(mode)` — returns a `Record<string, string>` of all tier models including subagent details
   - **Writing models**: Use helper functions from `src/core/config/providers.ts`:
     - `setTierModel(mode, tier, modelName, providerProfileId?)` — writes a specific tier's model to JSON and persists
@@ -180,8 +177,8 @@ Master Agent  (orchestrator)
 - **Interactive Prompts**: Ensure any executed shell command processes are monitored for interactive inputs (such as asking for yes/no confirmation) to alert the user rather than hanging in the background.
 - **Test Location**: Always create and place all test files inside the `tests/` directory at the project root. Do not place test files under the `src/` directory.
 - **Circular Dependency Prevention**: `toolsets.ts` and `prompts.ts` are imported by multiple tool files. Any tool file that needs to import from `toolsets.ts` or `prompts.ts` MUST use dynamic `import()` inside the `execute()` function body — never a top-level static import — to avoid circular module dependency errors.
-- **Tier Enforcement**: Do NOT add orchestration tools (e.g., `invokeSubagentTool`) to Superagent or Subagent toolsets. Each tier must only have the tools listed in `toolsets.ts` for that tier.
-- **Master Agent Planning**: The Master Agent is restricted from directly modifying codebase files and MUST delegate all feature implementation to Superagents. Therefore, the Master Agent's Implementation Plan and Task Tracking files MUST explicitly focus on spawning, monitoring, and merging Superagents (specifying their roles, git branches, and feature tasks) rather than detailing direct file edits as if it were performing them itself.
+- **Tier Enforcement (Subagent Tiers)**: Do NOT add subagent spawners or other primary-agent orchestration tools to any subagent toolset. Each subagent role must only have the tools listed for it in `subagentToolsets` in `toolsets.ts`; the primary agent is the only caller of `define_subagent`, `invoke_subagent`, `send_message`, and `manage_subagents`.
+- **Primary Agent Planning**: The primary agent owns implementation end to end: its Implementation Plan and Task Tracking files describe the actual edits, commands, and verification it will perform. It may delegate atomic research or parallel file work to ephemeral subagents when that reduces context cost, but the primary agent remains responsible for the final diff and for verifying the result.
 - **Commit, Versioning, and Changelog**: Every change, task, or completed feature must be staged and committed to the git repository. You must also bump the package version in `package.json` and document the changes in `CHANGELOG.md`.
 - **Code Limits & Architecture**: Keep all code files strictly under 1000 lines to ensure readability. Always design with a single source of truth, focus on modularity, maintainability, scalability, optimization, and strictly adhere to industry best practices.
 - **Best Practices, Maintainability, Scalability, and Modularity**: Follow industry best practices. Design codebase changes to be maintainable, scalable, and modular. Maintain separation of concerns, maximize code reuse, eliminate duplication, and document code effectively.
@@ -190,7 +187,7 @@ Master Agent  (orchestrator)
 - **Terminal Preset Names**: When creating or setting up terminal presets (e.g. via `/terminal init` or by writing to `terminal-presets.json`), preset names (keys in the JSON configuration) MUST be short, simple, lowercase, alphanumeric characters, and may use hyphens or underscores (e.g., `'dev'`, `'build'`, `'start'`, `'test'`). Emojis are strictly prohibited in preset names to ensure they are easy for users to type in the terminal when running `/terminal <preset_name>` or `/terminal preset <preset_name>`.
 - **Chrome Extension Styling (chrome-extension/)**: The sidepanel GUI in `chrome-extension/` MUST adhere strictly to a clean, premium Material-inspired Design style (similar to modern cloud consoles) with light and dark theme options. This includes using modern styling: light theme with clean cool white/grey backgrounds (#ffffff, #f0f4f9, #f8f9fa), dark theme with dark grey/charcoal backgrounds (#1e1f20, #0f0f0f, #2d2f31), clean Material blue buttons/accents (#1a73e8 or #0b57d0 in light mode, #8ab4f8 or #a8c7fa in dark mode), Outfit or Product Sans/Roboto typography for UI elements (fallback to Inter/Segoe UI), and JetBrains Mono/Roboto Mono for terminal or code outputs. Interactive elements must use soft box-shadows, modern flat styles, and generous rounded corners (typically 8px to 16px, or rounded pills for buttons) to achieve a modern, premium look.
 - **Startup Optimization & Fast-Path**: Startup time must remain sub-second. Binary checks must be cached using `systemCache.ts` (`getSystemCheckCache()` / `updateSystemCheckCache()`). Heavy native imports (e.g. `r-memory`, ONNX runtime, transformers) MUST NOT be loaded on the critical startup path; use lightweight disk package resolution (`createRequire`) and warm up ML models asynchronously in the background. Interactive startup progress UI is bypassed for one-shot prompts or when `--quick` / `-q` is provided.
-- **Project Completion Conclusion**: System prompts across all tiers and configurations MUST mandate a structured completion conclusion whenever completing a project, feature, or multi-step task. The conclusion must summarize final outcomes, key implementation highlights, verification status, and next steps before listing changed files.
+- **Project Completion Conclusion**: System prompts across every agent configuration MUST mandate a structured completion conclusion whenever completing a project, feature, or multi-step task. The conclusion must summarize final outcomes, key implementation highlights, verification status, and next steps before listing changed files.
 
 ## System Prompt Guidelines (Concept A, B, and C)
 All system prompts in the codebase (e.g., in [prompts.ts](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/src/core/prompts.ts)) must be designed and optimized using the following guidelines:
@@ -217,8 +214,8 @@ All system prompts in the codebase (e.g., in [prompts.ts](file:///d:/backup%20fr
 - Run `bun test` to verify that all unit tests pass before committing.
 - Build the project using `bun run build` to verify there are no TypeScript compilation errors.
 - **Build After Changes**: Always run `bun run build` immediately after making any changes to the source files to ensure the compiled outputs in `dist/` are up to date and there are no compilation errors.
-- After adding new tools, verify they are added to the correct tier toolset in `toolsets.ts` and not to other tiers.
-- After modifying `subagentTools.ts` or `superagentTools.ts`, check for circular dependency issues — imports of `toolsets.ts`/`prompts.ts` must be dynamic.
+- After adding new tools, verify they are added to the correct toolset in `toolsets.ts` (primary agent vs. subagent role) and not to other roles.
+- After modifying `subagentTools.ts`, check for circular dependency issues — imports of `toolsets.ts`/`prompts.ts` must be dynamic.
 
 - **Chrome debug launcher** (`scripts/chrome-debug.bat`): Windows launcher that opens Chrome with `--remote-debugging-port=9222` for extension-free CDP automation via `control_chrome_cdp`. Warns (does not kill) if Chrome is already running. **Chrome singleton limitation**: the flag is silently ignored when any Chrome window is already running from the same user-data-dir — the browser must be fully closed first. Debug port is 127.0.0.1-only.
 - **UI-DETR-1 Vision Service & Set-of-Mark (SoM) Engine** (`scripts/vision_server.py`): Local AI (RF-DETR Medium ~535MB) for vision-based UI automation via `control_chrome_vision` (port 8095) and Chrome Extension Vision panel (`/api/browser/detect-ui`). **Auto-started by the tool on demand** — spawns `python scripts/vision_server.py 8095` as a background process and polls `/health`. Fast single-pass detection for button, field, link, text, heading, etc. Service binds 127.0.0.1 only. Model weights cached automatically via HuggingFace Hub (`~/.cache/huggingface/hub/models--racineai--UI-DETR-1`). Powers Set-of-Mark perception (`perceive_page`), direct coordinate interaction (`click_id`, `type_id`), automated layout auditing (`audit_layout`), and before/after visual diff validation (`verify_visual_state`). Legacy OmniParser has been completely removed in favor of this single lightweight model.

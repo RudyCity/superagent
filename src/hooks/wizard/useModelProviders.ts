@@ -44,7 +44,6 @@ export async function handleProviderStep(
   extra: {
     presetMode: PresetMode;
     modeLabel: string;
-    isMulti: boolean;
     now: number;
     syncContextManagerModel: (modelName: string, limit: number) => void;
     getPresetOptionsList: (models: Record<string, string>) => string[];
@@ -77,7 +76,6 @@ export async function handleProviderStep(
   const {
     presetMode,
     modeLabel,
-    isMulti,
     now,
     syncContextManagerModel,
     getStep1Options,
@@ -88,55 +86,38 @@ export async function handleProviderStep(
   if (step === 2) {
     if (value === "< Back") {
       const defaultResolved = getResolvedModelWithProvider("", true);
-      const rawMaster = getTierModel("multi", "master") || "";
-      const masterModelFormatted = rawMaster ? getResolvedModelWithProvider(rawMaster, false) : `(use default: ${defaultResolved})`;
-      const rawSuperagent = getTierModel("multi", "superagent") || "";
+      const rawSuperagent = getTierModel("single", "superagent") || "";
       const superagentModelFormatted = rawSuperagent ? getResolvedModelWithProvider(rawSuperagent, false) : `(use default: ${defaultResolved})`;
-      const rawSubagent = getTierModel(isMulti ? "multi" : "single", "subagent") || "";
+      const rawSubagent = getTierModel("single", "subagent") || "";
       const subagentModelFormatted = rawSubagent ? getResolvedModelWithProvider(rawSubagent, false) : `(use default: ${defaultResolved})`;
-      const rawResearcher = getTierModel(isMulti ? "multi" : "single", "researcher") || "";
+      const rawResearcher = getTierModel("single", "researcher") || "";
       const researcherModelFormatted = rawResearcher ? getResolvedModelWithProvider(rawResearcher, false) : `(use default: ${subagentModelFormatted})`;
-      const rawCoder = getTierModel(isMulti ? "multi" : "single", "coder") || "";
+      const rawCoder = getTierModel("single", "coder") || "";
       const coderModelFormatted = rawCoder ? getResolvedModelWithProvider(rawCoder, false) : `(use default: ${subagentModelFormatted})`;
-      const rawReviewer = getTierModel(isMulti ? "multi" : "single", "reviewer") || "";
+      const rawReviewer = getTierModel("single", "reviewer") || "";
       const reviewerModelFormatted = rawReviewer ? getResolvedModelWithProvider(rawReviewer, false) : `(use default: ${subagentModelFormatted})`;
-      const rawClassifier = getTierModel(isMulti ? "multi" : "single", "classifier") || "";
+      const rawClassifier = getTierModel("single", "classifier") || "";
       const classifierModelFormatted = rawClassifier ? getResolvedModelWithProvider(rawClassifier, false) : `(use default: ${subagentModelFormatted})`;
-      const rawAdvisor = getTierModel(isMulti ? "multi" : "single", "advisor") || "";
+      const rawAdvisor = getTierModel("single", "advisor") || "";
       const advisorModelFormatted = rawAdvisor ? getResolvedModelWithProvider(rawAdvisor, false) : `(use default: ${subagentModelFormatted})`;
 
-      if (isMulti || (data.tier && data.tier !== "single")) {
+      if (data.tier && data.tier !== "single") {
         setActiveWizard({
           type: "model",
           step: 50,
           data: { ...data },
         });
-        if (isMulti) {
-          setWizardOptions([
-            `1. Master Agent (depth 0) (${masterModelFormatted})`,
-            `2. Superagent (depth 1) (${superagentModelFormatted})`,
-            `3. Subagent (depth 2) (${subagentModelFormatted})`,
-            `4. Feature: researcher (${researcherModelFormatted})`,
-            `5. Feature: coder (${coderModelFormatted})`,
-            `6. Feature: reviewer (${reviewerModelFormatted})`,
-            `7. Feature: classifier (${classifierModelFormatted})`,
-            `8. Feature: advisor (${advisorModelFormatted})`,
-            `9. All Tiers (Overwrite All)`,
-            `< Back`
-          ]);
-        } else {
-          setWizardOptions([
-            `1. Superagent (depth 1) (${superagentModelFormatted})`,
-            `2. Subagent (depth 2) (${subagentModelFormatted})`,
-            `3. Feature: researcher (${researcherModelFormatted})`,
-            `4. Feature: coder (${coderModelFormatted})`,
-            `5. Feature: reviewer (${reviewerModelFormatted})`,
-            `6. Feature: classifier (${classifierModelFormatted})`,
-            `7. Feature: advisor (${advisorModelFormatted})`,
-            `8. All Tiers (Overwrite All)`,
-            `< Back`
-          ]);
-        }
+        setWizardOptions([
+          `1. Superagent (depth 1) (${superagentModelFormatted})`,
+          `2. Subagent (depth 2) (${subagentModelFormatted})`,
+          `3. Feature: researcher (${researcherModelFormatted})`,
+          `4. Feature: coder (${coderModelFormatted})`,
+          `5. Feature: reviewer (${reviewerModelFormatted})`,
+          `6. Feature: classifier (${classifierModelFormatted})`,
+          `7. Feature: advisor (${advisorModelFormatted})`,
+          `8. All Tiers (Overwrite All)`,
+          `< Back`
+        ]);
       } else {
         setActiveWizard({
           type: "model",
@@ -203,11 +184,7 @@ export async function handleProviderStep(
       const tier = data.tier || "";
       let targetLabel = "";
       let didClear = false;
-      if (tier === "master") {
-        clearTierModel(presetMode, "master");
-        targetLabel = "Master Agent (depth 0)";
-        didClear = true;
-      } else if (tier === "superagent") {
+      if (tier === "superagent") {
         clearTierModel(presetMode, "superagent");
         targetLabel = "Superagent (depth 1)";
         didClear = true;
@@ -701,10 +678,7 @@ export async function handleProviderStep(
       } else {
         const finalModelName = `${profileName.toLowerCase()}@${modelName}`;
         
-        if (tier === "master") {
-          setTierModel(presetMode, "master", finalModelName, undefined, supportsVision);
-          targetLabel = isMulti ? "Master Agent (depth 0) Model" : "Single Agent Model";
-        } else if (tier === "superagent") {
+        if (tier === "superagent") {
           setTierModel(presetMode, "superagent", finalModelName, undefined, supportsVision);
           targetLabel = "Superagent (depth 1) Model";
         } else if (tier === "subagent") {
@@ -722,10 +696,7 @@ export async function handleProviderStep(
       const cleanModelName = modelName.includes("@") ? modelName.substring(modelName.indexOf("@") + 1) : modelName;
       const limit = getContextWindowLimit(cleanModelName);
       
-      const isSingle = !isMulti;
-      const effectiveModel = isSingle
-        ? (getEffectiveMasterModel(isMulti ? "multi" : "single") || getDefaultModel())
-        : (getEffectiveMasterModel(isMulti ? "multi" : "single") || getDefaultModel());
+      const effectiveModel = getEffectiveMasterModel("single") || getDefaultModel();
       const cleanModel = effectiveModel.includes("@") ? effectiveModel.substring(effectiveModel.indexOf("@") + 1) : effectiveModel;
       const newLimit = getContextWindowLimit(cleanModel);
       setContextLimit(newLimit);
@@ -733,24 +704,7 @@ export async function handleProviderStep(
       syncContextManagerModel(cleanModel, newLimit);
       
       let updatedList = `\n\nUpdated Models:\n`;
-      if (isMulti) {
-        const masterModel = getTierModel("multi", "master") || "(use default)";
-        const superagentModel = getTierModel("multi", "superagent") || "(use default)";
-        const subagentModel = getTierModel("multi", "subagent") || "(use default)";
-        updatedList += `  Master Agent (depth 0): ${masterModel}\n` +
-          `  Superagent (depth 1): ${superagentModel}\n` +
-          `  Subagent (depth 2): ${subagentModel}`;
-
-        const allModels = getAllTierModels("multi");
-        for (const [key, val] of Object.entries(allModels)) {
-          if (key.startsWith("subagent_") && val && val !== "(use default)") {
-            const name = key.replace("subagent_", "");
-            if (!updatedList.includes(`Subagent "${name}":`)) {
-              updatedList += `\n  Subagent "${name}": ${val}`;
-            }
-          }
-        }
-      } else {
+      {
         const singleModel = getEffectiveMasterModel("single") || "(use default)";
         const singleCfg = getTierModelConfig("single", "superagent");
         const visionTag = singleCfg?.supportsVision === true
@@ -907,10 +861,7 @@ export async function handleProviderStep(
     } else {
       const finalModelName = `${profileName.toLowerCase()}@${modelName}`;
       
-      if (tier === "master") {
-        setTierModel(presetMode, "master", finalModelName);
-        targetLabel = isMulti ? "Master Agent (depth 0) Model" : "Single Agent Model";
-      } else if (tier === "superagent") {
+      if (tier === "superagent") {
         setTierModel(presetMode, "superagent", finalModelName);
         targetLabel = "Superagent (depth 1) Model";
       } else if (tier === "subagent") {
@@ -925,10 +876,7 @@ export async function handleProviderStep(
     const cleanModelName = modelName.includes(":") ? modelName.substring(modelName.indexOf(":") + 1) : modelName;
     const limit = getContextWindowLimit(cleanModelName);
     
-    const isSingle = !isMulti;
-    const effectiveModel = isSingle
-      ? (getEffectiveMasterModel(isMulti ? "multi" : "single") || getDefaultModel())
-      : (getEffectiveMasterModel(isMulti ? "multi" : "single") || getDefaultModel());
+    const effectiveModel = getEffectiveMasterModel("single") || getDefaultModel();
     const cleanModel = effectiveModel.includes("@") ? effectiveModel.substring(effectiveModel.indexOf("@") + 1) : effectiveModel;
     const newLimit = getContextWindowLimit(cleanModel);
     setContextLimit(newLimit);
@@ -936,25 +884,8 @@ export async function handleProviderStep(
     syncContextManagerModel(cleanModel, newLimit);
     
     let updatedList = `\n\nUpdated Models:\n`;
-    if (isMulti) {
-      const masterModel = getTierModel("multi", "master") || "(use default)";
-      const superagentModel = getTierModel("multi", "superagent") || "(use default)";
-      const subagentModel = getTierModel("multi", "subagent") || "(use default)";
-      updatedList += `  Master Agent (depth 0): ${masterModel}\n` +
-        `  Superagent (depth 1): ${superagentModel}\n` +
-        `  Subagent (depth 2): ${subagentModel}`;
-
-      const allModels = getAllTierModels("multi");
-      for (const [key, val] of Object.entries(allModels)) {
-        if (key.startsWith("subagent_") && val && val !== "(use default)") {
-          const name = key.replace("subagent_", "");
-          if (!updatedList.includes(`Subagent "${name}":`)) {
-            updatedList += `\n  Subagent "${name}": ${val}`;
-          }
-        }
-      }
-    } else {
-      const singleModel = getEffectiveMasterModel(isMulti ? "multi" : "single") || getDefaultModel();
+    {
+      const singleModel = getEffectiveMasterModel("single") || getDefaultModel();
       const subagentModel = getTierModel("single", "subagent") || "(use default)";
       updatedList += `  Single Agent: ${singleModel}\n` +
         `  Subagent (depth 2): ${subagentModel}`;

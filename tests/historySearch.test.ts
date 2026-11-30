@@ -443,7 +443,7 @@ describe("historySearch", () => {
   });
 
   describe("searchHistoryTool", () => {
-    it("should detect isMultiAgent status from agentLocalStorage and call searchHistory", async () => {
+    it("always queries single-mode history instead of a retired multi flag", async () => {
       const mockSessions = [
         {
           filePath: "/path/to/session_multi.json",
@@ -461,16 +461,14 @@ describe("historySearch", () => {
         ])
       );
 
-      const mockAgent = {
-        isMultiAgent: true,
-      };
+      const mockAgent = {};
 
       const toolResult = await agentLocalStorage.run(mockAgent as any, async () => {
         return await searchHistoryTool.execute({ query: "keyword" }, process.cwd(), new AbortController().signal);
       });
 
-      // Verify listHistorySessions was called with true (multi-agent mode)
-      expect(listSpy).toHaveBeenCalledWith(true, false);
+      // Single-agent is the only mode, so history is always queried unfiltered.
+      expect(listSpy).toHaveBeenCalledWith(false, false);
       expect(toolResult).toContain("Multi Session");
     });
   });

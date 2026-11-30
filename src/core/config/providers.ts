@@ -15,10 +15,8 @@ export function getConfiguredProviders(): ConfiguredProvider[] {
   const providers = getProviders();
   const config = loadModelConfig();
 
-  const isMulti = process.argv.includes("--multi") || process.env.SUPERAGENT_MULTI === "true";
-  const mode = isMulti ? "multi" : "single";
-  const activePreset = getActivePreset<any>(mode);
-  const tierConfig = mode === "multi" ? activePreset.models.master : activePreset.models.superagent;
+  const activePreset = getActivePreset<any>("single");
+  const tierConfig = activePreset.models.superagent;
   const activeProfileId = tierConfig?.providerProfileId || "";
 
   // Return all user-configured providers, excluding unconfigured default placeholders
@@ -82,28 +80,23 @@ export function switchActiveProvider(name: string): boolean {
 
   const tierUpdate = { providerProfileId: provider.id };
 
-  // Reload latest config and patch providerProfileId fields inside active presets.
+  // Reload latest config and patch providerProfileId fields inside the active preset.
   mutateModelConfig((freshConfig) => {
-    for (const mode of ["multi", "single"] as const) {
-      const activeId = freshConfig.activePresetId?.[mode];
-      const presetsList = freshConfig.presets?.[mode] as any[] | undefined;
-      const activePreset = presetsList?.find((p) => p.id === activeId) || presetsList?.[0];
-      if (!activePreset?.models) continue;
+    const activeId = freshConfig.activePresetId?.single;
+    const presetsList = freshConfig.presets?.single as any[] | undefined;
+    const activePreset = presetsList?.find((p) => p.id === activeId) || presetsList?.[0];
+    if (!activePreset?.models) return;
 
-      if (mode === "multi" && activePreset.models.master) {
-        activePreset.models.master = { ...activePreset.models.master, ...tierUpdate };
-      }
-      if (activePreset.models.superagent) {
-        activePreset.models.superagent = { ...activePreset.models.superagent, ...tierUpdate };
-      }
-      if (activePreset.models.subagentDefault) {
-        activePreset.models.subagentDefault = { ...activePreset.models.subagentDefault, ...tierUpdate };
-      }
-      if (activePreset.models.subagentDetails) {
-        for (const key of Object.keys(activePreset.models.subagentDetails)) {
-          if (activePreset.models.subagentDetails[key]) {
-            activePreset.models.subagentDetails[key] = { ...activePreset.models.subagentDetails[key], ...tierUpdate };
-          }
+    if (activePreset.models.superagent) {
+      activePreset.models.superagent = { ...activePreset.models.superagent, ...tierUpdate };
+    }
+    if (activePreset.models.subagentDefault) {
+      activePreset.models.subagentDefault = { ...activePreset.models.subagentDefault, ...tierUpdate };
+    }
+    if (activePreset.models.subagentDetails) {
+      for (const key of Object.keys(activePreset.models.subagentDetails)) {
+        if (activePreset.models.subagentDetails[key]) {
+          activePreset.models.subagentDetails[key] = { ...activePreset.models.subagentDetails[key], ...tierUpdate };
         }
       }
     }
@@ -204,39 +197,31 @@ export function formatProviderForLog(list: ConfiguredProvider[]): string {
 
 // ─── Model Tier Helpers (JSON-only, no env var) ─────────────────────────────
 
-type ModelMode = "multi" | "single";
-
-function resolveMode(mode: ModelMode | "auto"): ModelMode {
-  if (mode === "auto") {
-    return (process.argv.includes("--multi") || process.env.SUPERAGENT_MULTI === "true") ? "multi" : "single";
-  }
-  return mode;
-}
+/**
+ * Execution mode selector retained for call-site backward compatibility with
+ * the single-agent model utilities. The multi-agent mode was retired, so
+ * "single" is the only supported value and "auto" resolves to it.
+ */
+type ModelMode = "single";
 
 /**
- * Get the effective master/primary model name from JSON config.
- * For multi mode: returns master model.
- * For single mode: returns superagent model.
+ * Get the effective primary model name from JSON config.
+ * Single-agent mode uses the superagent tier as its main model.
  * Falls back to "gpt-4o" if nothing is set.
  */
 export function getEffectiveMasterModel(mode: ModelMode | "auto" = "auto"): string {
-  const m = resolveMode(mode);
-  const preset = getActivePreset<any>(m);
-  if (m === "multi") {
-    return preset.models.master?.model || preset.models.superagent?.model || "gpt-4o";
-  }
+  const preset = getActivePreset<any>("single");
   return preset.models.superagent?.model || "gpt-4o";
 }
 
 /**
  * Get a specific tier's model configuration object from JSON config.
- * @param mode "multi" | "single" | "auto"
+ * @param mode "single" | "auto" (kept for call-site compatibility; single only)
  * @param tier Tier name
  * @returns The TierModelConfig object, or undefined if not configured
  */
 export function getTierModelConfig(mode: ModelMode | "auto", tier: string): TierModelConfig | undefined {
-  const m = resolveMode(mode);
-  const preset = getActivePreset<any>(m);
+  const preset = getActivePreset<any>("single");
   const key = tier.toLowerCase();
 
   const pick = (...configs: (any | undefined)[]): any =>
@@ -244,22 +229,18 @@ export function getTierModelConfig(mode: ModelMode | "auto", tier: string): Tier
 
   let tierConfig: any;
 
-  if (key === "master") {
-    tierConfig = m === "multi" ? preset.models.master : preset.models.superagent;
-  } else if (key === "superagent") {
+  if (key === "superagent") {
     tierConfig = preset.models.superagent;
   } else if (key === "subagent") {
     tierConfig = pick(
       preset.models.subagentDefault,
-      preset.models.superagent,
-      m === "multi" ? preset.models.master : undefined
+      preset.models.superagent
     );
   } else {
     tierConfig = pick(
       preset.models.subagentDetails?.[key],
       preset.models.subagentDefault,
-      preset.models.superagent,
-      m === "multi" ? preset.models.master : undefined
+      preset.models.superagent
     );
   }
 
@@ -268,44 +249,37 @@ export function getTierModelConfig(mode: ModelMode | "auto", tier: string): Tier
 
 /**
  * Get a specific tier's model from JSON config.
- * @param mode "multi" | "single" | "auto"
- * @param tier Tier name: "master", "superagent", "subagent", "researcher", "coder", "reviewer", or any subagent name
+ * @param mode "single" | "auto" (kept for call-site compatibility; single only)
+ * @param tier Tier name: "superagent", "subagent", "researcher", "coder", "reviewer", or any subagent name
  * @returns The model string, or "" if not set
  */
 export function getTierModel(mode: ModelMode | "auto", tier: string): string {
-  const m = resolveMode(mode);
-  const preset = getActivePreset<any>(m);
+  const preset = getActivePreset<any>("single");
   const key = tier.toLowerCase();
 
-  if (key === "master") {
-    return (m === "multi" ? preset.models.master?.model : preset.models.superagent?.model) || "";
-  }
   if (key === "superagent") {
     return preset.models.superagent?.model || "";
   }
   if (key === "subagent") {
-    // subagentDefault → superagent → master (multi only)
+    // subagentDefault → superagent
     return (
       preset.models.subagentDefault?.model ||
       preset.models.superagent?.model ||
-      (m === "multi" ? preset.models.master?.model : "") ||
       ""
     );
   }
   // Named subagent (researcher, coder, reviewer, etc.)
-  // Fallback chain: subagentDetails[name] → subagentDefault → superagent → master (multi only)
+  // Fallback chain: subagentDetails[name] → subagentDefault → superagent
   return (
     preset.models.subagentDetails?.[key]?.model ||
     preset.models.subagentDefault?.model ||
     preset.models.superagent?.model ||
-    (m === "multi" ? preset.models.master?.model : "") ||
     ""
   );
 }
 
 export function getTierModelWithProvider(mode: ModelMode | "auto", tier: string): string {
-  const m = resolveMode(mode);
-  const preset = getActivePreset<any>(m);
+  const preset = getActivePreset<any>("single");
   const key = tier.toLowerCase();
 
   // Pick the first config that has a non-empty model string
@@ -314,24 +288,20 @@ export function getTierModelWithProvider(mode: ModelMode | "auto", tier: string)
 
   let tierConfig: any;
 
-  if (key === "master") {
-    tierConfig = m === "multi" ? preset.models.master : preset.models.superagent;
-  } else if (key === "superagent") {
+  if (key === "superagent") {
     tierConfig = preset.models.superagent;
   } else if (key === "subagent") {
-    // subagentDefault → superagent → master (multi only)
+    // subagentDefault → superagent
     tierConfig = pick(
       preset.models.subagentDefault,
-      preset.models.superagent,
-      m === "multi" ? preset.models.master : undefined
+      preset.models.superagent
     );
   } else {
-    // Named subagent — fallback chain: subagentDetails[name] → subagentDefault → superagent → master (multi only)
+    // Named subagent — fallback chain: subagentDetails[name] → subagentDefault → superagent
     tierConfig = pick(
       preset.models.subagentDetails?.[key],
       preset.models.subagentDefault,
-      preset.models.superagent,
-      m === "multi" ? preset.models.master : undefined
+      preset.models.superagent
     );
   }
 
@@ -344,7 +314,7 @@ export function getTierModelWithProvider(mode: ModelMode | "auto", tier: string)
 
 /**
  * Set a specific tier's model in JSON config and persist.
- * @param mode "multi" | "single" | "auto"
+ * @param mode "single" | "auto" (kept for call-site compatibility; single only)
  * @param tier Tier name
  * @param modelName The model string to set
  * @param providerProfileId Optional provider profile ID
@@ -357,7 +327,6 @@ export function setTierModel(
   providerProfileId?: string,
   supportsVision?: boolean
 ): void {
-  const m = resolveMode(mode);
   const key = tier.toLowerCase();
 
   let parsedModel = modelName;
@@ -373,18 +342,12 @@ export function setTierModel(
   if (supportsVision !== undefined) update.supportsVision = supportsVision;
 
   mutateModelConfig((config) => {
-    const activeId = config.activePresetId?.[m];
-    const presetsList = config.presets?.[m] as any[] | undefined;
+    const activeId = config.activePresetId?.single;
+    const presetsList = config.presets?.single as any[] | undefined;
     const preset = presetsList?.find((p) => p.id === activeId) || presetsList?.[0];
     if (!preset?.models) return;
 
-    if (key === "master") {
-      if (m === "multi") {
-        preset.models.master = { ...preset.models.master, ...update };
-      } else {
-        preset.models.superagent = { ...preset.models.superagent, ...update };
-      }
-    } else if (key === "superagent") {
+    if (key === "superagent") {
       preset.models.superagent = { ...preset.models.superagent, ...update };
     } else if (key === "subagent") {
       preset.models.subagentDefault = { ...preset.models.subagentDefault, ...update };
@@ -394,15 +357,9 @@ export function setTierModel(
     }
   });
 
-  const activeSessionPreset = getActivePreset<any>(m);
+  const activeSessionPreset = getActivePreset<any>("single");
   if (activeSessionPreset?.models) {
-    if (key === "master") {
-      if (m === "multi") {
-        activeSessionPreset.models.master = { ...activeSessionPreset.models.master, ...update };
-      } else {
-        activeSessionPreset.models.superagent = { ...activeSessionPreset.models.superagent, ...update };
-      }
-    } else if (key === "superagent") {
+    if (key === "superagent") {
       activeSessionPreset.models.superagent = { ...activeSessionPreset.models.superagent, ...update };
     } else if (key === "subagent") {
       activeSessionPreset.models.subagentDefault = { ...activeSessionPreset.models.subagentDefault, ...update };
@@ -410,13 +367,13 @@ export function setTierModel(
       if (!activeSessionPreset.models.subagentDetails) activeSessionPreset.models.subagentDetails = {};
       activeSessionPreset.models.subagentDetails[key] = { ...activeSessionPreset.models.subagentDetails[key], ...update };
     }
-    setActivePreset(m, activeSessionPreset);
+    setActivePreset("single", activeSessionPreset);
   }
 }
 
 /**
  * Set ALL tiers' models at once in JSON config and persist.
- * @param mode "multi" | "single" | "auto"
+ * @param mode "single" | "auto" (kept for call-site compatibility; single only)
  * @param modelName The model string to set
  * @param providerProfileId Optional provider profile ID
  * @param supportsVision Optional boolean to indicate if model supports vision
@@ -427,8 +384,6 @@ export function setAllTierModels(
   providerProfileId?: string,
   supportsVision?: boolean
 ): void {
-  const m = resolveMode(mode);
-
   let parsedModel = modelName;
   let parsedProviderId = providerProfileId;
   if (modelName && modelName.includes("@")) {
@@ -442,14 +397,11 @@ export function setAllTierModels(
   if (supportsVision !== undefined) update.supportsVision = supportsVision;
 
   mutateModelConfig((config) => {
-    const activeId = config.activePresetId?.[m];
-    const presetsList = config.presets?.[m] as any[] | undefined;
+    const activeId = config.activePresetId?.single;
+    const presetsList = config.presets?.single as any[] | undefined;
     const preset = presetsList?.find((p) => p.id === activeId) || presetsList?.[0];
     if (!preset?.models) return;
 
-    if (m === "multi") {
-      preset.models.master = { ...preset.models.master, ...update };
-    }
     preset.models.superagent = { ...preset.models.superagent, ...update };
     preset.models.subagentDefault = { ...preset.models.subagentDefault, ...update };
     if (preset.models.subagentDetails) {
@@ -459,11 +411,8 @@ export function setAllTierModels(
     }
   });
 
-  const activeSessionPreset = getActivePreset<any>(m);
+  const activeSessionPreset = getActivePreset<any>("single");
   if (activeSessionPreset?.models) {
-    if (m === "multi") {
-      activeSessionPreset.models.master = { ...activeSessionPreset.models.master, ...update };
-    }
     activeSessionPreset.models.superagent = { ...activeSessionPreset.models.superagent, ...update };
     activeSessionPreset.models.subagentDefault = { ...activeSessionPreset.models.subagentDefault, ...update };
     if (activeSessionPreset.models.subagentDetails) {
@@ -471,7 +420,7 @@ export function setAllTierModels(
         activeSessionPreset.models.subagentDetails[key] = { ...activeSessionPreset.models.subagentDetails[key], ...update };
       }
     }
-    setActivePreset(m, activeSessionPreset);
+    setActivePreset("single", activeSessionPreset);
   }
 }
 
@@ -484,25 +433,20 @@ export function clearTierModel(mode: ModelMode | "auto", tier: string): void {
 
 /**
  * Get all tier models as a display-ready record.
- * Returns keys like: master, superagent, subagentDefault, and subagentDetails entries.
+ * Returns keys like: singleAgent, superagent, subagentDefault, and subagentDetails entries.
  */
 export function getAllTierModels(mode: ModelMode | "auto"): Record<string, string> {
-  const m = resolveMode(mode);
-  const preset = getActivePreset<any>(m);
+  const preset = getActivePreset<any>("single");
   const result: Record<string, string> = {};
 
-  if (m === "multi") {
-    result.master = getTierModelWithProvider(m, "master") || "(use default)";
-  } else {
-    result.singleAgent = getTierModelWithProvider(m, "singleAgent") || "(use default)";
-  }
-  result.superagent = getTierModelWithProvider(m, "superagent") || "(use default)";
-  result.subagentDefault = getTierModelWithProvider(m, "subagent") || "(use default)";
+  result.singleAgent = getTierModelWithProvider("single", "superagent") || "(use default)";
+  result.superagent = getTierModelWithProvider("single", "superagent") || "(use default)";
+  result.subagentDefault = getTierModelWithProvider("single", "subagent") || "(use default)";
 
   if (preset.models.subagentDetails) {
     for (const [name, cfg] of Object.entries(preset.models.subagentDetails)) {
       const c = cfg as any;
-      if (c?.model) result[`subagent_${name}`] = getTierModelWithProvider(m, name);
+      if (c?.model) result[`subagent_${name}`] = getTierModelWithProvider("single", name);
     }
   }
 

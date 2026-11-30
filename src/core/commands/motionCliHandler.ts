@@ -330,7 +330,7 @@ export async function handleMotionCliCommand(args: string[]): Promise<number> {
       const baseRevision = nonnegativeInteger(baseRevText, "--base-revision");
       const code = opt(opts, "--code");
       if (!code) throw new Error("code-card requires --code CODE_STRING");
-      const filename = opt(opts, "--file") ?? "masterAgent.ts";
+      const filename = opt(opts, "--file") ?? "superagent.ts";
       const language = opt(opts, "--lang") ?? "TypeScript";
       const { compileCodeCardLayers } = await import("../motion/code/codeCardCompiler.js");
       const project = await getMotionProject(workspace, positionals[0]);

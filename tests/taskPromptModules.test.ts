@@ -6,7 +6,7 @@ vi.mock("../src/core/tools/helpers.js", () => ({
 
 import { getSystemPrompt } from "../src/core/config/base.js";
 import {
-  MASTER_AGENT_SYSTEM_PROMPT, SUPERAGENT_SYSTEM_PROMPT, SUBAGENT_SYSTEM_PROMPTS,
+  SUBAGENT_SYSTEM_PROMPTS,
 } from "../src/core/prompts.js";
 import {
   BROWSER_TRANSPORT_RULE, BROWSER_TASK_GUIDANCE, PDF_TASK_GUIDANCE, taskPromptModules,
@@ -16,8 +16,6 @@ describe("context-sensitive SuperAgent prompt optimization", () => {
   it("keeps safe cross-domain invariants but avoids unconditional PDF overhead", () => {
     const prompts = [
       getSystemPrompt(),
-      MASTER_AGENT_SYSTEM_PROMPT,
-      SUPERAGENT_SYSTEM_PROMPT("coder", "main", "D:/project"),
       SUBAGENT_SYSTEM_PROMPTS.coder,
     ];
     for (const prompt of prompts) {
@@ -71,13 +69,8 @@ describe("context-sensitive SuperAgent prompt optimization", () => {
 
   it("preserves permission, scope, and destructive-change guards", () => {
     const base = getSystemPrompt();
-    const master = MASTER_AGENT_SYSTEM_PROMPT;
-    const superagent = SUPERAGENT_SYSTEM_PROMPT("general", "main", "D:/project");
     expect(base).toContain("NO_AUTO_COMMIT");
     expect(base).toContain("SECURITY:");
-    expect(master).toContain("User prohibition on new worktrees/branches is binding");
-    expect(superagent).toContain("SHARED_FILE_GUARD");
-    expect(superagent).toContain("WORKSPACE_LIMIT");
     expect(PDF_TASK_GUIDANCE).toContain("Read permission is not write permission");
     expect(BROWSER_TASK_GUIDANCE).toContain("never disable security");
   });

@@ -71,7 +71,7 @@ import {
   getSuperAgentVersion
 } from "./core/config.js";
 import { readChecklistTasks, ReadChecklistResult } from "./core/taskChecklist.js";
-import { subagentInstances, superagentInstances, backgroundTasks } from "./core/tools/state.js";
+import { subagentInstances, backgroundTasks } from "./core/tools/state.js";
 import { getBrowserMacros, saveBrowserMacro, deleteBrowserMacro } from "./core/config/browserMacros.js";
 import { getRMemoryClient, getRMemoryProjectId, isRmemoryActive } from "./core/rmemoryUtil.js";
 import { createMemoryRecordMetadata } from "./core/memoryRecord.js";
@@ -190,7 +190,7 @@ export async function handleServerRoute(
     resolveSession: (req: http.IncomingMessage, sessionId?: string, explicitWorkspace?: string) => any;
     resolveWorkspacePath: (req: http.IncomingMessage) => string | null;
     resolveClientMode: (req: http.IncomingMessage, body?: any, defaultMode?: any) => any;
-    createAgentForMode: (targetWorkspace: string, targetMode: "single" | "multi", targetClientMode: any) => Promise<Agent>;
+    createAgentForMode: (targetWorkspace: string, targetMode: "single", targetClientMode: any) => Promise<Agent>;
     broadcastEvent: (event: any) => void;
     sendJSON: (res: http.ServerResponse, status: number, data: any) => void;
     readBody: (req: http.IncomingMessage) => Promise<string>;
@@ -3940,12 +3940,11 @@ export async function handleServerRoute(
     const offset = offsetParam ? parseInt(offsetParam, 10) : 0;
 
     const { sessions, totalCount, hasMore } = listHistorySessionsPaginated({
-      isMulti: queryMode === "multi",
       crossSession,
       workspaceDir: workspacePath,
       limit,
       offset,
-      modeFilter: queryMode as any
+      modeFilter: queryMode === "single" ? "single" : "all"
     });
 
     sendJSON(res, 200, { success: true, sessions, totalCount, hasMore });
@@ -4165,7 +4164,7 @@ export async function handleServerRoute(
   if (pathname === "/api/init" && req.method === "POST") {
     const bodyStr = await readBody(req);
     const body = JSON.parse(bodyStr || "{}");
-    const { mode, workspace, resume, initialPrompt, sessionId: customSessionId } = body;
+    const { workspace, resume, initialPrompt, sessionId: customSessionId } = body;
 
     const targetWorkspace = workspace
       ? ((workspace.startsWith("ssh:") || workspace.startsWith("ssh://") || workspace.startsWith("chain:"))
@@ -4175,7 +4174,7 @@ export async function handleServerRoute(
     addTrustedDirectory(targetWorkspace);
     await ensureDirectoryTrusted(targetWorkspace);
 
-    const targetMode = mode === "multi" ? "multi" : "single";
+    const targetMode = "single";
     const targetClientMode = resolveClientMode(req, body, serverDefaultClientMode);
     const sessionId = customSessionId || resume || generateSessionId();
 
@@ -4795,9 +4794,6 @@ export async function handleServerRoute(
       for (const sub of subagentInstances.values()) {
         if (sub.status === "running") sub.status = "error";
       }
-      for (const superInst of superagentInstances.values()) {
-        if (superInst.status === "running") superInst.status = "terminated";
-      }
       for (const [id, pending] of pendingPermissions) {
         markCancelledTlinePermission(id, pending);
         pending.resolve(false);
@@ -4825,17 +4821,11 @@ export async function handleServerRoute(
     // Only terminate exact child agents of this chat. A shared workspace is
     // never proof of ownership: independent sessions often run in the same cwd.
     const ownedAgents = collectSessionOwnedAgents(session.agent, session.sessionId,
-      [...superagentInstances.values(), ...subagentInstances.values()]);
+      [...subagentInstances.values()]);
     for (const sub of subagentInstances.values()) {
       if (sub.status === "running" && sub.agent && ownedAgents.has(sub.agent)) {
         if (sub.agent !== session.agent) sub.agent.abort();
         sub.status = "error";
-      }
-    }
-    for (const superInst of superagentInstances.values()) {
-      if (superInst.status === "running" && superInst.agent && ownedAgents.has(superInst.agent)) {
-        if (superInst.agent !== session.agent) superInst.agent.abort();
-        superInst.status = "terminated";
       }
     }
 
@@ -4903,7 +4893,7 @@ export async function handleServerRoute(
     return true;
   }
 
-  // Fetch active subagents/superagents instances & background procs
+  // Fetch active subagents instances & background procs
   if (pathname === "/api/instances" && req.method === "GET") {
     const subagents = Array.from(subagentInstances.entries()).map(([id, inst]) => ({
       id,
@@ -4916,23 +4906,6 @@ export async function handleServerRoute(
       currentTask: inst.prompt,
       completedAt: inst.completedAt,
       // Owning chat session of this subagent; omitted until the parent agent
-      // is bound to a session (never invented, never workspace-guessed).
-      sessionId: inst.parentAgent?.sessionId || undefined
-    }));
-    const superagents = Array.from(superagentInstances.entries()).map(([id, inst]) => ({
-      id,
-      typeName: 'superagent',
-      role: inst.role || 'Superagent',
-      status: inst.status,
-      result: inst.result,
-      logs: inst.logs || [],
-      task: inst.task,
-      prompt: inst.task,
-      currentTask: inst.task,
-      branch: inst.branch,
-      worktreePath: inst.worktreePath,
-      completedAt: inst.completedAt,
-      // Owning chat session of this superagent; omitted until the parent agent
       // is bound to a session (never invented, never workspace-guessed).
       sessionId: inst.parentAgent?.sessionId || undefined
     }));
@@ -4957,100 +4930,7 @@ export async function handleServerRoute(
           logs
         };
       });
-    sendJSON(res, 200, { subagents, superagents, procs });
-    return true;
-  }
-
-  // Send message to Superagent (two-way communication)
-  if (pathname === "/api/superagents/message" && req.method === "POST") {
-    const bodyStr = await readBody(req);
-    const body = JSON.parse(bodyStr || "{}");
-    const { superagentId, message, wait } = body;
-
-    if (!superagentId || !message) {
-      sendJSON(res, 400, { error: "Both superagentId and message are required" });
-      return true;
-    }
-
-    try {
-      const { sendMessageToSuperagentTool } = await import("./core/tools/superagentTools.js");
-      const targetWorkspace = resolveWorkspacePath(req) || lastActiveWorkspace;
-      const result = await sendMessageToSuperagentTool.execute(
-        { superagentId, message, wait: wait === true },
-        targetWorkspace
-      );
-      sendJSON(res, 200, { success: true, result });
-    } catch (err: any) {
-      sendJSON(res, 500, { error: err.message || String(err) });
-    }
-    return true;
-  }
-
-  // Invoke a new Superagent
-  if (pathname === "/api/superagents/invoke" && req.method === "POST") {
-    const bodyStr = await readBody(req);
-    const body = JSON.parse(bodyStr || "{}");
-    const { role, task, branch, wait, constraints, acceptanceCriteria } = body;
-
-    if (!role || !task) {
-      sendJSON(res, 400, { error: "Both role and task are required" });
-      return true;
-    }
-
-    // resolveWorkspacePath() returns null when a supplied workspace is outside the registered
-    // roots. Never fall back to lastActiveWorkspace here: that is how a task lands in the wrong project.
-    const targetWorkspace = resolveWorkspacePath(req);
-    if (!targetWorkspace) {
-      sendJSON(res, 403, { error: "Workspace is outside the registered roots. Initialize a session for it first." });
-      return true;
-    }
-
-    // The plan gate inside invoke_superagent reads the calling agent from agentLocalStorage.
-    // Without a store the gate is skipped (treated as approved), so run inside the owning session.
-    const invokeSession = resolveSession(req);
-    if (!invokeSession) {
-      sendJSON(res, 400, { error: "No active session for this workspace. Initialize a session before invoking a Superagent." });
-      return true;
-    }
-
-    try {
-      const { invokeSuperagentTool } = await import("./core/tools/superagentTools.js");
-      const { agentLocalStorage } = await import("./core/agent.js");
-      const result = await agentLocalStorage.run(invokeSession.agent, () =>
-        invokeSuperagentTool.execute(
-          { role, task, branch, wait: wait === true, constraints, acceptanceCriteria },
-          targetWorkspace
-        )
-      );
-      sendJSON(res, 200, { success: true, result });
-    } catch (err: any) {
-      sendJSON(res, 500, { error: err.message || String(err) });
-    }
-    return true;
-  }
-
-  // Manage Superagents (kill, report, status, list, etc.)
-  if (pathname === "/api/superagents/manage" && req.method === "POST") {
-    const bodyStr = await readBody(req);
-    const body = JSON.parse(bodyStr || "{}");
-    const { action, superagentIds } = body;
-
-    if (!action) {
-      sendJSON(res, 400, { error: "Action is required" });
-      return true;
-    }
-
-    try {
-      const { manageSuperagentsTool } = await import("./core/tools/superagentTools.js");
-      const targetWorkspace = resolveWorkspacePath(req) || lastActiveWorkspace;
-      const result = await manageSuperagentsTool.execute(
-        { action, superagentIds },
-        targetWorkspace
-      );
-      sendJSON(res, 200, { success: true, result });
-    } catch (err: any) {
-      sendJSON(res, 500, { error: err.message || String(err) });
-    }
+    sendJSON(res, 200, { subagents, superagents: [], procs });
     return true;
   }
 
@@ -5541,9 +5421,8 @@ export async function handleServerRoute(
   // Helper: derive active provider profile id from active preset's main tier
   const deriveActiveProviderId = (): string => {
     try {
-      const isMulti = process.argv.includes("--multi") || process.env.SUPERAGENT_MULTI === "true";
-      const preset = getActivePreset<any>(isMulti ? "multi" : "single");
-      const tier = isMulti ? preset.models?.master : preset.models?.superagent;
+      const preset = getActivePreset<any>("single");
+      const tier = preset.models?.superagent;
       return tier?.providerProfileId || "";
     } catch { return ""; }
   };
@@ -5553,16 +5432,13 @@ export async function handleServerRoute(
     const settings = getSettings();
     const config = loadModelConfig();
     const configSingle: any[] = getPresets("single") || [];
-    const configMulti: any[] = getPresets("multi") || [];
     let cliSingle: any[] = [];
-    let cliMulti: any[] = [];
     try {
       cliSingle = getModelPresets("single") || [];
-      cliMulti = getModelPresets("multi") || [];
     } catch (e) {}
 
     syncPresetsToModelConfig();
-    const mergePresets = (configList: any[], cliList: any[], mode: "single" | "multi") => {
+    const mergePresets = (configList: any[], cliList: any[]) => {
       const map = new Map<string, any>();
       for (const p of configList) {
         if (p && (p.name || p.id)) {
@@ -5573,7 +5449,7 @@ export async function handleServerRoute(
       for (const p of cliList) {
         if (p && p.name) {
           const key = (p.id || p.name).toLowerCase();
-          const structured = convertModelPresetToJSON(p, mode);
+          const structured = convertModelPresetToJSON(p, "single");
           const existing = map.get(key) || {};
           map.set(key, {
             ...existing,
@@ -5588,17 +5464,15 @@ export async function handleServerRoute(
       return Array.from(map.values());
     };
 
-    const singlePresets = mergePresets(configSingle, cliSingle, "single");
-    const multiPresets = mergePresets(configMulti, cliMulti, "multi");
+    const singlePresets = mergePresets(configSingle, cliSingle);
     const activeSinglePresetId = getActivePresetId("single");
-    const activeMultiPresetId = getActivePresetId("multi");
     const trustedDirectories = getTrustedDirectories();
     sendJSON(res, 200, {
       settings,
       superagentVersion: getSuperAgentVersion(),
       providers: (config.providers || []).map((p: any) => ({ ...p, apiKey: maskApiKey(p.apiKey) })),    // ALL providers with masked keys
-      presets: { single: singlePresets, multi: multiPresets },
-      activePresetId: { single: activeSinglePresetId, multi: activeMultiPresetId },
+      presets: { single: singlePresets },
+      activePresetId: { single: activeSinglePresetId },
       activeProviderProfileId: deriveActiveProviderId(),
       trustedDirectories
     });
@@ -5612,8 +5486,10 @@ export async function handleServerRoute(
       const body = JSON.parse(bodyStr || "{}");
       if (body.settings) updateSettings(body.settings);
       if (body.activePresetId) {
-        if (body.activePresetId.single) applyModelPreset(body.activePresetId.single, "single", true);
-        if (body.activePresetId.multi) applyModelPreset(body.activePresetId.multi, "multi", true);
+        const activePreset = typeof body.activePresetId === "string"
+          ? body.activePresetId
+          : body.activePresetId.single;
+        if (activePreset) applyModelPreset(activePreset, "single", true);
       }
       sendJSON(res, 200, { success: true });
     } catch (err: any) {
@@ -5626,18 +5502,16 @@ export async function handleServerRoute(
   if (pathname === "/api/config/active-preset" && req.method === "POST") {
     try {
       const bodyStr = await readBody(req);
-      const { mode, presetId } = JSON.parse(bodyStr || "{}");
-      if (!mode || !presetId) {
-        sendJSON(res, 400, { error: "mode and presetId are required" });
+      const { presetId } = JSON.parse(bodyStr || "{}");
+      if (!presetId) {
+        sendJSON(res, 400, { error: "presetId is required" });
         return true;
       }
-      applyModelPreset(presetId, mode as "single" | "multi", true);
-      const config = loadModelConfig();
+      applyModelPreset(presetId, "single", true);
       sendJSON(res, 200, {
         success: true,
         activePresetId: {
-          single: getActivePresetId("single"),
-          multi: getActivePresetId("multi")
+          single: getActivePresetId("single")
         },
         activeProviderProfileId: deriveActiveProviderId()
       });
@@ -5651,12 +5525,11 @@ export async function handleServerRoute(
   if (pathname === "/api/config/preset" && req.method === "POST") {
     try {
       const bodyStr = await readBody(req);
-      const { mode, preset } = JSON.parse(bodyStr || "{}");
-      if (!mode || !preset?.name) {
-        sendJSON(res, 400, { error: "mode and preset.name are required" });
+      const { preset } = JSON.parse(bodyStr || "{}");
+      if (!preset?.name) {
+        sendJSON(res, 400, { error: "preset.name is required" });
         return true;
       }
-      const m = mode as "single" | "multi";
       const presetId = (preset.id || preset.name).toLowerCase().replace(/\s+/g, "-");
       const jsonPreset = {
         id: presetId,
@@ -5664,7 +5537,7 @@ export async function handleServerRoute(
         description: preset.description || "Custom model preset.",
         models: preset.models || {}
       };
-      savePreset(m, jsonPreset);
+      savePreset("single", jsonPreset);
       // CLI compat: convert structured models to MODEL_* flat format for model-presets.json
       try {
         const raw = preset.models || {};
@@ -5673,28 +5546,18 @@ export async function handleServerRoute(
           return tier.providerProfileId ? `${tier.providerProfileId}@${tier.model}` : tier.model;
         };
         const cliModels: Record<string, string> = {};
-        if (m === "multi") {
-          const mv = fmtTier(raw.master); if (mv) cliModels.MODEL_MULTI_MASTER = mv;
-          const sv = fmtTier(raw.superagent); if (sv) cliModels.MODEL_MULTI_SUPERAGENT = sv;
-          const dv = fmtTier(raw.subagentDefault); if (dv) cliModels.MODEL_MULTI_SUBAGENT = dv;
-          for (const [k, v] of Object.entries(raw.subagentDetails || {})) {
-            const fv = fmtTier(v); if (fv) cliModels[`MODEL_MULTI_SUBAGENT_${k.toUpperCase()}`] = fv;
-          }
-        } else {
-          const sv = fmtTier(raw.superagent); if (sv) cliModels.MODEL_SINGLE_SUPERAGENT = sv;
-          const dv = fmtTier(raw.subagentDefault); if (dv) cliModels.MODEL_SINGLE_SUBAGENT = dv;
-          for (const [k, v] of Object.entries(raw.subagentDetails || {})) {
-            const fv = fmtTier(v); if (fv) cliModels[`MODEL_SINGLE_SUBAGENT_${k.toUpperCase()}`] = fv;
-          }
+        const sv = fmtTier(raw.superagent); if (sv) cliModels.MODEL_SINGLE_SUPERAGENT = sv;
+        const dv = fmtTier(raw.subagentDefault); if (dv) cliModels.MODEL_SINGLE_SUBAGENT = dv;
+        for (const [k, v] of Object.entries(raw.subagentDetails || {})) {
+          const fv = fmtTier(v); if (fv) cliModels[`MODEL_SINGLE_SUBAGENT_${k.toUpperCase()}`] = fv;
         }
-        if (Object.keys(cliModels).length > 0) saveModelPreset(preset.name, preset.description || "", cliModels, m);
+        if (Object.keys(cliModels).length > 0) saveModelPreset(preset.name, preset.description || "", cliModels, "single");
       } catch {}
       const singlePresets = getPresets("single");
-      const multiPresets = getPresets("multi");
       sendJSON(res, 200, {
         success: true,
-        presets: { single: singlePresets, multi: multiPresets },
-        activePresetId: { single: getActivePresetId("single"), multi: getActivePresetId("multi") }
+        presets: { single: singlePresets },
+        activePresetId: { single: getActivePresetId("single") }
       });
     } catch (err: any) {
       sendJSON(res, 400, { success: false, error: err.message || String(err) });
@@ -5706,28 +5569,26 @@ export async function handleServerRoute(
   if (pathname.startsWith("/api/config/preset/") && req.method === "DELETE") {
     try {
       const parts = pathname.replace("/api/config/preset/", "").split("/");
-      const mode = parts[0] as "single" | "multi";
       const presetId = decodeURIComponent(parts[1] || "");
-      if (!mode || !presetId) {
-        sendJSON(res, 400, { error: "mode and preset id are required" });
+      if (!presetId) {
+        sendJSON(res, 400, { error: "preset id is required" });
         return true;
       }
-      deletePreset(mode, presetId);
+      deletePreset("single", presetId);
       // Resolve preset name from model-config.json for model-presets.json cleanup
       try {
         const cfg = loadModelConfig();
-        const match = (cfg.presets[mode] as any[]).find(
+        const match = (cfg.presets.single as any[]).find(
           (p) => p.id?.toLowerCase() === presetId.toLowerCase() || p.name?.toLowerCase() === presetId.toLowerCase()
         );
         const nameToDelete = match?.name || presetId;
-        deleteModelPreset(nameToDelete, mode);
+        deleteModelPreset(nameToDelete, "single");
       } catch {}
       const singlePresets = getPresets("single");
-      const multiPresets = getPresets("multi");
       sendJSON(res, 200, {
         success: true,
-        presets: { single: singlePresets, multi: multiPresets },
-        activePresetId: { single: getActivePresetId("single"), multi: getActivePresetId("multi") }
+        presets: { single: singlePresets },
+        activePresetId: { single: getActivePresetId("single") }
       });
     } catch (err: any) {
       sendJSON(res, 400, { success: false, error: err.message || String(err) });
@@ -5906,7 +5767,7 @@ export async function handleServerRoute(
   if (pathname === "/api/switch-workspace" && req.method === "POST") {
     const bodyStr = await readBody(req);
     const body = JSON.parse(bodyStr || "{}");
-    const { workspace, mode } = body;
+    const { workspace } = body;
     if (!workspace) {
       sendJSON(res, 400, { error: "workspace path is required" });
       return true;
@@ -5917,7 +5778,7 @@ export async function handleServerRoute(
     addTrustedDirectory(targetWorkspace);
     await ensureDirectoryTrusted(targetWorkspace);
 
-    const targetMode = mode === "multi" ? "multi" : "single";
+    const targetMode = "single";
     const targetClientMode = resolveClientMode(req, body, serverDefaultClientMode);
     const reqSessionId = body?.sessionId || body?.id || parsedUrl.searchParams.get("sessionId");
 

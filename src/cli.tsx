@@ -418,7 +418,6 @@ Options:
   -p, --preset <name>     Activate a model preset for this session
   --model <model_name>    Override active model for this session
   --provider <id>         Override active provider profile for this session
-  --multi                 Start in Multi Superagent master orchestrator mode
   -y, --yolo              Enable Scoped YOLO mode (auto-approve within project & 1 parent level above)
   --yolo-full             Enable Full YOLO mode (auto-approve system-wide, unrestricted)
   --mcp, --mcp-server     Start Superagent as an MCP (Model Context Protocol) server
@@ -450,7 +449,6 @@ Examples:
   superagent muse watch ./backend ./frontend
   superagent -q "explain quantum computing in simple terms"
   superagent --preset dev "explain quantum computing in simple terms"
-  superagent --multi --preset dev "build authentication module"
   superagent -ws root@192.168.1.100:/home/app
   superagent --mcp
   superagent --acp                        # start ACP stdio server for T-Line / Zed

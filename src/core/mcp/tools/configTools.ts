@@ -21,7 +21,6 @@ import {
   getActiveProviderName,
   getConfiguredProviders,
   getEffectiveMasterModel,
-  getAllTierModels,
 } from "../../config.js";
 import {
   masterPromptTokens,
@@ -103,21 +102,14 @@ export async function handleGetConfig(): Promise<McpToolResult> {
   const activeProvider = getActiveProviderName();
   const providers = getConfiguredProviders();
   const singlePreset = getActivePresetId("single");
-  const multiPreset = getActivePresetId("multi");
   const singleModel = getEffectiveMasterModel("single");
-  const multiModel = getEffectiveMasterModel("multi");
-  const tierModels = getAllTierModels("multi");
 
   const lines = [
     "=== Superagent Configuration ===",
     `Active Provider: ${activeProvider || "none"}`,
     `Configured Providers: ${providers.length > 0 ? providers.map((p: any) => p.name || p).join(", ") : "none"}`,
-    `Active Presets: Single = ${singlePreset || "default"} | Multi = ${multiPreset || "default"}`,
-    `Effective Models:`,
-    `  - Single: ${singleModel}`,
-    `  - Multi Master: ${multiModel}`,
-    `Tier Models (Multi):`,
-    ...Object.entries(tierModels).map(([tier, model]) => `  - ${tier}: ${model}`),
+    `Active Preset: ${singlePreset || "default"}`,
+    `Effective Model: ${singleModel}`,
     `\nSystem Settings:`,
     `  - Context Window Limit: ${settings.contextWindowLimit || "auto"}`,
     `  - Max Iterations: ${settings.maxIterations || "auto"}`,
@@ -130,7 +122,7 @@ export async function handleGetConfig(): Promise<McpToolResult> {
 
 export async function handleSwitchPreset(args: any): Promise<McpToolResult> {
   const presetId = String(args.presetId || args.preset || args.id || "");
-  const mode = (args.mode === "multi" ? "multi" : "single") as "multi" | "single";
+  const mode = "single";
 
   if (!presetId) {
     return { content: [{ type: "text", text: "Error: 'presetId' is required." }], isError: true };
@@ -242,10 +234,9 @@ export async function handleQueryHistory(args: any): Promise<McpToolResult> {
     const text = sessions
       .map((s: any) => {
         const dateStr = safeDate(s.lastModified);
-        const mode = s.filePath?.includes("multi") ? "multi" : "single";
         const title = (s.displayName || s.firstChat || s.preview || "(no title)").slice(0, 80);
         const msgCount = s.messageCount ?? 0;
-        return `- ID: ${s.id} | ${mode} | ${msgCount} msg | ${dateStr} | ${title}`;
+        return `- ID: ${s.id} | ${msgCount} msg | ${dateStr} | ${title}`;
       })
       .join("\n");
 
@@ -323,7 +314,7 @@ export async function handleGetTokenUsage(): Promise<McpToolResult> {
 
   const lines = [
     "=== Superagent Context & Token Analytics ===",
-    `Master Agent Tokens:`,
+    `Active Agent Tokens:`,
     `  - Total Prompt Tokens: ${masterPromptTokens.toLocaleString()}`,
     `  - Total Completion Tokens: ${masterCompletionTokens.toLocaleString()}`,
     `  - Total Combined: ${totalUsed.toLocaleString()}`,

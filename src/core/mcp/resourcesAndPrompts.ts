@@ -14,7 +14,6 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServerOptions } from "./mcpToolPolicy.js";
 import { getMcpWorkspacePath } from "./tools/workspaceContext.js";
 import {
-  superagentInstances,
   subagentInstances,
   backgroundTasks,
   masterAgentRef,
@@ -26,10 +25,7 @@ import {
   getActiveProviderName,
   getConfiguredProviders,
   getActivePresetId,
-  getEffectiveMasterModel,
-  getAllTierModels,
 } from "../config.js";
-import { loadRegistry } from "../tools/superagentRegistry.js";
 import { listSessionsFromDb, getAllPinnedKnowledgeFromDb } from "../storage/historyDb.js";
 
 /** The OAuth read grant covers generic MCP inspection, but not personal
@@ -59,7 +55,7 @@ export function getSuperagentMcpInstructions(): string {
     `2. ACTION OVER ADVICE: For executable user requests, use authorized MCP tools instead of merely giving manual steps. Batch file operations.`,
     `3. AUTONOMOUS LOOP: Complete the entire task end-to-end (Inspect -> Plan -> Act -> Verify -> Report) without unnecessary intermediate pauses.`,
     `4. INTENT-BASED DYNAMIC TOOL DISCOVERY & ROUTING: The MCP catalog initially advertises a lean, curated core set of tools. Infer the user's goal automatically and find the right tools yourself — NEVER wait for the user to name a tool:`,
-    `   a. INTENT_MAP: Translate the user's natural-language goal into a capability intent (e.g. multi-agent/code orchestration -> 'run_task'/'invoke', files -> 'read_files'/'write_files', browser/UI -> 'chrome_cdp'/'chrome_vision', ChatGPT history/tabs -> 'delegate', media/PDF/Office -> 'media'/'pdf', services/core -> 'services'/'core', projects -> 'projects').`,
+    `   a. INTENT_MAP: Translate the user's natural-language goal into a capability intent (e.g. code tasks -> 'run_task', files -> 'read_files'/'write_files', browser/UI -> 'chrome_cdp'/'chrome_vision', ChatGPT history/tabs -> 'delegate', media/PDF/Office -> 'media'/'pdf', services/core -> 'services'/'core', projects -> 'projects').`,
     `   b. SEARCH: If the needed tool is not already in the initial tool list, immediately call 'superagent_tool_search({ intent: "<user goal>" })' (or query keyword).`,
     `   c. DESCRIBE & PREFLIGHT: Inspect the schema and permission requirements via 'superagent_tool_describe({ name: "<tool_name>" })' (and 'superagent_tool_preflight' before sensitive or workspace mutations).`,
     `   d. EXECUTE: Dispatch the tool via 'superagent_tool_execute({ name: "<tool_name>", arguments: { ... } })'. Never assume a tool is missing or ask the user which tool to call without searching first.`,
@@ -122,7 +118,7 @@ export function registerResourcesAndPrompts(
         {
           uri: "superagent://status/live",
           name: "Superagent Live Status",
-          description: "Real-time process status of Superagent Master Agent, running Superagents, and background processes.",
+          description: "Real-time process status of the active Superagent, running subagents, and background processes.",
           mimeType: "application/json",
         },
         {
@@ -133,8 +129,8 @@ export function registerResourcesAndPrompts(
         },
         {
           uri: "superagent://workspace/info",
-          name: "Superagent Workspace & Worktrees",
-          description: "Current workspace path, active Git branch, and list of feature worktrees.",
+          name: "Superagent Workspace Info",
+          description: "Current workspace path and active Git branch.",
           mimeType: "application/json",
         },
         {
@@ -168,22 +164,9 @@ export function registerResourcesAndPrompts(
     switch (uri) {
       case "superagent://status/live": {
         const isMasterRunning = masterAgentRef ? (masterAgentRef.isAgentRunning?.() ?? false) : false;
-        const { resolveInstanceCurrentTask } = await import("./tools/taskResolver.js");
-        const activeSuperagents = await Promise.all(
-          [...superagentInstances.values()].map(async (i) => {
-            const res = await resolveInstanceCurrentTask({ superagentId: i.id });
-            return {
-              id: i.id,
-              role: i.role,
-              branch: i.branch,
-              status: i.status,
-              task: i.task,
-              currentTask: res.currentTask,
-              currentTaskStatus: res.currentTaskStatus,
-              progress: res.progress,
-            };
-          })
-        );
+        // The 3-tier registry is retired; the resource keeps the `superagents`
+        // key so existing clients can still parse the payload.
+        const activeSuperagents: any[] = [];
         const activeSubagents = [...subagentInstances.values()].map((s) => ({
           id: s.id,
           typeName: s.typeName,
@@ -225,13 +208,7 @@ export function registerResourcesAndPrompts(
           configuredProviders: getConfiguredProviders(),
           presets: {
             single: getActivePresetId("single") || "default",
-            multi: getActivePresetId("multi") || "default",
           },
-          effectiveModels: {
-            single: getEffectiveMasterModel("single"),
-            multi: getEffectiveMasterModel("multi"),
-          },
-          tierModels: getAllTierModels("multi"),
           settings: getSettings(),
         };
 
@@ -254,11 +231,9 @@ export function registerResourcesAndPrompts(
           branch = execSync("git rev-parse --abbrev-ref HEAD", { cwd, encoding: "utf-8", windowsHide: true }).trim();
         } catch {}
 
-        const worktrees = loadRegistry();
         const data = {
           workspacePath: cwd,
           gitBranch: branch,
-          worktrees,
         };
 
         return {
@@ -322,7 +297,7 @@ export function registerResourcesAndPrompts(
       prompts: [
         {
           name: "superagent_orchestrate",
-          description: "Template for orchestrating feature development across the 3-tier multi-agent architecture.",
+          description: "Template for planning and executing feature development with the single agent plus ephemeral subagents.",
           arguments: [
             {
               name: "feature",
@@ -400,11 +375,12 @@ export function registerResourcesAndPrompts(
         const promptText = [
           `# Feature Implementation Goal: ${feature}`,
           criteria ? `\n## Acceptance Criteria:\n${criteria}` : "",
-          `\n## Multi-Agent Execution Strategy:`,
-          `1. Use 'superagent_invoke' to spawn a dedicated Superagent in an isolated Git worktree branch.`,
-          `2. Monitor progress via 'superagent_get_process_status'.`,
-          `3. Run verification tests in worktree using 'superagent_exec_command'.`,
-          `4. Merge completed work into the main branch with 'superagent_merge'.`,
+          `\n## Execution Strategy:`,
+          `1. Use 'superagent_get_current_task' and 'superagent_get_plan_and_tasks' to establish the plan and checklist.`,
+          `2. Execute the work directly through the available tools; delegate independent atomic pieces to ephemeral subagents only when that genuinely helps.`,
+          `3. Monitor progress via 'superagent_get_process_status'.`,
+          `4. Run verification tests with 'superagent_exec_command'.`,
+          `5. Report the completed work and verification evidence.`,
         ].filter(Boolean).join("\n");
 
         return {
@@ -453,7 +429,7 @@ export function registerResourcesAndPrompts(
           `# Subagent Code Review`,
           `Target Branch: ${targetBranch}`,
           `\n## Review Instructions:`,
-          `1. Inspect changes using 'superagent_manage_worktrees' and batch related reads with 'superagent_read_files'.`,
+          `1. Inspect changes using 'superagent_exec_command' (git diff) and batch related reads with 'superagent_read_files'.`,
           `2. Verify that all changes adhere to architectural constraints and contain no regressions.`,
           `3. Run unit tests via 'superagent_exec_command' and return a structured review report.`,
         ].join("\n");
@@ -484,7 +460,7 @@ export function registerResourcesAndPrompts(
           `\n## EXECUTION PROTOCOL (TOOL_FIRST):`,
           `1. ACTION-BASED ROUTING: Use MCP tools when the requested work requires actions or fresh evidence; ordinary questions and drafting can be answered directly.`,
           `2. NEVER DELEGATE TO USER: Never tell the user to run commands, edit files, or test changes manually. Execute commands with 'superagent_exec_command'; batch reads/writes with 'superagent_read_files' and 'superagent_write_files'; use 'superagent_replace_file_content' for targeted edits. Legacy 'superagent_read_file' and 'superagent_write_file' endpoints are disabled.`,
-          `3. INTENT-BASED DYNAMIC GATEWAY DISCOVERY & ROUTING: The MCP catalog initially advertises a lean, curated core set of tools. Infer the user's goal automatically and discover the right tools yourself — NEVER wait for the user to name a tool. When a specialized tool is not in the initial catalog (e.g. Delegate Chat & History, file ops, browser automation, media/PDF tools, or multi-agent orchestration), call 'superagent_tool_search({ intent: "<user goal>" })', inspect its schema with 'superagent_tool_describe', and dispatch it with 'superagent_tool_execute'.`,
+          `3. INTENT-BASED DYNAMIC GATEWAY DISCOVERY & ROUTING: The MCP catalog initially advertises a lean, curated core set of tools. Infer the user's goal automatically and discover the right tools yourself — NEVER wait for the user to name a tool. When a specialized tool is not in the initial catalog (e.g. Delegate Chat & History, file ops, browser automation, media/PDF tools, or code task execution), call 'superagent_tool_search({ intent: "<user goal>" })', inspect its schema with 'superagent_tool_describe', and dispatch it with 'superagent_tool_execute'.`,
           `4. SAFE EXECUTION LOOP: Inspect -> Plan when needed -> Act when authorized -> Verify -> Conclude. Respect confirmation, permission and destructive-action gates; never infer consent from ambiguous replies.`,
           `5. RIGOROUS VERIFICATION: Verify the requested outcome appropriately; for coding changes, run relevant project tests and builds with authorized tools.`,
           `6. RESILIENT RECOVERY: If a tool fails, analyze the error output, adapt your parameters, and retry. Never output raw error dumps or surrender.`,

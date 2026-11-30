@@ -8,7 +8,6 @@ vi.unmock("ink");
 
 const state = vi.hoisted(() => ({
   subagentInstances: new Map(),
-  superagentInstances: new Map(),
   backgroundTasks: new Map(),
 }));
 vi.mock("../src/core/tools.js", () => ({ ...state, isTaskInWorkspace: () => true }));

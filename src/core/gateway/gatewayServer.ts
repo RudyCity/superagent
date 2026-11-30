@@ -57,9 +57,9 @@ export async function createAgentExecutor(defaultWorkspace: string) {
         ws
       );
 
-      const cfg = gatewayManager.getConfig();
-      agent.isMultiAgent = cfg.defaultMode === "multi";
-      agent.tier = cfg.defaultMode === "multi" ? "master" : "single";
+      // Legacy gateway configs may still carry defaultMode "multi"; the retired
+      // multi-agent mode now always runs as the single agent.
+      agent.tier = "single";
 
       agent
         .sendMessage(prompt)

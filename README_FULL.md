@@ -52,7 +52,6 @@ Complete workflow and limitations: [Multi-agent Chrome CDP sessions](docs/plans/
 - **🔌 MCP via Tunnel & OpenAI Secure MCP (v1.14.1)**: Expose Superagent tools through Streamable HTTP with dual tunnel provider backends: Cloudflare quick tunnels (Zero Trust) and OpenAI Secure MCP Tunnels (official `tunnel-client` for ChatGPT Connectors & OpenAI Responses API). Includes safe-tool allowlist, explicit opt-in for dangerous operations, automated preflight diagnostics, and audit logging.
 - **🗂️ MCP Independent Multi-Project Management (v1.14.0)**: Operate on multiple unrelated local repositories and standalone SSH projects through one MCP connection; Workspace Chain is optional and only needed for cross-node workflows. Register/list/inspect projects by stable ID, target supported tools with projectId, and grant identity-bound read, write, execute, git, worktree, planning, or chain capabilities. Project grants require Full YOLO locally and do not override protected configuration or path-boundary checks. Standalone SSH supports workspace inspection, command execution, batched file I/O, listing/search, and Git via a separate SSH connection per project; unsupported SSH tools fail closed rather than running locally. See [Independent MCP Projects](docs/mcp/independent-projects.md).
 - **🌐 Chrome Process Tools (v1.5.146)**: Built-in tools to list all running Chrome windows across profiles (with per-window tab lists) and close a targeted Chrome profile safely.
-- **🤖 3-Tier Multi-Agent Mode *(Experimental)***: Master Agent orchestrating isolated Superagents across parallel Git worktrees (`--multi`).
 - **🌐 Extension-Free Chrome Automation (v1.10.0)**: Drive the real Chrome browser directly over the Chrome DevTools Protocol — no extension required (`control_chrome_cdp`: navigate, snapshot/click/type by element index, `wait_for`, screenshot, PDF, cookies). Requires Chrome started with `--remote-debugging-port=9222` (see below).
 - **👁️ Vision-Based UI Automation & Set-of-Mark Perception (v1.13.30+)**: `control_chrome_vision` uses a local UI-DETR-1 AI (RF-DETR Medium ~535MB) for Set-of-Mark (SoM) visual perception (`perceive_page`), direct coordinate click/type by visual ID (`click_id`, `type_id`), automated UI layout defect auditing (`audit_layout`), and before/after visual diff validation (`verify_visual_state`). No fragile CSS selectors, shadow-DOM, or canvas barriers.
 
@@ -114,9 +113,6 @@ superagent mcp tunnel start --provider cloudflare
 # Run a task using the remote AI agent (Muse)
 superagent muse status
 superagent muse "find and refactor all deprecated functions"
-
-# Launch in Multi-Agent Orchestration mode (Experimental)
-superagent --multi
 ```
 
 ---
@@ -1005,8 +1001,8 @@ Documentation: [Phase 5 task orchestration](docs/plans/2026-10-22-autonomous-bra
             ┌──────────────────────────┼────────────┼──────────────────────────┐
             ▼                          ▼            ▼                          ▼
 ┌────────────────────────┐  ┌──────────────────┐ ┌──────────────────┐ ┌────────────────────────┐
-│  Single Agent Mode     │  │ Headless Daemon  │ │ Omnichannel      │ │  t-line Desktop Client │
-│  (Direct Execution)    │  │ & Cron Scheduler │ │ Messaging Gateway│ │  (Automatic Bridge)    │
+│  Single Agent Runtime  │  │ Headless Daemon  │ │ Omnichannel      │ │  t-line Desktop Client │
+│  (+ Ephemeral Agents)  │  │ & Cron Scheduler │ │ Messaging Gateway│ │  (Automatic Bridge)    │
 └───────────┬────────────┘  └──────────────────┘ └──────────────────┘ └────────────────────────┘
             │
  ┌──────────┼──────────────────────┐
@@ -1016,25 +1012,6 @@ Documentation: [Phase 5 task orchestration](docs/plans/2026-10-22-autonomous-bra
 │ & File │ │ (Coder/Tester/etc) │ │ (Autonomous Traj)  │
 └────────┘ └────────────────────┘ └────────────────────┘
 ```
-
-<details>
-<summary><b>View Experimental 3-Tier Multi-Agent System</b></summary>
-
-<br />
-
-When enabled via `--multi`, Superagent runs a 3-tier hierarchy:
-
-```text
-Master Agent (Orchestrator)
-  ├── Superagent A (Git Worktree 1 - Feature A)
-  │     ├── Subagent (Search & Read)
-  │     └── Subagent (Code Writer)
-  └── Superagent B (Git Worktree 2 - Feature B)
-        └── Subagent (Tester / Debugger)
-```
-</details>
-
----
 
 ## 📄 License & Author
 

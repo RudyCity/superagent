@@ -20,8 +20,8 @@ export interface WorkspaceStateOptions {
   planFilePath?: string;
   /** Current working directory of the project */
   cwd: string;
-  /** Agent tier — only inject for master/single */
-  tier: "master" | "single" | "superagent" | "subagent";
+  /** Agent tier — only inject for the primary single agent */
+  tier: "single" | "subagent";
   /** Map of active subagent instances (id → { role, typeName, status }) */
   subagentSummary?: Array<{ id: string; role: string; typeName: string; status: string }>;
 }
@@ -158,14 +158,14 @@ function getGitBranch(cwd: string): string {
  * Build the live WORKSPACE STATE context block for injection into dynamicContext.
  */
 export function buildWorkspaceStateBlock(opts: WorkspaceStateOptions): WorkspaceStateBlock {
-  // Only inject for master / single / superagent tiers (not subagents)
+  // Only inject for the primary single-agent tier (not subagents)
   if (opts.tier === "subagent") return { text: "", charCount: 0 };
 
   const parts: string[] = [];
 
   // ── Workspace identity ─────────────────────────────────────────────────────
   const gitBranch = getGitBranch(opts.cwd);
-  const tierLabel = opts.tier === "master" ? "Master Agent" : opts.tier === "single" ? "Single Agent" : "Superagent";
+  const tierLabel = opts.tier === "single" ? "Single Agent" : "Subagent";
   const branchInfo = gitBranch ? ` | git: ${gitBranch}` : "";
   parts.push(`📁 WORKSPACE: ${opts.cwd} | tier: ${tierLabel}${branchInfo}`);
 

@@ -27,24 +27,18 @@ Both `superagent mcp tunnel start` and `/mcp tunnel start`, plus their `tunnel s
 # Default interactive mode (loads settings from model-config.json)
 superagent
 
-# Launch in 3-Tier Multi-Agent Orchestration Mode
-superagent --multi
-
 # Launch in Server Bridge Mode for Desktop Client (t-line)
 superagent --server 3000 --client-mode tline
-
-# Launch in Single Agent Mode
-superagent --single
 ```
 
 | Flag | Type | Description | Default |
 |---|---|---|---|
-| `--multi` | boolean | Enables 3-tier Master $\rightarrow$ Superagent $\rightarrow$ Subagent orchestration | `false` |
-| `--single` | boolean | Direct single-agent execution without worktrees | `true` |
 | `--server [port]` | number | Starts Superagent as an IPC/WebSocket server | `3000` |
 | `--client-mode [mode]` | string | External client adapter (`tline` \| `chrome-extension`) | none |
 | `--version` / `-v` | boolean | Displays current version | - |
 | `--help` / `-h` | boolean | Displays command-line help | - |
+
+`--multi` and the `SUPERAGENT_MULTI` environment variable no longer exist. Single-agent execution is the only mode, so there is no launch switch for it; the preset CLI still accepts `--single` to target the single-agent preset (`superagent preset use <name> --single`, `superagent preset show <name> --single`).
 
 ---
 
@@ -55,7 +49,7 @@ Superagent features built-in terminal wizard commands:
 | Slash Command | Handler | Description |
 |---|---|---|
 | `/login` | `src/core/config/providers.ts` | Multi-provider credential wizard (add/switch Anthropic, Google, OpenAI, OpenRouter, Ollama) |
-| `/model` | `src/core/config/providers.ts` | Configure tier models, presets, and subagent assignments |
+| `/model` | `src/core/config/providers.ts` | Configure presets, the primary-agent model, and subagent model assignments |
 | `/settings` | `src/core/config/jsonConfig.ts` | Adjust concurrency, streaming, max iterations, and token thresholds |
 | `/clear` | `src/cli.tsx` | Reset session context window while preserving SQLite history |
 | `/compact` | `src/core/context/ContextManager.ts` | Manually trigger LLM-driven context summarization and pruning |
@@ -65,45 +59,62 @@ Superagent features built-in terminal wizard commands:
 
 ---
 
-## 3. Tier Toolset Contracts
+## 3. Toolset Contracts
 
-Tools are defined in `src/core/tools/` and mapped to agent tiers in `src/core/tools/toolsets.ts`:
+Tools are defined in `src/core/tools/` and mapped to the primary agent and subagent roles in `src/core/tools/toolsets.ts`:
 
-### Master Agent Toolset (`masterToolset`)
+### Primary Agent Toolset (`superagentToolset`)
 
-| Tool Name | Parameters | Description |
-|---|---|---|
-| `invokeSuperagentTool` | `{ featureName: string, role: string, instructions: string }` | Spawns a new Superagent in a dedicated Git worktree (`~/.superagent-r/worktrees/<featureName>`). |
-| `awaitSuperagentsTool` | `{ timeoutSeconds?: number }` | Awaits completion of running Superagents and collects their execution reports. |
-| `mergeSuperagentsTool` | `{ featureName: string, targetBranch?: string }` | Verifies and merges a completed Superagent git branch back into the main branch. |
-| `manageSuperagentsTool`| `{ action: 'list' \| 'kill' \| 'status', featureName?: string }` | Inspects status or cancels running Superagent processes. |
-| `gitWorktreeTool` | `{ action: 'list' \| 'prune' \| 'clean' }` | Inspects and cleans active git worktrees. |
-
-### Superagent Toolset (`superagentToolsets`)
+The single execution mode runs the primary agent with `superagentToolset`. Beyond shell, file, search, browser, and MCP tools, it exposes subagent lifecycle tools and explicit worktree operations:
 
 | Tool Name | Parameters | Description |
 |---|---|---|
-| `invokeSubagentTool` | `{ subagentType: string, task: string, files?: string[] }` | Spawns an ephemeral subagent (`researcher`, `coder`, `reviewer`, `tester`, `chrome-agent`). |
-| `manageSubagentsTool` | `{ action: 'list' \| 'kill', subagentId?: string }` | Monitors or terminates running ephemeral subagents. |
-| `runCommandTool` | `{ command: string, cwd?: string }` | Executes a shell command via `execa` in the isolated worktree directory. |
-| `readFileTool` | `{ filePath: string, startLine?: number, endLine?: number }` | Reads text or code file contents. |
-| `writeToFileTool` | `{ filePath: string, content: string, overwrite?: boolean }` | Creates or writes files in the worktree. |
-| `replaceFileContentTool` | `{ filePath: string, targetContent: string, replacement: string }` | Performs surgical single-block replacements. |
-| `applyPatchTool` | `{ patch: string }` | Applies unified git diff patches. |
+| `invoke_subagent` | `{ typeName: string, role: string, prompt: string, wait?: boolean, mode?: 'inline' \| 'background', timeoutMs?: number, inheritContext?: boolean, fileScope?: string[], toolset?: string, enableWriteTools?: boolean }` | Spawns an ephemeral subagent instance; with `wait: true` or `mode: 'inline'` it returns the subagent's final report. |
+| `define_subagent` | `{ name: string, description: string, systemPrompt: string, toolset?: string, baseType?: string, enableWriteTools?: boolean }` | Defines a reusable subagent type with its own prompt and toolset category. |
+| `send_message` | `{ recipientId: string, message: string, wait?: boolean }` | Sends a follow-up instruction to an active subagent and optionally waits for its report. |
+| `manage_subagents` | `{ action: 'list' \| 'status' \| 'logs' \| 'report' \| 'violations' \| 'kill' \| 'kill_all', conversationIds?: string[] }` | Lists subagent types and instances, reads status/logs/reports, or terminates subagents. |
+| `git_worktree` | `{ action: 'list' \| 'add' \| 'remove' \| 'prune', path?: string, branch?: string, force?: boolean }` | Manages explicit Git worktrees for optional isolation; worktrees are no longer provisioned automatically per agent. |
+
+### File, Shell & Search Tools
+
+The primary agent and the subagents that are granted write access share the canonical file and shell tool contracts:
+
+| Tool Name | Description |
+|---|---|
+| `read` | Reads text or code file contents, with an optional line range. |
+| `write` / `write_to_file` | Creates or overwrites files in the workspace. |
+| `edit` / `replace_file_content` | Performs surgical single-block replacements. |
+| `multi_replace_file_content` | Applies multiple block replacements in one call. |
+| `apply_patch` | Applies unified diff patches. |
+| `glob` / `grep` | Finds files by pattern and searches file contents. |
+| `run_command` / `bash` | Executes shell commands through `execa` in the session working directory. |
+
+### Subagent Toolsets (`subagentToolsets`)
+
+Subagents receive only the tools scoped to their type:
+
+| Subagent type | Focus |
+|---|---|
+| `researcher` | Read-only codebase exploration and reporting. |
+| `coder` | File writing, patching, and command execution. |
+| `reviewer` | Code review and verification reads. |
+| `software-tester` | Test execution and failure triage. |
+| `security-engineer` | Security-focused review. |
+| `chrome-agent` | Chrome/browser control; browser automation is isolated to this type. |
 
 ### Progressive Tool Schema Discovery
 
-Single Mode and Multi Mode Master/worker agents use progressive schema exposure. The authorized tool catalog remains complete inside the Agent, but the model initially receives only the canonical `list_tools` and `describe_tool` schemas.
+The primary agent and its subagents use progressive schema exposure. The authorized tool catalog remains complete inside the Agent, but the model initially receives only the canonical `list_tools` and `describe_tool` schemas.
 
 - `list_tools` searches the current Agent's authorized catalog and returns concise names/descriptions. Listing a tool does not expose its argument schema.
 - `describe_tool` returns full schemas only for names in that authorized catalog. Successfully described schemas are added to that Agent's model-visible set on the next model request.
 - Discovered schemas remain available through the recognized continuation of the current task. An independent top-level task, mode switch, changed catalog fingerprint, or Agent disposal clears discovery state.
-- The Master, Single, and Superagent tiers use this behavior. Specialized Subagents retain their existing full, role-specific toolsets.
+- The primary agent uses this behavior. Specialized Subagents retain their existing full, role-specific toolsets.
 - Discovery is not authorization. The model-visible schema list is separate from the full execution catalog, and `ToolExecutor`/permission checks remain the authority for tool execution.
 - Native tool calling and prompt/XML-based tool calling use the same model-visible schema projection. Runtime capability notices are derived from the authorized catalog so undiscovered shell/write/network tools are not incorrectly reported as disabled.
 - `get_tools` and `describe_tools` are compatibility aliases resolved by the runtime. Model calls must use the canonical schema names actually advertised: `list_tools` and `describe_tool`.
 
-The first-request schema benchmark against the current declared toolsets was approximately 7,298 to 262 estimated cl100k tokens for the 48-entry Master toolset, and 14,631 to 262 for the 67-entry Superagent toolset. These are serialized-schema estimates, not provider-billed usage; runtime eligibility filters can lower the active tool counts. See `docs/plans/2026-10-14-dynamic-tool-discovery-single-multi-plan.md` for implementation scope and verification details.
+Progressive discovery keeps the first request small: only the two discovery schemas are serialized instead of the full tool catalog. Any token figure for the full catalog is a serialized-schema estimate, not provider-billed usage, and runtime eligibility filters can lower the active tool counts. Historical measurements and implementation scope: `docs/plans/2026-10-14-dynamic-tool-discovery-single-multi-plan.md`.
 
 ---
 

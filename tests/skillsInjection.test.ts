@@ -133,19 +133,19 @@ describe("Skills Injection into Agent System Prompts", () => {
 
   });
 
-  it("should dynamically load and inject master-agent-orchestration only for the master tier", async () => {
+  it("should never inject master-agent-orchestration guidelines after the 3-tier retirement", async () => {
     const onEvent = vi.fn();
     const onPermission = vi.fn().mockResolvedValue(true);
     const onQuestion = vi.fn();
 
-    // 1. Create a Master tier agent
-    const masterAgent = new Agent(onEvent, onPermission, onQuestion);
-    masterAgent.tier = "master";
-    masterAgent.planState = "APPROVED";
+    // Single-agent is the only mode; no tier owns orchestration guidelines.
+    const agent = new Agent(onEvent, onPermission, onQuestion);
+    agent.tier = "single";
+    agent.planState = "APPROVED";
 
-    let masterPrompt = "";
+    let agentPrompt = "";
     vi.mocked(streamText).mockImplementation((options) => {
-      masterPrompt = options.system || "";
+      agentPrompt = options.system || "";
       return {
         fullStream: (async function* () {
           yield { type: "text-delta", textDelta: "Payload limit handled?" };
@@ -168,18 +168,14 @@ describe("Skills Injection into Agent System Prompts", () => {
       return "";
     });
 
-    await masterAgent.sendMessage("implement a TypeScript feature");
-    expect(masterPrompt).toContain("MASTER AGENT ORCHESTRATION GUIDELINES (master-agent-orchestration):");
-    expect(masterPrompt).toContain("MOCK_ORCHESTRATION_CONTENT");
+    await agent.sendMessage("implement a TypeScript feature");
+    expect(agentPrompt).not.toContain("MASTER AGENT ORCHESTRATION GUIDELINES (master-agent-orchestration):");
+    expect(agentPrompt).not.toContain("MOCK_ORCHESTRATION_CONTENT");
 
-    // 2. Create a Superagent tier agent
-    const superagent = new Agent(onEvent, onPermission, onQuestion);
-    superagent.tier = "superagent";
-    superagent.planState = "APPROVED";
-
-    let superagentPrompt = "";
+    // Subagent tier never receives orchestration guidelines either.
+    let subagentPrompt = "";
     vi.mocked(streamText).mockImplementation((options) => {
-      superagentPrompt = options.system || "";
+      subagentPrompt = options.system || "";
       return {
         fullStream: (async function* () {
           yield { type: "text-delta", textDelta: "Payload limit handled?" };
@@ -188,9 +184,12 @@ describe("Skills Injection into Agent System Prompts", () => {
       } as any;
     });
 
-    await superagent.sendMessage("hello");
-    expect(superagentPrompt).not.toContain("MASTER AGENT ORCHESTRATION GUIDELINES (master-agent-orchestration):");
-    expect(superagentPrompt).not.toContain("MOCK_ORCHESTRATION_CONTENT");
+    const subagent = new Agent(onEvent, onPermission, onQuestion);
+    subagent.tier = "subagent";
+    subagent.planState = "APPROVED";
+    await subagent.sendMessage("hello");
+    expect(subagentPrompt).not.toContain("MASTER AGENT ORCHESTRATION GUIDELINES (master-agent-orchestration):");
+    expect(subagentPrompt).not.toContain("MOCK_ORCHESTRATION_CONTENT");
 
     existsSpy.mockRestore();
     readSpy.mockRestore();
@@ -203,13 +202,13 @@ describe("Skill Preloading Enhancements", () => {
     vi.restoreAllMocks();
   });
 
-  it("should preload appropriate guidelines dynamically based on state and query for master tier", async () => {
+  it("should preload appropriate guidelines dynamically based on state and query for the single agent", async () => {
     const onEvent = vi.fn();
     const onPermission = vi.fn().mockResolvedValue(true);
     const onQuestion = vi.fn();
 
     const masterAgent = new Agent(onEvent, onPermission, onQuestion);
-    masterAgent.tier = "master";
+    masterAgent.tier = "single";
 
     const mandatoryKeys = [
       "karpathy-guidelines",
@@ -220,7 +219,6 @@ describe("Skill Preloading Enhancements", () => {
       "systematic-debugging",
       "verification-before-completion",
       "subagent-driven-development",
-      "master-agent-orchestration",
     ];
 
     vi.spyOn(fs, "existsSync").mockImplementation((p: any) => {
@@ -256,7 +254,7 @@ describe("Skill Preloading Enhancements", () => {
     await masterAgent.sendMessage("please debug this error");
 
     expect(capturedSystemPrompt).toContain("BEHAVIORAL CODING GUIDELINES (karpathy-guidelines):");
-    expect(capturedSystemPrompt).toContain("MASTER AGENT ORCHESTRATION GUIDELINES (master-agent-orchestration):");
+    expect(capturedSystemPrompt).not.toContain("MASTER AGENT ORCHESTRATION GUIDELINES (master-agent-orchestration):");
   });
 
   it("should cache guidelinesText and not re-read SKILL.md files on subsequent sendMessage calls", async () => {

@@ -250,17 +250,25 @@ export function importSession(filePath: string): { success: boolean; id?: string
   }
 }
 
+/**
+ * List history sessions.
+ *
+ * The first parameter is a legacy "multi-agent mode" flag. The multi-agent
+ * execution mode was retired, so it is accepted for call-site compatibility
+ * and ignored. Legacy sessions written under `~/.superagent-r/history/multi/`
+ * stay visible and resumable: the default mode filter is "all" so old sessions
+ * are listed alongside single-mode ones instead of disappearing.
+ */
 export function listHistorySessions(
-  isMulti = false,
+  _legacyIsMulti = false,
   crossSession = false,
   workspaceDir?: string,
   limit?: number,
   offset?: number,
-  modeFilter?: "single" | "multi" | "all",
+  modeFilter?: "single" | "all",
   dbScanLimit: number = 1000
 ): HistorySession[] {
   const { sessions } = listHistorySessionsPaginated({
-    isMulti,
     crossSession,
     workspaceDir,
     limit,
@@ -272,21 +280,22 @@ export function listHistorySessions(
 }
 
 export function listHistorySessionsPaginated(options: {
+  /** Legacy multi-agent flag; accepted for call-site compatibility and ignored. */
   isMulti?: boolean;
   crossSession?: boolean;
   workspaceDir?: string;
   limit?: number;
   offset?: number;
-  modeFilter?: "single" | "multi" | "all";
+  /** "single" restricts to single-mode paths; "all" (default) also includes legacy multi paths. */
+  modeFilter?: "single" | "all";
   /** Max rows scanned from SQLite before filtering. Defaults to 1000. */
   dbScanLimit?: number;
 }): { sessions: HistorySession[]; totalCount: number; hasMore: boolean } {
-  const isMulti = options.isMulti ?? false;
   const crossSession = options.crossSession ?? false;
   const workspaceDir = options.workspaceDir;
   const limit = options.limit;
   const offset = options.offset ?? 0;
-  const modeFilter = options.modeFilter ?? (isMulti ? "multi" : "single");
+  const modeFilter = options.modeFilter ?? "all";
   const dbScanLimit = options.dbScanLimit ?? 1000;
 
   const currentDir = getCurrentWorkspaceIdentifier(workspaceDir);
@@ -298,8 +307,9 @@ export function listHistorySessionsPaginated(options: {
       const normalizedPath = s.filePath.replace(/\\/g, "/");
 
       if (modeFilter !== "all") {
-        const modeIndicator = modeFilter === "multi" ? "/multi/" : "/single/";
-        if (!normalizedPath.includes(modeIndicator)) {
+        // "single" is the only mode written by the current runtime; legacy
+        // "/multi/" paths are still readable and are included by "all".
+        if (!normalizedPath.includes("/single/")) {
           continue;
         }
       }

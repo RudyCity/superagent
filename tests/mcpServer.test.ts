@@ -16,7 +16,6 @@ import { registerProject, removeProject } from "../src/core/project/projectRegis
 import { grantProjectAccess, revokeProjectAccess } from "../src/core/project/projectAccessPolicy.js";
 import { MCP_CONNECTION_PROJECT_ID } from "../src/core/project/projectAccessRequestStore.js";
 import {
-  superagentInstances,
   subagentInstances,
 } from "../src/core/tools/state.js";
 import {
@@ -35,7 +34,6 @@ describe("Superagent Complete 3-Pillar MCP Server Suite (tool registry, resource
   beforeEach(() => {
     setFullYoloMode(false);
     setYoloMode(true);
-    superagentInstances.clear();
     subagentInstances.clear();
     fs.mkdirSync(testDir, { recursive: true });
     fixtureWorkspace=testDir;
@@ -47,7 +45,6 @@ describe("Superagent Complete 3-Pillar MCP Server Suite (tool registry, resource
   afterEach(() => {
     setFullYoloMode(false);
     setYoloMode(false);
-    superagentInstances.clear();
     subagentInstances.clear();
     removeProject(testProjectId);
     try { fs.rmSync(testDir, { recursive: true, force: true }); } catch {}
@@ -657,45 +654,15 @@ describe("Superagent Complete 3-Pillar MCP Server Suite (tool registry, resource
     expect(resByWorkspace.content[0].text).toContain("[/] Implement backend API");
     expect(resByWorkspace.content[0].text).toContain("[ ] Add unit tests");
 
-    // 2. Read via superagentId from superagentInstances map
-    superagentInstances.set("test-instance-123", {
-      id: "test-instance-123",
-      role: "coder",
-      branch: "feature-x",
-      worktreePath: instanceWorktree,
-      status: "running",
-      task: "Implement feature X",
-      logs: [],
-    } as any);
-
-    const resById = await callHandler({
-      method: "tools/call",
-      params: { name: "superagent_get_plan_and_tasks", arguments: { superagentId: "test-instance-123" } },
-    });
-    expect(resById.content[0].text).toContain("Feature X Implementation Plan");
-    expect(resById.content[0].text).toContain("[x] Setup database");
-    expect(resById.content[0].text).toContain("[Instance: test-instance-123]");
-
-    // 3. Error when non-existent superagentId is passed
+    // 2. Error when non-existent superagentId is passed (the retired
+    //    superagent registry no longer resolves instance ids)
     const resNotFound = await callHandler({
       method: "tools/call",
       params: { name: "superagent_get_plan_and_tasks", arguments: { superagentId: "non-existent-agent" } },
     });
     expect(resNotFound.isError).toBe(true);
-    expect(resNotFound.content[0].text).toContain("No active or registered worktree found");
+    expect(resNotFound.content[0].text).toContain("No active agent instance found");
 
-    // 4. Update tasks via superagentId
-    const resUpdate = await callHandler({
-      method: "tools/call",
-      params: {
-        name: "superagent_update_tasks",
-        arguments: {
-          superagentId: "test-instance-123",
-          action: "get_status",
-        },
-      },
-    });
-    expect(resUpdate.content[0].text).toBeDefined();
 
     // 5. Error updating tasks with non-existent superagentId
     const resUpdateNotFound = await callHandler({
@@ -709,7 +676,7 @@ describe("Superagent Complete 3-Pillar MCP Server Suite (tool registry, resource
       },
     });
     expect(resUpdateNotFound.isError).toBe(true);
-    expect(resUpdateNotFound.content[0].text).toContain("was not found in active instances or worktree registry");
+    expect(resUpdateNotFound.content[0].text).toContain("was not found. Pass 'workspace' explicitly");
   });
 
   it("superagent_spawn_subagent is disabled and rejected on MCP server", async () => {

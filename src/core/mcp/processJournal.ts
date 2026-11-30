@@ -11,13 +11,11 @@ import path from "path";
 import { getMcpWorkspacePath } from "./tools/workspaceContext.js";
 import { getRootConfigDir } from "../config/paths.js";
 import {
-  superagentInstances,
   subagentInstances,
   backgroundTasks,
   masterAgentRef,
   getProcessActivity,
   subscribeToProcessActivity,
-  subscribeToSuperagents,
   masterPromptTokens,
   masterCompletionTokens,
   getActiveToolOutput,
@@ -212,24 +210,9 @@ export function registerCurrentProcess(mode: "single" | "multi" | "server" | "mc
 
   const update = () => {
     try {
-      const activeSuperagents = [...superagentInstances.values()].map((i) => {
-        let taskFilePath = i.historyFilePath ? i.historyFilePath.replace(/\.json$/, "_task.md") : undefined;
-        if (i.agent?.getTaskFilePath) {
-          try {
-            taskFilePath = i.agent.getTaskFilePath();
-          } catch {}
-        }
-        return {
-          id: i.id,
-          role: i.role,
-          branch: i.branch,
-          status: i.status,
-          task: i.task,
-          worktreePath: i.worktreePath,
-          historyFilePath: i.historyFilePath,
-          taskFilePath,
-        };
-      });
+      // The 3-tier registry is retired; the field stays in the journal shape so
+      // readers of older journal rows keep working, and new rows report none.
+      const activeSuperagents: any[] = [];
 
       const activeSubagents = [...subagentInstances.values()].map((s) => ({
         id: s.id,
@@ -293,7 +276,6 @@ export function registerCurrentProcess(mode: "single" | "multi" | "server" | "mc
 
   // Instant sync whenever process activity or superagents change
   subscribeToProcessActivity(() => update());
-  subscribeToSuperagents(() => update());
 
   if (!heartbeatTimer) {
     heartbeatTimer = setInterval(update, 2000);

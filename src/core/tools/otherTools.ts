@@ -17,147 +17,6 @@ function headlessOpts<T extends Record<string, any>>(opts?: T, caller = "otherTo
 export { askQuestionTool, scheduleTool } from "./interactionTools.js";
 
 
-async function syncChildTasksToMaster(childTaskPath: string, currentAgent: any) {
-  try {
-    const { getMasterAgent, notifyTasksChanged } = await import("./state.js");
-    const master = getMasterAgent();
-    if (!master || master === currentAgent) {
-      return;
-    }
-    const masterTaskPath = master.getTaskFilePath ? master.getTaskFilePath() : null;
-    if (!masterTaskPath || masterTaskPath === childTaskPath) {
-      return;
-    }
-
-    // Read child tasks
-    let childContent = "";
-    try {
-      childContent = await fs.readFile(childTaskPath, "utf-8");
-    } catch (err: any) {
-      if (err.code === "ENOENT") return;
-      throw err;
-    }
-
-    const { parseChecklistTasks } = await import("../taskChecklist.js");
-    const childTasks = parseChecklistTasks(childContent);
-
-    // Read master tasks
-    let masterContent = "";
-    try {
-      masterContent = await fs.readFile(masterTaskPath, "utf-8");
-    } catch (err: any) {
-      if (err.code === "ENOENT") return;
-      throw err;
-    }
-
-    const masterLines = masterContent.split(/\r?\n/);
-    let masterModified = false;
-
-    // Normalization helper
-    const normalize = (text: string) => {
-      return text
-        .replace(/^\[agent:\s*[^\]]+\]\s*/i, "")
-        .toLowerCase()
-        .replace(/[`'"]/g, "")
-        .replace(/\s+/g, " ")
-        .trim();
-    };
-
-    // Map of normalized child task text -> status
-    const childMap = new Map<string, string>();
-    for (const t of childTasks) {
-      childMap.set(normalize(t.text), t.status);
-    }
-
-    // Update master tasks in place (preserving lines formatting)
-    for (let i = 0; i < masterLines.length; i++) {
-      const line = masterLines[i];
-      const match =
-        line.match(/^(\s*-\s*`?\[)([xX/ ])(\]`?\s*)(.*)$/) ||
-        line.match(/^(\s*-\s*\[)([xX/ ])(\]\s*)(.*)$/);
-      if (match) {
-        const prefix = match[1];
-        const oldStatus = match[2];
-        const suffix = match[3] + match[4];
-        const taskText = match[4].trim();
-
-        const normalizedText = normalize(taskText);
-        const newStatus = childMap.get(normalizedText);
-
-        if (newStatus !== undefined && newStatus !== oldStatus.toLowerCase()) {
-          masterLines[i] = `${prefix}${newStatus}${suffix}`;
-          masterModified = true;
-        }
-      }
-    }
-
-    // Append child tasks that don't exist in master
-    const masterNormalizedSet = new Set(
-      masterLines
-        .map((line) => {
-          const match =
-            line.match(/^\s*-\s*`?\[([xX/ ])\]`?\s*(.*)$/) ||
-            line.match(/^\s*-\s*\[([xX/ ])\]\s*(.*)$/);
-          return match ? normalize(match[2].trim()) : "";
-        })
-        .filter(Boolean)
-    );
-
-    const toAppend: string[] = [];
-    for (const t of childTasks) {
-      if (!masterNormalizedSet.has(normalize(t.text))) {
-        const role = currentAgent.role ? `[agent: ${currentAgent.role}] ` : "";
-        toAppend.push(`- [${t.status}] ${role}${t.text}`);
-        masterModified = true;
-      }
-    }
-
-    if (toAppend.length > 0) {
-      let lastItemIdx = -1;
-      for (let i = masterLines.length - 1; i >= 0; i--) {
-        if (/^\s*-\s*\[.?\]/.test(masterLines[i])) {
-          lastItemIdx = i;
-          break;
-        }
-      }
-      if (lastItemIdx >= 0) {
-        masterLines.splice(lastItemIdx + 1, 0, ...toAppend);
-      } else {
-        masterLines.push(...toAppend);
-      }
-    }
-
-    // If a task with currentAgent's role prefix exists in master task list,
-    // but is NOT present in the child's checklist anymore, remove it!
-    const rolePrefix = currentAgent.role ? `[agent: ${currentAgent.role}]` : "";
-    const activeChildNormalizedSet = new Set(childTasks.map((t) => normalize(t.text)));
-
-    for (let i = masterLines.length - 1; i >= 0; i--) {
-      const line = masterLines[i];
-      const match =
-        line.match(/^\s*-\s*`?\[([xX/ ])\]`?\s*(.*)$/) ||
-        line.match(/^\s*-\s*\[([xX/ ])\]\s*(.*)$/);
-      if (match) {
-        const taskText = match[2].trim();
-        if (rolePrefix && taskText.startsWith(rolePrefix)) {
-          const contentWithoutPrefix = taskText.slice(rolePrefix.length).trim();
-          if (!activeChildNormalizedSet.has(normalize(contentWithoutPrefix))) {
-            masterLines.splice(i, 1);
-            masterModified = true;
-          }
-        }
-      }
-    }
-
-    if (masterModified) {
-      await fs.writeFile(masterTaskPath, masterLines.join("\n"), "utf-8");
-      notifyTasksChanged();
-    }
-  } catch (err) {
-    console.error(`[SYNC] Failed to synchronize tasks to master:`, err);
-  }
-}
-
 export const gitActionTool: Tool = {
   name: "git_action",
   description: "Execute a structured Git action (status, log, diff, commit, add, restore, clean).",
@@ -610,7 +469,7 @@ export const searchHistoryTool: Tool = {
     try {
       const { agentLocalStorage } = await import("../agent.js");
       const currentAgent = agentLocalStorage.getStore();
-      const isMulti = currentAgent?.isMultiAgent || false;
+      const isMulti = false;
       const { searchHistory } = await import("../historySearch.js");
       
       const debugLogs: string[] = [];
@@ -1119,7 +978,6 @@ export const manageTasksTool: Tool = {
         updatedContent += newTaskLine + "\n";
 
         await fs.writeFile(taskPath, updatedContent, "utf-8");
-        await syncChildTasksToMaster(taskPath, currentAgent);
         return `Successfully added task: "${text.trim()}"`;
       }
 
@@ -1153,7 +1011,6 @@ export const manageTasksTool: Tool = {
         }
 
         await fs.writeFile(taskPath, updatedContent, "utf-8");
-        await syncChildTasksToMaster(taskPath, currentAgent);
         const joinedTexts = trimmedTexts.map(t => `"${t}"`).join(", ");
         return `Successfully added tasks: ${joinedTexts}`;
       }
@@ -1217,7 +1074,6 @@ export const manageTasksTool: Tool = {
         }
 
         await fs.writeFile(taskPath, lines.join("\n"), "utf-8");
-        await syncChildTasksToMaster(taskPath, currentAgent);
         const joinedIndices = uniqueIndices.join(", ");
         const joinedTexts = updatedTaskTexts.join(", ");
         return `Successfully updated task${uniqueIndices.length > 1 ? "s" : ""} ${joinedIndices} to [${status}]: ${joinedTexts}`;
@@ -1266,7 +1122,6 @@ export const manageTasksTool: Tool = {
         }
         
         await fs.writeFile(taskPath, lines.join("\n"), "utf-8");
-        await syncChildTasksToMaster(taskPath, currentAgent);
         const joinedIndices = uniqueIndices.join(", ");
         const joinedTexts = uniqueIndices.map(idx => `"${tasks[idx - 1].text}"`).join(", ");
         return `Successfully removed task${uniqueIndices.length > 1 ? "s" : ""} ${joinedIndices}: ${joinedTexts}`;
@@ -1276,54 +1131,6 @@ export const manageTasksTool: Tool = {
     } catch (err: any) {
       return `Error managing tasks: ${err.message}`;
     }
-  }
-};
-
-export const listPeerSuperagentsTool: Tool = {
-  name: "list_peer_superagents",
-  description: "List all other active and completed Superagents running in parallel, including their roles, branches, tasks, and session IDs.",
-  parameters: {
-    type: "object",
-    properties: {},
-    required: [],
-  },
-  async execute(args, cwd, signal) {
-    const { superagentInstances } = await import("./state.js");
-    const { agentLocalStorage } = await import("../agent.js");
-    const currentAgent = agentLocalStorage.getStore();
-
-    const peers = [...superagentInstances.entries()].filter(([id, inst]) => {
-      if (currentAgent && inst.agent === currentAgent) {
-        return false;
-      }
-      return true;
-    });
-
-    if (peers.length === 0) {
-      return "No other active or completed Superagents found in this session.";
-    }
-
-    let report = "### Active and Completed Peer Superagents:\n\n";
-    for (const [id, inst] of peers) {
-      const planFile = inst.historyFilePath ? inst.historyFilePath.replace(/\.json$/, "_implementation_plan.md") : "";
-      const taskFile = inst.historyFilePath ? inst.historyFilePath.replace(/\.json$/, "_task.md") : "";
-
-      report += `- **Session ID**: ${id}\n`;
-      report += `  - **Role**: ${inst.role}\n`;
-      report += `  - **Branch**: ${inst.branch}\n`;
-      report += `  - **Status**: ${inst.status}\n`;
-      report += `  - **Task**: "${inst.task}"\n`;
-      report += `  - **Worktree**: ${inst.worktreePath}\n`;
-      if (planFile) {
-        report += `  - **Plan File**: ${planFile}\n`;
-      }
-      if (taskFile) {
-        report += `  - **Task File**: ${taskFile}\n`;
-      }
-      report += "\n";
-    }
-
-    return report.trim();
   }
 };
 
@@ -1350,10 +1157,6 @@ export const managePlanTool: Tool = {
         type: "string",
         description: "The replacement text for targetContent (used with action 'edit')",
       },
-      sessionId: {
-        type: "string",
-        description: "Optional session ID of another agent to manage implementation plan for (multi-agent mode)",
-      },
     },
     required: ["action"],
   },
@@ -1367,7 +1170,6 @@ export const managePlanTool: Tool = {
     const planContentInput = (args?.planContent ?? args?.plan_content ?? args?.content ?? args?.PlanContent ?? args?.text) as string | undefined;
     const targetContent = (args?.targetContent ?? args?.TargetContent ?? args?.target_content ?? args?.oldString ?? args?.old_string ?? args?.oldText ?? args?.old_text ?? args?.target ?? args?.search) as string | undefined;
     const replacementContent = (args?.replacementContent ?? args?.ReplacementContent ?? args?.replacement_content ?? args?.newString ?? args?.new_string ?? args?.newText ?? args?.new_text ?? args?.replacement ?? args?.replace) as string | undefined;
-    const sessionId = args?.sessionId as string | undefined;
 
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
@@ -1375,17 +1177,8 @@ export const managePlanTool: Tool = {
     let planPath: string;
     let taskPath: string;
 
-    if (sessionId) {
-      const { getRootConfigDir } = await import("../config.js");
-      const sessionDir = path.join(getRootConfigDir(), "history", "multi", sessionId);
-      planPath = path.join(sessionDir, `${sessionId}_implementation_plan.md`);
-      taskPath = path.join(sessionDir, `${sessionId}_task.md`);
-    } else {
-      planPath = currentAgent ? currentAgent.getPlanFilePath() : path.resolve(cwd, "implementation_plan.md");
-      taskPath = currentAgent ? currentAgent.getTaskFilePath() : path.resolve(cwd, "task.md");
-    }
-
-    const tier = currentAgent ? currentAgent.tier : "superagent";
+    planPath = currentAgent ? currentAgent.getPlanFilePath() : path.resolve(cwd, "implementation_plan.md");
+    taskPath = currentAgent ? currentAgent.getTaskFilePath() : path.resolve(cwd, "task.md");
 
     // Validation function
     const validatePlan = (content: string): { missing: string[]; content: string } => {
@@ -1402,15 +1195,6 @@ export const managePlanTool: Tool = {
       if (!hasAutomatedTests) missing.push("Automated Tests sub-section ('### Automated Tests')");
       if (!hasManualVerification) missing.push("Manual Verification sub-section ('### Manual Verification')");
 
-      if (tier === "master") {
-        const hasSuperagentOrDelegate = /superagent|spawning|delegate|worktree/i.test(content);
-        if (!hasSuperagentOrDelegate) {
-          // Auto-inject delegation context instead of rejecting
-          const delegationNote = "\n\n> **Note**: This plan will be executed by spawning Superagents in isolated git worktrees for parallel feature development.";
-          content = content + delegationNote;
-          console.log("[INFO] Auto-injected delegation context into implementation plan");
-        }
-      }
       return { missing, content };
     };
 
@@ -1427,48 +1211,11 @@ export const managePlanTool: Tool = {
       return tasks;
     };
 
-    // Auto-inject missing Master Agent tasks
-    const injectMasterAgentTasks = (tasks: string[]): string[] => {
-      const combinedText = tasks.join("\n").toLowerCase();
-      const hasSpawn = /spawn|invoke|create.*superagent|start.*superagent/i.test(combinedText);
-      const hasMonitor = /monitor|await|wait|track|check.*status/i.test(combinedText);
-      const hasMerge = /merge|combine|integrate.*superagent/i.test(combinedText);
-      const hasConclusion = /conclusion|summary|walkthrough|final report|verify.*merged/i.test(combinedText);
-
-      const injected: string[] = [...tasks];
-
-      if (!hasSpawn) {
-        injected.unshift("Spawn Superagents for parallel task execution");
-      }
-      if (!hasMonitor) {
-        injected.push("Monitor Superagent progress and await completion");
-      }
-      if (!hasMerge) {
-        injected.push("Merge Superagent branches into main codebase");
-      }
-      if (!hasConclusion) {
-        injected.push("Validate merged changes and provide project completion conclusion");
-      }
-
-      return injected;
-    };
-
     // Task merging and writing function
     const syncTasks = async (planText: string): Promise<string> => {
       let newTasks = parseTasksFromContent(planText);
       if (newTasks.length === 0) {
         return "No checklist tasks found in the implementation plan. Tasks should be formatted as '- [ ] task description'.";
-      }
-
-      // If Master Agent, auto-inject missing orchestration tasks
-      let injectedCount = 0;
-      if (tier === "master") {
-        const originalCount = newTasks.length;
-        newTasks = injectMasterAgentTasks(newTasks);
-        injectedCount = newTasks.length - originalCount;
-        if (injectedCount > 0) {
-          console.log(`[INFO] Auto-injected ${injectedCount} missing Master Agent task(s): spawn, monitor, merge`);
-        }
       }
 
       // Read existing tasks if any
@@ -1505,9 +1252,6 @@ export const managePlanTool: Tool = {
       await fs.mkdir(path.dirname(taskPath), { recursive: true });
       await fs.writeFile(taskPath, taskLines, "utf-8");
 
-      if (injectedCount > 0) {
-        return `Successfully synchronized ${mergedTasks.length} tasks to ${taskPath}. Auto-injected ${injectedCount} missing Master Agent task(s).`;
-      }
       return `Successfully synchronized ${mergedTasks.length} tasks to ${taskPath}.`;
     };
 
@@ -1688,12 +1432,9 @@ export const getSkillsTool: Tool = {
   async execute(args, cwd, signal) {
     try {
       const { getInstalledSkills, filterSkillsByMode } = await import("../config.js");
-      const { agentLocalStorage } = await import("../agent.js");
-      const currentAgent = agentLocalStorage.getStore();
-      const isMultiAgent = currentAgent ? Boolean(currentAgent.isMultiAgent && currentAgent.tier !== "single") : false;
 
       const allSkills = getInstalledSkills();
-      const skills = filterSkillsByMode(allSkills, isMultiAgent);
+      const skills = filterSkillsByMode(allSkills, false);
       const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : undefined;
 
       let filtered = skills;
@@ -1793,33 +1534,6 @@ export const getSkillsTool: Tool = {
       }
 
       let output = "Installed Skills:\n";
-      if (!query && isMultiAgent) {
-        const multiSkills = filtered.filter((s) => s.mode === "multi");
-        const generalSkills = filtered.filter((s) => s.mode !== "multi");
-
-        if (multiSkills.length > 0) {
-          output += "\nMulti-Agent Orchestration Skills:\n";
-          for (const s of multiSkills) {
-            const author = s.author || "local";
-            output += `- name: ${s.name}\n`;
-            output += `  author: ${author}\n`;
-            output += `  description: ${s.description}\n`;
-            output += `  path: ${s.path}\n\n`;
-          }
-        }
-
-        if (generalSkills.length > 0) {
-          output += "\nGeneral & Development Skills:\n";
-          for (const s of generalSkills) {
-            const author = s.author || "local";
-            output += `- name: ${s.name}\n`;
-            output += `  author: ${author}\n`;
-            output += `  description: ${s.description}\n`;
-            output += `  path: ${s.path}\n\n`;
-          }
-        }
-        return output.trim();
-      }
 
       for (const s of filtered) {
         const author = s.author || "local";
@@ -1880,9 +1594,6 @@ export const useSkillTool: Tool = {
   async execute(args, cwd, signal) {
     try {
       const { getInstalledSkills, isMultiModeSkill } = await import("../config.js");
-      const { agentLocalStorage } = await import("../agent.js");
-      const currentAgent = agentLocalStorage.getStore();
-      const isMultiAgent = currentAgent ? Boolean(currentAgent.isMultiAgent && currentAgent.tier !== "single") : false;
 
       const skills = getInstalledSkills();
       const skillName = typeof args.skillName === "string" ? args.skillName.trim() : undefined;
@@ -1920,13 +1631,13 @@ export const useSkillTool: Tool = {
       }
 
       if (!foundSkill) {
-        const availableSkills = skills.filter(s => isMultiAgent || !isMultiModeSkill(s));
+        const availableSkills = skills.filter(s => !isMultiModeSkill(s));
         const availableNames = availableSkills.map(s => `"${s.name}"`).join(", ");
         return `Error: Skill "${skillName || skillPath}" not found. Available skills: ${availableNames}`;
       }
 
-      if (!isMultiAgent && isMultiModeSkill(foundSkill)) {
-        return `Error: Skill "${foundSkill.name}" is a multi-agent orchestration skill and is not available in single-agent mode. To use multi-agent skills, start Superagent in multi-agent mode (--multi) or use single-agent skills such as "single-agent-cognitive-scaleup" or "systematic-debugging".`;
+      if (isMultiModeSkill(foundSkill)) {
+        return `Error: Skill "${foundSkill.name}" is a multi-agent orchestration skill and is not available in single-agent mode. Use single-agent skills such as "single-agent-cognitive-scaleup" or "systematic-debugging".`;
       }
 
       if (!tryStatSync(foundSkill.path)) {

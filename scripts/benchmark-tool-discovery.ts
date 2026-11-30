@@ -1,13 +1,12 @@
 import { TokenTracker } from "../src/core/context/TokenTracker.js";
-import { masterToolset, superagentToolset } from "../src/core/tools/toolsets.js";
+import { superagentToolset } from "../src/core/tools/toolsets.js";
 
 const discoveryNames = new Set(["list_tools", "describe_tool"]);
 const catalogs = [
-  { tier: "master", tools: masterToolset },
   { tier: "single/superagent", tools: superagentToolset },
 ];
 
-function serializeTools(tools: typeof masterToolset): string {
+function serializeTools(tools: typeof superagentToolset): string {
   return JSON.stringify(tools.map(({ name, description, parameters }) => ({
     name,
     description,

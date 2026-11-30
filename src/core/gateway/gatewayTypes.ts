@@ -54,7 +54,8 @@ export interface SlackChannelConfig {
 
 export interface GatewayConfig {
   enabled: boolean;
-  defaultMode: "single" | "multi";
+  /** Execution mode. Multi-agent was retired; legacy configs with "multi" are read as "single". */
+  defaultMode: "single";
   defaultWorkspace: string;
   channels: {
     webhook: WebhookChannelConfig;

@@ -112,35 +112,6 @@ We must spawn a Superagent.
       });
     });
 
-    it("should auto-inject missing superagent tasks for master agent when task checklist has no superagent context", async () => {
-      const mockAgent = {
-        tier: "master",
-        getPlanFilePath: () => customPlanPath,
-        getTaskFilePath: () => customTaskPath,
-        planState: "IDLE",
-      } as any;
-
-      await agentLocalStorage.run(mockAgent, async () => {
-        const planWithDirectTasksOnly = `# Goal Description
-
-## Proposed Changes
-We will delegate features to sub-worktrees.
-- [ ] direct edit task
-- [ ] run some command
-- [ ] check results
-
-## Verification Plan
-### Automated Tests
-- npm test
-### Manual Verification
-- Manual verification
-`;
-        const result = await managePlanTool.execute({ action: "create", planContent: planWithDirectTasksOnly }, tempDir);
-        // Should succeed and auto-inject missing tasks instead of failing
-        expect(result).toContain("Successfully");
-        expect(result).toContain("Auto-injected");
-      });
-    });
   });
 
   describe("create action", () => {

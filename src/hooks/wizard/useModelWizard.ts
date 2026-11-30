@@ -73,10 +73,9 @@ export function useModelWizard(ctx: ModelWizardContext) {
 
   const handleModelWizard = useCallback(async (value: string, step: number, data: Record<string, string>) => {
     const now = Date.now();
-    const isMulti = agentRef?.current?.isMultiAgent ?? false;
 
-    const presetMode: PresetMode = isMulti ? "multi" : "single";
-    const modeLabel = isMulti ? "Multi-Agent" : "Single-Agent";
+    const presetMode: PresetMode = "single";
+    const modeLabel = "Single-Agent";
 
     /**
      * Sync the agent's ContextManager with the newly selected model.
@@ -93,28 +92,16 @@ export function useModelWizard(ctx: ModelWizardContext) {
     };
 
     const getStep1Options = (): string[] => {
-      if (isMulti) {
-        return [
-          `1. Load/Apply Model Preset [${modeLabel}]`,
-          `2. List Model Presets [${modeLabel}]`,
-          `3. Create Model Preset [${modeLabel}]`,
-          `4. Edit Model Preset [${modeLabel}]`,
-          `5. Delete Model Preset [${modeLabel}]`,
-          `6. Configure Agent Tier Models`,
-          "< Back"
-        ];
-      } else {
-        return [
-          `1. Load/Apply Model Preset [${modeLabel}]`,
-          `2. List Model Presets [${modeLabel}]`,
-          `3. Create Model Preset [${modeLabel}]`,
-          `4. Edit Model Preset [${modeLabel}]`,
-          `5. Delete Model Preset [${modeLabel}]`,
-          `6. Configure Single Agent Model`,
-          `7. Configure Subagent Models`,
-          "< Back"
-        ];
-      }
+      return [
+        `1. Load/Apply Model Preset [${modeLabel}]`,
+        `2. List Model Presets [${modeLabel}]`,
+        `3. Create Model Preset [${modeLabel}]`,
+        `4. Edit Model Preset [${modeLabel}]`,
+        `5. Delete Model Preset [${modeLabel}]`,
+        `6. Configure Single Agent Model`,
+        `7. Configure Subagent Models`,
+        "< Back"
+      ];
     };
 
     const getProfilePickerOptions = (providerType: string): string[] => {
@@ -132,40 +119,23 @@ export function useModelWizard(ctx: ModelWizardContext) {
 
     const getPresetOptionsList = (models: Record<string, string>): string[] => {
       const formatVal = (val?: string) => val ? val : "(not set)";
-      if (isMulti) {
-        return [
-          `1. Master Agent (depth 0) (${formatVal(models.MODEL_MULTI_MASTER)})`,
-          `2. Superagent (depth 1) (${formatVal(models.MODEL_MULTI_SUPERAGENT)})`,
-          `3. Subagent (depth 2) (${formatVal(models.MODEL_MULTI_SUBAGENT)})`,
-          `4. Feature: researcher (${formatVal(models.MODEL_MULTI_SUBAGENT_RESEARCHER)})`,
-          `5. Feature: coder (${formatVal(models.MODEL_MULTI_SUBAGENT_CODER)})`,
-          `6. Feature: reviewer (${formatVal(models.MODEL_MULTI_SUBAGENT_REVIEWER)})`,
-          `7. Feature: classifier (${formatVal(models.MODEL_MULTI_SUBAGENT_CLASSIFIER)})`,
-          `8. Feature: advisor (${formatVal(models.MODEL_MULTI_SUBAGENT_ADVISOR)})`,
-          "9. Save Preset & Exit",
-          "10. Cancel & Exit",
-          "< Back"
-        ];
-      } else {
-        return [
-          `1. Single Agent Model (${formatVal(models.MODEL_SINGLE_SUPERAGENT || models.MODEL_SINGLE || models.MODEL)})`,
-          `2. Subagent (depth 2) (${formatVal(models.MODEL_SINGLE_SUBAGENT)})`,
-          `3. Feature: researcher (${formatVal(models.MODEL_SINGLE_SUBAGENT_RESEARCHER)})`,
-          `4. Feature: coder (${formatVal(models.MODEL_SINGLE_SUBAGENT_CODER)})`,
-          `5. Feature: reviewer (${formatVal(models.MODEL_SINGLE_SUBAGENT_REVIEWER)})`,
-          `6. Feature: classifier (${formatVal(models.MODEL_SINGLE_SUBAGENT_CLASSIFIER)})`,
-          `7. Feature: advisor (${formatVal(models.MODEL_SINGLE_SUBAGENT_ADVISOR)})`,
-          "8. Save Preset & Exit",
-          "9. Cancel & Exit",
-          "< Back"
-        ];
-      }
+      return [
+        `1. Single Agent Model (${formatVal(models.MODEL_SINGLE_SUPERAGENT || models.MODEL_SINGLE || models.MODEL)})`,
+        `2. Subagent (depth 2) (${formatVal(models.MODEL_SINGLE_SUBAGENT)})`,
+        `3. Feature: researcher (${formatVal(models.MODEL_SINGLE_SUBAGENT_RESEARCHER)})`,
+        `4. Feature: coder (${formatVal(models.MODEL_SINGLE_SUBAGENT_CODER)})`,
+        `5. Feature: reviewer (${formatVal(models.MODEL_SINGLE_SUBAGENT_REVIEWER)})`,
+        `6. Feature: classifier (${formatVal(models.MODEL_SINGLE_SUBAGENT_CLASSIFIER)})`,
+        `7. Feature: advisor (${formatVal(models.MODEL_SINGLE_SUBAGENT_ADVISOR)})`,
+        "8. Save Preset & Exit",
+        "9. Cancel & Exit",
+        "< Back"
+      ];
     };
 
     const isPresetHandled = await handlePresetStep(step, value, data, ctx, {
       presetMode,
       modeLabel,
-      isMulti,
       now,
       syncContextManagerModel,
       getPresetOptionsList,
@@ -280,57 +250,19 @@ export function useModelWizard(ctx: ModelWizardContext) {
         return;
       }
 
-      if ((choice.includes("configure") && !choice.includes("subagent")) || choice === "6. configure agent tier models" || choice === "6. configure single agent model") {
-        if (isMulti) {
-          const defaultResolved = getResolvedModelWithProvider("", true);
-          const rawMaster = getTierModel("multi", "master") || "";
-          const masterModelFormatted = rawMaster ? getResolvedModelWithProvider(rawMaster, false) : `(use default: ${defaultResolved})`;
-          const rawSuperagent = getTierModel("multi", "superagent") || "";
-          const superagentModelFormatted = rawSuperagent ? getResolvedModelWithProvider(rawSuperagent, false) : `(use default: ${defaultResolved})`;
-          const rawSubagent = getTierModel("multi", "subagent") || "";
-          const subagentModelFormatted = rawSubagent ? getResolvedModelWithProvider(rawSubagent, false) : `(use default: ${defaultResolved})`;
-          const rawResearcher = getTierModel("multi", "researcher") || "";
-          const researcherModelFormatted = rawResearcher ? getResolvedModelWithProvider(rawResearcher, false) : `(use default: ${subagentModelFormatted})`;
-          const rawCoder = getTierModel("multi", "coder") || "";
-          const coderModelFormatted = rawCoder ? getResolvedModelWithProvider(rawCoder, false) : `(use default: ${subagentModelFormatted})`;
-          const rawReviewer = getTierModel("multi", "reviewer") || "";
-          const reviewerModelFormatted = rawReviewer ? getResolvedModelWithProvider(rawReviewer, false) : `(use default: ${subagentModelFormatted})`;
-          const rawClassifier = getTierModel("multi", "classifier") || "";
-          const classifierModelFormatted = rawClassifier ? getResolvedModelWithProvider(rawClassifier, false) : `(use default: ${subagentModelFormatted})`;
-          const rawAdvisor = getTierModel("multi", "advisor") || "";
-          const advisorModelFormatted = rawAdvisor ? getResolvedModelWithProvider(rawAdvisor, false) : `(use default: ${subagentModelFormatted})`;
-
-          setActiveWizard({
-            type: "model",
-            step: 50,
-            data: {},
-          });
-          setWizardOptions([
-            `1. Master Agent (depth 0) (${masterModelFormatted})`,
-            `2. Superagent (depth 1) (${superagentModelFormatted})`,
-            `3. Subagent (depth 2) (${subagentModelFormatted})`,
-            `4. Feature: researcher (${researcherModelFormatted})`,
-            `5. Feature: coder (${coderModelFormatted})`,
-            `6. Feature: reviewer (${reviewerModelFormatted})`,
-            `7. Feature: classifier (${classifierModelFormatted})`,
-            `8. Feature: advisor (${advisorModelFormatted})`,
-            `9. All Tiers (Overwrite All)`,
-            `< Back`
-          ]);
-        } else {
-          setActiveWizard({
-            type: "model",
-            step: 2,
-            data: { tier: "single" },
-          });
-          setWizardOptions([...MODEL_OVERRIDE_TEMPLATE_LABELS]);
-        }
+      if ((choice.includes("configure") && !choice.includes("subagent")) || choice === "6. configure single agent model") {
+        setActiveWizard({
+          type: "model",
+          step: 2,
+          data: { tier: "single" },
+        });
+        setWizardOptions([...MODEL_OVERRIDE_TEMPLATE_LABELS]);
         setWizardSelectedIndex(0);
         setInput("");
         return;
       }
 
-      if (!isMulti && (choice.includes("subagent") || choice === "7. configure subagent models")) {
+      if (choice.includes("subagent") || choice === "7. configure subagent models") {
         const defaultResolved = getResolvedModelWithProvider("", true);
         const rawSubagent = getTierModel("single", "subagent") || "";
         const subagentModelFormatted = rawSubagent ? getResolvedModelWithProvider(rawSubagent, false) : `(use default: ${defaultResolved})`;
@@ -391,11 +323,7 @@ export function useModelWizard(ctx: ModelWizardContext) {
 
       let tier = "";
       const choice = value.toLowerCase();
-      if (choice.includes("master") || choice.includes("depth 0")) {
-        tier = "master";
-      } else if (choice.includes("superagent") || choice.includes("depth 1")) {
-        tier = "superagent";
-      } else if (choice.includes("subagent (depth 2)") || choice.includes("depth 2")) {
+      if (choice.includes("subagent (depth 2)") || choice.includes("depth 2")) {
         tier = "subagent";
       } else if (choice.includes("researcher")) {
         tier = "researcher";
@@ -414,15 +342,9 @@ export function useModelWizard(ctx: ModelWizardContext) {
       } else if (choice.includes("all tiers")) {
         tier = "all";
       } else {
-        if (isMulti) {
-          const tiers = ["master", "superagent", "subagent", "researcher", "coder", "reviewer", "classifier", "advisor", "all"];
-          const idx = wizardSelectedIndex >= 0 ? wizardSelectedIndex : 0;
-          tier = tiers[idx] || "master";
-        } else {
-          const tiers = ["subagent", "researcher", "coder", "reviewer", "classifier", "advisor", "all_subagents"];
-          const idx = wizardSelectedIndex >= 0 ? wizardSelectedIndex : 0;
-          tier = tiers[idx] || "subagent";
-        }
+        const tiers = ["subagent", "researcher", "coder", "reviewer", "classifier", "advisor", "all_subagents"];
+        const idx = wizardSelectedIndex >= 0 ? wizardSelectedIndex : 0;
+        tier = tiers[idx] || "subagent";
       }
 
       setActiveWizard({
@@ -438,7 +360,6 @@ export function useModelWizard(ctx: ModelWizardContext) {
       await handleProviderStep(step, value, data, ctx, {
         presetMode,
         modeLabel,
-        isMulti,
         now,
         syncContextManagerModel,
         getPresetOptionsList,

@@ -17,7 +17,6 @@ import { McpToolResult } from "../types.js";
 
 import { getMcpWorkspacePath } from "./workspaceContext.js";
 import { resolveProjectTarget, assertPathWithinProject } from "../../project/projectRouter.js";
-import { loadRegistry } from "../../tools/superagentRegistry.js";
 import { handleGetCurrentTask } from "./workspaceStatusTools.js";
 import { addTrustedDirectory, ensureDirectoryTrusted } from "../../config.js";
 import {
@@ -641,19 +640,11 @@ export async function handleUpdateTasks(args: any): Promise<McpToolResult> {
 
   if (!ws && (args.superagentId || args.id || args.instanceId)) {
     const targetId = String(args.superagentId || args.id || args.instanceId);
-    const registry = loadRegistry();
-    const entry = registry.find((r) => r.id === targetId || r.name === targetId);
-    if (entry && entry.worktreePath && fs.existsSync(entry.worktreePath)) ws = entry.worktreePath;
-    else {
-      const { superagentInstances } = await import("../../tools/state.js");
-      const inst = superagentInstances.get(targetId);
-      if (inst && inst.worktreePath && fs.existsSync(inst.worktreePath)) ws = inst.worktreePath;
-      else return {
-        content: [{ type: "text", text:
-          `Error: Superagent instance '${targetId}' was not found in active instances or worktree registry.` }],
-        isError: true,
-      };
-    }
+    return {
+      content: [{ type: "text", text:
+        `Error: Active agent instance '${targetId}' was not found. Pass 'workspace' explicitly to target a directory.` }],
+      isError: true,
+    };
   }
   if (!ws) ws = getMcpWorkspacePath();
 

@@ -1,4 +1,4 @@
-export type AgentTier = "master" | "superagent" | "subagent" | "single";
+export type AgentTier = "single" | "subagent";
 
 export interface Tool {
   name: string;
@@ -72,32 +72,6 @@ export interface SubagentInstance {
   speed?: number;
   violations?: ViolationRecord[];
   fileScope?: readonly string[];
-}
-
-export interface SuperagentInstance {
-  id: string;
-  role: string;
-  task: string;
-  branch: string;
-  worktreePath: string;
-  agent: any;
-  parentAgent?: any;
-  status: "running" | "completed" | "error" | "paused" | "waiting" | "terminated";
-  logs: string[];
-  result?: string;
-  /** Explicit outcome declared in agent report; unverified is not proof of success. */
-  reportOutcome?: "completed" | "blocked" | "partial" | "failed" | "cancelled" | "unverified";
-  completedAt?: number;
-  tokenUsage?: { prompt: number; completion: number };
-  historyFilePath?: string;
-  speed?: number;
-  customTypeName?: string;
-  constraints?: string;
-  acceptanceCriteria?: string[];
-  violations?: ViolationRecord[];
-  dependsOn?: string[];
-  allowEarlyTermination?: boolean;
-  earlyTermination?: boolean;
 }
 
 /**

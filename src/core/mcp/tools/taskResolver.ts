@@ -8,12 +8,10 @@ import {
   readChecklistTasks,
 } from "../../taskChecklist.js";
 import {
-  superagentInstances,
   subagentInstances,
   getProcessActivity,
   isTaskInWorkspace,
 } from "../../tools/state.js";
-import { loadRegistry } from "../../tools/superagentRegistry.js";
 import { loadActiveProcesses } from "../processJournal.js";
 import { callServerApi } from "./processTools.js";
 import { getRootConfigDir } from "../../config/paths.js";
@@ -220,8 +218,9 @@ export async function resolveInstanceCurrentTask(
 
   // 1. If explicit ID provided, check Superagents, Subagents, or Process
   if (rawId) {
-    // 1a. In-memory Superagent
-    let superagent = superagentInstances.get(rawId);
+    // 1a. The retired 3-tier Superagent registry no longer exists; the
+    // process journal (legacy rows) and subagents below are the only sources.
+    const superagent: any = undefined;
     let worktreePath = superagent?.worktreePath;
     let historyFilePath = superagent?.historyFilePath;
     let taskFilePathCandidate = superagent?.historyFilePath ? superagent.historyFilePath.replace(/\.json$/, "_task.md") : undefined;
@@ -230,20 +229,7 @@ export async function resolveInstanceCurrentTask(
     let branch = superagent?.branch;
     let status = superagent?.status;
 
-    // 1b. Registered worktree (worktree-registry.json)
-    if (!superagent) {
-      const registry = loadRegistry();
-      const entry = registry.find((r) => r.id === rawId || r.name === rawId);
-      if (entry) {
-        worktreePath = entry.worktreePath;
-        role = entry.role;
-        branch = entry.branch;
-        status = entry.status;
-        historyFilePath = entry.historyFilePath;
-        taskFilePathCandidate = entry.taskFilePath;
-        goal = entry.task;
-      }
-    }
+    // 1b. Subagent or process fallbacks below.
 
     // 1c. Process Journal active superagents lookup across processes
     const processes = loadActiveProcesses();
@@ -542,13 +528,6 @@ export async function resolveInstanceCurrentTask(
     (p) => isTaskInWorkspace(p.workingDirectory, effectiveWs) || isTaskInWorkspace(effectiveWs, p.workingDirectory)
   );
 
-  // 3a. Running Superagents (in-memory) matching effectiveWs
-  for (const [id, inst] of superagentInstances.entries()) {
-    if (inst.status === "running" || inst.status === "waiting") {
-      if (inst.worktreePath && !isTaskInWorkspace(inst.worktreePath, effectiveWs)) continue;
-      return await resolveInstanceCurrentTask({ superagentId: id });
-    }
-  }
 
   // 3b. Running Subagents (in-memory)
   for (const [id, inst] of subagentInstances.entries()) {
@@ -595,14 +574,6 @@ export async function resolveInstanceCurrentTask(
     return await resolveInstanceCurrentTask({ id: String(processes[0].pid) });
   }
 
-  // 3e. Any registered Superagent in current workspace
-  if (superagentInstances.size > 0) {
-    for (const [id, inst] of superagentInstances.entries()) {
-      if (!inst.worktreePath || isTaskInWorkspace(inst.worktreePath, effectiveWs)) {
-        return await resolveInstanceCurrentTask({ superagentId: id });
-      }
-    }
-  }
 
   // 3f. Live in-memory ProcessActivity if in current workspace
   const activity = getProcessActivity();

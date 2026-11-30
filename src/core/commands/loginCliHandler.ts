@@ -202,7 +202,6 @@ export async function handleLoginCliCommand(args: string[]): Promise<void> {
       else if (provider === "kilo") defaultModel = "openai/gpt-4o-mini";
 
       try {
-        setAllTierModels("multi", defaultModel, profileId);
         setAllTierModels("single", defaultModel, profileId);
       } catch {}
 

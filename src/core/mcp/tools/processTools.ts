@@ -8,10 +8,8 @@ import http from "http";
 import { McpToolResult, ServerInfo } from "../types.js";
 import { readBoundedLogTail } from "../mcpLogTail.js";
 import { getRootConfigDir, getGlobalConfigDir } from "../../config/paths.js";
-import { loadRegistry, reconcileRegistry } from "../../tools/superagentRegistry.js";
 import { loadActiveProcesses } from "../processJournal.js";
 import {
-  superagentInstances,
   subagentInstances,
   backgroundTasks,
   activeToolOutput,
@@ -237,41 +235,7 @@ export async function handleListActive(args: any): Promise<McpToolResult> {
     }
   }
 
-  // 3. Check local in-memory state
-  reconcileRegistry(superagentInstances);
-  const registryEntries = loadRegistry();
-  const superagentList: any[] = [];
-  for (const [id, inst] of superagentInstances.entries()) {
-    superagentList.push({
-      id,
-      role: inst.role,
-      branch: inst.branch,
-      worktreePath: inst.worktreePath,
-      status: inst.status,
-      task: inst.task,
-    });
-  }
-
-  for (const entry of registryEntries) {
-    if (!superagentList.some((s) => s.id === entry.id)) {
-      superagentList.push({
-        id: entry.id,
-        role: entry.role,
-        branch: entry.branch,
-        worktreePath: entry.worktreePath,
-        status: entry.status,
-      });
-    }
-  }
-
-  if (superagentList.length > 0) {
-    lines.push(`\nRegistered Feature Worktrees (${superagentList.length}):`);
-    for (const s of superagentList) {
-      lines.push(`  - [${s.id}] Role: ${s.role} | Branch: ${s.branch} | Status: ${s.status}${s.task ? ` | Task: ${s.task}` : ""}`);
-    }
-  }
-
-  if (nonMcpProcs.length === 0 && superagentList.length === 0) {
+  if (nonMcpProcs.length === 0) {
     lines.push("\nNo active Superagent processes or worktree instances found.");
   }
 
@@ -280,7 +244,6 @@ export async function handleListActive(args: any): Promise<McpToolResult> {
 
 export async function handleGetProcessStatus(): Promise<McpToolResult> {
   const isMasterRunning = masterAgentRef ? (masterAgentRef.isAgentRunning?.() ?? false) : false;
-  const activeSuperagents = [...superagentInstances.values()].filter((i) => i.status === "running" || i.status === "waiting");
   const activeSubagents = [...subagentInstances.values()].filter((i) => i.status === "running" || i.status === "waiting");
   const runningProcs = [...backgroundTasks.values()].filter((t) => !t.hasExited && !t.isHidden);
 
@@ -322,20 +285,9 @@ export async function handleGetProcessStatus(): Promise<McpToolResult> {
     }
   }
 
-  lines.push(`\nMaster Agent: ${isMasterRunning ? "🟢 RUNNING" : "⚪ IDLE"}`);
-  lines.push(`  - Master Tokens: ${masterPromptTokens} prompt / ${masterCompletionTokens} completion (last: ${lastMasterPromptTokens})`);
+  lines.push(`\nActive Agent: ${isMasterRunning ? "🟢 RUNNING" : "⚪ IDLE"}`);
+  lines.push(`  - Agent Tokens: ${masterPromptTokens} prompt / ${masterCompletionTokens} completion (last: ${lastMasterPromptTokens})`);
 
-  lines.push(`\nRunning Superagents (${activeSuperagents.length}):`);
-  if (activeSuperagents.length === 0) {
-    lines.push("  None");
-  } else {
-    for (const s of activeSuperagents) {
-      const latestLog = (s.logs || []).slice(-3).join(" ").trim();
-      lines.push(`  - [${s.id}] Role: ${s.role} | Branch: ${s.branch} | Status: ${s.status}`);
-      lines.push(`    Task: ${s.task}`);
-      if (latestLog) lines.push(`    Recent Activity: ${latestLog.slice(0, 150)}...`);
-    }
-  }
 
   lines.push(`\nRunning Subagents (${activeSubagents.length}):`);
   if (activeSubagents.length === 0) {
@@ -391,18 +343,6 @@ export async function handleInterrupt(args: any): Promise<McpToolResult> {
     }
   }
 
-  if (target === "all" || target === "superagent") {
-    for (const [sId, inst] of superagentInstances.entries()) {
-      if (!id || id === sId) {
-        if (inst.status === "running" || inst.status === "waiting" || inst.status === "paused") {
-          inst.agent?.abort?.();
-          inst.status = "terminated";
-          inst.result = "[Interrupted via MCP]";
-          stopped.push(`Superagent ${sId} (${inst.role})`);
-        }
-      }
-    }
-  }
 
   if (target === "all" || target === "subagent") {
     for (const [subId, inst] of subagentInstances.entries()) {
@@ -457,27 +397,14 @@ export async function handlePause(args: any): Promise<McpToolResult> {
     };
   }
 
-  const serverRes = await callServerApi("/api/superagents/pause", "POST", { superagentId });
-  if (serverRes.success) {
-    return {
-      content: [{ type: "text", text: `Superagent ${superagentId} paused (server).` }],
-    };
-  }
-
-  const inst = superagentInstances.get(superagentId);
-  if (inst) {
-    inst.status = "paused";
-    if (inst.agent?.pause) inst.agent.pause();
-    return {
-      content: [{ type: "text", text: `Superagent ${superagentId} (${inst.role}) paused.` }],
-    };
-  }
-
+  // The retired 3-tier mode had per-superagent instances and a
+  // `/api/superagents/pause` route; neither exists. Only the single active
+  // agent (masterAgentRef) and standalone CLI processes can be paused.
   if ((superagentId === "master" || superagentId === "all") && masterAgentRef) {
     if (masterAgentRef.pause) masterAgentRef.pause();
     else masterAgentRef.isPaused = true;
     return {
-      content: [{ type: "text", text: "Master Agent execution paused." }],
+      content: [{ type: "text", text: "Active agent execution paused." }],
     };
   }
 
@@ -493,7 +420,8 @@ export async function handlePause(args: any): Promise<McpToolResult> {
   } catch {}
 
   return {
-    content: [{ type: "text", text: `Superagent ${superagentId} paused (dispatched).` }],
+    content: [{ type: "text", text: `No pausable target found for "${superagentId}" (superagent instances were retired; use "master"/"all" for the active agent or a live PID).` }],
+    isError: true,
   };
 }
 
@@ -506,27 +434,12 @@ export async function handleResume(args: any): Promise<McpToolResult> {
     };
   }
 
-  const serverRes = await callServerApi("/api/superagents/resume", "POST", { superagentId });
-  if (serverRes.success) {
-    return {
-      content: [{ type: "text", text: `Superagent ${superagentId} resumed (server).` }],
-    };
-  }
-
-  const inst = superagentInstances.get(superagentId);
-  if (inst) {
-    inst.status = "running";
-    if (inst.agent?.resume) inst.agent.resume();
-    return {
-      content: [{ type: "text", text: `Superagent ${superagentId} (${inst.role}) resumed.` }],
-    };
-  }
-
+  // See handlePause: superagent instances and `/api/superagents/resume` are gone.
   if ((superagentId === "master" || superagentId === "all") && masterAgentRef) {
     if (masterAgentRef.resume) masterAgentRef.resume();
     else masterAgentRef.isPaused = false;
     return {
-      content: [{ type: "text", text: "Master Agent execution resumed." }],
+      content: [{ type: "text", text: "Active agent execution resumed." }],
     };
   }
 
@@ -542,7 +455,8 @@ export async function handleResume(args: any): Promise<McpToolResult> {
   } catch {}
 
   return {
-    content: [{ type: "text", text: `Superagent ${superagentId} resumed (dispatched).` }],
+    content: [{ type: "text", text: `No resumable target found for "${superagentId}" (superagent instances were retired; use "master"/"all" for the active agent or a live PID).` }],
+    isError: true,
   };
 }
 
@@ -608,18 +522,6 @@ export async function handleGetStatus(args: any): Promise<McpToolResult> {
     }
   }
 
-  // 3. Check in memory
-  const superagent = superagentInstances.get(id);
-  if (superagent) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Superagent [${id}]:\n  Role: ${superagent.role}\n  Branch: ${superagent.branch}\n  Status: ${superagent.status}\n  Task: ${superagent.task}\n  Worktree: ${superagent.worktreePath || "none"}\n  Result: ${superagent.result || "none"}`,
-        },
-      ],
-    };
-  }
 
   const subagent = subagentInstances.get(id);
   if (subagent) {
@@ -751,7 +653,7 @@ export async function handleGetLogs(args: any): Promise<McpToolResult> {
   }
 
   // 3. Check in-memory instances
-  const inst = superagentInstances.get(id) || subagentInstances.get(id);
+  const inst = subagentInstances.get(id);
   if (inst && Array.isArray(inst.logs)) {
     const recent = inst.logs.slice(-limit).join("");
     return {

@@ -91,7 +91,6 @@ export async function handleDaemonCli(args: string[]): Promise<void> {
       const retryDelayIndex = args.indexOf("--retry-delay-ms");
       const isIdempotent = args.includes("--idempotent");
       const isReminder = args.includes("--reminder");
-      const isMulti = args.includes("--multi");
       const notifyGateway = args.includes("--notify-gateway");
 
       const systemTask = systemTaskIndex !== -1 && args[systemTaskIndex + 1] ? args[systemTaskIndex + 1].toLowerCase() : undefined;
@@ -118,7 +117,7 @@ export async function handleDaemonCli(args: string[]): Promise<void> {
       if (!name || !cron || !prompt) {
         console.log("Error: Missing required arguments for 'daemon add'.");
         console.log("Usage: superagent daemon add --name <job_name> --cron <cron_expression> --prompt <task_prompt> [--reminder | --system-task system-memory-retention-sweep]");
-        console.log("         [--workspace <path>] [--multi] [--notify-gateway] [--max-runs <n>] [--tags <t1,t2>]\n         [--timeout-ms <ms>] [--skill <name@12-char-hash>] [--idempotent --retry-limit <n> --retry-delay-ms <ms>]");
+        console.log("         [--workspace <path>] [--notify-gateway] [--max-runs <n>] [--tags <t1,t2>]\n         [--timeout-ms <ms>] [--skill <name@12-char-hash>] [--idempotent --retry-limit <n> --retry-delay-ms <ms>]");
         process.exit(1);
       }
 
@@ -133,7 +132,7 @@ export async function handleDaemonCli(args: string[]): Promise<void> {
           cronExpression: cron,
           prompt,
           workspace,
-          mode: isMulti ? "multi" : "single",
+          mode: "single",
           notifyGateway,
           maxRuns: Number.isFinite(maxRuns) ? maxRuns : undefined,
           tags,
@@ -211,7 +210,7 @@ export async function handleDaemonCli(args: string[]): Promise<void> {
       console.log("- superagent daemon start");
       console.log("- superagent daemon stop");
       console.log("- superagent daemon list");
-      console.log("- superagent daemon add --name <n> --cron <c> --prompt <p> [--workspace <w>] [--multi]");
+      console.log("- superagent daemon add --name <n> --cron <c> --prompt <p> [--workspace <w>]");
       console.log("- superagent daemon remove <id>");
       console.log("- superagent daemon run <id>");
       console.log("- superagent daemon runs [--job <id>] [--status <s>] [--project <id>] [--limit <1-500>]");

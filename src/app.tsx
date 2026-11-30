@@ -21,7 +21,7 @@ import { registry } from "./core/commands/index.js";
 import { createCheckpoint, terminateActiveTasksAndSubagents } from "./core/checkpoints.js";
 import { getToolDescription, isYoloMode, isFullYoloMode, isToolCallWithinYoloScope } from "./core/permissions.js";
 import path from "path";
-import { backgroundTasks, subagentInstances, superagentInstances, subscribeToTasks, subscribeToSubagents, subscribeToSuperagents, subscribeToSchedules, subscribeToActiveOutput, registerQuestionHandler, registerMasterAgent, notifyTasksChanged, setActiveDevHookGlobal, isTaskInWorkspace, clearActiveToolOutput, appendActiveToolOutput } from "./core/tools.js";
+import { backgroundTasks, subagentInstances, subscribeToTasks, subscribeToSubagents, subscribeToSchedules, subscribeToActiveOutput, registerQuestionHandler, notifyTasksChanged, setActiveDevHookGlobal, isTaskInWorkspace, clearActiveToolOutput, appendActiveToolOutput } from "./core/tools.js";
 import { ProcessingIndicator } from "./components/common/LoadingIndicators.js";
 import { ActiveAgentsList } from "./components/active-agents-list.js";
 import { TaskChecklist } from "./components/task-checklist.js";
@@ -302,7 +302,6 @@ export function App({
   
   const [runningTasksCount, setRunningTasksCount] = useState(0);
   const [runningSubagentsCount, setRunningSubagentsCount] = useState(0);
-  const [runningSuperagentsCount, setRunningSuperagentsCount] = useState(0);
   
   const [goalMode, setGoalMode] = useState<{ goal: string; startedAt: number } | null>(null);
   const rmemoryStatus = useRmemoryStatus();
@@ -384,7 +383,7 @@ export function App({
       return "offline";
     }
   });
-  const [focusMode, setFocusMode] = useState<"input" | "history" | "checklist" | "superagents" | "subagents" | "procs" | "chat">("input");
+  const [focusMode, setFocusMode] = useState<"input" | "history" | "checklist" | "subagents" | "procs" | "chat">("input");
 
   const chatTextInputRef = useRef<ChatTextInputRef>(null);
 
@@ -437,14 +436,12 @@ export function App({
   const [historySelectedIndex, setHistorySelectedIndex] = useState<number>(0);
 
   const [checklistScrollOffset, setChecklistScrollOffset] = useState(0);
-  const [superagentsScrollOffset, setSuperagentsScrollOffset] = useState(0);
   const [subagentsScrollOffset, setSubagentsScrollOffset] = useState(0);
   const [procsScrollOffset, setProcsScrollOffset] = useState(0);
   const [procsSelectedIndex, setProcsSelectedIndex] = useState(0);
 
   // Collapsible sections state
   const [collapsedSections, setCollapsedSections] = useState({
-    superagents: false,
     subagents: false,
     procs: false,
     checklist: false,
@@ -545,7 +542,6 @@ export function App({
   const settings = useMemo(() => getSettings(), [activeWizard, workspacePath, lines.length]);
   const maxChecklistVisible = settings.maxChecklistVisible ?? 3;
   const maxHistoryVisible = settings.maxHistoryVisible ?? 3;
-  const maxSuperagentsVisible = 2;
   const maxSubagentsVisible = 3;
   const maxProcsVisible = settings.maxProcsVisible ?? 3;
 
@@ -1642,7 +1638,6 @@ export function App({
       }
 
       if (mainCommand === "/model") {
-        const isMultiAgent = !!agentRef.current?.isMultiAgent;
         const currentParts = currentInput.trim().split(/\s+/);
         const endsWithSpace = currentInput.endsWith(" ");
 
@@ -1656,8 +1651,7 @@ export function App({
             return filterSuggestions(flagSuggestions, currentInput);
           }
           
-          const mode = isMultiAgent ? "multi" : "single";
-          const presets = getModelPresets(mode).map(p => `${mainCommand} preset ${p.name}`);
+          const presets = getModelPresets("single").map(p => `${mainCommand} preset ${p.name}`);
           const presetSuggestions = [
             `${mainCommand} preset list`,
             `${mainCommand} preset save`,
@@ -1666,7 +1660,7 @@ export function App({
           return filterSuggestions(presetSuggestions, currentInput);
         }
 
-        if (currentParts.length >= 3 && ["master", "superagent", "subagent"].includes(currentParts[1])) {
+        if (currentParts.length >= 3 && ["subagent"].includes(currentParts[1])) {
           if (currentParts.length === 3 && endsWithSpace) {
             const prefix = currentParts.join(" ");
             return [
@@ -1686,8 +1680,6 @@ export function App({
 
         const modelSuggestions = [
           `${mainCommand} preset`,
-          `${mainCommand} master`,
-          `${mainCommand} superagent`,
           `${mainCommand} subagent`
         ];
         return filterSuggestions(modelSuggestions, currentInput);
@@ -1958,7 +1950,6 @@ export function App({
   } = useChecklistAutoHide({
     checklistTasks,
     planState,
-    isMultiAgent: !!agentRef.current?.isMultiAgent,
     delaySeconds: 5,
   });
 
@@ -2010,8 +2001,6 @@ export function App({
     setHistorySelectedIndex,
     checklistScrollOffset,
     setChecklistScrollOffset,
-    superagentsScrollOffset,
-    setSuperagentsScrollOffset,
     subagentsScrollOffset,
     setSubagentsScrollOffset,
     procsScrollOffset,
@@ -2693,7 +2682,6 @@ export function App({
     const agent = new Agent(handleEvent, permissionHandler, questionHandler);
     agent.tier = "single";
     agentRef.current = agent;
-    registerMasterAgent(agent);
     try {
       const initPath = agent.getCurrentHistoryFilePath();
       if (initPath) {
@@ -2838,7 +2826,6 @@ export function App({
     return () => {
       process.off("SIGINT", handleSigint);
       registerQuestionHandler(null);
-      registerMasterAgent(null);
     };
   }, [handleEvent, permissionHandler, questionHandler, exit, autoResume, initialPrompt, stopRunningSubagents, onSessionPath]);
 
@@ -2920,7 +2907,7 @@ export function App({
 
   // Subscribe to ContextManager compaction events so the user sees when
   // auto-compaction runs (previously silent). Re-subscribes when the agent
-  // reference changes (multi-agent mode, mode switch, etc).
+  // reference changes (session switch, etc).
   useEffect(() => {
     const cm = agentRef.current?.getContextManager?.();
     if (!cm || typeof cm.on !== "function") return;
@@ -2979,13 +2966,6 @@ export function App({
       setChecklistScrollOffset(Math.max(0, checklistTasks.length - maxChecklistVisible));
     }
   }, [checklistTasks.length, checklistScrollOffset]);
-
-  useEffect(() => {
-    const count = [...superagentInstances.values()].filter((s) => s.status === "running").length;
-    if (superagentsScrollOffset >= count && count > 0) {
-      setSuperagentsScrollOffset(Math.max(0, count - maxSuperagentsVisible));
-    }
-  }, [lines, superagentsScrollOffset]);
 
   useEffect(() => {
     const count = [...subagentInstances.values()].filter((s) => s.status === "running").length;
@@ -3076,38 +3056,6 @@ export function App({
       });
     });
 
-    const unsubSuperagents = subscribeToSuperagents(() => {
-      setRunningSuperagentsCount(
-        Array.from(superagentInstances.values()).filter((s) => s.status === "running").length
-      );
-      const activeList = Array.from(superagentInstances.values());
-      activeList.forEach((inst) => {
-        if (inst.status === "completed" && inst.result && !(inst as any).notified) {
-          (inst as any).notified = true;
-          const msg = `⚡ [SUPERAGENT NOTIFICATION]: Superagent ${inst.id} (${inst.role}) has completed!\nReport Summary:\n${inst.result}`;
-          addLine({
-            type: "system",
-            content: msg,
-            timestamp: Date.now()
-          });
-
-          if (agentRef.current && !agentRef.current.isAgentRunning()) {
-            setIsProcessing(true);
-            addLine({
-              type: "user",
-              content: `❯ [SYSTEM TRIGGER] ${msg}`,
-              timestamp: Date.now()
-            });
-            agentRef.current.sendMessage(msg).then(() => {
-              if (agentRef.current) {
-                setPlanState(agentRef.current.planState);
-              }
-            });
-          }
-        }
-      });
-    });
-
     const unsubSchedules = subscribeToSchedules((jobId, prompt) => {
       const msg = `⏳ [SCHEDULE NOTIFICATION]: Schedule job ${jobId} triggered! Prompt: ${prompt}`;
       addLine({
@@ -3134,7 +3082,6 @@ export function App({
     return () => {
       unsubTasks();
       unsubSubagents();
-      unsubSuperagents();
       unsubSchedules();
     };
   }, [addLine, workspacePath]);
@@ -3241,14 +3188,8 @@ export function App({
   const mainContentHeight = Math.max(1, terminalHeight - statusBarTotalRows);
 
   // Agent section heights (for boundary calc)
-  let saSectionHeight = 0;
   let subSectionHeight = 0;
   let procSectionHeight = 0;
-  if (runningSuperagentsCount > 0) {
-    saSectionHeight = collapsedSections.superagents
-      ? 1
-      : 1 + Math.min(runningSuperagentsCount, maxSuperagentsVisible) * 3;
-  }
   if (runningSubagentsCount > 0) {
     subSectionHeight = collapsedSections.subagents
       ? 1
@@ -3259,7 +3200,7 @@ export function App({
       ? 1
       : 1 + Math.min(runningTasksCount, maxProcsVisible);
   }
-  const totalAgentsHeight = saSectionHeight + subSectionHeight + procSectionHeight;
+  const totalAgentsHeight = subSectionHeight + procSectionHeight;
 
   const inputLinesCount = input ? Math.max(1, Math.ceil((input.length + 6) / terminalWidth)) : 1;
   // LiveTerminalView box: 1 header + up to 10 output lines + 1 footer = 12 total;
@@ -3338,12 +3279,7 @@ export function App({
   // Bottom chrome content starts after chat area + margin
   let row = chatAreaScreenHeight + 2; // +1 for margin, +1 to start at first content row
 
-  // Agents (from top: superagents → subagents → procs)
-  if (saSectionHeight > 0) {
-    sectionBounds.push({ name: "superagents_header", startRow: row, endRow: row, isHeader: true });
-    sectionBounds.push({ name: "superagents", startRow: row, endRow: row + saSectionHeight - 1 });
-    row += saSectionHeight;
-  }
+  // Agents (from top: subagents → procs)
   if (subSectionHeight > 0) {
     sectionBounds.push({ name: "subagents_header", startRow: row, endRow: row, isHeader: true });
     sectionBounds.push({ name: "subagents", startRow: row, endRow: row + subSectionHeight - 1 });
@@ -3498,15 +3434,12 @@ export function App({
     focusWindowHeight,
     responseLinesCount,
     sections: sectionBounds,
-    setSuperagentsScrollOffset,
     setSubagentsScrollOffset,
     setProcsScrollOffset,
     setChecklistScrollOffset,
-    runningSuperagentsCount,
     runningSubagentsCount,
     runningTasksCount,
     checklistTasksCount: checklistTasks.length,
-    maxSuperagentsVisible,
     maxSubagentsVisible,
     maxProcsVisible,
     maxChecklistVisible,
@@ -3599,13 +3532,10 @@ export function App({
           <Box flexDirection="column" paddingX={1} marginTop={1} flexShrink={0}>
             <ActiveAgentsList
               focusMode={focusMode}
-              runningSuperagentsCount={runningSuperagentsCount}
               runningSubagentsCount={runningSubagentsCount}
               runningTasksCount={runningTasksCount}
-              superagentsScrollOffset={superagentsScrollOffset}
               subagentsScrollOffset={subagentsScrollOffset}
               procsScrollOffset={procsScrollOffset}
-              maxSuperagentsVisible={maxSuperagentsVisible}
               maxSubagentsVisible={maxSubagentsVisible}
               maxProcsVisible={maxProcsVisible}
               collapsedSections={collapsedSections}
@@ -3619,7 +3549,6 @@ export function App({
               checklistScrollOffset={checklistScrollOffset}
               maxChecklistVisible={maxChecklistVisible}
               focusMode={focusMode}
-              isMultiAgent={!!agentRef.current?.isMultiAgent}
               completedHistory={completedHistory}
               maxHistoryVisible={maxHistoryVisible}
               collapsedSections={collapsedSections}

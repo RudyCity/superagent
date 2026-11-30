@@ -10,32 +10,26 @@ export function printPresetHelp(): void {
 Usage: superagent preset <command> [options]
 
 Commands:
-  list, ls                        List available model presets (multi & single)
+  list, ls                        List available model presets
   use, apply <name> [options]     Apply preset globally to model configuration
   show <name> [options]           Show detailed models configured in a preset
 
 Options:
-  -s, --single                    Target single-agent mode (default is multi-agent mode)
-  -m, --mode <single|multi>       Explicitly specify mode ("multi" or "single")
+  -s, --single                    Accepted for backward compatibility (single-agent is the only mode)
 
 Examples:
   superagent preset list
   superagent preset use dev
-  superagent preset use dev --single
   superagent preset show dev
 `);
 }
 
 function parseMode(args: string[]): PresetMode {
-  if (args.includes("--single") || args.includes("-s")) {
-    return "single";
-  }
-  const modeIdx = args.findIndex(a => a === "--mode" || a === "-m");
-  if (modeIdx !== -1 && args[modeIdx + 1]) {
-    const val = args[modeIdx + 1].toLowerCase();
-    if (val === "single" || val === "s") return "single";
-  }
-  return "multi";
+  // The multi-agent execution mode was retired. Legacy `-s/--single/--mode`
+  // flags are still parsed so old scripts do not break, but they all resolve
+  // to the single-agent preset section.
+  void args;
+  return "single";
 }
 
 function cleanPresetArg(args: string[]): string {
@@ -59,21 +53,11 @@ export async function handlePresetCliCommand(args: string[]): Promise<void> {
   }
 
   if (subcommand === "list" || subcommand === "ls") {
-    const multiPresets = getModelPresets("multi");
     const singlePresets = getModelPresets("single");
 
     console.log("\n📦 Superagent Model Presets:\n");
 
-    console.log("--- Multi-Agent Mode Presets ---");
-    if (multiPresets.length === 0) {
-      console.log("  (No multi-agent presets found)");
-    } else {
-      for (const p of multiPresets) {
-        console.log(`  • ${p.name.padEnd(20)} - ${p.description || "No description"}`);
-      }
-    }
-
-    console.log("\n--- Single-Agent Mode Presets ---");
+    console.log("--- Single-Agent Mode Presets ---");
     if (singlePresets.length === 0) {
       console.log("  (No single-agent presets found)");
     } else {

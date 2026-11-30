@@ -12,7 +12,8 @@ function mapRow(row: any): DaemonRunRecord {
     attemptNumber: Number(row.attempt_number),
     workspacePath: String(row.workspace_path),
     projectId: String(row.project_id),
-    mode: row.mode === "multi" ? "multi" : "single",
+    // Legacy rows persisted with mode "multi" load as "single" (multi-agent retired).
+    mode: "single",
     status: row.status as DaemonRunStatus,
     executionPolicyJson: String(row.execution_policy_json),
     pinnedSkillVersion: row.pinned_skill_version ?? null,
@@ -43,7 +44,7 @@ function validateRunInput(input: Pick<DaemonRunRecord, "runId" | "jobId" | "work
   if (!Number.isSafeInteger(input.attemptNumber) || input.attemptNumber < 1) {
     throw new Error("Invalid daemon run attemptNumber: expected a positive integer.");
   }
-  if (input.mode !== "single" && input.mode !== "multi") throw new Error("Invalid daemon run mode.");
+  if (input.mode !== "single") throw new Error("Invalid daemon run mode.");
   if (!RUN_STATUSES.includes(input.status)) throw new Error("Invalid daemon run status.");
   if (typeof input.executionPolicyJson !== "string") throw new Error("Invalid daemon run executionPolicyJson.");
   try {
@@ -100,7 +101,7 @@ export function insertDaemonRun(input: NewDaemonRunRecord): DaemonRunRecord {
 export function updateDaemonRun(runId: string, updates: DaemonRunUpdate): DaemonRunRecord | null {
   if (!runId.trim()) throw new Error("Daemon run ID is required.");
   if (updates.status !== undefined && !RUN_STATUSES.includes(updates.status)) throw new Error("Invalid daemon run status.");
-  if (updates.mode !== undefined && updates.mode !== "single" && updates.mode !== "multi") throw new Error("Invalid daemon run mode.");
+  if (updates.mode !== undefined && updates.mode !== "single") throw new Error("Invalid daemon run mode.");
   if (updates.notificationStatus !== undefined && !(NOTIFICATION_STATUSES as readonly string[]).includes(updates.notificationStatus)) {
     throw new Error("Invalid daemon run notificationStatus.");
   }

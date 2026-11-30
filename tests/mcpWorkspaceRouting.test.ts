@@ -18,7 +18,7 @@ import {
   resolveMcpWorkspace,
   runWithMcpWorkspace,
 } from "../src/core/mcp/tools/workspaceContext.js";
-import { handleRunTask, handleInvoke } from "../src/core/mcp/tools/executionTools.js";
+import { handleRunTask } from "../src/core/mcp/tools/executionTools.js";
 import { handleInterrupt } from "../src/core/mcp/tools/processTools.js";
 
 interface Captured {
@@ -143,29 +143,6 @@ describe("handleRunTask", () => {
 
     expect(res.isError).toBe(true);
     expect(textOf(res)).toContain("No session is available");
-    expect(calls).toHaveLength(1);
-  });
-});
-
-describe("handleInvoke", () => {
-  it("sends the workspace header and surfaces a plan-gate refusal as an error", async () => {
-    const calls: Captured[] = [];
-    mockHttp(200, { success: true, result: "Error: Spawning or merging Superagents is blocked." }, calls);
-
-    const res: any = await handleInvoke({ role: "coder", task: "t", branch: "b", workspace: "D:\\proj\\b" });
-
-    expect(calls[0].options.headers["x-workspace-path"]).toBe(path.resolve("D:\\proj\\b"));
-    expect(res.isError).toBe(true);
-  });
-
-  it("does not fall back to local invoke on a 403 workspace rejection", async () => {
-    const calls: Captured[] = [];
-    mockHttp(403, { error: "Workspace is outside the registered roots." }, calls);
-
-    const res: any = await handleInvoke({ role: "coder", task: "t", branch: "b", workspace: "D:\\elsewhere" });
-
-    expect(res.isError).toBe(true);
-    expect(textOf(res)).toContain("outside the registered roots");
     expect(calls).toHaveLength(1);
   });
 });

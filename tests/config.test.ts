@@ -488,7 +488,7 @@ describe("config", () => {
       }
     });
 
-    it("should filter between single-agent and multi-agent sessions when isMulti flag is provided", () => {
+    it("should list legacy multi-agent sessions by default and filter them out with the single mode filter", () => {
       const mockCwd = "D:\\projects\\my-awesome-project";
       const spyCwd = vi.spyOn(process, "cwd").mockReturnValue(mockCwd);
 
@@ -519,13 +519,16 @@ describe("config", () => {
       );
 
       try {
-        const singleSessions = listHistorySessions(false);
-        expect(singleSessions.length).toBe(1);
-        expect(singleSessions[0].displayName).toBe("Single Match");
+        // Multi-agent mode is retired: legacy history/multi sessions stay
+        // listable by default so old chats remain resumable.
+        const defaultSessions = listHistorySessions(false);
+        expect(defaultSessions.length).toBe(2);
+        expect(defaultSessions.map((s) => s.displayName).sort()).toEqual(["Multi Match", "Single Match"]);
 
-        const multiSessions = listHistorySessions(true);
-        expect(multiSessions.length).toBe(1);
-        expect(multiSessions[0].displayName).toBe("Multi Match");
+        // The explicit single filter excludes the legacy multi path.
+        const singleOnly = listHistorySessions(false, false, undefined, undefined, undefined, "single");
+        expect(singleOnly.length).toBe(1);
+        expect(singleOnly[0].displayName).toBe("Single Match");
       } finally {
         spyCwd.mockRestore();
       }
@@ -604,24 +607,22 @@ describe("config", () => {
       process.env.CUSTOM_BASE_URL = "http://localhost:11434/v1";
     });
 
-    it("should resolve specific model per agent tier from the active preset", () => {
+    it("should resolve the single-agent and subagent models from the active preset", () => {
       const testPreset = {
         id: "test-tier-preset",
         name: "Test Tier Preset",
         description: "Test",
         models: {
-          master: { providerProfileId: "default-openai", model: "gpt-4o-mini" },
           superagent: { providerProfileId: "default-anthropic", model: "claude-3-5-sonnet" },
           subagentDefault: { providerProfileId: "default-openai", model: "local-llama" },
           subagentDetails: {}
         }
       };
-      savePreset("multi", testPreset);
-      setActivePresetId("multi", "test-tier-preset");
-      process.env.SUPERAGENT_MULTI = "true";
+      savePreset("single", testPreset);
+      setActivePresetId("single", "test-tier-preset");
 
-      const masterModel: any = getModelInstanceForTier("master", 0);
-      expect(masterModel.modelId).toBe("gpt-4o-mini");
+      const singleAgentModel: any = getModelInstanceForTier("single", 0);
+      expect(singleAgentModel.modelId).toBe("claude-3-5-sonnet");
 
       const superagentModel: any = getModelInstanceForTier("superagent", 1);
       expect(superagentModel.modelId).toBe("claude-3-5-sonnet");
@@ -639,12 +640,11 @@ describe("config", () => {
           { id: "default-anthropic", name: "Anthropic", provider: "anthropic", apiKey: "sk-ant-test", baseUrl: "" }
         ],
         presets: {
-          multi: [{
+          single: [{
             id: "test-subagent-preset",
             name: "Test Subagent Preset",
             description: "Test",
             models: {
-              master: { providerProfileId: "default-openai", model: "gpt-4" },
               superagent: { providerProfileId: "default-openai", model: "gpt-4" },
               subagentDefault: { providerProfileId: "default-openai", model: "general-subagent-model" },
               subagentDetails: {
@@ -652,14 +652,12 @@ describe("config", () => {
                 coder: { providerProfileId: "default-anthropic", model: "claude-3-5-haiku" }
               }
             }
-          }],
-          single: []
+          }]
         },
-        activePresetId: { multi: "test-subagent-preset", single: "" }
+        activePresetId: { single: "test-subagent-preset" }
       };
       fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
       clearModelConfigCache();
-      process.env.SUPERAGENT_MULTI = "true";
 
       const researcherModel: any = getModelInstanceForTier("subagent", 2, "researcher");
       expect(researcherModel.modelId).toBe("gpt-4-turbo");
@@ -671,44 +669,21 @@ describe("config", () => {
       expect(reviewerModel.modelId).toBe("general-subagent-model");
     });
 
-    it("should fallback to process.env.MODEL if preset models are missing or global override is set", () => {
-      process.env.MODEL = "openai:gpt-4o";
-      const testPreset = {
-        id: "test-fallback-preset",
-        name: "Test Fallback Preset",
-        description: "Test",
-        models: {
-          master: null,
-          superagent: null,
-          subagentDefault: null,
-          subagentDetails: {}
-        }
-      } as any;
-      savePreset("multi", testPreset);
-      setActivePresetId("multi", "test-fallback-preset");
-      process.env.SUPERAGENT_MULTI = "true";
-
-      const masterModel: any = getModelInstanceForTier("master", 0);
-      expect(masterModel.modelId).toBe("gpt-4o");
-    });
-
     it("should prioritize tier parameter over depth parameter in getModelInstanceForTier", () => {
       const testPreset = {
         id: "test-priority-preset",
         name: "Test Priority Preset",
         description: "Test",
         models: {
-          master: { providerProfileId: "default-openai", model: "gpt-master" },
           superagent: { providerProfileId: "default-openai", model: "gpt-superagent" },
           subagentDefault: { providerProfileId: "default-openai", model: "local-llama" },
           subagentDetails: {}
         }
       };
-      savePreset("multi", testPreset);
-      setActivePresetId("multi", "test-priority-preset");
-      process.env.SUPERAGENT_MULTI = "true";
+      savePreset("single", testPreset);
+      setActivePresetId("single", "test-priority-preset");
 
-      // Even if depth is 1 (which matches superagent), if tier is subagent, it must resolve using subagent model
+      // Even if depth is 1 (which matches the agent tier), if tier is subagent, it must resolve using subagent model
       const subagentModel: any = getModelInstanceForTier("subagent", 1);
       expect(subagentModel.modelId).toBe("local-llama");
     });
@@ -721,35 +696,30 @@ describe("config", () => {
           { id: "anthropic", name: "Anthropic", provider: "anthropic", apiKey: "sk-ant-test", baseUrl: "" }
         ],
         presets: {
-          multi: [{
+          single: [{
             id: "test-multi",
             name: "Test Multi",
             description: "Test",
             models: {
-              master: { providerProfileId: "openai", model: "gpt-4o-mini" },
               superagent: { providerProfileId: "openai", model: "gpt-4o" },
               subagentDefault: { providerProfileId: "openai", model: "gpt-4o" },
               subagentDetails: {
                 researcher: { providerProfileId: "openai", model: "gpt-4-turbo" }
               }
             }
-          }],
-          single: []
+          }]
         },
-        activePresetId: { multi: "test-multi", single: "" }
+        activePresetId: { single: "test-multi" }
       };
       fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
       clearModelConfigCache();
 
-      process.env.SUPERAGENT_MULTI = "true";
       switchActiveProvider("anthropic");
-      delete process.env.SUPERAGENT_MULTI;
 
       // Verify preset was updated
       const config = loadModelConfig();
-      const preset = config.presets.multi[0];
-      expect(preset.models.master.providerProfileId).toBe("anthropic");
-      expect(preset.models.master.model).toBe("gpt-4o-mini");
+      const preset = config.presets.single[0];
+      expect(preset.models.superagent.providerProfileId).toBe("anthropic");
       expect(preset.models.superagent.model).toBe("gpt-4o");
       expect(preset.models.subagentDefault.providerProfileId).toBe("anthropic");
       expect(preset.models.subagentDetails.researcher.providerProfileId).toBe("anthropic");
@@ -764,15 +734,13 @@ describe("config", () => {
         name: "Test Details Preset",
         description: "Test",
         models: {
-          master: { providerProfileId: "default-openai", model: "gpt-4o-mini" },
           superagent: { providerProfileId: "default-anthropic", model: "claude-3-5-sonnet" },
           subagentDefault: { providerProfileId: "default-openai", model: "local-llama" },
           subagentDetails: {}
         }
       };
-      savePreset("multi", testPreset);
-      setActivePresetId("multi", "test-details-preset");
-      process.env.SUPERAGENT_MULTI = "true";
+      savePreset("single", testPreset);
+      setActivePresetId("single", "test-details-preset");
 
       const details = getModelConnectionDetailsForTier("superagent", 1);
       expect(details.modelName).toBe("claude-3-5-sonnet");
@@ -789,10 +757,9 @@ describe("config", () => {
           { id: "myprovider", name: "MyProvider", provider: "openai", apiKey: "my-api-key", baseUrl: "https://api.myprovider.com/v1" }
         ],
         presets: {
-          multi: [],
           single: []
         },
-        activePresetId: { multi: "", single: "" }
+        activePresetId: { single: "" }
       };
       fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
       clearModelConfigCache();

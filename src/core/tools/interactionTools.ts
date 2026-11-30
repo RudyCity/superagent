@@ -33,7 +33,7 @@ export const askQuestionTool: Tool = {
   async execute(args, cwd, signal) {
     // Determine the calling agent's tier to route the question appropriately.
     // Master/Single tier → forward to user UI (activeQuestionHandler).
-    // Superagent/Subagent tier → route to Master Agent LLM for answering.
+    // Subagent tier → route to Master Agent LLM for answering.
     const { agentLocalStorage } = await import("../agent.js");
     const { getMasterAgent, getActiveQuestionHandler, appendMasterLog } = await import("./state.js");
     const currentAgent = agentLocalStorage.getStore();
@@ -74,10 +74,10 @@ export const askQuestionTool: Tool = {
         return { question: qText, options: qOpts, isMultiSelect: isMs, inputType };
       });
 
-      if (currentTier === "superagent" || currentTier === "subagent") {
+      if (currentTier === "subagent") {
         const master = getMasterAgent();
         const role = (currentAgent as any).subagentType || (currentAgent as any).tier || "?";
-        const sourceLabel = currentTier === "superagent" ? `Superagent "${role}"` : `Subagent (${role})`;
+        const sourceLabel = `Subagent (${role})`;
         
         const answers: string[] = [];
         for (const q of normalizedQuestions) {
@@ -162,11 +162,11 @@ export const askQuestionTool: Tool = {
       : (rawOptionsVal !== undefined && rawOptionsVal !== null ? [rawOptionsVal] : []);
     const options: string[] = rawOptions.map(o => String(o));
 
-    if (currentTier === "superagent" || currentTier === "subagent") {
+    if (currentTier === "subagent") {
       const master = getMasterAgent();
       if (master && typeof master.answerQuestionAsMaster === "function") {
         const role = (currentAgent as any).subagentType || (currentAgent as any).tier || "?";
-        const sourceLabel = currentTier === "superagent" ? `Superagent "${role}"` : `Subagent (${role})`;
+        const sourceLabel = `Subagent (${role})`;
         appendMasterLog(`[QUESTION] ${sourceLabel} asks: ${question} | Options: ${options.join(", ")}`);
         try {
           const selected = await master.answerQuestionAsMaster(question, options, {
@@ -183,7 +183,7 @@ export const askQuestionTool: Tool = {
       // Single-mode fallback (no Master registered): route to user UI
       if (handler) {
         const role = (currentAgent as any).subagentType || (currentAgent as any).tier || "?";
-        const prefix = currentTier === "superagent" ? `[Superagent "${role}"]` : `[Subagent (${role})]`;
+        const prefix = `[Subagent (${role})]`;
         try {
           const selected = await handler(`${prefix}: ${question}`, options, isMultiSelect, undefined, inputType);
           return `User selected option: "${selected}"`;

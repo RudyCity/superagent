@@ -9,7 +9,7 @@ import {
 import { createSuperagentMcpServer } from "../src/core/mcp/superagentMcpServer.js";
 import { registerProject, removeProject } from "../src/core/project/projectRegistry.js";
 import { grantProjectAccess } from "../src/core/project/projectAccessPolicy.js";
-import { superagentInstances, subagentInstances } from "../src/core/tools/state.js";
+import { subagentInstances } from "../src/core/tools/state.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { setFullYoloMode, setYoloMode } from "../src/core/permissions.js";
 
@@ -33,14 +33,12 @@ describe("Instance Current Task Tracking via MCP", () => {
     // Simulate an existing human-approved MCP planning grant in this isolated fixture.
     // Chat YOLO on its own never authorizes MCP project access.
     grantProjectAccess(identity, "instance-task-fixture", ["read", "planning"]);
-    superagentInstances.clear();
     subagentInstances.clear();
   });
 
   afterEach(() => {
     setFullYoloMode(false);
     setYoloMode(false);
-    superagentInstances.clear();
     subagentInstances.clear();
     removeProject("instance-task-fixture");
     if (priorConfigDir === undefined) delete process.env.SUPERAGENT_CONFIG_DIR;
@@ -119,78 +117,7 @@ describe("Instance Current Task Tracking via MCP", () => {
       expect(toolNames).toContain("superagent_get_plan_and_tasks");
     });
 
-    it("retrieves current in-progress task for a Superagent instance", async () => {
-      const server = createTaskMcpServer();
-      const callHandler = (server as any)._requestHandlers.get(CallToolRequestSchema.shape.method.value);
 
-      const worktreeDir = path.join(testDir, "worktree_auth");
-      fs.mkdirSync(worktreeDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(worktreeDir, "task.md"),
-        "- [x] Design DB schema\n- [/] Build OAuth handler\n- [ ] Write e2e tests\n"
-      );
-
-      superagentInstances.set("agent-auth-1", {
-        id: "agent-auth-1",
-        role: "backend-developer",
-        branch: "feature-oauth",
-        worktreePath: worktreeDir,
-        status: "running",
-        task: "Implement OAuth2 authentication",
-        logs: [],
-      } as any);
-
-      // Call superagent_get_current_task
-      const res = await callHandler({
-        method: "tools/call",
-        params: {
-          name: "superagent_get_current_task",
-          arguments: { instanceId: "agent-auth-1" },
-        },
-      });
-
-      expect(res.isError).toBeFalsy();
-      const text = res.content[0].text;
-      expect(text).toContain("=== Current Instance Task [SUPERAGENT: agent-auth-1] ===");
-      expect(text).toContain("Role: backend-developer");
-      expect(text).toContain("Active Task: Build OAuth handler");
-      expect(text).toContain("Task State: IN_PROGRESS");
-      expect(text).toContain("Checklist Step: 2 of 3");
-      expect(text).toContain("Progress: 1/3 (33%)");
-    });
-
-    it("supports currentOnly flag returning only the task string", async () => {
-      const server = createTaskMcpServer();
-      const callHandler = (server as any)._requestHandlers.get(CallToolRequestSchema.shape.method.value);
-
-      const worktreeDir = path.join(testDir, "worktree_ui");
-      fs.mkdirSync(worktreeDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(worktreeDir, "_task.md"),
-        "- [x] Mock components\n- [/] Implement header and footer\n- [ ] Style buttons\n"
-      );
-
-      superagentInstances.set("agent-ui-1", {
-        id: "agent-ui-1",
-        role: "frontend-developer",
-        branch: "feature-ui",
-        worktreePath: worktreeDir,
-        status: "running",
-        task: "Create responsive header and footer",
-        logs: [],
-      } as any);
-
-      const res = await callHandler({
-        method: "tools/call",
-        params: {
-          name: "superagent_get_current_task",
-          arguments: { instanceId: "agent-ui-1", currentOnly: true },
-        },
-      });
-
-      expect(res.isError).toBeFalsy();
-      expect(res.content[0].text).toBe("Implement header and footer");
-    });
 
     it("retrieves current atomic task for a Subagent instance", async () => {
       const server = createTaskMcpServer();
@@ -263,156 +190,9 @@ describe("Instance Current Task Tracking via MCP", () => {
     });
   });
 
-  describe("MCP Tools: superagent_get_plan_and_tasks enhancements", () => {
-    it("displays Current Active Task header in plan output", async () => {
-      const server = createTaskMcpServer();
-      const callHandler = (server as any)._requestHandlers.get(CallToolRequestSchema.shape.method.value);
-
-      const worktreeDir = path.join(testDir, "worktree_plan_test");
-      fs.mkdirSync(worktreeDir, { recursive: true });
-      fs.writeFileSync(path.join(worktreeDir, "plan.md"), "# Plan for Feature Z\nDetails here.");
-      fs.writeFileSync(
-        path.join(worktreeDir, "task.md"),
-        "- [x] Step 1\n- [/] Step 2 in progress\n- [ ] Step 3 pending\n"
-      );
-
-      superagentInstances.set("agent-z", {
-        id: "agent-z",
-        role: "feature-dev",
-        branch: "feat-z",
-        worktreePath: worktreeDir,
-        status: "running",
-        task: "Build Feature Z",
-        logs: [],
-      } as any);
-
-      const res = await callHandler({
-        method: "tools/call",
-        params: {
-          name: "superagent_get_plan_and_tasks",
-          arguments: { superagentId: "agent-z" },
-        },
-      });
-
-      expect(res.isError).toBeFalsy();
-      const text = res.content[0].text;
-      expect(text).toContain("=== Current Active Task ===");
-      expect(text).toContain("Task: Step 2 in progress");
-      expect(text).toContain("Status: [/] (In Progress)");
-      expect(text).toContain("Progress: 1/3 (33%)");
-      expect(text).toContain("=== Implementation Plan [Instance: agent-z] ===");
-      expect(text).toContain("=== Task Checklist ===");
-    });
-
-    it("supports currentOnly: true in superagent_get_plan_and_tasks", async () => {
-      const server = createTaskMcpServer();
-      const callHandler = (server as any)._requestHandlers.get(CallToolRequestSchema.shape.method.value);
-
-      const worktreeDir = path.join(testDir, "worktree_current_only");
-      fs.mkdirSync(worktreeDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(worktreeDir, "task.md"),
-        "- [/] Active task exclusively\n"
-      );
-
-      superagentInstances.set("agent-curr", {
-        id: "agent-curr",
-        role: "worker",
-        branch: "feat-c",
-        worktreePath: worktreeDir,
-        status: "running",
-        task: "Do work",
-        logs: [],
-      } as any);
-
-      const res = await callHandler({
-        method: "tools/call",
-        params: {
-          name: "superagent_get_plan_and_tasks",
-          arguments: { superagentId: "agent-curr", currentOnly: true },
-        },
-      });
-
-      expect(res.isError).toBeFalsy();
-      expect(res.content[0].text).toBe("Active task exclusively");
-    });
-  });
 
   describe("MCP Tools: superagent_get_status & superagent_update_tasks & superagent_manage", () => {
-    it("superagent_get_status includes Goal, Current Task, and Progress", async () => {
-      const server = createTaskMcpServer();
-      const callHandler = (server as any)._requestHandlers.get(CallToolRequestSchema.shape.method.value);
 
-      const worktreeDir = path.join(testDir, "worktree_status_test");
-      fs.mkdirSync(worktreeDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(worktreeDir, "task.md"),
-        "- [x] Init\n- [/] Implement core logic\n- [ ] Validate\n"
-      );
-
-      superagentInstances.set("agent-status-1", {
-        id: "agent-status-1",
-        role: "lead-coder",
-        branch: "feat-status",
-        worktreePath: worktreeDir,
-        status: "running",
-        task: "Implement core logic and validation",
-        logs: [],
-      } as any);
-
-      const res = await callHandler({
-        method: "tools/call",
-        params: {
-          name: "superagent_get_status",
-          arguments: { superagentId: "agent-status-1" },
-        },
-      });
-
-      expect(res.isError).toBeFalsy();
-      const text = res.content[0].text;
-      expect(text).toContain("Status for SUPERAGENT [agent-status-1]:");
-      expect(text).toContain("Role: lead-coder");
-      expect(text).toContain("Objective: Implement core logic and validation");
-      expect(text).toContain("Current Task: Implement core logic (IN_PROGRESS)");
-      expect(text).toContain("Progress: 1/3 (33%)");
-    });
-
-    it("superagent_update_tasks supports action get_current_task", async () => {
-      const server = createTaskMcpServer();
-      const callHandler = (server as any)._requestHandlers.get(CallToolRequestSchema.shape.method.value);
-
-      const worktreeDir = path.join(testDir, "worktree_update_test");
-      fs.mkdirSync(worktreeDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(worktreeDir, "task.md"),
-        "- [/] Current item in progress\n"
-      );
-
-      superagentInstances.set("agent-update-1", {
-        id: "agent-update-1",
-        role: "coder",
-        branch: "feat-up",
-        worktreePath: worktreeDir,
-        status: "running",
-        task: "Do updates",
-        logs: [],
-      } as any);
-
-      const res = await callHandler({
-        method: "tools/call",
-        params: {
-          name: "superagent_update_tasks",
-          arguments: {
-            superagentId: "agent-update-1",
-            action: "get_current_task",
-            currentOnly: true,
-          },
-        },
-      });
-
-      expect(res.isError).toBeFalsy();
-      expect(res.content[0].text).toBe("Current item in progress");
-    });
 
     it("superagent_manage is hidden and rejected by the MCP server", async () => {
       const server = createTaskMcpServer();

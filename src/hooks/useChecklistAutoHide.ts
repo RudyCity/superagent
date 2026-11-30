@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef } from "react";
-import { superagentInstances } from "../core/tools.js";
 
 export interface ChecklistTaskItem {
   status: string;
@@ -9,7 +8,6 @@ export interface ChecklistTaskItem {
 export interface UseChecklistAutoHideOptions {
   checklistTasks: ChecklistTaskItem[];
   planState: string;
-  isMultiAgent?: boolean;
   instances?: Map<string, any> | Iterable<any>;
   delaySeconds?: number;
   onAutoHidden?: () => void;
@@ -24,25 +22,23 @@ export interface UseChecklistAutoHideResult {
 
 /**
  * Check if all tasks in the list are completed.
- * Takes into account multi-agent dynamic status resolution if applicable.
+ * Task statuses can be overridden by live agent instances when provided.
  */
 export function areAllTasksCompleted(
   tasks: ChecklistTaskItem[],
-  isMultiAgent?: boolean,
   instances?: Map<string, any> | Iterable<any>
 ): boolean {
   if (!tasks || tasks.length === 0) return false;
 
-  const instMap = instances || (isMultiAgent ? superagentInstances : undefined);
-  const instValues = instMap
-    ? instMap instanceof Map
-      ? Array.from(instMap.values())
-      : Array.from(instMap)
+  const instValues = instances
+    ? instances instanceof Map
+      ? Array.from(instances.values())
+      : Array.from(instances)
     : [];
 
   for (const task of tasks) {
     let status = task.status;
-    if (isMultiAgent && instValues.length > 0) {
+    if (instValues.length > 0) {
       for (const inst of instValues) {
         const roleLower = (inst.role || "").toLowerCase();
         if (task.text.toLowerCase().includes(roleLower)) {
@@ -74,7 +70,6 @@ export function areAllTasksCompleted(
 export function useChecklistAutoHide({
   checklistTasks,
   planState,
-  isMultiAgent = false,
   instances,
   delaySeconds = 5,
   onAutoHidden,
@@ -87,7 +82,7 @@ export function useChecklistAutoHide({
 
   const areAllCompleted =
     planState !== "PLANNING_PENDING" &&
-    areAllTasksCompleted(checklistTasks, isMultiAgent, instances);
+    areAllTasksCompleted(checklistTasks, instances);
 
   const taskSignature = checklistTasks.map((t) => `${t.status}:${t.text}`).join("|");
 

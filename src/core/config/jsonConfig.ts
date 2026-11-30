@@ -9,7 +9,6 @@ import type { SelfDevConfig } from "../selfdev/types.js";
 import {
   type ProviderProfile,
   type TierModelConfig,
-  type PresetModelsMulti,
   type PresetModelsSingle,
   type JSONModelPreset,
   type SystemSettings,
@@ -26,7 +25,6 @@ let cachedConfigMtimeMs = -1;
 let lastStatCheckTime = 0;
 
 let sessionActivePreset: {
-  multi?: JSONModelPreset<PresetModelsMulti>;
   single?: JSONModelPreset<PresetModelsSingle>;
 } = {};
 
@@ -251,10 +249,47 @@ export function loadModelConfig(): GlobalModelConfig {
             saveModelConfig(fallbackConfig);
           } else {
             // Validate and repair missing presets / activePresetId (e.g. from older app versions)
-            if (!parsed.presets || !parsed.presets.multi || !parsed.presets.single) {
+            // BACKWARD COMPATIBILITY: `presets.multi` and `activePresetId.multi` are
+            // legacy keys from the retired multi-agent mode. They are accepted
+            // (never rejected) and dropped from the in-memory document, so the next
+            // write persists a single-mode-only file without breaking old configs.
+            if (parsed.presets && typeof parsed.presets === "object") {
+              const legacyMultiPresets = parsed.presets.multi;
+              delete parsed.presets.multi;
+              // Configs written before the single-mode preset section existed still
+              // carry their presets under `multi`. Fold them into `single` (the
+              // master tier becomes the single agent's model) instead of silently
+              // resetting the user to the defaults.
+              if (!Array.isArray(parsed.presets.single) && Array.isArray(legacyMultiPresets) && legacyMultiPresets.length > 0) {
+                parsed.presets.single = legacyMultiPresets.map((preset: any) => {
+                  const models = preset?.models && typeof preset.models === "object" ? preset.models : {};
+                  const main = models.superagent || models.master;
+                  return {
+                    id: preset?.id,
+                    name: preset?.name,
+                    description: preset?.description,
+                    models: {
+                      superagent: main ? { ...main } : {},
+                      subagentDefault: models.subagentDefault ? { ...models.subagentDefault } : {},
+                      subagentDetails: models.subagentDetails ? { ...models.subagentDetails } : {},
+                    },
+                  };
+                });
+              }
+            }
+            if (typeof parsed.activePresetId === "string") {
+              parsed.activePresetId = { single: parsed.activePresetId };
+            } else if (parsed.activePresetId && typeof parsed.activePresetId === "object") {
+              const legacyMultiId = parsed.activePresetId.multi;
+              delete parsed.activePresetId.multi;
+              if (typeof parsed.activePresetId.single !== "string" && typeof legacyMultiId === "string") {
+                parsed.activePresetId.single = legacyMultiId;
+              }
+            }
+            if (!parsed.presets || !parsed.presets.single) {
               parsed.presets = JSON.parse(JSON.stringify(DEFAULT_CONFIG.presets));
             }
-            if (!parsed.activePresetId || !parsed.activePresetId.multi || !parsed.activePresetId.single) {
+            if (!parsed.activePresetId || !parsed.activePresetId.single) {
               parsed.activePresetId = JSON.parse(JSON.stringify(DEFAULT_CONFIG.activePresetId));
             }
 
@@ -268,13 +303,12 @@ export function loadModelConfig(): GlobalModelConfig {
 
             if (fallbackProviderId) {
               let repaired = false;
-              for (const mode of ["multi", "single"] as const) {
-                const presetsList = parsed.presets?.[mode] as any[] | undefined;
-                if (!presetsList) continue;
+              const presetsList = parsed.presets?.single as any[] | undefined;
+              if (presetsList) {
                 for (const preset of presetsList) {
                   if (!preset?.models) continue;
                   const models = preset.models;
-                  const tierKeys = ["master", "superagent", "subagentDefault"];
+                  const tierKeys = ["superagent", "subagentDefault"];
                   for (const key of tierKeys) {
                     if (models[key]?.providerProfileId && !providerIds.has(models[key].providerProfileId)) {
                       models[key].providerProfileId = fallbackProviderId;
@@ -555,23 +589,32 @@ function mergePresetsWithDisk(config: GlobalModelConfig, configPath: string): vo
     const raw = fs.readFileSync(configPath, "utf-8").replace(/^\uFEFF/, "");
     const onDisk = JSON.parse(raw);
     if (!onDisk?.presets) return;
-    for (const mode of ["multi", "single"] as const) {
-      const diskList = onDisk.presets?.[mode];
-      if (!Array.isArray(diskList) || !config.presets) continue;
-      const memList = config.presets[mode] as any[] | undefined;
-      if (!Array.isArray(memList)) continue;
-      const memIds = new Set(memList.map((p) => p?.id));
-      for (const diskPreset of diskList) {
-        if (diskPreset?.id && !memIds.has(diskPreset.id)) memList.push(diskPreset);
-      }
+    // Legacy `presets.multi` sections are ignored (multi-agent mode retired).
+    const diskList = onDisk.presets?.single;
+    if (!Array.isArray(diskList) || !config.presets) return;
+    const memList = config.presets.single as any[] | undefined;
+    if (!Array.isArray(memList)) return;
+    const memIds = new Set(memList.map((p) => p?.id));
+    for (const diskPreset of diskList) {
+      if (diskPreset?.id && !memIds.has(diskPreset.id)) memList.push(diskPreset);
     }
   } catch {}
 }
 
 function writeConfigAtomically(configPath: string, config: GlobalModelConfig): void {
   ensureGlobalConfigDir();
-  const toWrite: GlobalModelConfig = {
+  // BACKWARD COMPATIBILITY: strip legacy multi-mode keys from in-memory
+  // documents (they may have been carried over from an old config file) so a
+  // write always persists a clean single-mode document.
+  const sanitized: GlobalModelConfig = {
     ...config,
+    presets: config.presets ? ({ single: config.presets.single } as GlobalModelConfig["presets"]) : config.presets,
+    activePresetId: config.activePresetId
+      ? ({ single: config.activePresetId.single } as GlobalModelConfig["activePresetId"])
+      : config.activePresetId,
+  };
+  const toWrite: GlobalModelConfig = {
+    ...sanitized,
     providers: Array.isArray(config.providers)
       ? config.providers.map((p) => {
           if (!p || typeof (p as ProviderProfile).apiKey !== "string") return p;
@@ -749,7 +792,6 @@ export function getSettings(): SystemSettings {
     advisorAdaptiveScaling: s.advisorAdaptiveScaling ?? true,
     advisorPatternMemory: s.advisorPatternMemory ?? true,
     skipStartupPrompt: s.skipStartupPrompt ?? false,
-    singleAgentMode: s.singleAgentMode,
     motionPiperBin: s.motionPiperBin,
     motionPiperModel: s.motionPiperModel,
     motionMaxRenderers: s.motionMaxRenderers,
@@ -776,40 +818,14 @@ export function updateSettings(updates: Partial<SystemSettings>): void {
 }
 
 /**
- * Whether the CLI should run in single-agent mode (suppressing the
- * multi-agent Master/Superagent/Subagent orchestration even when
- * `--multi` is passed).
- *
- * Previously this flag was stored in `process.env.SINGLE_AGENT_MODE`,
- * which violated the project rule that ALL config must live in
- * `~/.superagent-r/model-config.json` (no process.env for settings).
- * Use `getSingleAgentMode()` / `setSingleAgentMode()` instead.
- *
- * Backward-compat fallback: if the JSON flag has never been set
- * (undefined), the legacy env-var value is returned so existing
- * scripts and CI pipelines that still set `SINGLE_AGENT_MODE` keep
- * working. New code should call setSingleAgentMode() to persist the
- * choice to the JSON file.
+ * The retired multi-agent mode exposed a "force single-agent" suppression flag
+ * (`getSingleAgentMode`/`setSingleAgentMode`). Single-agent is now the only
+ * execution mode, so the flag has no effect. The legacy `settings.singleAgentMode`
+ * key is still accepted in existing config files (unknown settings keys pass
+ * through the schema untouched) but is no longer read by the runtime.
  */
-export function getSingleAgentMode(): boolean {
-  const settings = loadModelConfig().settings;
-  const v = settings?.singleAgentMode;
-  if (v === undefined || v === null) {
-    // Legacy fallback — only consulted if the JSON field is unset.
-    // Treat common truthy values ("1", "true", "yes", "on") as on;
-    // everything else (including "0", "false", "") as off.
-    const raw = process.env.SINGLE_AGENT_MODE?.toLowerCase().trim();
-    if (!raw) return false;
-    return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
-  }
-  return !!v;
-}
 
-export function setSingleAgentMode(value: boolean): void {
-  updateSettings({ singleAgentMode: value });
-}
-
-export function getPresets(mode: "multi" | "single") {
+export function getPresets(mode: "single" = "single") {
   return loadModelConfig().presets[mode];
 }
 
@@ -830,7 +846,17 @@ export function mutateModelConfig(
   }
 }
 
-export function savePreset<T>(mode: "multi" | "single", preset: JSONModelPreset<T>): void {
+/**
+ * Multi-agent mode is retired. Preset storage has one bucket ("single"), so a
+ * legacy caller that still passes a mode string resolves to it instead of
+ * indexing a bucket that no longer exists.
+ */
+function presetBucket(_mode?: string): "single" {
+  return "single";
+}
+
+export function savePreset<T>(legacyMode: "single" = "single", preset: JSONModelPreset<T>): void {
+  const mode = presetBucket(legacyMode);
   mutateModelConfig((config) => {
     const presetsList = config.presets[mode] as any[];
     const index = presetsList.findIndex((p) => p.id === preset.id);
@@ -845,7 +871,8 @@ export function savePreset<T>(mode: "multi" | "single", preset: JSONModelPreset<
   }
 }
 
-export function deletePreset(mode: "multi" | "single", id: string): void {
+export function deletePreset(legacyMode: "single" = "single", id: string): void {
+  const mode = presetBucket(legacyMode);
   // Reload from disk first so we delete against the current on-disk preset set.
   mutateModelConfig((config) => {
     config.presets[mode] = (config.presets[mode] as any[]).filter((p) => p.id !== id);
@@ -855,7 +882,8 @@ export function deletePreset(mode: "multi" | "single", id: string): void {
   }
 }
 
-export function getActivePresetId(mode: "multi" | "single"): string {
+export function getActivePresetId(legacyMode: "single" = "single"): string {
+  const mode = presetBucket(legacyMode);
   if (sessionActivePreset[mode]) {
     return sessionActivePreset[mode].id;
   }
@@ -863,22 +891,23 @@ export function getActivePresetId(mode: "multi" | "single"): string {
   return config.activePresetId?.[mode] || DEFAULT_CONFIG.activePresetId[mode];
 }
 
-export function setActivePresetId(mode: "multi" | "single", id: string): void {
+export function setActivePresetId(legacyMode: "single" = "single", id: string): void {
+  const mode = presetBucket(legacyMode);
   mutateModelConfig((config) => {
     config.activePresetId[mode] = id;
   });
   delete sessionActivePreset[mode];
 }
 
-export function setActivePreset<T>(mode: "multi" | "single", preset: JSONModelPreset<T>): void {
+export function setActivePreset<T>(mode: "single" = "single", preset: JSONModelPreset<T>): void {
   sessionActivePreset[mode] = JSON.parse(JSON.stringify(preset));
 }
 
-export function saveSessionPreset<T>(mode: "multi" | "single", preset: JSONModelPreset<T>): void {
+export function saveSessionPreset<T>(mode: "single" = "single", preset: JSONModelPreset<T>): void {
   sessionActivePreset[mode] = JSON.parse(JSON.stringify(preset));
 }
 
-export function clearSessionActivePreset(mode?: "multi" | "single"): void {
+export function clearSessionActivePreset(mode?: "single"): void {
   if (mode) {
     delete sessionActivePreset[mode];
   } else {
@@ -886,7 +915,8 @@ export function clearSessionActivePreset(mode?: "multi" | "single"): void {
   }
 }
 
-export function getActivePreset<T>(mode: "multi" | "single"): JSONModelPreset<T> {
+export function getActivePreset<T>(legacyMode: "single" = "single"): JSONModelPreset<T> {
+  const mode = presetBucket(legacyMode);
   if (sessionActivePreset[mode]) {
     return sessionActivePreset[mode] as any;
   }
@@ -906,32 +936,20 @@ export function getActivePreset<T>(mode: "multi" | "single"): JSONModelPreset<T>
   return JSON.parse(JSON.stringify(preset)) as any;
 }
 
-export function getActiveConfigAudit(overrideMode?: "multi" | "single"): string {
-  const mode = overrideMode || (process.argv.includes("--multi") || process.env.SUPERAGENT_MULTI === "true" ? "multi" : "single");
+export function getActiveConfigAudit(overrideMode?: "single"): string {
+  const mode = overrideMode || "single";
   const preset = getActivePreset<any>(mode);
-  
+
   let lines = [
     `│ ✦ Active Preset   : ${preset.name} (${mode}-agent mode)`
   ];
 
-  if (mode === "multi") {
-    const m = preset.models;
-    lines.push(`│ ✦ Master Agent    : ${m.master?.providerProfileId || "(default)"} ➔ ${m.master?.model || "(not set)"}`);
-    lines.push(`│ ✦ Superagent      : ${m.superagent?.providerProfileId || "(default)"} ➔ ${m.superagent?.model || "(not set)"}`);
-    lines.push(`│ ✦ Subagent Default: ${m.subagentDefault?.providerProfileId || "(default)"} ➔ ${m.subagentDefault?.model || "(not set)"}`);
-    if (m.subagentDetails && Object.keys(m.subagentDetails).length > 0) {
-      for (const [t, cfg] of Object.entries(m.subagentDetails)) {
-        lines.push(`│ ✦ Subagent (${t}): ${(cfg as any).providerProfileId} ➔ ${(cfg as any).model}`);
-      }
-    }
-  } else {
-    const m = preset.models;
-    lines.push(`│ ✦ Superagent      : ${m.superagent?.providerProfileId || "(default)"} ➔ ${m.superagent?.model || "(not set)"}`);
-    lines.push(`│ ✦ Subagent Default: ${m.subagentDefault?.providerProfileId || "(default)"} ➔ ${m.subagentDefault?.model || "(not set)"}`);
-    if (m.subagentDetails && Object.keys(m.subagentDetails).length > 0) {
-      for (const [t, cfg] of Object.entries(m.subagentDetails)) {
-        lines.push(`│ ✦ Subagent (${t}): ${(cfg as any).providerProfileId} ➔ ${(cfg as any).model}`);
-      }
+  const m = preset.models;
+  lines.push(`│ ✦ Superagent      : ${m.superagent?.providerProfileId || "(default)"} ➔ ${m.superagent?.model || "(not set)"}`);
+  lines.push(`│ ✦ Subagent Default: ${m.subagentDefault?.providerProfileId || "(default)"} ➔ ${m.subagentDefault?.model || "(not set)"}`);
+  if (m.subagentDetails && Object.keys(m.subagentDetails).length > 0) {
+    for (const [t, cfg] of Object.entries(m.subagentDetails)) {
+      lines.push(`│ ✦ Subagent (${t}): ${(cfg as any).providerProfileId} ➔ ${(cfg as any).model}`);
     }
   }
   return lines.join("\n");
@@ -941,20 +959,18 @@ export function getActiveConfigAudit(overrideMode?: "multi" | "single"): string 
  * Get model info for display purposes from JSON config.
  * Returns formatted model strings for each tier.
  */
-export function getModelInfoForDisplay(isMulti: boolean): {
+export function getModelInfoForDisplay(): {
   activeProvider: string;
-  master: string;
   superagent: string;
   subagentDefault: string;
   subagentDetails: Record<string, string>;
 } {
-  const mode = isMulti ? "multi" : "single";
-  const preset = getActivePreset<any>(mode);
+  const preset = getActivePreset<any>("single");
   const config = loadModelConfig();
   const models = preset.models || {};
 
   // Get active provider from the main tier config
-  const mainTier = isMulti ? models.master : models.superagent;
+  const mainTier = models.superagent;
   const activeProvider = mainTier?.providerProfileId || "";
 
   const formatModel = (tier: any): string => {
@@ -979,7 +995,6 @@ export function getModelInfoForDisplay(isMulti: boolean): {
 
   return {
     activeProvider,
-    master: formatModel(models.master),
     superagent: formatModel(models.superagent),
     subagentDefault: formatModel(models.subagentDefault),
     subagentDetails,

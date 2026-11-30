@@ -5,21 +5,14 @@ vi.mock("../src/core/tools/helpers.js", () => ({
 }));
 
 import { getSystemPrompt } from "../src/core/config/base.js";
-import {
-  MASTER_AGENT_SYSTEM_PROMPT,
-  SUPERAGENT_SYSTEM_PROMPT,
-  SUBAGENT_SYSTEM_PROMPTS,
-} from "../src/core/prompts.js";
+import { SUBAGENT_SYSTEM_PROMPTS } from "../src/core/prompts.js";
 
-const superagent = SUPERAGENT_SYSTEM_PROMPT(
-  "coder", "feature/prompt-optimization", "D:/worktrees/prompt-optimization",
-);
-// Current v1.14.x prompt-size ceilings, refreshed from the rendered prompts.
+// Current prompt-size ceilings, refreshed from the rendered prompts.
 // Keep tight headroom so unrelated prompt growth remains visible.
-const baselines = { base: 14250, master: 17400, superagent: 19800, researcher: 6500, coder: 13200 };
+const baselines = { base: 14250, researcher: 6500, coder: 13200 };
 const prompts = {
-  base: getSystemPrompt(), master: MASTER_AGENT_SYSTEM_PROMPT,
-  superagent, researcher: SUBAGENT_SYSTEM_PROMPTS.researcher,
+  base: getSystemPrompt(),
+  researcher: SUBAGENT_SYSTEM_PROMPTS.researcher,
   coder: SUBAGENT_SYSTEM_PROMPTS.coder,
 };
 
@@ -43,21 +36,17 @@ describe("prompt optimization", () => {
     }
   });
 
-  it("preserves process protection and tier boundaries", () => {
-    for (const prompt of [prompts.master, superagent, prompts.coder]) {
+  it("preserves process protection and subagent boundaries", () => {
+    for (const prompt of [prompts.coder]) {
       expect(prompt).toContain("PROTECT_PROCESS: Blanket process termination is forbidden.");
       expect(prompt).toContain("Target PID ONLY after verifying ownership and authorization");
     }
-    expect(prompts.master).toContain("RESTRICTION: Code edits BLOCKED in this tier; delegate software implementation to Superagents");
     expect(prompts.coder).toContain("Git BLOCKED outside worktree");
     expect(prompts.coder).toContain("Edits outside assigned files BLOCKED");
     expect(prompts.coder).toContain("manage_tasks/manage_plan BLOCKED");
   });
 
-  it("retains repeated superagent identity and report fields", () => {
-    for (const field of ["- Role: coder", "- Branch: feature/prompt-optimization", "- Worktree: D:/worktrees/prompt-optimization"]) {
-      expect(superagent.split(field)).toHaveLength(3);
-    }
+  it("retains subagent report fields", () => {
     for (const field of ["- Goal:", "- Conclusion:", "- Evidence:", "- Confidence:", "- Status:"]) {
       expect(prompts.coder).toContain(field);
       expect(prompts.researcher).toContain(field);
@@ -71,6 +60,5 @@ describe("prompt optimization", () => {
       expect(prompt).toContain("Brief intent/progress narration is allowed alongside tool use, not instead of it");
     }
     expect(prompts.coder).toContain("DESTRUCTIVE: Confirm irreversible or externally consequential operations");
-    expect(prompts.master).toContain("Await user approval");
   });
 });

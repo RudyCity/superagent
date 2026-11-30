@@ -34,7 +34,6 @@ Synthesis creates inactive candidates; evaluation plus exact interactive termina
 
 Options for run:
   --workspace <path>                    Workspace directory
-  --multi                               Run in 3-tier multi-agent mode
 
 Examples:
   superagent skill list
@@ -143,12 +142,11 @@ export async function handleSkillCliCommand(args: string[]): Promise<void> {
   if (subcommand === "run" || subcommand === "exec") {
     const name = args[1]?.toLowerCase();
     if (!name) {
-      console.log("Usage: superagent skill run <skill_name> [--workspace <path>] [--multi]");
+      console.log("Usage: superagent skill run <skill_name> [--workspace <path>]");
       process.exit(1);
     }
 
     const wsIndex = args.indexOf("--workspace");
-    const isMulti = args.includes("--multi");
     const workspace = wsIndex !== -1 && args[wsIndex + 1] ? args[wsIndex + 1] : process.cwd();
 
     const fs = await import("fs");
@@ -167,10 +165,10 @@ export async function handleSkillCliCommand(args: string[]): Promise<void> {
     const skillContent = fs.readFileSync(targetPath, "utf-8");
     console.log(`Executing workflow for skill: ${name}...`);
     console.log(`- Workspace: ${workspace}`);
-    console.log(`- Mode: ${isMulti ? "multi" : "single"}\n`);
+    console.log(`- Mode: single\n`);
 
     const { recordSkillExecution, recordSkillOutcome, getSkillVersionId } = await import("../skills/skillTracker.js");
-    const trackingContext = { version: getSkillVersionId(skillContent), executionMode: isMulti ? "multi" as const : "single" as const, workspace };
+    const trackingContext = { version: getSkillVersionId(skillContent), executionMode: "single" as const, workspace };
     recordSkillExecution(name, trackingContext);
 
     const { createAgentExecutor } = await import("../gateway/gatewayServer.js");

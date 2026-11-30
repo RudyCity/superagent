@@ -302,9 +302,8 @@ export const skillsCommand: SlashCommand = {
       return;
     }
 
-    const isMulti = ctx.agent?.isMultiAgent || false;
     const allSkills = getInstalledSkills();
-    const skills = filterSkillsByMode(allSkills, isMulti);
+    const skills = filterSkillsByMode(allSkills);
     if (skills.length === 0) {
       ctx.addLine({
         type: "system",
@@ -315,8 +314,7 @@ export const skillsCommand: SlashCommand = {
     }
     const options = skills.map(s => {
       const provider = s.author || "local";
-      const groupTag = isMulti && s.mode === "multi" ? "[Multi-Agent] " : "";
-      return `• ${groupTag}${provider}/${s.name} - ${s.description.slice(0, 50)}${s.description.length > 50 ? "..." : ""}`;
+      return `• ${provider}/${s.name} - ${s.description.slice(0, 50)}${s.description.length > 50 ? "..." : ""}`;
     });
     ctx.setActiveWizard?.({
       type: "skills",

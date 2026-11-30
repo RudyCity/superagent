@@ -122,7 +122,7 @@ export async function generateSaaSPromo(
   // ==========================================
   // ACT 1: THE HOOK (0 - 120 frames)
   // ==========================================
-  const hookPrompt = `$ ${productName.toLowerCase()} --multi --autonomous`;
+  const hookPrompt = `$ ${productName.toLowerCase()} "ship the feature"`;
   layers.push({
     id: "act1-hook-container",
     kind: "rect",
@@ -216,12 +216,11 @@ export async function generateSaaSPromo(
   const codeString = options.codeSnippet ??
 `import { superagent } from "superagent";
 
-const master = await superagent.spawn({
-  mode: "multi",
-  workers: 4,
-  isolation: "worktree",
+const agent = await superagent.start({
+  workspace: process.cwd(),
+  subagents: true,
 });
-await master.execute("Architect & Deploy");`;
+await agent.execute("Architect & Deploy");`;
 
   const mockupLayers = compileDeviceMockupLayers({
     device: deviceType,

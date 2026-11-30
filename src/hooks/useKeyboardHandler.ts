@@ -12,7 +12,7 @@ import { getDefaultModel } from "../core/slash-commands.js";
 import { readFileTail } from "../utils/logTail.js";
 import { listCheckpointsForSession, terminateActiveTasksAndSubagents, restoreCheckpoint, deleteCheckpointById, type Checkpoint } from "../core/checkpoints.js";
 import { getToolDescription } from "../core/permissions.js";
-import { registerSubagentType, allTools, backgroundTasks, subagentInstances, superagentInstances, subscribeToTasks, subscribeToSubagents, subscribeToSuperagents, subscribeToSchedules, subscribeToActiveOutput, registerQuestionHandler, notifySubagentsChanged, isTaskInWorkspace, clearActiveToolOutput } from "../core/tools.js";
+import { registerSubagentType, allTools, backgroundTasks, subagentInstances, subscribeToTasks, subscribeToSubagents, subscribeToSchedules, subscribeToActiveOutput, registerQuestionHandler, notifySubagentsChanged, isTaskInWorkspace, clearActiveToolOutput } from "../core/tools.js";
 import { isMuseWatcherActive, abortActiveMuseBatch, hasActiveMuseBatch } from "../core/remoteAgent/museWatcher.js";
 import type { ChatLine } from "../core/slash-commands.js";
 import type { ToolCall } from "../core/conversation.js";
@@ -71,14 +71,12 @@ export interface KeyboardHandlerContext {
   setFocusedResponseOffset: React.Dispatch<React.SetStateAction<number>>;
   planState: string;
   setPlanState: React.Dispatch<React.SetStateAction<any>>;
-  focusMode: "input" | "history" | "checklist" | "superagents" | "subagents" | "procs" | "chat";
+  focusMode: "input" | "history" | "checklist" | "subagents" | "procs" | "chat";
   setFocusMode: React.Dispatch<React.SetStateAction<any>>;
   historySelectedIndex: number;
   setHistorySelectedIndex: React.Dispatch<React.SetStateAction<number>>;
   checklistScrollOffset: number;
   setChecklistScrollOffset: React.Dispatch<React.SetStateAction<number>>;
-  superagentsScrollOffset: number;
-  setSuperagentsScrollOffset: React.Dispatch<React.SetStateAction<number>>;
   subagentsScrollOffset: number;
   setSubagentsScrollOffset: React.Dispatch<React.SetStateAction<number>>;
   procsScrollOffset: number;
@@ -170,8 +168,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     setHistorySelectedIndex,
     checklistScrollOffset,
     setChecklistScrollOffset,
-    superagentsScrollOffset,
-    setSuperagentsScrollOffset,
     subagentsScrollOffset,
     setSubagentsScrollOffset,
     procsScrollOffset,
@@ -240,7 +236,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
   }
   const settings = settingsCacheRef.current.value;
   const maxChecklistVisible = settings.maxChecklistVisible ?? 3;
-  const maxSuperagentsVisible = 2;
   const maxSubagentsVisible = 3;
   const maxProcsVisible = settings.maxProcsVisible ?? 3;
 
@@ -365,31 +360,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         return;
       }
       // Auto-return to input when user types a printable character or pastes text
-      if (inputChar && !key.ctrl && !key.meta && (inputChar.length > 1 || inputChar >= ' ')) {
-        setFocusMode("input");
-        setInput((prev) => prev + inputChar);
-        return;
-      }
-      return;
-    }
-
-    if (focusMode === "superagents" && !activeWizard) {
-      if (key.upArrow) {
-        setSuperagentsScrollOffset((prev) => Math.max(0, prev - 1));
-        return;
-      }
-      if (key.downArrow) {
-        setSuperagentsScrollOffset((prev) => {
-          const runningSuperagentsCount = [...superagentInstances.values()].filter((s) => s.status === "running").length;
-          const maxScroll = Math.max(0, runningSuperagentsCount - maxSuperagentsVisible);
-          return Math.min(prev + 1, maxScroll);
-        });
-        return;
-      }
-      if (isEscape || key.return) {
-        setFocusMode("input");
-        return;
-      }
       if (inputChar && !key.ctrl && !key.meta && (inputChar.length > 1 || inputChar >= ' ')) {
         setFocusMode("input");
         setInput((prev) => prev + inputChar);
@@ -787,7 +757,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
           }
 
           if (choice === "preset_load") {
-            const presetMode = agentRef.current?.isMultiAgent ? "multi" as const : "single" as const;
+            const presetMode = "single" as const;
             setActiveWizard({
               type: "model",
               step: 4,
@@ -802,8 +772,8 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
           }
 
           if (choice === "preset_list") {
-            const presetMode = agentRef.current?.isMultiAgent ? "multi" as const : "single" as const;
-            const modeLabel = agentRef.current?.isMultiAgent ? "Multi-Agent" : "Single-Agent";
+            const presetMode = "single" as const;
+            const modeLabel = "Single-Agent";
             const presets = getModelPresets(presetMode);
             const listStr = presets.map(p => {
               const modeInfo = p.mode ? ` [${p.mode}]` : "";
@@ -834,8 +804,8 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
           }
 
           if (choice === "preset_edit") {
-            const presetMode = agentRef.current?.isMultiAgent ? "multi" as const : "single" as const;
-            const modeLabel = agentRef.current?.isMultiAgent ? "Multi-Agent" : "Single-Agent";
+            const presetMode = "single" as const;
+            const modeLabel = "Single-Agent";
             const presets = getModelPresets(presetMode);
             const customPresets = presets.filter(p => !BUILT_IN_PRESETS.some(bp => bp.name === p.name));
             if (customPresets.length === 0) {
@@ -861,8 +831,8 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
           }
 
           if (choice === "preset_delete") {
-            const presetMode = agentRef.current?.isMultiAgent ? "multi" as const : "single" as const;
-            const modeLabel = agentRef.current?.isMultiAgent ? "Multi-Agent" : "Single-Agent";
+            const presetMode = "single" as const;
+            const modeLabel = "Single-Agent";
             const presets = getModelPresets(presetMode);
             const customPresets = presets.filter(p => !BUILT_IN_PRESETS.some(bp => bp.name === p.name));
             if (customPresets.length === 0) {
@@ -888,12 +858,8 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
           }
 
           if (choice === "configure_tiers") {
-            const kbMode = agentRef.current?.isMultiAgent ? "multi" as const : "single" as const;
+            const kbMode = "single" as const;
             const defaultResolved = getResolvedModelWithProvider("", true);
-            const rawMaster = kbMode === "multi" ? (getTierModel(kbMode, "master") || "") : "";
-            const masterModelFormatted = rawMaster ? getResolvedModelWithProvider(rawMaster, false) : `(use default: ${defaultResolved})`;
-            const rawSuperagent = getTierModel(kbMode, "superagent") || "";
-            const superagentModelFormatted = rawSuperagent ? getResolvedModelWithProvider(rawSuperagent, false) : `(use default: ${defaultResolved})`;
             const rawSubagent = getTierModel(kbMode, "subagent") || "";
             const subagentModelFormatted = rawSubagent ? getResolvedModelWithProvider(rawSubagent, false) : `(use default: ${defaultResolved})`;
             const rawResearcher = getTierModel(kbMode, "researcher") || "";
@@ -913,15 +879,13 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
               data: { ...activeWizard.data },
             });
             setWizardOptions([
-              `1. Master Agent (depth 0) (${masterModelFormatted})`,
-              `2. Superagent (depth 1) (${superagentModelFormatted})`,
-              `3. Subagent (depth 2) (${subagentModelFormatted})`,
-              `4. Feature: researcher (${researcherModelFormatted})`,
-              `5. Feature: coder (${coderModelFormatted})`,
-              `6. Feature: reviewer (${reviewerModelFormatted})`,
-              `7. Feature: classifier (${classifierModelFormatted})`,
-              `8. Feature: advisor (${advisorModelFormatted})`,
-              `9. All Tiers (Overwrite All)`,
+              `1. Subagent (depth 2) (${subagentModelFormatted})`,
+              `2. Feature: researcher (${researcherModelFormatted})`,
+              `3. Feature: coder (${coderModelFormatted})`,
+              `4. Feature: reviewer (${reviewerModelFormatted})`,
+              `5. Feature: classifier (${classifierModelFormatted})`,
+              `6. Feature: advisor (${advisorModelFormatted})`,
+              `7. All Tiers (Overwrite All)`,
               `< Back`
             ]);
             setWizardSelectedIndex(0);
@@ -941,9 +905,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         if (key.return) {
           const selectedOpt = (wizardOptions[wizardSelectedIndex] || "").toLowerCase();
           let tier = "";
-          if (selectedOpt.includes("master")) tier = "master";
-          else if (selectedOpt.includes("superagent")) tier = "superagent";
-          else if (selectedOpt.includes("researcher")) tier = "researcher";
+          if (selectedOpt.includes("researcher")) tier = "researcher";
           else if (selectedOpt.includes("coder")) tier = "coder";
           else if (selectedOpt.includes("reviewer")) tier = "reviewer";
           else if (selectedOpt.includes("classifier")) tier = "classifier";
@@ -955,7 +917,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
           if (!tier) return;
 
           if (tier === "back") {
-            const backModeLabel = agentRef?.current?.isMultiAgent ? "Multi-Agent" : "Single-Agent";
+            const backModeLabel = "Single-Agent";
             setActiveWizard({
               type: "model",
               step: 1,
@@ -1448,8 +1410,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
           return;
         }
         if (key.return) {
-          const isMulti = agentRef.current?.isMultiAgent || false;
-          const sessions = listHistorySessions(isMulti, false, agentRef.current?.workingDirectory, 20).slice(0, 10);
+          const sessions = listHistorySessions(false, false, agentRef.current?.workingDirectory, 20).slice(0, 10);
           const chosen = sessions[wizardSelectedIndex];
           if (!chosen) return;
           const now = Date.now();

@@ -8,7 +8,7 @@ import { getCurrentSkillQuery, getModeGuidance, getToolDiscoveryGuidance, getExe
 //   tools/index.ts → subagentTools.ts → agent.ts → ContextBuilder.ts → tools.js
 // A static import here would cause `toolsets.ts` to receive a partial module
 // snapshot during evaluation, leaving `manageSubagentsTool` / `defineSubagentTool`
-// in TDZ and crashing the `masterToolset.map((t) => t.name)` runtime allowlist.
+// in TDZ and crashing the toolset runtime allowlist.
 import { isRmemoryActive } from "../rmemoryUtil.js";
 import { redactMemorySecrets } from "../memoryLifecycle.js";
 import { HistoryCompactor } from "./HistoryCompactor.js";
@@ -44,7 +44,7 @@ export class ContextBuilder {
     const guidelinesText = (agent as any).buildGuidelinesText(queryStr);
 
     if (!baseSystemPrompt.includes("INSTALLED AGENT SKILLS:")) {
-      const skillsPrompt = loadAgentSkills(agent.subagentType, agent.tier, queryStr, agent.isMultiAgent);
+      const skillsPrompt = loadAgentSkills(agent.subagentType, agent.tier, queryStr);
       if (skillsPrompt) {
         baseSystemPrompt += "\n\n" + skillsPrompt;
       }
@@ -57,7 +57,7 @@ export class ContextBuilder {
     let scratchpadText = "";
     let brainWorkspaceNotice = "";
     let brainResumeNotice = "";
-    if (agent.tier === "single" || agent.tier === "master") {
+    if (agent.tier === "single") {
       try {
         const { createBrainSession, readBrainFile } = await import("../brain/brainWorkspace.js");
         const sessionId = agent.getSessionId();
@@ -109,7 +109,7 @@ export class ContextBuilder {
     await agent.compactHistoryIfNeeded(signal);
 
     let supportsNativeTools = true;
-    const details = getModelConnectionDetailsForTier(agent.tier, agent.delegationDepth, agent.subagentType, !agent.isMultiAgent);
+    const details = getModelConnectionDetailsForTier(agent.tier, agent.delegationDepth, agent.subagentType, true);
     if (getSettings().forcePromptBasedToolCalling) {
       supportsNativeTools = false;
     } else {
@@ -142,7 +142,7 @@ export class ContextBuilder {
     if (agent.currentClassification) {
       try {
         const isUnlockedMode = agent.activeModeOverride === "implement" || agent.activeModeOverride === "debug";
-        const shouldBypassFilter = isUnlockedMode || agent.planState !== "IDLE" || agent.tier === "subagent" || agent.tier === "superagent" || agent.tier === "master";
+        const shouldBypassFilter = isUnlockedMode || agent.planState !== "IDLE" || agent.tier === "subagent";
         if (!shouldBypassFilter) {
           const { getToolsetForCategory } = await import("../requestClassifier.js");
           const filteredTools = getToolsetForCategory(agent.currentClassification.category, toolsToUse);
@@ -171,15 +171,12 @@ export class ContextBuilder {
       fs.existsSync(filePath) ? "[EXISTS]" : "[NOT YET CREATED]";
 
     let planStateNotice = "";
-    if (agent.tier === "master" || agent.tier === "single" || agent.tier === "superagent") {
+    if (agent.tier === "single") {
       const planPath = agent.getPlanFilePath();
       const taskPath = agent.getTaskFilePath();
       const taskHistoryPath = agent.getTaskHistoryFilePath();
       const walkthroughPath = agent.getWalkthroughFilePath();
-      const isMasterOrSingle = agent.tier === "master" || agent.tier === "single";
-      const planToolRule = isMasterOrSingle
-        ? `- PLAN_MANAGEMENT: Use manage_plan (create|edit|sync) for Implementation Plan; manage_tasks for checklist. ALWAYS mark active tasks in-progress ('/') and completed ('x') via manage_tasks(action:'update') in real-time as work proceeds.`
-        : `- TASK_MANAGEMENT: Use manage_tasks for checklist. ALWAYS mark active tasks in-progress ('/') and completed ('x') via manage_tasks(action:'update') in real-time as work proceeds.`;
+      const planToolRule = `- PLAN_MANAGEMENT: Use manage_plan (create|edit|sync) for Implementation Plan; manage_tasks for checklist. ALWAYS mark active tasks in-progress ('/') and completed ('x') via manage_tasks(action:'update') in real-time as work proceeds.`;
       planStateNotice = `\n\n# PLANNING & VERIFICATION FILES\n- Plan: ${planPath} ${fileStatus(planPath)}\n- Tasks: ${taskPath} ${fileStatus(taskPath)}\n- History: ${taskHistoryPath} ${fileStatus(taskHistoryPath)}\n- Walkthrough: ${walkthroughPath} ${fileStatus(walkthroughPath)}\n\n# RULES\n${planToolRule}\n- Direct file write edits to Plan/Task files BLOCKED.\n- Walkthrough: use write_to_file.\n- Always use absolute paths.`;
     }
 
@@ -325,7 +322,7 @@ export class ContextBuilder {
     const hasShell = authorizedToolDefs.some((t: any) => t.name === "run_command" || t.name === "bash" || t.name === "run_background_process");
     const hasWrite = authorizedToolDefs.some((t: any) => t.name === "write_to_file" || t.name === "edit" || t.name === "replace_file_content" || t.name === "multi_replace_file_content" || t.name === "write" || t.name === "apply_patch");
     const hasNetwork = authorizedToolDefs.some((t: any) => t.name === "web_search" || t.name === "fetch_url");
-    const hasSubagents = authorizedToolDefs.some((t: any) => t.name === "invoke_subagent" || t.name === "invoke_superagent");
+    const hasSubagents = authorizedToolDefs.some((t: any) => t.name === "invoke_subagent");
 
     let verificationStatus = "blocked";
     if (hasShell) {
@@ -489,7 +486,7 @@ export class ContextBuilder {
           taskFilePath: agent.getTaskFilePath(),
           planFilePath: agent.getPlanFilePath(),
           cwd: agent.workingDirectory,
-          tier: agent.tier as "master" | "single" | "superagent",
+          tier: agent.tier,
           subagentSummary,
         });
         workspaceStateText = wsBlock.text;
@@ -503,7 +500,7 @@ export class ContextBuilder {
         const { shouldSkipPlanInjection, getClassificationPromptAddendum, getCategoryPromptAddendum } = await import("../requestClassifier.js");
         const category = agent.currentClassification.category;
         const isDestructive = !!agent.currentClassification.isDestructive;
-        const shouldBypassFilter = agent.planState !== "IDLE" || agent.tier === "subagent" || agent.tier === "superagent" || agent.tier === "master";
+        const shouldBypassFilter = agent.planState !== "IDLE" || agent.tier === "subagent";
         // Never skip plan injection if destructive safety guardrail is active
         classifierSkipPlan = !isDestructive && shouldSkipPlanInjection(category) && !shouldBypassFilter;
         classifierPromptAddendum = typeof getClassificationPromptAddendum === "function"
@@ -603,7 +600,7 @@ ${budgetedDynamicContext.text}
     {
       const activeModelName = getAgentActiveModelName(agent);
       const modelLimit = getContextWindowLimit(activeModelName);
-      const details = getModelConnectionDetailsForTier(agent.tier, agent.delegationDepth, agent.subagentType, !agent.isMultiAgent);
+      const details = getModelConnectionDetailsForTier(agent.tier, agent.delegationDepth, agent.subagentType, true);
       const provider = details?.provider || getConfig().provider;
       const isAnthropic = provider === "anthropic" ||
                           (typeof provider === "string" && provider.includes("anthropic")) ||

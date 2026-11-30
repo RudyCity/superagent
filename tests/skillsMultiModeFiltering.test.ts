@@ -42,7 +42,7 @@ describe("Multi-Mode Skills Classification and Filtering", () => {
     expect(isMultiModeSkill({ name: "custom-skill", mode: "single" })).toBe(false);
   });
 
-  it("filterSkillsByMode should filter out multi-mode skills in single mode and retain them in multi mode", () => {
+  it("filterSkillsByMode always filters out multi-mode skills (the legacy mode flag is ignored)", () => {
     const skills: LoadedSkill[] = [
       {
         name: "systematic-debugging",
@@ -76,11 +76,9 @@ describe("Multi-Mode Skills Classification and Filtering", () => {
       "react-state-management",
     ]);
 
-    const multiModeSkills = filterSkillsByMode(skills, true);
-    expect(multiModeSkills.map((s) => s.name)).toEqual([
+    const legacyMultiFlagSkills = filterSkillsByMode(skills, true);
+    expect(legacyMultiFlagSkills.map((s) => s.name)).toEqual([
       "systematic-debugging",
-      "master-agent-orchestration",
-      "subagent-driven-development",
       "react-state-management",
     ]);
   });
@@ -95,12 +93,6 @@ describe("loadAgentSkills Mode Awareness", () => {
     expect(prompt).toContain("SKILL DISCOVERY");
   });
 
-  it("should generate multi-agent prompt with multi-agent orchestration references in multi mode", () => {
-    const prompt = loadAgentSkills("general", "master", undefined, true);
-    expect(prompt).toContain("master-agent-orchestration");
-    expect(prompt).toContain("subagent-driven-development");
-    expect(prompt).toContain("SKILL DISCOVERY");
-  });
 });
 
 describe("getSkillsTool and useSkillTool Mode Enforcement", () => {
@@ -185,24 +177,6 @@ describe("getSkillsTool and useSkillTool Mode Enforcement", () => {
     expect(result).not.toContain("subagent-driven-development");
   });
 
-  it("get_skills in multi mode should group multi-agent skills and general skills", async () => {
-    const fakeMasterAgent = {
-      isMultiAgent: true,
-      tier: "master",
-    } as unknown as Agent;
-
-    const result = await agentLocalStorage.run(fakeMasterAgent, async () => {
-      return await getSkillsTool.execute({}, "/cwd");
-    });
-
-    expect(result).toContain("Multi-Agent Orchestration Skills:");
-    expect(result).toContain("master-agent-orchestration");
-    expect(result).toContain("subagent-driven-development");
-    expect(result).toContain("General & Development Skills:");
-    expect(result).toContain("systematic-debugging");
-    expect(result).toContain("react-modernization");
-  });
-
   it("use_skill in single mode should block activating multi-mode skills", async () => {
     const fakeSingleAgent = {
       isMultiAgent: false,
@@ -216,17 +190,4 @@ describe("getSkillsTool and useSkillTool Mode Enforcement", () => {
     expect(result).toContain("is a multi-agent orchestration skill and is not available in single-agent mode");
   });
 
-  it("use_skill in multi mode should allow activating multi-mode skills", async () => {
-    const fakeMasterAgent = {
-      isMultiAgent: true,
-      tier: "master",
-    } as unknown as Agent;
-
-    const result = await agentLocalStorage.run(fakeMasterAgent, async () => {
-      return await useSkillTool.execute({ skillName: "master-agent-orchestration" }, "/cwd");
-    });
-
-    expect(result).toContain("### Activated Skill: master-agent-orchestration");
-    expect(result).toContain("Mock content of /mock/skills/master-agent-orchestration/SKILL.md");
-  });
 });

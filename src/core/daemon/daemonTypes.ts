@@ -7,7 +7,8 @@ export interface DaemonJob {
   cronExpression: string;
   prompt: string;
   workspace: string;
-  mode: "single" | "multi";
+  /** Execution mode. Multi-agent was retired; legacy rows persisted with mode "multi" still load and are treated as "single". */
+  mode: "single";
   enabled: boolean;
   createdAt: number;
   lastRun?: number;
@@ -68,7 +69,7 @@ export interface DaemonRunRecord {
   attemptNumber: number;
   workspacePath: string;
   projectId: string;
-  mode: "single" | "multi";
+  mode: "single";
   status: DaemonRunStatus;
   executionPolicyJson: string;
   pinnedSkillVersion?: string | null;

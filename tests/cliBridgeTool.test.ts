@@ -7,8 +7,8 @@
  *    to a temp file). This avoids relying on real Codex/Claude/AGY binaries
  *    being installed in the CI environment.
  *  - Exercise both `delegate` (1-shot) and `session.*` (multi-turn) flows.
- *  - Verify the tool is registered in `superagentToolset` and NOT in
- *    `masterToolset` (per AGENTS.md "Tier Enforcement" rule).
+ *  - Verify the tool is registered in `superagentToolset` (the single-mode
+ *    toolset).
  */
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
@@ -194,12 +194,11 @@ describe("cli_bridge tool registration", () => {
     expect(params.required).toContain("action");
   });
 
-  it("is registered in superagentToolset (and thus singleToolset) but NOT in masterToolset", async () => {
+  it("is registered in superagentToolset (and thus singleToolset)", async () => {
     const { cliBridgeTool } = await import("../src/core/tools/cliBridgeTool.js");
-    const { superagentToolset, masterToolset } = await import("../src/core/tools/toolsets.js");
+    const { superagentToolset } = await import("../src/core/tools/toolsets.js");
 
     expect(superagentToolset).toContain(cliBridgeTool);
-    expect(masterToolset).not.toContain(cliBridgeTool);
   }, 30_000);
 
   it("is registered in allTools and retrievable via getToolByName in tools/index.ts", async () => {

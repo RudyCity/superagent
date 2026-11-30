@@ -5,11 +5,9 @@ const {
   delegateToolset,
   superagentToolset,
   chromeExtensionToolset,
-  masterToolset,
   filterExtensionChatTools,
   withModeAwareDiscoveryTools,
   EXTENSION_CHAT_HIDDEN_TOOL_NAMES,
-  ORCHESTRATION_TOOL_NAMES,
 } = await import("../src/core/tools/toolsets.js");
 
 const expected = [
@@ -43,12 +41,9 @@ async function inspect(
     available.some((tool) => tool.name === name)
   ).length;
   if (!chromeExtensionMode) assert(hiddenCount === 0, `Filtered tool leaked in ${mode}`);
-  assert(ORCHESTRATION_TOOL_NAMES.size > 0, "Master tool allowlist missing");
-  assert(expected.every((name) => !ORCHESTRATION_TOOL_NAMES.has(name)), "Delegate leaked to Master allowlist");
   console.log(`PASS: delegate=${includeDelegate}, old-extension-hidden-visible-count=${hiddenCount}\n`);
 }
 
 await inspect("T-Line single", filterExtensionChatTools(superagentToolset), false, true);
 await inspect("Chrome-extension single", chromeExtensionToolset, true, true);
-await inspect("T-Line Master", filterExtensionChatTools(masterToolset), false, false);
 process.exit(0);

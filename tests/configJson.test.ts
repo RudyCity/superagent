@@ -49,7 +49,6 @@ describe("JSON-based model-config.json storage", () => {
     expect(config).toBeDefined();
     expect(config.providers).toBeInstanceOf(Array);
     expect(config.providers.length).toBeGreaterThan(0);
-    expect(config.presets.multi.length).toBeGreaterThan(0);
     expect(config.presets.single.length).toBeGreaterThan(0);
   });
 

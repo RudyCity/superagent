@@ -88,13 +88,12 @@ describe("outgoing remote Streamable HTTP MCP client", () => {
     };
     await initMcpServers();
     const connection = connectedServers.get("refreshed")!;
-    const { getToolByName, masterToolset, superagentToolset, defaultSubagentToolset } =
+    const { getToolByName, superagentToolset, defaultSubagentToolset } =
       await import("../src/core/tools/index.js");
     const { getToolRegistryVersion } = await import("../src/core/tools/toolRegistryVersion.js");
     const { refreshMcpServerTools } = await import("../src/core/mcp/McpManager.js");
     const old = getToolByName("refreshed_superagent_server_health")!;
     expect(old).toBeDefined();
-    expect(masterToolset.some((tool) => tool.name === old.name)).toBe(false);
     expect(defaultSubagentToolset.some((tool) => tool.name === old.name)).toBe(false);
 
     const before = getToolRegistryVersion();
@@ -109,7 +108,6 @@ describe("outgoing remote Streamable HTTP MCP client", () => {
     expect(getToolByName("refreshed_new_capability")).toBeDefined();
     expect(getToolByName("refreshed_second_page")).toBeDefined();
     expect(superagentToolset.some((tool) => tool.name === "refreshed_new_capability")).toBe(true);
-    expect(masterToolset.some((tool) => tool.name === "refreshed_new_capability")).toBe(false);
     expect(await old.execute({}, process.cwd())).toMatch(/no longer available/i);
     expect(await refreshMcpServerTools("refreshed")).toBe(false);
     const { manageMcpTool } = await import("../src/core/tools/mcpTools.js");

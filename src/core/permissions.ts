@@ -1269,15 +1269,6 @@ export function getToolDescription(
       return `Sending message to subagent: ${s(args.recipientId)}`;
     case "manage_subagents":
       return `Managing subagents (${s(args.action)})`;
-    case "invoke_superagent": {
-      const role = args.role ?? args.agent_role ?? "superagent";
-      const branch = args.branch ?? args.branchName;
-      return `Spawning Superagent "${s(role)}" on branch ${s(branch)}`;
-    }
-    case "await_superagents":
-      return `Waiting for all Superagents to finish`;
-    case "merge_superagents":
-      return `Merging all completed Superagent branches`;
     case "apply_patch":
       return `Applying patch to file: ${fp}`;
     case "git_action":
@@ -1288,12 +1279,6 @@ export function getToolDescription(
       return `Running Android CLI command: android ${s(args.command)}`;
     case "ask_question":
       return `Asking user: ${s(args.question)}`;
-    case "manage_superagents":
-      return `Managing Superagents (${s(args.action)})`;
-    case "define_superagent":
-      return `Defining Superagent: ${s(args.name)}`;
-    case "send_message_to_superagent":
-      return `Sending message to Superagent "${s(args.name)}"`;
     case "git_worktree":
       return `Running git worktree action: ${s(args.action)}`;
     case "search_history":
@@ -1304,8 +1289,6 @@ export function getToolDescription(
       return `Searching pinned knowledge: ${s(args.query)}`;
     case "manage_tasks":
       return `Managing tasks (${s(args.action)})`;
-    case "list_peer_superagents":
-      return `Listing peer superagents`;
     case "manage_plan":
       return `Managing plan (${s(args.action)})`;
     case "cross_workspace_exec": {

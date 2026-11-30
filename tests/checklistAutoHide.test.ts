@@ -37,43 +37,8 @@ describe("areAllTasksCompleted helper", () => {
     expect(areAllTasksCompleted(tasks)).toBe(true);
   });
 
-  describe("multi-agent dynamic overrides", () => {
-    it("treats task matching running superagent as in-progress", () => {
-      const instances = new Map<string, any>();
-      instances.set("inst-1", { role: "auth-feature", status: "running" });
-
-      const tasks = [
-        { status: "x", text: "Implement auth-feature" },
-      ];
-
-      // Even though task status is 'x', the matching instance is running
-      expect(areAllTasksCompleted(tasks, true, instances)).toBe(false);
-    });
-
-    it("treats task matching completed superagent as completed", () => {
-      const instances = new Map<string, any>();
-      instances.set("inst-1", { role: "auth-feature", status: "completed" });
-
-      const tasks = [
-        { status: " ", text: "Implement auth-feature" },
-      ];
-
-      // Task status was pending ' ', but matching instance is completed
-      expect(areAllTasksCompleted(tasks, true, instances)).toBe(true);
-    });
-
-    it("treats merge/cleanup task as in-progress when superagent completed", () => {
-      const instances = new Map<string, any>();
-      instances.set("inst-1", { role: "auth-feature", status: "completed" });
-
-      const tasks = [
-        { status: "x", text: "Merge and cleanup auth-feature" },
-      ];
-
-      // Merge/cleanup task stays in progress until explicitly resolved
-      expect(areAllTasksCompleted(tasks, true, instances)).toBe(false);
-    });
-  });
+  // Multi-agent mode is retired; subagent instances still feed the generic
+  // `instances` override, covered by the checklist auto-hide suite.
 });
 
 describe("auto-hide decay calculations", () => {

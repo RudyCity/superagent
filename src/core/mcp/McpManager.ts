@@ -689,7 +689,7 @@ export async function closeMcpServers(): Promise<void> {
   }
   await withRegistryLock(async () => {
     if (loadedMcpTools.length === 0) return;
-    const { allTools, masterToolset, superagentToolset, chromeExtensionToolset,
+    const { allTools, superagentToolset, chromeExtensionToolset,
       defaultSubagentToolset, subagentToolsets } = await import("../tools/index.js");
     const stale = new Set(loadedMcpTools);
     const filterArray = (list: Tool[]) => {
@@ -698,7 +698,7 @@ export async function closeMcpServers(): Promise<void> {
         if (stale.has(list[i])) list.splice(i, 1);
       }
     };
-    for (const list of [allTools, masterToolset, superagentToolset,
+    for (const list of [allTools, superagentToolset,
       chromeExtensionToolset, defaultSubagentToolset, ...Object.values(subagentToolsets)]) {
       if (Array.isArray(list)) filterArray(list);
     }

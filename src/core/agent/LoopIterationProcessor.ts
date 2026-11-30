@@ -144,7 +144,7 @@ export class LoopIterationProcessor {
         for (const t of activeTools) {
           const category = agent.currentClassification?.category;
           const isUnlockedMode = agent.activeModeOverride === "implement" || agent.activeModeOverride === "debug";
-          const shouldBypassFilter = isUnlockedMode || agent.planState !== "IDLE" || agent.tier === "subagent" || agent.tier === "superagent" || agent.tier === "master";
+          const shouldBypassFilter = isUnlockedMode || agent.planState !== "IDLE" || agent.tier === "subagent";
           if (category && !shouldBypassFilter) {
             const { getToolsetForCategory } = await import("../requestClassifier.js");
             const filtered = getToolsetForCategory(category, activeTools);
@@ -834,9 +834,7 @@ export class LoopIterationProcessor {
       const latestUserMessage = [...agent.getConversationMessages()].reverse().find((message) => message.role === "user");
       const latestUserText = latestUserMessage ? contentToString(latestUserMessage.content) : "";
       const isInformational = !isAutonomous && isInformationalRequest(latestUserText, agent.currentClassification?.category);
-      const currentCwd = (agent.tier === "superagent" && agent.worktreePath)
-        ? agent.worktreePath
-        : agent.workingDirectory;
+      const currentCwd = agent.workingDirectory;
       const allowedTextOnlyNudges = isAutonomous ? MAX_AUTONOMOUS_CONTINUATIONS : MAX_TEXT_ONLY_CONTINUATIONS;
       if (textContent.trim()) {
         const isEarlyIteration = i < 3;

@@ -122,7 +122,7 @@ export function getAgentActiveModelName(agent: Agent): string {
       agent.tier,
       agent.delegationDepth,
       agent.subagentType,
-      !agent.isMultiAgent
+      true
     );
     if (details?.modelName) {
       return details.modelName;

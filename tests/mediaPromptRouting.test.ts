@@ -3,9 +3,7 @@ import { Agent } from "../src/core/agent.js";
 import { ContextBuilder } from "../src/core/agent/ContextBuilder.js";
 import {
   CHROME_EXTENSION_SYSTEM_PROMPT,
-  MASTER_AGENT_SYSTEM_PROMPT,
   SUBAGENT_SYSTEM_PROMPTS,
-  SUPERAGENT_SYSTEM_PROMPT,
 } from "../src/core/prompts.js";
 
 const mediaRules = [
@@ -16,11 +14,9 @@ const mediaRules = [
   "MEDIA_OUTPUT_GUARD",
 ] as const;
 
-describe("media workflow guidance in tier prompts", () => {
-  it("keeps the same actionable media policy across active Master and executor prompt exports", () => {
+describe("media workflow guidance in active prompts", () => {
+  it("keeps the same actionable media policy across active executor prompt exports", () => {
     const prompts = [
-      MASTER_AGENT_SYSTEM_PROMPT,
-      SUPERAGENT_SYSTEM_PROMPT("media-worker", "main", "authorized-workspace"),
       CHROME_EXTENSION_SYSTEM_PROMPT,
       SUBAGENT_SYSTEM_PROMPTS.coder,
       SUBAGENT_SYSTEM_PROMPTS.general,
@@ -52,17 +48,15 @@ describe("media workflow guidance in tier prompts", () => {
     expect(SUBAGENT_SYSTEM_PROMPTS.researcher).toContain("Read-only");
   });
 
-  it("places the media policy in the real assembled Master system message", async () => {
+  it("places the media policy in the real assembled single-agent system message", async () => {
     const agent = new Agent(
       () => undefined,
       async () => false,
       async () => "",
-      MASTER_AGENT_SYSTEM_PROMPT,
+      SUBAGENT_SYSTEM_PROMPTS.general,
       [],
       process.cwd(),
     );
-    agent.tier = "master";
-    agent.isMultiAgent = true;
     agent.disableWorkspaceDiscovery = true;
     agent.getHistory().addUserMessage("Compress a local photo to a new WebP under 150 KB");
 

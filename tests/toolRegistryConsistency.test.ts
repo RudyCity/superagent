@@ -3,7 +3,6 @@ import { allTools, getToolByName } from "../src/core/tools/index.js";
 import { replaceFileContentTool, multiReplaceFileContentTool } from "../src/core/tools/fileEditTools.js";
 import {
   defaultSubagentToolset,
-  masterToolset,
   subagentToolsets,
   superagentToolset,
 } from "../src/core/tools/toolsets.js";
@@ -18,7 +17,6 @@ describe("tool registry consistency", () => {
   });
   it("does not expose duplicate names within any tier toolset", () => {
     const tierToolsets: Array<[string, Array<{ name: string }>]> = [
-      ["master", masterToolset],
       ["superagent", superagentToolset],
       ["defaultSubagent", defaultSubagentToolset],
       ...Object.entries(subagentToolsets).map(([name, tools]) => [`subagent:${name}`, tools] as [string, Array<{ name: string }>]),
@@ -54,7 +52,6 @@ describe("tool registry consistency", () => {
 
   it("registers every tool exposed by tier toolsets", () => {
     const exposedTools = [
-      ...masterToolset,
       ...superagentToolset,
       ...defaultSubagentToolset,
       ...Object.values(subagentToolsets).flat(),
@@ -76,7 +73,6 @@ describe("tool registry consistency", () => {
   it("can execute tools that repeatedly appeared as unknown in logs", () => {
     expect(getToolByName("bash")?.name).toBe("bash");
     expect(getToolByName("git_worktree")?.name).toBe("git_worktree");
-    expect(getToolByName("list_peer_superagents")?.name).toBe("list_peer_superagents");
   });
 
   it("keeps fallback and reviewer-like subagent toolsets side-effect constrained", () => {

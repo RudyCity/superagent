@@ -119,7 +119,6 @@ export async function generateDetachedReadOnlyText(
     workspace,
   );
   agent.tier = "single";
-  agent.isMultiAgent = false;
   agent.disableAmbientYoloMode = true;
   agent.restrictHeadlessTools = true;
   agent.headlessAllowedTools = allowed;

@@ -70,7 +70,7 @@ function safeMemoryMetadata(metadata: Record<string, any> = {}): Record<string, 
   };
 }
 
-const canManagePersistentMemory = (tier: unknown): boolean => tier === "master" || tier === "superagent" || tier === "single";
+const canManagePersistentMemory = (tier: unknown): boolean => tier === "single";
 
 export const rmemoryStatusTool: Tool = {
   name: "rmemory_status",
@@ -191,7 +191,7 @@ export const rmemoryExportTool: Tool = {
   async execute(args, cwd) {
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
-    if (!canManagePersistentMemory(currentAgent?.tier)) return "Error: rmemory_export is restricted to Master Agent and Superagent tiers (or the explicit single-agent tier).";
+    if (!canManagePersistentMemory(currentAgent?.tier)) return "Error: rmemory_export is restricted to the primary agent tier; subagents are read-only.";
     try {
       const snapshot = await getClient().exportAtomic({ projectId: getRMemoryProjectId(cwd), includeGlobal: args.includeGlobal !== false, limit: Number(args.limit) || 100 });
       return JSON.stringify({ ...snapshot, items: snapshot.items.map((item) => ({ id: item.id, content: item.content, scope: item.scope, metadata: safeMemoryMetadata(item.metadata) })) }, null, 2);
@@ -211,7 +211,7 @@ export const rmemoryDeleteTool: Tool = {
     if (!id) return "Error: memory id is required.";
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
-    if (!canManagePersistentMemory(currentAgent?.tier)) return "Error: rmemory_delete is restricted to Master Agent and Superagent tiers (or the explicit single-agent tier).";
+    if (!canManagePersistentMemory(currentAgent?.tier)) return "Error: rmemory_delete is restricted to the primary agent tier; subagents are read-only.";
     const askQuestion = (currentAgent as any)?.onQuestion;
     if (typeof askQuestion !== "function") return "Error: deletion requires an interactive owner confirmation; no record was changed.";
     const scope = args.scope === "global" ? "global" : "project";
@@ -236,7 +236,7 @@ export const rmemoryMigrateLegacyTool: Tool = {
   async execute(args, cwd) {
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
-    if (!canManagePersistentMemory(currentAgent?.tier)) return "Error: legacy memory migration is restricted to Master Agent and Superagent tiers (or the explicit single-agent tier).";
+    if (!canManagePersistentMemory(currentAgent?.tier)) return "Error: legacy memory migration is restricted to the primary agent tier; subagents are read-only.";
     const options = { projectId: getRMemoryProjectId(cwd), includeGlobal: args.includeGlobal !== false, limit: Number(args.limit) || 100 };
     try {
       if (args.dryRun !== false) {
@@ -391,13 +391,8 @@ export const rmemorySaveTool: Tool = {
     // definitions; this is the runtime belt-and-suspenders check.
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
-    if (
-      currentAgent &&
-      currentAgent.tier !== "master" &&
-      currentAgent.tier !== "superagent" &&
-      currentAgent.tier !== "single"
-    ) {
-      return `Error: rmemory_save is restricted to Master Agent and Superagent tiers (or the explicit single-agent tier). Current tier: ${currentAgent.tier}. Return findings to your parent Superagent and let it decide what to persist.`;
+    if (currentAgent && currentAgent.tier !== "single") {
+      return `Error: rmemory_save is restricted to the primary agent tier; subagents are read-only. Current tier: ${currentAgent.tier}. Return findings to the parent agent and let it decide what to persist.`;
     }
 
     const client = getClient();
@@ -467,13 +462,8 @@ export const rmemoryConversationAddTool: Tool = {
     // this is the runtime belt-and-suspenders check.
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
-    if (
-      currentAgent &&
-      currentAgent.tier !== "master" &&
-      currentAgent.tier !== "superagent" &&
-      currentAgent.tier !== "single"
-    ) {
-      return `Error: rmemory_conversation_add is restricted to Master Agent and Superagent tiers (or the explicit single-agent tier). Current tier: ${currentAgent.tier}.`;
+    if (currentAgent && currentAgent.tier !== "single") {
+      return `Error: rmemory_conversation_add is restricted to the primary agent tier; subagents are read-only. Current tier: ${currentAgent.tier}.`;
     }
 
     const client = getClient();
@@ -506,7 +496,7 @@ export const rmemoryReviseTool: Tool = {
   async execute(args, cwd) {
     const { agentLocalStorage } = await import("../agent.js");
     const actor = agentLocalStorage.getStore();
-    if (!canManagePersistentMemory(actor?.tier)) return "Error: memory revision is restricted to Master Agent and Superagent tiers (or the explicit single-agent tier).";
+    if (!canManagePersistentMemory(actor?.tier)) return "Error: memory revision is restricted to the primary agent tier; subagents are read-only.";
     const id = String(args.id || "").trim();
     const action = String(args.action || "preview");
     const scope: "project" | "global" = args.scope === "global" ? "global" : "project";
@@ -572,7 +562,7 @@ export const rmemoryMemoryReviewTool: Tool = {
   async execute(args, cwd) {
     const { agentLocalStorage } = await import("../agent.js");
     const actor = agentLocalStorage.getStore();
-    if (!canManagePersistentMemory(actor?.tier)) return "Error: memory review mutations are restricted to Master Agent and Superagent tiers (or the explicit single-agent tier).";
+    if (!canManagePersistentMemory(actor?.tier)) return "Error: memory review mutations are restricted to the primary agent tier; subagents are read-only.";
     const action = String(args.action || "conflicts");
     const projectId = getRMemoryProjectId(cwd);
     const scope: "project" | "global" = args.scope === "global" ? "global" : "project";
@@ -613,7 +603,7 @@ The original legacy row will remain untouched.`, ["Yes", "No"]); }
         catch { return "Error: legacy mapping confirmation was unavailable; no memory was changed."; }
         if (mappingAnswer !== "Yes") return "Legacy mapping cancelled; no records were changed.";
         const mapped = await client.mapLegacyAtomicMemory({ sourceId, targetId, content: typeof args.content === "string" ? args.content : undefined, scope: args.scope, projectId,
-          expectedSourceFingerprint: String(args.expectedSourceFingerprint), reason: String(args.reason || "owner_confirmed_legacy_mapping"), agentTier: String(actor?.tier || "master") });
+          expectedSourceFingerprint: String(args.expectedSourceFingerprint), reason: String(args.reason || "owner_confirmed_legacy_mapping"), agentTier: String(actor?.tier || "single") });
         return JSON.stringify(mapped, null, 2);
       }
 
@@ -693,7 +683,7 @@ export const rmemoryRetentionReviewTool: Tool = {
   async execute(args, cwd) {
     const { agentLocalStorage } = await import("../agent.js");
     const actor = agentLocalStorage.getStore();
-    if (!canManagePersistentMemory(actor?.tier)) return "Error: retention review is restricted to Master Agent and Superagent tiers (or the explicit single-agent tier).";
+    if (!canManagePersistentMemory(actor?.tier)) return "Error: retention review is restricted to the primary agent tier; subagents are read-only.";
     const action = String(args.action || "preview");
     const projectId = getRMemoryProjectId(cwd);
     const client = getClient();
@@ -738,7 +728,7 @@ export const rmemoryTaskSummaryTool: Tool = {
   async execute(args, cwd) {
     const { agentLocalStorage } = await import("../agent.js");
     const actor = agentLocalStorage.getStore();
-    if (!canManagePersistentMemory(actor?.tier)) return "Error: task summary memory is restricted to Master Agent and Superagent tiers (or the explicit single-agent tier).";
+    if (!canManagePersistentMemory(actor?.tier)) return "Error: task summary memory is restricted to the primary agent tier; subagents are read-only.";
     const taskId = String(args.taskId || "").trim();
     const terminalEventId = String(args.terminalEventId || "").trim();
     const action = String(args.action || "preview");
@@ -780,7 +770,7 @@ Evidence check: ${summary.validationStatus}`, ["Yes", "No"]); }
         kind: item.kind === "test_result" ? "test" as const : item.kind === "build_result" ? "build" as const : "other" as const,
         status: item.verifiedSuccess ? "passed" : "unverified", summary: `${item.kind} evidence for task ${taskId}`.slice(0, 240), recordedAt: now }));
       const metadata = createMemoryRecordMetadata({ memoryId: id, memoryType: "task-summary", scope: "project", projectId,
-        taskId, source: "rmemory_task_summary", agentTier: String(actor?.tier || "master"), now, validationStatus: "candidate", evidence,
+        taskId, source: "rmemory_task_summary", agentTier: String(actor?.tier || "single"), now, validationStatus: "candidate", evidence,
         existingMetadata: { retentionClass: "task-summary", reviewState: "unreviewed", lifecycleState: "active", taskOutcome: "completed", terminalEventId, evidenceValidationStatus: summary.validationStatus } });
       const saved = await client.updateAtomic({ id, content, metadata });
       return JSON.stringify({ status: "saved_candidate", id: saved.id, scope: "project", projectId, validationStatus: "candidate", updatedAt: saved.updated_at, evidenceCount: evidence.length, message: "Saved as candidate/unverified. Use rmemory_review to verify it explicitly." }, null, 2);
@@ -804,7 +794,7 @@ export const rmemoryArchiveRecoveryTool: Tool = {
   async execute(args, cwd) {
     const { agentLocalStorage } = await import("../agent.js");
     const actor = agentLocalStorage.getStore();
-    if (!canManagePersistentMemory(actor?.tier)) return "Error: archive recovery requires owner-level agent privileges.";
+    if (!canManagePersistentMemory(actor?.tier)) return "Error: archive recovery requires primary-agent privileges; subagents are read-only.";
     const archiveRoot = path.join(os.homedir(), ".superagent-r", "rmemory");
     const projectId = getRMemoryProjectId(cwd);
     try {

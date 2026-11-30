@@ -6,7 +6,7 @@ import { PDFDocument, StandardFonts } from "pdf-lib";
 import { inspectPdf, editPdf, splitPdf, extractPdf, renderPdf, verifyPdf, redactPdfRaster, PdfOperationError } from "../src/core/pdf/pdfEngine.js";
 import { pdfEditTool, pdfInspectTool } from "../src/core/tools/pdfTools.js";
 import { allTools } from "../src/core/tools/index.js";
-import { masterToolset, subagentToolsets, superagentToolset } from "../src/core/tools/toolsets.js";
+import { subagentToolsets, superagentToolset } from "../src/core/tools/toolsets.js";
 
 let dir: string;
 let original: Uint8Array;
@@ -34,11 +34,9 @@ afterEach(async () => {
 function codeOf(err: unknown) { return err instanceof PdfOperationError ? err.code : String(err); }
 
 describe("SuperAgent PDF editing toolset", () => {
-  it("registers read tools for Master and read-write for coder, not researcher", () => {
+  it("registers read-write PDF tools for the single-agent toolset and coder, not researcher", () => {
     expect(allTools.find(t => t.name === "pdf_edit")).toBeDefined();
     expect(superagentToolset.find(t => t.name === "pdf_edit")).toBeDefined();
-    expect(masterToolset.find(t => t.name === "pdf_inspect")).toBeDefined();
-    expect(masterToolset.find(t => t.name === "pdf_edit")).toBeUndefined();
     expect(subagentToolsets.researcher.find(t => t.name === "pdf_edit")).toBeUndefined();
     expect(subagentToolsets.coder.find(t => t.name === "pdf_edit")).toBeDefined();
   });

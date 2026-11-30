@@ -437,7 +437,7 @@ fn read_inventory(dir: &Path) -> LocalInventory {
         if entry.pid == 0 || !seen.insert(entry.pid) {
             continue;
         }
-        if !["server", "mcp", "cli", "single", "multi"].contains(&entry.mode.as_str()) {
+        if !["server", "mcp", "cli", "single"].contains(&entry.mode.as_str()) {
             continue;
         }
         let process = system.process(Pid::from_u32(entry.pid));
@@ -458,7 +458,6 @@ fn read_inventory(dir: &Path) -> LocalInventory {
             role: match entry.mode.as_str() {
                 "server" => "Core / API host",
                 "mcp" => "MCP host",
-                "multi" => "Multi-agent CLI",
                 "single" | "cli" => "SuperAgent CLI",
                 _ => "SuperAgent process",
             }

@@ -94,7 +94,7 @@ describe("Slash Command: /model", () => {
   });
 
   it("should show current configurations when run without arguments", () => {
-    mockCtx.agent = { isMultiAgent: true } as any;
+    mockCtx.agent = {} as any;
 
     // Write test config with models
     const testConfig = {
@@ -105,22 +105,20 @@ describe("Slash Command: /model", () => {
         { id: "custom", name: "Custom", provider: "custom", apiKey: "custom-key", baseUrl: "http://localhost:8080/v1" }
       ],
       presets: {
-        multi: [{
-          id: "test-multi",
-          name: "Test Multi",
+        single: [{
+          id: "test-single",
+          name: "Test Single",
           description: "Test",
           models: {
-            master: { providerProfileId: "openai", model: "gpt-4o-mini" },
-            superagent: { providerProfileId: "anthropic", model: "claude-3-5-sonnet" },
+            superagent: { providerProfileId: "openai", model: "gpt-4o-mini" },
             subagentDefault: { providerProfileId: "custom", model: "local-llama" },
             subagentDetails: {
               researcher: { providerProfileId: "openai", model: "gpt-researcher" }
             }
           }
-        }],
-        single: []
+        }]
       },
-      activePresetId: { multi: "test-multi", single: "" }
+      activePresetId: { single: "test-single" }
     };
     fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
     clearModelConfigCache();
@@ -129,9 +127,9 @@ describe("Slash Command: /model", () => {
 
     expect(addedLines.length).toBe(1);
     const content = addedLines[0].content;
-    expect(content).toContain("Master Agent (depth 0): openai@gpt-4o-mini");
-    expect(content).toContain("Superagent (depth 1): anthropic@claude-3-5-sonnet");
-    expect(content).toContain("Subagent (depth 2): custom@local-llama");
+    expect(content).toContain("Current Models:");
+    expect(content).toContain("Single Agent: openai@gpt-4o-mini");
+    expect(content).toContain("Subagent Default: custom@local-llama");
     expect(content).toContain('Subagent "researcher": openai@gpt-researcher');
 
     expect(activeWizard).toEqual({
@@ -139,50 +137,16 @@ describe("Slash Command: /model", () => {
       step: 1,
       data: {},
     });
-    expect(wizardOptions).toContain("1. Load/Apply Model Preset [Multi-Agent]");
-    expect(wizardOptions).toContain("2. List Model Presets [Multi-Agent]");
-    expect(wizardOptions).toContain("3. Create Model Preset [Multi-Agent]");
-    expect(wizardOptions).toContain("4. Edit Model Preset [Multi-Agent]");
-    expect(wizardOptions).toContain("5. Delete Model Preset [Multi-Agent]");
+    expect(wizardOptions).toContain("1. Load/Apply Model Preset [Single-Agent]");
+    expect(wizardOptions).toContain("2. List Model Presets [Single-Agent]");
+    expect(wizardOptions).toContain("3. Create Model Preset [Single-Agent]");
+    expect(wizardOptions).toContain("4. Edit Model Preset [Single-Agent]");
+    expect(wizardOptions).toContain("5. Delete Model Preset [Single-Agent]");
     expect(wizardOptions).toContain("< Back");
   });
 
-  it("should update model config when no tier prefix is supplied in multi-agent mode", () => {
-    mockCtx.agent = { isMultiAgent: true } as any;
-
-    // Write test config
-    const testConfig = {
-      settings: { concurrencyLimit: 0, rateLimitRpm: 60, rateLimitCapacity: 60 },
-      providers: [
-        { id: "anthropic", name: "Anthropic", provider: "anthropic", apiKey: "sk-ant-test", baseUrl: "" }
-      ],
-      presets: {
-        multi: [{
-          id: "test-multi",
-          name: "Test Multi",
-          description: "Test",
-          models: {
-            master: { providerProfileId: "anthropic", model: "claude-3-5-sonnet" },
-            superagent: { providerProfileId: "anthropic", model: "claude-3-5-sonnet" },
-            subagentDefault: { providerProfileId: "anthropic", model: "claude-3-5-sonnet" },
-            subagentDetails: {}
-          }
-        }],
-        single: []
-      },
-      activePresetId: { multi: "test-multi", single: "" }
-    };
-    fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
-    clearModelConfigCache();
-
-    handleSlashCommand("/model anthropic:claude-3-5-haiku", mockCtx);
-
-    expect(addedLines.length).toBe(1);
-    expect(addedLines[0].content).toContain("All Tiers (Overwrite All) changed to: anthropic:claude-3-5-haiku");
-  });
-
   it("should update model config when no tier prefix is supplied in single-agent mode", () => {
-    mockCtx.agent = { isMultiAgent: false } as any;
+    mockCtx.agent = {} as any;
 
     // Write test config
     const testConfig = {
@@ -214,8 +178,8 @@ describe("Slash Command: /model", () => {
     expect(addedLines[0].content).toContain("Single Agent Model changed to: anthropic:claude-3-5-haiku");
   });
 
-  it("should update master model when master/depth0/dept0 prefix is supplied", () => {
-    mockCtx.agent = { isMultiAgent: true } as any;
+  it("resolves a legacy master/depth0/dept0 tier prefix to the single-agent model", () => {
+    mockCtx.agent = {} as any;
 
     // Write test config
     const testConfig = {
@@ -225,26 +189,24 @@ describe("Slash Command: /model", () => {
         { id: "anthropic", name: "Anthropic", provider: "anthropic", apiKey: "sk-ant-test", baseUrl: "" }
       ],
       presets: {
-        multi: [{
-          id: "test-multi",
-          name: "Test Multi",
+        single: [{
+          id: "test-single",
+          name: "Test Single",
           description: "Test",
           models: {
-            master: { providerProfileId: "openai", model: "gpt-4o" },
             superagent: { providerProfileId: "openai", model: "gpt-4o" },
             subagentDefault: { providerProfileId: "openai", model: "gpt-4o" },
             subagentDetails: {}
           }
-        }],
-        single: []
+        }]
       },
-      activePresetId: { multi: "test-multi", single: "" }
+      activePresetId: { single: "test-single" }
     };
     fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
     clearModelConfigCache();
 
     handleSlashCommand("/model master openai:gpt-4", mockCtx);
-    expect(addedLines[0].content).toContain("Master Agent (depth 0) Model changed to: openai:gpt-4");
+    expect(addedLines[0].content).toContain("Single Agent Model changed to: openai:gpt-4");
 
     // Reset for next command
     addedLines = [];
@@ -252,11 +214,11 @@ describe("Slash Command: /model", () => {
     clearModelConfigCache();
 
     handleSlashCommand("/model dept0 anthropic:claude-3", mockCtx);
-    expect(addedLines[0].content).toContain("Master Agent (depth 0) Model changed to: anthropic:claude-3");
+    expect(addedLines[0].content).toContain("Single Agent Model changed to: anthropic:claude-3");
   });
 
-  it("should update superagent model when superagent prefix is supplied", () => {
-    mockCtx.agent = { isMultiAgent: true } as any;
+  it("resolves a legacy superagent tier prefix to the single-agent model", () => {
+    mockCtx.agent = {} as any;
 
     // Write test config
     const testConfig = {
@@ -265,30 +227,28 @@ describe("Slash Command: /model", () => {
         { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" }
       ],
       presets: {
-        multi: [{
-          id: "test-multi",
-          name: "Test Multi",
+        single: [{
+          id: "test-single",
+          name: "Test Single",
           description: "Test",
           models: {
-            master: { providerProfileId: "openai", model: "gpt-4o" },
             superagent: { providerProfileId: "openai", model: "gpt-4o" },
             subagentDefault: { providerProfileId: "openai", model: "gpt-4o" },
             subagentDetails: {}
           }
-        }],
-        single: []
+        }]
       },
-      activePresetId: { multi: "test-multi", single: "" }
+      activePresetId: { single: "test-single" }
     };
     fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
     clearModelConfigCache();
 
     handleSlashCommand("/model superagent openai:gpt-4", mockCtx);
-    expect(addedLines[0].content).toContain("Superagent (depth 1) Model changed to: openai:gpt-4");
+    expect(addedLines[0].content).toContain("Single Agent Model changed to: openai:gpt-4");
   });
 
-  it("should update subagent model when subagent prefix is supplied in multi-agent mode", () => {
-    mockCtx.agent = { isMultiAgent: true } as any;
+  it("should update subagent model when subagent prefix is supplied", () => {
+    mockCtx.agent = {};
 
     // Write test config
     const testConfig = {
@@ -297,39 +257,6 @@ describe("Slash Command: /model", () => {
         { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" }
       ],
       presets: {
-        multi: [{
-          id: "test-multi",
-          name: "Test Multi",
-          description: "Test",
-          models: {
-            master: { providerProfileId: "openai", model: "gpt-4o" },
-            superagent: { providerProfileId: "openai", model: "gpt-4o" },
-            subagentDefault: { providerProfileId: "openai", model: "gpt-4o" },
-            subagentDetails: {}
-          }
-        }],
-        single: []
-      },
-      activePresetId: { multi: "test-multi", single: "" }
-    };
-    fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
-    clearModelConfigCache();
-
-    handleSlashCommand("/model subagent openai:gpt-4", mockCtx);
-    expect(addedLines[0].content).toContain("Subagent (depth 2) Model changed to: openai:gpt-4");
-  });
-
-  it("should update subagent model when subagent prefix is supplied in single-agent mode", () => {
-    mockCtx.agent = { isMultiAgent: false } as any;
-
-    // Write test config
-    const testConfig = {
-      settings: { concurrencyLimit: 0, rateLimitRpm: 60, rateLimitCapacity: 60 },
-      providers: [
-        { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" }
-      ],
-      presets: {
-        multi: [],
         single: [{
           id: "test-single",
           name: "Test Single",
@@ -341,17 +268,17 @@ describe("Slash Command: /model", () => {
           }
         }]
       },
-      activePresetId: { multi: "", single: "test-single" }
+      activePresetId: { single: "test-single" }
     };
     fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
     clearModelConfigCache();
 
     handleSlashCommand("/model subagent openai:gpt-4", mockCtx);
-    expect(addedLines[0].content).toContain("Subagent (depth 2) Model changed to: openai:gpt-4");
+    expect(addedLines[0].content).toContain("Subagent Default Model changed to: openai:gpt-4");
   });
 
-  it("should update specific subagent model when subagent type is supplied in multi-agent mode", () => {
-    mockCtx.agent = { isMultiAgent: true } as any;
+  it("should update specific subagent model when subagent type is supplied", () => {
+    mockCtx.agent = {};
 
     // Write test config
     const testConfig = {
@@ -360,39 +287,6 @@ describe("Slash Command: /model", () => {
         { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" }
       ],
       presets: {
-        multi: [{
-          id: "test-multi",
-          name: "Test Multi",
-          description: "Test",
-          models: {
-            master: { providerProfileId: "openai", model: "gpt-4o" },
-            superagent: { providerProfileId: "openai", model: "gpt-4o" },
-            subagentDefault: { providerProfileId: "openai", model: "gpt-4o" },
-            subagentDetails: {}
-          }
-        }],
-        single: []
-      },
-      activePresetId: { multi: "test-multi", single: "" }
-    };
-    fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
-    clearModelConfigCache();
-
-    handleSlashCommand("/model researcher openai:gpt-researcher", mockCtx);
-    expect(addedLines[0].content).toContain('Subagent "researcher" Model changed to: openai:gpt-researcher');
-  });
-
-  it("should update specific single subagent model when subagent type is supplied in single-agent mode", () => {
-    mockCtx.agent = { isMultiAgent: false } as any;
-
-    // Write test config
-    const testConfig = {
-      settings: { concurrencyLimit: 0, rateLimitRpm: 60, rateLimitCapacity: 60 },
-      providers: [
-        { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" }
-      ],
-      presets: {
-        multi: [],
         single: [{
           id: "test-single",
           name: "Test Single",
@@ -404,7 +298,7 @@ describe("Slash Command: /model", () => {
           }
         }]
       },
-      activePresetId: { multi: "", single: "test-single" }
+      activePresetId: { single: "test-single" }
     };
     fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
     clearModelConfigCache();

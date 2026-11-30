@@ -1,6 +1,6 @@
 [package]
 name = "superagent-tray"
-version = "1.14.146"
+version = "1.14.147"
 description = "SuperAgent tray and daemon cron manager"
 edition = "2021"
 default-run = "superagent-tray"

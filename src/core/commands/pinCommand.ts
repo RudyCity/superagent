@@ -11,9 +11,6 @@ function buildAgentTag(agent: any): AgentTag {
     subagentType: agent.subagentType,
     worktreePath: agent.worktreePath || undefined,
     workingDirectory: agent.workingDirectory,
-    sessionLabel: agent.isMultiAgent
-      ? `${agent.tier}${agent.subagentType ? `:${agent.subagentType}` : ""}`
-      : undefined,
   };
 }
 

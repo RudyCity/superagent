@@ -6,7 +6,6 @@ import { Agent } from "../src/core/agent.js";
 import * as configModule from "../src/core/config.js";
 import * as rmemoryUtilModule from "../src/core/rmemoryUtil.js";
 import {
-  masterToolset,
   superagentToolset,
   subagentToolsets,
 } from "../src/core/tools/toolsets.js";
@@ -36,7 +35,7 @@ describe("Agent tier tool visibility with progressive discovery", () => {
     fs.rmSync(tempHome, { recursive: true, force: true });
   });
 
-  const createAgent = (tier: "master" | "single" | "superagent" | "subagent", subagentType?: string) => {
+  const createAgent = (tier: "single" | "subagent", subagentType?: string) => {
     const agent = new Agent(vi.fn(), vi.fn(async () => true), vi.fn(async () => "continue"));
     agent.tier = tier;
     agent.planState = "APPROVED";
@@ -47,16 +46,12 @@ describe("Agent tier tool visibility with progressive discovery", () => {
   const withoutWorkspaceChainTools = (names: string[]) =>
     names.filter((name) => name !== "manage_workspace_chain" && name !== "cross_workspace_exec");
 
-  it.each([
-    ["master", "master"] as const,
-    ["single", "single"] as const,
-    ["multi worker", "superagent"] as const,
-  ])("%s keeps its full authorized catalog but starts with discovery schemas only", async (_label, tier) => {
-    const agent = createAgent(tier);
+  it("keeps its full authorized single-agent catalog but starts with discovery schemas only", async () => {
+    const agent = createAgent("single");
     try {
       const active = await agent.getActiveTools();
       const visible = await agent.getModelVisibleTools(active);
-      const expectedCatalog = tier === "master" ? masterToolset : superagentToolset;
+      const expectedCatalog = superagentToolset;
 
       expect(active.map((tool) => tool.name)).toEqual(
         withoutWorkspaceChainTools(expectedCatalog.map((tool) => tool.name)),

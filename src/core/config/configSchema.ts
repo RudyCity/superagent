@@ -26,7 +26,6 @@
 import type {
   GlobalModelConfig,
   ProviderProfile,
-  PresetModelsMulti,
   PresetModelsSingle,
   JSONModelPreset,
   SystemSettings,
@@ -132,44 +131,6 @@ function validateTierModelConfig(input: unknown, path: string): ValidationResult
   return ok(out);
 }
 
-function validatePresetMulti(input: unknown): ValidationResult<JSONModelPreset<PresetModelsMulti>> {
-  if (!isObject(input)) return fail(["preset must be an object"]);
-  const errors: string[] = [];
-  if (!isString(input.id) || input.id.trim() === "") errors.push("preset.id: non-empty string required");
-  if (!isString(input.name)) errors.push("preset.name: string required");
-  if (!isString(input.description)) errors.push("preset.description: string required");
-  if (input.tierModels !== undefined) {
-    if (!isObject(input.tierModels)) {
-      errors.push("preset.tierModels: object or undefined");
-    } else {
-      const tm = input.tierModels;
-      const tiers = [
-        "master", "superagent", "subagent", "researcher", "coder", "reviewer",
-      ] as const;
-      for (const t of tiers) {
-        if (tm[t] !== undefined) {
-          const r = validateTierModelConfig(tm[t], `tierModels.${t}`);
-          if (!r.ok) for (const e of r.errors) errors.push(e);
-        }
-      }
-    }
-  }
-  if (input.subagentModels !== undefined) {
-    if (!isObject(input.subagentModels)) {
-      errors.push("preset.subagentModels: object or undefined");
-    } else {
-      for (const [k, v] of Object.entries(input.subagentModels)) {
-        if (v !== undefined) {
-          const r = validateTierModelConfig(v, `subagentModels.${k}`);
-          if (!r.ok) for (const e of r.errors) errors.push(e);
-        }
-      }
-    }
-  }
-  if (errors.length) return fail(errors);
-  return ok(input as unknown as JSONModelPreset<PresetModelsMulti>);
-}
-
 function validatePresetSingle(input: unknown): ValidationResult<JSONModelPreset<PresetModelsSingle>> {
   if (!isObject(input)) return fail(["preset must be an object"]);
   const errors: string[] = [];
@@ -181,7 +142,7 @@ function validatePresetSingle(input: unknown): ValidationResult<JSONModelPreset<
       errors.push("preset.tierModels: object or undefined");
     } else {
       const tm = input.tierModels;
-      const tiers = ["master", "superagent", "subagent"] as const;
+      const tiers = ["superagent", "subagent"] as const;
       for (const t of tiers) {
         if (tm[t] !== undefined) {
           const r = validateTierModelConfig(tm[t], `tierModels.${t}`);
@@ -195,19 +156,14 @@ function validatePresetSingle(input: unknown): ValidationResult<JSONModelPreset<
 }
 
 function validatePresets(input: unknown): ValidationResult<{
-  multi: JSONModelPreset<PresetModelsMulti>[];
   single: JSONModelPreset<PresetModelsSingle>[];
 }> {
   if (!isObject(input)) return fail(["presets must be an object"]);
   const errors: string[] = [];
-  const multi = Array.isArray(input.multi) ? input.multi : [];
+  // BACKWARD COMPATIBILITY: legacy configs carry a `presets.multi` array.
+  // The multi-agent execution mode is retired, so that section is accepted
+  // but ignored (never validated, never surfaced to the runtime).
   const single = Array.isArray(input.single) ? input.single : [];
-  const multiOut: JSONModelPreset<PresetModelsMulti>[] = [];
-  for (let i = 0; i < multi.length; i++) {
-    const r = validatePresetMulti(multi[i]);
-    if (!r.ok) for (const e of r.errors) errors.push(`presets.multi[${i}]: ${e}`);
-    else multiOut.push(r.value);
-  }
   const singleOut: JSONModelPreset<PresetModelsSingle>[] = [];
   for (let i = 0; i < single.length; i++) {
     const r = validatePresetSingle(single[i]);
@@ -215,7 +171,7 @@ function validatePresets(input: unknown): ValidationResult<{
     else singleOut.push(r.value);
   }
   if (errors.length) return fail(errors);
-  return ok({ multi: multiOut, single: singleOut });
+  return ok({ single: singleOut });
 }
 
 function validateSettings(input: unknown): ValidationResult<SystemSettings> {
@@ -374,27 +330,23 @@ export function validateModelConfig(input: unknown): ValidationResult<Partial<Gl
   }
   if (input.activePresetId !== undefined) {
     // Accept two on-disk shapes for backwards compatibility:
-    //   1. String form (canonical): "preset-name" — same preset for both modes.
-    //   2. Object form (legacy, written by older app versions):
-    //      { "multi": "...", "single": "..." } — per-mode selection.
-    // The in-memory shape is always the object form; the string form is just a
-    // convenience for the common case where both modes share the same preset.
+    //   1. String form (canonical): "preset-name".
+    //   2. Object form (written by older app versions):
+    //      { "multi": "...", "single": "..." } — the retired `multi` key is
+    //      accepted but ignored; `single` wins, and a legacy object that only
+    //      carries `multi` is folded into `single` so old configs keep loading.
     if (isString(input.activePresetId)) {
-      out.activePresetId = {
-        multi: input.activePresetId,
-        single: input.activePresetId,
-      };
+      out.activePresetId = { single: input.activePresetId };
     } else if (isObject(input.activePresetId)) {
       const obj = input.activePresetId;
-      const multi = obj.multi;
-      const single = obj.single;
-      if (!isString(multi) || !isString(single)) {
-        errors.push("activePresetId: object form requires both 'multi' and 'single' strings");
+      const single = isString(obj.single) ? obj.single : (isString(obj.multi) ? obj.multi : undefined);
+      if (single === undefined) {
+        errors.push("activePresetId: object form requires a 'single' string");
       } else {
-        out.activePresetId = { multi, single };
+        out.activePresetId = { single };
       }
     } else {
-      errors.push("activePresetId: string or { multi, single } object required");
+      errors.push("activePresetId: string or { single } object required");
     }
   }
   if (input.settings !== undefined) {

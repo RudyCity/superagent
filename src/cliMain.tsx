@@ -8,10 +8,9 @@ const __dirname = path.dirname(__filename);
 
 import { getConfig, closeHistoryDb } from "./core/config.js";
 import { isDirectoryTrusted, addTrustedDirectory, ensureDirectoryTrusted } from "./core/config/jsonConfig.js";
-import { backgroundTasks, isTaskInWorkspace, subagentInstances, superagentInstances, masterAgentRef } from "./core/tools/state.js";
+import { backgroundTasks, isTaskInWorkspace, subagentInstances, masterAgentRef } from "./core/tools/state.js";
 import { killProcessTree } from "./core/tools/shellTools.js";
 import { closeMcpServers } from "./core/mcp/McpManager.js";
-import type { Agent as AgentType } from "./core/agent.js";
 import { logCli } from "./core/utils/unifiedLogger.js";
 import { ensureCliStdinFlowing } from "./utils/cliStdin.js";
 
@@ -72,16 +71,6 @@ function abortAllAgents() {
       try { inst.agent.abort(); } catch {}
       inst.status = "completed";
       inst.result = "[Cancelled by user (SIGINT)]";
-      try { inst.agent.saveHistorySync(); } catch {}
-    }
-  }
-  // Abort all running superagents
-  for (const inst of superagentInstances.values()) {
-    if (inst.status === "running") {
-      try { inst.agent.abort(); } catch {}
-      inst.status = "error";
-      inst.result = "[Cancelled by user (SIGINT)]";
-      inst.completedAt = Date.now();
       try { inst.agent.saveHistorySync(); } catch {}
     }
   }
@@ -166,8 +155,7 @@ export async function runCli() {
   // Register live process in global journal for MCP discovery
   try {
     const { registerCurrentProcess } = await import("./core/mcp/processJournal.js");
-    const isMulti = process.argv.includes("--multi");
-    registerCurrentProcess(isMulti ? "multi" : "single");
+    registerCurrentProcess("single");
   } catch {}
 
   // Start the companion tray once for an active interactive CLI. The native
@@ -328,7 +316,7 @@ export async function runCli() {
   }
 
   const { Agent } = await import("./core/agent.js");
-  const { registerQuestionHandler, addMasterTokens, subscribeToMasterLogs, registerMasterAgent, bootstrapSubagentTypes } = await import("./core/tools/index.js");
+  const { bootstrapSubagentTypes } = await import("./core/tools/index.js");
 
   // Audit fix H2+H8: load subagent system prompts (which are defined
   // in `./core/prompts.js`) and register the default subagent types
@@ -396,7 +384,7 @@ export async function runCli() {
   }
 
   const flags = [
-    "--resume", "-r", "--help", "-h", "--multi", "--workspace", "-w",
+    "--resume", "-r", "--help", "-h", "--workspace", "-w",
     "--workspace-ssh", "-ws", "--preset", "-p", "--model", "--provider",
     "--quick", "-q", "--skip-startup-check", "setup", "--setup",
     "--yolo", "-y", "--yolo-full", "--full-yolo"
@@ -443,12 +431,10 @@ export async function runCli() {
   });
   const initialPrompt = positionalArgs.join(" ");
 
-  const isMulti = process.argv.includes("--multi");
-
   if (presetVal) {
     const { applyModelPreset } = await import("./core/config/presets.js");
     try {
-      applyModelPreset(presetVal, isMulti ? "multi" : "single", false);
+      applyModelPreset(presetVal, "single", false);
     } catch (err: any) {
       console.error(`Warning: Failed to activate preset "${presetVal}": ${err.message}`);
     }
@@ -457,12 +443,8 @@ export async function runCli() {
   if (providerVal && !modelVal) {
     const { setTierModel, getTierModel } = await import("./core/config/providers.js");
     try {
-      const curModel = getTierModel(isMulti ? "multi" : "single", isMulti ? "master" : "superagent");
-      if (isMulti) {
-        setTierModel("multi", "master", curModel, providerVal);
-      } else {
-        setTierModel("single", "superagent", curModel, providerVal);
-      }
+      const curModel = getTierModel("single", "superagent");
+      setTierModel("single", "superagent", curModel, providerVal);
     } catch (err: any) {
       console.error(`Warning: Failed to set provider "${providerVal}": ${err.message}`);
     }
@@ -471,11 +453,7 @@ export async function runCli() {
   if (modelVal) {
     const { setTierModel } = await import("./core/config/providers.js");
     try {
-      if (isMulti) {
-        setTierModel("multi", "master", modelVal, providerVal);
-      } else {
-        setTierModel("single", "superagent", modelVal, providerVal);
-      }
+      setTierModel("single", "superagent", modelVal, providerVal);
     } catch (err: any) {
       console.error(`Warning: Failed to set model "${modelVal}": ${err.message}`);
     }
@@ -622,135 +600,7 @@ export async function runCli() {
     // readline prompt can leave stdin paused, which makes Ink deaf to keys.
     ensureCliStdinFlowing(process.stdin);
 
-    if (isMulti) {
-      const React = (await import("react")).default;
-      const { render } = await import("ink");
-      const { MASTER_AGENT_SYSTEM_PROMPT } = await import("./core/prompts.js");
-      const { masterToolset } = await import("./core/tools/toolsets.js");
-
-      let logHandler: ((msg: string) => void) | null = null;
-      let eventHandler: ((event: any) => void) | null = null;
-
-      // Question handler: forward to dashboard's interactive wizard
-      // This is registered so subagents can also ask the user questions
-      const questionHandlerRef: { current: ((q: string | any[], opts?: string[], isMultiSelect?: boolean) => Promise<string | string[]>) | null } = { current: null };
-
-      const agent = new Agent(
-        (event: any) => {
-          if (eventHandler) {
-            eventHandler(event);
-          }
-          if (event.type === "text" && event.content !== "") {
-            logHandler?.(`[AGENT]${event.content}`);
-          } else if (event.type === "reasoning" && event.content !== "") {
-            logHandler?.(`[REASONING]${event.content}`);
-          } else if (event.type === "tool_start") {
-            logHandler?.(`[TOOL START] ${event.description}`);
-          } else if (event.type === "tool_end") {
-            const r = event.toolResult;
-            const status = r.isError ? "Failed" : "Completed";
-            const prefix = r.isError ? "✗" : "✓";
-            const snippet = r.result.slice(0, 500) + (r.result.length > 500 ? "..." : "");
-            const resultStr = r.isError 
-              ? `${prefix} ${status} - ${event.description}\nDetail: ${r.result}`
-              : `${prefix} ${status} - ${event.description}\nOutput: ${snippet}`;
-            logHandler?.(`[TOOL END] ${resultStr}`);
-          } else if (event.type === "error") {
-            logHandler?.(`[ERROR] ${event.message}`);
-          } else if (event.type === "token_usage") {
-            addMasterTokens(event.promptTokens || 0, event.completionTokens || 0);
-          } else if (event.type === "advisor_warning") {
-            logHandler?.(`[ADVISOR] [${event.healthScore}%] ${event.action}: ${event.message}`);
-          }
-        },
-        async (toolCall, description) => {
-          logHandler?.(`[AUTO-APPROVE] ${description}`);
-          return true;
-        },
-        async (question, options, isMultiSelect) => {
-          if (questionHandlerRef.current) {
-            return questionHandlerRef.current(question, options, isMultiSelect);
-          }
-          if (Array.isArray(question)) {
-            logHandler?.(`[QUESTION] Multi-question requested (auto-selecting first option for each)`);
-            return question.map(q => q.options[0] ?? "");
-          }
-          logHandler?.(`[QUESTION] ${question} (auto-selected: ${options?.[0]})`);
-          return options?.[0] ?? "";
-        },
-        MASTER_AGENT_SYSTEM_PROMPT,  // Master orchestrator system prompt
-        masterToolset                // Master-only toolset (no direct coding tools)
-      );
-
-      // Set master tier
-      agent.tier = "master";
-      agent.isMultiAgent = true;
-      registerMasterAgent(agent);
-
-      // Register with extension server
-      try {
-        const { registerCliAgent } = await import("./server.js");
-        registerCliAgent(agent, process.cwd(), "multi");
-      } catch {}
-
-      if (autoResume) {
-        try {
-          await agent.loadHistory(autoResume);
-        } catch (err: any) {
-          // Ignore and start clean if history load fails
-        }
-      }
-
-      // Register question handler so subagents/superagents can ask user questions
-      registerQuestionHandler(async (question, options, isMultiSelect) => {
-        if (questionHandlerRef.current) {
-          return questionHandlerRef.current(question, options, isMultiSelect);
-        }
-        if (Array.isArray(question)) {
-          return question.map(q => q.options[0] ?? "");
-        }
-        return options?.[0] ?? "";
-      });
-
-      const { MultiAgentDashboard } = await import("./components/multi-agent-dashboard.js");
-      const { waitUntilExit } = render(
-        React.createElement(MultiAgentDashboard, {
-          agent,
-          autoResume,
-          registerLogHandler: (handler) => {
-            logHandler = handler;
-            subscribeToMasterLogs((msg) => {
-              handler(msg);
-            });
-          },
-          registerEventHandler: (handler) => {
-            eventHandler = handler;
-          },
-          registerQuestionHandlerRef: (setter) => {
-            questionHandlerRef.current = setter;
-          },
-        })
-      );
-      waitUntilExit().then(() => {
-        const hasHistory = agent.getHistory().getMessages().length > 0;
-        if (hasHistory) {
-          const historyPath = agent.getCurrentHistoryFilePath();
-          let resumeMsg = "\n💡 You can resume this session later by running /resume inside superagent, or by starting with: `superagent --multi --resume` or `superagent --multi -r`";
-          if (historyPath) {
-            const sessionId = path.basename(historyPath, ".json");
-            const parts = sessionId.split("_");
-            const timestamp = parts[parts.length - 1];
-            if (timestamp && /^\d+$/.test(timestamp)) {
-              resumeMsg += `\n   Specifically for this session: \`superagent -r ${timestamp} --multi\``;
-            } else {
-              resumeMsg += `\n   Specifically for this session: \`superagent -r ${sessionId} --multi\``;
-            }
-          }
-          console.log(resumeMsg + "\n");
-        }
-        process.exit(0);
-      });
-    } else {
+    {
       const React = (await import("react")).default;
       const { render } = await import("ink");
       const { App } = await import("./app.js");
@@ -909,34 +759,12 @@ export async function runCli() {
       return firstOpt;
     };
 
-    let agent: AgentType;
-    if (isMulti) {
-      const { MASTER_AGENT_SYSTEM_PROMPT } = await import("./core/prompts.js");
-      const { masterToolset } = await import("./core/tools/toolsets.js");
-      agent = new Agent(
-        onEvent,
-        onPermission,
-        onQuestion,
-        MASTER_AGENT_SYSTEM_PROMPT,
-        masterToolset
-      );
-      agent.tier = "master";
-      agent.isMultiAgent = true;
-      registerMasterAgent(agent);
-      registerQuestionHandler(async (question, options) => {
-        if (Array.isArray(question)) {
-          return question.map(q => q.options?.[0] ?? "");
-        }
-        return options?.[0] ?? "";
-      });
-    } else {
-      agent = new Agent(
-        onEvent,
-        onPermission,
-        onQuestion
-      );
-      agent.tier = "single";
-    }
+    const agent = new Agent(
+      onEvent,
+      onPermission,
+      onQuestion
+    );
+    agent.tier = "single";
 
     if (autoResume) {
       try {
@@ -949,7 +777,7 @@ export async function runCli() {
     // Register with extension server
     try {
       const { registerCliAgent } = await import("./server.js");
-      registerCliAgent(agent, process.cwd(), isMulti ? "multi" : "single");
+      registerCliAgent(agent, process.cwd(), "single");
     } catch {}
 
     if (initialPrompt) {

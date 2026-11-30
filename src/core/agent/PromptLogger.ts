@@ -183,7 +183,6 @@ export function logPrompt(
         meta = {
           tier: agent.tier,
           depth: agent.delegationDepth,
-          multi: agent.isMultiAgent,
           worktree: agent.worktreePath || "-",
           subagentType: agent.subagentType || "-",
         };

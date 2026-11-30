@@ -1,7 +1,6 @@
 /** MCP workspace identity and task status readers. */
 import { McpToolResult } from "../types.js";
 import { getMcpWorkspacePath } from "./workspaceContext.js";
-import { loadRegistry } from "../../tools/superagentRegistry.js";
 import type { ProjectWorkspaceInfo } from "../../project/providers/types.js";
 
 export async function handleGetWorkspace(projectInfo?: ProjectWorkspaceInfo): Promise<McpToolResult> {
@@ -14,16 +13,11 @@ export async function handleGetWorkspace(projectInfo?: ProjectWorkspaceInfo): Pr
     } catch {}
   }
 
-  const registry = loadRegistry();
   const lines = [
     `Current Workspace: ${cwd}`,
     `Git Branch: ${branch}`,
     ...(projectInfo ? [`Project Provider: ${projectInfo.providerKind}`, `Project Root: ${projectInfo.root}`] : []),
-    `Registered Feature Worktrees (${registry.length}):`,
   ];
-  for (const r of registry) {
-    lines.push(`  - [${r.id}] ${r.role} -> ${r.branch} (${r.status}) at ${r.worktreePath}`);
-  }
   return { content: [{ type: "text", text: lines.join("\n") }] };
 }
 

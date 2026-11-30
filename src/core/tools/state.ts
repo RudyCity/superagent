@@ -8,8 +8,6 @@ import {
   ScheduleJob, 
   SubagentType, 
   SubagentInstance, 
-  SuperagentInstance,
-  SuperagentType,
   QuestionHandler 
 } from "./types.js";
 import {
@@ -342,8 +340,6 @@ export function notifyScheduleTriggered(jobId: string, prompt: string) {
 export const subagentTypes = new Map<string, SubagentType>();
 export const subagentInstances = new Map<string, SubagentInstance>();
 
-export const superagentTypes = new Map<string, SuperagentType>();
-
 export type SubagentChangeListener = () => void;
 export const subagentChangeListeners = new Set<SubagentChangeListener>();
 
@@ -374,10 +370,6 @@ export function registerSubagentType(
     baseType: options?.baseType,
     enableWriteTools: options?.enableWriteTools,
   });
-}
-
-export function registerSuperagentType(name: string, description: string, systemPrompt: string) {
-  superagentTypes.set(name, { name, description, systemPrompt });
 }
 
 export let activeQuestionHandler: QuestionHandler | null = null;
@@ -418,7 +410,6 @@ export function getActiveDevHookGlobal(): string | null {
 
 // ─── Superagent Instances ────────────────────────────────────────────────────
 
-export const superagentInstances = new Map<string, SuperagentInstance>();
 export let historicalSuperagentTokens = 0;
 export function addHistoricalSuperagentTokens(tokens: number) {
   historicalSuperagentTokens += tokens || 0;
@@ -435,7 +426,6 @@ export function addMasterTokens(prompt: number, completion: number) {
   masterPromptTokens += prompt || 0;
   masterCompletionTokens += completion || 0;
   lastMasterPromptTokens = prompt || 0;
-  notifySuperagentsChanged();
 }
 
 export function setMasterTokens(prompt: number, completion: number) {
@@ -445,21 +435,6 @@ export function setMasterTokens(prompt: number, completion: number) {
 
 export function setLastMasterPromptTokens(prompt: number) {
   lastMasterPromptTokens = prompt || 0;
-  notifySuperagentsChanged();
-}
-
-export type SuperagentChangeListener = () => void;
-export const superagentChangeListeners = new Set<SuperagentChangeListener>();
-
-export function subscribeToSuperagents(listener: SuperagentChangeListener) {
-  superagentChangeListeners.add(listener);
-  return () => superagentChangeListeners.delete(listener);
-}
-
-export function notifySuperagentsChanged() {
-  for (const listener of superagentChangeListeners) {
-    listener();
-  }
 }
 
 // ─── Master Log Listeners & Process Activity ──────────────────────────────────
@@ -604,21 +579,13 @@ export function appendCapped<T>(arr: T[], item: T, max: number = MAX_LOG_ENTRIES
 /**
  * Evicts stale instances from shared state.
  *
- * Superagent instances: ONLY "error"/"terminated" instances older than `ttlMs`
- * are evicted. "completed" instances are NEVER evicted here — their branches
- * are still pending consumption by merge_superagents. "running"/"waiting"/
- * "paused" instances are always preserved.
+ * Subagent instances: "completed" instances older than `ttlMs` are evicted.
+ * The retired 3-tier superagent registry no longer exists; only subagents,
+ * background tasks and the process activity log carry live instance state.
  */
 export function cleanupStaleInstances(opts?: { now?: number; ttlMs?: number }): void {
   const now = opts?.now ?? Date.now();
   const ttlMs = opts?.ttlMs ?? INSTANCE_TTL_MS;
-  for (const [id, inst] of superagentInstances.entries()) {
-    if ((inst.status === "error" || inst.status === "terminated") && inst.completedAt) {
-      if (now - inst.completedAt > ttlMs) {
-        superagentInstances.delete(id);
-      }
-    }
-  }
   for (const [id, inst] of subagentInstances.entries()) {
     if (inst.status === "completed" && inst.completedAt) {
       if (now - inst.completedAt > INSTANCE_TTL_MS) {
@@ -716,5 +683,3 @@ if (!isTestEnv) {
     setInterval(loadAndSyncPersistedTasks, 3000).unref();
   } catch {}
 }
-
-

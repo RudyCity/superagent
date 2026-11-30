@@ -10,7 +10,7 @@ function bindBrainToSession(agent: Agent): void {
   // Only owner-facing conversation sessions allocate a persistent Brain.
   // Subagents continue to use their delegated workspace and cannot create
   // a new owner namespace implicitly.
-  if (agent.tier !== "master" && agent.tier !== "single") return;
+  if (agent.tier !== "single") return;
   if (!agent.sessionId) return;
   try {
     createBrainSession("local-cli", agent.sessionId);
@@ -30,12 +30,12 @@ export class HistoryManager {
   public static async loadHistory(agent: Agent, autoResume: boolean | string = false): Promise<void> {
     const resolved = agent.resolveHistoryFilePath(autoResume);
     (agent as any).currentHistoryFilePath = resolved;
-    if (agent.tier === "master" || agent.tier === "single") {
+    if (agent.tier === "single") {
       process.env.SUPERAGENT_SESSION_PATH = resolved;
     }
     agent.sessionId = path.basename(resolved, ".json");
     bindBrainToSession(agent);
-    if (agent.tier === "master" || agent.tier === "single") {
+    if (agent.tier === "single") {
       try {
         const { updateProcessActivity } = await import("../tools/state.js");
         updateProcessActivity({ sessionId: agent.sessionId });
@@ -54,12 +54,12 @@ export class HistoryManager {
 
   public static async loadHistoryFromPath(agent: Agent, filePath: string): Promise<void> {
     (agent as any).currentHistoryFilePath = filePath;
-    if (agent.tier === "master" || agent.tier === "single") {
+    if (agent.tier === "single") {
       process.env.SUPERAGENT_SESSION_PATH = filePath;
     }
     agent.sessionId = path.basename(filePath, ".json");
     bindBrainToSession(agent);
-    if (agent.tier === "master" || agent.tier === "single") {
+    if (agent.tier === "single") {
       try {
         const { updateProcessActivity } = await import("../tools/state.js");
         updateProcessActivity({ sessionId: agent.sessionId });
@@ -78,7 +78,7 @@ export class HistoryManager {
       historyPath = agent.resolveHistoryFilePath(agent.sessionId || false);
       (agent as any).currentHistoryFilePath = historyPath;
     }
-    if (agent.tier === "master" || agent.tier === "single") {
+    if (agent.tier === "single") {
       process.env.SUPERAGENT_SESSION_PATH = historyPath;
     }
     if (!agent.sessionId && historyPath) {
@@ -103,7 +103,7 @@ export class HistoryManager {
       historyPath = agent.resolveHistoryFilePath(agent.sessionId || false);
       (agent as any).currentHistoryFilePath = historyPath;
     }
-    if (agent.tier === "master" || agent.tier === "single") {
+    if (agent.tier === "single") {
       process.env.SUPERAGENT_SESSION_PATH = historyPath;
     }
     if (!agent.sessionId && historyPath) {
@@ -126,12 +126,12 @@ export class HistoryManager {
     agent.sessionId = freshSessionId;
     const resolved = agent.resolveHistoryFilePath(freshSessionId);
     (agent as any).currentHistoryFilePath = resolved;
-    if (agent.tier === "master" || agent.tier === "single") {
+    if (agent.tier === "single") {
       process.env.SUPERAGENT_SESSION_PATH = resolved;
     }
     agent.sessionId = path.basename(resolved, ".json");
     bindBrainToSession(agent);
-    if (agent.tier === "master" || agent.tier === "single") {
+    if (agent.tier === "single") {
       try {
         const { updateProcessActivity } = await import("../tools/state.js");
         updateProcessActivity({ sessionId: agent.sessionId });

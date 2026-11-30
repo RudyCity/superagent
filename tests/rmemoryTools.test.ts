@@ -118,7 +118,7 @@ describe("RMemory Tools", () => {
   it("defaults legacy memory migration to a read-only preview for an authorized agent", async () => {
     const { agentLocalStorage } = await import("../src/core/agent.js");
     mockMigrateLegacyAtomicMemories.mockResolvedValue({ dryRun: true, scanned: 4, candidates: 1, migrated: 0, skipped: 0, failed: 0, items: [{ id: "legacy-note", scope: "project", status: "would_migrate" }] });
-    const agent = { tier: "master" } as any;
+    const agent = { tier: "single" } as any;
     const result = await agentLocalStorage.run(agent, () => rmemoryMigrateLegacyTool.execute({}, process.cwd()));
 
     expect(JSON.parse(result as string).mode).toBe("preview_only");
@@ -133,7 +133,7 @@ describe("RMemory Tools", () => {
   it("fails closed on requested migration when interactive owner confirmation is unavailable", async () => {
     const { agentLocalStorage } = await import("../src/core/agent.js");
     mockMigrateLegacyAtomicMemories.mockResolvedValue({ dryRun: true, scanned: 3, candidates: 1, migrated: 0, skipped: 0, failed: 0, items: [{ id: "legacy-note", scope: "project", status: "would_migrate" }] });
-    const agent = { tier: "master" } as any;
+    const agent = { tier: "single" } as any;
     const result = await agentLocalStorage.run(agent, () => rmemoryMigrateLegacyTool.execute({ dryRun: false }, process.cwd()));
 
     expect(result).toContain("interactive owner confirmation");
@@ -178,7 +178,7 @@ describe("RMemory Tools", () => {
         }],
       });
       const { agentLocalStorage } = await import("../src/core/agent.js");
-      const fakeAgent = { tier: "master" } as any;
+      const fakeAgent = { tier: "single" } as any;
       const result = await agentLocalStorage.run(fakeAgent, () => rmemoryExportTool.execute({ limit: 25 }, "."));
       const payload = JSON.parse(result as string);
       expect(payload.items).toHaveLength(1);
@@ -189,12 +189,12 @@ describe("RMemory Tools", () => {
 
     it("requires interactive confirmation before deleting a scoped memory", async () => {
       const { agentLocalStorage } = await import("../src/core/agent.js");
-      const deniedAgent = { tier: "master", onQuestion: vi.fn().mockResolvedValue("No") } as any;
+      const deniedAgent = { tier: "single", onQuestion: vi.fn().mockResolvedValue("No") } as any;
       const cancelled = await agentLocalStorage.run(deniedAgent, () => rmemoryDeleteTool.execute({ id: "do-not-delete" }, "."));
       expect(cancelled).toContain("cancelled");
       expect(mockDeleteAtomicScoped).not.toHaveBeenCalled();
 
-      const approvedAgent = { tier: "master", onQuestion: vi.fn().mockResolvedValue("Yes") } as any;
+      const approvedAgent = { tier: "single", onQuestion: vi.fn().mockResolvedValue("Yes") } as any;
       mockDeleteAtomicScoped.mockResolvedValue(true);
       const deleted = await agentLocalStorage.run(approvedAgent, () => rmemoryDeleteTool.execute({ id: "delete-me", scope: "global" }, "."));
       expect(deleted).toContain("Deleted global-scope memory");
@@ -206,12 +206,12 @@ describe("RMemory Tools", () => {
     it("previews revisions without writes and requires fresh owner confirmation before apply", async () => {
       const { agentLocalStorage } = await import("../src/core/agent.js");
       mockPreviewAtomicRevision.mockResolvedValue({ id: "deploy-target", scope: "project", currentContent: "old target", proposedContent: "new target", expectedUpdatedAt: "2026-10-18T08:00:00.000Z", revisionNumber: 1, metadata: { scope: "project", projectId: "p_test", validationStatus: "verified" } });
-      const previewAgent = { tier: "master" } as any;
+      const previewAgent = { tier: "single" } as any;
       const preview = await agentLocalStorage.run(previewAgent, () => rmemoryReviseTool.execute({ action: "preview", id: "deploy-target", content: "new target" }, "."));
       expect(JSON.parse(preview as string)).toMatchObject({ mode: "preview_only", before: "old target", after: "new target" });
       expect(mockReviseAtomic).not.toHaveBeenCalled();
 
-      const approvedAgent = { tier: "master", onQuestion: vi.fn().mockResolvedValue("Yes") } as any;
+      const approvedAgent = { tier: "single", onQuestion: vi.fn().mockResolvedValue("Yes") } as any;
       mockReviseAtomic.mockResolvedValue({ status: "revised", id: "deploy-target", revisionNumber: 2 });
       const applied = await agentLocalStorage.run(approvedAgent, () => rmemoryReviseTool.execute({ action: "apply", id: "deploy-target", content: "new target", expectedUpdatedAt: "2026-10-18T08:00:00.000Z" }, "."));
       expect(JSON.parse(applied as string).status).toBe("revised");
@@ -221,7 +221,7 @@ describe("RMemory Tools", () => {
 
     it("fails closed when there is no persisted matching completed task event", async () => {
       const { agentLocalStorage } = await import("../src/core/agent.js");
-      const agent = { tier: "master" } as any;
+      const agent = { tier: "single" } as any;
       const result = await agentLocalStorage.run(agent, () => rmemoryTaskSummaryTool.execute({ action: "save", taskId: "missing-task-for-memory-summary", terminalEventId: "missing-terminal-event" }, process.cwd()));
       expect(result).toContain("No matching persisted task_completed event");
       expect(mockUpdateAtomic).not.toHaveBeenCalled();
@@ -233,7 +233,7 @@ describe("RMemory Tools", () => {
         { id: "expired-incident", content: "incident", scope: "project", metadata: { scope: "project", projectId: "p_test", retentionClass: "temporary", updatedAt: "2026-01-01T00:00:00.000Z" } },
         { id: "durable-pref", content: "pref", scope: "global", metadata: { scope: "global", retentionClass: "durable", validationStatus: "verified", updatedAt: "2026-01-01T00:00:00.000Z" } },
       ] });
-      const agent = { tier: "master" } as any;
+      const agent = { tier: "single" } as any;
       const result = JSON.parse(await agentLocalStorage.run(agent, () => rmemoryRetentionReviewTool.execute({ action: "preview" }, ".") as Promise<string>));
       expect(result.mode).toBe("preview_only");
       expect(result.items.map((item: any) => item.id)).toEqual(["expired-incident"]);
@@ -243,7 +243,7 @@ describe("RMemory Tools", () => {
     it("requires explicit scope when previewing ambiguous legacy mapping and confirms before applying", async () => {
       const { agentLocalStorage } = await import("../src/core/agent.js");
       mockPreviewLegacyAtomicMapping.mockResolvedValue({ sourceId: "legacy-1", targetId: "mapped-1", scope: "project", projectId: rmemoryUtilModule.getRMemoryProjectId("."), sourceContent: "[project] old note", proposedContent: `[project:${rmemoryUtilModule.getRMemoryProjectId(".")}] old note`, expectedSourceFingerprint: "fingerprint-1", targetExists: false, originalPreserved: true });
-      const agent = { tier: "master" } as any;
+      const agent = { tier: "single" } as any;
       const missingScope = await agentLocalStorage.run(agent, () => rmemoryMemoryReviewTool.execute({ action: "preview_legacy_mapping", sourceId: "legacy-1" }, "."));
       expect(missingScope).toContain("explicitly choose project or global scope");
       expect(mockPreviewLegacyAtomicMapping).not.toHaveBeenCalled();
@@ -252,7 +252,7 @@ describe("RMemory Tools", () => {
       expect(JSON.parse(preview as string)).toMatchObject({ mode: "preview_only", expectedSourceFingerprint: "fingerprint-1", originalPreserved: true });
       expect(mockMapLegacyAtomicMemory).not.toHaveBeenCalled();
 
-      const approved = { tier: "master", onQuestion: vi.fn().mockResolvedValue("Yes") } as any;
+      const approved = { tier: "single", onQuestion: vi.fn().mockResolvedValue("Yes") } as any;
       mockMapLegacyAtomicMemory.mockResolvedValue({ status: "mapped", sourceId: "legacy-1", targetId: "mapped-1", originalPreserved: true });
       const mapped = await agentLocalStorage.run(approved, () => rmemoryMemoryReviewTool.execute({ action: "map_legacy", sourceId: "legacy-1", id: "mapped-1", scope: "project", expectedSourceFingerprint: "fingerprint-1" }, "."));
       expect(JSON.parse(mapped as string)).toMatchObject({ status: "mapped", originalPreserved: true });
@@ -266,7 +266,7 @@ describe("RMemory Tools", () => {
         { id: "runtime-a", content: "Node 20", scope: "project", metadata: { scope: "project", projectId: "p-a", assertionKey: "node-version" } },
         { id: "runtime-b", content: "Node 22", scope: "project", metadata: { scope: "project", projectId: "p-a", assertionKey: "node-version" } },
       ] });
-      const agent = { tier: "master" } as any;
+      const agent = { tier: "single" } as any;
       const result = JSON.parse(await agentLocalStorage.run(agent, () => rmemoryMemoryReviewTool.execute({ action: "conflicts" }, ".") as Promise<string>));
       expect(result.mode).toBe("review_preview_only");
       expect(result.conflicts).toHaveLength(1);

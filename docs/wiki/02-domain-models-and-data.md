@@ -10,19 +10,18 @@ This document describes the data persistence models, SQLite database schemas, co
 erDiagram
     SESSIONS ||--o{ MESSAGES : "contains"
     SESSIONS ||--o{ ARTIFACTS : "generates"
-    SESSIONS ||--o{ WORKTREES : "provisions"
     MESSAGES ||--o{ TOOL_CALLS : "executes"
     PROVIDERS ||--o{ PRESETS : "configures"
 
     SESSIONS {
         string id PK "Unique UUID session identifier"
-        string mode "Session execution mode (single | multi | auto)"
+        string mode "Execution mode marker; new sessions are always single"
         string title "Auto-generated session summary title"
         timestamp created_at "Session initialization timestamp"
         timestamp updated_at "Last interaction timestamp"
         string working_dir "Target codebase working directory"
         string git_branch "Target git branch at session creation"
-        string model_name "Effective Master Agent model identifier"
+        string model_name "Effective primary-agent model identifier"
         string provider_id "Active AI provider profile ID"
         integer total_tokens "Aggregated token consumption"
     }
@@ -49,14 +48,6 @@ erDiagram
         timestamp updated_at "Last modified timestamp"
     }
 
-    WORKTREES {
-        string name PK "Feature worktree branch name"
-        string session_id FK "References SESSIONS.id"
-        string path "Absolute path (~/.superagent-r/worktrees/<name>)"
-        string status "active | merged | abandoned"
-        timestamp created_at "Creation timestamp"
-    }
-
     PROVIDERS {
         string id PK "Provider profile identifier (e.g. anthropic-main)"
         string name "Human readable provider label"
@@ -67,11 +58,10 @@ erDiagram
 
     PRESETS {
         string id PK "Preset identifier"
-        string provider_id FK "References PROVIDERS.id"
-        string mode "single | multi | auto"
-        string master_model "Model string for Master Agent"
-        string superagent_model "Model string for Superagents"
-        string subagent_model "Model string for Subagents"
+        json models "Primary and subagent model assignments (providerProfileId + model)"
+        string superagent_model "Model string for the primary agent"
+        string subagent_model "Default model string for ephemeral subagents"
+        json subagent_details "Per-subagent-type model overrides"
     }
 ```
 
@@ -98,6 +88,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     total_tokens INTEGER DEFAULT 0
 );
 ```
+
+New sessions are always written with `mode = 'single'`. Sessions created by the retired multi-agent mode are mapped to `single` when loaded, so no session can re-enter the deleted 3-tier path.
 
 ### `messages` Table & FTS5 Index
 Stores individual dialogue turns, tool calls, and compaction metadata.
@@ -149,47 +141,64 @@ All runtime settings and provider configurations are strictly defined in `model-
 
 ```json
 {
-  "activeProvider": "anthropic-primary",
   "providers": [
     {
       "id": "anthropic-primary",
       "name": "Anthropic Claude",
-      "type": "anthropic",
+      "provider": "anthropic",
       "apiKey": "sk-ant-...",
-      "baseUrl": "https://api.anthropic.com/v1",
-      "models": ["claude-3-7-sonnet-20250219", "claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"]
+      "baseUrl": "https://api.anthropic.com/v1"
     },
     {
       "id": "google-gemini",
       "name": "Google Gemini",
-      "type": "google",
+      "provider": "google",
       "apiKey": "AIzaSy...",
-      "models": ["gemini-2.5-pro", "gemini-2.5-flash"]
+      "baseUrl": ""
     }
   ],
+  "activePresetId": {
+    "single": "default-single"
+  },
   "presets": {
-    "multi": {
-      "master": "claude-3-7-sonnet-20250219",
-      "superagent": "claude-3-7-sonnet-20250219",
-      "subagent": "claude-3-5-haiku-20241022",
-      "tiers": {
-        "researcher": "gemini-2.5-flash",
-        "coder": "claude-3-7-sonnet-20250219",
-        "reviewer": "claude-3-7-sonnet-20250219",
-        "software-tester": "gemini-2.5-flash",
-        "chrome-agent": "gemini-2.5-flash"
+    "single": [
+      {
+        "id": "default-single",
+        "name": "Default Single-Agent Setup",
+        "models": {
+          "superagent": {
+            "providerProfileId": "anthropic-primary",
+            "model": "claude-3-7-sonnet-20250219"
+          },
+          "subagentDefault": {
+            "providerProfileId": "google-gemini",
+            "model": "gemini-2.5-flash"
+          },
+          "subagentDetails": {
+            "researcher": {
+              "providerProfileId": "google-gemini",
+              "model": "gemini-2.5-flash"
+            },
+            "coder": {
+              "providerProfileId": "anthropic-primary",
+              "model": "claude-3-7-sonnet-20250219"
+            }
+          }
+        }
       }
-    }
+    ]
   },
   "settings": {
-    "maxConcurrency": 4,
-    "rateLimitRps": 10,
+    "concurrencyLimit": 0,
+    "rateLimitRpm": 60,
     "disableStreaming": false,
-    "contextWindowLimit": 200000,
-    "maxIterations": 50
+    "contextWindowLimit": 0,
+    "maxIterations": 500
   }
 }
 ```
+
+Model profiles live in the `presets.single` array. The active primary-agent model is `models.superagent`; a subagent type resolves its model from `models.subagentDetails[<type>]` first, then `models.subagentDefault`. Config files written by older versions may still contain `presets.multi` and `activePresetId.multi`; those legacy keys are accepted so existing files keep loading, but only the single-agent preset is used.
 
 ---
 

@@ -9,9 +9,6 @@ export class GuidelineLoader {
     { key: "karpathy-guidelines",           label: "BEHAVIORAL CODING GUIDELINES (karpathy-guidelines)" },
     { key: "superagent-planning",            label: "PLANNING AND TASK GUIDELINES (superagent-planning)" },
   ];
-  private static readonly MASTER_ONLY_SKILLS: Array<{ key: string; label: string }> = [
-    { key: "master-agent-orchestration",     label: "MASTER AGENT ORCHESTRATION GUIDELINES (master-agent-orchestration)" },
-  ];
 
   public static compressTelegraphic(text: string): string {
     let cleaned = text.replace(/<!--[\s\S]*?-->/g, "");
@@ -190,12 +187,6 @@ export class GuidelineLoader {
     if (!opts.isSimpleTask && engineering) {
       const planning = this.MANDATORY_SKILLS.find(s => s.key === "superagent-planning");
       if (planning) targetSkills.push(planning);
-    }
-
-
-    if (opts.tier === "master" && engineering) {
-      const orchestration = this.MASTER_ONLY_SKILLS.find(s => s.key === "master-agent-orchestration");
-      if (orchestration) targetSkills.push(orchestration);
     }
 
     opts.preloadedSkillKeys.clear();

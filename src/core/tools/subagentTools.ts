@@ -4,7 +4,6 @@ import { formatUnknownActionError } from "./helpers.js";
 import {
   subagentTypes,
   subagentInstances,
-  superagentInstances,
   notifySubagentsChanged,
   getMasterAgent,
   getActiveQuestionHandler,
@@ -286,15 +285,9 @@ export const invokeSubagentTool: Tool = {
     }
 
     const parentAgent = agentLocalStorage.getStore();
-    let parentId = "master";
-    if (parentAgent) {
-      for (const [saId, saInstance] of superagentInstances.entries()) {
-        if (saInstance.agent === parentAgent) {
-          parentId = saId;
-          break;
-        }
-      }
-    }
+    // Single-agent is the only mode: the parent is the primary agent session,
+    // not a per-feature Superagent, so the label is "single".
+    const parentId = "single";
 
     const parentDepth = parentAgent ? parentAgent.delegationDepth : 0;
     if (parentDepth >= 3) {
@@ -415,7 +408,7 @@ export const invokeSubagentTool: Tool = {
             taskFilePath,
             planFilePath: parentAgent.getPlanFilePath ? parentAgent.getPlanFilePath() : undefined,
             cwd,
-            tier: "superagent",
+            tier: "single",
           });
           if (block.text) snippetParts.push(block.text.trim());
         }
@@ -638,9 +631,6 @@ export const invokeSubagentTool: Tool = {
     agentInstance.subagentType = typeName;
     // Inherit approved plan state so subagent's internal blocking gates don't falsely activate
     agentInstance.planState = "APPROVED";
-    if (parentAgent) {
-      agentInstance.isMultiAgent = parentAgent.isMultiAgent;
-    }
 
     const instance: SubagentInstance = {
       id: subagentId,
@@ -1058,9 +1048,6 @@ export const sendMessageTool: Tool = {
       agentInstance.delegationDepth = parentDepth + 1;
       agentInstance.tier = "subagent";
       agentInstance.subagentType = typeName;
-      if (parentAgent) {
-        agentInstance.isMultiAgent = parentAgent.isMultiAgent;
-      }
 
       // Load history
       if (historyFilePath) {
@@ -1350,7 +1337,7 @@ async function runSubagentPromptOptimization(
     const traces = await collectAgentTraces(agentInstance);
     if (traces.length > 0) {
       const { getModelInstanceForTier } = await import("../config.js");
-      const model = getModelInstanceForTier("master", 0);
+      const model = getModelInstanceForTier("single", 0, undefined, true);
       const { PromptOptimizer } = await import("../agent/promptOptimizer.js");
       const optimizer = new PromptOptimizer(model);
       await optimizer.optimizePrompt(typeName, baseSystemPrompt, goal, traces);
