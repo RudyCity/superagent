@@ -1336,8 +1336,6 @@ export function computeWrappedLines({
       "cli_bridge",
       // Android device CLI (otherTools.ts)
       "android_cli",
-      // Multi-agent orchestration streaming (superagentTools.ts)
-      "invoke_superagent",
     ]);
     const hasStreamingOutput = STREAMING_TOOL_NAMES.has(activeToolName ?? "") || !!activeToolOutput;
     if (hasStreamingOutput) {

@@ -30,22 +30,24 @@ export class PathResolver {
     ensureGlobalConfigDir();
     const wsId = getCurrentWorkspaceIdentifier(agent.workingDirectory || undefined);
     const sanitizedPath = wsId.replace(/[^a-zA-Z0-9]/g, "_");
-    const mode = agent.isMultiAgent ? "multi" : "single";
-    let historyDir = path.join(getGlobalConfigDir(), "history", mode);
+    // Single-agent is the only execution mode; new sessions always live under
+    // history/single. Legacy history/multi sessions stay readable via the
+    // alternate-directory fallback below.
+    let historyDir = path.join(getGlobalConfigDir(), "history", "single");
 
-    if (agent.tier === "subagent" || agent.tier === "superagent") {
+    if (agent.tier === "subagent") {
       const parentSessionPath = process.env.SUPERAGENT_SESSION_PATH;
       if (parentSessionPath) {
         const parentSessionDir = path.dirname(parentSessionPath);
         const resolvedParent = path.resolve(parentSessionDir);
         const resolvedGlobal = path.resolve(getGlobalConfigDir());
         if (resolvedParent.startsWith(resolvedGlobal)) {
-          historyDir = path.join(parentSessionDir, agent.tier === "subagent" ? "subagents" : "superagents");
+          historyDir = path.join(parentSessionDir, "subagents");
         } else {
-          historyDir = path.join(historyDir, agent.tier === "subagent" ? "subagents" : "superagents");
+          historyDir = path.join(historyDir, "subagents");
         }
       } else {
-        historyDir = path.join(historyDir, agent.tier === "subagent" ? "subagents" : "superagents");
+        historyDir = path.join(historyDir, "subagents");
       }
     }
 
@@ -63,9 +65,9 @@ export class PathResolver {
         return possibleFile;
       }
 
-      // Check alternate mode's history directory
-      const otherMode = mode === "multi" ? "single" : "multi";
-      const otherHistoryDir = path.join(getGlobalConfigDir(), "history", otherMode);
+      // Legacy fallback: sessions written before the multi-agent retirement
+      // live under history/multi. Keep them resumable (read-only lookup).
+      const otherHistoryDir = path.join(getGlobalConfigDir(), "history", "multi");
       const otherPossibleDir = path.join(otherHistoryDir, val);
       const otherPossibleFile = path.join(otherPossibleDir, `${val}.json`);
       if (fs.existsSync(otherPossibleFile)) {
@@ -73,7 +75,7 @@ export class PathResolver {
       }
 
       try {
-        const allSessions = listHistorySessions(agent.isMultiAgent, true, undefined, undefined, undefined, "all");
+        const allSessions = listHistorySessions(false, true, undefined, undefined, undefined, "all");
         const matched = allSessions.find(s => s.id === val || s.id.endsWith("_" + val) || s.id.endsWith(val));
         if (matched) {
           return matched.filePath;
@@ -109,7 +111,7 @@ export class PathResolver {
 
     if (autoResume) {
       try {
-        const sessions = listHistorySessions(agent.isMultiAgent, false, agent.workingDirectory);
+        const sessions = listHistorySessions(false, false, agent.workingDirectory);
         const nonEmpty = sessions.find((s) => s.messageCount > 0);
         if (nonEmpty) {
           return nonEmpty.filePath;
@@ -134,7 +136,7 @@ export class PathResolver {
       current = this.resolveHistoryFilePath(agent, agent.sessionId || false);
       (agent as any).currentHistoryFilePath = current;
     }
-    if (agent.tier === "master" || agent.tier === "single") {
+    if (agent.tier === "single") {
       process.env.SUPERAGENT_SESSION_PATH = current;
     }
     if (current) {

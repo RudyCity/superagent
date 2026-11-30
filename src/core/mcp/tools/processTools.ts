@@ -8,7 +8,6 @@ import http from "http";
 import { McpToolResult, ServerInfo } from "../types.js";
 import { readBoundedLogTail } from "../mcpLogTail.js";
 import { getRootConfigDir, getGlobalConfigDir } from "../../config/paths.js";
-import { loadRegistry, reconcileRegistry } from "../../tools/superagentRegistry.js";
 import { loadActiveProcesses } from "../processJournal.js";
 import {
   superagentInstances,
@@ -238,8 +237,6 @@ export async function handleListActive(args: any): Promise<McpToolResult> {
   }
 
   // 3. Check local in-memory state
-  reconcileRegistry(superagentInstances);
-  const registryEntries = loadRegistry();
   const superagentList: any[] = [];
   for (const [id, inst] of superagentInstances.entries()) {
     superagentList.push({
@@ -250,18 +247,6 @@ export async function handleListActive(args: any): Promise<McpToolResult> {
       status: inst.status,
       task: inst.task,
     });
-  }
-
-  for (const entry of registryEntries) {
-    if (!superagentList.some((s) => s.id === entry.id)) {
-      superagentList.push({
-        id: entry.id,
-        role: entry.role,
-        branch: entry.branch,
-        worktreePath: entry.worktreePath,
-        status: entry.status,
-      });
-    }
   }
 
   if (superagentList.length > 0) {
@@ -322,8 +307,8 @@ export async function handleGetProcessStatus(): Promise<McpToolResult> {
     }
   }
 
-  lines.push(`\nMaster Agent: ${isMasterRunning ? "🟢 RUNNING" : "⚪ IDLE"}`);
-  lines.push(`  - Master Tokens: ${masterPromptTokens} prompt / ${masterCompletionTokens} completion (last: ${lastMasterPromptTokens})`);
+  lines.push(`\nActive Agent: ${isMasterRunning ? "🟢 RUNNING" : "⚪ IDLE"}`);
+  lines.push(`  - Agent Tokens: ${masterPromptTokens} prompt / ${masterCompletionTokens} completion (last: ${lastMasterPromptTokens})`);
 
   lines.push(`\nRunning Superagents (${activeSuperagents.length}):`);
   if (activeSuperagents.length === 0) {

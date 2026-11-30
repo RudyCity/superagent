@@ -5,7 +5,6 @@ import fs from "fs";
 import { Agent } from "../src/core/agent.js";
 import * as configModule from "../src/core/config.js";
 import {
-  masterToolset,
   superagentToolset,
   subagentToolsets,
 } from "../src/core/tools/toolsets.js";
@@ -20,7 +19,7 @@ function toolNames(tools: Array<{ name: string }>): string[] {
   return tools.map((tool) => tool.name);
 }
 
-function createAgent(tier: "master" | "single" | "superagent" | "subagent"): Agent {
+function createAgent(tier: "single" | "subagent"): Agent {
   const agent = new Agent(
     vi.fn(),
     vi.fn().mockResolvedValue(true),
@@ -74,30 +73,8 @@ describe("Agent - Tier-Specific Default Toolset Resolution", () => {
     if (fs.existsSync(tempHome)) fs.rmSync(tempHome, { recursive: true, force: true });
   });
 
-  it("resolves the authorized master toolset through dynamic discovery", async () => {
-    const agent = createAgent("master");
-    agent.planState = "APPROVED";
-
-    const exposedNames = await exposeAuthorizedToolset(agent);
-    const expectedNames = masterToolset
-      .map((tool) => tool.name)
-      .filter((name) => name !== "manage_workspace_chain" && name !== "cross_workspace_exec");
-    expect(exposedNames.sort()).toEqual(expectedNames.sort());
-  });
-
   it("resolves the authorized single-agent toolset through dynamic discovery", async () => {
     const agent = createAgent("single");
-    agent.planState = "APPROVED";
-
-    const exposedNames = await exposeAuthorizedToolset(agent);
-    const expectedNames = superagentToolset
-      .map((tool) => tool.name)
-      .filter((name) => name !== "manage_workspace_chain" && name !== "cross_workspace_exec");
-    expect(exposedNames.sort()).toEqual(expectedNames.sort());
-  });
-
-  it("resolves the authorized Superagent toolset through dynamic discovery", async () => {
-    const agent = createAgent("superagent");
     agent.planState = "APPROVED";
 
     const exposedNames = await exposeAuthorizedToolset(agent);

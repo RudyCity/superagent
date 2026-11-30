@@ -12,9 +12,8 @@ import { getStaticModelLimit } from "../model_limits.js";
 import { getRootConfigDir, ensureProtocol } from "./paths.js";
 import { getConfig } from "./base.js";
 import { getConfiguredProviders, getEffectiveMasterModel, isProviderSelfContained } from "./providers.js";
-import { loadModelConfig, getActivePreset, TierModelConfig, getSettings, getSingleAgentMode } from "./jsonConfig.js";
+import { loadModelConfig, getActivePreset, TierModelConfig, getSettings } from "./jsonConfig.js";
 import { saveModelCachesToDb, getModelCachesFromDb } from "../storage/historyDb.js";
-import { resolveModelExecutionMode } from "./executionMode.js";
 
 let legacyCacheMigrated = false;
 
@@ -871,12 +870,10 @@ export function getModelConnectionDetailsForTier(
   subagentType?: string,
   isSingleMode?: boolean
 ): ModelConnectionDetails {
-  // Per-session Agent mode (passed explicitly by the caller) takes precedence
-  // over process-wide CLI flags. Multiple T-Line sessions can therefore select
-  // different master/subagent model presets without restarting the shared core.
-  const mode = resolveModelExecutionMode(isSingleMode,
-    process.argv.includes("--multi") || process.env.SUPERAGENT_MULTI === "true",
-    getSingleAgentMode());
+  // Single-agent is the only execution mode. `isSingleMode` is retained in the
+  // signature for call-site compatibility and no longer changes resolution.
+  const mode = "single";
+  void isSingleMode;
 
   const config = loadModelConfig();
   const activePreset = getActivePreset<any>(mode);
@@ -884,39 +881,20 @@ export function getModelConnectionDetailsForTier(
 
   let tierConfig: TierModelConfig | undefined;
 
-  if (mode === "multi") {
-    // Prioritize explicit tier checks over depth fallback
-    if (tier === "master") {
-      tierConfig = activePreset.models.master;
-    } else if (tier === "superagent") {
-      tierConfig = activePreset.models.superagent;
-    } else if (tier === "subagent") {
-      tierConfig = resolveSubagentTierConfig(subagentType, activePreset.models.subagentDetails, activePreset.models.subagentDefault, providers);
-    } else if (depth === 0) {
-      tierConfig = activePreset.models.master;
-    } else if (depth === 1) {
-      tierConfig = activePreset.models.superagent;
-    } else {
-      // Subagent depth fallback
-      tierConfig = resolveSubagentTierConfig(subagentType, activePreset.models.subagentDetails, activePreset.models.subagentDefault, providers);
-    }
+  if (tier === "superagent") {
+    tierConfig = activePreset.models.superagent;
+  } else if (tier === "subagent") {
+    tierConfig = resolveSubagentTierConfig(subagentType, activePreset.models.subagentDetails, activePreset.models.subagentDefault, providers);
+  } else if (depth <= 1) {
+    tierConfig = activePreset.models.superagent;
   } else {
-    // Single mode logic
-    if (tier === "superagent") {
-      tierConfig = activePreset.models.superagent;
-    } else if (tier === "subagent") {
-      tierConfig = resolveSubagentTierConfig(subagentType, activePreset.models.subagentDetails, activePreset.models.subagentDefault, providers);
-    } else if (depth <= 1) {
-      tierConfig = activePreset.models.superagent;
-    } else {
-      // Subagent depth fallback
-      tierConfig = resolveSubagentTierConfig(subagentType, activePreset.models.subagentDetails, activePreset.models.subagentDefault, providers);
-    }
+    // Subagent depth fallback
+    tierConfig = resolveSubagentTierConfig(subagentType, activePreset.models.subagentDetails, activePreset.models.subagentDefault, providers);
   }
 
-  // Fallback to active preset superagent if tierConfig is missing
+  // Fallback to the active preset's superagent tier if tierConfig is missing
   if (!tierConfig) {
-    tierConfig = activePreset.models.superagent || (activePreset.models as any).master;
+    tierConfig = activePreset.models.superagent;
   }
 
   // Find the provider profile with robust fallback chain

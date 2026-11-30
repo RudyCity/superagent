@@ -151,7 +151,7 @@ describe("Model Wizard Back Navigation", () => {
       step: 1,
       data: {},
     });
-    expect(wizardOptions).toContain("5. Delete Model Preset [Multi-Agent]");
+    expect(wizardOptions).toContain("5. Delete Model Preset [Single-Agent]");
     expect(wizardOptions).toContain("< Back");
   });
 
@@ -190,17 +190,17 @@ describe("Model Wizard Back Navigation", () => {
     const capturedHandler = useModelWizard(mockCtx as any);
 
     // Simulate step 2 active
-    activeWizard = { type: "model", step: 2, data: { tier: "master" } };
-    await capturedHandler("< Back", 2, { tier: "master" });
+    activeWizard = { type: "model", step: 2, data: { tier: "superagent" } };
+    await capturedHandler("< Back", 2, { tier: "superagent" });
 
     expect(activeWizard).toEqual({
       type: "model",
       step: 50,
       data: {
-        tier: "master",
+        tier: "superagent",
       },
     });
-    expect(wizardOptions.some(o => o.includes("Master Agent"))).toBe(true);
+    expect(wizardOptions.some(o => o.includes("Superagent"))).toBe(true);
   });
 
   it("should go back from step 3 (model) to step 2", async () => {
@@ -371,8 +371,8 @@ describe("Model Wizard Back Navigation", () => {
 
   it("should delete preset model keys when 'Not Set' is selected on step 23 (preset)", async () => {
     const presetModels = {
-      MODEL_MULTI_MASTER: "openrouter:google/gemini-2.5-flash",
-      MODEL_MULTI_SUPERAGENT: "openrouter:meta/llama-3",
+      MODEL_SINGLE_SUPERAGENT: "openrouter:meta/llama-3",
+      MODEL_SINGLE_SUBAGENT: "openrouter:meta/llama-3-mini",
     };
 
     const capturedHandler = useModelWizard(mockCtx as any);
@@ -380,7 +380,7 @@ describe("Model Wizard Back Navigation", () => {
     activeWizard = {
       type: "model",
       step: 23,
-      data: { tier: "master", presetModels: JSON.stringify(presetModels), presetName: "test" },
+      data: { tier: "superagent", presetModels: JSON.stringify(presetModels), presetName: "test" },
     };
     await capturedHandler("7. Not Set (Clear Override)", 23, activeWizard.data);
 
@@ -388,16 +388,10 @@ describe("Model Wizard Back Navigation", () => {
     expect(activeWizard).not.toBeNull();
     expect(activeWizard.step).toBe(22);
 
-    // The master tier keys should be deleted from presetModels
+    // The selected tier's model key is deleted, the other tiers survive
     const updatedModels = JSON.parse(activeWizard.data.presetModels);
-    expect(updatedModels.MODEL_MULTI_MASTER).toBeUndefined();
-
-    // Superagent keys should be preserved
-    expect(updatedModels.MODEL_MULTI_SUPERAGENT).toBe("openrouter:meta/llama-3");
-
-    // Options should show (not set) for master but still show model for superagent
-    expect(wizardOptions.some(o => o.includes("Master Agent") && o.includes("(not set)"))).toBe(true);
-    expect(wizardOptions.some(o => o.includes("Superagent") && o.includes("openrouter:meta/llama-3"))).toBe(true);
+    expect(updatedModels.MODEL_SINGLE_SUPERAGENT).toBeUndefined();
+    expect(updatedModels.MODEL_SINGLE_SUBAGENT).toBe("openrouter:meta/llama-3-mini");
   });
 
   it("should include 'Not Set (Clear Override)' in step 2 options", async () => {

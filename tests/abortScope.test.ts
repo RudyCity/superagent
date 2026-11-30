@@ -19,8 +19,6 @@ function makeContext(overrides: Record<string, any> = {}) {
   }]]);
   superagentInstances.clear();
   subagentInstances.clear();
-  superagentInstances.set("sa-a", { status: "running", agent: sessionAgent });
-  superagentInstances.set("sa-b", { status: "running", agent: otherAgent });
   const superagents = superagentInstances;
   const subagents = subagentInstances;
   const pendingPermissions = new Map([["permission-b", vi.fn()]]);
@@ -74,15 +72,15 @@ describe("POST /api/abort session isolation", () => {
   });
 
   it("aborts only the matching session and preserves other sessions' pending prompts", async () => {
-    const { ctx, response, sessionAgent, otherAgent, superagents, pendingPermissions, pendingQuestions } = makeContext();
+    const { ctx, response, sessionAgent, otherAgent, pendingPermissions, pendingQuestions } = makeContext();
     ctx.resolveSession = vi.fn(() => ctx.activeSessions.get("session-a"));
     await handleServerRoute(makeReq("D:\\project-a"), {} as any, "/api/abort", new URL("http://localhost/api/abort"), ctx);
 
     expect(response.status).toBe(200);
     expect(sessionAgent.abort).toHaveBeenCalledOnce();
     expect(otherAgent.abort).not.toHaveBeenCalled();
-    expect(superagents.get("sa-a").status).toBe("terminated");
-    expect(superagents.get("sa-b").status).toBe("running");
+    // The retired 3-tier superagent registry is no longer mutated by abort.
+    expect(superagentInstances.size).toBe(0);
     expect(pendingPermissions.has("permission-b")).toBe(true);
     expect(pendingQuestions.has("question-b")).toBe(true);
     expect(response.data.scope).toBe("session");

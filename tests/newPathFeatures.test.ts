@@ -173,7 +173,7 @@ describe("New Path Features (Checkpoint, Resume History, and Background Tasks)",
   });
 
   describe("Resume History Path", () => {
-    it("should separate single and multi agent histories in their respective directory paths", async () => {
+    it("should list legacy multi agent history alongside single agent history", async () => {
       const { saveSessionToDb } = await import("../src/core/storage/historyDb.js");
       const mockCwd = path.join(tempHomeDir, "my-project");
       fs.mkdirSync(mockCwd, { recursive: true });
@@ -216,17 +216,18 @@ describe("New Path Features (Checkpoint, Resume History, and Background Tasks)",
         [{ sessionId: multiSessionId, role: "user", content: "hello multi", timestamp: Date.now(), sequenceOrder: 0 }]
       );
 
-      // Check listing for single agent
-      const singleSessions = listHistorySessions(false, false, mockCwd);
+      // Multi-agent mode is retired: both directories are listed by default,
+      // while the explicit single filter returns only the single-agent path.
+      const allSessions = listHistorySessions(false, false, mockCwd);
+      expect(allSessions.length).toBe(2);
+
+      const singleSessions = listHistorySessions(false, false, mockCwd, undefined, undefined, "single");
       expect(singleSessions.length).toBe(1);
       expect(singleSessions[0].filePath).toBe(singleSessionFilePath);
       expect(singleSessions[0].displayName).toBe("hello single");
 
-      // Check listing for multi agent
-      const multiSessions = listHistorySessions(true, false, mockCwd);
-      expect(multiSessions.length).toBe(1);
-      expect(multiSessions[0].filePath).toBe(multiSessionFilePath);
-      expect(multiSessions[0].displayName).toBe("hello multi");
+      const legacyMulti = allSessions.find((s) => s.displayName === "hello multi");
+      expect(legacyMulti?.filePath).toBe(multiSessionFilePath);
     });
 
     it("should namespace getGlobalConfigDir if SUPERAGENT_SESSION_ID is provided", () => {

@@ -1,6 +1,6 @@
 # 01. Architecture Overview
 
-Superagent is designed around a multi-tier agent architecture, strict filesystem isolation, model-agnostic provider abstractions, and an interactive cyberpunk terminal user interface.
+Superagent is designed around a single-agent runtime with ephemeral subagent delegation, strict filesystem boundaries, model-agnostic provider abstractions, and an interactive cyberpunk terminal user interface.
 
 ---
 
@@ -8,23 +8,23 @@ Superagent is designed around a multi-tier agent architecture, strict filesystem
 
 The optional Python client under [`integrations/python-mcp-client/`](../../integrations/python-mcp-client/README.md) connects to the already-owned SuperAgent Streamable HTTP MCP endpoint. Its stdio bridge presents live, authorized tools, resources and prompts to compatible host processes without cloning the MCP registry or creating another Core/MCP owner. Remote connections use the existing OAuth PKCE or Bearer policy. This is a client-side packaging boundary, not a new production service.
 
-## 1. 3-Tier Multi-Agent Hierarchy
+## 1. Single-Agent Runtime (+ Ephemeral Subagents)
 
-When running in multi-agent mode (`superagent --multi`), the system distributes responsibilities across three distinct tiers:
+Superagent has exactly one execution mode. A single primary agent owns the session: it plans, edits files, runs verification, and calls tools from `superagentToolset` in `src/core/tools/toolsets.ts`. For atomic work it can spawn short-lived subagents through the tools in `src/core/tools/subagentTools.ts`.
 
 ```
-Master Agent  (Orchestrator & Strategy Engine)
-  └── Superagent  (Per-Feature Developer, Isolated in Git Worktree)
-        └── Subagent  (Atomic & Ephemeral Worker: Researcher, Coder, Reviewer, Tester, Chrome-Agent)
+Superagent  (Primary Agent: session loop, planning, implementation, verification)
+  └── Subagent  (Ephemeral worker: researcher, coder, reviewer, software-tester, security-engineer, chrome-agent)
 ```
 
-### Tier Responsibilities and Toolset Mapping
+### Responsibilities and Toolset Mapping
 
-| Tier | Primary Role | Isolation Scope | Toolset (`src/core/tools/toolsets.ts`) |
+| Agent | Primary Role | Isolation Scope | Toolset (`src/core/tools/toolsets.ts`) |
 |---|---|---|---|
-| **Master Agent** | Orchestration, high-level planning, worktree lifecycle, progress monitoring, and branch merging. Cannot modify code files directly. | Main Repository Root | `invokeSuperagentTool`, `awaitSuperagentsTool`, `mergeSuperagentsTool`, `manageSuperagentsTool`, `manageSubagentsTool`, `gitWorktreeTool` |
-| **Superagent** | Feature-level implementation, multi-step code refactoring, test execution, subagent dispatching, and branch committing. | Isolated Git Worktree (`~/.superagent-r/worktrees/<name>`) | Shell Tools + File Tools + `invokeSubagentTool`, `manageSubagentsTool`, `gitWorktreeTool` |
-| **Subagent** | Ephemeral, specialized atomic tasks (researching codebase, writing targeted patches, code review, test verification, browser automation). | Current Parent Worktree (Ephemeral) | Targeted tools based on subagent type (e.g. `researcher`, `coder`, `reviewer`, `software-tester`, `chrome-agent`) |
+| **Superagent (primary)** | Session loop, implementation plan, file edits, command execution, verification, browser automation, and subagent dispatching. | Session working directory | `superagentToolset`: shell, file read/write/patch, search, `git_worktree`, `list_tools`/`describe_tool`, MCP/browser tools, and `define_subagent` / `invoke_subagent` / `send_message` / `manage_subagents` |
+| **Subagent** | Ephemeral, specialized atomic tasks (researching the codebase, writing targeted patches, code review, test verification, security review, browser automation). | Session working directory (ephemeral; no git worktree is provisioned) | Role-scoped toolsets from `subagentToolsets`, keyed by subagent type (`researcher`, `coder`, `reviewer`, `software-tester`, `security-engineer`, `chrome-agent`) |
+
+The retired 3-tier hierarchy (Master Agent → Superagent → Subagent) and its per-Superagent worktree lifecycle are recorded in [the 2026-11-30 retirement record](../archive/2026-11-30-multi-3tier-retirement.md) and ADR-007.
 
 ---
 
@@ -45,14 +45,14 @@ graph TD
 
     subgraph SuperagentEngine["Superagent Core Engine"]
         CLI["📟 Terminal CLI & Ink React UI"]:::system
-        Master["👑 Master Agent Orchestrator"]:::system
+        Agent["🤖 Superagent Agent Loop"]:::system
         ContextEngine["🧠 Context Manager & Token Tracker"]:::system
+        Subagents["⚡ Ephemeral Subagents"]:::system
     end
 
     subgraph StorageLayer["Persistence & Workspaces"]
         SQLiteDB[("🗄️ SQLite Database (~/.superagent-r/history.db)")]:::db
         JSONConfig["⚙️ Model & Provider Config (~/.superagent-r/model-config.json)"]:::db
-        GitWorktrees["🌿 Git Worktrees (~/.superagent-r/worktrees/)"]:::db
     end
 
     subgraph Providers["External AI Models & Bridges"]
@@ -62,13 +62,13 @@ graph TD
 
     Developer -->|Interactive CLI Commands| CLI
     Desktop -->|HTTP / WebSocket Client Mode| CLI
-    CLI --> Master
-    Master --> ContextEngine
-    Master --> SQLiteDB
-    Master --> JSONConfig
-    Master --> GitWorktrees
-    Master --> AIProviders
-    Master --> DelegateBridge
+    CLI --> Agent
+    Agent --> ContextEngine
+    Agent --> Subagents
+    Agent --> SQLiteDB
+    Agent --> JSONConfig
+    Agent --> AIProviders
+    Agent --> DelegateBridge
     DelegateBridge --> Browser
 ```
 
@@ -81,18 +81,17 @@ graph TB
     classDef store fill:#111827,stroke:#34d399,stroke-width:2px,color:#fff;
 
     subgraph CoreEngine["src/core/"]
-        MasterAgent["masterAgent.ts<br/>(Loop & Dispatcher)"]:::core
+        AgentLoop["agent.ts<br/>(Loop & Dispatcher)"]:::core
         ContextMgr["context/ContextManager.ts<br/>(Compaction & Token State)"]:::core
         TokenTracker["context/TokenTracker.ts<br/>(tiktoken Model Counters)"]:::core
-        Prompts["tools/prompts.ts<br/>(Dynamic System Prompts)"]:::core
+        Prompts["prompts.ts<br/>(System Prompt Assembly)"]:::core
     end
 
     subgraph ToolEcosystem["src/core/tools/"]
-        SuperTools["superagentTools.ts<br/>(invoke/await/merge)"]:::tool
-        SubTools["subagentTools.ts<br/>(ephemeral spawners)"]:::tool
+        SubTools["subagentTools.ts<br/>(define/invoke/message/manage)"]:::tool
         FileTools["fileReadTools.ts & fileEditTools.ts<br/>(read, write, patch)"]:::tool
         ChromeBridge["browserTransport/router.ts<br/>(Managed + Delegate CDP)"]:::tool
-        Toolsets["toolsets.ts<br/>(Tier Permissions Map)"]:::tool
+        Toolsets["toolsets.ts<br/>(Agent & Subagent Toolsets)"]:::tool
     end
 
     subgraph StorageSubsystem["src/core/storage/ & config/"]
@@ -100,16 +99,15 @@ graph TB
         JsonConfig["config/jsonConfig.ts & providers.ts<br/>(Zero env config)"]:::store
     end
 
-    MasterAgent --> ContextMgr
+    AgentLoop --> ContextMgr
     ContextMgr --> TokenTracker
-    MasterAgent --> Toolsets
-    Toolsets --> SuperTools
+    AgentLoop --> Toolsets
     Toolsets --> SubTools
     Toolsets --> FileTools
     Toolsets --> ChromeBridge
-    MasterAgent --> Prompts
-    MasterAgent --> HistoryDB
-    MasterAgent --> JsonConfig
+    AgentLoop --> Prompts
+    AgentLoop --> HistoryDB
+    AgentLoop --> JsonConfig
 ```
 
 ---
@@ -117,30 +115,29 @@ graph TB
 ## 3. Core Execution Lifecycle
 
 1. **Initialization & Configuration Loading**:
-   - `src/cli.tsx` bootstraps the application and reads configuration directly from `~/.superagent-r/model-config.json` via `getEffectiveMasterModel()` and `getConfiguredProviders()`.
+   - `src/cli.tsx` bootstraps the application and reads configuration directly from `~/.superagent-r/model-config.json` through the typed helpers in `src/core/config/providers.ts` and `src/core/config/jsonConfig.ts`.
    - SQLite connection to `~/.superagent-r/history.db` initializes tables (`sessions`, `messages`, `messages_fts`, `artifacts`).
 2. **Context Engine Initialization**:
    - `ContextManager` binds with the chosen model tokenizer (`tiktoken` for OpenAI/Gemini/Anthropic equivalents).
-   - Dynamic prompt generation builds the tier-specific instructions from `src/core/tools/prompts.ts`.
-3. **Execution Loop (`masterAgent.ts`)**:
+   - The system prompt is assembled from `src/core/prompts.ts` with dynamic project context and tool-discovery guidance.
+3. **Execution Loop (`src/core/agent.ts`)**:
    - The user query is recorded to SQLite history.
-   - Master Agent constructs the request, streams LLM output, and evaluates tool calls.
-   - When feature work is required, Master Agent invokes `invokeSuperagentTool` to spin up a git worktree and branch.
-   - Superagents work within their dedicated worktrees, utilizing subagents for atomic tasks.
-   - Master Agent merges completed branches back to the main branch via `mergeSuperagentsTool`.
+   - The agent constructs the request, streams LLM output, and evaluates tool calls.
+   - For atomic work it calls `invoke_subagent`; subagent reports return to the same agent loop as tool results.
+   - File edits, command execution, and verification happen in the session working directory; there is no branch merge or worktree teardown step.
 4. **Context Compaction & Token Maintenance**:
    - Before each iteration, `ContextManager` checks token consumption against the model limit.
    - If threshold is exceeded, pluggable compaction strategies (`SummarizationStrategy`, `PinningStrategy`, `PruningStrategy`) condense the transcript without data loss.
 
 ---
 
-## 4. Worktree Isolation System
+## 4. Workspace Boundaries
 
-To guarantee that concurrent feature development does not cause git branch pollution or file race conditions:
-- Each Superagent receives an isolated directory: `~/.superagent-r/worktrees/<feature-name>/`.
-- A dedicated git branch (e.g. `feature/<feature-name>`) is created automatically.
-- All file reads, writes, and test commands executed by the Superagent and its subagents occur inside this isolated worktree.
-- Upon successful feature completion and verification, the Master Agent issues a merge operation back into the target branch.
+The single agent operates in the session working directory rather than a per-agent git worktree:
+- Reads, writes, and test commands run against the current project; the permission layer enforces the configured workspace boundary.
+- The `git_worktree` tool (`src/core/tools/otherTools.ts`) remains available for explicit isolation work (`list`, `add`, `remove`, `prune`).
+- CLI-Bridge delegate jobs that request `worktree: true` receive isolated worktrees under `<repo>/.worktrees/` (`src/core/tools/cliBridgeWorktreeManager.ts`).
+- No per-Superagent worktree lifecycle, branch merge, or worktree registry is part of the chat runtime.
 
 ---
 

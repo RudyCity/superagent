@@ -1,6 +1,5 @@
 import React, { memo } from "react";
 import { Box, Text } from "ink";
-import { superagentInstances } from "../core/tools.js";
 
 interface TaskChecklistProps {
   planState: string;
@@ -8,10 +7,9 @@ interface TaskChecklistProps {
   checklistScrollOffset: number;
   maxChecklistVisible: number;
   focusMode: string;
-  isMultiAgent: boolean;
   completedHistory?: { status: string; text: string; remainingSeconds?: number }[];
   maxHistoryVisible?: number;
-  collapsedSections?: { superagents: boolean; subagents: boolean; procs: boolean; checklist: boolean };
+  collapsedSections?: { subagents: boolean; procs: boolean; checklist: boolean };
   isAutoHidden?: boolean;
   autoHideRemainingSeconds?: number;
 }
@@ -22,7 +20,6 @@ export const TaskChecklist = memo(function TaskChecklist({
   checklistScrollOffset,
   maxChecklistVisible,
   focusMode,
-  isMultiAgent,
   completedHistory = [],
   maxHistoryVisible = 3,
   collapsedSections,
@@ -44,35 +41,8 @@ export const TaskChecklist = memo(function TaskChecklist({
   // compatibility, but ignore it for the checklist section.
   const isCollapsed = false;
   const collapseIcon = "▼";
-  // Map dynamic task status overrides to count completed and ongoing tasks
-  const resolvedTasks = checklistTasks.map((task) => {
-    let status = task.status;
-    if (isMultiAgent) {
-      for (const inst of superagentInstances.values()) {
-        const roleLower = inst.role.toLowerCase();
-        if (task.text.toLowerCase().includes(roleLower)) {
-          const isMergeOrCleanup = /merge|cleanup|prune/i.test(task.text);
-          if (!isMergeOrCleanup) {
-            if (inst.status === "running") {
-              status = "/";
-            } else if (inst.status === "paused") {
-              status = "paused";
-            } else if (inst.status === "completed") {
-              status = "x";
-            } else if (inst.status === "error") {
-              status = "error";
-            }
-          } else {
-            if (inst.status === "completed") {
-              status = "/";
-            }
-          }
-          break;
-        }
-      }
-    }
-    return { ...task, status };
-  });
+  // Task statuses come straight from the checklist; no external overrides.
+  const resolvedTasks = checklistTasks;
 
   const totalTasks = resolvedTasks.length;
   const completedTasks = resolvedTasks.filter((t) => t.status === "x").length;

@@ -107,7 +107,6 @@ export const daemonCommand: SlashCommand = {
         const maxRunsIdx = parts.indexOf("--max-runs");
         const tagsIdx = parts.indexOf("--tags");
         const allowedToolsIdx = parts.indexOf("--allow-tools");
-        const isMulti = parts.includes("--multi");
         const isReminder = parts.includes("--reminder");
         const notifyGateway = parts.includes("--notify-gateway");
 
@@ -134,7 +133,7 @@ export const daemonCommand: SlashCommand = {
             content: [
               "Missing required arguments for daemon add.",
               "Usage: /daemon add --name <name> --cron <cron> --prompt <task>",
-              "         [--workspace <path>] [--reminder] [--multi] [--notify-gateway]",
+              "         [--workspace <path>] [--reminder] [--notify-gateway]",
               "         [--max-runs <n>] [--tags <tag1,tag2>] [--allow-tools <tool1,tool2>]",
               'Example: /daemon add --name nightly --cron "0 2 * * *" --prompt "Clean cache"',
             ].join("\n"),
@@ -158,7 +157,7 @@ export const daemonCommand: SlashCommand = {
             cronExpression: cron,
             prompt,
             workspace,
-            mode: isMulti ? "multi" : "single",
+            mode: "single",
             notifyGateway,
             maxRuns: Number.isFinite(maxRuns) ? maxRuns : undefined,
             tags,
@@ -255,7 +254,7 @@ export const daemonCommand: SlashCommand = {
             "  stop                               - Stop the in-process daemon scheduler",
             "  list                               - List all scheduled jobs",
             "  add --name <n> --cron <c> --prompt <p>",
-            "    [--workspace <path>] [--multi]",
+            "    [--workspace <path>]",
             "    [--notify-gateway] [--max-runs <n>]",
             "    [--tags <t1,t2>]               - Add a new scheduled job",
             "  remove <id>                        - Delete a job by ID",

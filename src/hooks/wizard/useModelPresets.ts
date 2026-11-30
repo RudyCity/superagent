@@ -38,7 +38,6 @@ export async function handlePresetStep(
   extra: {
     presetMode: PresetMode;
     modeLabel: string;
-    isMulti: boolean;
     now: number;
     syncContextManagerModel: (modelName: string, limit: number) => void;
     getPresetOptionsList: (models: Record<string, string>) => string[];
@@ -68,7 +67,6 @@ export async function handlePresetStep(
   const {
     presetMode,
     modeLabel,
-    isMulti,
     now,
     syncContextManagerModel,
     getPresetOptionsList,
@@ -93,7 +91,6 @@ export async function handlePresetStep(
     const presetName = presetChoice.split(" - ")[0].trim();
     try {
       applyModelPreset(presetName, presetMode, false);
-      const isSingle = !isMulti;
       const nextActiveModel = getEffectiveMasterModel(presetMode) || getDefaultModel();
       const limit = getContextWindowLimit(nextActiveModel);
       setContextLimit(limit);
@@ -101,36 +98,17 @@ export async function handlePresetStep(
       syncContextManagerModel(nextActiveModel, limit);
 
       let updatedList = `\n\nUpdated Models:\n`;
-      if (isSingle) {
-        const singleModel = getTierModelWithProvider("single", "superagent") || getEffectiveMasterModel("single") || getDefaultModel();
-        const subagentModel = getTierModelWithProvider("single", "subagent") || "(use default)";
-        updatedList += `  Single Agent Model: ${singleModel}\n` +
-          `  Subagent (depth 2): ${subagentModel}`;
+      const singleModel = getTierModelWithProvider("single", "superagent") || getEffectiveMasterModel("single") || getDefaultModel();
+      const subagentModel = getTierModelWithProvider("single", "subagent") || "(use default)";
+      updatedList += `  Single Agent Model: ${singleModel}\n` +
+        `  Subagent (depth 2): ${subagentModel}`;
 
-        const allModels = getAllTierModels("single");
-        for (const [key, val] of Object.entries(allModels)) {
-          if (key.startsWith("subagent_") && val && val !== "(use default)") {
-            const name = key.replace("subagent_", "");
-            if (!updatedList.includes(`Subagent "${name}":`)) {
-              updatedList += `\n  Subagent "${name}": ${val}`;
-            }
-          }
-        }
-      } else {
-        const masterModel = getTierModelWithProvider("multi", "master") || "(use default)";
-        const superagentModel = getTierModelWithProvider("multi", "superagent") || "(use default)";
-        const subagentModel = getTierModelWithProvider("multi", "subagent") || "(use default)";
-        updatedList += `  Master Agent (depth 0): ${masterModel}\n` +
-          `  Superagent (depth 1): ${superagentModel}\n` +
-          `  Subagent (depth 2): ${subagentModel}`;
-
-        const allModelsMulti = getAllTierModels("multi");
-        for (const [key, val] of Object.entries(allModelsMulti)) {
-          if (key.startsWith("subagent_") && val && val !== "(use default)") {
-            const name = key.replace("subagent_", "");
-            if (!updatedList.includes(`Subagent "${name}":`)) {
-              updatedList += `\n  Subagent "${name}": ${val}`;
-            }
+      const allModels = getAllTierModels("single");
+      for (const [key, val] of Object.entries(allModels)) {
+        if (key.startsWith("subagent_") && val && val !== "(use default)") {
+          const name = key.replace("subagent_", "");
+          if (!updatedList.includes(`Subagent "${name}":`)) {
+            updatedList += `\n  Subagent "${name}": ${val}`;
           }
         }
       }
@@ -230,7 +208,6 @@ export async function handlePresetStep(
         const savedPath = saveModelPreset(presetName, presetDescription, models, presetMode);
 
         applyModelPreset(presetName, presetMode, true);
-        const isSingle = !isMulti;
         const nextActiveModel = getEffectiveMasterModel(presetMode) || getDefaultModel();
         const limit = getContextWindowLimit(nextActiveModel);
         setContextLimit(limit);
@@ -238,36 +215,17 @@ export async function handlePresetStep(
         syncContextManagerModel(nextActiveModel, limit);
 
         let updatedList = `\n\nUpdated Models:\n`;
-        if (isSingle) {
-          const singleModel = getTierModelWithProvider("single", "superagent") || getEffectiveMasterModel("single") || getDefaultModel();
-          const subagentModel = getTierModelWithProvider("single", "subagent") || "(use default)";
-          updatedList += `  Single Agent Model: ${singleModel}\n` +
-            `  Subagent (depth 2): ${subagentModel}`;
+        const singleModel = getTierModelWithProvider("single", "superagent") || getEffectiveMasterModel("single") || getDefaultModel();
+        const subagentModel = getTierModelWithProvider("single", "subagent") || "(use default)";
+        updatedList += `  Single Agent Model: ${singleModel}\n` +
+          `  Subagent (depth 2): ${subagentModel}`;
 
-          const allModels = getAllTierModels("single");
-          for (const [key, val] of Object.entries(allModels)) {
-            if (key.startsWith("subagent_") && val && val !== "(use default)") {
-              const name = key.replace("subagent_", "");
-              if (!updatedList.includes(`Subagent "${name}":`)) {
-                updatedList += `\n  Subagent "${name}": ${val}`;
-              }
-            }
-          }
-        } else {
-          const masterModel = getTierModelWithProvider("multi", "master") || "(use default)";
-          const superagentModel = getTierModelWithProvider("multi", "superagent") || "(use default)";
-          const subagentModel = getTierModelWithProvider("multi", "subagent") || "(use default)";
-          updatedList += `  Master Agent (depth 0): ${masterModel}\n` +
-            `  Superagent (depth 1): ${superagentModel}\n` +
-            `  Subagent (depth 2): ${subagentModel}`;
-
-          const allModelsMulti = getAllTierModels("multi");
-          for (const [key, val] of Object.entries(allModelsMulti)) {
-            if (key.startsWith("subagent_") && val && val !== "(use default)") {
-              const name = key.replace("subagent_", "");
-              if (!updatedList.includes(`Subagent "${name}":`)) {
-                updatedList += `\n  Subagent "${name}": ${val}`;
-              }
+        const allModels = getAllTierModels("single");
+        for (const [key, val] of Object.entries(allModels)) {
+          if (key.startsWith("subagent_") && val && val !== "(use default)") {
+            const name = key.replace("subagent_", "");
+            if (!updatedList.includes(`Subagent "${name}":`)) {
+              updatedList += `\n  Subagent "${name}": ${val}`;
             }
           }
         }
@@ -303,9 +261,7 @@ export async function handlePresetStep(
     }
 
     let tier = "";
-    if (value.includes("Master Agent")) tier = "master";
-    else if (value.includes("Superagent")) tier = "superagent";
-    else if (value.includes("depth 2")) tier = "subagent";
+    if (value.includes("depth 2")) tier = "subagent";
     else if (value.includes("researcher")) tier = "researcher";
     else if (value.includes("coder")) tier = "coder";
     else if (value.includes("reviewer")) tier = "reviewer";
@@ -346,52 +302,23 @@ export async function handlePresetStep(
     if (value.toLowerCase().includes("not set")) {
       const tier = data.tier || "";
       const presetModels: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
-      if (tier === "master") {
-        delete presetModels.MODEL_MULTI_MASTER;
-      } else if (tier === "superagent") {
-        delete presetModels.MODEL_MULTI_SUPERAGENT;
-      } else if (tier === "subagent") {
-        if (isMulti) {
-          delete presetModels.MODEL_MULTI_SUBAGENT;
-        } else {
-          delete presetModels.MODEL_SINGLE_SUBAGENT;
-        }
+      if (tier === "subagent") {
+        delete presetModels.MODEL_SINGLE_SUBAGENT;
       } else if (tier === "researcher") {
-        if (isMulti) {
-          delete presetModels.MODEL_MULTI_SUBAGENT_RESEARCHER;
-        } else {
-          delete presetModels.MODEL_SINGLE_SUBAGENT_RESEARCHER;
-        }
+        delete presetModels.MODEL_SINGLE_SUBAGENT_RESEARCHER;
       } else if (tier === "coder") {
-        if (isMulti) {
-          delete presetModels.MODEL_MULTI_SUBAGENT_CODER;
-        } else {
-          delete presetModels.MODEL_SINGLE_SUBAGENT_CODER;
-        }
+        delete presetModels.MODEL_SINGLE_SUBAGENT_CODER;
       } else if (tier === "reviewer") {
-        if (isMulti) {
-          delete presetModels.MODEL_MULTI_SUBAGENT_REVIEWER;
-        } else {
-          delete presetModels.MODEL_SINGLE_SUBAGENT_REVIEWER;
-        }
+        delete presetModels.MODEL_SINGLE_SUBAGENT_REVIEWER;
       } else if (tier === "classifier") {
-        if (isMulti) {
-          delete presetModels.MODEL_MULTI_SUBAGENT_CLASSIFIER;
-        } else {
-          delete presetModels.MODEL_SINGLE_SUBAGENT_CLASSIFIER;
-        }
+        delete presetModels.MODEL_SINGLE_SUBAGENT_CLASSIFIER;
       } else if (tier === "advisor") {
-        if (isMulti) {
-          delete presetModels.MODEL_MULTI_SUBAGENT_ADVISOR;
-        } else {
-          delete presetModels.MODEL_SINGLE_SUBAGENT_ADVISOR;
-        }
+        delete presetModels.MODEL_SINGLE_SUBAGENT_ADVISOR;
       } else if (tier === "rmemory") {
-        if (isMulti) {
-          delete presetModels.MODEL_MULTI_SUBAGENT_RMEMORY;
-        } else {
-          delete presetModels.MODEL_SINGLE_SUBAGENT_RMEMORY;
-        }
+        delete presetModels.MODEL_SINGLE_SUBAGENT_RMEMORY;
+      } else if (tier === "superagent") {
+        delete presetModels.MODEL_SINGLE_SUPERAGENT;
+        delete presetModels.MODEL_SINGLE_SUPERAGENT_VISION;
       } else if (tier === "single") {
         delete presetModels.MODEL_SINGLE;
         delete presetModels.MODEL;
@@ -728,75 +655,32 @@ export async function handlePresetStep(
     const tier = data.tempTier;
     const presetModels: Record<string, string> = data.tempPresetModels ? JSON.parse(data.tempPresetModels) : {};
 
-    if (tier === "master") {
-      presetModels.MODEL_MULTI_MASTER = finalModelName;
-      presetModels.MODEL_MULTI_MASTER_VISION = String(supportsVision);
-    } else if (tier === "superagent") {
-      presetModels.MODEL_MULTI_SUPERAGENT = finalModelName;
-      presetModels.MODEL_MULTI_SUPERAGENT_VISION = String(supportsVision);
-    } else if (tier === "subagent") {
-      if (isMulti) {
-        presetModels.MODEL_MULTI_SUBAGENT = finalModelName;
-        presetModels.MODEL_MULTI_SUBAGENT_VISION = String(supportsVision);
-      } else {
-        presetModels.MODEL_SINGLE_SUBAGENT = finalModelName;
-        presetModels.MODEL_SINGLE_SUBAGENT_VISION = String(supportsVision);
-      }
+    if (tier === "subagent") {
+      presetModels.MODEL_SINGLE_SUBAGENT = finalModelName;
+      presetModels.MODEL_SINGLE_SUBAGENT_VISION = String(supportsVision);
     } else if (tier === "researcher") {
-      if (isMulti) {
-        presetModels.MODEL_MULTI_SUBAGENT_RESEARCHER = finalModelName;
-        presetModels.MODEL_MULTI_SUBAGENT_RESEARCHER_VISION = String(supportsVision);
-      } else {
-        presetModels.MODEL_SINGLE_SUBAGENT_RESEARCHER = finalModelName;
-        presetModels.MODEL_SINGLE_SUBAGENT_RESEARCHER_VISION = String(supportsVision);
-      }
+      presetModels.MODEL_SINGLE_SUBAGENT_RESEARCHER = finalModelName;
+      presetModels.MODEL_SINGLE_SUBAGENT_RESEARCHER_VISION = String(supportsVision);
     } else if (tier === "coder") {
-      if (isMulti) {
-        presetModels.MODEL_MULTI_SUBAGENT_CODER = finalModelName;
-        presetModels.MODEL_MULTI_SUBAGENT_CODER_VISION = String(supportsVision);
-      } else {
-        presetModels.MODEL_SINGLE_SUBAGENT_CODER = finalModelName;
-        presetModels.MODEL_SINGLE_SUBAGENT_CODER_VISION = String(supportsVision);
-      }
+      presetModels.MODEL_SINGLE_SUBAGENT_CODER = finalModelName;
+      presetModels.MODEL_SINGLE_SUBAGENT_CODER_VISION = String(supportsVision);
     } else if (tier === "reviewer") {
-      if (isMulti) {
-        presetModels.MODEL_MULTI_SUBAGENT_REVIEWER = finalModelName;
-        presetModels.MODEL_MULTI_SUBAGENT_REVIEWER_VISION = String(supportsVision);
-      } else {
-        presetModels.MODEL_SINGLE_SUBAGENT_REVIEWER = finalModelName;
-        presetModels.MODEL_SINGLE_SUBAGENT_REVIEWER_VISION = String(supportsVision);
-      }
+      presetModels.MODEL_SINGLE_SUBAGENT_REVIEWER = finalModelName;
+      presetModels.MODEL_SINGLE_SUBAGENT_REVIEWER_VISION = String(supportsVision);
     } else if (tier === "classifier") {
-      if (isMulti) {
-        presetModels.MODEL_MULTI_SUBAGENT_CLASSIFIER = finalModelName;
-        presetModels.MODEL_MULTI_SUBAGENT_CLASSIFIER_VISION = String(supportsVision);
-      } else {
-        presetModels.MODEL_SINGLE_SUBAGENT_CLASSIFIER = finalModelName;
-        presetModels.MODEL_SINGLE_SUBAGENT_CLASSIFIER_VISION = String(supportsVision);
-      }
+      presetModels.MODEL_SINGLE_SUBAGENT_CLASSIFIER = finalModelName;
+      presetModels.MODEL_SINGLE_SUBAGENT_CLASSIFIER_VISION = String(supportsVision);
     } else if (tier === "advisor") {
-      if (isMulti) {
-        presetModels.MODEL_MULTI_SUBAGENT_ADVISOR = finalModelName;
-        presetModels.MODEL_MULTI_SUBAGENT_ADVISOR_VISION = String(supportsVision);
-      } else {
-        presetModels.MODEL_SINGLE_SUBAGENT_ADVISOR = finalModelName;
-        presetModels.MODEL_SINGLE_SUBAGENT_ADVISOR_VISION = String(supportsVision);
-      }
+      presetModels.MODEL_SINGLE_SUBAGENT_ADVISOR = finalModelName;
+      presetModels.MODEL_SINGLE_SUBAGENT_ADVISOR_VISION = String(supportsVision);
     } else if (tier === "rmemory") {
-      if (isMulti) {
-        presetModels.MODEL_MULTI_SUBAGENT_RMEMORY = finalModelName;
-        presetModels.MODEL_MULTI_SUBAGENT_RMEMORY_VISION = String(supportsVision);
-      } else {
-        presetModels.MODEL_SINGLE_SUBAGENT_RMEMORY = finalModelName;
-        presetModels.MODEL_SINGLE_SUBAGENT_RMEMORY_VISION = String(supportsVision);
-      }
+      presetModels.MODEL_SINGLE_SUBAGENT_RMEMORY = finalModelName;
+      presetModels.MODEL_SINGLE_SUBAGENT_RMEMORY_VISION = String(supportsVision);
     } else if (tier === "default") {
       presetModels.MODEL = finalModelName;
       presetModels.MODEL_VISION = String(supportsVision);
-      if (!isMulti) {
-        presetModels.MODEL_SINGLE_SUPERAGENT = finalModelName;
-        presetModels.MODEL_SINGLE_SUPERAGENT_VISION = String(supportsVision);
-      }
+      presetModels.MODEL_SINGLE_SUPERAGENT = finalModelName;
+      presetModels.MODEL_SINGLE_SUPERAGENT_VISION = String(supportsVision);
     } else if (tier === "single") {
       presetModels.MODEL_SINGLE_SUPERAGENT = finalModelName;
       presetModels.MODEL_SINGLE_SUPERAGENT_VISION = String(supportsVision);

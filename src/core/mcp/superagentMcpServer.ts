@@ -1,4 +1,4 @@
-﻿import { registeredFileToolGate, fileRulesRegistered, getPermanentFileToolReadiness, describePermanentFileToolReadiness, CERTIFIED_DESKTOP_DISCOVERY } from "../tools/registeredFileToolGate.js";
+import { registeredFileToolGate, fileRulesRegistered, getPermanentFileToolReadiness, describePermanentFileToolReadiness, CERTIFIED_DESKTOP_DISCOVERY } from "../tools/registeredFileToolGate.js";
 import {
   describeBoundedBrowserObservePermission,
   describeBoundedDesktopPermission,
@@ -57,11 +57,6 @@ import {
   handleGetLogs,
 } from "./tools/processTools.js";
 import {
-  handleSendMessage,
-  handleInvoke,
-  handleAwait,
-  handleMerge,
-  handleManage,
   handleGetStatus,
   handleCliBridge,
 } from "./tools/executionTools.js";
@@ -251,12 +246,12 @@ function logMcp(message: string): void {
 export const MCP_TOOL_DEFINITIONS = [
     {
       name: "superagent_list_active",
-      description: "List all currently active Superagents, subagents, and background processes in Superagent.",
+      description: "List all currently active agents, subagents, and background processes in Superagent.",
       inputSchema: { type: "object", properties: { includeCompleted: { type: "boolean" } } },
     },
     {
       name: "superagent_get_process_status",
-      description: "Get real-time process details of Superagent AI: Master Agent status, iterations, thinking logs, tool streams, tokens, and child hierarchy.",
+      description: "Get real-time process details of Superagent AI: active agent status, iterations, thinking logs, tool streams, tokens, and child hierarchy.",
       inputSchema: { type: "object", properties: {} },
     },
     {
@@ -268,11 +263,6 @@ export const MCP_TOOL_DEFINITIONS = [
       name: "superagent_get_logs",
       description: "Get recent execution logs from an active or completed Superagent, Subagent, or background task.",
       inputSchema: { type: "object", properties: { id: { type: "string" }, limit: { type: "number" } }, required: ["id"] },
-    },
-    {
-      name: "superagent_send_message",
-      description: "Send a follow-up instruction, message, feedback, or command to a running or paused Superagent (two-way communication).",
-      inputSchema: { type: "object", properties: { superagentId: { type: "string" }, message: { type: "string" }, wait: { type: "boolean" } }, required: ["superagentId", "message"] },
     },
     {
       name: "superagent_interrupt",
@@ -292,7 +282,7 @@ export const MCP_TOOL_DEFINITIONS = [
     {
       name: "superagent_run_task",
       description: "Delegate a task to Superagent to execute as a powerful subagent for Antigravity, and return complete generated results and file modifications.",
-      inputSchema: { type: "object", properties: { task: { type: "string" }, role: { type: "string" }, mode: { type: "string", enum: ["single", "multi"] }, workspace: { type: "string" } }, required: ["task"] },
+      inputSchema: { type: "object", properties: { task: { type: "string" }, role: { type: "string" }, mode: { type: "string", enum: ["single"] }, workspace: { type: "string" } }, required: ["task"] },
     },
     {
       name: "superagent_cli_bridge",
@@ -497,13 +487,13 @@ export const MCP_TOOL_DEFINITIONS = [
     },
     {
       name: "superagent_get_config",
-      description: "Retrieve Superagent configuration: active provider, model presets, tier models, and system settings.",
+      description: "Retrieve Superagent configuration: active provider, model presets, and system settings.",
       inputSchema: { type: "object", properties: {} },
     },
     {
       name: "superagent_switch_preset",
       description: "Switch the active model preset for Superagent.",
-      inputSchema: { type: "object", properties: { presetId: { type: "string" }, mode: { type: "string", enum: ["single", "multi", "auto"] } }, required: ["presetId"] },
+      inputSchema: { type: "object", properties: { presetId: { type: "string" }, mode: { type: "string", enum: ["single", "auto"] } }, required: ["presetId"] },
     },
     {
       name: "superagent_switch_provider",
@@ -544,26 +534,6 @@ export const MCP_TOOL_DEFINITIONS = [
       name: "superagent_remote_chrome",
       description: "Interact with remote Chrome browser extension bridge on port 9223 (check status, navigate, click, extract DOM).",
       inputSchema: { type: "object", properties: { action: { type: "string" }, target: { type: "string" }, value: { type: "string" } } },
-    },
-    {
-      name: "superagent_invoke",
-      description: "Spawn a new feature-level Superagent in an isolated Git worktree branch.",
-      inputSchema: { type: "object", properties: { role: { type: "string" }, task: { type: "string" }, branch: { type: "string" }, wait: { type: "boolean" }, constraints: { type: "string" }, acceptanceCriteria: { type: "array", items: { type: "string" } } }, required: ["role", "task"] },
-    },
-    {
-      name: "superagent_await",
-      description: "Wait for all active Superagents (or specific IDs) to finish.",
-      inputSchema: { type: "object", properties: { timeoutSeconds: { type: "number" }, superagentIds: { type: "array", items: { type: "string" } } } },
-    },
-    {
-      name: "superagent_merge",
-      description: "Merge completed Superagent feature branches into main workspace with conflict resolution.",
-      inputSchema: { type: "object", properties: { cleanupWorktrees: { type: "boolean" } } },
-    },
-    {
-      name: "superagent_manage",
-      description: "Manage Superagent lifecycle: check status, reports, violations, kill, or retry failed ones.",
-      inputSchema: { type: "object", properties: { action: { type: "string", enum: ["list", "status", "logs", "report", "violations", "kill", "kill_all", "retry_failed", "cleanup_orphans", "current_task"] }, superagentIds: { type: "array", items: { type: "string" } } }, required: ["action"] },
     },
     {
       name: "superagent_server_health",
@@ -966,8 +936,6 @@ export function createSuperagentMcpServer(options: McpServerOptions = {}): Serve
           return await handleGetStatus(args);
         case "superagent_get_logs":
           return await handleGetLogs(args);
-        case "superagent_send_message":
-          return await handleSendMessage(args);
         case "superagent_interrupt":
           return await handleInterrupt(args);
         case "superagent_pause":
@@ -1074,14 +1042,6 @@ export function createSuperagentMcpServer(options: McpServerOptions = {}): Serve
           return await handleGetTokenUsage();
         case "superagent_remote_chrome":
           return await handleRemoteChrome(args);
-        case "superagent_invoke":
-          return await handleInvoke(args);
-        case "superagent_await":
-          return await handleAwait(args);
-        case "superagent_merge":
-          return await handleMerge(args);
-        case "superagent_manage":
-          return await handleManage(args);
         case "superagent_services_status":
         case "superagent_manage_services":
           return await dispatchServiceManagerMcpTool(name, args);

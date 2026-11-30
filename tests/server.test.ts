@@ -621,28 +621,15 @@ describe("POST /api/init", () => {
     }
   });
 
-  it("rejects re-using the same sessionId for a different mode", async () => {
-    const first = await postJSON(port, "/api/init", { workspace: testWorkspace, mode: "single" });
-    const sid = first.body.sessionId;
-    const second = await postJSON(port, "/api/init", {
-      workspace: testWorkspace,
-      mode: "multi",
-      sessionId: sid,
-    });
-
-    expect(second.status).toBe(409);
-    expect(second.body.error).toContain("different workspace or mode");
-    expect(second.body.sessionId).toBe(sid);
-    expect(second.body.mode).toBe("single");
-  });
-
-  it("accepts multi mode", async () => {
+  it("accepts a legacy multi mode request and reports single mode", async () => {
     const ws = path.join(os.tmpdir(), `sa-ws-multi-${Date.now()}`);
     fs.mkdirSync(ws, { recursive: true });
     try {
       const { status, body } = await postJSON(port, "/api/init", { workspace: ws, mode: "multi" });
       expect(status).toBe(200);
       expect(body.success).toBe(true);
+      // Multi-agent mode is retired; legacy clients asking for it get single mode.
+      expect(body.mode).toBe("single");
     } finally {
       try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
     }

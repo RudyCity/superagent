@@ -1,33 +1,27 @@
 import React, { memo, useState, useEffect } from "react";
 import { Box, Text } from "ink";
-import { superagentInstances, subagentInstances, backgroundTasks, isTaskInWorkspace } from "../core/tools.js";
-import { getSubagentActionStreams, getLatestSubagentAction, getLatestSuperagentAction } from "../utils/uiHelpers.js";
+import { subagentInstances, backgroundTasks, isTaskInWorkspace } from "../core/tools.js";
+import { getSubagentActionStreams } from "../utils/uiHelpers.js";
 
 interface ActiveAgentsListProps {
   focusMode: string;
-  runningSuperagentsCount: number;
   runningSubagentsCount: number;
   runningTasksCount: number;
-  superagentsScrollOffset: number;
   subagentsScrollOffset: number;
   procsScrollOffset: number;
-  maxSuperagentsVisible: number;
   maxSubagentsVisible: number;
   maxProcsVisible: number;
-  collapsedSections: { superagents: boolean; subagents: boolean; procs: boolean };
+  collapsedSections: { subagents: boolean; procs: boolean };
   workspace?: string;
   procsSelectedIndex?: number;
 }
 
 export const ActiveAgentsList = memo(function ActiveAgentsList({
   focusMode,
-  runningSuperagentsCount,
   runningSubagentsCount,
   runningTasksCount,
-  superagentsScrollOffset,
   subagentsScrollOffset,
   procsScrollOffset,
-  maxSuperagentsVisible,
   maxSubagentsVisible,
   maxProcsVisible,
   collapsedSections,
@@ -44,63 +38,16 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
     return () => clearInterval(timer);
   }, [runningSubagentsCount]);
 
-  if (runningSuperagentsCount === 0 && runningSubagentsCount === 0 && runningTasksCount === 0) {
+  if (runningSubagentsCount === 0 && runningTasksCount === 0) {
     return null;
   }
 
-  const runningSuperagents = Array.from(superagentInstances.values()).filter((s) => s.status === "running");
   const runningSubagents = Array.from(subagentInstances.values()).filter((s) => s.status === "running");
   const workspacePath = workspace || process.cwd();
   const runningProcs = Array.from(backgroundTasks.entries()).filter(([_, task]) => !task.hasExited && !task.isHidden && isTaskInWorkspace(task.cwd, workspacePath));
 
   return (
     <Box flexDirection="column" marginBottom={0}>
-      {/* === SUPERAGENTS === */}
-      {runningSuperagentsCount > 0 && (() => {
-        const totalSA = runningSuperagents.length;
-        const isCollapsed = collapsedSections.superagents;
-        const isFocused = focusMode === "superagents";
-        const collapseIcon = isCollapsed ? "▶" : "▼";
-        const headerColor = isFocused ? "gray" : "cyan";
-
-        if (isCollapsed) {
-          return (
-            <Box flexDirection="column">
-              <Text color={headerColor} bold>
-                ┌───[ {collapseIcon} ⚡ ACTIVE SUPERAGENTS ({totalSA}) ] <Text dimColor italic>click to expand</Text>
-              </Text>
-            </Box>
-          );
-        }
-
-        const hasScroll = totalSA > maxSuperagentsVisible;
-        const scrollIndicator = hasScroll
-          ? ` [Scroll: ${superagentsScrollOffset + 1}-${Math.min(totalSA, superagentsScrollOffset + maxSuperagentsVisible)}/${totalSA}]`
-          : "";
-        const helpText = isFocused ? " [↑/▼ Scroll │ Esc Exit]" : "";
-        const visibleSA = runningSuperagents.slice(superagentsScrollOffset, superagentsScrollOffset + maxSuperagentsVisible);
-        return (
-          <Box flexDirection="column">
-            <Text color={headerColor} bold>
-              ┌───[ {collapseIcon} ⚡ ACTIVE SUPERAGENTS ]{scrollIndicator}{helpText} <Text dimColor italic>click header to collapse</Text>
-            </Text>
-            {visibleSA.map((inst) => (
-              <Box key={inst.id} flexDirection="column">
-                <Text color="cyan" wrap="truncate">
-                  ├─── [{inst.id}] Role: {inst.role} ({inst.status})
-                </Text>
-                <Text color="cyan" wrap="truncate">
-                  │    ├─── Task: <Text color="white">{inst.task}</Text>
-                </Text>
-                <Text color="cyan" wrap="truncate">
-                  │    └─ Action: <Text italic color="white">{getLatestSuperagentAction(inst.logs, inst.task)}</Text>
-                </Text>
-              </Box>
-            ))}
-          </Box>
-        );
-      })()}
-
       {/* === SUBAGENTS === */}
       {runningSubagentsCount > 0 && (() => {
         const totalSubs = runningSubagents.length;
@@ -108,8 +55,7 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
         const isFocused = focusMode === "subagents";
         const collapseIcon = isCollapsed ? "▶" : "▼";
         const headerColor = isFocused ? "gray" : "yellow";
-        const isFirstHeader = runningSuperagentsCount === 0;
-        const branchPrefix = isFirstHeader ? "┌───" : "├───";
+        const branchPrefix = "┌───";
 
         if (isCollapsed) {
           return (
@@ -154,7 +100,7 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
         const isFocused = focusMode === "procs";
         const collapseIcon = isCollapsed ? "▶" : "▼";
         const headerColor = isFocused ? "gray" : "cyan";
-        const isFirstHeader = runningSuperagentsCount === 0 && runningSubagentsCount === 0;
+        const isFirstHeader = runningSubagentsCount === 0;
         const branchPrefix = isFirstHeader ? "┌───" : "├───";
 
         if (isCollapsed) {

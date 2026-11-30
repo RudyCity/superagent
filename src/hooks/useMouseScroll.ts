@@ -60,17 +60,14 @@ export interface SingleAgentMouseContext {
   sections: SectionBoundary[];
 
   // Section scroll offsets
-  setSuperagentsScrollOffset: (val: number | ((prev: number) => number)) => void;
   setSubagentsScrollOffset: (val: number | ((prev: number) => number)) => void;
   setProcsScrollOffset: (val: number | ((prev: number) => number)) => void;
   setChecklistScrollOffset: (val: number | ((prev: number) => number)) => void;
 
   // Counts and limits
-  runningSuperagentsCount: number;
   runningSubagentsCount: number;
   runningTasksCount: number;
   checklistTasksCount: number;
-  maxSuperagentsVisible: number;
   maxSubagentsVisible: number;
   maxProcsVisible: number;
   maxChecklistVisible: number;
@@ -185,7 +182,6 @@ export function useMouseScroll(
               return { ...curr, data: { ...curr.data, scrollOffset: String(nextOffset) } };
             });
           } else if (
-            sectionName === "superagents" ||
             sectionName === "subagents" ||
             sectionName === "procs" ||
             sectionName === "checklist" ||
@@ -208,7 +204,6 @@ export function useMouseScroll(
                 return Math.min(prev + 10, maxOffset);
               });
             } else if (
-              ctx.focusMode === "superagents" ||
               ctx.focusMode === "subagents" ||
               ctx.focusMode === "procs" ||
               ctx.focusMode === "checklist" ||
@@ -317,9 +312,6 @@ export function useMouseScroll(
               }
               break;
             }
-            case "superagents":
-              ctx.setFocusMode("superagents");
-              break;
             case "subagents":
               ctx.setFocusMode("subagents");
               break;
@@ -459,13 +451,6 @@ function scrollSection(
   direction: "up" | "down"
 ) {
   switch (section) {
-    case "superagents":
-      ctx.setSuperagentsScrollOffset((prev: number) => {
-        if (direction === "up") return Math.max(0, prev - 1);
-        const maxScroll = Math.max(0, ctx.runningSuperagentsCount - ctx.maxSuperagentsVisible);
-        return Math.min(prev + 1, maxScroll);
-      });
-      break;
     case "subagents":
       ctx.setSubagentsScrollOffset((prev: number) => {
         if (direction === "up") return Math.max(0, prev - 1);

@@ -97,20 +97,18 @@ describe("Provider Credential Resolution Fixes", () => {
           { id: "openrouter", name: "OpenRouter", provider: "openrouter", apiKey: "sk-or-test", baseUrl: "https://openrouter.ai/api/v1" }
         ],
         presets: {
-          multi: [{
-            id: "test-multi",
-            name: "Test Multi",
+          single: [{
+            id: "test-single",
+            name: "Test Single",
             description: "Test",
             models: {
-              master: { providerProfileId: "openrouter", model: "gpt-4o" },
               superagent: { providerProfileId: "openrouter", model: "gpt-4o" },
               subagentDefault: { providerProfileId: "openrouter", model: "gpt-4o" },
               subagentDetails: {}
             }
-          }],
-          single: []
+          }]
         },
-        activePresetId: { multi: "test-multi", single: "" }
+        activePresetId: { single: "test-single" }
       };
       fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
       clearModelConfigCache();
@@ -119,8 +117,8 @@ describe("Provider Credential Resolution Fixes", () => {
 
       // Verify preset was updated
       const config = loadModelConfig();
-      const preset = config.presets.multi[0];
-      expect(preset.models.master.providerProfileId).toBe("openrouter");
+      const preset = config.presets.single[0];
+      expect(preset.models.superagent.providerProfileId).toBe("openrouter");
     });
 
     it("should update active preset with correct provider", () => {
@@ -131,33 +129,28 @@ describe("Provider Credential Resolution Fixes", () => {
           { id: "anthropic", name: "Anthropic", provider: "anthropic", apiKey: "sk-ant-test", baseUrl: "" }
         ],
         presets: {
-          multi: [{
-            id: "test-multi",
-            name: "Test Multi",
+          single: [{
+            id: "test-single",
+            name: "Test Single",
             description: "Test",
             models: {
-              master: { providerProfileId: "openai", model: "gpt-4o" },
               superagent: { providerProfileId: "openai", model: "gpt-4o" },
               subagentDefault: { providerProfileId: "openai", model: "gpt-4o" },
               subagentDetails: {}
             }
-          }],
-          single: []
+          }]
         },
-        activePresetId: { multi: "test-multi", single: "" }
+        activePresetId: { single: "test-single" }
       };
       fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
       clearModelConfigCache();
 
-      // Set multi mode
-      process.env.SUPERAGENT_MULTI = "true";
       switchActiveProvider("anthropic");
-      delete process.env.SUPERAGENT_MULTI;
 
       // Verify preset was updated
       const config = loadModelConfig();
-      const preset = config.presets.multi[0];
-      expect(preset.models.master.providerProfileId).toBe("anthropic");
+      const preset = config.presets.single[0];
+      expect(preset.models.superagent.providerProfileId).toBe("anthropic");
     });
   });
 

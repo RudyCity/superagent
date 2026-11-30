@@ -80,9 +80,9 @@ export class DaemonScheduler {
   private tickTimer: NodeJS.Timeout | null = null;
   private startedAt: number | null = null;
   private config: DaemonConfig;
-  private agentRunner?: (prompt: string, workspace: string, mode: "single" | "multi", signal?: AbortSignal) => Promise<string>;
+  private agentRunner?: (prompt: string, workspace: string, mode: "single", signal?: AbortSignal) => Promise<string>;
 
-  constructor(customConfigDir?: string, agentRunner?: (prompt: string, workspace: string, mode: "single" | "multi", signal?: AbortSignal) => Promise<string>) {
+  constructor(customConfigDir?: string, agentRunner?: (prompt: string, workspace: string, mode: "single", signal?: AbortSignal) => Promise<string>) {
     // Honor the same Core config root as the HTTP server and Tauri desktop.
     // CLI and isolated smoke tests must never mutate the default user's jobs.
     const baseDir = customConfigDir || getRootConfigDir();
@@ -95,7 +95,7 @@ export class DaemonScheduler {
     this.reconcileStaleRunsOnStartup();
   }
 
-  public setAgentRunner(runner: (prompt: string, workspace: string, mode: "single" | "multi", signal?: AbortSignal) => Promise<string>) {
+  public setAgentRunner(runner: (prompt: string, workspace: string, mode: "single", signal?: AbortSignal) => Promise<string>) {
     this.agentRunner = runner;
   }
 
@@ -136,7 +136,7 @@ export class DaemonScheduler {
     cronExpression: string;
     prompt: string;
     workspace?: string;
-    mode?: "single" | "multi";
+    mode?: "single";
     enabled?: boolean;
     notifyGateway?: boolean;
     maxRuns?: number;
@@ -157,8 +157,8 @@ export class DaemonScheduler {
     if (typeof params.prompt !== "string" || !params.prompt.trim() || params.prompt.length > 100_000) {
       throw new Error("Daemon job prompt must be non-empty and at most 100000 characters.");
     }
-    if (params.mode !== undefined && params.mode !== "single" && params.mode !== "multi") {
-      throw new Error("Daemon job mode must be single or multi.");
+    if (params.mode !== undefined && params.mode !== "single") {
+      throw new Error("Daemon job mode must be single.");
     }
     if (params.workspace !== undefined && (typeof params.workspace !== "string" || !params.workspace.trim())) {
       throw new Error("Daemon job workspace must be a non-empty string.");
@@ -201,11 +201,11 @@ export class DaemonScheduler {
       throw new Error("System memory maintenance jobs cannot pin a model skill.");
     }
     // A reminder is plain text for desktop/gateway delivery. It must never
-    // inherit model skills, tool grants, or multi-agent execution.
+    // inherit model skills or tool grants.
     if (params.kind === "reminder" && (params.pinnedSkillVersion ||
-      (params.allowedTools?.length ?? 0) > 0 || params.mode === "multi" ||
+      (params.allowedTools?.length ?? 0) > 0 ||
       (params.retryLimit ?? 0) > 0)) {
-      throw new Error("Reminder jobs cannot request tools, skills, multi-agent mode, or retries.");
+      throw new Error("Reminder jobs cannot request tools, skills, or retries.");
     }
     if (params.pinnedSkillVersion !== undefined && !/^[a-z0-9]+(?:-[a-z0-9]+)*@[a-f0-9]{12}$/.test(params.pinnedSkillVersion.trim())) {
       throw new Error("pinnedSkillVersion must use the format skill-name@12-char-hash.");
@@ -255,7 +255,7 @@ export class DaemonScheduler {
     if (!job) return null;
     if (job.kind === "reminder" && (
       (updates.allowedTools?.length ?? 0) > 0 || updates.pinnedSkillVersion ||
-      updates.mode === "multi" || (updates.retryLimit ?? 0) > 0
+      (updates.retryLimit ?? 0) > 0
     )) {
       throw new Error("Reminder jobs cannot be upgraded to agent execution via PATCH.");
     }
@@ -284,8 +284,8 @@ export class DaemonScheduler {
         !updates.prompt.trim() || updates.prompt.length > 100_000)) {
       throw new Error("Daemon job prompt must be non-empty and at most 100000 characters.");
     }
-    if (updates.mode !== undefined && updates.mode !== "single" && updates.mode !== "multi") {
-      throw new Error("Daemon job mode must be single or multi.");
+    if (updates.mode !== undefined && updates.mode !== "single") {
+      throw new Error("Daemon job mode must be single.");
     }
     if (updates.enabled !== undefined && typeof updates.enabled !== "boolean") {
       throw new Error("Daemon enabled must be a boolean.");
@@ -897,8 +897,7 @@ export class DaemonScheduler {
         job.workspace
       );
 
-      agent.isMultiAgent = job.mode === "multi";
-      agent.tier = job.mode === "multi" ? "master" : "single";
+      agent.tier = "single";
       agent.disableAmbientYoloMode = true;
       agent.restrictHeadlessTools = true;
       agent.headlessAllowedTools = new Set([...DEFAULT_HEADLESS_ALLOWED_TOOLS, ...normalizeAllowedTools(job.allowedTools)]);
@@ -1135,7 +1134,7 @@ export class DaemonScheduler {
         continue;
       }
       if (item.kind === "reminder" && (item.pinnedSkillVersion ||
-        normalizeAllowedTools(item.allowedTools).length > 0 || item.mode === "multi" ||
+        normalizeAllowedTools(item.allowedTools).length > 0 ||
         (item.retryLimit ?? 0) > 0)) {
         this.log("Skipping reminder with unsafe execution privileges: " + item.id);
         continue;
@@ -1157,6 +1156,9 @@ export class DaemonScheduler {
       }
       this.jobs.set(item.id, {
         ...item,
+        // Legacy jobs persisted with mode "multi" stay loadable and run as
+        // the only remaining execution mode.
+        mode: "single",
         workspace: path.resolve(typeof item.workspace === "string" && item.workspace ? item.workspace : process.cwd()),
         allowedTools: normalizeAllowedTools(item.allowedTools),
         timeoutMs: item.timeoutMs ?? DEFAULT_DAEMON_JOB_TIMEOUT_MS,

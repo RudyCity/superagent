@@ -1436,8 +1436,7 @@ const CATEGORY_TOOLS: Record<RequestCategory, string[] | null> = {
   conversation: ["switch_mode"],
   question: [
     "switch_mode", "list_tools", "describe_tool",
-    "manage_plan", "manage_tasks", "manage_superagents", "manage_subagents", "git_worktree",
-    "invoke_superagent", "await_superagents", "merge_superagents", "define_superagent", "send_message_to_superagent",
+    "manage_plan", "manage_tasks", "manage_subagents", "git_worktree",
     "read", "glob", "grep", "ripgrep_search", "web_search", "get_skills", "use_skill",
     "fetch_url", "search_history", "load_pinned_session", "search_pinned_knowledge",
     "rmemory_search", "rmemory_conversation_search", "rmemory_read_cos", "ask_question",
@@ -1452,8 +1451,7 @@ const CATEGORY_TOOLS: Record<RequestCategory, string[] | null> = {
   ],
   research: [
     "switch_mode", "list_tools", "describe_tool",
-    "manage_plan", "manage_tasks", "manage_superagents", "manage_subagents", "git_worktree",
-    "invoke_superagent", "await_superagents", "merge_superagents", "define_superagent", "send_message_to_superagent",
+    "manage_plan", "manage_tasks", "manage_subagents", "git_worktree",
     "read", "glob", "grep", "ripgrep_search", "web_search", "fetch_url",
     "get_skills", "use_skill", "search_history", "load_pinned_session", "search_pinned_knowledge",
     "rmemory_search", "rmemory_conversation_search", "rmemory_read_cos", "ask_question",
@@ -1624,8 +1622,8 @@ const ACTION_INQUIRY_RE = /\b(audit|review|periksa|analisa|analisis|inspect|eval
  * Returns true when the classification is a high-confidence conversational
  * message that qualifies for the fast-path response (no full agent loop).
  *
- * Fast-path is only activated for the top-level single/master tier
- * (never for superagent/subagent which are task-driven, not conversational).
+ * Fast-path is only activated for the top-level single tier
+ * (never for subagents, which are task-driven, not conversational).
  */
 export function isHighConfidenceConversation(
   classification: ClassificationResult,
@@ -1653,6 +1651,6 @@ export function isHighConfidenceConversation(
   return (
     classification.category === "conversation" &&
     classification.confidence === "high" &&
-    (tier === "single" || tier === "master")
+    tier === "single"
   );
 }

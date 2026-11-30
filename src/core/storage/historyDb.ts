@@ -335,6 +335,8 @@ function initDatabaseSchema(db: any): void {
       attempt_number INTEGER NOT NULL DEFAULT 1 CHECK (attempt_number >= 1),
       workspace_path TEXT NOT NULL,
       project_id TEXT NOT NULL,
+      -- Legacy rows may still carry mode 'multi' from the retired multi-agent
+      -- mode; they are read back as 'single' so old run history stays loadable.
       mode TEXT NOT NULL CHECK (mode IN ('single', 'multi')),
       status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'success', 'error', 'interrupted', 'timed_out', 'cancelled')),
       execution_policy_json TEXT NOT NULL,
@@ -847,6 +849,9 @@ export function migrateLegacyJsonToDb(): number {
   if (!fs.existsSync(historyBase)) return 0;
 
   let importedCount = 0;
+  // LEGACY IMPORT: sessions written by the retired multi-agent mode live under
+  // history/multi. They are still imported so old transcripts stay loadable;
+  // new sessions are written under history/single only.
   const modes = ["single", "multi"];
 
   for (const mode of modes) {

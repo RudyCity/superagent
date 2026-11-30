@@ -231,7 +231,6 @@ export const loginCommand: SlashCommand = {
         }
 
         try {
-          setAllTierModels("multi", defaultModel, target.id);
           setAllTierModels("single", defaultModel, target.id);
         } catch {}
 
@@ -355,7 +354,6 @@ export const loginCommand: SlashCommand = {
         }
 
         try {
-          setAllTierModels("multi", defaultModel, profileId);
           setAllTierModels("single", defaultModel, profileId);
         } catch {}
 

@@ -7,7 +7,7 @@ vi.mock("../src/core/tools/helpers.js", () => ({
 
 import { GENERAL_ASSISTANT_IDENTITY } from "../src/core/assistantIdentity.js";
 import { getSystemPrompt } from "../src/core/config/base.js";
-import { CHROME_EXTENSION_SYSTEM_PROMPT, MASTER_AGENT_SYSTEM_PROMPT, SUBAGENT_SYSTEM_PROMPTS, SUPERAGENT_SYSTEM_PROMPT } from "../src/core/prompts.js";
+import { CHROME_EXTENSION_SYSTEM_PROMPT, SUBAGENT_SYSTEM_PROMPTS } from "../src/core/prompts.js";
 import { DEFAULT_MUSE_SYSTEM_PROMPT } from "../src/core/remoteAgent/protocol.js";
 
 describe("general-purpose assistant identity", () => {
@@ -27,9 +27,7 @@ describe("general-purpose assistant identity", () => {
     expect(prompt).not.toContain("ANTI_TUTORIAL_MANDATE");
   });
 
-  it("aligns master, worktree, and browser sidepanel prompts", () => {
-    expect(MASTER_AGENT_SYSTEM_PROMPT).toContain(GENERAL_ASSISTANT_IDENTITY);
-    expect(SUPERAGENT_SYSTEM_PROMPT("general", "main", "workspace")).toContain(GENERAL_ASSISTANT_IDENTITY);
+  it("aligns the browser sidepanel and subagent prompts", () => {
     expect(CHROME_EXTENSION_SYSTEM_PROMPT).toContain(GENERAL_ASSISTANT_IDENTITY);
     expect(SUBAGENT_SYSTEM_PROMPTS.coder).toContain("Coder Subagent");
   });

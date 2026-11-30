@@ -74,7 +74,7 @@ describe("Error Logs Persistence and Restoration", () => {
       timestamp: Date.now(),
     });
     
-    // Simulate multi-agent-dashboard history loading logic
+    // Simulate dashboard history loading logic
     const msgs = conv.getMessages();
     const loadedLogs: string[] = [];
     for (const m of msgs) {

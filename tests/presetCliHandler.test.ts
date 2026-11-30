@@ -30,11 +30,8 @@ describe("presetCliHandler", () => {
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
 
-  it("should list available presets for multi and single modes", async () => {
-    vi.spyOn(config, "getModelPresets").mockImplementation((mode) => {
-      if (mode === "multi") {
-        return [{ name: "dev", description: "Balanced multi dev preset", models: {} }];
-      }
+  it("should list available presets for the single agent mode", async () => {
+    vi.spyOn(config, "getModelPresets").mockImplementation(() => {
       return [{ name: "fast", description: "Fast single dev preset", models: {} }];
     });
 
@@ -43,11 +40,11 @@ describe("presetCliHandler", () => {
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
 
-  it("should apply preset globally for multi mode by default", async () => {
+  it("should apply a preset globally to single mode by default", async () => {
     const applySpy = vi.spyOn(config, "applyModelPreset").mockImplementation(() => {});
 
     await handlePresetCliCommand(["use", "dev"]);
-    expect(applySpy).toHaveBeenCalledWith("dev", "multi", true);
+    expect(applySpy).toHaveBeenCalledWith("dev", "single", true);
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
 

@@ -241,7 +241,6 @@ describe("Agent Selfdev lifecycle integration", () => {
     const agentA = makeAgent(workspaceA, sessionA);
     const agentB = makeAgent(workspaceB, sessionB);
     for (const agent of [agentA, agentB]) {
-      agent.isMultiAgent = true;
       vi.spyOn(agent as any, "runAgentLoop").mockResolvedValue("completed");
     }
 
@@ -254,8 +253,8 @@ describe("Agent Selfdev lifecycle integration", () => {
     const eventsB = await waitForWorkspaceEvents(workspaceB, 2);
     expect(eventsA.map(event => event.kind)).toEqual(["task_started", "task_completed"]);
     expect(eventsB.map(event => event.kind)).toEqual(["task_started", "task_completed"]);
-    expect(eventsA.every(event => event.workspace === workspaceA && event.tags.includes("multi"))).toBe(true);
-    expect(eventsB.every(event => event.workspace === workspaceB && event.tags.includes("multi"))).toBe(true);
+    expect(eventsA.every(event => event.workspace === workspaceA && event.tags.includes("single"))).toBe(true);
+    expect(eventsB.every(event => event.workspace === workspaceB && event.tags.includes("single"))).toBe(true);
     expect(eventsA.every(event => event.sessionId === eventsA[0].sessionId && event.sessionId.length > 0)).toBe(true);
     expect(eventsB.every(event => event.sessionId === eventsB[0].sessionId && event.sessionId.length > 0)).toBe(true);
     expect(eventsA[0].sessionId).not.toBe(eventsB[0].sessionId);

@@ -9,7 +9,6 @@ import {
   SubagentType, 
   SubagentInstance, 
   SuperagentInstance,
-  SuperagentType,
   QuestionHandler 
 } from "./types.js";
 import {
@@ -342,8 +341,6 @@ export function notifyScheduleTriggered(jobId: string, prompt: string) {
 export const subagentTypes = new Map<string, SubagentType>();
 export const subagentInstances = new Map<string, SubagentInstance>();
 
-export const superagentTypes = new Map<string, SuperagentType>();
-
 export type SubagentChangeListener = () => void;
 export const subagentChangeListeners = new Set<SubagentChangeListener>();
 
@@ -374,10 +371,6 @@ export function registerSubagentType(
     baseType: options?.baseType,
     enableWriteTools: options?.enableWriteTools,
   });
-}
-
-export function registerSuperagentType(name: string, description: string, systemPrompt: string) {
-  superagentTypes.set(name, { name, description, systemPrompt });
 }
 
 export let activeQuestionHandler: QuestionHandler | null = null;

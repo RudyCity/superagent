@@ -254,41 +254,14 @@ describe("Agent – history sessions", () => {
     expect(resolvedPath).toMatch(/sess_\d+_\w+[\\/].*\.json$/);
   });
 
-  it("places history in multi subdirectory when isMultiAgent is true", () => {
-    const { onEvent, onPermission, onQuestion } = makeHandlers();
-    const agent = new Agent(onEvent, onPermission, onQuestion);
-    agent.isMultiAgent = true;
-    const resolvedPath = (agent as any).resolveHistoryFilePath(false);
-    expect(resolvedPath).toContain("multi");
-    expect(resolvedPath).toMatch(/sess_\d+_\w+[\\/].*\.json$/);
-  });
-
-  it("places superagent history nested under parent session path when process.env.SUPERAGENT_SESSION_PATH is set", () => {
-    const oldEnv = process.env.SUPERAGENT_SESSION_PATH;
-    const parentPath = path.join(getGlobalConfigDir(), "history", "multi", "parent_sess_123", "parent_sess_123.json");
-    process.env.SUPERAGENT_SESSION_PATH = parentPath;
-    try {
-      const { onEvent, onPermission, onQuestion } = makeHandlers();
-      const agent = new Agent(onEvent, onPermission, onQuestion);
-      agent.tier = "superagent";
-      agent.isMultiAgent = true;
-      const resolvedPath = (agent as any).resolveHistoryFilePath(false);
-      expect(resolvedPath).toContain("parent_sess_123");
-      expect(resolvedPath).toContain("superagents");
-    } finally {
-      process.env.SUPERAGENT_SESSION_PATH = oldEnv;
-    }
-  });
-
   it("places subagent history nested under parent session path when process.env.SUPERAGENT_SESSION_PATH is set", () => {
     const oldEnv = process.env.SUPERAGENT_SESSION_PATH;
-    const parentPath = path.join(getGlobalConfigDir(), "history", "multi", "parent_sess_123", "parent_sess_123.json");
+    const parentPath = path.join(getGlobalConfigDir(), "history", "single", "parent_sess_123", "parent_sess_123.json");
     process.env.SUPERAGENT_SESSION_PATH = parentPath;
     try {
       const { onEvent, onPermission, onQuestion } = makeHandlers();
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "subagent";
-      agent.isMultiAgent = true;
       const resolvedPath = (agent as any).resolveHistoryFilePath(false);
       expect(resolvedPath).toContain("parent_sess_123");
       expect(resolvedPath).toContain("subagents");
@@ -343,9 +316,8 @@ describe("Agent – logging to superagent.log", () => {
     expect(appendSpy).toHaveBeenCalled();
     const [logPath, logMessage] = appendSpy.mock.calls[0];
     expect(logPath).toContain("superagent.log");
-    expect(logMessage).toContain("[tier:master]");
+    expect(logMessage).toContain("[tier:single]");
     expect(logMessage).toContain("[depth:0]");
-    expect(logMessage).toContain("[multi:false]");
     expect(logMessage).toContain("[TOOL_START]");
     expect(logMessage).toContain("Tool: test_tool");
     expect(logMessage).toContain('Args: {"x":1}');
@@ -387,61 +359,6 @@ describe("Agent – tier-specific model resolution", () => {
     process.env = originalEnv;
   });
 
-  it("should use correct model based on agent tier and subagentType when isMultiAgent is true", () => {
-    const testPreset = {
-      id: "test-agent-multi-preset",
-      name: "Test Agent Multi Preset",
-      description: "Test",
-      models: {
-        master: { providerProfileId: "default-openai", model: "gpt-4-master" },
-        superagent: { providerProfileId: "default-anthropic", model: "claude-superagent" },
-        subagentDefault: { providerProfileId: "default-openai", model: "gpt-subagent" },
-        subagentDetails: {
-          researcher: { providerProfileId: "default-openai", model: "gpt-researcher" }
-        }
-      }
-    };
-    savePreset("multi", testPreset);
-    setActivePresetId("multi", "test-agent-multi-preset");
-    process.env.SUPERAGENT_MULTI = "true";
-
-    const { onEvent, onPermission, onQuestion } = makeHandlers();
-
-    // Master Agent
-    const masterAgent = new Agent(onEvent, onPermission, onQuestion);
-    masterAgent.isMultiAgent = true;
-    masterAgent.tier = "master";
-    masterAgent.delegationDepth = 0;
-    const masterModel: any = (masterAgent as any).getModel();
-    expect(masterModel.modelId).toBe("gpt-4-master");
-
-    // Superagent
-    const superagent = new Agent(onEvent, onPermission, onQuestion);
-    superagent.isMultiAgent = true;
-    superagent.tier = "superagent";
-    superagent.delegationDepth = 1;
-    const superagentModel: any = (superagent as any).getModel();
-    expect(superagentModel.modelId).toBe("claude-superagent");
-
-    // Subagent
-    const subagent = new Agent(onEvent, onPermission, onQuestion);
-    subagent.isMultiAgent = true;
-    subagent.tier = "subagent";
-    subagent.delegationDepth = 2;
-    const subagentModel: any = (subagent as any).getModel();
-    expect(subagentModel.modelId).toBe("gpt-subagent");
-
-    // Subagent Coder
-    subagent.subagentType = "coder";
-    const coderModel: any = (subagent as any).getModel();
-    expect(coderModel.modelId).toBe("gpt-subagent");
-
-    // Subagent Researcher
-    subagent.subagentType = "researcher";
-    const researcherModel: any = (subagent as any).getModel();
-    expect(researcherModel.modelId).toBe("gpt-researcher");
-  });
-
   it("should use tier-specific MODEL in single-agent mode if tier-specific keys are defined", () => {
     const testPreset = {
       id: "test-agent-single-preset",
@@ -463,7 +380,7 @@ describe("Agent – tier-specific model resolution", () => {
     const { onEvent, onPermission, onQuestion } = makeHandlers();
 
     const singleAgent = new Agent(onEvent, onPermission, onQuestion);
-    // isMultiAgent remains false (default)
+    // Single-agent is the only execution mode (tier defaults to "single").
     const model: any = (singleAgent as any).getModel();
     expect(model.modelId).toBe("gpt-4-single");
     process.env.ACTIVE_PROVIDER = originalActiveProvider;

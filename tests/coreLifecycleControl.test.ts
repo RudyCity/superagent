@@ -1,7 +1,7 @@
 import {describe,it,expect,vi} from "vitest";
 import {controlCoreLifecycle,prepareCoreLifecycle,corePort,coreAction} from "../src/core/runtime/coreLifecycleControl.js";
 import {manageCoreTool} from "../src/core/tools/coreLifecycleTools.js";
-import {masterToolset,superagentToolset,chromeExtensionToolset} from "../src/core/tools/toolsets.js";
+import {superagentToolset,chromeExtensionToolset} from "../src/core/tools/toolsets.js";
 import type {CoreRuntimeStatus} from "../src/core/runtime/coreSupervisor.js";
 
 const digest = "a".repeat(64), previousDigest = "b".repeat(64);
@@ -90,8 +90,8 @@ describe("authenticated agent/MCP Core lifecycle control",()=>{
     expect(response.changed).toBe(false);
     expect(response.activeWorkerPid).toBe(202);
   });
-  it("exposes manage_core to master, superagent and extension agents",()=>{
-    for(const toolset of [masterToolset,superagentToolset,chromeExtensionToolset])
+  it("exposes manage_core to single-agent and extension toolsets",()=>{
+    for(const toolset of [superagentToolset,chromeExtensionToolset])
       expect(toolset.some(t=>t.name==="manage_core")).toBe(true);
     expect(manageCoreTool.parameters).toHaveProperty("required",["action"]);
   });

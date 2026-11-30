@@ -122,7 +122,7 @@ export async function generateSaaSPromo(
   // ==========================================
   // ACT 1: THE HOOK (0 - 120 frames)
   // ==========================================
-  const hookPrompt = `$ ${productName.toLowerCase()} --multi --autonomous`;
+  const hookPrompt = `$ ${productName.toLowerCase()} "ship the feature"`;
   layers.push({
     id: "act1-hook-container",
     kind: "rect",

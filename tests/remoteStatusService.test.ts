@@ -20,7 +20,7 @@ import {
 import { getMcpStateFile } from "../src/core/mcp/mcpTunnel.js";
 import { gatewayManager } from "../src/core/gateway/gatewayManager.js";
 import { allTools } from "../src/core/tools/index.js";
-import { masterToolset, superagentToolset } from "../src/core/tools/toolsets.js";
+import { superagentToolset } from "../src/core/tools/toolsets.js";
 
 const tunnelFixtureChildren: ChildProcess[] = [];
 
@@ -229,10 +229,7 @@ describe("Remote Status Service (/muse tunnel, MCP, Telegram)", () => {
     expect(res).toContain("[3] Telegram:");
   });
 
-  it("should be included in master, superagent, and allTools toolsets", () => {
-    const foundMaster = masterToolset.find((t) => t.name === "get_remote_service_status");
-    expect(foundMaster).toBeDefined();
-
+  it("should be included in the single-agent and allTools toolsets", () => {
     const foundSuper = superagentToolset.find((t) => t.name === "get_remote_service_status");
     expect(foundSuper).toBeDefined();
 

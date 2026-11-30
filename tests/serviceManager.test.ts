@@ -2,7 +2,7 @@ import {describe,it,expect} from "vitest";
 import {validateManageServicesArgs,manageServices,inspectServices,
   MANAGED_SERVICE_NAMES,hasRuntimeVersionDrift} from "../src/core/runtime/serviceManager.js";
 import {manageServicesTool} from "../src/core/tools/serviceManagerTools.js";
-import {masterToolset,superagentToolset,chromeExtensionToolset} from "../src/core/tools/toolsets.js";
+import {superagentToolset,chromeExtensionToolset} from "../src/core/tools/toolsets.js";
 
 describe("unified SuperAgent service manager",()=>{
   it("detects explicit runtime/source version drift without guessing missing versions",()=>{
@@ -87,8 +87,8 @@ describe("unified SuperAgent service manager",()=>{
       action:"restart",service:"core",port:19563,confirm:true,
     })).rejects.toThrow("CORE_OWNER_BOUND_PLAN_REQUIRED");
   });
-  it("registers the same single management tool for all agent tiers",()=>{
-    for(const tools of [masterToolset,superagentToolset,chromeExtensionToolset]){
+  it("registers the same single management tool for single-agent and extension toolsets",()=>{
+    for(const tools of [superagentToolset,chromeExtensionToolset]){
       expect(tools.find(tool=>tool.name==="manage_services")).toBeDefined();
     }
     expect(manageServicesTool.name).toBe("manage_services");

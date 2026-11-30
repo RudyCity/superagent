@@ -6,9 +6,12 @@ This document records the foundational architectural decisions made in Superagen
 
 ## ADR-001: 3-Tier Multi-Agent Hierarchy & Git Worktree Isolation
 
-- **Status**: Accepted & Implemented
+- **Status**: Superseded on 2026-11-30 by ADR-007
 - **Date**: 2026-03-01
 - **Deciders**: Architecture Core Team
+- **Superseded because**: the 3-tier hierarchy and its per-Superagent worktree lifecycle were hard-retired in favour of one single-agent mode with ephemeral subagents. See [the 2026-11-30 retirement record](../archive/2026-11-30-multi-3tier-retirement.md).
+
+> Historical record: the decision below was implemented and later superseded. Do not use it as current guidance.
 
 ### Context & Problem Statement
 Direct LLM multi-file modifications in a single workspace often lead to file contention, broken intermediate builds, lost changes during rollback, and context window bloat when attempting complex features with multiple parallel roles.
@@ -142,3 +145,34 @@ The Cloudflare tunnel URL is public. Authorization, session ownership, and tool 
 - **Positive**: ChatGPT can connect via standards-compliant OAuth without custom client work.
 - **Negative**: OAuth mode adds operational surface (consent page, token lifecycle, session registry).
 - **Negative**: Two auth paths must be maintained and tested; dangerous tools require OAuth mode for ChatGPT write access.
+
+---
+
+## ADR-007: Retire the 3-Tier Multi-Agent Orchestration
+
+- **Status**: Accepted & Implemented
+- **Date**: 2026-11-30
+- **Deciders**: Architecture Core Team
+- **Supersedes**: ADR-001
+
+### Context & Problem Statement
+ADR-001 introduced a Master Agent that planned and merged work, Superagents that owned isolated Git worktrees, and Subagents that ran atomic tasks. In practice the orchestration tier and the per-Superagent worktree lifecycle carried a second execution mode through every layer: the CLI flag, the model-preset schema, prompts, toolsets, server endpoints, and a dedicated dashboard. That surface was expensive to maintain and verify, it split model configuration and session behaviour into parallel branches, and the single-agent loop could already delegate atomic work to ephemeral subagents.
+
+### Decision
+Hard-retire the `--multi` 3-tier orchestration. Superagent keeps exactly one execution mode: a single primary agent that can still spawn ephemeral subagents through `invoke_subagent`, `define_subagent`, `send_message`, and `manage_subagents` in `src/core/tools/subagentTools.ts`. The primary agent runs `superagentToolset`; subagents run their role-scoped toolsets from `subagentToolsets`.
+
+Removed files: `src/core/masterAgent.ts`, `src/core/tools/superagentTools.ts`, `src/core/tools/superagentRegistry.ts`, `src/core/workspaceIsolation.ts`, `src/core/config/executionMode.ts`, `src/components/multi-agent-dashboard.tsx`, `src/components/dashboard/`, `src/hooks/useDashboard*.ts`, and `src/utils/dashboardLogFormatter.tsx`.
+
+Removed symbols include `masterToolset`, `ORCHESTRATION_TOOL_NAMES`, `MASTER_AGENT_SYSTEM_PROMPT`, `SUPERAGENT_SYSTEM_PROMPT`, `invokeSuperagentTool`, `awaitSuperagentsTool`, `mergeSuperagentsTool`, `manageSuperagentsTool`, `defineSuperagentTool`, `sendMessageToSuperagentTool`, `readPeerSuperagentFileTool`, `listPeerSuperagentsTool`, `MasterAgent`, `validatePostMerge`, `resolveFileConflicts`, `parseConflictHunks`, `detectPackageManager`, `setupWorkspaceForSession`, `pruneWorktrees`, `resolveModelExecutionMode`, the `--multi` CLI flag, and the `SUPERAGENT_MULTI` environment variable.
+
+Removed server endpoints: `/api/superagents/message`, `/api/superagents/invoke`, and `/api/superagents/manage`. `/api/orchestration/*` belongs to the separate CLI-Bridge feature and is unaffected.
+
+### Consequences
+- **Positive**: One execution mode, one model-preset path, one toolset story, and no dashboard state to keep in sync.
+- **Positive**: Subagent delegation stays available for atomic work, with per-subagent model overrides.
+- **Negative**: No built-in branch-level isolation for parallel feature work; explicit `git_worktree` operations or CLI-Bridge delegate jobs are the remaining isolation mechanisms.
+- **Negative**: Existing config files and sessions need the compatibility path documented in the archival record.
+- **Neutral**: ADR-001 is retained as a historical record only.
+
+### How to Revive
+Revival is a new decision, not a flag flip. Restore the deleted files and symbols from the last commit before the retirement commit(s) on `feat/archive-multi-3tier`, re-add the CLI flag, preset schema, toolsets, prompts, dashboard and hooks, server endpoints, and `SUPERAGENT_MULTI` handling, then repeat the full verification suite and write a new ADR that supersedes ADR-007. Migration notes and evidence placeholders: [the 2026-11-30 retirement record](../archive/2026-11-30-multi-3tier-retirement.md).

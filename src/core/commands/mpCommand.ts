@@ -11,37 +11,18 @@ import {
 import type { PresetMode } from "../config.js";
 
 function buildUpdatedModelsList(mode: PresetMode): string {
-  const isSingle = mode === "single";
   let updatedList = "";
-  if (isSingle) {
-    const singleModel = getTierModelWithProvider("single", "superagent") || getEffectiveMasterModel("single") || getDefaultModel();
-    const subagentModel = getTierModelWithProvider("single", "subagent") || "(use default)";
-    updatedList += `  Single Agent Model: ${singleModel}\n` +
-      `  Subagent (depth 2): ${subagentModel}`;
+  const singleModel = getTierModelWithProvider("single", "superagent") || getEffectiveMasterModel("single") || getDefaultModel();
+  const subagentModel = getTierModelWithProvider("single", "subagent") || "(use default)";
+  updatedList += `  Single Agent Model: ${singleModel}\n` +
+    `  Subagent Default: ${subagentModel}`;
 
-    const allModelsSingle = getAllTierModels("single");
-    for (const [key, val] of Object.entries(allModelsSingle)) {
-      if (key.startsWith("subagent_") || key.startsWith("subagentDetails_")) {
-        const subName = key.replace(/^(subagent_|subagentDetails_)/, "");
-        const tierVal = getTierModelWithProvider("single", key) || val;
-        updatedList += `\n  Subagent [${subName}]: ${tierVal}`;
-      }
-    }
-  } else {
-    const masterModel = getTierModelWithProvider("multi", "master") || "(use default)";
-    const superagentModel = getTierModelWithProvider("multi", "superagent") || "(use default)";
-    const subagentModel = getTierModelWithProvider("multi", "subagent") || "(use default)";
-    updatedList += `  Master Agent (depth 0): ${masterModel}\n` +
-      `  Superagent (depth 1): ${superagentModel}\n` +
-      `  Subagent (depth 2): ${subagentModel}`;
-
-    const allModelsMulti = getAllTierModels("multi");
-    for (const [key, val] of Object.entries(allModelsMulti)) {
-      if (key.startsWith("subagent_") || key.startsWith("subagentDetails_")) {
-        const subName = key.replace(/^(subagent_|subagentDetails_)/, "");
-        const tierVal = getTierModelWithProvider("multi", key) || val;
-        updatedList += `\n  Subagent [${subName}]: ${tierVal}`;
-      }
+  const allModelsSingle = getAllTierModels(mode);
+  for (const [key, val] of Object.entries(allModelsSingle)) {
+    if (key.startsWith("subagent_") || key.startsWith("subagentDetails_")) {
+      const subName = key.replace(/^(subagent_|subagentDetails_)/, "");
+      const tierVal = getTierModelWithProvider("single", key) || val;
+      updatedList += `\n  Subagent [${subName}]: ${tierVal}`;
     }
   }
   return updatedList;
@@ -64,9 +45,8 @@ export const mpCommand: SlashCommand = {
     }
 
     try {
-      const isMulti = ctx.agent?.isMultiAgent ?? false;
-      const presetMode: PresetMode = isMulti ? "multi" : "single";
-      const modeLabel = isMulti ? "Multi-Agent" : "Single-Agent";
+      const presetMode: PresetMode = "single";
+      const modeLabel = "Single-Agent";
 
       const hasGlobal = args.includes("--global") || args.includes("--save");
       const cleanPresetName = args.replace(/--(global|save)/gi, "").trim();

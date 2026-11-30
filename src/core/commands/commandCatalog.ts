@@ -147,7 +147,7 @@ export const BRAIN_SUGGESTION_DESCRIPTIONS: Record<string,string> = {
   "/brain task.launch.inspect": "Inspect a reserved CLI launch and find only evidence-matched Bridge jobs.",
   "/brain task.launch.recover": "Attach a verified job with explicit operator confirmation. Never retries.",
   "/brain artifact.recover": "Recover an interrupted journaled artifact batch without deleting unrelated files.",
-  "/brain task.create": "Create a session-scoped multi-agent task.",
+  "/brain task.create": "Create a session-scoped task.",
   "/brain task.list": "List tasks for the current Brain session.",
   "/brain task.claim": "Claim task ownership for an agent ID (local CLI operator).",
   "/brain task.resume": "Read saved task checkpoints and handoffs.",

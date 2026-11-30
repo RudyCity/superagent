@@ -5,7 +5,21 @@ import { switchActiveProvider } from "./providers.js";
 import { loadModelConfig, getActivePreset, savePreset, deletePreset, setActivePresetId, setActivePreset } from "./jsonConfig.js";
 import type { ProviderProfile } from "./jsonConfig.js";
 
-export type PresetMode = "multi" | "single";
+/**
+ * Preset section selector. The retired multi-agent mode has no preset section
+ * anymore; "single" is the only valid value and remains explicit so existing
+ * call sites keep their shape.
+ */
+export type PresetMode = "single";
+
+/**
+ * Preset storage has one section since the multi-agent mode retired. A legacy
+ * caller that still passes a mode string ("multi") resolves to that section
+ * instead of indexing one that no longer exists.
+ */
+function presetSection(_mode?: PresetMode | string): PresetMode {
+  return "single";
+}
 
 export interface ModelPreset {
   name: string;
@@ -13,9 +27,13 @@ export interface ModelPreset {
   models: Record<string, string>;
 }
 
-/** New separated JSON structure */
+/**
+ * On-disk `model-presets.json` structure.
+ * BACKWARD COMPATIBILITY: older files also carry a `multi` array. It is
+ * accepted but ignored (multi-agent mode retired); it is never written back
+ * unless another migration rewrites the file.
+ */
 export interface ModelPresetsFile {
-  multi: ModelPreset[];
   single: ModelPreset[];
 }
 
@@ -25,23 +43,23 @@ export function getCustomPresetsPath(): string {
 
 export const BUILT_IN_PRESETS: ModelPreset[] = [];
 
-const EMPTY_FILE: ModelPresetsFile = { multi: [], single: [] };
+const EMPTY_FILE: ModelPresetsFile = { single: [] };
 
 /** mtime+size based cache so repeated reads in hot UI paths skip disk I/O + JSON parse. */
 let presetsFileCache: { path: string; mtimeMs: number; size: number; data: ModelPresetsFile } | null = null;
 
 /**
  * Read the model-presets.json file.
- * - Handles new format: { multi: [...], single: [...] }
+ * - Handles new format: { single: [...] } (a legacy `multi` array is ignored).
  * - Auto-migrates old format: [...] (flat array) into the new structure.
- *   Old presets with mode field go to their respective section;
- *   old presets without mode field go to "multi" as default.
+ *   All migrated presets land in the single-mode section; legacy MODEL_MULTI_*
+ *   keys inside them stay readable through the conversion fallbacks below.
  */
 function readPresetsFile(): ModelPresetsFile {
   const customPath = getCustomPresetsPath();
   if (!fs.existsSync(customPath)) {
     presetsFileCache = null;
-    return { ...EMPTY_FILE, multi: [], single: [] };
+    return { ...EMPTY_FILE, single: [] };
   }
 
   try {
@@ -58,12 +76,10 @@ function readPresetsFile(): ModelPresetsFile {
     let wroteBack = false;
     const data = JSON.parse(fs.readFileSync(customPath, "utf-8"));
 
-    // New format: { multi: [...], single: [...] }
+    // New format: { single: [...] } (legacy `multi` array ignored)
     if (data && typeof data === "object" && !Array.isArray(data)) {
-      const multi = Array.isArray(data.multi) ? data.multi : [];
       const single = Array.isArray(data.single) ? data.single : [];
       const result = {
-        multi: multi.map(cleanPreset),
         single: single.map(cleanPreset),
       };
       // Migrate legacy bare keys in presets to canonical keys
@@ -80,7 +96,7 @@ function readPresetsFile(): ModelPresetsFile {
 
     // Old format: [...] (flat array) — migrate
     if (Array.isArray(data)) {
-      const result: ModelPresetsFile = { multi: [], single: [] };
+      const result: ModelPresetsFile = { single: [] };
       for (const p of data) {
         if (p && typeof p === "object" && typeof p.name === "string" && p.models && typeof p.models === "object") {
           const clean: ModelPreset = {
@@ -88,12 +104,7 @@ function readPresetsFile(): ModelPresetsFile {
             description: p.description || "Custom model preset.",
             models: p.models,
           };
-          // Route based on old mode field if present
-          if (p.mode === "single") {
-            result.single.push(clean);
-          } else {
-            result.multi.push(clean);
-          }
+          result.single.push(clean);
         }
       }
       // Migrate legacy bare keys too
@@ -110,7 +121,7 @@ function readPresetsFile(): ModelPresetsFile {
     presetsFileCache = null;
   }
 
-  return { multi: [], single: [] };
+  return { single: [] };
 }
 
 /**
@@ -150,7 +161,7 @@ function migratePresetKeys(presets: ModelPresetsFile): boolean {
   };
 
   let migrated = false;
-  const allPresets = [...presets.multi, ...presets.single];
+  const allPresets = [...presets.single];
   for (const preset of allPresets) {
     if (!preset.models) continue;
     for (const [oldKey, newKey] of Object.entries(KEY_MAP)) {
@@ -206,28 +217,24 @@ function writePresetsFile(data: ModelPresetsFile): void {
 }
 
 /**
- * Get all model presets for a specific mode.
- * - mode is REQUIRED — presets are physically separated by mode in the JSON file.
- * - If mode is omitted, returns all presets from both sections (with mode tag for display).
+ * Get all model presets for the single-agent mode.
+ * - mode is optional; only "single" exists since the multi-agent mode retired.
  */
 export function getModelPresets(mode?: PresetMode): (ModelPreset & { mode?: PresetMode })[] {
   const fileData = readPresetsFile();
 
   if (mode) {
-    return fileData[mode].map(p => ({ ...p, mode }));
+    const section = presetSection(mode);
+    return fileData[section].map(p => ({ ...p, mode: section }));
   }
 
-  // Return all presets from both sections with mode tag
-  return [
-    ...fileData.multi.map(p => ({ ...p, mode: "multi" as PresetMode })),
-    ...fileData.single.map(p => ({ ...p, mode: "single" as PresetMode })),
-  ];
+  // Return single-mode presets with the mode tag for display
+  return fileData.single.map(p => ({ ...p, mode: "single" as PresetMode }));
 }
 
 /**
- * Save a model preset into the mode-specific section of model-presets.json.
- * - mode is REQUIRED to determine which section to store in.
- *   Defaults to "multi" if not provided (backward compat).
+ * Save a model preset into model-presets.json.
+ * - mode is optional; single-agent is the only section.
  */
 export function saveModelPreset(name: string, description: string, models?: Record<string, string>, mode?: PresetMode): string {
   const presetName = name.toLowerCase().trim();
@@ -238,7 +245,7 @@ export function saveModelPreset(name: string, description: string, models?: Reco
     throw new Error(`Cannot overwrite built-in preset "${name}"`);
   }
 
-  const targetMode: PresetMode = mode || "multi";
+  const targetMode: PresetMode = presetSection(mode);
 
   let modelsToSave: Record<string, string> = models || {};
 
@@ -247,46 +254,21 @@ export function saveModelPreset(name: string, description: string, models?: Reco
     const activePreset = getActivePreset<any>(targetMode);
     if (activePreset?.models) {
       const m = activePreset.models;
-      if (targetMode === "multi") {
-        if (m.master?.model) {
-          modelsToSave.MODEL_MULTI_MASTER = `${m.master.providerProfileId}@${m.master.model}`;
-          if (m.master.supportsVision !== undefined) modelsToSave.MODEL_MULTI_MASTER_VISION = String(m.master.supportsVision);
-        }
-        if (m.superagent?.model) {
-          modelsToSave.MODEL_MULTI_SUPERAGENT = `${m.superagent.providerProfileId}@${m.superagent.model}`;
-          if (m.superagent.supportsVision !== undefined) modelsToSave.MODEL_MULTI_SUPERAGENT_VISION = String(m.superagent.supportsVision);
-        }
-        if (m.subagentDefault?.model) {
-          modelsToSave.MODEL_MULTI_SUBAGENT = `${m.subagentDefault.providerProfileId}@${m.subagentDefault.model}`;
-          if (m.subagentDefault.supportsVision !== undefined) modelsToSave.MODEL_MULTI_SUBAGENT_VISION = String(m.subagentDefault.supportsVision);
-        }
-        if (m.subagentDetails) {
-          for (const [type, cfg] of Object.entries(m.subagentDetails)) {
-            if (cfg && typeof cfg === "object" && "model" in cfg) {
-              const c = cfg as any;
-              const key = `MODEL_MULTI_SUBAGENT_${type.toUpperCase()}`;
-              modelsToSave[key] = `${c.providerProfileId}@${c.model}`;
-              if (c.supportsVision !== undefined) modelsToSave[`${key}_VISION`] = String(c.supportsVision);
-            }
-          }
-        }
-      } else {
-        if (m.superagent?.model) {
-          modelsToSave.MODEL_SINGLE_SUPERAGENT = `${m.superagent.providerProfileId}@${m.superagent.model}`;
-          if (m.superagent.supportsVision !== undefined) modelsToSave.MODEL_SINGLE_SUPERAGENT_VISION = String(m.superagent.supportsVision);
-        }
-        if (m.subagentDefault?.model) {
-          modelsToSave.MODEL_SINGLE_SUBAGENT = `${m.subagentDefault.providerProfileId}@${m.subagentDefault.model}`;
-          if (m.subagentDefault.supportsVision !== undefined) modelsToSave.MODEL_SINGLE_SUBAGENT_VISION = String(m.subagentDefault.supportsVision);
-        }
-        if (m.subagentDetails) {
-          for (const [type, cfg] of Object.entries(m.subagentDetails)) {
-            if (cfg && typeof cfg === "object" && "model" in cfg) {
-              const c = cfg as any;
-              const key = `MODEL_SINGLE_SUBAGENT_${type.toUpperCase()}`;
-              modelsToSave[key] = `${c.providerProfileId}@${c.model}`;
-              if (c.supportsVision !== undefined) modelsToSave[`${key}_VISION`] = String(c.supportsVision);
-            }
+      if (m.superagent?.model) {
+        modelsToSave.MODEL_SINGLE_SUPERAGENT = `${m.superagent.providerProfileId}@${m.superagent.model}`;
+        if (m.superagent.supportsVision !== undefined) modelsToSave.MODEL_SINGLE_SUPERAGENT_VISION = String(m.superagent.supportsVision);
+      }
+      if (m.subagentDefault?.model) {
+        modelsToSave.MODEL_SINGLE_SUBAGENT = `${m.subagentDefault.providerProfileId}@${m.subagentDefault.model}`;
+        if (m.subagentDefault.supportsVision !== undefined) modelsToSave.MODEL_SINGLE_SUBAGENT_VISION = String(m.subagentDefault.supportsVision);
+      }
+      if (m.subagentDetails) {
+        for (const [type, cfg] of Object.entries(m.subagentDetails)) {
+          if (cfg && typeof cfg === "object" && "model" in cfg) {
+            const c = cfg as any;
+            const key = `MODEL_SINGLE_SUBAGENT_${type.toUpperCase()}`;
+            modelsToSave[key] = `${c.providerProfileId}@${c.model}`;
+            if (c.supportsVision !== undefined) modelsToSave[`${key}_VISION`] = String(c.supportsVision);
           }
         }
       }
@@ -370,10 +352,6 @@ export function convertModelPresetToStructured(preset: ModelPreset, mode: Preset
     ...preset.models,
   };
 
-  if (mode === "multi") {
-    newPreset.master = parseModel(preset.models.MODEL_MULTI_MASTER || "", "MODEL_MULTI_MASTER");
-  }
-
   // Parse subagent-specific overrides
   for (const [key, val] of Object.entries(preset.models)) {
     if (key.startsWith("MODEL_MULTI_SUBAGENT_") || key.startsWith("MODEL_SINGLE_SUBAGENT_")) {
@@ -403,23 +381,20 @@ export function convertModelPresetToJSON(preset: ModelPreset, mode: PresetMode) 
 export function syncPresetsToModelConfig(): void {
   try {
     const fileData = readPresetsFile();
-    for (const mode of ["multi", "single"] as const) {
-      for (const preset of fileData[mode] || []) {
-        if (!preset || !preset.name) continue;
-        const jsonPreset = convertModelPresetToJSON(preset, mode);
-        savePreset(mode, jsonPreset);
-      }
+    for (const preset of fileData.single || []) {
+      if (!preset || !preset.name) continue;
+      const jsonPreset = convertModelPresetToJSON(preset, "single");
+      savePreset("single", jsonPreset);
     }
   } catch {}
 }
 
 /**
- * Apply a model preset by name from a specific mode section.
- * - mode is REQUIRED to know which section to search.
- *   Defaults to "multi" if not provided.
+ * Apply a model preset by name from the single-agent preset section.
+ * - mode is optional; only "single" exists since the multi-agent mode retired.
  */
 export function applyModelPreset(name: string, mode?: PresetMode, persist: boolean = false): void {
-  const targetMode: PresetMode = mode || "multi";
+  const targetMode: PresetMode = presetSection(mode);
   const fileData = readPresetsFile();
   const targetName = name.toLowerCase().trim();
 
@@ -453,7 +428,7 @@ export function applyModelPreset(name: string, mode?: PresetMode, persist: boole
   }
 
   // Switch active provider if model has a provider prefix
-  const mainModel = preset.models.MODEL_MULTI_MASTER || preset.models.MODEL_SINGLE_SUPERAGENT || "";
+  const mainModel = preset.models.MODEL_SINGLE_SUPERAGENT || preset.models.MODEL_MULTI_SUPERAGENT || "";
   if (mainModel) {
     const providerId = mainModel.includes("@") ? mainModel.split("@")[0].toLowerCase() : mainModel.includes(":") ? mainModel.split(":")[0].toLowerCase() : "";
     if (providerId) {
@@ -500,7 +475,7 @@ export function deleteModelPreset(name: string, mode?: PresetMode): string {
     throw new Error(`Cannot delete built-in preset "${name}"`);
   }
 
-  const targetMode: PresetMode = mode || "multi";
+  const targetMode: PresetMode = presetSection(mode);
   const fileData = readPresetsFile();
   const section = fileData[targetMode];
 
@@ -529,7 +504,7 @@ export function updateModelPreset(name: string, description: string, models?: Re
     throw new Error(`Cannot edit built-in preset "${name}"`);
   }
 
-  const targetMode: PresetMode = mode || "multi";
+  const targetMode: PresetMode = presetSection(mode);
   const fileData = readPresetsFile();
   const section = fileData[targetMode];
 

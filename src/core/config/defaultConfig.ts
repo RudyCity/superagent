@@ -49,28 +49,6 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     }
   ],
   presets: {
-    multi: [
-      {
-        id: "default-multi",
-        name: "Default Multi-Agent Setup",
-        description: "Standard configuration using Claude Sonnet and GPT-4o-mini",
-        models: {
-          master: {
-            providerProfileId: "default-anthropic",
-            model: "claude-3-5-sonnet-20241022",
-          },
-          superagent: {
-            providerProfileId: "default-anthropic",
-            model: "claude-3-5-sonnet-20241022",
-          },
-          subagentDefault: {
-            providerProfileId: "default-openai",
-            model: "gpt-4o-mini",
-          },
-          subagentDetails: {},
-        },
-      },
-    ],
     single: [
       {
         id: "default-single",
@@ -91,7 +69,6 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     ],
   },
   activePresetId: {
-    multi: "default-multi",
     single: "default-single",
   },
 };

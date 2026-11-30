@@ -1,14 +1,10 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+﻿import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { agentLocalStorage } from "../src/core/agent.js";
-import { superagentInstances } from "../src/core/tools/state.js";
-import { invokeSuperagentTool } from "../src/core/tools/superagentTools.js";
 import { saveSharedMemoryTool } from "../src/core/tools/sharedMemoryTools.js";
 import * as configModule from "../src/core/config.js";
 import * as rmemoryUtilModule from "../src/core/rmemoryUtil.js";
-import * as workspaceIsolationModule from "../src/core/workspaceIsolation.js";
 import * as execaModule from "execa";
 
 const mockUpdateAtomic = vi.fn().mockResolvedValue({ id: "1", updated_at: "now" });
@@ -20,7 +16,6 @@ const isolatedConfigDir = path.join(os.tmpdir(), `superagent-dag-test-${process.
 let originalConfigDir: string | undefined;
 
 beforeEach(() => {
-  superagentInstances.clear();
   vi.restoreAllMocks();
 
   vi.spyOn(execaModule, "execa").mockResolvedValue({ stdout: "" } as any);
@@ -47,15 +42,11 @@ beforeEach(() => {
     return !!settings.enableRmemory;
   });
 
-  vi.spyOn(workspaceIsolationModule, "ensureGitIgnore").mockImplementation(vi.fn());
-  vi.spyOn(workspaceIsolationModule, "pruneWorktrees").mockResolvedValue(undefined);
-
   mockUpdateAtomic.mockClear();
   mockDeleteAtomic.mockClear();
 });
 
 afterEach(() => {
-  superagentInstances.clear();
   if (originalConfigDir !== undefined) {
     process.env.SUPERAGENT_CONFIG_DIR = originalConfigDir;
   } else {
@@ -64,109 +55,6 @@ afterEach(() => {
   try {
     fs.rmSync(isolatedConfigDir, { recursive: true, force: true });
   } catch {}
-});
-
-describe("DAG Cycle Detection", () => {
-
-  it("should succeed if there are no dependency cycles", async () => {
-    // Parent agent state is approved
-    agentLocalStorage.run({ planState: "APPROVED", delegationDepth: 0 } as any, async () => {
-      // Spawn A
-      superagentInstances.set("agent-a", {
-        id: "agent-a",
-        role: "A",
-        branch: "branch-a",
-        task: "task a",
-        worktreePath: "/tmp/a",
-        agent: {},
-        status: "running",
-        logs: [],
-        dependsOn: [],
-      });
-
-      // Spawn B depending on A (should succeed)
-      const res = await invokeSuperagentTool.execute({
-        role: "B",
-        branch: "branch-b",
-        task: "task b",
-        mode: "patch",
-        dependsOn: ["A"],
-      }, process.cwd());
-
-      expect(res).not.toContain("Dependency cycle detected");
-    });
-  });
-
-  it("should fail if there is a direct cycle", async () => {
-    agentLocalStorage.run({ planState: "APPROVED", delegationDepth: 0 } as any, async () => {
-      // Spawn A depending on B
-      superagentInstances.set("agent-a", {
-        id: "agent-a",
-        role: "A",
-        branch: "branch-a",
-        task: "task a",
-        worktreePath: "/tmp/a",
-        agent: {},
-        status: "running",
-        logs: [],
-        dependsOn: ["B"],
-      });
-
-      // Spawn B depending on A (should fail due to cycle A -> B -> A)
-      const res = await invokeSuperagentTool.execute({
-        role: "B",
-        branch: "branch-b",
-        task: "task b",
-        mode: "patch",
-        dependsOn: ["A"],
-      }, process.cwd());
-
-      expect(res).toContain("Dependency cycle detected");
-      expect(res).toContain("B (branch-b) -> A (branch-a) -> B (branch-b)");
-    });
-  });
-
-  it("should fail if there is a complex cycle (A -> B -> C -> A)", async () => {
-    agentLocalStorage.run({ planState: "APPROVED", delegationDepth: 0 } as any, async () => {
-      // A depends on B
-      superagentInstances.set("agent-a", {
-        id: "agent-a",
-        role: "A",
-        branch: "branch-a",
-        task: "task a",
-        worktreePath: "/tmp/a",
-        agent: {},
-        status: "running",
-        logs: [],
-        dependsOn: ["B"],
-      });
-
-      // B depends on C
-      superagentInstances.set("agent-b", {
-        id: "agent-b",
-        role: "B",
-        branch: "branch-b",
-        task: "task b",
-        worktreePath: "/tmp/b",
-        agent: {},
-        status: "running",
-        logs: [],
-        dependsOn: ["C"],
-      });
-
-      // Spawn C depending on A (should fail due to cycle)
-      const res = await invokeSuperagentTool.execute({
-        role: "C",
-        branch: "branch-c",
-        task: "task c",
-        mode: "patch",
-        dependsOn: ["A"],
-      }, process.cwd());
-
-      expect(res).toContain("Dependency cycle detected");
-      expect(res).toContain("C (branch-c) -> A (branch-a) -> B (branch-b) -> C (branch-c)");
-    });
-  });
 });
 
 describe("Shared Memory Compaction", () => {

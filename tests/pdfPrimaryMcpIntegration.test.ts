@@ -12,7 +12,6 @@ import { MCP_TOOL_CLASSIFICATION, getToolAnnotations } from "../src/core/mcp/mcp
 import { WORKSPACE_SCOPED_MCP_TOOLS } from "../src/core/mcp/mcpWorkspacePolicy.js";
 import { setYoloMode } from "../src/core/permissions.js";
 import { PDF_MCP_TOOL_DEFS, PDF_MCP_TOOL_NAMES } from "../src/core/mcp/tools/pdfMcpTools.js";
-import { MASTER_AGENT_SYSTEM_PROMPT, SUPERAGENT_SYSTEM_PROMPT } from "../src/core/prompts.js";
 
 let dir: string;
 let original: Uint8Array;
@@ -70,15 +69,6 @@ describe("Primary SuperAgent MCP PDF integration", () => {
       expect(getProjectCapabilityForTool(entry.name)).toBe(write ? "write" : "read");
       expect(getToolAnnotations(entry.name)?.readOnlyHint).toBe(!write);
     }
-  });
-
-  it("includes capability-aware PDF workflow in Master and Superagent base prompts", () => {
-    expect(MASTER_AGENT_SYSTEM_PROMPT).toContain("PDF_WORKFLOW");
-    expect(MASTER_AGENT_SYSTEM_PROMPT).toContain("pdf_verify");
-    expect(MASTER_AGENT_SYSTEM_PROMPT).toContain("pdf_sign");
-    expect(MASTER_AGENT_SYSTEM_PROMPT).toContain("pdf_edit_vector_exact");
-    expect(SUPERAGENT_SYSTEM_PROMPT("coder", "feature/pdf", dir)).toContain("pdf_redact_raster");
-    expect(SUPERAGENT_SYSTEM_PROMPT("coder", "feature/pdf", dir)).toContain("describe_tool");
   });
 
   it("lists read-only tools and blocks mutation for OAuth read-only token", async () => {

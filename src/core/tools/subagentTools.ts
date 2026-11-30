@@ -415,7 +415,7 @@ export const invokeSubagentTool: Tool = {
             taskFilePath,
             planFilePath: parentAgent.getPlanFilePath ? parentAgent.getPlanFilePath() : undefined,
             cwd,
-            tier: "superagent",
+            tier: "single",
           });
           if (block.text) snippetParts.push(block.text.trim());
         }
@@ -638,9 +638,6 @@ export const invokeSubagentTool: Tool = {
     agentInstance.subagentType = typeName;
     // Inherit approved plan state so subagent's internal blocking gates don't falsely activate
     agentInstance.planState = "APPROVED";
-    if (parentAgent) {
-      agentInstance.isMultiAgent = parentAgent.isMultiAgent;
-    }
 
     const instance: SubagentInstance = {
       id: subagentId,
@@ -1058,9 +1055,6 @@ export const sendMessageTool: Tool = {
       agentInstance.delegationDepth = parentDepth + 1;
       agentInstance.tier = "subagent";
       agentInstance.subagentType = typeName;
-      if (parentAgent) {
-        agentInstance.isMultiAgent = parentAgent.isMultiAgent;
-      }
 
       // Load history
       if (historyFilePath) {
@@ -1350,7 +1344,7 @@ async function runSubagentPromptOptimization(
     const traces = await collectAgentTraces(agentInstance);
     if (traces.length > 0) {
       const { getModelInstanceForTier } = await import("../config.js");
-      const model = getModelInstanceForTier("master", 0);
+      const model = getModelInstanceForTier("single", 0, undefined, true);
       const { PromptOptimizer } = await import("../agent/promptOptimizer.js");
       const optimizer = new PromptOptimizer(model);
       await optimizer.optimizePrompt(typeName, baseSystemPrompt, goal, traces);

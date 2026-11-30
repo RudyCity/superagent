@@ -8,7 +8,7 @@ import { Agent } from "./core/agent.js";
 import type { AgentEvent } from "./core/agent.js";
 import { getConfig, getSettings, getConfiguredProviders, addTrustedDirectory, ensureDirectoryTrusted, getPresets, getActivePresetId, setActivePresetId, updateSettings, listHistorySessions, getTrustedDirectories, closeHistoryDb, generateSessionId, purgeEmptySessions, getPackageRootDir, getInstalledSkills, getSuperAgentVersion, getRootConfigDir } from "./core/config.js";
 import { readChecklistTasks, ReadChecklistResult } from "./core/taskChecklist.js";
-import { subagentInstances, superagentInstances, backgroundTasks, scheduledJobs, registerMasterAgent, subscribeToActiveOutput, subscribeToSubagents, subscribeToSuperagents, registerQuestionHandler } from "./core/tools/state.js";
+import { subagentInstances, backgroundTasks, scheduledJobs, subscribeToActiveOutput, subscribeToSubagents, registerQuestionHandler } from "./core/tools/state.js";
 import { evaluateCoreDrain } from "./core/runtime/coreDrainInspection.js";
 import { setBrowserControlHandler } from "./core/tools/otherTools.js";
 import { getBrowserMacros, saveBrowserMacro, deleteBrowserMacro } from "./core/config/browserMacros.js";
@@ -60,7 +60,7 @@ export type ClientMode = "chrome-extension" | "tline";
 interface AgentSession {
   agent: Agent;
   workspace: string;
-  mode: "single" | "multi";
+  mode: "single";
   clientMode: ClientMode;
   sessionId: string;
   isCliSession: boolean;
@@ -91,7 +91,7 @@ export function resolveClientMode(
 
 async function createAgentForMode(
   targetWorkspace: string,
-  targetMode: "single" | "multi",
+  targetMode: "single",
   targetClientMode: ClientMode
 ): Promise<Agent> {
   let customSystemPrompt: string | undefined = undefined;
@@ -110,20 +110,13 @@ async function createAgentForMode(
     // extension-dependent browser tools -- the extension is not guaranteed
     // present here. control_chrome_cdp remains as the extension-free path.
     const { filterExtensionChatTools } = await import("./core/tools/toolsets.js");
-    if (targetMode === "multi") {
-      const { MASTER_AGENT_SYSTEM_PROMPT } = await import("./core/prompts.js");
-      const { masterToolset } = await import("./core/tools/toolsets.js");
-      customSystemPrompt = MASTER_AGENT_SYSTEM_PROMPT;
-      customTools = filterExtensionChatTools(masterToolset);
-    } else {
-      const { superagentToolset } = await import("./core/tools/toolsets.js");
-      customSystemPrompt = undefined;
-      customTools = filterExtensionChatTools(superagentToolset);
-    }
+    const { superagentToolset } = await import("./core/tools/toolsets.js");
+    customSystemPrompt = undefined;
+    customTools = filterExtensionChatTools(superagentToolset);
   }
 
   // Delegate is a single-agent capability, not a Master orchestration tool.
-  if (targetMode === "single" && customTools) {
+  if (customTools) {
     const { delegateToolset } = await import("./core/tools/toolsets.js");
     customTools = [...customTools, ...delegateToolset];
   }
@@ -146,13 +139,7 @@ async function createAgentForMode(
     targetWorkspace
   );
 
-  if (targetMode === "multi") {
-    agent.tier = "master";
-    agent.isMultiAgent = true;
-    registerMasterAgent(agent);
-  } else {
-    agent.tier = "single";
-  }
+  agent.tier = "single";
 
   return agent;
 }
@@ -276,7 +263,7 @@ export function resolveWorkspacePath(req: http.IncomingMessage): string | null {
   return session ? session.workspace : lastActiveWorkspace;
 }
 
-export function registerCliAgent(agent: Agent, workspace: string, mode: "single" | "multi", clientMode: ClientMode = "tline") {
+export function registerCliAgent(agent: Agent, workspace: string, mode: "single", clientMode: ClientMode = "tline") {
   const targetWorkspace = (workspace.startsWith("ssh:") || workspace.startsWith("ssh://") || workspace.startsWith("chain:"))
     ? workspace
     : path.resolve(workspace);
@@ -615,43 +602,6 @@ subscribeToSubagents(() => {
   });
 });
 
-subscribeToSuperagents(() => {
-  const activeList = Array.from(superagentInstances.values());
-  activeList.forEach((inst) => {
-    if (inst.status === "completed" && inst.result && !(inst as any).notified) {
-      (inst as any).notified = true;
-      const msg = `⚡ [SUPERAGENT NOTIFICATION]: Superagent ${inst.id} (${inst.role}) has completed!\nReport Summary:\n${inst.result}`;
-      
-      // Scoped delivery takes place in the session loop below.
-
-      for (const session of activeSessions.values()) {
-        const isMatch = inst.parentAgent
-          ? session.agent === inst.parentAgent
-          : path.resolve(session.workspace) === path.resolve(inst.agent.workingDirectory);
-        if (!isMatch) continue;
-        broadcastEvent({
-          type: "agent_event",
-          event: { type: "system", content: msg },
-          sessionId: session.sessionId, workspace: session.workspace,
-        });
-        if (!session.agent.isAgentRunning()) {
-          broadcastEvent({
-            type: "agent_event",
-            event: { type: "text", content: `\n[SYSTEM TRIGGER] ${msg}\n` },
-            sessionId: session.sessionId, workspace: session.workspace,
-          });
-          session.agent.sendMessage(msg).catch(err => {
-            broadcastEvent({
-              type: "error", message: err.message || String(err),
-              sessionId: session.sessionId, workspace: session.workspace,
-            });
-          });
-        }
-      }
-    }
-  });
-});
-
 function getPromptOwner(ownerAgent?: Agent): { sessionId?: string; workspace: string } {
   if (ownerAgent) {
     for (const session of activeSessions.values()) {
@@ -964,7 +914,7 @@ export async function runServer(port: number, silent = false, defaultClientMode:
             pendingPrompts: pendingPermissions.size + pendingQuestions.size + pendingBrowserControls.size,
             backgroundTasks: [...backgroundTasks.values()].filter(t => !t.hasExited).length,
             // Conservative: even completed instance records can own references.
-            agents: subagentInstances.size + superagentInstances.size,
+            agents: subagentInstances.size,
             cliBridgeSessions: listSessions().filter(t => t.status !== "exited" && t.status !== "errored").length,
             detachedCliBridgeSessions: listDetachedSessions().length,
             scheduledJobs: scheduledJobs.size,

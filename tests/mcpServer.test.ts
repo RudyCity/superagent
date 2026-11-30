@@ -682,7 +682,7 @@ describe("Superagent Complete 3-Pillar MCP Server Suite (tool registry, resource
       params: { name: "superagent_get_plan_and_tasks", arguments: { superagentId: "non-existent-agent" } },
     });
     expect(resNotFound.isError).toBe(true);
-    expect(resNotFound.content[0].text).toContain("No active or registered worktree found");
+    expect(resNotFound.content[0].text).toContain("No active agent instance found");
 
     // 4. Update tasks via superagentId
     const resUpdate = await callHandler({
@@ -709,7 +709,7 @@ describe("Superagent Complete 3-Pillar MCP Server Suite (tool registry, resource
       },
     });
     expect(resUpdateNotFound.isError).toBe(true);
-    expect(resUpdateNotFound.content[0].text).toContain("was not found in active instances or worktree registry");
+    expect(resUpdateNotFound.content[0].text).toContain("was not found. Pass 'workspace' explicitly");
   });
 
   it("superagent_spawn_subagent is disabled and rejected on MCP server", async () => {

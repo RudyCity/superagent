@@ -6,23 +6,20 @@ This document details the filesystem layout, runtime configuration, build pipeli
 
 ## 1. Filesystem & Storage Topology (`~/.superagent-r/`)
 
-Superagent isolates all user state, models, logs, worktrees, and databases in the user's home directory under `~/.superagent-r/`.
+Superagent isolates all user state, models, logs, and databases in the user's home directory under `~/.superagent-r/`.
 
 ```text
 ~/.superagent-r/
 ├── history.db                     # SQLite database (single source of truth for all sessions & messages)
 ├── history.db-wal                 # SQLite Write-Ahead Log
 ├── history.db-shm                 # SQLite shared memory index
-├── model-config.json              # Provider credentials, tier assignments, and system settings
+├── model-config.json              # Provider credentials, preset models, and system settings
 ├── superagent.log                 # Rolling process execution log
 ├── terminal-presets.json          # User-defined terminal execution shortcuts
-├── worktrees/                     # Git worktrees allocated for Superagents
-│   ├── auth-jwt/                  # Worktree directory for feature/auth-jwt branch
-│   └── ui-dark-theme/             # Worktree directory for feature/ui-dark-theme branch
 └── history/                       # Session workspace artifact directories
-    └── multi/
+    └── single/
         └── sess_1740000000000/
-            ├── plan.md            # Master Agent implementation plan
+            ├── plan.md            # Implementation plan
             ├── task.md            # Bite-sized task breakdown
             └── walkthrough.md     # Verification walkthrough summary
 ```
@@ -65,9 +62,11 @@ bun run verify:all
 2. **SQLite Transcript Storage**:
    - Transcripts must only be loaded via `loadSessionFromDb()` and saved via `saveSessionToDb()` in `src/core/storage/historyDb.ts`.
    - Never write conversation transcripts into `.json` session placeholder files.
-3. **Worktree Directory Management**:
-   - Worktree paths are automatically managed under `~/.superagent-r/worktrees/`.
-   - Stale worktrees are automatically pruned via `gitWorktreeTool(action: "prune")`.
+3. **Worktree Management (Explicit, Not Automatic)**:
+   - Sessions do not receive an automatically provisioned git worktree; the agent works in the session working directory.
+   - The `git_worktree` tool remains available for explicit isolation requests (`list`, `add`, `remove`, `prune`).
+   - CLI-Bridge delegate jobs that request `worktree: true` use isolated worktrees under `<repo>/.worktrees/` (`src/core/tools/cliBridgeWorktreeManager.ts`).
+   - The per-Superagent worktree lifecycle and `worktree-registry.json` are retired; see [the 2026-11-30 retirement record](../archive/2026-11-30-multi-3tier-retirement.md).
 
 ---
 
@@ -81,7 +80,7 @@ Superagent writes two different logs. Confusing them is what makes an operator l
 | `~/.superagent-r/superagent-server.log` | Core / server host | `src/core/utils/runtimeLog.ts` | SuperAgent Tray → Logs (source `server`), operators |
 
 - **Log File**: `~/.superagent-r/superagent.log`
-- Log format: ISO timestamp, process ID, execution tier (`[MASTER]`, `[SUPERAGENT]`, `[SUBAGENT]`), message severity, and payload.
+- Log format: ISO timestamp, process ID, message severity, and payload.
 - Error events are captured with full stack traces and sanitized before rendering user-facing error boxes.
 
 ### Runtime log contract: file first, terminal only on request

@@ -21,46 +21,30 @@ function formatModelWithProvider(tier: any, config: any): string {
   return tier.model;
 }
 
-function getActiveModelInfo(isMulti: boolean) {
-  const mode = isMulti ? "multi" : "single";
-  const preset = getActivePreset<any>(mode);
+function getActiveModelInfo() {
+  const preset = getActivePreset<any>("single");
   const config = loadModelConfig();
   const models = preset.models;
 
-  if (isMulti) {
-    return {
-      master: formatModelWithProvider(models.master, config),
-      superagent: formatModelWithProvider(models.superagent, config),
-      subagentDefault: formatModelWithProvider(models.subagentDefault, config),
-      subagentDetails: models.subagentDetails || {},
-    };
-  } else {
-    return {
-      superagent: formatModelWithProvider(models.superagent, config),
-      subagentDefault: formatModelWithProvider(models.subagentDefault, config),
-      subagentDetails: models.subagentDetails || {},
-    };
-  }
+  return {
+    superagent: formatModelWithProvider(models.superagent, config),
+    subagentDefault: formatModelWithProvider(models.subagentDefault, config),
+    subagentDetails: models.subagentDetails || {},
+  };
 }
 
-function formatModelList(info: ReturnType<typeof getActiveModelInfo>, isMulti: boolean): string {
+function formatModelList(info: ReturnType<typeof getActiveModelInfo>): string {
   let list = "";
-  if (isMulti) {
-    list += `  Master Agent (depth 0): ${info.master}\n`;
-    list += `  Superagent (depth 1): ${info.superagent}\n`;
-    list += `  Subagent (depth 2): ${info.subagentDefault}`;
-  } else {
-    const singleAgent = info.superagent === "(use default)" ? getEffectiveMasterModel("single") : info.superagent;
-    const singleTierCfg = getTierModelConfig("single", "superagent");
-    const visionTag = singleTierCfg?.supportsVision === true
-      ? " [👁 Vision: ON]"
-      : singleTierCfg?.supportsVision === false
-      ? " [Vision: OFF]"
-      : "";
-    list += `  Single Agent: ${singleAgent}${visionTag}`;
-    if (info.subagentDefault !== "(use default)") {
-      list += `\n  Subagent (depth 2): ${info.subagentDefault}`;
-    }
+  const singleAgent = info.superagent === "(use default)" ? getEffectiveMasterModel("single") : info.superagent;
+  const singleTierCfg = getTierModelConfig("single", "superagent");
+  const visionTag = singleTierCfg?.supportsVision === true
+    ? " [👁 Vision: ON]"
+    : singleTierCfg?.supportsVision === false
+    ? " [Vision: OFF]"
+    : "";
+  list += `  Single Agent: ${singleAgent}${visionTag}`;
+  if (info.subagentDefault !== "(use default)") {
+    list += `\n  Subagent Default: ${info.subagentDefault}`;
   }
   for (const [name, cfg] of Object.entries(info.subagentDetails)) {
     if (cfg && typeof cfg === "object" && "model" in cfg) {
@@ -94,18 +78,17 @@ export const modelCommand: SlashCommand = {
           if (parts.length === 1 || (parts.length === 2 && parts[1].toLowerCase() === "help")) {
             ctx.addLine({
               type: "system",
-              content: `Model Preset Commands (mode-aware):\n` +
-                       `  /model preset list                      - List presets for current mode\n` +
-                       `  /model preset save <name> [description]  - Save & apply preset for current mode\n` +
-                       `  /model preset <name> [--save]            - Load/apply preset for current mode (append --save to persist globally)`,
+              content: `Model Preset Commands:\n` +
+                       `  /model preset list                      - List presets\n` +
+                       `  /model preset save <name> [description]  - Save & apply preset\n` +
+                       `  /model preset <name> [--save]            - Load/apply preset (append --save to persist globally)`,
               timestamp: now,
             });
             return;
           }
           const subAction = parts[1].toLowerCase();
-          const isMulti = ctx.agent?.isMultiAgent ?? false;
-          const presetMode: PresetMode = isMulti ? "multi" : "single";
-          const modeLabel = isMulti ? "Multi-Agent" : "Single-Agent";
+          const presetMode: PresetMode = "single";
+          const modeLabel = "Single-Agent";
 
           if (subAction === "list") {
             const presets = getModelPresets(presetMode);
@@ -129,7 +112,7 @@ export const modelCommand: SlashCommand = {
 
             // Auto-apply after save
             applyModelPreset(presetName, presetMode, true);
-            const info = getActiveModelInfo(isMulti);
+            const info = getActiveModelInfo();
             const nextModel = getEffectiveMasterModel(presetMode) || getDefaultModel();
             const limit = getContextWindowLimit(nextModel);
 
@@ -145,14 +128,14 @@ export const modelCommand: SlashCommand = {
 
             ctx.addLine({
               type: "system",
-              content: `Model preset "${presetName}" saved & applied successfully! [${modeLabel}]\nUpdated Models:\n${formatModelList(info, isMulti)}`,
+              content: `Model preset "${presetName}" saved & applied successfully! [${modeLabel}]\nUpdated Models:\n${formatModelList(info)}`,
               timestamp: now,
             });
             return;
           } else {
             const presetName = parts.slice(1).join(" ");
             applyModelPreset(presetName, presetMode, persist);
-            const info = getActiveModelInfo(isMulti);
+            const info = getActiveModelInfo();
             const nextModel = getEffectiveMasterModel(presetMode) || getDefaultModel();
             const limit = getContextWindowLimit(nextModel);
 
@@ -168,7 +151,7 @@ export const modelCommand: SlashCommand = {
 
             ctx.addLine({
               type: "system",
-              content: `Model preset "${presetName}" applied successfully!\nUpdated Models:\n${formatModelList(info, isMulti)}`,
+              content: `Model preset "${presetName}" applied successfully!\nUpdated Models:\n${formatModelList(info)}`,
               timestamp: now,
             });
             return;
@@ -191,40 +174,25 @@ export const modelCommand: SlashCommand = {
           modelName = args;
         }
 
-        const isMulti = ctx.agent?.isMultiAgent ?? false;
-        const mode = isMulti ? "multi" : "single";
+        const mode = "single";
         const preset = getActivePreset<any>(mode);
         let targetLabel = "";
         
         if (!tierArg) {
-          if (isMulti) {
-            preset.models.master = { ...preset.models.master, model: modelName };
-            preset.models.superagent = { ...preset.models.superagent, model: modelName };
-            preset.models.subagentDefault = { ...preset.models.subagentDefault, model: modelName };
-            if (!preset.models.subagentDetails) preset.models.subagentDetails = {};
-            for (const key of Object.keys(preset.models.subagentDetails)) {
-              preset.models.subagentDetails[key] = { ...preset.models.subagentDetails[key], model: modelName };
-            }
-            targetLabel = "All Tiers (Overwrite All)";
-          } else {
-            preset.models.superagent = { ...preset.models.superagent, model: modelName };
-            targetLabel = "Single Agent Model";
-          }
+          preset.models.superagent = { ...preset.models.superagent, model: modelName };
+          targetLabel = "Single Agent Model";
         } else {
           const key = tierArg.toLowerCase();
           if (key === "master" || key === "depth0" || key === "dept0") {
-            if (isMulti) {
-              preset.models.master = { ...preset.models.master, model: modelName };
-            } else {
-              preset.models.superagent = { ...preset.models.superagent, model: modelName };
-            }
-            targetLabel = isMulti ? "Master Agent (depth 0) Model" : "Single Agent Model";
+            // Legacy "master" target now maps to the single agent's model.
+            preset.models.superagent = { ...preset.models.superagent, model: modelName };
+            targetLabel = "Single Agent Model";
           } else if (key === "superagent" || key === "depth1" || key === "dept1") {
             preset.models.superagent = { ...preset.models.superagent, model: modelName };
-            targetLabel = "Superagent (depth 1) Model";
+            targetLabel = "Single Agent Model";
           } else if (key === "subagent" || key === "depth2" || key === "dept2") {
             preset.models.subagentDefault = { ...preset.models.subagentDefault, model: modelName };
-            targetLabel = "Subagent (depth 2) Model";
+            targetLabel = "Subagent Default Model";
           } else {
             const type = key.replace(/^subagent-/, "");
             if (!preset.models.subagentDetails) preset.models.subagentDetails = {};
@@ -245,8 +213,8 @@ export const modelCommand: SlashCommand = {
           ctx.setContextLimit(limit);
         }
         if (ctx.setActiveModel) {
-          const info = getActiveModelInfo(isMulti);
-          const nextModel = (isMulti ? info.master : info.superagent) || "gpt-4o";
+          const info = getActiveModelInfo();
+          const nextModel = info.superagent || "gpt-4o";
           ctx.setActiveModel(nextModel);
         }
 
@@ -257,10 +225,10 @@ export const modelCommand: SlashCommand = {
           cm.setThreshold(limit);
         }
 
-        const info = getActiveModelInfo(isMulti);
+        const info = getActiveModelInfo();
         ctx.addLine({
           type: "system",
-          content: `${targetLabel} changed to: ${modelName}\nContext limit: ${limit.toLocaleString()} tokens\n\nUpdated Models:\n${formatModelList(info, isMulti)}`,
+          content: `${targetLabel} changed to: ${modelName}\nContext limit: ${limit.toLocaleString()} tokens\n\nUpdated Models:\n${formatModelList(info)}`,
           timestamp: now,
         });
 
@@ -284,9 +252,8 @@ export const modelCommand: SlashCommand = {
         });
       }
     } else {
-      const isMulti = ctx.agent?.isMultiAgent ?? false;
-      const info = getActiveModelInfo(isMulti);
-      let content = `Current Models:\n${formatModelList(info, isMulti)}`;
+      const info = getActiveModelInfo();
+      let content = `Current Models:\n${formatModelList(info)}`;
 
       ctx.addLine({
         type: "system",
@@ -295,33 +262,23 @@ export const modelCommand: SlashCommand = {
       });
 
       if (ctx.setActiveWizard) {
-        const modeLabelMenu = isMulti ? "Multi-Agent" : "Single-Agent";
+        const modeLabelMenu = "Single-Agent";
         ctx.setActiveWizard({
           type: "model",
           step: 1,
           data: {},
         });
         ctx.setWizardOptions?.(
-          isMulti
-            ? [
-                `1. Load/Apply Model Preset [${modeLabelMenu}]`,
-                `2. List Model Presets [${modeLabelMenu}]`,
-                `3. Create Model Preset [${modeLabelMenu}]`,
-                `4. Edit Model Preset [${modeLabelMenu}]`,
-                `5. Delete Model Preset [${modeLabelMenu}]`,
-                `6. Configure Agent Tier Models`,
-                "< Back"
-              ]
-            : [
-                `1. Load/Apply Model Preset [${modeLabelMenu}]`,
-                `2. List Model Presets [${modeLabelMenu}]`,
-                `3. Create Model Preset [${modeLabelMenu}]`,
-                `4. Edit Model Preset [${modeLabelMenu}]`,
-                `5. Delete Model Preset [${modeLabelMenu}]`,
-                `6. Configure Single Agent Model`,
-                `7. Configure Subagent Models`,
-                "< Back"
-              ]
+          [
+            `1. Load/Apply Model Preset [${modeLabelMenu}]`,
+            `2. List Model Presets [${modeLabelMenu}]`,
+            `3. Create Model Preset [${modeLabelMenu}]`,
+            `4. Edit Model Preset [${modeLabelMenu}]`,
+            `5. Delete Model Preset [${modeLabelMenu}]`,
+            `6. Configure Single Agent Model`,
+            `7. Configure Subagent Models`,
+            "< Back"
+          ]
         );
         ctx.setWizardSelectedIndex?.(0);
       }

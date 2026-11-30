@@ -55,7 +55,6 @@ describe("Windows Subprocess Console Splash Elimination — Regression & Soak Su
       "src/core/tools/cliBridgeAcceptance.ts",
       "src/core/tools/cliBridgeWorktreeManager.ts",
       "src/core/agent/GitUtils.ts",
-      "src/core/workspaceIsolation.ts",
     ];
 
     for (const relPath of p0Files) {

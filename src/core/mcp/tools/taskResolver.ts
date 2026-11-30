@@ -13,7 +13,6 @@ import {
   getProcessActivity,
   isTaskInWorkspace,
 } from "../../tools/state.js";
-import { loadRegistry } from "../../tools/superagentRegistry.js";
 import { loadActiveProcesses } from "../processJournal.js";
 import { callServerApi } from "./processTools.js";
 import { getRootConfigDir } from "../../config/paths.js";
@@ -230,20 +229,7 @@ export async function resolveInstanceCurrentTask(
     let branch = superagent?.branch;
     let status = superagent?.status;
 
-    // 1b. Registered worktree (worktree-registry.json)
-    if (!superagent) {
-      const registry = loadRegistry();
-      const entry = registry.find((r) => r.id === rawId || r.name === rawId);
-      if (entry) {
-        worktreePath = entry.worktreePath;
-        role = entry.role;
-        branch = entry.branch;
-        status = entry.status;
-        historyFilePath = entry.historyFilePath;
-        taskFilePathCandidate = entry.taskFilePath;
-        goal = entry.task;
-      }
-    }
+    // 1b. Subagent or process fallbacks below.
 
     // 1c. Process Journal active superagents lookup across processes
     const processes = loadActiveProcesses();

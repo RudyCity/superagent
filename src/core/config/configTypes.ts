@@ -14,13 +14,6 @@ export interface TierModelConfig {
   supportsVision?: boolean;
 }
 
-export interface PresetModelsMulti {
-  master: TierModelConfig;
-  superagent: TierModelConfig;
-  subagentDefault: TierModelConfig;
-  subagentDetails: Record<string, TierModelConfig>;
-}
-
 export interface PresetModelsSingle {
   superagent: TierModelConfig;
   subagentDefault: TierModelConfig;
@@ -75,9 +68,11 @@ export interface SystemSettings {
   /** Log level for prompt logging: off | metadata (no messages) | full (all content) */
   promptLogLevel?: "off" | "metadata" | "full";
   /**
-   * Force single-agent mode (suppress Master/Superagent/Subagent
-   * orchestration). Previously stored in `process.env.SINGLE_AGENT_MODE`
-   * — migrated to JSON config in v1.5.0 (audit finding H4).
+   * Legacy single-agent suppression flag. Retiring the multi-agent mode made
+   * this setting meaningless: single-agent is now the only execution mode.
+   * It is still declared so existing `~/.superagent-r/model-config.json`
+   * files that contain the key keep loading without schema warnings.
+   * @deprecated no longer read; single-agent is always active.
    */
   singleAgentMode?: boolean;
   /** Offline Piper TTS binary path for Superagent Studio voiceover */
@@ -123,14 +118,23 @@ export interface HttpMcpServerConfig extends McpServerConfigBase {
 
 export type McpServerConfig = StdioMcpServerConfig | HttpMcpServerConfig;
 
+/**
+ * Root model-config.json document.
+ *
+ * BACKWARD COMPATIBILITY: the multi-agent execution mode was retired, so the
+ * in-memory shape only carries the `single` preset section and a single active
+ * preset id. Existing config files still contain legacy `presets.multi` and
+ * `activePresetId.multi` keys (and possibly a string-shaped `activePresetId`).
+ * Those legacy keys are accepted-but-ignored by configSchema.loadModelConfig,
+ * so old configs keep loading without throwing; new writes only emit the
+ * `single` section.
+ */
 export interface GlobalModelConfig {
   providers: ProviderProfile[];
   presets: {
-    multi: JSONModelPreset<PresetModelsMulti>[];
     single: JSONModelPreset<PresetModelsSingle>[];
   };
   activePresetId: {
-    multi: string;
     single: string;
   };
   settings?: SystemSettings;

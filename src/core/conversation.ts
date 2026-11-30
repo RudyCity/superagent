@@ -2,9 +2,7 @@ import fs from "fs/promises";
 import fsSync from "fs";
 import path from "path";
 import {
-  superagentInstances,
   subagentInstances,
-  notifySuperagentsChanged,
   notifySubagentsChanged,
   historicalSuperagentTokens,
   setHistoricalSuperagentTokens,
@@ -179,14 +177,6 @@ export class Conversation {
       displayName = folderPathName;
     }
 
-    const serializedSuperagents = Array.from(superagentInstances.values()).map(inst => {
-      const { agent, ...rest } = inst;
-      return {
-        ...rest,
-        historyFilePath: inst.historyFilePath || (agent && typeof agent.getCurrentHistoryFilePath === "function" ? agent.getCurrentHistoryFilePath() : undefined)
-      };
-    });
-
     const serializedSubagents = Array.from(subagentInstances.values()).map(inst => {
       const { agent, ...rest } = inst;
       return {
@@ -201,13 +191,10 @@ export class Conversation {
 
     let activePreset: any = undefined;
     try {
-      const isMulti = process.argv.includes("--multi") || process.env.SUPERAGENT_MULTI === "true";
-      const mode = isMulti ? "multi" : "single";
-      activePreset = getActivePreset(mode);
+      activePreset = getActivePreset("single");
     } catch {}
 
     const extraData = {
-      superagents: serializedSuperagents,
       subagents: serializedSubagents,
       historicalSuperagentTokens,
       masterPromptTokens,
@@ -305,14 +292,6 @@ export class Conversation {
       displayName = folderPathName;
     }
 
-    const serializedSuperagents = Array.from(superagentInstances.values()).map(inst => {
-      const { agent, ...rest } = inst;
-      return {
-        ...rest,
-        historyFilePath: inst.historyFilePath || (agent && typeof agent.getCurrentHistoryFilePath === "function" ? agent.getCurrentHistoryFilePath() : undefined)
-      };
-    });
-
     const serializedSubagents = Array.from(subagentInstances.values()).map(inst => {
       const { agent, ...rest } = inst;
       return {
@@ -327,13 +306,10 @@ export class Conversation {
 
     let activePreset: any = undefined;
     try {
-      const isMulti = process.argv.includes("--multi") || process.env.SUPERAGENT_MULTI === "true";
-      const mode = isMulti ? "multi" : "single";
-      activePreset = getActivePreset(mode);
+      activePreset = getActivePreset("single");
     } catch {}
 
     const extraData = {
-      superagents: serializedSuperagents,
       subagents: serializedSubagents,
       historicalSuperagentTokens,
       masterPromptTokens,
@@ -409,9 +385,7 @@ export class Conversation {
         if (dbResult.session.activePreset) {
           try {
             const preset = JSON.parse(dbResult.session.activePreset);
-            const isMulti = process.argv.includes("--multi") || process.env.SUPERAGENT_MULTI === "true";
-            const mode = isMulti ? "multi" : "single";
-            saveSessionPreset(mode, preset);
+            saveSessionPreset("single", preset);
           } catch {}
         }
         if (dbResult.session.extraData) {
@@ -421,30 +395,10 @@ export class Conversation {
             setHistoricalSuperagentTokens(extra.historicalSuperagentTokens || 0);
             setMasterTokens(extra.masterPromptTokens || 0, extra.masterCompletionTokens || 0);
             setLastMasterPromptTokens(extra.lastMasterPromptTokens || 0);
-            if (Array.isArray(extra.superagents)) {
-              superagentInstances.clear();
-              for (const s of extra.superagents) {
-                let status = s.status;
-                let result = s.result;
-                const logs = [...(s.logs || [])];
-                if (status === "running") {
-                  status = "paused";
-                  result = "[Paused by session exit]";
-                  logs.push("\n[SYSTEM: Resumed session, marked as paused]\n");
-                }
-                superagentInstances.set(s.id, {
-                  ...s,
-                  status,
-                  result,
-                  logs,
-                  agent: {
-                    abort: () => {},
-                    getCurrentHistoryFilePath: () => s.historyFilePath || "",
-                  }
-                });
-              }
-              notifySuperagentsChanged();
-            }
+            // Legacy `extra.superagents` entries are ignored: the 3-tier
+            // multi-agent orchestration was retired. Old sessions still load
+            // (their transcript is intact), they simply carry no restorable
+            // superagent state.
             if (Array.isArray(extra.subagents)) {
               subagentInstances.clear();
               for (const s of extra.subagents) {

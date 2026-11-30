@@ -61,20 +61,18 @@ describe("Model Presets", () => {
         { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" }
       ],
       presets: {
-        multi: [{
-          id: "test-multi",
-          name: "Test Multi",
+        single: [{
+          id: "test-single",
+          name: "Test Single",
           description: "Test",
           models: {
-            master: { providerProfileId: "openai", model: "gpt-4-test-master" },
             superagent: { providerProfileId: "openai", model: "gpt-4-test-super" },
             subagentDefault: { providerProfileId: "openai", model: "gpt-4-test-sub" },
             subagentDetails: {}
           }
-        }],
-        single: []
+        }]
       },
-      activePresetId: { multi: "test-multi", single: "" }
+      activePresetId: { single: "test-single" }
     };
     fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
     clearModelConfigCache();
@@ -87,8 +85,8 @@ describe("Model Presets", () => {
     const myPreset = presets.find(p => p.name === "my-cool-preset");
     expect(myPreset).toBeDefined();
     expect(myPreset?.description).toBe("A custom testing preset");
-    expect(myPreset?.models.MODEL_MULTI_MASTER).toContain("gpt-4-test-master");
-    expect(myPreset?.models.MODEL_MULTI_SUPERAGENT).toContain("gpt-4-test-super");
+    expect(myPreset?.models.MODEL_SINGLE_SUPERAGENT).toContain("gpt-4-test-super");
+    expect(myPreset?.models.MODEL_SINGLE_SUBAGENT).toContain("gpt-4-test-sub");
   });
 
   it("should apply a model preset to JSON config", () => {
@@ -99,27 +97,25 @@ describe("Model Presets", () => {
         { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" }
       ],
       presets: {
-        multi: [{
-          id: "test-multi",
-          name: "Test Multi",
+        single: [{
+          id: "test-single",
+          name: "Test Single",
           description: "Test",
           models: {
-            master: { providerProfileId: "openai", model: "gpt-4o" },
             superagent: { providerProfileId: "openai", model: "gpt-4o" },
             subagentDefault: { providerProfileId: "openai", model: "gpt-4o" },
             subagentDetails: {}
           }
-        }],
-        single: []
+        }]
       },
-      activePresetId: { multi: "test-multi", single: "" }
+      activePresetId: { single: "test-single" }
     };
     fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
     clearModelConfigCache();
 
     saveModelPreset("openai-full", "OpenAI stack", {
-      MODEL_MULTI_MASTER: "openai:gpt-4o",
-      MODEL_MULTI_SUBAGENT: "openai:gpt-4o-mini",
+      MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o",
+      MODEL_SINGLE_SUBAGENT: "openai:gpt-4o-mini",
     });
     applyModelPreset("openai-full");
 
@@ -127,9 +123,9 @@ describe("Model Presets", () => {
     const presets = getModelPresets();
     const appliedPreset = presets.find(p => p.name === "openai-full");
     expect(appliedPreset).toBeDefined();
-    expect(appliedPreset?.models.MODEL_MULTI_MASTER).toBe("openai:gpt-4o");
-    expect(appliedPreset?.models.MODEL_MULTI_SUBAGENT).toBe("openai:gpt-4o-mini");
-    expect(getActivePresetId("multi")).toBe("openai-full");
+    expect(appliedPreset?.models.MODEL_SINGLE_SUPERAGENT).toBe("openai:gpt-4o");
+    expect(appliedPreset?.models.MODEL_SINGLE_SUBAGENT).toBe("openai:gpt-4o-mini");
+    expect(getActivePresetId("single")).toBe("openai-full");
   });
 
   it("should apply a model preset in-memory by default and to disk only when persist is true", () => {
@@ -139,46 +135,44 @@ describe("Model Presets", () => {
         { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" }
       ],
       presets: {
-        multi: [{
-          id: "test-multi",
-          name: "Test Multi",
+        single: [{
+          id: "test-single",
+          name: "Test Single",
           description: "Test",
           models: {
-            master: { providerProfileId: "openai", model: "gpt-4o" },
             superagent: { providerProfileId: "openai", model: "gpt-4o" },
             subagentDefault: { providerProfileId: "openai", model: "gpt-4o" },
             subagentDetails: {}
           }
-        }],
-        single: []
+        }]
       },
-      activePresetId: { multi: "test-multi", single: "test-single" }
+      activePresetId: { single: "test-single" }
     };
     fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
     clearModelConfigCache();
 
     saveModelPreset("openai-session", "OpenAI session stack", {
-      MODEL_MULTI_MASTER: "openai:gpt-4-session",
-      MODEL_MULTI_SUBAGENT: "openai:gpt-4o-mini",
+      MODEL_SINGLE_SUPERAGENT: "openai:gpt-4-session",
+      MODEL_SINGLE_SUBAGENT: "openai:gpt-4o-mini",
     });
 
     // 1. Apply without persisting (persist = false)
-    applyModelPreset("openai-session", "multi", false);
+    applyModelPreset("openai-session", "single", false);
 
     // Verify it is active in session memory
-    expect(getActivePresetId("multi")).toBe("openai-session");
-    expect(getActivePreset<any>("multi")?.models.master.model).toBe("gpt-4-session");
+    expect(getActivePresetId("single")).toBe("openai-session");
+    expect(getActivePreset<any>("single")?.models.superagent.model).toBe("gpt-4-session");
 
     // But verify it is NOT written to activePresetId on disk
     const diskConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-    expect(diskConfig.activePresetId.multi).toBe("test-multi");
+    expect(diskConfig.activePresetId.single).toBe("test-single");
 
     // 2. Apply with persisting (persist = true)
-    applyModelPreset("openai-session", "multi", true);
-    
+    applyModelPreset("openai-session", "single", true);
+
     // Verify it is now updated on disk
     const updatedDiskConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-    expect(updatedDiskConfig.activePresetId.multi).toBe("openai-session");
+    expect(updatedDiskConfig.activePresetId.single).toBe("openai-session");
   });
 
   it("should execute slash commands for listing, saving and loading presets", () => {
@@ -346,40 +340,38 @@ describe("Model Presets", () => {
         { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" }
       ],
       presets: {
-        multi: [{
-          id: "test-multi",
-          name: "Test Multi",
+        single: [{
+          id: "test-single",
+          name: "Test Single",
           description: "Test",
           models: {
-            master: { providerProfileId: "openai", model: "gpt-4o" },
             superagent: { providerProfileId: "openai", model: "gpt-4o" },
             subagentDefault: { providerProfileId: "openai", model: "gpt-4o" },
             subagentDetails: {}
           }
-        }],
-        single: []
+        }]
       },
-      activePresetId: { multi: "test-multi", single: "" }
+      activePresetId: { single: "test-single" }
     };
     fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
     clearModelConfigCache();
 
     // 1. Simulate startup by calling getActivePreset (populates cache)
-    const initialPreset = getActivePreset<any>("multi");
-    expect(initialPreset.id).toBe("test-multi");
+    const initialPreset = getActivePreset<any>("single");
+    expect(initialPreset.id).toBe("test-single");
 
     // 2. Save and apply a new preset with persist = true
     saveModelPreset("new-preset-on-disk", "New preset on disk", {
-      MODEL_MULTI_MASTER: "openai:gpt-4o-new",
-      MODEL_MULTI_SUBAGENT: "openai:gpt-4o-mini-new",
+      MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o-new",
+      MODEL_SINGLE_SUBAGENT: "openai:gpt-4o-mini-new",
     });
-    applyModelPreset("new-preset-on-disk", "multi", true);
+    applyModelPreset("new-preset-on-disk", "single", true);
 
     // 3. Verify getActivePresetId and getActivePreset return the new preset
-    expect(getActivePresetId("multi")).toBe("new-preset-on-disk");
-    const activePreset = getActivePreset<any>("multi");
+    expect(getActivePresetId("single")).toBe("new-preset-on-disk");
+    const activePreset = getActivePreset<any>("single");
     expect(activePreset.id).toBe("new-preset-on-disk");
-    expect(activePreset.models.master.model).toBe("gpt-4o-new");
+    expect(activePreset.models.superagent.model).toBe("gpt-4o-new");
   });
 });
 

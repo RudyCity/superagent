@@ -57,10 +57,14 @@ export function isMultiModeSkill(skill: { name: string; path?: string; mode?: st
   return false;
 }
 
-export function filterSkillsByMode(skills: LoadedSkill[], isMultiAgent: boolean): LoadedSkill[] {
-  if (isMultiAgent) {
-    return skills;
-  }
+/**
+ * Single-agent is the only execution mode, but multi-agent-orchestration-only
+ * skills (worktree orchestration, peer-superagent coordination, ...) have no
+ * consumer anymore. They are filtered out of every visible skill set.
+ * The legacy `isMultiAgent` flag is accepted for call-site compatibility and
+ * ignored: single mode now sees the same set as before minus multi-only skills.
+ */
+export function filterSkillsByMode(skills: LoadedSkill[], _legacyIsMultiAgent?: boolean): LoadedSkill[] {
   return skills.filter((skill) => !isMultiModeSkill(skill));
 }
 
@@ -371,11 +375,18 @@ export function getInstalledSkills(): LoadedSkill[] {
   return skills;
 }
 
-export function loadAgentSkills(subagentType?: string, tier?: string, userQuery?: string, isMultiAgent?: boolean): string {
-  const isMulti = Boolean(isMultiAgent && tier !== "single");
-  const preloadedExamples = isMulti
-    ? "(e.g. karpathy-guidelines, systematic-debugging, superagent-planning, writing-plans, executing-plans, track-management, subagent-driven-development, verification-before-completion, master-agent-orchestration)"
-    : "(e.g. karpathy-guidelines, systematic-debugging, superagent-planning, writing-plans, executing-plans, track-management, single-agent-cognitive-scaleup, verification-before-completion)";
+/**
+ * Build the skill-discovery prompt section.
+ *
+ * The 3-tier multi-agent mode was retired, so there is only one skill set
+ * (single-agent). The `subagentType`/`tier`/`isMultiAgent` parameters are kept
+ * for call-site compatibility and no longer change the prompt.
+ */
+export function loadAgentSkills(subagentType?: string, tier?: string, userQuery?: string, _legacyIsMultiAgent?: boolean): string {
+  void subagentType;
+  void tier;
+  void userQuery;
+  const preloadedExamples = "(e.g. karpathy-guidelines, systematic-debugging, superagent-planning, writing-plans, executing-plans, track-management, single-agent-cognitive-scaleup, verification-before-completion)";
 
   return `
 

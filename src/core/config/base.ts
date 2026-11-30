@@ -43,12 +43,11 @@ import { isProviderSelfContained } from "./providers.js";
 import { ensureProtocol } from "./paths.js";
 
 export function getConfig(): Config {
-  const isMulti = process.argv.includes("--multi") || process.env.SUPERAGENT_MULTI === "true";
-  const mode = isMulti ? "multi" : "single";
+  const mode = "single";
 
   const config = loadModelConfig();
   const activePreset = getActivePreset<any>(mode);
-  const tierConfig = mode === "multi" ? activePreset.models.master : activePreset.models.superagent;
+  const tierConfig = activePreset.models.superagent;
 
   // Step 1: Try exact match by providerProfileId
   let providerProfile = config.providers.find((p) => p.id === tierConfig?.providerProfileId);
@@ -86,9 +85,6 @@ export function getConfig(): Config {
       try {
         const preset = getActivePreset<any>(mode);
         const tierUpdate = { providerProfileId: anyProviderWithKey.id };
-        if (mode === "multi") {
-          preset.models.master = { ...preset.models.master, ...tierUpdate };
-        }
         preset.models.superagent = { ...preset.models.superagent, ...tierUpdate };
         if (preset.models.subagentDefault) {
           preset.models.subagentDefault = { ...preset.models.subagentDefault, ...tierUpdate };

@@ -244,7 +244,7 @@ describe("validateModelConfig (H7)", () => {
     }
   });
 
-  it("accepts activePresetId as a string (canonical form)", async () => {
+  it("folds the canonical string form into a single-only activePresetId", async () => {
     const { validateModelConfig } = await import(
       "../src/core/config/configSchema.js"
     );
@@ -256,13 +256,12 @@ describe("validateModelConfig (H7)", () => {
     expect(r.ok).toBe(true);
     if (r.ok && r.value.activePresetId) {
       expect(r.value.activePresetId).toEqual({
-        multi: "default",
         single: "default",
       });
     }
   });
 
-  it("accepts activePresetId as { multi, single } object (legacy form)", async () => {
+  it("folds the legacy { multi, single } object form down to single", async () => {
     const { validateModelConfig } = await import(
       "../src/core/config/configSchema.js"
     );
@@ -274,13 +273,12 @@ describe("validateModelConfig (H7)", () => {
     expect(r.ok).toBe(true);
     if (r.ok && r.value.activePresetId) {
       expect(r.value.activePresetId).toEqual({
-        multi: "default-multi",
         single: "openrouter",
       });
     }
   });
 
-  it("rejects activePresetId object missing 'multi' or 'single'", async () => {
+  it("folds a legacy multi-only activePresetId into single and rejects an object with neither key", async () => {
     const { validateModelConfig } = await import(
       "../src/core/config/configSchema.js"
     );
@@ -289,16 +287,28 @@ describe("validateModelConfig (H7)", () => {
       presets: { multi: [], single: [] },
       activePresetId: { multi: "only-multi" },
     });
-    expect(r1.ok).toBe(false);
-    if (!r1.ok) expect(r1.errors.join(" ")).toMatch(/activePresetId/);
+    expect(r1.ok).toBe(true);
+    if (r1.ok && r1.value.activePresetId) {
+      expect(r1.value.activePresetId).toEqual({ single: "only-multi" });
+    }
 
     const r2 = validateModelConfig({
       providers: [],
       presets: { multi: [], single: [] },
       activePresetId: { single: "only-single" },
     });
-    expect(r2.ok).toBe(false);
-    if (!r2.ok) expect(r2.errors.join(" ")).toMatch(/activePresetId/);
+    expect(r2.ok).toBe(true);
+    if (r2.ok && r2.value.activePresetId) {
+      expect(r2.value.activePresetId).toEqual({ single: "only-single" });
+    }
+
+    const r3 = validateModelConfig({
+      providers: [],
+      presets: { multi: [], single: [] },
+      activePresetId: { unrelated: "nope" },
+    });
+    expect(r3.ok).toBe(false);
+    if (!r3.ok) expect(r3.errors.join(" ")).toMatch(/activePresetId/);
   });
 
   it("rejects activePresetId with a non-string, non-object type", async () => {

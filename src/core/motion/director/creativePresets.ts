@@ -420,7 +420,7 @@ function addDecoration(
     label("kicker", String(index + 1).padStart(2, "0") + " // ACT", pillX + 14, anchor.y - 48, 12, fonts.kicker, scene.accent, kickerTracks);
 
     // Terminal Command Prompt Bar & Active Status Beacon
-    label("prompt-cli", "$ superagent --multi --autonomous", cardX + 28, cardY + cardH - 32, 12, fonts.kicker, "#94A3B8");
+    label("prompt-cli", `$ superagent "ship the feature"`, cardX + 28, cardY + cardH - 32, 12, fonts.kicker, "#94A3B8");
     rect("status-pill", cardX + cardW - 128, cardY + cardH - 36, 100, 20, "#10B981", 0.18, 10);
     label("status-text", "● LIVE 30FPS", cardX + cardW - 116, cardY + cardH - 33, 11, fonts.kicker, "#10B981");
   } else if (style === "brutalist") {

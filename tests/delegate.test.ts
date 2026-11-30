@@ -8,8 +8,8 @@ import {
 } from "../src/core/tools/delegateTools.js";
 import { getToolByName, getToolDefinitions } from "../src/core/tools/index.js";
 import {
-  delegateToolset, masterToolset, superagentToolset, chromeExtensionToolset,
-  ORCHESTRATION_TOOL_NAMES, EXTENSION_CHAT_HIDDEN_TOOL_NAMES,
+  delegateToolset, superagentToolset, chromeExtensionToolset,
+  EXTENSION_CHAT_HIDDEN_TOOL_NAMES,
   filterExtensionChatTools, withModeAwareDiscoveryTools,
 } from "../src/core/tools/toolsets.js";
 
@@ -72,13 +72,11 @@ afterEach(async () => {
 });
 
 describe("delegate registration and visibility", () => {
-  it("exports conforming Delegate tools, including chat configuration, without modifying Master", () => {
+  it("exports conforming Delegate tools, including chat configuration", () => {
     expect(delegateToolset.map((x) => x.name)).toEqual(names);
     for (const t of delegateToolset) {
       expect(t.parameters.type).toBe("object");
       expect(typeof t.execute).toBe("function");
-      expect(ORCHESTRATION_TOOL_NAMES.has(t.name)).toBe(false);
-      expect(masterToolset.some((master) => master.name === t.name)).toBe(false);
       expect(EXTENSION_CHAT_HIDDEN_TOOL_NAMES.has(t.name)).toBe(false);
     }
   });

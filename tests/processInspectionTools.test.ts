@@ -19,14 +19,11 @@ import {
 } from "../src/core/permissions.js";
 import { getToolByName, allTools } from "../src/core/tools/index.js";
 import {
-  masterToolset,
   superagentToolset,
   subagentToolsets,
   chromeExtensionToolset,
 } from "../src/core/tools/toolsets.js";
 import {
-  MASTER_AGENT_SYSTEM_PROMPT,
-  SUPERAGENT_SYSTEM_PROMPT,
   SUBAGENT_SYSTEM_PROMPTS,
 } from "../src/core/prompts.js";
 import { getSystemPrompt } from "../src/core/config/base.js";
@@ -233,12 +230,6 @@ describe("Process Inspection & Targeted Port Management Suite", () => {
       expect(getToolByName("terminate_process")?.name).toBe("kill_process");
     });
 
-    it("should include inspection tools in masterToolset", () => {
-      const masterToolNames = masterToolset.map((t) => t.name);
-      expect(masterToolNames).toContain("inspect_port");
-      expect(masterToolNames).toContain("find_process");
-    });
-
     it("should include all 4 process/port tools in superagentToolset and chromeExtensionToolset", () => {
       const superagentToolNames = superagentToolset.map((t) => t.name);
       expect(superagentToolNames).toContain("inspect_port");
@@ -284,21 +275,6 @@ describe("Process Inspection & Targeted Port Management Suite", () => {
   });
 
   describe("Prompt Alignment & Process Safety Guardrails", () => {
-    it("should include blanket kill ban and port diagnosis in MASTER_AGENT_SYSTEM_PROMPT", () => {
-      expect(MASTER_AGENT_SYSTEM_PROMPT).toContain("PROCESS_AND_PORT_SAFETY");
-      expect(MASTER_AGENT_SYSTEM_PROMPT).toContain("inspect_port");
-      expect(MASTER_AGENT_SYSTEM_PROMPT).toContain("free_port");
-      expect(MASTER_AGENT_SYSTEM_PROMPT).toContain("Blanket process termination");
-    });
-
-    it("should include blanket kill ban and port diagnosis in SUPERAGENT_SYSTEM_PROMPT", () => {
-      const saPrompt = SUPERAGENT_SYSTEM_PROMPT("coder", "feat/test", "/tmp/wt");
-      expect(saPrompt).toContain("PROCESS_AND_PORT_SAFETY");
-      expect(saPrompt).toContain("inspect_port");
-      expect(saPrompt).toContain("free_port");
-      expect(saPrompt).toContain("Blanket process termination");
-    });
-
     it("should include process protection and port safety in coder and software-tester subagent prompts", () => {
       expect(SUBAGENT_SYSTEM_PROMPTS.coder).toContain("PROCESS_AND_PORT_SAFETY");
       expect(SUBAGENT_SYSTEM_PROMPTS.coder).toContain("inspect_port");

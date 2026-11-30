@@ -85,13 +85,11 @@ export class Agent {
   public sessionId: string = "";
   public detectedPayloadLimitBytes?: number;
   public delegationDepth = 0;
-  /** Agent tier in the 3-tier hierarchy: master | superagent | subagent */
-  public tier: AgentTier = "master";
+  /** Agent tier: the single top-level agent, or an ephemeral subagent it spawns. */
+  public tier: AgentTier = "single";
   /** Immutable allowed path patterns for delegated subagents (fileScope) */
   public fileScope?: readonly string[];
-  /** Whether the agent is running in multi-agent orchestrator mode */
-  public isMultiAgent: boolean = false;
-  /** For superagents: absolute path to the isolated git worktree */
+  /** Absolute path to an isolated git worktree (set by callers that run in one). */
   public worktreePath: string | null = null;
   /** For subagents: subagent type name (e.g. researcher, coder, reviewer) */
   public subagentType?: string;
@@ -195,7 +193,7 @@ export class Agent {
   }
 
   private updateRootProcessActivity(updates: Partial<import("./tools/state.js").ProcessActivity>): void {
-    if (this.tier === "master" || this.tier === "single") {
+    if (this.tier === "single") {
       updateProcessActivity(updates);
     }
   }
@@ -375,10 +373,9 @@ export class Agent {
       const timestamp = new Date().toISOString();
       const tier = this.tier;
       const depth = this.delegationDepth;
-      const multi = this.isMultiAgent;
       const worktree = this.worktreePath || "-";
       const subagentType = this.subagentType || "-";
-      const prefix = `[${timestamp}] [tier:${tier}] [depth:${depth}] [multi:${multi}] [worktree:${worktree}] [subagentType:${subagentType}] [${level}]`;
+      const prefix = `[${timestamp}] [tier:${tier}] [depth:${depth}] [worktree:${worktree}] [subagentType:${subagentType}] [${level}]`;
       const lines = message.split("\n");
       const formattedLines = lines.length === 1
         ? `${prefix} ${lines[0]}\n`
@@ -392,8 +389,8 @@ export class Agent {
 
   /**
    * Emit a structured illegal_operation event when a child agent's operation
-   * is blocked. This propagates to the parent agent's event handler in
-   * multi-agent mode so the parent can track violations and take action.
+   * is blocked. This propagates to the parent agent's event handler so the
+   * parent can track violations and take action.
    */
   private emitViolation(
     reason: string,
@@ -459,14 +456,10 @@ export class Agent {
     if (this.customTools) {
       tools = [...this.customTools];
     } else {
-      const { masterToolset, superagentToolset, resolveSubagentToolset } = await import("./tools/toolsets.js");
-      if (this.tier === "master") {
-        tools = [...masterToolset];
-        // The masterToolset is curated at source to contain orchestration
-        // tools only (see toolsets.ts). Runtime guard against
-        // prompt-injection calling non-orchestration tools is provided by
-        // a tier check in the run() loop (see Agent.run).
-      } else if (this.tier === "superagent" || this.tier === "single") {
+      const { superagentToolset, resolveSubagentToolset } = await import("./tools/toolsets.js");
+      if (this.tier === "single") {
+        // The single top-level agent uses the (historically named) superagent
+        // toolset: it can spawn ephemeral subagents but has no orchestration tier.
         tools = [...superagentToolset];
       } else if (this.tier === "subagent") {
         const { subagentTypes } = await import("./tools/state.js");
@@ -496,7 +489,7 @@ export class Agent {
 
     // Discovery tools are bound to the authorized catalog for this Agent. The catalog
     // remains complete for execution checks; only model-visible schemas are staged.
-    if (this.tier === "master" || this.tier === "single" || this.tier === "superagent") {
+    if (this.tier === "single") {
       const { EXTENSION_CHAT_HIDDEN_TOOL_NAMES } = await import("./tools/toolsets.js");
       const catalogNames = new Set(tools.map((tool) => tool.name));
       tools = this.toolDiscoveryState.wrapTools(tools, (name) =>
@@ -523,7 +516,7 @@ export class Agent {
    */
   public async getModelVisibleTools(authorizedTools?: Tool[]): Promise<Tool[]> {
     const tools = authorizedTools ?? await this.getActiveTools();
-    if (this.tier === "master" || this.tier === "single" || this.tier === "superagent") {
+    if (this.tier === "single") {
       return this.toolDiscoveryState.getModelVisibleTools(tools);
     }
     return tools;
@@ -609,7 +602,7 @@ export class Agent {
 
 
   public getModel() {
-    return getModelInstanceForTier(this.tier, this.delegationDepth, this.subagentType, !this.isMultiAgent);
+    return getModelInstanceForTier(this.tier, this.delegationDepth, this.subagentType, true);
   }
 
   async sendMessage(userInput: string | import("./conversation.js").MessageContent, externalSignal?: AbortSignal): Promise<void> {
@@ -680,7 +673,7 @@ export class Agent {
       workspace: this.workingDirectory || process.cwd(),
     };
     beginAgentTaskEvidence(this, taskEvidenceContext);
-    const currentModelName = getTierModel(this.isMultiAgent ? "multi" : "single", this.tier);
+    const currentModelName = getTierModel("single", this.tier);
     const taskFilePath = this.getTaskFilePath();
     const planFilePath = this.getPlanFilePath();
 
@@ -693,14 +686,14 @@ export class Agent {
         workspace: taskEvidenceContext.workspace,
         kind: "task_started",
         summary: `Task started: ${taskSummary.slice(0, 200)}`,
-        tags: [this.tier, this.isMultiAgent ? "multi" : "single"],
+        tags: [this.tier, "single"],
         payload: { taskId: taskEvidenceContext.taskId },
       })
     ).catch(() => false);
 
     // Ensure session task file exists immediately so MCP, dashboards, and background processes have live visibility
     try {
-      if (this.tier === "master" || this.tier === "single" || this.tier === "superagent") {
+      if (this.tier === "single") {
         if (!fs.existsSync(taskFilePath) || fs.readFileSync(taskFilePath, "utf-8").trim() === "") {
           fs.mkdirSync(path.dirname(taskFilePath), { recursive: true });
           fs.writeFileSync(taskFilePath, `# Tasks\n\n- [/] ${taskSummary.trim()}\n`, "utf-8");
@@ -772,7 +765,7 @@ export class Agent {
       this.abortController = null;
 
       try {
-        if (this.tier === "master" || this.tier === "single" || this.tier === "superagent") {
+        if (this.tier === "single") {
           const tf = this.getTaskFilePath();
           if (fs.existsSync(tf)) {
             const content = fs.readFileSync(tf, "utf-8");
@@ -806,7 +799,7 @@ export class Agent {
               : taskOutcome === "task_failed"
                 ? `Task failed: ${taskSummary.slice(0, 200)}`
                 : `Task interrupted: ${taskSummary.slice(0, 200)}`,
-          tags: [this.tier, this.isMultiAgent ? "multi" : "single", taskOutcome],
+          tags: [this.tier, "single", taskOutcome],
           evidence: evidenceIds,
           payload: { taskId: taskEvidenceContext.taskId, outcome: taskOutcome },
         });
@@ -976,7 +969,7 @@ export class Agent {
    * rate limiter acquire, concurrency limiter acquire) and calls streamText directly
    * with a minimal system prompt and current conversation history.
    *
-   * Activated only when: category=conversation AND confidence=high AND tier=single|master.
+   * Activated only when: category=conversation AND confidence=high AND tier=single.
    */
   private async runConversationFastPath(
     userInput: string | import("./conversation.js").MessageContent

@@ -4,7 +4,6 @@ import path from "node:path";
 import { McpToolResult } from "../types.js";
 import { getMcpWorkspacePath } from "./workspaceContext.js";
 import { handleGetCurrentTask } from "./workspaceStatusTools.js";
-import { loadRegistry } from "../../tools/superagentRegistry.js";
 
 export async function handleGetPlanAndTasks(args: any): Promise<McpToolResult> {
   const currentOnly = args.currentOnly ?? args.current_only ?? args.currentTaskOnly ?? false;
@@ -20,22 +19,15 @@ export async function handleGetPlanAndTasks(args: any): Promise<McpToolResult> {
 
   if (!ws && (args.superagentId || args.id || args.instanceId)) {
     const targetId = String(args.superagentId || args.id || args.instanceId);
-    const registry = loadRegistry();
-    const entry = registry.find((r) => r.id === targetId || r.name === targetId);
-    if (entry && entry.worktreePath && fs.existsSync(entry.worktreePath)) {
-      ws = entry.worktreePath;
-      matchedInst = entry;
+    const { superagentInstances, subagentInstances } = await import("../../tools/state.js");
+    const inst = superagentInstances.get(targetId);
+    if (inst && inst.worktreePath && fs.existsSync(inst.worktreePath)) {
+      ws = inst.worktreePath;
+      matchedInst = inst;
     } else {
-      const { superagentInstances, subagentInstances } = await import("../../tools/state.js");
-      const inst = superagentInstances.get(targetId);
-      if (inst && inst.worktreePath && fs.existsSync(inst.worktreePath)) {
-        ws = inst.worktreePath;
-        matchedInst = inst;
-      } else {
-        const sub = subagentInstances.get(targetId);
-        if (sub) {
-          return await handleGetCurrentTask({ id: targetId });
-        }
+      const sub = subagentInstances.get(targetId);
+      if (sub) {
+        return await handleGetCurrentTask({ id: targetId });
       }
     }
     if (!ws) {
@@ -77,7 +69,7 @@ export async function handleGetPlanAndTasks(args: any): Promise<McpToolResult> {
         return { content: [{ type: "text", text: lines.join("\n") }] };
       } else {
         return {
-          content: [{ type: "text", text: `Error: No active or registered worktree found for Superagent instance "${targetId}".` }],
+          content: [{ type: "text", text: `Error: No active agent instance found for "${targetId}".` }],
           isError: true,
         };
       }

@@ -7,9 +7,7 @@ import { deleteCheckpointsForSession } from "../checkpoints.js";
 import { getGlobalConfigDir, ensureGlobalConfigDir, getEffectiveMasterModel, getWorkspaceInputHistoryPath, getWorkspaceId, clearInputHistoryInDb } from "../config.js";
 import { 
   allTools, 
-  superagentInstances, 
   subagentInstances, 
-  notifySuperagentsChanged, 
   notifySubagentsChanged, 
   setHistoricalSuperagentTokens,
   backgroundTasks,
@@ -24,7 +22,6 @@ export const newCommand: SlashCommand = {
   aliases: ["clear"],
   description: "Start new session (clear history & screen)",
   async execute(args, ctx) {
-    const isMulti = ctx.agent?.isMultiAgent || false;
     const sessionFilePath = ctx.agent?.getCurrentHistoryFilePath() || "";
     if (sessionFilePath) {
       deleteCheckpointsForSession(sessionFilePath).catch(() => {});
@@ -60,17 +57,7 @@ export const newCommand: SlashCommand = {
       }
     }
 
-    // ── 5. Cleanup multi-agent instances and tokens ───────
-    for (const inst of superagentInstances.values()) {
-      if (inst.status === "running" && inst.agent && typeof inst.agent.abort === "function") {
-        try {
-          inst.agent.abort();
-        } catch {}
-      }
-    }
-    superagentInstances.clear();
-    notifySuperagentsChanged();
-
+    // ── 5. Cleanup subagent instances and tokens ─────────
     for (const inst of subagentInstances.values()) {
       if (inst.status === "running" && inst.agent && typeof inst.agent.abort === "function") {
         try {
@@ -598,7 +585,7 @@ export const stopCommand: SlashCommand = {
     }
     if (abortedCount > 0) notifySubagentsChanged();
 
-    // 2. Abort master agent
+    // 2. Abort the primary agent
     if (ctx.agent) {
       ctx.agent.abort();
     }

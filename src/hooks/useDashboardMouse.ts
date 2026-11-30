@@ -2,10 +2,9 @@ import React, { useEffect } from "react";
 import { useStdin } from "ink";
 import path from "path";
 import { wrapTextForDisplay } from "../utils/responseScroll.js";
-import { superagentInstances, subagentInstances, backgroundTasks } from "../core/tools/state.js";
+import { subagentInstances, backgroundTasks } from "../core/tools/state.js";
 import { getDashboardSuggestions } from "../utils/dashboardSuggestions.js";
 import { filterSuggestions } from "../utils/text.js";
-import type { LogGroupInfo } from "../utils/dashboardLogFormatter.js";
 
 export interface DashboardMouseContext {
   wrappedLines: React.ReactNode[];
@@ -40,14 +39,6 @@ export interface DashboardMouseContext {
   maxAgentsVisible: number;
   procsCount: number;
   maxProcsVisible: number;
-  /** Start index of visible logs in the full wrappedLines array */
-  startIdxLogs?: number;
-  /** Group boundaries for click detection on collapsible log groups */
-  groupBoundaries?: LogGroupInfo[];
-  /** Toggle expand/collapse for a log group */
-  toggleGroupCollapse?: (groupIndex: number) => void;
-  /** Actual dynamic start row of log window on terminal screen */
-  logBoxStartRow?: number;
   onInputClick?: (x: number, y: number) => void;
 }
 
@@ -107,10 +98,6 @@ export function useDashboardMouse(ctx: DashboardMouseContext) {
         maxAgentsVisible = 3,
         procsCount,
         maxProcsVisible = 3,
-        startIdxLogs = 0,
-        groupBoundaries = [],
-        toggleGroupCollapse,
-        logBoxStartRow = 6,
       } = ctx;
       const matches = text.matchAll(/\x1b\[<(?<btn>\d+);(?<col>\d+);(?<row>\d+)(?<action>[Mm])/g);
 
@@ -120,10 +107,7 @@ export function useDashboardMouse(ctx: DashboardMouseContext) {
         const rowStr = match.groups?.row;
         const action = match.groups?.action;
 
-        const activeWTsCount = [...superagentInstances.values()]
-          .filter((i) => i.status === "running")
-          .map((i) => i.branch).length;
-        const statusBarHeight = 5 + (activeWTsCount > 0 ? 1 : 0);
+        const statusBarHeight = 5;
         const suggestions = getDashboardSuggestions(query);
         const isSuggestionsVisible = ctx.focusArea === "input" && (query.startsWith("/") || query.startsWith("!")) && suggestions.length > 0;
         const bottomPromptHeight = 1 + (isSuggestionsVisible ? 2 : 0);
@@ -385,10 +369,7 @@ export function useDashboardMouse(ctx: DashboardMouseContext) {
           }
 
           // If click wasn't in wizard options, handle regular panel focusing
-          const activeWTsCount_click = [...superagentInstances.values()]
-            .filter((i) => i.status === "running")
-            .map((i) => i.branch).length;
-          const statusBarHeight_click = 5 + (activeWTsCount_click > 0 ? 1 : 0);
+          const statusBarHeight_click = 5;
           const suggestions_click = getDashboardSuggestions(query);
           const isSuggestionsVisible_click = ctx.focusArea === "input" && (query.startsWith("/") || query.startsWith("!")) && suggestions_click.length > 0;
           const bottomPromptHeight_click = 1 + (isSuggestionsVisible_click ? 2 : 0);
@@ -424,16 +405,6 @@ export function useDashboardMouse(ctx: DashboardMouseContext) {
               }
             } else if (x >= rightStart) {
               // Clicked in the logs/inspector area
-              // Check if clicked on a collapsible log group
-              if (toggleGroupCollapse && groupBoundaries.length > 0 && y >= logBoxStartRow && y < logBoxStartRow + logsCount) {
-                const clickedLogLine = (y - logBoxStartRow) + startIdxLogs;
-                for (const group of groupBoundaries) {
-                  if (group.isCollapsible && clickedLogLine >= group.startLine && clickedLogLine <= group.endLine) {
-                    toggleGroupCollapse(group.groupIndex);
-                    break;
-                  }
-                }
-              }
               setFocusArea("logs");
             }
           } else if (y >= workspaceStartRow + workspaceHeight && y < promptStartRow) {

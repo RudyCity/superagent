@@ -209,7 +209,7 @@ describe("DaemonScheduler", () => {
     expect(() => scheduler.updateJob(job.id, { allowedTools: ["run_command"] }))
       .toThrow(/Reminder jobs cannot be upgraded/);
     expect(() => scheduler.updateJob(job.id, { mode: "multi" }))
-      .toThrow(/Reminder jobs cannot be upgraded/);
+      .toThrow(/Daemon job mode must be single/);
 
     const edited = scheduler.updateJob(job.id, {
       cronExpression: "30 10 * * *", maxRuns: null as any,
@@ -1030,7 +1030,7 @@ describe("DaemonScheduler", () => {
     expect(() => scheduler.updateJob(job.id, { lastStatus: "success" })).toThrow(/immutable/);
     expect(() => scheduler.updateJob(job.id, { runCount: 999 })).toThrow(/immutable/);
     expect(() => scheduler.updateJob(job.id, { id: "spoof" })).toThrow(/immutable/);
-    expect(() => scheduler.updateJob(job.id, { mode: "unknown" as any })).toThrow(/single or multi/);
+    expect(() => scheduler.updateJob(job.id, { mode: "unknown" as any })).toThrow(/must be single/);
 
     const pending = scheduler.triggerJobNow(job.id);
     await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(1));

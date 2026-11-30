@@ -422,7 +422,7 @@ describe("GET /api/config", () => {
     expect(body).toHaveProperty("providers");
     expect(body).toHaveProperty("presets");
     expect(body.presets).toHaveProperty("single");
-    expect(body.presets).toHaveProperty("multi");
+    expect(body.presets).not.toHaveProperty("multi");
     expect(body).toHaveProperty("activePresetId");
     expect(body).toHaveProperty("trustedDirectories");
   });
@@ -492,7 +492,7 @@ describe("POST /api/switch-workspace", () => {
     expect(body.workspace).toBe(path.resolve(server2TestWorkspace));
   });
 
-  it("switches to multi-mode workspace", async () => {
+  it("accepts a legacy multi mode switch and reports single mode", async () => {
     const ws = path.join(os.tmpdir(), `sa-ws-switch-multi2-${Date.now()}`);
     fs.mkdirSync(ws, { recursive: true });
     try {
@@ -501,7 +501,7 @@ describe("POST /api/switch-workspace", () => {
         mode: "multi",
       });
       expect(status).toBe(200);
-      expect(body.mode).toBe("multi");
+      expect(body.mode).toBe("single");
     } finally {
       try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
     }

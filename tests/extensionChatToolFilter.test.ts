@@ -1,7 +1,6 @@
 import { describe, test, expect } from "vitest";
 import {
   chromeExtensionToolset,
-  masterToolset,
   superagentToolset,
   EXTENSION_CHAT_HIDDEN_TOOL_NAMES,
   filterExtensionChatTools,
@@ -57,8 +56,8 @@ describe("extension-chat tool filter", () => {
     for (const n of EXPECTED_HIDDEN) expect(names).toContain(n);
   });
 
-  test("other modes hide the 12 (filtered superagent/master toolsets exclude them)", () => {
-    for (const ts of [superagentToolset, masterToolset]) {
+  test("other modes hide the 12 (filtered superagent toolset excludes them)", () => {
+    for (const ts of [superagentToolset]) {
       const names = filterExtensionChatTools(ts).map((t) => t.name);
       for (const n of EXPECTED_HIDDEN) expect(names).not.toContain(n);
     }
@@ -66,7 +65,7 @@ describe("extension-chat tool filter", () => {
 
   test("control_chrome_cdp is never filtered in any mode", () => {
     expect(EXTENSION_CHAT_HIDDEN_TOOL_NAMES.has("control_chrome_cdp")).toBe(false);
-    for (const ts of [chromeExtensionToolset, superagentToolset, masterToolset]) {
+    for (const ts of [chromeExtensionToolset, superagentToolset]) {
       const before = ts.map((t) => t.name);
       const after = filterExtensionChatTools(ts).map((t) => t.name);
       if (before.includes("control_chrome_cdp")) {

@@ -10,7 +10,6 @@ import {
 import { backgroundTasks } from "../src/core/tools/state.js";
 import { getToolByName } from "../src/core/tools/index.js";
 import {
-  masterToolset,
   superagentToolset,
   subagentToolsets,
   chromeExtensionToolset,
@@ -340,10 +339,7 @@ describe("Background Process Log Inspection, Grep, and Slice Suite", () => {
       expect(getToolByName("view_background_log")?.name).toBe("inspect_background_log");
     });
 
-    it("should be registered in masterToolset, superagentToolset, chromeExtensionToolset, and subagents", () => {
-      const masterNames = masterToolset.map((t) => t.name);
-      expect(masterNames).toContain("inspect_background_log");
-
+    it("should be registered in superagentToolset, chromeExtensionToolset, and subagents", () => {
       const superagentNames = superagentToolset.map((t) => t.name);
       expect(superagentNames).toContain("inspect_background_log");
 

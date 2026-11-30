@@ -14,9 +14,7 @@ export class RequestProcessor {
     agent: Agent,
     userInput: string | import("../conversation.js").MessageContent
   ): Promise<boolean> {
-    const currentCwd = (agent.tier === "superagent" && agent.worktreePath)
-      ? agent.worktreePath
-      : agent.workingDirectory;
+    const currentCwd = agent.workingDirectory;
     // Remove turn-scoped self-nudges before classification or context-building.
     // Preserve all user messages, tool results, and advisor diagnostics.
     const previousMessages = agent.conversation.getMessages();
@@ -84,7 +82,7 @@ export class RequestProcessor {
         try {
           if (settings.classifierEnabled !== false) {
             const { classifyRequest } = await import("../requestClassifier.js");
-            const classifierModel = getModelInstanceForTier("subagent", 2, "classifier", !agent.isMultiAgent);
+            const classifierModel = getModelInstanceForTier("subagent", 2, "classifier", true);
             const classification = await classifyRequest(userInput, classifierModel, {
               confidenceThreshold: settings.classifierConfidenceThreshold ?? "high",
               customKeywords: settings.classifierKeywords as any,
@@ -282,11 +280,11 @@ Reply with EXACTLY "chat", "yes", or "no" ONLY.`;
       }
     }
 
-    if (agent.tier === "superagent" || agent.tier === "subagent") {
+    if (agent.tier === "subagent") {
       agent.planState = "APPROVED";
     }
 
-    agent.writeToLogFile("INFO", `Agent execution started (tier: ${agent.tier}, depth: ${agent.delegationDepth}, isMultiAgent: ${agent.isMultiAgent}, workingDirectory: ${agent.workingDirectory}, worktreePath: ${agent.worktreePath})`);
+    agent.writeToLogFile("INFO", `Agent execution started (tier: ${agent.tier}, depth: ${agent.delegationDepth}, workingDirectory: ${agent.workingDirectory}, worktreePath: ${agent.worktreePath})`);
     agent.writeToLogFile("USER", typeof userInput === "string" ? userInput : "[multimodal message]");
 
     // Conversational fast-path returns above without any repo work.

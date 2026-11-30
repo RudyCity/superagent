@@ -4,45 +4,37 @@ This document provides detailed sequence diagrams and workflow logic for the pri
 
 ---
 
-## 1. 3-Tier Multi-Agent Orchestration Flow
+## 1. Single-Agent Execution & Subagent Delegation
 
-When a complex feature request is received in multi-agent mode, the Master Agent decomposes the goal, provisions isolated Superagents in git worktrees, collects atomic subagent reports, and merges the verified code.
+Every request runs in the single execution mode: the primary agent plans, edits files, runs verification, and delegates atomic work to ephemeral subagents. There is no orchestrator tier and no per-agent worktree provisioning/merge cycle, so completed edits stay in the session working directory.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor User as Developer / User
     participant CLI as Terminal / React Ink UI
-    participant Master as Master Agent (Tier 1)
+    participant Agent as Superagent (Primary Agent)
     participant Context as Context Manager
     participant DB as SQLite history.db
-    participant Super as Superagent (Tier 2 Worktree)
-    participant Sub as Ephemeral Subagent (Tier 3)
+    participant Sub as Ephemeral Subagent
 
     User->>CLI: "Implement user authentication with JWT"
     CLI->>DB: Save User Turn to SQLite
-    CLI->>Master: Process Turn with Active Provider
-    Master->>Context: Verify Token Budget
-    Context-->>Master: Token Count OK (12,400 / 200,000)
+    CLI->>Agent: Process Turn with Active Provider
+    Agent->>Context: Verify Token Budget
+    Context-->>Agent: Token Count OK (12,400 / 200,000)
 
-    Master->>Master: Formulate Plan (Feature: auth-jwt)
-    Master->>Super: invokeSuperagentTool(featureName: "auth-jwt")
-    Note over Super: Creates worktree at ~/.superagent-r/worktrees/auth-jwt<br/>Checks out branch feature/auth-jwt
+    Agent->>Agent: Read entrypoints & formulate plan
+    Agent->>Sub: invoke_subagent(typeName: "researcher", prompt: "Locate auth entrypoints")
+    Sub-->>Agent: Report: Found src/routes/auth.ts and src/core/auth/
 
-    Super->>Sub: invokeSubagentTool(type: "researcher", task: "Locate auth entrypoints")
-    Sub-->>Super: Report: Found src/routes/auth.ts and src/core/auth/
-    
-    Super->>Sub: invokeSubagentTool(type: "coder", task: "Write JWT signing middleware")
-    Sub-->>Super: Written src/core/auth/jwt.ts & updated routes
-    
-    Super->>Sub: invokeSubagentTool(type: "software-tester", task: "Run vitest on auth suite")
-    Sub-->>Super: Tests Passed: 8 passed, 0 failed
+    Agent->>Sub: invoke_subagent(typeName: "coder", prompt: "Add JWT signing middleware")
+    Sub-->>Agent: Patch written to src/core/auth/jwt.ts
 
-    Super-->>Master: Execution Report: auth-jwt Ready & Verified
-    Master->>Master: mergeSuperagentsTool(featureName: "auth-jwt")
-    Note over Master: Merges feature/auth-jwt into main repo branch<br/>Cleans worktree
-    Master->>DB: Save Assistant Summary & Artifacts
-    Master-->>CLI: Render Cyberpunk Completion Card
+    Agent->>Agent: run_command("bun test tests/auth")
+    Note over Agent: Tests pass; edits remain in the session working directory
+    Agent->>DB: Save Assistant Summary & Artifacts
+    Agent-->>CLI: Render Completion Card
     CLI-->>User: "JWT authentication implemented and verified."
 ```
 
@@ -125,14 +117,9 @@ sequenceDiagram
 
 ---
 
-## 5. Mode-Aware Skill Classification & Filtering
+## 5. Skill Classification & Filtering
 
-Superagent dynamically classifies and filters skills based on the active execution mode (`single`, `multi`, or `auto`):
-1. **Single-Agent Mode**:
-   - Multi-agent orchestration skills (such as `master-agent-orchestration`, `dispatching-parallel-agents`, `subagent-driven-development`, `preventing-subagent-collisions`, and `testing-skills-with-subagents`) are excluded from `get_skills`, prompt injections, and `/skills` listings.
-   - Prevents invalid delegation tool use and keeps context token usage minimal.
-2. **Multi-Agent Mode**:
-   - Skills are grouped into Multi-Agent Orchestration Skills and General Skills, enabling the Master Agent and Superagents to access orchestration strategies while preventing subagents from exceeding their scope.
+Superagent runs one execution mode, so skill classification no longer branches on execution mode. The multi-agent orchestration skill group (`master-agent-orchestration`, `dispatching-parallel-agents`, `subagent-driven-development`, `preventing-subagent-collisions`, `testing-skills-with-subagents`) is filtered out of the primary agent's `get_skills` results, prompt injections, and `/skills` listing. This keeps context token usage minimal and prevents the primary agent from picking up orchestration guidance for a retired execution mode.
 
 ---
 

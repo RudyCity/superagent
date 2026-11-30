@@ -50,28 +50,28 @@ describe("Perf hot path fixes", () => {
 
   it("readPresetsFile mtime cache: repeated reads hit the cache, mtime touch invalidates", () => {
     const presetsPath = path.join(tmpDir, "model-presets.json");
-    const alphaJson = JSON.stringify({ multi: [{ name: "alpha", description: "d", models: {} }], single: [] });
+    const alphaJson = JSON.stringify({ single: [{ name: "alpha", description: "d", models: {} }] });
     fs.writeFileSync(presetsPath, alphaJson, "utf-8");
 
     const readSpy = vi.spyOn(fs, "readFileSync");
     try {
-      expect(getModelPresets("multi").map(p => p.name)).toEqual(["alpha"]);
+      expect(getModelPresets("single").map(p => p.name)).toEqual(["alpha"]);
       const readsAfterCold = readSpy.mock.calls.length;
       expect(readsAfterCold).toBeGreaterThan(0);
 
-      expect(getModelPresets("multi").map(p => p.name)).toEqual(["alpha"]);
+      expect(getModelPresets("single").map(p => p.name)).toEqual(["alpha"]);
       expect(readSpy.mock.calls.length).toBe(readsAfterCold);
       expect(getModelPresets().length).toBeGreaterThan(0);
       expect(readSpy.mock.calls.length).toBe(readsAfterCold);
 
       // Same byte size ("alpha" -> "bravo"), touched mtime -> must invalidate
-      const bravoJson = JSON.stringify({ multi: [{ name: "bravo", description: "d", models: {} }], single: [] });
+      const bravoJson = JSON.stringify({ single: [{ name: "bravo", description: "d", models: {} }] });
       expect(bravoJson.length).toBe(alphaJson.length);
       fs.writeFileSync(presetsPath, bravoJson, "utf-8");
       const touched = new Date(Date.now() + 5000);
       fs.utimesSync(presetsPath, touched, touched);
 
-      expect(getModelPresets("multi").map(p => p.name)).toEqual(["bravo"]);
+      expect(getModelPresets("single").map(p => p.name)).toEqual(["bravo"]);
       expect(readSpy.mock.calls.length).toBeGreaterThan(readsAfterCold);
     } finally {
       readSpy.mockRestore();
@@ -82,23 +82,20 @@ describe("Perf hot path fixes", () => {
     const presetsPath = path.join(tmpDir, "model-presets.json");
     fs.writeFileSync(
       presetsPath,
-      JSON.stringify({ multi: [{ name: "keep", description: "d", models: {} }], single: [] }),
+      JSON.stringify({ single: [{ name: "keep", description: "d", models: {} }] }),
       "utf-8"
     );
-    expect(getModelPresets("multi").map(p => p.name)).toEqual(["keep"]);
-    expect(getModelPresets("single")).toHaveLength(0);
+    expect(getModelPresets("single").map(p => p.name)).toEqual(["keep"]);
 
     // External writer (same process) updates the file directly
     const updated = {
-      multi: [{ name: "keep", description: "d", models: {} }],
-      single: [{ name: "added", description: "d", models: {} }],
+      single: [{ name: "keep", description: "d", models: {} }, { name: "added", description: "d", models: {} }],
     };
     fs.writeFileSync(presetsPath, JSON.stringify(updated), "utf-8");
     const t = new Date(Date.now() + 1000);
     fs.utimesSync(presetsPath, t, t);
 
-    expect(getModelPresets("single").map(p => p.name)).toEqual(["added"]);
-    expect(getModelPresets("multi").map(p => p.name)).toEqual(["keep"]);
+    expect(getModelPresets("single").map(p => p.name)).toEqual(["keep", "added"]);
   });
 
   it("TokenTracker hash is stable per message and distinguishes differing content", () => {
