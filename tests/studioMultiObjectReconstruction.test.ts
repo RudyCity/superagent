@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { skipIfMissing } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -30,6 +31,8 @@ afterEach(async () => {
 function candidate(x: number, y = 4) {
   return { x, y, width: 20, height: 20, count: 400, r: 255, g: 255, b: 255 };
 }
+
+beforeEach((ctx) => skipIfMissing(ctx, ["ffmpeg"]));
 
 describe("multi-object reference video prototype", () => {
   it("plans 5-9 strictly increasing duration-aware sample frames", () => {

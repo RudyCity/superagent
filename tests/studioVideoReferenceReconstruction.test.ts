@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { skipIfMissing } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +16,8 @@ const created: string[] = [];
 afterEach(async () => {
   await Promise.all(created.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true })));
 });
+
+beforeEach((ctx) => skipIfMissing(ctx, ["ffmpeg"]));
 
 describe("P3 simple reference video vector reconstruction prototype", () => {
   it("reconstructs bounded 2D motion from verified imported MP4 to editable Studio SVG tracks", async () => {

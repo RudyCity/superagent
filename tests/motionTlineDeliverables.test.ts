@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { skipIfMissing } from "./helpers/externalTools.js";
 import http from "node:http";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -67,6 +68,8 @@ async function fixture() {
 afterEach(async () => {
   for (const fn of cleanups.splice(0)) await fn();
 });
+
+beforeEach((ctx) => skipIfMissing(ctx, ["ffmpeg"]));
 
 describe("T-Line Bridge, Video Media Engine & Export Deliverables Bundle", () => {
   describe("Component 1: T-Line Desktop Integration & Live Event Stream", () => {

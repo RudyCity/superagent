@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { skipIfMissing } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,8 @@ import { handleMotionHttpRoute } from "../src/core/motion/motionRoutes.js";
 import { listMotionProjects } from "../src/core/motion/project/projectStore.js";
 
 const run = promisify(execFile);
+
+beforeEach((ctx) => skipIfMissing(ctx, ["ffmpeg"]));
 
 describe("Studio multi reconstruction HTTP workflow (behind global auth gate)", () => {
   it("uploads a bounded video, creates two layers and serves a private review image", async () => {

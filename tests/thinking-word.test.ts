@@ -1,4 +1,4 @@
-﻿import React from "react";
+import React from "react";
 import fs from "node:fs";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -289,5 +289,41 @@ describe("ThinkingWord remount continuity", () => {
     expect(third.lastFrame()).not.toBe(plainRow(0));
     third.dispose();
   });
+});
+
+describe("ThinkingWord painted golden rows", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // Exactly what the 12-column row must paint for phases 0..7, trailing blanks
+  // trimmed by Ink. Pinned here so a styling or wiring regression cannot pass.
+  const goldenRows = [
+    "THINKING:.",
+    ":THINKING",
+    ".:THINKING",
+    " .:THINKING",
+    "  .:THINKING",
+    "   THINKING:",
+    "  THINKING:.",
+    " THINKING:.",
+  ];
+
+  it.each(goldenRows.map((row, frame) => ({ frame, row })))(
+    "paints phase $frame as $row",
+    async ({ frame, row }) => {
+      vi.spyOn(Date, "now").mockReturnValue(THINKING_TICK_MS * frame);
+
+      const word = await start(React.createElement(ThinkingWord));
+      await vi.waitFor(() => expect(word.lastFrame()).toBe(row));
+      expect(word.lastFrame()).toBe(row);
+      word.dispose();
+
+      const indicator = await start(React.createElement(LoadingIndicator));
+      await vi.waitFor(() => expect(indicator.lastFrame()).toBe(`[R] ${row}`));
+      expect(indicator.lastFrame()).toBe(`[R] ${row}`);
+      indicator.dispose();
+    },
+  );
 });
 

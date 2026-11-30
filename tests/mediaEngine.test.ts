@@ -1,4 +1,5 @@
-import { describe, it, expect, afterAll } from "vitest";
+import { beforeEach, describe, it, expect, afterAll } from "vitest";
+import { skipIfMissingPythonModules } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -19,6 +20,8 @@ async function fixture() {
 afterAll(async () => {
   await Promise.all(dirs.map(dir => fs.rm(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 }).catch(() => { /* Windows may hold temporary scanner handles beyond test teardown. */ })));
 });
+
+beforeEach((ctx) => skipIfMissingPythonModules(ctx, ["pptx"]));
 
 describe("Universal Media Engine", () => {
   it("inspects an image and creates a verified WebP without modifying input", async () => {

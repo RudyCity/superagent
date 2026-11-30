@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { skipIfMissing } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +23,8 @@ const html = '<!doctype html><html><head><style>body{margin:0;background:#111}' 
   '.ball{width:80px;height:80px;background:orange;animation:move 1s linear both}' +
   '@keyframes move{from{transform:translateX(0)}to{transform:translateX(320px)}}</style>' +
   '</head><body><div class="ball"></div></body></html>';
+
+beforeEach((ctx) => skipIfMissing(ctx, ["ffmpeg"]));
 
 describe("Code-to-Video Chromium+FFmpeg developer preview", () => {
   it("rejects remote/file assets, active external sources, invalid profiles and missing trust paths", async () => {

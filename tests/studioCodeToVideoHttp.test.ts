@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { skipIfMissing } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +7,8 @@ import http from "node:http";
 import { handleMotionHttpRoute } from "../src/core/motion/motionRoutes.js";
 import { createMotionProject } from "../src/core/motion/project/projectStore.js";
 import { renderStudioReactComponent } from "../src/core/motion/code/studioReactCodeExporter.js";
+
+beforeEach((ctx) => skipIfMissing(ctx, ["ffmpeg"]));
 
 describe("studio code-video authenticated workspace routes", () => {
   it("rejects untrusted HTML, renders Studio project and serves private MP4", async () => {

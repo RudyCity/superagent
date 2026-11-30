@@ -1,11 +1,14 @@
-import { beforeAll, afterAll, describe, expect, it } from "vitest";
+import { beforeAll, afterAll, beforeEach, describe, expect, it } from "vitest";
+import { hasExecutable, skipIfMissing } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { transcodeMotionPreview } from "../src/core/motion/motionExportFormats.js";
 let dir: string, mp4: string;
+beforeEach((ctx) => skipIfMissing(ctx, ["ffmpeg"]));
 beforeAll(async () => {
+  if (!hasExecutable("ffmpeg")) return;
   dir = await fs.mkdtemp(path.join(os.tmpdir(), "motion-exports-"));
   mp4 = path.join(dir, "source.mp4");
   await new Promise<void>((resolve, reject) => {

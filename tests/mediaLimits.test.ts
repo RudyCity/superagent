@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { skipIfMissingPythonModules } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +16,8 @@ async function fixture() {
 afterAll(async () => {
   await Promise.all(roots.map(root => fs.rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }).catch(() => {})));
 });
+beforeEach((ctx) => skipIfMissingPythonModules(ctx, ["pptx"]));
+
 describe("Bounded image/PDF conversion preflight", () => {
   it("rejects giant PDF pages before allocating a PowerPoint raster", async () => {
     const cwd = await fixture();

@@ -269,6 +269,18 @@ The row shown while the agent is thinking, the reasoning box's streaming row, an
 
 - **Source of truth:** `src/components/common/thinking-word.ts` owns the frames and imports nothing, so the geometry is unit-testable without a renderer. `buildThinkingFrame(frame, width?)` returns exactly `width` cells, `renderThinkingFrame(frame)` returns that row as plain text, and `thinkingFrameAt(timestampMs)` derives the frame index from the clock.
 - **Geometry:** an 8-frame loop at 240 ms per tick. `THINKING` occupies 8 of a fixed 12-column window and shifts one column per tick (`0,1,2,3,4,3,2,1`), passing under a stationary highlight column. The two cells just vacated carry an ASCII fade (`:` newest, `.` older); a cell the word has re-covered is absorbed rather than drawn over a letter.
+- **The eight rows** (column 5 is the stationary highlight, `:` and `.` are the fade, trailing blanks trimmed):
+
+  ```text
+  THINKING:.
+  :THINKING
+  .:THINKING
+   .:THINKING
+    .:THINKING
+     THINKING:
+    THINKING:.
+   THINKING:.
+  ```
 - **One row is a contract, not a preference:** `chat-area.tsx` slices a pre-built line array and maps terminal rows to mouse hit tests, so the row must never wrap. The component renders inside `wrap="truncate-end"` and is verified single-row at 20/40/80/120 columns and in the real `Box flexDirection="row"` call shape.
 - **One renderer, three call sites:** the `[R] THINKING` loading row, the reasoning box's streaming row, and the status bar's busy label all render `ThinkingWord`. The phase comes from the clock rather than from mount time because `chat-area.tsx` rebuilds positional row keys while reasoning streams; a mount-time counter would snap the word back to frame 0 on every appended line.
 - **Static labels do not animate:** `LoadingIndicator` still accepts a `text` override and starts no ticker in that mode.

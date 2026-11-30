@@ -672,7 +672,7 @@ export class Conversation {
       const pct = Math.min(100, (tokens / limit) * 100);
       const barLength = 20;
       const filled = Math.round((pct / 100) * barLength);
-      const bar = "█".repeat(filled) + "░".repeat(barLength - filled);
+      const bar = "#".repeat(filled) + "-".repeat(barLength - filled);
       summary += `\nContext Window Limit : ${limit.toLocaleString()} tokens\n`;
       summary += `Usage: [${bar}] ${pct.toFixed(1)}%`;
     }

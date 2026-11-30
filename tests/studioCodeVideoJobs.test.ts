@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { skipIfMissing } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -26,6 +27,8 @@ async function terminal(workspace: string, id: string, deadlineMs = 30000) {
     await new Promise(resolve => setTimeout(resolve, 40));
   }
 }
+
+beforeEach((ctx) => skipIfMissing(ctx, ["ffmpeg"]));
 
 describe("Code-to-Video bounded queue, progress and cancellation", () => {
   it("runs jobs to completion while only exposing opaque metadata", async () => {

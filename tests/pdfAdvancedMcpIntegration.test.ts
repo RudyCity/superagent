@@ -1,4 +1,5 @@
 import { beforeAll, afterAll, beforeEach, afterEach, describe, expect, it } from "vitest";
+import { hasExecutable, skipIfMissing } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -27,7 +28,10 @@ function openssl(args: string[]) {
   const out=spawnSync("openssl",args,{cwd:dir,windowsHide:true,encoding:"utf8",timeout:20000});
   if(out.error || out.status!==0) throw new Error("OpenSSL test fixture failure");
 }
+beforeEach((ctx) => skipIfMissing(ctx, ["openssl"]));
+
 beforeAll(async()=>{
+  if (!hasExecutable("openssl")) return;
   dir=await fs.mkdtemp(path.join(os.tmpdir(),"superagent-primary-pdf-advanced-"));
   openssl(["req","-x509","-newkey","rsa:2048","-nodes","-days","1","-keyout","key.pem",
     "-out","cert.pem","-subj","/CN=Temporary MCP Test Only"]);
@@ -36,6 +40,7 @@ beforeAll(async()=>{
   process.env.SUPERAGENT_PDF_P12_PASSWORD="temporary-only";
 });
 afterAll(async()=>{
+  if (!dir) return;
   setYoloMode(false);
   if(oldSecret===undefined) delete process.env.SUPERAGENT_PDF_P12_PASSWORD;
   else process.env.SUPERAGENT_PDF_P12_PASSWORD=oldSecret;

@@ -1,4 +1,5 @@
-import { describe, it, expect, afterAll } from "vitest";
+import { beforeEach, describe, it, expect, afterAll } from "vitest";
+import { skipIfMissingPythonModules } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -7,6 +8,8 @@ import { mediaConvert } from "../src/core/media/mediaEngine.js";
 
 const dirs: string[] = [];
 afterAll(async () => { await Promise.all(dirs.map(dir => fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {}))); });
+beforeEach((ctx) => skipIfMissingPythonModules(ctx, ["docx", "openpyxl", "pptx"]));
+
 describe("Office conversions (local installed backend)", () => {
   it("exports DOCX/XLSX/PPTX to PDF and Word to PNG without overwriting sources", async () => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "superagent-office-"));

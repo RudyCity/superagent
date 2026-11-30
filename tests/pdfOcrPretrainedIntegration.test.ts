@@ -1,4 +1,5 @@
-import { beforeAll, afterAll, describe, it, expect } from "vitest";
+import { beforeAll, afterAll, beforeEach, describe, it, expect } from "vitest";
+import { skipIfMissing } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import os from "node:os";
@@ -14,6 +15,8 @@ const runtime = path.join(os.homedir(), ".superagent-r", "venvs", "pdf-ocr-rapid
   process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 const models = path.join(os.homedir(), ".superagent-r", "models", "pdf-ocr-v6");
 const enabled = fsSync.existsSync(runtime) && fsSync.existsSync(path.join(models, "small", "PP-OCRv6_rec_small.onnx"));
+
+beforeEach((ctx) => skipIfMissing(ctx, ["tesseract"]));
 
 beforeAll(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), "superagent-real-rapid-ocr-"));

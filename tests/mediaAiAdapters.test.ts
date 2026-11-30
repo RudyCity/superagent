@@ -1,4 +1,5 @@
-import { describe, it, expect, afterAll } from "vitest";
+import { beforeEach, describe, it, expect, afterAll } from "vitest";
+import { skipIfMissingPythonModules } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -17,6 +18,8 @@ async function createImageWorkspace() {
 afterAll(async () => {
   await Promise.all(roots.map(root => fs.rm(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 }).catch(() => {})));
 });
+beforeEach((ctx) => skipIfMissingPythonModules(ctx, ["docx", "openpyxl"]));
+
 describe("Installed media adapters", () => {
   it("uses the provisioned U2NetP model for actual background removal", async () => {
     const caps = await mediaCapabilities();

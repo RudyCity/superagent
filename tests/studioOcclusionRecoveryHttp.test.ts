@@ -1,4 +1,5 @@
-import { describe,expect,it } from "vitest";
+import { beforeEach,describe,expect,it } from "vitest";
+import { skipIfMissing } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,8 @@ import { handleMotionHttpRoute } from "../src/core/motion/motionRoutes.js";
 import { importMotionVideo } from "../src/core/motion/assets/motionVideoClips.js";
 import { listMotionProjects } from "../src/core/motion/project/projectStore.js";
 const run=promisify(execFile);
+beforeEach((ctx) => skipIfMissing(ctx, ["ffmpeg"]));
+
 describe("P8.2 identity confirmation behind workspace-scoped Studio HTTP route",()=>{
   it("never saves a preview, rejects a wrong mapping/token, and commits only reviewed candidate",async()=>{
     const ws=await fs.mkdtemp(path.join(os.tmpdir(),"studio-recovery-api-"));

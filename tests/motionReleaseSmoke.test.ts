@@ -15,6 +15,7 @@ const roots: string[] = [];
 afterAll(async () => {
   await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true })));
 });
+
 describe("Motion Studio production-format smoke with real FFmpeg", () => {
   it("renders saved typography+particles and serves verified MP4 ranges, GIF and WebM over Motion HTTP", async () => {
     // Do NOT silently skip the release smoke on a machine without the actual encoder.

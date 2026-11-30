@@ -1,4 +1,5 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { beforeEach, describe, it, expect, afterEach } from "vitest";
+import { skipIfMissing } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -30,6 +31,8 @@ async function finished(workspace: string, id: string, maxWaitMs = 45_000) {
   }
   throw new Error("Timed out waiting for code-video job: last status=" + lastStatus);
 }
+beforeEach((ctx) => skipIfMissing(ctx, ["ffmpeg"]));
+
 describe("Durable workspace-only Code-to-Video job history", () => {
   it("survives process restart without leaking source/absolute paths and retains MP4 ID", async () => {
     const workspace = await ws();

@@ -352,7 +352,7 @@ export const processesCommand: SlashCommand = {
         const pct = Math.round((completedTasks / totalTasks) * 100);
         const barLength = 20;
         const filled = Math.round((pct / 100) * barLength);
-        const bar = "█".repeat(filled) + "░".repeat(barLength - filled);
+        const bar = "#".repeat(filled) + "-".repeat(barLength - filled);
         lines.push(`│   Progress: [${bar}] ${pct}% (${completedTasks}/${totalTasks} completed)`);
         lines.push("│ ");
         lines.push(...parsedTasks);
