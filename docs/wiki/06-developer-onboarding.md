@@ -138,3 +138,25 @@ frame 7   THINKING:.
 - `:` marks the cell vacated on the previous tick, `.` the one before it. A cell the word has re-covered is absorbed rather than painted over a letter, which is why frames 1 and 5 carry only one fade level.
 - Every row is exactly 12 characters and exactly one terminal row. `chat-area.tsx` maps terminal rows to mouse hit tests, so anything that wraps breaks navigation.
 - The accent colour belongs to the caller (`[R] THINKING` uses the pulsing brand colour, the reasoning box uses yellow, the status bar uses cyan); the glyphs themselves never change.
+## Fresh Machine Prerequisites for the Test Suite
+
+Nothing here is installed by the product; it is what the development suite needs on a new machine. Every suite that depends on a missing tool **skips with a reason instead of failing**, so a clean checkout still produces a meaningful report.
+
+| Capability | What must exist | Suites that skip without it |
+|:--|:--|:--|
+| Video/Motion rendering | `ffmpeg` on `PATH` | `motion*`, `studio*` (13 files) |
+| PDF signing | `openssl` on `PATH`; on Windows the product already falls back to `C:\Program Files\Git\mingw64\bin\openssl.exe` | `pdfSigning`, `pdfAdvancedMcpIntegration` |
+| OCR | `tesseract` on `PATH` | `pdfOcrPretrainedIntegration` |
+| Office document writers | Python modules `docx`, `openpyxl`, `pptx` | `mediaAiAdapters`, `mediaEngine`, `mediaLimits`, `mediaOfficeExport` |
+| Office → PDF / raster | LibreOffice (`soffice`) **or** on Windows `pywin32` plus a registered MS Office COM server, matching `mediaPlanner` | the office-engine cases in `mediaOfficeExport` |
+
+Two details that matter on machines other than the maintainer's:
+
+- `tests/helpers/externalTools.ts` mirrors the **product's own resolution**, not a stricter one. In particular `opensslExecutable()` probes `openssl.exe` and then Git for Windows' copy, exactly like `src/core/pdf/pdfSigning.ts`, and the PDF fixtures spawn that same executable. A Windows machine with Git but no OpenSSL on `PATH` therefore keeps its signing coverage instead of silently skipping 18 tests.
+- Artifact-dependent suites are different: they do not skip, they fail with a prerequisite message. Run `bun run build` first (`dist/` freshness), build the LAN Android APK, and stage the release artifact matrix before expecting those four suites to pass.
+
+CI enforcement: set `SUPERAGENT_REQUIRE_HOST_TOOLS` to turn a missing-tool skip into a failure so a runner cannot silently lose coverage. Accepts `1`/`true`/`*` for every tool, or a comma-separated list (`ffmpeg,openssl`) to enforce only what the runner is known to provide. Example:
+
+```bash
+SUPERAGENT_REQUIRE_HOST_TOOLS=ffmpeg,openssl bun run test
+```

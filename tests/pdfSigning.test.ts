@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { hasExecutable, skipIfMissing } from "./helpers/externalTools.js";
+import { hasOpenssl, opensslExecutable, skipIfMissingOpenssl } from "./helpers/externalTools.js";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import path from "node:path";
@@ -19,13 +19,13 @@ const padesPython = path.join(os.homedir(), ".superagent-r", "venvs", "pdf-pades
   process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 const padesAvailable = fsSync.existsSync(padesPython);
 function openssl(args: string[]): void {
-  const result = spawnSync("openssl", args, { cwd: root, windowsHide: true, encoding: "utf8", timeout: 20_000 });
+  const result = spawnSync(opensslExecutable(), args, { cwd: root, windowsHide: true, encoding: "utf8", timeout: 20_000 });
   if (result.error || result.status !== 0) throw new Error("OpenSSL fixture failure: " + String(result.error || result.stderr).slice(0, 300));
 }
-beforeEach((ctx) => skipIfMissing(ctx, ["openssl"]));
+beforeEach((ctx) => skipIfMissingOpenssl(ctx));
 
 beforeAll(async () => {
-  if (!hasExecutable("openssl")) return;
+  if (!hasOpenssl()) return;
   root = await fs.mkdtemp(path.join(os.tmpdir(), "superagent-pdf-sign-qa-"));
   openssl(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
     "-keyout", "ephemeral-private.key", "-out", "ephemeral-public.crt",

@@ -12,6 +12,44 @@ const LIBRE_OFFICE_PATHS = [
   "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe",
 ];
 
+// The product resolves OpenSSL with a Git-for-Windows fallback on Windows
+// (`pdfSigning.ts`), so a machine with Git but no OpenSSL on PATH is fully
+// functional. Mirroring that here keeps the guard from hiding real coverage there.
+const GIT_OPENSSL_PATH = "C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe";
+
+const INSTALL_HINTS: Record<string, string> = {
+  ffmpeg: "install FFmpeg and put it on PATH (Windows: winget install Gyan.FFmpeg, choco install ffmpeg, or scoop install ffmpeg)",
+  tesseract: "install Tesseract OCR and put it on PATH",
+  openssl: "install OpenSSL; on Windows Git for Windows already ships one at " + GIT_OPENSSL_PATH,
+};
+
+/**
+ * `SUPERAGENT_REQUIRE_HOST_TOOLS` turns a missing-tool skip into a failure so a CI
+ * runner cannot silently lose coverage. It accepts `1`/`true`/`*` for every tool, or
+ * a comma-separated list such as `ffmpeg,openssl` to enforce only the tools the
+ * runner is known to provide.
+ */
+export function hostToolsRequired(tools: string[] = []): boolean {
+  const raw = process.env.SUPERAGENT_REQUIRE_HOST_TOOLS?.trim().toLowerCase();
+  if (!raw) return false;
+  if (["1", "true", "yes", "*"].includes(raw)) return true;
+  const required = raw.split(",").map((entry) => entry.trim()).filter(Boolean);
+  return tools.some((tool) => required.includes(tool.toLowerCase()));
+}
+
+function skipOrFail(ctx: SkipContext, reason: string, tools: string[]): void {
+  if (hostToolsRequired(tools)) {
+    throw new Error(`SUPERAGENT_REQUIRE_HOST_TOOLS: ${reason}`);
+  }
+  ctx.skip(reason);
+}
+
+function describeMissing(names: string[]): string {
+  return names
+    .map((name) => `${name} (${INSTALL_HINTS[name] ?? `install ${name} and put it on PATH`})`)
+    .join("; ");
+}
+
 function isMissingBinary(error: Error): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
@@ -45,17 +83,37 @@ export function hasPythonModule(moduleName: string): boolean {
   return present;
 }
 
+/**
+ * OpenSSL as the product resolves it: `openssl.exe` on PATH, then Git for Windows'
+ * copy on Windows; `openssl` elsewhere. Fixtures should spawn this, never the bare
+ * name, so a Git-only machine does not lose signing coverage.
+ */
+export function opensslExecutable(): string {
+  if (process.platform !== "win32") return "openssl";
+  return hasExecutable("openssl.exe") ? "openssl.exe" : GIT_OPENSSL_PATH;
+}
+
+export function hasOpenssl(): boolean {
+  return hasExecutable(opensslExecutable());
+}
+
 export function skipIfMissing(ctx: SkipContext, names: string[]): void {
   const missing = names.filter((name) => !hasExecutable(name));
   if (missing.length > 0) {
-    ctx.skip(`missing external executable(s): ${missing.join(", ")}`);
+    skipOrFail(ctx, `missing external executable(s): ${describeMissing(missing)}`, missing);
+  }
+}
+
+export function skipIfMissingOpenssl(ctx: SkipContext): void {
+  if (!hasOpenssl()) {
+    skipOrFail(ctx, `missing OpenSSL: ${describeMissing(["openssl"])}`, ["openssl"]);
   }
 }
 
 export function skipIfMissingPythonModules(ctx: SkipContext, modules: string[]): void {
   const missing = modules.filter((name) => !hasPythonModule(name));
   if (missing.length > 0) {
-    ctx.skip(`missing host Python module(s): ${missing.join(", ")}`);
+    skipOrFail(ctx, `missing host Python module(s): ${missing.join(", ")} (pip install the matching package)`, missing);
   }
 }
 
@@ -90,6 +148,10 @@ export function hasOfficeEngine(): boolean {
 
 export function skipIfMissingOfficeEngine(ctx: SkipContext): void {
   if (!hasOfficeEngine()) {
-    ctx.skip("no office engine: neither LibreOffice (soffice) nor a registered MS Office COM server is available");
+    skipOrFail(
+      ctx,
+      "no office engine: install LibreOffice (soffice on PATH or in its standard install directory), or on Windows install pywin32 and a registered MS Office COM server",
+      ["soffice"],
+    );
   }
 }
