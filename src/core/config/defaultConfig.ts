@@ -21,7 +21,7 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     // MCP tool-call activity is journaled but never printed into the chat.
     // Users can re-enable the chat lines with /setting-hide-mcp-activity off.
     hideMcpActivity: true,
-    teamCoordination: false,
+    teamCoordination: true,
     teamLeaseMs: 600000,
     teamMaxMembers: 6,
     // RMemory defaults ON. An explicit per-user OFF still takes precedence.

@@ -97,8 +97,8 @@ export interface SystemSettings {
   skipStartupPrompt?: boolean;
   /**
    * Team Coordination Layer: expose the shared `team_*` goal/task board to the
-   * primary agent and its subagents (default: false). When off, team tools are
-   * filtered out of every toolset and no team context is injected.
+   * primary agent and its subagents (default: true). Turning it off filters the
+   * team tools out of every toolset and stops team context injection.
    */
   teamCoordination?: boolean;
   /** Claim lease for a shared board task (default 600000 ms = 10 min). */

@@ -468,5 +468,5 @@ The deferrals above are closed:
 | `/setting-team-coordination <on\|off>` | **DONE** | command registered, `/settings` row, help line |
 | P6 verify/ship | **DONE** | `bun run build` exit 0, version `1.14.159` in all four manifests (`releaseManifestParity` 3/3), 15 team tests + focused regressions green |
 
-Still open by design: ADR-008, and flipping `teamCoordination` to true by default.
+Now default-on (`teamCoordination: true`, `D1` decided as "on by default"); `/setting-team-coordination` and its `on`/`off` palette completion make it switchable. Remaining governance item: **ADR-008**.
 

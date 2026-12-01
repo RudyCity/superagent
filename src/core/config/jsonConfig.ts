@@ -786,7 +786,7 @@ export function getSettings(): SystemSettings {
     maxProcsVisible: s.maxProcsVisible ?? 3,
     hideTimeline: s.hideTimeline ?? true,
     hideMcpActivity: s.hideMcpActivity ?? true,
-    teamCoordination: s.teamCoordination ?? false,
+    teamCoordination: s.teamCoordination ?? true,
     teamLeaseMs: s.teamLeaseMs ?? 600000,
     teamMaxMembers: s.teamMaxMembers ?? 6,
     enableAdvisor: s.enableAdvisor ?? true,

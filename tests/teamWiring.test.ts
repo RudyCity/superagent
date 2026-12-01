@@ -78,6 +78,19 @@ describe("team tool wiring", () => {
     expect(result).toMatch(/No open team/);
   });
 
+  it("is enabled by default and discoverable in the command palette", async () => {
+    const { getSettings } = await import("../src/core/config/jsonConfig.js");
+    expect(getSettings().teamCoordination).toBe(true);
+
+    const { getDashboardSuggestions, getSuggestionDescriptions } = await import(
+      "../src/utils/dashboardSuggestions.js"
+    );
+    expect(getSuggestionDescriptions()["/setting-team-coordination"]).toMatch(/team/i);
+    expect(getDashboardSuggestions("/setting-team-coordination o")).toContain(
+      "/setting-team-coordination on"
+    );
+  });
+
   it("appends the TEAM CONTRACT plus snapshot only when a team context is supplied", async () => {
     const { getSubagentSystemPrompt, TEAM_CONTRACT_RULE } = await import("../src/core/prompts.js");
     const withoutTeam = await getSubagentSystemPrompt("unregistered-type", "BASE PROMPT");
