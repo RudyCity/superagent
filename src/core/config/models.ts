@@ -15,8 +15,21 @@ import { getConfiguredProviders, getEffectiveMasterModel, isProviderSelfContaine
 import { loadModelConfig, getActivePreset, TierModelConfig, getSettings, getSingleAgentMode } from "./jsonConfig.js";
 import { saveModelCachesToDb, getModelCachesFromDb } from "../storage/historyDb.js";
 import { resolveModelExecutionMode } from "./executionMode.js";
+import { createRetryingFetch, setProviderTransportLogSink } from "../net/retryingFetch.js";
+import { logToSuperAgentServerFile } from "../utils/runtimeLog.js";
 
 let legacyCacheMigrated = false;
+
+/**
+ * Shared provider transport. A socket drop that happens before the response
+ * starts is retried here, so one upstream hiccup never reaches the agent loop
+ * as a chat-level "Communication error".
+ */
+const providerFetch = createRetryingFetch(globalThis.fetch);
+
+// The retry is otherwise silent: a recovered drop would leave no trace of a
+// degrading endpoint. `superagent-server.log` is the durable, Tray-readable sink.
+setProviderTransportLogSink((message) => logToSuperAgentServerFile(message));
 
 /** Cached context limits below this are treated as provider misreports. */
 const MIN_TRUSTED_CONTEXT_LIMIT = 16384;
@@ -58,7 +71,7 @@ export async function fetchAndCacheModels(): Promise<void> {
     }
 
     try {
-      const res = await fetch(url, { headers });
+      const res = await providerFetch(url, { headers });
       if (!res.ok) return;
       const json = await res.json() as any;
       // Google Gemini models API returns { models: [{ name: "models/gemini-2.5-flash", ... }] }
@@ -539,31 +552,32 @@ export function getModelInstanceForString(modelStr: string) {
     const anthropic = createAnthropic({
       apiKey,
       ...(baseUrl && { baseURL: baseUrl }),
+      fetch: providerFetch,
     });
     return anthropic(modelName);
   }
 
   // Native Google Gemini provider
   if (provider === "gemini") {
-    const google = createGoogleGenerativeAI({ apiKey });
+    const google = createGoogleGenerativeAI({ apiKey, fetch: providerFetch });
     return google(modelName);
   }
 
   // Native @ai-sdk/* providers (official SDKs)
   if (provider === "deepseek") {
-    const ds = createDeepSeek({ apiKey });
+    const ds = createDeepSeek({ apiKey, fetch: providerFetch });
     return ds(modelName);
   }
   if (provider === "xai") {
-    const xaiSdk = createXai({ apiKey });
+    const xaiSdk = createXai({ apiKey, fetch: providerFetch });
     return xaiSdk(modelName);
   }
   if (provider === "mistral") {
-    const m = createMistral({ apiKey });
+    const m = createMistral({ apiKey, fetch: providerFetch });
     return m(modelName);
   }
   if (provider === "groq") {
-    const g = createGroq({ apiKey });
+    const g = createGroq({ apiKey, fetch: providerFetch });
     return g(modelName);
   }
   if (provider === "azure") {
@@ -573,6 +587,7 @@ export function getModelInstanceForString(modelStr: string) {
     const az = createAzure({
       apiKey,
       ...(baseUrl ? { baseURL: baseUrl } : {}),
+      fetch: providerFetch,
     });
     return az(modelName);
   }
@@ -592,6 +607,7 @@ export function getModelInstanceForString(modelStr: string) {
     const oa = createOpenAI({
       apiKey: apiKey || "no-key-required",
       baseURL: baseUrl || preset.baseURL,
+      fetch: providerFetch,
     });
     return oa(modelName);
   }
@@ -604,6 +620,7 @@ export function getModelInstanceForString(modelStr: string) {
     const oa = createOpenAI({
       apiKey: apiKey || "no-key-required",
       baseURL: baseUrl || fallbackBase,
+      fetch: providerFetch,
     });
     // Ollama's OpenAI-compatible endpoint exposes /v1, but its native
     // model identifiers may not include a prefix. We do not prefix here
@@ -659,7 +676,7 @@ export function getModelInstanceForString(modelStr: string) {
         }
       }
 
-      const response = await globalThis.fetch(url, options);
+      const response = await providerFetch(url, options);
       
       // If the upstream returned an HTTP error (4xx or 5xx), do not attempt response adaptation or SSE synthesis.
       // Returning the raw response ensures @ai-sdk receives the actual HTTP error status and JSON payload.

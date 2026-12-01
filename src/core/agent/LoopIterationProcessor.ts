@@ -22,6 +22,11 @@ import {
   extractErrorStatusCode,
 } from "./AgentUtils.js";
 import { cleanThinkingTags } from "./FastPath.js";
+import {
+  snapshotAttemptOutput,
+  discardInterruptedAttemptOutput,
+  describeDiscardedOutput,
+} from "./attemptOutputGuard.js";
 import { isInformationalRequest, isAutoSeededSingleTask, MAX_TEXT_ONLY_CONTINUATIONS, MAX_AUTONOMOUS_CONTINUATIONS, isNeedsInputOrLimitation, isRepetitiveNarration } from "./ChecklistContinuationGuard.js";
 
 async function handleUnavailableTool(
@@ -171,6 +176,9 @@ export class LoopIterationProcessor {
           let contextOverflowCount = 0;
 
           while (true) {
+            // A retry regenerates the whole turn, so remember what the committed
+            // transcript held before this attempt touched it.
+            const attemptStart = snapshotAttemptOutput(textContent, reasoningContent, toolCalls.length);
             try {
               const callMessages = [...messages];
               try {
@@ -395,6 +403,30 @@ export class LoopIterationProcessor {
                 if (rawMsg.toLowerCase().includes("empty response")) throw new Error("Empty response from model. Check your endpoint/model config.");
                 if (!isRetryable) throw err;
                 throw new Error(`Stream error after ${attempt - 1} retries: ${rawMsg}`);
+              }
+
+              // Every branch below retries with a fresh generation. Drop what the
+              // interrupted attempt already emitted, otherwise its partial text and
+              // tool calls are appended twice to the same assistant message.
+              const discarded = discardInterruptedAttemptOutput(
+                textContent,
+                reasoningContent,
+                toolCalls,
+                attemptStart,
+              );
+              if (discarded) {
+                const discardedLabel = describeDiscardedOutput(discarded.discardedChars, discarded.discardedToolCalls);
+                textContent = discarded.text;
+                reasoningContent = discarded.reasoning;
+                toolCalls = discarded.toolCalls;
+                agent.writeToLogFile(
+                  "WARN",
+                  `Discarded partial output from the interrupted attempt (${discardedLabel}) before retry ${attempt}/${currentMaxRetries}: ${rawMsg}`,
+                );
+                agent.onEvent({
+                  type: "text",
+                  content: `\n[SYS] Discarded ${discardedLabel} from the interrupted attempt; regenerating.\n`,
+                });
               }
 
               if (isImageUnsupportedError(err)) {
