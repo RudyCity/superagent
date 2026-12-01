@@ -1064,50 +1064,29 @@ export function wrapChatLineToLines({
       break;
     }
     case "system": {
-      if (isCollapsed) {
-        const firstLine = line.content.split("\n")[0];
-        const preview = truncateForRow(firstLine, Math.max(24, chatWidth - 30));
-        const node = (
-          <Box flexDirection="row">
-            <Text color={SYSTEM_INFO_PALETTE.title}>
-              {connectorPrefix}<Text bold color={SYSTEM_INFO_PALETTE.title}>▶ System:</Text> <Text color={SYSTEM_INFO_PALETTE.body}>{preview}</Text> ] <Text color={SYSTEM_INFO_PALETTE.hint} italic>Ctrl+O</Text>
-            </Text>
-          </Box>
-        );
-        const plainText = `${connectorPlain} [ ▶ System: ${preview} ] Ctrl+O`;
-        result.push({ node, lineIndex, type: "system", isCollapsible: true, length: visibleLength(plainText) });
-      } else {
-        const headerNode = (
-          <Box flexDirection="row">
-            <Text color={SYSTEM_INFO_PALETTE.title}>
-              {connectorPrefix}<Text bold color={SYSTEM_INFO_PALETTE.title}>SYSTEM_INFO</Text> ] <Text color={SYSTEM_INFO_PALETTE.hint} italic>Ctrl+O</Text>
-            </Text>
-          </Box>
-        );
-        const plainText = `${connectorPlain} [ SYSTEM_INFO ] Ctrl+O`;
-        result.push({ node: headerNode, lineIndex, type: "system", isHeader: true, isCollapsible: true, length: visibleLength(plainText) });
-
-        const contentLines = line.content.split("\n");
-        for (const l of contentLines) {
-          const subLines = wrapTextForDisplay(l, chatWidth - marginSpaces.length);
-          for (const subLine of subLines) {
-            const node = (
-              <Box flexDirection="row">
-                <Text color={SYSTEM_INFO_PALETTE.body}>{marginSpaces}</Text>
-                <Text color={SYSTEM_INFO_PALETTE.body} italic>{subLine}</Text>
-              </Box>
-            );
-            result.push({ node, lineIndex, type: "system", isCollapsible: true });
-          }
+      // The content is the message. There is no SYSTEM_INFO / "▶ System:"
+      // heading above it and no collapsed preview to toggle: the row renders
+      // its text directly, one terminal row per wrapped line.
+      const contentLines = line.content.split("\n");
+      for (const l of contentLines) {
+        const subLines = wrapTextForDisplay(l, chatWidth - marginSpaces.length);
+        for (const subLine of subLines) {
+          const node = (
+            <Box flexDirection="row">
+              <Text color={SYSTEM_INFO_PALETTE.body}>{marginSpaces}</Text>
+              <Text color={SYSTEM_INFO_PALETTE.body} italic>{subLine}</Text>
+            </Box>
+          );
+          result.push({ node, lineIndex, type: "system" });
         }
-
-        const separatorNode = (
-          <Box flexDirection="row">
-            <Text color="gray" dimColor>{separatorSpaces}</Text>
-          </Box>
-        );
-        result.push({ node: separatorNode, lineIndex, type: "system", isSeparator: true, isCollapsible: true });
       }
+
+      const separatorNode = (
+        <Box flexDirection="row">
+          <Text color="gray" dimColor>{separatorSpaces}</Text>
+        </Box>
+      );
+      result.push({ node: separatorNode, lineIndex, type: "system", isSeparator: true });
       break;
     }
     default: {
