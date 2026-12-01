@@ -9,6 +9,7 @@ vi.spyOn(os, "homedir").mockReturnValue(tempHome);
 import { Agent } from "../src/core/agent.js";
 import { LoopIterationProcessor } from "../src/core/agent/LoopIterationProcessor.js";
 import { MAX_AUTONOMOUS_CONTINUATIONS, MAX_TEXT_ONLY_CONTINUATIONS } from "../src/core/agent/ChecklistContinuationGuard.js";
+import { ToolExecutor } from "../src/core/agent/ToolExecutor.js";
 import * as aiModule from "ai";
 import * as configModule from "../src/core/config.js";
 
@@ -16,6 +17,15 @@ function mockTextStream(text: string) {
   return {
     fullStream: (async function* () {
       yield { type: "text-delta", textDelta: text };
+    })(),
+    usage: Promise.resolve({ promptTokens: 10, completionTokens: 10 }),
+  } as any;
+}
+
+function mockToolCallStream(toolName: string, args: Record<string, unknown>) {
+  return {
+    fullStream: (async function* () {
+      yield { type: "tool-call", toolCallId: "call-advisor-1", toolName, args };
     })(),
     usage: Promise.resolve({ promptTokens: 10, completionTokens: 10 }),
   } as any;
@@ -125,5 +135,42 @@ describe("Autonomous Loop Execution Engine", () => {
 
     const result = await LoopIterationProcessor.processIteration(agent, 0, 50);
     expect(result.shouldBreak).toBe(true);
+  });
+
+  it("sends the advisor notice to the model on the next iteration", async () => {
+    const agent = new Agent(vi.fn(), vi.fn(), vi.fn());
+    agent.planState = "APPROVED";
+    agent.isAutonomous = true;
+    agent.conversation.addUserMessage("Inspect src/core/agent.ts and keep going");
+    // Any repeated call is warned immediately, so one tool step is enough to
+    // produce a real advisor notice (never a pause).
+    agent.advisor.updateOptions({
+      warningThreshold: 1,
+      pauseThreshold: 99,
+      errorThreshold: 99,
+      enablePatternMemory: false,
+    });
+
+    streamTextSpy.mockReturnValueOnce(mockToolCallStream("read", { filePath: "src/core/agent.ts" }));
+    const executeSpy = vi.spyOn(ToolExecutor, "executeTools").mockResolvedValue([
+      { toolCallId: "call-advisor-1", name: "read", result: "agent content", isError: false } as any,
+    ]);
+
+    await LoopIterationProcessor.processIteration(agent, 0, 50);
+    expect(executeSpy).toHaveBeenCalled();
+
+    const storedNotice = agent.conversation
+      .getMessages()
+      .find(m => m.role === "system" && String(m.content).includes("ADVISOR WARNING"));
+    expect(storedNotice).toBeDefined();
+
+    // Second turn: this is exactly what the model stub receives.
+    streamTextSpy.mockReturnValueOnce(mockTextStream("Inspection complete."));
+    await LoopIterationProcessor.processIteration(agent, 1, 50);
+
+    const lastRequest = streamTextSpy.mock.calls[streamTextSpy.mock.calls.length - 1][0];
+    const sentToModel = JSON.stringify(lastRequest.messages);
+    expect(sentToModel).toContain("[SYSTEM NOTICE]");
+    expect(sentToModel).toContain("ADVISOR WARNING");
   });
 });

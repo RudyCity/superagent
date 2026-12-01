@@ -214,6 +214,12 @@ export function emitMcpActivity(event: McpActivityEvent): void {
 
 export interface McpSubscriptionOptions {
   workspace?: string;
+  /**
+   * Surface activity in the UI (default: true).
+   * `false` attaches no listener and starts no journal polling, so nothing is
+   * printed into the chat while the journal still records every event.
+   */
+  enabled?: boolean;
 }
 
 /**
@@ -226,6 +232,10 @@ export function subscribeToMcpActivity(
   onLine: (line: string, event?: McpActivityEvent) => void,
   options?: McpSubscriptionOptions
 ): () => void {
+  // Chat output is opt-in: the journal write in emitMcpActivity() stays
+  // unconditional, so hiding the UI never drops an audit record.
+  if (options?.enabled === false) return () => {};
+
   const targetWs = options?.workspace;
   const handler = (line: string, evt: McpActivityEvent) => {
     try {

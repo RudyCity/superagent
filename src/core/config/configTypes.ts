@@ -59,6 +59,12 @@ export interface SystemSettings {
   maxProcsVisible?: number;
   forcePromptBasedToolCalling?: boolean;
   hideTimeline?: boolean;
+  /**
+   * Keep MCP tool-call activity out of the chat transcript (default: hidden).
+   * The append-only journal (~/.superagent-r/mcp-activity.jsonl) is always written,
+   * so hiding the chat lines never loses audit evidence.
+   */
+  hideMcpActivity?: boolean;
   enableAdvisor?: boolean;
   advisorWarningThreshold?: number;
   advisorPauseThreshold?: number;

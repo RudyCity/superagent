@@ -238,6 +238,37 @@ describe("firstThinkingParagraph", () => {
 });
 
 describe("chat-area reasoning integration", () => {
+  it("labels a history row with its index tag instead of the speaker banner", () => {
+    function flatten(node: unknown): string {
+      if (node === null || node === undefined || node === false || node === true) return "";
+      if (typeof node === "string" || typeof node === "number") return String(node);
+      if (Array.isArray(node)) return node.map(flatten).join("");
+      if (React.isValidElement(node)) return flatten((node.props as { children?: unknown }).children);
+      return "";
+    }
+
+    const rows = wrapChatLineToLines({
+      line: { type: "assistant", content: "Final answer", timestamp: Date.now() },
+      isFirst: false,
+      lineIndex: 16,
+      tokensUp: 10,
+      tokensDown: 20,
+      modelName: "test-model",
+      maxResponseLines: 12,
+      chatWidth: 80,
+      isLastAssistant: true,
+      isCollapsed: false,
+      expandedChildren: new Set(),
+      hideTimeline: false,
+      isThinkingExpanded: false,
+    });
+
+    const header = flatten(rows[0].node);
+    expect(header).toContain("[#16]");
+    expect(header).not.toContain("SUPERAGENT R");
+    expect(header).not.toContain("✦");
+  });
+
   it("should render thinking block in wrapChatLineToLines when reasoning is present", () => {
     const line: ChatLine = {
       type: "assistant",

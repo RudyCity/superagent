@@ -205,6 +205,8 @@ export const settingsCommand: SlashCommand = {
         `│ • Processes Limit    : ${s.maxProcsVisible} items`,
         `│ • Force Prompt Tools : ${s.forcePromptBasedToolCalling ? "ENABLED" : "DISABLED"}`,
         `│ • Hide Timeline Line : ${s.hideTimeline ? "ENABLED" : "DISABLED"}`,
+        `│ • MCP Activity (chat): ${s.hideMcpActivity !== false ? "HIDDEN (journal only)" : "VISIBLE"}`,
+        `│ • MCP Activity Journal: ~/.superagent-r/mcp-activity.jsonl`,
         `│ • Startup Setup Prompt: ${s.skipStartupPrompt ? "OFF (SKIPPED)" : "ON (ENABLED)"}`,
         `│ • Request Classifier : ${s.classifierEnabled !== false ? "ENABLED" : "DISABLED"}`,
         `│ • Classifier Threshold: ${s.classifierConfidenceThreshold ?? "high"}`,
@@ -237,6 +239,7 @@ export const settingsCommand: SlashCommand = {
         "  /setting-procs-limit <number>",
         "  /setting-force-prompt-tools <on|off>",
         "  /setting-hide-timeline <on|off>",
+        "  /setting-hide-mcp-activity <on|off> (on = journal only, off = show in chat)",
         "  /setting-startup-prompt <on|off>",
         "  /setting-advisor <on|off>",
         "  /setting-classifier <on|off>",
@@ -886,6 +889,47 @@ export const settingHideTimelineCommand: SlashCommand = {
   }
 };
 
+// /setting-hide-mcp-activity command
+export const settingHideMcpActivityCommand: SlashCommand = {
+  name: "setting-hide-mcp-activity",
+  description: "Hide or show MCP tool-call activity in the chat (events always stay in the journal)",
+  execute(args, ctx) {
+    const now = Date.now();
+    const val = args.trim().toLowerCase();
+    if (!val || (val !== "on" && val !== "off")) {
+      const hidden = getSettings().hideMcpActivity !== false;
+      ctx.addLine({
+        type: "system",
+        content:
+          "Usage: /setting-hide-mcp-activity <on|off>\n" +
+          "  on  = keep MCP activity out of the chat (journal only)\n" +
+          "  off = print MCP activity in the chat\n" +
+          `Current value: ${hidden ? "on (hidden, journal only)" : "off (visible in chat)"}\n` +
+          "Journal: ~/.superagent-r/mcp-activity.jsonl",
+        timestamp: now,
+      });
+      return;
+    }
+    const hide = val === "on";
+    try {
+      updateSettings({ hideMcpActivity: hide });
+      ctx.addLine({
+        type: "system",
+        content: hide
+          ? "✓ MCP activity hidden from chat. Events continue to be saved to ~/.superagent-r/mcp-activity.jsonl"
+          : "✓ MCP activity will be shown in the chat again (journal writing continues).",
+        timestamp: now,
+      });
+    } catch (err: any) {
+      ctx.addLine({
+        type: "error",
+        content: `Failed to save setting: ${err.message}`,
+        timestamp: now,
+      });
+    }
+  }
+};
+
 // /setting-startup-prompt command
 export const settingStartupPromptCommand: SlashCommand = {
   name: "setting-startup-prompt",
@@ -1243,6 +1287,7 @@ registry.register(settingProcsLimitCommand);
 registry.register(settingRmemoryCommand);
 registry.register(settingForcePromptToolsCommand);
 registry.register(settingHideTimelineCommand);
+registry.register(settingHideMcpActivityCommand);
 registry.register(settingStartupPromptCommand);
 registry.register(settingClassifierCommand);
 registry.register(settingClassifierThresholdCommand);

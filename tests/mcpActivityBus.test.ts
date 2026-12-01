@@ -126,6 +126,34 @@ describe("mcpActivityBus", () => {
     expect(received.length).toBe(1);
   });
 
+  it("keeps activity out of the chat when disabled, while still journaling it", async () => {
+    const { getActivityJournal } = await import("../src/core/mcp/mcpActivityJournal.js");
+    const journalPath = getActivityJournal().journalPath;
+
+    const received: string[] = [];
+    const unsubscribe = subscribeToMcpActivity((line) => received.push(line), { enabled: false });
+    const toolName = `superagent_hidden_probe_${Date.now()}`;
+
+    try {
+      emitMcpActivity({
+        type: "tool_call",
+        tool: toolName,
+        args: { directory: "." },
+        ok: true,
+        durationMs: 3,
+        output: "3 files found",
+        timestamp: Date.now(),
+      });
+
+      // Nothing is printed into the chat...
+      expect(received).toHaveLength(0);
+      // ...but the append-only journal still records the event.
+      expect(fs.readFileSync(journalPath, "utf8")).toContain(toolName);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("filters in-memory activity by workspace so only matching terminal receives it", () => {
     const wsA = path.resolve("D:/projects/alpha");
     const wsB = path.resolve("D:/projects/beta");

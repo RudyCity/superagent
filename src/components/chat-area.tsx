@@ -6,7 +6,8 @@ import { ChatLineComponent, renderMarkdown, truncateStreamDisplay, isCollapsible
 import { extractThinkingAndContent, wrapThinkingToLines } from "./chat-thinking.js";
 import { LoadingIndicator, ToolLoadingIndicator } from "./common/LoadingIndicators.js";
 import { getTruncatedAssistantIndexes, wrapTextForDisplay, renderScrollBar, capDisplayLines, visibleLength } from "../utils/responseScroll.js";
-import { formatCompactNumber, minimizePathInDescription, resolveCarriageReturns } from "../utils/text.js";
+import { formatCompactNumber, minimizePathInDescription, resolveCarriageReturns, truncateForRow, compactToolDescription, isGenericToolDescription } from "../utils/text.js";
+import { SYSTEM_INFO_PALETTE } from "../utils/tuiPalette.js";
 import type { ChatLine } from "../core/slash-commands.js";
 import type { ChatLinePosition } from "../hooks/useMouseScroll.js";
 import { getSettings } from "../core/config.js";
@@ -386,7 +387,13 @@ function wrapNestedChild(
     const firstLine = content.split("\n")[0];
     const cleanDescRaw = firstLine.replace(/^Detail:\s*/i, "").trim();
     const minimizedDesc = minimizePathInDescription(cleanDescRaw);
-    const cleanDesc = minimizedDesc.length > 60 ? minimizedDesc.slice(0, 57) + "..." : minimizedDesc;
+    const compactDesc = compactToolDescription(minimizedDesc);
+
+    // Width left for the description on a single row after the indent, the "↳ "
+    // marker and the status suffix. Fixed 52–57 char cuts used to hide tool
+    // parameters (`... with parameters {"co...`) even on wide terminals.
+    const descBudget = (suffix: string) =>
+      Math.max(20, chatWidth - childPrefix.length - 2 - visibleLength(suffix) - 1);
 
     const isAskQuestion = cleanDescRaw.startsWith("Asking user:");
     const questionText = isAskQuestion ? cleanDescRaw.replace(/^Asking user:\s*/i, "").trim() : "";
@@ -397,8 +404,16 @@ function wrapNestedChild(
         const statusIcon = merged.isError ? "✗" : "✓";
         const statusLabel = merged.isError ? "failed" : "done";
         const statusColor = merged.isError ? "red" : "gray";
-        const mergedDesc = minimizePathInDescription(merged.description);
-        const displayDesc = mergedDesc.length > 55 ? mergedDesc.slice(0, 52) + "..." : mergedDesc;
+        const mergedDesc = compactToolDescription(minimizePathInDescription(merged.description));
+        const diffMatch = merged.content.match(/\+(\d+)\s+-(\d+)/);
+        const diffStats = diffMatch
+          ? { added: parseInt(diffMatch[1], 10), removed: parseInt(diffMatch[2], 10) }
+          : null;
+        const diffStatsText = diffStats && diffStats.added === 0 && diffStats.removed === 0 ? "" : diffStats ? (" +" + diffStats.added + " -" + diffStats.removed) : "";
+        const displayDesc = truncateForRow(
+          mergedDesc,
+          descBudget(` ${statusIcon} ${statusLabel}  (Ctrl+O)` + diffStatsText)
+        );
         if (isAskQuestion) {
           const outputLine = merged.content.split("\n").find(l => l.startsWith("Output:"));
           const answerText = outputLine ? outputLine.substring("Output:".length).trim() : "";
@@ -413,10 +428,6 @@ function wrapNestedChild(
           const plainText = childPrefix + statusIcon + " ❓ " + questionText + " → " + (answerText || "N/A") + " (Ctrl+O)";
           result.push({ node, lineIndex: parentIndex, childIndex: childIdx, type: "tool_start", isCollapsible: true, length: visibleLength(plainText) });
         } else {
-          const diffMatch = merged.content.match(/\+(\d+)\s+-(\d+)/);
-          const diffStats = diffMatch
-            ? { added: parseInt(diffMatch[1], 10), removed: parseInt(diffMatch[2], 10) }
-            : null;
           const node = (
             <Box flexDirection="row">
               <Text color="gray" dimColor>{childPrefix}</Text>
@@ -433,11 +444,11 @@ function wrapNestedChild(
               </Text>
             </Box>
           );
-          const diffStatsText = diffStats && diffStats.added === 0 && diffStats.removed === 0 ? "" : diffStats ? (" +" + diffStats.added + " -" + diffStats.removed) : "";
           const plainText = childPrefix + "↳ " + displayDesc + diffStatsText + " " + statusIcon + " " + statusLabel + "  (Ctrl+O)";
           result.push({ node, lineIndex: parentIndex, childIndex: childIdx, type: "tool_start", isCollapsible: true, length: visibleLength(plainText) });
         }
       } else {
+        const runningDesc = truncateForRow(compactDesc, descBudget(" (click to view inputs)"));
         const node = isAskQuestion ? (
           <Box flexDirection="row">
             <Text color="gray" dimColor>{childPrefix}</Text>
@@ -449,11 +460,11 @@ function wrapNestedChild(
           <Box flexDirection="row">
             <Text color="gray" dimColor>{childPrefix}</Text>
             <Text color="gray">
-              <Text bold color="gray">↳ </Text><Text color="gray">{cleanDesc}</Text> <Text dimColor italic>(click to view inputs)</Text>
+              <Text bold color="gray">↳ </Text><Text color="gray">{runningDesc}</Text> <Text dimColor italic>(click to view inputs)</Text>
             </Text>
           </Box>
         );
-        const plainText = isAskQuestion ? (childPrefix + "↳ ❓ Question: " + questionText) : (childPrefix + "↳ " + cleanDesc + " (click to view inputs)");
+        const plainText = isAskQuestion ? (childPrefix + "↳ ❓ Question: " + questionText) : (childPrefix + "↳ " + runningDesc + " (click to view inputs)");
         result.push({ node, lineIndex: parentIndex, childIndex: childIdx, type: "tool_start", isCollapsible: true, length: visibleLength(plainText) });
       }
     } else {
@@ -466,11 +477,16 @@ function wrapNestedChild(
       const expandedDiffStats = expandedDiffMatch
         ? { added: parseInt(expandedDiffMatch[1], 10), removed: parseInt(expandedDiffMatch[2], 10) }
         : null;
+      const diffStatsText = expandedDiffStats && !(expandedDiffStats.added === 0 && expandedDiffStats.removed === 0) ? (" +" + expandedDiffStats.added + " -" + expandedDiffStats.removed) : "";
+      const headerDesc = truncateForRow(
+        compactDesc,
+        descBudget(` ${merged ? mergedIcon : ""} (click to collapse)` + diffStatsText)
+      );
       const headerNode = (
         <Box flexDirection="row">
           <Text color="gray" dimColor>{childPrefix}</Text>
           <Text color="gray">▼ </Text>
-          <Text color="gray">{cleanDesc}</Text>
+          <Text color="gray">{headerDesc}</Text>
           {merged && <Text bold color={mergedColor}> {mergedIcon}</Text>}
           {expandedDiffStats && !(expandedDiffStats.added === 0 && expandedDiffStats.removed === 0) && (
             <Text>
@@ -481,8 +497,7 @@ function wrapNestedChild(
           <Text dimColor italic> (click to collapse)</Text>
         </Box>
       );
-      const diffStatsText = expandedDiffStats && !(expandedDiffStats.added === 0 && expandedDiffStats.removed === 0) ? (" +" + expandedDiffStats.added + " -" + expandedDiffStats.removed) : "";
-      const plainText = childPrefix + "▼ " + cleanDesc + (merged ? " " + mergedIcon : "") + diffStatsText + " (click to collapse)";
+      const plainText = childPrefix + "▼ " + headerDesc + (merged ? " " + mergedIcon : "") + diffStatsText + " (click to collapse)";
       result.push({ node: headerNode, lineIndex: parentIndex, childIndex: childIdx, type: "tool_start", isHeader: true, isCollapsible: true, length: visibleLength(plainText) });
 
       for (let idx = 1; idx < inputLines.length; idx++) {
@@ -560,7 +575,6 @@ function wrapNestedChild(
     const firstLine = contentText.split("\n")[0];
     const cleanDescRaw = firstLine.replace(/^(Completed|Failed|Loaded instructions)\s*-\s*/i, "").trim();
     const minimizedDesc = minimizePathInDescription(cleanDescRaw);
-    const cleanDesc = minimizedDesc.length > 60 ? minimizedDesc.slice(0, 57) + "..." : minimizedDesc;
 
     const isAskQuestion = cleanDescRaw.startsWith("Asking user:");
     const questionText = isAskQuestion ? cleanDescRaw.replace(/^Asking user:\s*/i, "").trim() : "";
@@ -572,6 +586,11 @@ function wrapNestedChild(
         const outputLine = lines.find(l => l.startsWith("Output:"));
         answerText = outputLine ? outputLine.substring("Output:".length).trim() : "";
       }
+      const endSuffix = isError ? "(click to view error)" : "(click to view output)";
+      const endDesc = truncateForRow(
+        minimizedDesc,
+        Math.max(20, chatWidth - childPrefix.length - 4 - visibleLength(endSuffix) - 2)
+      );
       const node = isAskQuestion ? (
         <Box flexDirection="row">
           <Text color="gray" dimColor>{childPrefix}</Text>
@@ -583,13 +602,13 @@ function wrapNestedChild(
         <Box flexDirection="row">
           <Text color="gray" dimColor>{childPrefix}</Text>
           <Text color={themeColor}>
-            <Text bold color={themeColor}>{isError ? "↳ ✗ " : "↳ ✓ "}</Text><Text color={themeColor}>{cleanDesc}</Text> <Text dimColor italic>{isError ? "(click to view error)" : "(click to view output)"}</Text>
+            <Text bold color={themeColor}>{isError ? "↳ ✗ " : "↳ ✓ "}</Text><Text color={themeColor}>{endDesc}</Text> <Text dimColor italic>{endSuffix}</Text>
           </Text>
         </Box>
       );
       const plainText = isAskQuestion
         ? (childPrefix + (isError ? "↳ ✗ " : "↳ ✓ ") + "Question: " + questionText + " | Answer: " + (answerText || "N/A"))
-        : (childPrefix + (isError ? "↳ ✗ " : "↳ ✓ ") + cleanDesc + " " + (isError ? "(click to view error)" : "(click to view output)"));
+        : (childPrefix + (isError ? "↳ ✗ " : "↳ ✓ ") + endDesc + " " + endSuffix);
       result.push({ node, lineIndex: parentIndex, childIndex: childIdx, type: "tool_end", isCollapsible: true, length: visibleLength(plainText) });
     } else {
       const contentLines = contentText.split("\n");
@@ -732,10 +751,12 @@ export function wrapChatLineToLines({
         ? { text: cleanContent, truncated: false }
         : capDisplayLines(cleanContent, maxResponseLines || 12, chatWidth || 80);
 
+      // History rows carry only their index tag: the speaker is always the
+      // assistant here, and the label spent 18 columns saying so on every turn.
       const headerNode = (
         <Box flexDirection="row">
           <Text color="gray" dimColor>
-            {hideTimeline ? "  [ " : `${isFirst ? "┌" : "├"}─── [ `}<Text bold color="gray">✦ SUPERAGENT R</Text> ]{lineIndex !== undefined ? <Text color="gray"> [#{lineIndex}]</Text> : null}
+            {hideTimeline ? "  " : `${isFirst ? "┌" : "├"}───`}{lineIndex !== undefined ? <Text color="gray"> [#{lineIndex}]</Text> : null}
           </Text>
         </Box>
       );
@@ -795,23 +816,31 @@ export function wrapChatLineToLines({
         const match = str.match(/Detail:\s*(\w+)/);
         return match ? match[1] : "tool";
       };
-      const extractDescription = (str: string): string => {
+      // Compact `Running tool X with parameters {...}` rows into `X({...})` and
+      // drop the redundant "(toolName)" suffix, because the compact label
+      // already leads with the tool name.
+      const describeRow = (str: string): { text: string; generic: boolean } => {
         const firstLine = str.split("\n")[0].replace(/^[⚡✓✗📖🚨]\s*/, "").trim();
         const minimized = minimizePathInDescription(firstLine);
-        return minimized.length > 60 ? minimized.slice(0, 57) + "..." : minimized;
+        return { text: compactToolDescription(minimized), generic: isGenericToolDescription(firstLine) };
       };
 
       if (isCollapsed) {
         const toolName = extractToolName(line.content);
-        const desc = extractDescription(content);
+        const label = describeRow(content);
+        const descSuffix = label.generic ? " ] Ctrl+O" : ` (${toolName}) ] Ctrl+O`;
+        const desc = truncateForRow(
+          label.text,
+          Math.max(20, chatWidth - connectorPrefix.length - 2 - descSuffix.length - 1)
+        );
         const node = (
           <Box flexDirection="row">
             <Text color="gray" dimColor>
-              {connectorPrefix}<Text bold color="gray">▶ {desc}</Text><Text dimColor> ({toolName})</Text> ] <Text dimColor italic>Ctrl+O</Text>
+              {connectorPrefix}<Text bold color="gray">▶ {desc}</Text>{label.generic ? null : <Text dimColor> ({toolName})</Text>} ] <Text dimColor italic>Ctrl+O</Text>
             </Text>
           </Box>
         );
-        const plainText = `${connectorPlain} [ ▶ ${desc} (${toolName}) ] Ctrl+O`;
+        const plainText = `${connectorPlain} [ ▶ ${desc}${label.generic ? "" : ` (${toolName})`} ] Ctrl+O`;
         result.push({ node, lineIndex, type: "tool_start", isCollapsible: true, length: visibleLength(plainText) });
       } else {
         const headerNode = (
@@ -896,16 +925,19 @@ export function wrapChatLineToLines({
       const isError = line.content.startsWith("✗");
       const contentText = line.content.substring(2);
       const themeColor = isError ? "red" : "gray";
-      const extractDescription = (str: string): string => {
+      const extractDescription = (str: string, maxWidth: number): string => {
         const firstLine = str.split("\n")[0].replace(/^[⚡✓✗📖🚨]\s*/, "").trim();
-        const minimized = minimizePathInDescription(firstLine);
-        return minimized.length > 60 ? minimized.slice(0, 57) + "..." : minimized;
+        return truncateForRow(compactToolDescription(minimizePathInDescription(firstLine)), maxWidth);
       };
 
       if (isCollapsed) {
-        const desc = extractDescription(contentText);
         const icon = isError ? "🔴" : "⚪";
         const status = isError ? "Failed" : "Done";
+        // Emoji status icons render two columns, so reserve a little extra.
+        const desc = extractDescription(
+          contentText,
+          Math.max(20, chatWidth - connectorPrefix.length - visibleLength(`▶ ${icon} ${status}: `) - " ] Ctrl+O".length - 2)
+        );
         const node = (
           <Box flexDirection="row">
             <Text color="gray" dimColor>
@@ -1034,22 +1066,22 @@ export function wrapChatLineToLines({
         const preview = firstLine.length > 50 ? firstLine.slice(0, 47) + "..." : firstLine;
         const node = (
           <Box flexDirection="row">
-            <Text color="gray" dimColor>
-              {connectorPrefix}<Text bold color="gray">▶ ℹ️ System:</Text> <Text dimColor>{preview}</Text> ] <Text dimColor italic>Ctrl+O</Text>
+            <Text color={SYSTEM_INFO_PALETTE.title}>
+              {connectorPrefix}<Text bold color={SYSTEM_INFO_PALETTE.title}>▶ System:</Text> <Text color={SYSTEM_INFO_PALETTE.body}>{preview}</Text> ] <Text color={SYSTEM_INFO_PALETTE.hint} italic>Ctrl+O</Text>
             </Text>
           </Box>
         );
-        const plainText = `${connectorPlain} [ ▶ ℹ️ System: ${preview} ] Ctrl+O`;
+        const plainText = `${connectorPlain} [ ▶ System: ${preview} ] Ctrl+O`;
         result.push({ node, lineIndex, type: "system", isCollapsible: true, length: visibleLength(plainText) });
       } else {
         const headerNode = (
           <Box flexDirection="row">
-            <Text color="gray" dimColor>
-              {connectorPrefix}<Text bold color="gray">ℹ️ SYSTEM_INFO</Text> ] <Text dimColor italic>Ctrl+O</Text>
+            <Text color={SYSTEM_INFO_PALETTE.title}>
+              {connectorPrefix}<Text bold color={SYSTEM_INFO_PALETTE.title}>SYSTEM_INFO</Text> ] <Text color={SYSTEM_INFO_PALETTE.hint} italic>Ctrl+O</Text>
             </Text>
           </Box>
         );
-        const plainText = `${connectorPlain} [ ℹ️ SYSTEM_INFO ] Ctrl+O`;
+        const plainText = `${connectorPlain} [ SYSTEM_INFO ] Ctrl+O`;
         result.push({ node: headerNode, lineIndex, type: "system", isHeader: true, isCollapsible: true, length: visibleLength(plainText) });
 
         const contentLines = line.content.split("\n");
@@ -1058,8 +1090,8 @@ export function wrapChatLineToLines({
           for (const subLine of subLines) {
             const node = (
               <Box flexDirection="row">
-                <Text color="gray" dimColor>{marginSpaces}</Text>
-                <Text color="gray" italic>{subLine}</Text>
+                <Text color={SYSTEM_INFO_PALETTE.body}>{marginSpaces}</Text>
+                <Text color={SYSTEM_INFO_PALETTE.body} italic>{subLine}</Text>
               </Box>
             );
             result.push({ node, lineIndex, type: "system", isCollapsible: true });

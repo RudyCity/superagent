@@ -57,7 +57,10 @@ describe("prompt optimization", () => {
     for (const prompt of Object.values(prompts)) {
       expect(prompt).toContain("unresolved_material_ambiguity_after_available_evidence");
       expect(prompt).not.toContain("if decision_point:");
-      expect(prompt).toContain("Brief intent/progress narration is allowed alongside tool use, not instead of it");
+      // Narration stays subordinate to tool use. The base prompt keeps the long
+      // form; the orchestration prompts state the same guarantee in the compact
+      // form introduced with the v1.14.154 prompt rewrite.
+      expect(prompt).toMatch(/narration is allowed alongside tool use|narration supplements tool use/);
     }
     expect(prompts.coder).toContain("DESTRUCTIVE: Confirm irreversible or externally consequential operations");
   });
