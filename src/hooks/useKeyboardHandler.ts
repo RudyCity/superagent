@@ -12,6 +12,7 @@ import { getDefaultModel } from "../core/slash-commands.js";
 import { readFileTail } from "../utils/logTail.js";
 import { listCheckpointsForSession, terminateActiveTasksAndSubagents, restoreCheckpoint, deleteCheckpointById, type Checkpoint } from "../core/checkpoints.js";
 import { getToolDescription } from "../core/permissions.js";
+import { collectSubagentRows } from "../utils/subagentRows.js";
 import { registerSubagentType, allTools, backgroundTasks, subagentInstances, subscribeToTasks, subscribeToSubagents, subscribeToSchedules, subscribeToActiveOutput, registerQuestionHandler, notifySubagentsChanged, isTaskInWorkspace, clearActiveToolOutput } from "../core/tools.js";
 import { isMuseWatcherActive, abortActiveMuseBatch, hasActiveMuseBatch } from "../core/remoteAgent/museWatcher.js";
 import type { ChatLine } from "../core/slash-commands.js";
@@ -258,7 +259,8 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     // is swallowed so a read-only transcript cannot drive the main input.
     // Ctrl+C keeps its global meaning so the user can still abort/exit.
     if (viewedSubagentId && !isCtrlC) {
-      if (isEscape || key?.return) {
+      const ctrlG = !!(key?.ctrl && inputChar === "g");
+      if (isEscape || key?.return || ctrlG) {
         setViewedSubagentId?.(null);
         setFocusMode?.("input");
         setSubagentsScrollOffset?.(0);
@@ -392,8 +394,8 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     }
 
     if (focusMode === "subagents" && !activeWizard) {
-      const runningSubagents = [...subagentInstances.values()].filter((s) => s.status === "running");
-      const total = runningSubagents.length;
+      const rows = collectSubagentRows(subagentInstances.entries());
+      const total = rows.length;
       const maxScroll = Math.max(0, total - maxSubagentsVisible);
       const anchorWindow = (selected: number) => {
         setSubagentsSelectedIndex?.(selected);
@@ -408,7 +410,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         return;
       }
       if (key.return) {
-        const selected = runningSubagents[Math.min(Math.max(0, subagentsSelectedIndex), Math.max(0, total - 1))];
+        const selected = rows[Math.min(Math.max(0, subagentsSelectedIndex), Math.max(0, total - 1))];
         if (selected) {
           setViewedSubagentId?.(selected.id);
           setFocusMode?.("chat");
@@ -557,6 +559,21 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     if (key.ctrl && inputChar === "t" && !activeWizard) {
       if (planState !== "PLANNING_PENDING" && !isChecklistAutoHidden && (checklistTasks.length > 0 || completedHistory.length > 0)) {
         setFocusMode((prev: any) => (prev === "checklist" ? "input" : "checklist"));
+      }
+      return;
+    }
+
+    // Ctrl+G: enter/leave the subagent list (and close an open subagent chat)
+    if (key.ctrl && inputChar === "g" && !activeWizard) {
+      if (viewedSubagentId) {
+        setViewedSubagentId?.(null);
+        setFocusMode("input");
+        return;
+      }
+      if (subagentInstances.size > 0) {
+        setFocusMode((prev: any) => (prev === "subagents" ? "input" : "subagents"));
+        setSubagentsSelectedIndex?.(0);
+        setSubagentsScrollOffset?.(0);
       }
       return;
     }

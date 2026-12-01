@@ -303,6 +303,8 @@ export function App({
   
   const [runningTasksCount, setRunningTasksCount] = useState(0);
   const [runningSubagentsCount, setRunningSubagentsCount] = useState(0);
+  /** Every subagent row (finished workers stay listed so their chat can be reopened). */
+  const [subagentRowsCount, setSubagentRowsCount] = useState(() => subagentInstances.size);
   
   const [goalMode, setGoalMode] = useState<{ goal: string; startedAt: number } | null>(null);
   const rmemoryStatus = useRmemoryStatus();
@@ -3039,6 +3041,7 @@ export function App({
       setRunningSubagentsCount(
         Array.from(subagentInstances.values()).filter((s) => s.status === "running").length
       );
+      setSubagentRowsCount(subagentInstances.size);
       const activeList = Array.from(subagentInstances.values());
       activeList.forEach((inst) => {
         if (inst.status === "completed" && inst.result && !(inst as any).notified) {
@@ -3201,10 +3204,10 @@ export function App({
   // Agent section heights (for boundary calc)
   let subSectionHeight = 0;
   let procSectionHeight = 0;
-  if (runningSubagentsCount > 0) {
+  if (subagentRowsCount > 0) {
     subSectionHeight = collapsedSections.subagents
       ? 1
-      : 1 + Math.min(runningSubagentsCount, maxSubagentsVisible);
+      : 1 + Math.min(subagentRowsCount, maxSubagentsVisible);
   }
   if (runningTasksCount > 0) {
     procSectionHeight = collapsedSections.procs
@@ -3551,7 +3554,7 @@ export function App({
           <Box flexDirection="column" paddingX={1} marginTop={1} flexShrink={0}>
             <ActiveAgentsList
               focusMode={focusMode}
-              runningSubagentsCount={runningSubagentsCount}
+              subagentRowsCount={subagentRowsCount}
               runningTasksCount={runningTasksCount}
               subagentsScrollOffset={subagentsScrollOffset}
               subagentsSelectedIndex={subagentsSelectedIndex}

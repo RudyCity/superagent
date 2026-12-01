@@ -2,6 +2,7 @@ import React, { memo } from "react";
 import { Box, Text } from "ink";
 import { subagentInstances } from "../core/tools.js";
 import { buildSubagentTranscript } from "../utils/subagentTranscript.js";
+import { subagentStatusGlyph } from "../utils/subagentRows.js";
 
 /**
  * Subagent chat view — read-only transcript for one ephemeral subagent.
@@ -34,9 +35,10 @@ export const SubagentChatView = memo(function SubagentChatView({
     <Box flexDirection="column" paddingX={1} height={height}>
       <Box flexDirection="row" justifyContent="space-between">
         <Text color="magenta" bold>
-          ╭───[ 🤖 SUBAGENT CHAT · {subagentId} ]
+          ╭───[ {instance ? subagentStatusGlyph(String(instance.status)) : "•"} 🤖 SUBAGENT CHAT · {subagentId}
+          {instance ? ` · ${instance.status}` : ""} ]
         </Text>
-        <Text dimColor>[Esc] back to main chat</Text>
+        <Text dimColor>[Esc / Ctrl+G] back to main chat</Text>
       </Box>
       {!instance && (
         <Text color="red">This subagent is no longer in memory; its final report may still exist on disk.</Text>

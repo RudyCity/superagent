@@ -2,10 +2,12 @@ import React, { memo, useState, useEffect } from "react";
 import { Box, Text } from "ink";
 import { subagentInstances, backgroundTasks, isTaskInWorkspace } from "../core/tools.js";
 import { getSubagentActionStreams } from "../utils/uiHelpers.js";
+import { collectSubagentRows } from "../utils/subagentRows.js";
 
 interface ActiveAgentsListProps {
   focusMode: string;
-  runningSubagentsCount: number;
+  /** Total subagent rows (finished workers stay listed so they can be read). */
+  subagentRowsCount: number;
   runningTasksCount: number;
   subagentsScrollOffset: number;
   subagentsSelectedIndex?: number;
@@ -19,7 +21,7 @@ interface ActiveAgentsListProps {
 
 export const ActiveAgentsList = memo(function ActiveAgentsList({
   focusMode,
-  runningSubagentsCount,
+  subagentRowsCount,
   runningTasksCount,
   subagentsScrollOffset,
   subagentsSelectedIndex = 0,
@@ -33,26 +35,26 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
   const [streamTick, setStreamTick] = useState(0);
 
   useEffect(() => {
-    if (runningSubagentsCount === 0) return;
+    if (subagentRowsCount === 0) return;
     const timer = setInterval(() => {
       setStreamTick((t) => (t + 1) % 1000);
     }, 2500);
     return () => clearInterval(timer);
-  }, [runningSubagentsCount]);
+  }, [subagentRowsCount]);
 
-  if (runningSubagentsCount === 0 && runningTasksCount === 0) {
+  if (subagentRowsCount === 0 && runningTasksCount === 0) {
     return null;
   }
 
-  const runningSubagents = Array.from(subagentInstances.values()).filter((s) => s.status === "running");
+  const subagentRows = collectSubagentRows(subagentInstances.entries());
   const workspacePath = workspace || process.cwd();
   const runningProcs = Array.from(backgroundTasks.entries()).filter(([_, task]) => !task.hasExited && !task.isHidden && isTaskInWorkspace(task.cwd, workspacePath));
 
   return (
     <Box flexDirection="column" marginBottom={0}>
       {/* === SUBAGENTS === */}
-      {runningSubagentsCount > 0 && (() => {
-        const totalSubs = runningSubagents.length;
+      {subagentRowsCount > 0 && (() => {
+        const totalSubs = subagentRows.length;
         const isCollapsed = collapsedSections.subagents;
         const isFocused = focusMode === "subagents";
         const collapseIcon = isCollapsed ? "▶" : "▼";
@@ -63,7 +65,7 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
           return (
             <Box flexDirection="column" marginTop={0}>
               <Text color={headerColor} bold>
-                {branchPrefix}[ {collapseIcon} 🤖 ACTIVE SUBAGENTS ({totalSubs}) ] <Text dimColor italic>click to expand</Text>
+                {branchPrefix}[ {collapseIcon} 🤖 SUBAGENTS ({totalSubs}) ] <Text dimColor italic>click to expand</Text>
               </Text>
             </Box>
           );
@@ -73,24 +75,27 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
         const scrollIndicator = hasScroll
           ? ` [Scroll: ${subagentsScrollOffset + 1}-${Math.min(totalSubs, subagentsScrollOffset + maxSubagentsVisible)}/${totalSubs}]`
           : "";
-        const helpText = isFocused ? " [↑/▼ Select │ Enter Open │ Esc Exit]" : "";
-        const visibleSubs = runningSubagents.slice(subagentsScrollOffset, subagentsScrollOffset + maxSubagentsVisible);
+        const helpText = isFocused ? " [Ctrl+G/↑/↓ Select │ Enter Open │ Esc Exit]" : " [Ctrl+G Select]";
+        const visibleSubs = subagentRows.slice(subagentsScrollOffset, subagentsScrollOffset + maxSubagentsVisible);
         return (
           <Box flexDirection="column" marginTop={0}>
             <Text color={headerColor} bold>
-              {branchPrefix}[ {collapseIcon} 🤖 ACTIVE SUBAGENTS ]{scrollIndicator}{helpText} <Text dimColor italic>click header to collapse</Text>
+              {branchPrefix}[ {collapseIcon} 🤖 SUBAGENTS ]{scrollIndicator}{helpText} <Text dimColor italic>click header to collapse</Text>
             </Text>
-            {visibleSubs.map((inst, index) => {
+            {visibleSubs.map((row, index) => {
               const isLast = index === visibleSubs.length - 1;
               const absIndex = subagentsScrollOffset + index;
               const isSelected = isFocused && absIndex === subagentsSelectedIndex;
               const branchChar = isLast ? "└──" : "├──";
               const cursor = isSelected ? "▶ " : "  ";
-              const streams = getSubagentActionStreams(inst.logs, inst.prompt);
+              const inst = subagentInstances.get(row.id);
+              const streams = row.isActive && inst
+                ? getSubagentActionStreams(inst.logs, inst.prompt)
+                : ["(idle)"];
               const currentAction = streams[streamTick % streams.length];
               return (
-                <Text key={inst.id} color={isSelected ? "white" : "yellow"} wrap="truncate">
-                  │  {branchChar} {cursor}{inst.id} | Type: {inst.typeName} | Role: {inst.role} ({inst.status}) | Action: <Text italic color="white">{currentAction}</Text>
+                <Text key={row.id} color={isSelected ? "white" : row.isActive ? "yellow" : "gray"} wrap="truncate">
+                  │  {branchChar} {cursor}{row.glyph} {row.id} | {row.typeName} | {row.role} ({row.status}) | {currentAction}
                 </Text>
               );
             })}
@@ -105,7 +110,7 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
         const isFocused = focusMode === "procs";
         const collapseIcon = isCollapsed ? "▶" : "▼";
         const headerColor = isFocused ? "gray" : "cyan";
-        const isFirstHeader = runningSubagentsCount === 0;
+        const isFirstHeader = subagentRowsCount === 0;
         const branchPrefix = isFirstHeader ? "┌───" : "├───";
 
         if (isCollapsed) {
