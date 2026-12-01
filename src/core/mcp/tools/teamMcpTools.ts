@@ -17,14 +17,20 @@
  * Feature flag: every tool fails closed with a clear error when
  * `teamCoordination` is off; the store is never touched in that case.
  *
- * Workspace scoping: teams are not workspace-scoped in the store
- * (`teams.db` has no workspace column and `TeamState` carries no workspace), so
- * this adapter cannot reject a `teamId` that belongs to another workspace.
- * Real cross-workspace rejection requires a store schema change.
+ * Workspace scoping: the caller's workspace is the one the MCP server already
+ * resolved for this dispatch (`runWithMcpWorkspace`), never a client-supplied
+ * argument. Reads resolve the default board with
+ * `resolveActiveTeamId(args.teamId, workspace)` and `team_create` persists that
+ * workspace on the new board, so a client defaults to its own workspace's
+ * board instead of the newest board in the profile. Legacy boards without a
+ * workspace (NULL) stay visible everywhere. An explicitly named `teamId` is
+ * still honoured as given: the store exposes no per-team workspace enforcement,
+ * so the adapter cannot reject a board id that belongs to another workspace.
  */
 
 import crypto from "node:crypto";
 import type { McpToolResult } from "../types.js";
+import { getMcpWorkspacePath } from "./workspaceContext.js";
 import {
   addTasks,
   advanceInboxCursor,
@@ -344,11 +350,27 @@ function boardSnapshot(team: TeamState, detail: (typeof DETAIL_LEVELS)[number]) 
   return snapshot;
 }
 
+/**
+ * Workspace this MCP dispatch belongs to. The server runs every tool call
+ * inside `runWithMcpWorkspace(targetWorkspace, ...)` (superagentMcpServer.ts),
+ * which is the same async-local value the file/workspace tools read; no new
+ * argument or auth path is added here. In-process callers without a server
+ * context get `getMcpWorkspacePath()`'s documented fallback (the MCP server's
+ * base workspace), never a workspace guessed from tool arguments.
+ */
+function resolveCallWorkspace(): string | undefined {
+  const workspace = getMcpWorkspacePath();
+  return typeof workspace === "string" && workspace.trim() ? workspace.trim() : undefined;
+}
+
 function resolveTeamForCall(
   explicitTeamId: unknown,
-  options: { mutation: boolean },
+  options: { mutation: boolean; workspace?: string },
 ): { team?: TeamState; teamId?: string; error?: string } {
-  const teamId = resolveActiveTeamId(typeof explicitTeamId === "string" ? explicitTeamId : undefined);
+  const teamId = resolveActiveTeamId(
+    typeof explicitTeamId === "string" ? explicitTeamId : undefined,
+    options.workspace,
+  );
   if (!teamId) {
     return { error: "No open team. Create one with superagent_team_create(objective:'...') first." };
   }
@@ -409,10 +431,11 @@ export async function dispatchTeamMcpTool(
 
     const actor = resolveTeamMcpActor(context);
     const teamIdArg = args.teamId;
+    const workspace = resolveCallWorkspace();
 
     switch (name) {
       case "superagent_team_status": {
-        const resolved = resolveTeamForCall(teamIdArg, { mutation: false });
+        const resolved = resolveTeamForCall(teamIdArg, { mutation: false, workspace });
         if (!resolved.team || !resolved.teamId) return fail(resolved.error!);
         const detail = str(args.detail) || "board";
         if (!DETAIL_LEVELS.includes(detail as (typeof DETAIL_LEVELS)[number])) {
@@ -426,7 +449,7 @@ export async function dispatchTeamMcpTool(
       }
 
       case "superagent_team_inbox": {
-        const resolved = resolveTeamForCall(teamIdArg, { mutation: false });
+        const resolved = resolveTeamForCall(teamIdArg, { mutation: false, workspace });
         if (!resolved.team || !resolved.teamId) return fail(resolved.error!);
         const teamId = resolved.teamId;
         const team = resolved.team;
@@ -466,7 +489,7 @@ export async function dispatchTeamMcpTool(
       }
 
       case "superagent_team_goal_get": {
-        const resolved = resolveTeamForCall(teamIdArg, { mutation: false });
+        const resolved = resolveTeamForCall(teamIdArg, { mutation: false, workspace });
         if (!resolved.team || !resolved.teamId) return fail(resolved.error!);
         const goal = resolved.team.goal;
         return result({
@@ -479,7 +502,7 @@ export async function dispatchTeamMcpTool(
       }
 
       case "superagent_team_task_list": {
-        const resolved = resolveTeamForCall(teamIdArg, { mutation: false });
+        const resolved = resolveTeamForCall(teamIdArg, { mutation: false, workspace });
         if (!resolved.team || !resolved.teamId) return fail(resolved.error!);
         const status = str(args.status);
         if (status && !TASK_STATUSES.includes(status as TeamTaskStatus)) {
@@ -504,6 +527,7 @@ export async function dispatchTeamMcpTool(
           nonGoals: strings(args.nonGoals),
           constraints: strings(args.constraints),
           createdBy: actor,
+          workspace,
         });
         joinTeam(team.id, { agentId: actor, typeName: "mcp", role: "lead" });
         const state = getTeam(team.id) ?? team;
@@ -518,7 +542,7 @@ export async function dispatchTeamMcpTool(
           return fail(`Unknown action "${action || "(missing)"}". Use one of: ${TASK_ACTIONS.join(", ")}.`);
         }
         const mutation = action !== "list";
-        const resolved = resolveTeamForCall(teamIdArg, { mutation });
+        const resolved = resolveTeamForCall(teamIdArg, { mutation, workspace });
         if (!resolved.team || !resolved.teamId) return fail(resolved.error!);
         const team = resolved.team;
         const teamId = resolved.teamId;
@@ -651,7 +675,7 @@ export async function dispatchTeamMcpTool(
       }
 
       case "superagent_team_message": {
-        const resolved = resolveTeamForCall(teamIdArg, { mutation: true });
+        const resolved = resolveTeamForCall(teamIdArg, { mutation: true, workspace });
         if (!resolved.team || !resolved.teamId) return fail(resolved.error!);
         const kind = (str(args.kind) || "note") as TeamMessageKind;
         if (!MESSAGE_KINDS.includes(kind)) {
@@ -670,7 +694,7 @@ export async function dispatchTeamMcpTool(
       }
 
       case "superagent_team_close": {
-        const resolved = resolveTeamForCall(teamIdArg, { mutation: true });
+        const resolved = resolveTeamForCall(teamIdArg, { mutation: true, workspace });
         if (!resolved.team || !resolved.teamId) return fail(resolved.error!);
         if (!isTeamLead(resolved.team, actor)) {
           return fail("Only the team lead (the MCP client that created the team) closes the team.");

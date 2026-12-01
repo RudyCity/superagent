@@ -12,6 +12,8 @@ vi.mock("../src/core/tools/toolsets.js", () => ({
 vi.mock("../src/core/prompts.js", () => ({
   SUBAGENT_SYSTEM_PROMPTS: { researcher: "Collect project evidence." },
   getSubagentSystemPrompt: async () => "Collect project evidence.",
+  // subagentTools destructures this at module scope; the mock must export it.
+  TEAM_CONTRACT_RULE: "# TEAM CONTRACT",
 }));
 vi.mock("../src/core/agent/promptOptimizer.js", () => ({
   PromptOptimizer: { loadOptimizedGuidelines: () => "", optimize: async () => undefined },

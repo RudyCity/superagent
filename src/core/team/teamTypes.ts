@@ -92,6 +92,8 @@ export interface TeamEvent {
 
 export interface TeamState {
   id: string;
+  /** Owning workspace path; undefined for legacy, profile-wide boards. */
+  workspace?: string;
   goal: TeamGoal;
   status: TeamStatus;
   createdBy: string;
@@ -106,6 +108,8 @@ export interface TeamSummary {
   id: string;
   objective: string;
   status: TeamStatus;
+  /** Owning workspace path; undefined for legacy, profile-wide boards. */
+  workspace?: string;
   createdAt: number;
   updatedAt: number;
   members: number;

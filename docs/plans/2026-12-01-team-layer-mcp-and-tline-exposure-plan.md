@@ -182,13 +182,17 @@ bun run test:guards
 
 Actor identity: `mcp:<sha256(transport identity + stable connection key)>`; lead = the MCP actor recorded in `team.createdBy`; every other MCP client is a worker.
 
-### Deviations from the original plan (honest)
+### Deviations from the original plan — status after the workspace wave
 
-1. **Workspace scoping is not enforced.** `teams.db` has no workspace column and `TeamState` has no workspace field, so a board is machine-global. The plan's invariant 5 is therefore vacuous; enforcing it needs a store schema change (workspace column + migration) — deferred, not faked.
-2. **Safe-only owners cannot see the 4 read tools.** `R1_OWNER_TOOLS` in `mcpSafeOwnerPolicy.ts` is a hard allowlist and does not list them. Widening a security allowlist without explicit operator intent was out of scope; the classification is correct (safe-only *selection* = exactly the 4 read tools).
-3. **Gateway mode does not eagerly advertise the team tools.** They are discoverable through `superagent_tool_search` and callable through `superagent_tool_execute`, matching how other non-eager tool families behave.
-4. **Audit content is code-read, not asserted.** The centralized `onToolCall` hook receives the call args and `mcpLogSanitizer` caps long strings, but no test inspects a recorded audit entry.
-5. **HTTP/OAuth round-trip not exercised end to end.** Tests use the in-process server with an injected OAuth identity; stability across stateless HTTP calls is reasoned from `mcpHttpTransport.ts`, not proven.
+| # | Original deviation | Now |
+|---|---|---|
+| 1 | Workspace scoping not enforced | **Closed for implicit resolution.** The store gained a `workspace` column (+ idempotent `ALTER`, no backfill; legacy NULL stays visible), normalized at write and match (absolute path, trailing separator stripped, `COLLATE NOCASE` on Windows). Agent tools, subagent team context, MCP dispatch (`getMcpWorkspacePath()` inside `runWithMcpWorkspace`) and the T-Line route all resolve within their workspace. **Residual:** an explicit `teamId` from another workspace is still honoured — `getTeam(id)` has no per-team workspace check; closing it needs store-level enforcement. |
+| 2 | Safe-only owners cannot see the four read tools | **Closed.** The four safe team tools are in `R1_OWNER_TOOLS`; the four dangerous ones stay excluded. **Caveat:** an R1 owner with *zero* project grants still hits the pre-existing `[PROJECT_GRANT_MISSING]` default-deny, because `_inbox` advances a durable cursor and is not stateless metadata. The R1 test grants a project capability, which is the normal R1 state. |
+| 3 | Gateway does not eagerly advertise team tools | **Closed for the safe four.** They are in `MCP_GATEWAY_EAGER_CORE_TOOL_NAMES`; the dangerous four stay discoverable only through `superagent_tool_search`/`_execute`. |
+| 4 | Audit content code-read, not asserted | **Closed.** `tests/mcpTeamPolicy.test.ts` asserts the real JSONL sink: tool name + `teamId`/`taskId` present, a 4 000-char message body absent, `args` bounded < 600 bytes. |
+| 5 | HTTP/OAuth round-trip unproven | **Still open.** Team dispatch is exercised in-process with an injected OAuth identity; the stateless HTTP path is reasoned, not tested. |
+| 6 | Desktop panel missing | **Still open by design** — separate repo. |
+
 
 ### T-Line track — shipped (server side)
 

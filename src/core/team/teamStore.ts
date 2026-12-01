@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS teams (
   revision   INTEGER NOT NULL DEFAULT 1,
   status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
   created_by TEXT NOT NULL,
+  workspace  TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -91,6 +92,8 @@ CREATE TABLE IF NOT EXISTS team_events (
 CREATE INDEX IF NOT EXISTS idx_team_tasks_board  ON team_tasks(team_id, status);
 CREATE INDEX IF NOT EXISTS idx_team_events_team  ON team_events(team_id, seq);
 CREATE INDEX IF NOT EXISTS idx_team_members_live ON team_members(team_id, status);
+-- idx_teams_workspace is created by migrateTeamsWorkspace(): an old teams
+-- table has no workspace column until that migration runs
 `;
 
 let dbInstance: any = null;
@@ -98,6 +101,20 @@ let dbInstancePath = "";
 
 export function getTeamDbPath(): string {
   return path.join(getGlobalConfigDir(), "teams.db");
+}
+
+/**
+ * Forward migration for databases created before boards carried a workspace.
+ * `CREATE TABLE IF NOT EXISTS` never alters an existing table, so the column is
+ * added explicitly when `PRAGMA table_info` does not list it. Pre-existing rows
+ * are deliberately left NULL ("legacy, profile-wide"): guessing a workspace for
+ * an old board would silently move it. Safe to run on every open.
+ */
+function migrateTeamsWorkspace(db: any): void {
+  const columns = db.prepare("PRAGMA table_info(teams)").all() as any[];
+  const hasWorkspace = columns.some((column) => String(column.name) === "workspace");
+  if (!hasWorkspace) db.exec("ALTER TABLE teams ADD COLUMN workspace TEXT;");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_teams_workspace ON teams(workspace COLLATE NOCASE);");
 }
 
 export function getTeamDb(dbPath: string = getTeamDbPath()): any {
@@ -114,6 +131,7 @@ export function getTeamDb(dbPath: string = getTeamDbPath()): any {
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA);
+  migrateTeamsWorkspace(db);
   dbInstance = db;
   dbInstancePath = dbPath;
   return db;
@@ -143,6 +161,36 @@ function parseArray(raw: unknown): string[] {
   } catch {
     return [];
   }
+}
+
+/** Workspace equality is case-insensitive on Windows (ASCII, like NOCASE). */
+const WORKSPACE_MATCH_SQL =
+  process.platform === "win32" ? "workspace = ? COLLATE NOCASE" : "workspace = ?";
+
+/**
+ * One normalization for both sides of the workspace check, so a write and a
+ * lookup can never disagree: trim, resolve to an absolute path (`path.resolve`
+ * semantics, which also collapses `.`/`..` and duplicate separators), then drop
+ * a trailing separator while keeping a bare root (`C:\`, `/`) intact. Casing is
+ * preserved; equality is case-insensitive on Windows via `WORKSPACE_MATCH_SQL`.
+ * Blank → undefined so callers can store the legacy NULL marker.
+ */
+function normalizeWorkspace(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const resolved = path.resolve(trimmed);
+  const root = path.parse(resolved).root;
+  return resolved.length > root.length ? resolved.replace(/[\\/]+$/, "") : resolved;
+}
+
+/**
+ * Stored column → API value. Only trims: rows written before workspace
+ * normalization keep their literal text and are deliberately not rewritten or
+ * migrated, so they match a lookup only if that text still matches.
+ */
+function storedWorkspace(raw: unknown): string | undefined {
+  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
 }
 
 function toGoal(raw: unknown, now: number, by: string): TeamGoal {
@@ -228,6 +276,7 @@ export function createTeam(args: {
   createdBy: string;
   teamId?: string;
   now?: number;
+  workspace?: string;
 }): TeamState {
   const now = args.now ?? Date.now();
   const db = getTeamDb();
@@ -242,8 +291,8 @@ export function createTeam(args: {
     updatedBy: args.createdBy,
   };
   db.prepare(
-    "INSERT INTO teams (id, goal_json, revision, status, created_by, created_at, updated_at) VALUES (?, ?, 1, 'open', ?, ?, ?)"
-  ).run(id, JSON.stringify(goal), args.createdBy, now, now);
+    "INSERT INTO teams (id, goal_json, revision, status, created_by, workspace, created_at, updated_at) VALUES (?, ?, 1, 'open', ?, ?, ?, ?)"
+  ).run(id, JSON.stringify(goal), args.createdBy, normalizeWorkspace(args.workspace) ?? null, now, now);
   appendEvent(db, id, "team.created", args.createdBy, { objective: goal.objective }, now);
   return getTeam(id)!;
 }
@@ -261,6 +310,7 @@ export function getTeam(teamId: string, now: number = Date.now()): TeamState | u
     .all(teamId) as any[];
   return {
     id: String(row.id),
+    workspace: storedWorkspace(row.workspace),
     goal: toGoal(row.goal_json, Number(row.created_at), String(row.created_by)),
     status: String(row.status) as TeamStatus,
     createdBy: String(row.created_by),
@@ -271,9 +321,28 @@ export function getTeam(teamId: string, now: number = Date.now()): TeamState | u
   };
 }
 
-export function listTeams(): TeamSummary[] {
+/**
+ * Boards visible to a workspace. With `workspace` omitted every board is
+ * returned (pre-workspace behaviour, kept for backward compatibility). With a
+ * workspace the argument is normalized with the same helper used on write and
+ * only boards whose stored `workspace` matches it are returned — plus legacy
+ * boards whose workspace is NULL, because rows created before the column
+ * existed are profile-wide and must stay reachable from any workspace.
+ *
+ * No backfill is attempted: rows written before normalization keep their
+ * literal text, so they match only if that text still matches the normalized
+ * query value (case-insensitively on Windows).
+ */
+export function listTeams(workspace?: string): TeamSummary[] {
   const db = getTeamDb();
-  const rows = db.prepare("SELECT * FROM teams ORDER BY created_at DESC").all() as any[];
+  const scope = normalizeWorkspace(workspace);
+  const rows = (scope
+    ? db
+        .prepare(
+          "SELECT * FROM teams WHERE workspace IS NULL OR " + WORKSPACE_MATCH_SQL + " ORDER BY created_at DESC"
+        )
+        .all(scope)
+    : db.prepare("SELECT * FROM teams ORDER BY created_at DESC").all()) as any[];
   return rows.map((row) => {
     const counts = db
       .prepare("SELECT status, COUNT(*) AS n FROM team_tasks WHERE team_id = ? GROUP BY status")
@@ -291,6 +360,7 @@ export function listTeams(): TeamSummary[] {
       id: String(row.id),
       objective: toGoal(row.goal_json, Number(row.created_at), String(row.created_by)).objective,
       status: String(row.status) as TeamStatus,
+      workspace: storedWorkspace(row.workspace),
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
       members: Number(members?.n ?? 0),

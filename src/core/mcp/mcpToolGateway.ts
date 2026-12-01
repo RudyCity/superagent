@@ -143,6 +143,14 @@ export const MCP_GATEWAY_EAGER_CORE_TOOL_NAMES = Object.freeze([
   "superagent_core_status", "superagent_core_plan", "superagent_core_restart",
   "superagent_core_rollback", "superagent_core_drain",
   "superagent_services_status", "superagent_manage_services",
+  // Read-only shared team board tools are eager so a client notices the team
+  // layer without a discovery round-trip. The four mutating team tools stay out
+  // of every eager set: they are discoverable only through
+  // superagent_tool_search/superagent_tool_execute and remain dangerous-classified.
+  "superagent_team_status",
+  "superagent_team_inbox",
+  "superagent_team_goal_get",
+  "superagent_team_task_list",
 ] as const);
 const eagerCoreNames = new Set<string>(MCP_GATEWAY_EAGER_CORE_TOOL_NAMES);
 

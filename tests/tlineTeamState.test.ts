@@ -44,6 +44,9 @@ import {
 } from "../src/core/assistant/assistantTaskRuntime.js";
 
 const WORKSPACE = "D:\\project-tline";
+const WORKSPACE_A = "D:\\project-tline-alpha";
+const WORKSPACE_B = "D:\\project-tline-beta";
+const WORKSPACE_EMPTY = "D:\\project-tline-empty";
 const BASE_CONFIG_DIR = process.env.SUPERAGENT_CONFIG_DIR || path.join(process.cwd(), "tests", `temp-team-state-${process.pid}`);
 let configDirCounter = 0;
 let activeConfigDir = "";
@@ -131,6 +134,11 @@ async function callTeamState(ctx: any, query: string, method = "GET") {
 }
 
 const tlineSession = () => ({ sessionId: "sess-tline", workspace: WORKSPACE, clientMode: "tline" });
+
+/** A T-Line session (and route context) bound to one specific workspace. */
+function makeWorkspaceContext(workspace: string) {
+  return makeTlineContext({ sessionId: `sess-${path.basename(workspace)}`, workspace, clientMode: "tline" }, workspace);
+}
 
 describe("GET /api/team/state read model", () => {
   beforeEach(() => {
@@ -279,6 +287,109 @@ describe("GET /api/team/state route gate", () => {
     await callTeamState(ctx, "");
     expect(response.status).toBe(200);
     expect(response.data).toEqual(emptyTeamStatePayload());
+  });
+});
+
+describe("GET /api/team/state workspace scope", () => {
+  beforeEach(() => {
+    freshConfigDir();
+  });
+
+  afterEach(() => {
+    resetTeamStoreForTests();
+    clearModelConfigCache();
+    process.env.SUPERAGENT_CONFIG_DIR = BASE_CONFIG_DIR;
+  });
+
+  it("serves only the session workspace's board, never another workspace's", async () => {
+    const alpha = createTeam({ objective: "Alpha board", createdBy: "lead", now: 1_000, workspace: WORKSPACE_A });
+    const beta = createTeam({ objective: "Beta board", createdBy: "lead", now: 2_000, workspace: WORKSPACE_B });
+
+    // Beta is the newest open board profile-wide, so a workspace-blind lookup
+    // would hand Beta's board to an Alpha session. Both scopes now differ.
+    expect(resolveActiveTeamId()).toBe(beta.id);
+    expect(resolveActiveTeamId(undefined, WORKSPACE_A)).toBe(alpha.id);
+    expect(resolveActiveTeamId(undefined, WORKSPACE_B)).toBe(beta.id);
+
+    expect((await buildTeamStatePayload(undefined, WORKSPACE_A))!.team!.id).toBe(alpha.id);
+    expect((await buildTeamStatePayload(undefined, WORKSPACE_B))!.team!.id).toBe(beta.id);
+    expect(await buildTeamStatePayload(undefined, WORKSPACE_EMPTY)).toEqual(emptyTeamStatePayload());
+
+    const a = makeWorkspaceContext(WORKSPACE_A);
+    await callTeamState(a.ctx, "");
+    expect(a.response.status).toBe(200);
+    expect(a.response.data.team.id).toBe(alpha.id);
+    expect(a.response.data.team.goal.objective).toBe("Alpha board");
+
+    const b = makeWorkspaceContext(WORKSPACE_B);
+    await callTeamState(b.ctx, "");
+    expect(b.response.status).toBe(200);
+    expect(b.response.data.team.id).toBe(beta.id);
+    expect(b.response.data.team.goal.objective).toBe("Beta board");
+  });
+
+  it("keeps a legacy workspace-less board visible from any workspace", async () => {
+    const legacy = createTeam({ objective: "Legacy profile-wide board", createdBy: "lead", now: 1_000 });
+    const alpha = createTeam({ objective: "Alpha board", createdBy: "lead", now: 2_000, workspace: WORKSPACE_A });
+    expect(legacy.workspace).toBeUndefined();
+
+    // Alpha's own newer board wins there; a foreign workspace resolves the
+    // legacy row. The NULL-workspace rule is the store's, not re-implemented.
+    expect((await buildTeamStatePayload(undefined, WORKSPACE_A))!.team!.id).toBe(alpha.id);
+    expect((await buildTeamStatePayload(undefined, WORKSPACE_B))!.team!.id).toBe(legacy.id);
+
+    const b = makeWorkspaceContext(WORKSPACE_B);
+    await callTeamState(b.ctx, "");
+    expect(b.response.status).toBe(200);
+    expect(b.response.data.team.id).toBe(legacy.id);
+
+    // The legacy id may be polled explicitly from that workspace, but it fails
+    // closed where it is not the active team (Alpha has its own newer board).
+    await callTeamState(b.ctx, `?teamId=${encodeURIComponent(legacy.id)}`);
+    expect(b.response.status).toBe(200);
+    expect(await buildTeamStatePayload(legacy.id, WORKSPACE_A)).toBeNull();
+  });
+
+  it("fails closed when an explicit teamId is not the active team for that workspace", async () => {
+    const alpha = createTeam({ objective: "Alpha board", createdBy: "lead", now: 1_000, workspace: WORKSPACE_A });
+    const beta = createTeam({ objective: "Beta board", createdBy: "lead", now: 2_000, workspace: WORKSPACE_B });
+
+    // "Validate, don't look up": another workspace's id is a mismatch, not a
+    // board to serve, and the same workspace's id still polls normally.
+    expect(await buildTeamStatePayload(alpha.id, WORKSPACE_B)).toBeNull();
+    expect((await buildTeamStatePayload(beta.id, WORKSPACE_B))!.team!.id).toBe(beta.id);
+
+    const b = makeWorkspaceContext(WORKSPACE_B);
+    await callTeamState(b.ctx, `?teamId=${encodeURIComponent(alpha.id)}`);
+    expect(b.response.status).toBe(403);
+    expect(b.response.data).toEqual({
+      success: false,
+      error: "Requested team is not the active team for this workspace.",
+    });
+    await callTeamState(b.ctx, `?teamId=${encodeURIComponent(beta.id)}`);
+    expect(b.response.status).toBe(200);
+    expect(b.response.data.team.id).toBe(beta.id);
+  });
+
+  it("answers an empty 200 board for a workspace with no board, never another workspace's", async () => {
+    const alpha = createTeam({ objective: "Alpha board", createdBy: "lead", now: 1_000, workspace: WORKSPACE_A });
+    expect(await buildTeamStatePayload(undefined, WORKSPACE_EMPTY)).toEqual(emptyTeamStatePayload());
+
+    const empty = makeWorkspaceContext(WORKSPACE_EMPTY);
+    await callTeamState(empty.ctx, "");
+    expect(empty.response.status).toBe(200);
+    expect(empty.response.data).toEqual({
+      team: null,
+      members: [],
+      tasks: [],
+      counts: { total: 0, pending: 0, claimed: 0, done: 0 },
+    });
+
+    // No active board for this workspace short-circuits to the empty board
+    // before the teamId comparison, so naming Alpha's board cannot surface it.
+    await callTeamState(empty.ctx, `?teamId=${encodeURIComponent(alpha.id)}`);
+    expect(empty.response.status).toBe(200);
+    expect(empty.response.data).toEqual(emptyTeamStatePayload());
   });
 });
 

@@ -50,8 +50,8 @@ graph TD
 | **00** | [00-index.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/00-index.md) | Table of contents, tech stack badges, system map, and key principles |
 | **01** | [01-architecture-overview.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/01-architecture-overview.md) | Single-agent runtime (+ ephemeral subagents), C4 context & container diagrams, execution loop, client bridge modes |
 | **02** | [02-domain-models-and-data.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/02-domain-models-and-data.md) | SQLite schema (`history.db`), `model-config.json` schema, context & token tracking models, state machines |
-| **03** | [03-api-and-contracts.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/03-api-and-contracts.md) | CLI commands, MCP tool schemas and permissions, independent multi-project routing (see [operations guide](../mcp/independent-projects.md)), Muse chat envelope contract, Chrome WebSocket bridge, desktop bridge |
-| **04** | [04-features-and-workflows.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/04-features-and-workflows.md) | Single-agent execution and subagent delegation, context compaction, browser automation, Muse MCP readiness and two-way chat |
+| **03** | [03-api-and-contracts.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/03-api-and-contracts.md) | CLI commands, MCP tool schemas and permissions, independent multi-project routing (see [operations guide](../mcp/independent-projects.md)), Muse chat envelope contract, Team Coordination Layer MCP tools and T-Line team read model, Chrome WebSocket bridge, desktop bridge |
+| **04** | [04-features-and-workflows.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/04-features-and-workflows.md) | Single-agent execution and subagent delegation, context compaction, browser automation, Muse MCP readiness and two-way chat, Team Coordination Layer exposure |
 | **05** | [05-infrastructure-and-devops.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/05-infrastructure-and-devops.md) | Node/Bun runtime, TypeScript build pipeline, ~/.superagent-r/ storage layout, logging, error handling |
 | **06** | [06-developer-onboarding.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/06-developer-onboarding.md) | Setup instructions, development commands, testing guidelines, prompt authoring rules (Concepts A, B, C) |
 | **07** | [07-adrs-and-decisions.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/07-adrs-and-decisions.md) | Architecture Decision Records (ADRs), including the superseded 3-tier isolation design, SQLite transcripts, JSON config, and WebSockets |
@@ -86,9 +86,11 @@ graph TD
 ## 🔄 Real-time Codebase Sync Status
 
 <!-- RECENT_SYNC_LOG_START -->
-### 🕒 Last Sync Event: 2026-12-01 07:49:04 UTC (Multi-Workspace: superagent, t-line)
+### 🕒 Last Sync Event: 2026-12-01 10:13:22 UTC (Multi-Workspace: superagent, t-line)
 | Modified Source File | Impacted Wiki Section | Change Trigger |
 |:---|:---|:---|
 | `package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |
-| `src/core/agent/ContextBuilder.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
+| `src/core/mcp/mcpSafeOwnerPolicy.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
+| `src/core/mcp/mcpToolGateway.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
+| `src/core/mcp/tools/teamMcpTools.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
 <!-- RECENT_SYNC_LOG_END -->

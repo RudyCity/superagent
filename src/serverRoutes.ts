@@ -173,7 +173,13 @@ function startChatTurnRuntime(session: any, broadcastEvent: (event: any) => void
  * A named team other than the active one resolves to `null` (the route rejects
  * it), so a caller cannot select an arbitrary board. A disabled layer or a
  * missing team is an empty board, never an error: an older desktop must render
- * an empty state instead of failing. */
+ * an empty state instead of failing.
+ *
+ * The board is scoped by the route-validated workspace, so this payload is
+ * deliberately workspace-free: the client already knows which workspace it
+ * asked for, cannot choose another one, and the panel renders the resolved
+ * board only. A legacy board (`workspace IS NULL`) is still served from any
+ * workspace — that rule lives in `listTeams`, not here. */
 export interface TeamStatePayload {
   team: {
     id: string;
@@ -207,14 +213,17 @@ export function emptyTeamStatePayload(): TeamStatePayload {
   };
 }
 
-export async function buildTeamStatePayload(requestedTeamId?: string): Promise<TeamStatePayload | null> {
+export async function buildTeamStatePayload(requestedTeamId?: string, workspace?: string): Promise<TeamStatePayload | null> {
   try {
     const { isTeamCoordinationEnabled, resolveActiveTeamId } = await import("./core/team/teamContext.js");
     if (!isTeamCoordinationEnabled()) return emptyTeamStatePayload();
-    // The store has no workspace column, so the board is profile-wide and the
-    // request may only ever read the newest open team. Naming a different team
+    // The workspace is a server-resolved scope, never a client input: the route
+    // hands over the one it validated against the active T-Line session. With
+    // it omitted the newest open team profile-wide wins (pre-workspace
+    // behaviour); with it the store's rule applies — this workspace's boards
+    // plus legacy NULL-workspace boards, newest first. Naming a different team
     // is a mismatch to reject, not an arbitrary lookup to serve.
-    const activeTeamId = resolveActiveTeamId();
+    const activeTeamId = resolveActiveTeamId(undefined, workspace);
     if (!activeTeamId) return emptyTeamStatePayload();
     if (requestedTeamId && requestedTeamId !== activeTeamId) return null;
     const { getTeam } = await import("./core/team/teamStore.js");
@@ -679,9 +688,11 @@ export async function handleServerRoute(
   // T-Line read gate from the inspection surface (an active tline-mode session
   // bound to the request's workspace, both validated against trusted roots), so
   // no new auth scheme exists here and the client can never choose the
-  // workspace. The board itself is profile-wide; a `teamId` naming anything but
-  // the active team fails closed. Layer off / no team returns 200 with an empty
-  // board so an older desktop hides the panel instead of erroring.
+  // workspace: it is the one this gate just validated. The board is scoped to
+  // that workspace (legacy workspace-less boards stay visible from every
+  // workspace, per the store); a `teamId` naming anything but the active team
+  // fails closed. Layer off / no board for this workspace returns 200 with an
+  // empty board so an older desktop hides the panel instead of erroring.
   if (pathname === "/api/team/state") {
     if (req.method !== "GET") {
       sendJSON(res, 405, { success: false, error: "Read-only endpoint." });
@@ -695,7 +706,7 @@ export async function handleServerRoute(
       return true;
     }
     const requestedTeamId = parsedUrl.searchParams.get("teamId")?.trim() || undefined;
-    const payload = await buildTeamStatePayload(requestedTeamId);
+    const payload = await buildTeamStatePayload(requestedTeamId, workspace);
     if (!payload) {
       sendJSON(res, 403, { success: false, error: "Requested team is not the active team for this workspace." });
       return true;

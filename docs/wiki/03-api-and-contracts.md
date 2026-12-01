@@ -228,6 +228,72 @@ See [Muse MCP workflow examples](../mcp/muse-chat-workflows.md) for readiness ch
 
 ---
 
+## 8. Team Coordination Layer Contracts (MCP + T-Line)
+
+The Team Coordination Layer (TCL) is a durable shared goal plus a claimable task board. Its write path is the agent's `team_*` tools or the MCP tools below; its desktop read path is one T-Line endpoint. `src/core/team/teamStore.ts` stays the single source of truth for claims, leases, dependencies, revisions and event cursors — both exposures are adapters over it and add no new board semantics.
+
+### 8.1 MCP team tools
+
+Eight tools live in `src/core/mcp/tools/teamMcpTools.ts` and are classified by `TEAM_MCP_TOOL_CLASSIFICATIONS`, which `mcpToolPolicy` merges into the global MCP classification.
+
+| Tool | Class | Purpose | Key arguments |
+|---|---|---|---|
+| `superagent_team_status` | safe | Read the board: goal, members, task rows, per-status counts, and leases reclaimed by this call. | `teamId?`; `detail` = `summary`, `board` (default) or `full` |
+| `superagent_team_inbox` | safe | Read board events after the caller's stored cursor and advance that cursor. Non-blocking. | `teamId?`; `since?`; `max?` (1–200, default 50); `all?` |
+| `superagent_team_goal_get` | safe | Read the single shared goal: objective, acceptance, non-goals, constraints, revision. | `teamId?` |
+| `superagent_team_task_list` | safe | List task rows with status, assignee, dependencies, file scope, acceptance, evidence, blockers, revision. | `teamId?`; `status?` |
+| `superagent_team_create` | dangerous | Create a team with one goal and an empty board; the caller joins as its lead. | `objective` (required); `acceptance?`; `nonGoals?`; `constraints?` |
+| `superagent_team_task` | dangerous | Board operations: `add`, `add_bulk`, `claim`, `update`, `release`, `remove`, `list`. | `action` (required); `teamId?`; `taskId?`; `title?`; `description?`; `tasks?`; `status?`; `evidence?`; `addEvidence?`; `blockers?`; `addBlockers?`; `dependsOn?`; `fileScope?`; `acceptance?`; `expectedRevision?` |
+| `superagent_team_message` | dangerous | Post a note, blocker, handoff or question to the board log; joins the caller when needed. | `message` (required, at most 500 characters); `teamId?`; `to?`; `kind?` |
+| `superagent_team_close` | dangerous | Close the board; `completed` requires every task to be done or cancelled. | `teamId?`; `outcome` = `completed` (default) or `aborted` |
+
+- **No goal amendment exists.** `superagent_team_goal_amend` is not defined. The goal is read-only over MCP in this version; rewrites remain a local agent action behind the lead gate until an operator-approval path exists.
+- **The existing gates apply unchanged.** The four `safe` tools need read scope. The four `dangerous` tools need the owner's `--allow-dangerous` opt-in **and** write scope; an explicit `allowedTools` allowlist is a hard ceiling that `--allow-dangerous` never widens. A safe-only owner (`lockSafeTools`) does not see the team tools at all.
+- **Flag first, store second.** With `teamCoordination` off, every tool fails closed before any store lookup.
+- **Actor identity.** A team MCP call acts as `mcp:<hash>`: `resolveTeamMcpActor` hashes the verified transport identity (mode plus OAuth subject or credential hash) together with the stable per-session key into a 16-hex-character id. The actor recorded in `team.createdBy` is the lead; every other client is a worker. The actor never comes from `agentLocalStorage` or chat YOLO.
+- **Lead versus worker.** Only the lead (`team.createdBy` equals the caller's actor) may `add`/`add_bulk` or `remove` tasks and close the team. Workers claim, update their own task, release it, and post messages; updating someone else's task is rejected as forbidden.
+- **Board semantics are the store's.** Claim is one conditional `BEGIN IMMEDIATE` update: a lost race returns the winner's assignee as an error, never a second assignment. A claim writes a lease (default 10 minutes, clamped between 30 seconds and the configured maximum) that expired-lease sweeps return to `pending`. Unfinished `dependsOn` entries block a claim. `expectedRevision` is an optimistic-concurrency guard and a mismatch is a conflict. `status` = `done` requires at least one evidence entry. Mutations are rejected once the team is closed.
+- **The MCP path is not workspace-scoped yet.** A team MCP call resolves the board without a workspace key, so it cannot reject a `teamId` that belongs to another workspace; only the T-Line route below constrains which team it reads. Per-workspace boards need the workspace dimension in the store plus the adapters wiring it through.
+
+### 8.2 T-Line read model: `GET /api/team/state`
+
+The route is read-only and reuses the existing T-Line inspection gate (`resolveWorkspacePath` + `resolveSession`, both validated against trusted roots). It introduces no new auth scheme, and v1 has no mutation endpoint: writes stay in the agent tools or MCP.
+
+| Condition | Result |
+|---|---|
+| Method other than `GET` | **405** `{ "success": false, "error": "Read-only endpoint." }` |
+| No active session, `clientMode` is not `tline`, or the session workspace differs from the requested workspace | **403** fail closed |
+| `teamId` given but not the active team | **403** validated, not looked up |
+| `teamCoordination` off, no open team, or unreadable store | **200** with the empty payload, never 404 |
+| Otherwise | **200** compact snapshot with `Cache-Control: no-store` |
+
+`teamId` is *validated rather than looked up*: omitted means the newest open team and anything else fails closed, so a client cannot select an arbitrary board. An empty board is an empty payload (not an error), so an older desktop hides the panel instead of erroring.
+
+`TeamStatePayload` — `blockers` is a count, and `counts.claimed` folds `in_progress` in, matching `team_status`:
+
+```json
+{
+  "team": { "id": "team-...", "status": "open",
+            "goal": { "objective": "...", "acceptance": ["..."], "revision": 1 } },
+  "members": [{ "agentId": "...", "role": "lead", "status": "active", "currentTaskId": "t1" }],
+  "tasks": [{ "id": "t1", "title": "...", "status": "claimed", "assignee": "...",
+              "leaseExpiresAt": 1764600000000, "dependsOn": [], "blockers": 1 }],
+  "counts": { "total": 1, "pending": 0, "claimed": 1, "done": 0 }
+}
+```
+
+`team: null`, empty `members` and `tasks`, and zeroed `counts` form the empty board. `assignee`, `leaseExpiresAt` and `currentTaskId` are `null` when unset.
+
+### 8.3 `team_state` capability
+
+`TLINE_HTTP_ACTIONS` declares `{ id: "team_state", method: "GET", path: "/api/team/state", access: "read" }`, appended after the existing entries. It is an additive read action, so `TLINE_CAPABILITY_CONTRACT_VERSION` stays **1**: a desktop that does not know the id ignores it and keeps the panel hidden, and no existing action changes shape. `buildTlineCapabilityManifest` emits it in `httpActions`.
+
+### 8.4 Task-runtime boundary
+
+A T-Line task runs as a worker, never as the lead. `TASK_RUNTIME_TEAM_TOOL_NAMES` therefore holds exactly five names — `team_task`, `team_status`, `team_message`, `team_inbox`, `team_leave` — offered only in the `coding` domain and only while `teamCoordination` is on (`taskRuntimeTeamToolNames`). `filterTaskRuntimeTools` applies that same union to the model-facing catalog and the executor allowlist, so the two cannot drift. `team_create`, `team_close` and `team_goal` are absent: a task cannot create, close, or read/rewrite the shared goal.
+
+---
+
 ## Automated Route Inventory
 
 <!-- API_CATALOG_START -->

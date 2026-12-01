@@ -54,11 +54,16 @@ export function filterTeamTools(tools: Tool[], enabled: boolean = isTeamCoordina
   return tools.filter((tool) => !TEAM_TOOL_NAMES.has(tool.name));
 }
 
-/** Newest open team wins when the caller does not name one explicitly. */
-export function resolveActiveTeamId(explicit?: string): string | undefined {
+/**
+ * Newest open team wins when the caller does not name one explicitly. When a
+ * `workspace` is supplied the candidates follow `listTeams`' rule: matching
+ * boards plus legacy NULL-workspace boards (profile-wide), so an old board
+ * stays resolvable from any workspace.
+ */
+export function resolveActiveTeamId(explicit?: string, workspace?: string): string | undefined {
   if (explicit && explicit.trim()) return explicit.trim();
   try {
-    const open = listTeams().filter((team) => team.status === "open");
+    const open = listTeams(workspace).filter((team) => team.status === "open");
     return open.length > 0 ? open[0].id : undefined;
   } catch {
     return undefined;

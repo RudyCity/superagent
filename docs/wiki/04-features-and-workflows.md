@@ -276,6 +276,46 @@ Contract tests live in `tests/thinking-word.test.ts`.
 
 ---
 
+## 9. Team Coordination Layer (MCP & T-Line Exposure)
+
+The Team Coordination Layer gives one lead and its workers a durable shared goal plus a claimable task board, so work can be handed out, reclaimed and reported without copying the lead's context. It is controlled by the `teamCoordination` setting (default on) and keeps its board in the app-owned team SQLite database, separate from `history.db`; no caller path is ever opened for it.
+
+| Surface | What it provides |
+|---|---|
+| Agent tools | Eight `team_*` tools in the primary toolset while the flag is on: `team_create`, `team_goal`, `team_task`, `team_status`, `team_message`, `team_inbox`, `team_leave`, `team_close`. The lead creates and closes the board; workers claim and report. |
+| MCP | Eight `superagent_team_*` tools: four `safe` reads (`status`, `inbox`, `goal_get`, `task_list`) and four `dangerous` writes (`create`, `task`, `message`, `close`). The actor is `mcp:<hash>` derived from the verified transport identity; the client recorded in `team.createdBy` is the lead and every other client is a worker. There is no goal-amendment tool. |
+| T-Line | One read-only endpoint, `GET /api/team/state`, plus the `team_state` capability, returning a compact board snapshot for a desktop panel. |
+| T-Line task runtime | The five worker tools only, in the `coding` domain: a task can claim and report, never create or close. |
+| Desktop panel | Server-ready, not built here. The panel, its poller and the empty state live in the T-Line repository. |
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Lead as MCP Lead Client
+    participant MCP as MCP Server
+    participant Board as Team Store (SQLite)
+    participant Worker as T-Line Task Runtime
+    participant Desktop as T-Line Desktop
+
+    Lead->>MCP: superagent_team_create(objective)
+    MCP->>Board: createTeam, caller joins as lead
+    MCP-->>Lead: teamId and board snapshot
+    Worker->>Board: team_task claim (lease)
+    Board-->>Worker: task, or the current assignee
+    Desktop->>MCP: GET /api/team/state
+    MCP->>Board: newest open team
+    MCP-->>Desktop: goal, members, tasks, counts
+```
+
+### Honest limits
+
+- **Boards are profile-wide until the workspace dimension lands.** No exposure keys a board by workspace: the T-Line route reads only the active team, but an MCP call cannot reject a `teamId` that belongs to another workspace. Per-workspace boards need the store dimension (column plus migration) and then the adapters.
+- **Safe-only MCP owners do not see the read tools.** `R1_OWNER_TOOLS` is a hard allowlist that does not list the four `safe` team tools, so a `lockSafeTools` owner gets none of them. The classification is correct; widening a security allowlist without explicit operator intent was out of scope.
+- **Gateway mode discovers the tools.** Under `tool_search` exposure the team tools are not in the initial lean catalog; they are found with `superagent_tool_search` and called through `superagent_tool_execute`, like other non-eager tool families.
+- **No live board in a desktop yet.** The T-Line panel is a separate-repo deliverable; until it ships, the read model is consumed by tests rather than a visible UI.
+
+---
+
 ## 14. Plugin System
 
 Internal hooks became first-class plugins. One folder under `plugins/<id>/` declares every

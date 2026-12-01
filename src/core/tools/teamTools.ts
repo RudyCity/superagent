@@ -72,6 +72,19 @@ function isLead(): boolean {
   return callerTier() === "single";
 }
 
+/**
+ * The workspace whose board this call belongs to. Derived, never caller-supplied:
+ * the calling agent's working directory first, then the tool's `cwd` argument,
+ * then the process cwd. Only trimming happens here — blank→legacy and the
+ * case-insensitive match are the store's job (`listTeams`/`normalizeWorkspace`).
+ */
+function callerWorkspace(cwd?: string): string | undefined {
+  for (const candidate of [currentAgent()?.workingDirectory, cwd, process.cwd()]) {
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+  }
+  return undefined;
+}
+
 /** Lead must always be a board member so listings and messaging are uniform. */
 function ensureMember(teamId: string, team?: TeamState): boolean {
   const agent = currentAgent();
@@ -96,8 +109,16 @@ function ensureMember(teamId: string, team?: TeamState): boolean {
   return true;
 }
 
-function resolveTeamOrError(explicit?: string): { team?: TeamState; teamId?: string; error?: string } {
-  const teamId = resolveActiveTeamId(explicit);
+/**
+ * Resolve the board for this call. An explicit `teamId` is an explicit lookup
+ * and wins; otherwise only a board visible from `workspace` (matching plus
+ * legacy NULL-workspace boards) may become active.
+ */
+function resolveTeamOrError(
+  explicit: string | undefined,
+  workspace: string | undefined
+): { team?: TeamState; teamId?: string; error?: string } {
+  const teamId = resolveActiveTeamId(explicit, workspace);
   if (!teamId) {
     return { error: "No open team. Create one with team_create(objective:'...') first." };
   }
@@ -171,10 +192,11 @@ export const teamCreateTool: Tool = {
     },
     required: ["objective"],
   },
-  async execute(args) {
+  async execute(args, cwd) {
     if (!isLead()) return "Error: team_create is restricted to the primary agent (lead).";
     const objective = String(args.objective ?? "").trim();
     if (!objective) return "Error: objective is required.";
+    const workspace = callerWorkspace(cwd);
     try {
       const state = createTeam({
         objective,
@@ -183,6 +205,7 @@ export const teamCreateTool: Tool = {
         constraints: (args.constraints as string[]) ?? [],
         createdBy: callerId(),
         teamId: typeof args.teamId === "string" ? args.teamId : undefined,
+        workspace,
       });
       joinTeam(state.id, { agentId: callerId(), typeName: "single", role: "lead" });
       return `Team "${state.id}" created.\n${buildTeamSnapshot(getTeam(state.id)!, callerId())}`;
@@ -212,9 +235,13 @@ export const teamGoalTool: Tool = {
     },
     required: ["action"],
   },
-  async execute(args) {
+  async execute(args, cwd) {
     const action = String(args.action ?? "get");
-    const resolved = resolveTeamOrError(typeof args.teamId === "string" ? args.teamId : undefined);
+    const workspace = callerWorkspace(cwd);
+    const resolved = resolveTeamOrError(
+      typeof args.teamId === "string" ? args.teamId : undefined,
+      workspace
+    );
     if (!resolved.team || !resolved.teamId) return `Error: ${resolved.error}`;
 
     if (action === "get") {
@@ -303,9 +330,13 @@ export const teamTaskTool: Tool = {
     },
     required: ["action"],
   },
-  async execute(args) {
+  async execute(args, cwd) {
     const action = String(args.action ?? "list");
-    const resolved = resolveTeamOrError(typeof args.teamId === "string" ? args.teamId : undefined);
+    const workspace = callerWorkspace(cwd);
+    const resolved = resolveTeamOrError(
+      typeof args.teamId === "string" ? args.teamId : undefined,
+      workspace
+    );
     if (!resolved.team || !resolved.teamId) return `Error: ${resolved.error}`;
     const teamId = resolved.teamId;
     const lead = isLead();
@@ -458,10 +489,13 @@ export const teamStatusTool: Tool = {
     },
     required: [],
   },
-  async execute(args) {
+  async execute(args, cwd) {
+    const workspace = callerWorkspace(cwd);
     try {
       if (args.allTeams === true) {
-        const teams = listTeams();
+        // A listing is still scoped: an agent must not enumerate another
+        // workspace's boards, while legacy NULL-workspace boards stay visible.
+        const teams = listTeams(workspace);
         if (teams.length === 0) return "No teams.";
         return teams
           .map(
@@ -470,7 +504,10 @@ export const teamStatusTool: Tool = {
           )
           .join("\n");
       }
-      const resolved = resolveTeamOrError(typeof args.teamId === "string" ? args.teamId : undefined);
+      const resolved = resolveTeamOrError(
+        typeof args.teamId === "string" ? args.teamId : undefined,
+        workspace
+      );
       if (!resolved.team || !resolved.teamId) return `Error: ${resolved.error}`;
       const detail = String(args.detail ?? "board");
       if (detail === "summary") {
@@ -507,8 +544,12 @@ export const teamMessageTool: Tool = {
     },
     required: ["message"],
   },
-  async execute(args) {
-    const resolved = resolveTeamOrError(typeof args.teamId === "string" ? args.teamId : undefined);
+  async execute(args, cwd) {
+    const workspace = callerWorkspace(cwd);
+    const resolved = resolveTeamOrError(
+      typeof args.teamId === "string" ? args.teamId : undefined,
+      workspace
+    );
     if (!resolved.team || !resolved.teamId) return `Error: ${resolved.error}`;
     const kind = (typeof args.kind === "string" ? args.kind : "note") as TeamMessageKind;
     if (!MESSAGE_KINDS.includes(kind)) return formatUnknownActionError(kind, MESSAGE_KINDS);
@@ -538,8 +579,12 @@ export const teamInboxTool: Tool = {
     },
     required: [],
   },
-  async execute(args) {
-    const resolved = resolveTeamOrError(typeof args.teamId === "string" ? args.teamId : undefined);
+  async execute(args, cwd) {
+    const workspace = callerWorkspace(cwd);
+    const resolved = resolveTeamOrError(
+      typeof args.teamId === "string" ? args.teamId : undefined,
+      workspace
+    );
     if (!resolved.team || !resolved.teamId) return `Error: ${resolved.error}`;
     const me = callerId();
     const cursor =
@@ -584,8 +629,12 @@ export const teamLeaveTool: Tool = {
     },
     required: [],
   },
-  async execute(args) {
-    const resolved = resolveTeamOrError(typeof args.teamId === "string" ? args.teamId : undefined);
+  async execute(args, cwd) {
+    const workspace = callerWorkspace(cwd);
+    const resolved = resolveTeamOrError(
+      typeof args.teamId === "string" ? args.teamId : undefined,
+      workspace
+    );
     if (!resolved.teamId) return `Error: ${resolved.error}`;
     const released = leaveTeam(resolved.teamId, callerId());
     return released.length === 0
@@ -606,9 +655,13 @@ export const teamCloseTool: Tool = {
     },
     required: [],
   },
-  async execute(args) {
+  async execute(args, cwd) {
     if (!isLead()) return "Error: only the lead closes the team.";
-    const resolved = resolveTeamOrError(typeof args.teamId === "string" ? args.teamId : undefined);
+    const workspace = callerWorkspace(cwd);
+    const resolved = resolveTeamOrError(
+      typeof args.teamId === "string" ? args.teamId : undefined,
+      workspace
+    );
     if (!resolved.team || !resolved.teamId) return `Error: ${resolved.error}`;
     const open = resolved.team.tasks.filter((t) => !TERMINAL_TASK_STATUSES.has(t.status));
     const outcome = args.outcome === "aborted" ? "aborted" : "completed";

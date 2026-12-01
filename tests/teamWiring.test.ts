@@ -3,6 +3,7 @@ import fs from "fs";
 import { agentLocalStorage } from "../src/core/agent.js";
 import { filterTeamTools, TEAM_TOOL_NAMES, buildTeamSnapshot } from "../src/core/team/teamContext.js";
 import {
+  getTeamDb,
   getTeamDbPath,
   resetTeamStoreForTests,
   createTeam,
@@ -10,7 +11,7 @@ import {
   addTasks,
   getTeam,
 } from "../src/core/team/teamStore.js";
-import { teamTools, teamWorkerTools, teamCreateTool, teamTaskTool } from "../src/core/tools/teamTools.js";
+import { teamTools, teamWorkerTools, teamCreateTool, teamTaskTool, teamStatusTool } from "../src/core/tools/teamTools.js";
 import { superagentToolset, subagentToolsets } from "../src/core/tools/toolsets.js";
 
 function freshDb(): void {
@@ -23,11 +24,29 @@ function freshDb(): void {
       /* ignore */
     }
   }
+  // On Windows bun:sqlite can keep the file locked after close, so the rmSync
+  // above may no-op. Clearing the tables gives every test a clean board anyway.
+  const db = getTeamDb();
+  db.exec("DELETE FROM team_events; DELETE FROM team_tasks; DELETE FROM team_members; DELETE FROM teams;");
 }
 
 function asSubagent<T>(fn: () => T): T {
   const fake = { tier: "subagent", agentId: "worker-1", subagentType: "coder" } as any;
   return agentLocalStorage.run(fake, fn) as T;
+}
+
+const WS_A = "D:\\Proj";
+const WS_B = "E:\\Other";
+
+/** Run a tool call with a fake calling agent, exactly as the real agent loop does. */
+function asAgent<T>(agent: { agentId: string; tier: string; workingDirectory?: string }, fn: () => T): T {
+  return agentLocalStorage.run(agent as any, fn) as T;
+}
+
+function createdTeamId(result: string): string {
+  const match = /Team "([^"]+)" created/.exec(result);
+  if (!match) throw new Error(`team_create did not report a team id: ${result}`);
+  return match[1];
 }
 
 describe("team tool wiring", () => {
@@ -115,5 +134,123 @@ describe("team tool wiring", () => {
     expect(snapshot).toContain("Shared goal");
     expect(snapshot).toContain("1 pending");
     expect(snapshot.length).toBeLessThanOrEqual(1500);
+  });
+
+  it("records the calling agent's workspace on a board created through team_create", async () => {
+    const result = await asAgent({ agentId: "lead-a", tier: "single", workingDirectory: WS_A }, () =>
+      teamCreateTool.execute({ objective: "Alpha board" }, process.cwd())
+    );
+    const teamId = createdTeamId(result);
+
+    // The agent's working directory wins over the tool's cwd (the repo root here).
+    expect(getTeam(teamId)!.workspace).toBe(WS_A);
+  });
+
+  it("keeps team_status and team_task inside the calling agent's workspace", async () => {
+    const boardA = createdTeamId(
+      await asAgent({ agentId: "lead-a", tier: "single", workingDirectory: WS_A }, () =>
+        teamCreateTool.execute({ objective: "Alpha goal" }, process.cwd())
+      )
+    );
+    const boardB = createdTeamId(
+      await asAgent({ agentId: "lead-b", tier: "single", workingDirectory: WS_B }, () =>
+        teamCreateTool.execute({ objective: "Beta goal" }, process.cwd())
+      )
+    );
+
+    const statusA = await asAgent({ agentId: "lead-a", tier: "single", workingDirectory: WS_A }, () =>
+      teamStatusTool.execute({}, process.cwd())
+    );
+    expect(statusA).toContain(`Team ${boardA}`);
+    expect(statusA).toContain("Alpha goal");
+    expect(statusA).not.toContain(boardB);
+    expect(statusA).not.toContain("Beta goal");
+
+    const statusB = await asAgent({ agentId: "lead-b", tier: "single", workingDirectory: WS_B }, () =>
+      teamStatusTool.execute({}, process.cwd())
+    );
+    expect(statusB).toContain(`Team ${boardB}`);
+    expect(statusB).toContain("Beta goal");
+    expect(statusB).not.toContain(boardA);
+    expect(statusB).not.toContain("Alpha goal");
+
+    // team_task shares the resolver, so the same call cannot reach the other board either.
+    const tasksB = await asAgent({ agentId: "lead-b", tier: "single", workingDirectory: WS_B }, () =>
+      teamTaskTool.execute({ action: "list" }, process.cwd())
+    );
+    expect(tasksB).toContain(`Team ${boardB}`);
+    expect(tasksB).not.toContain(boardA);
+  });
+
+  it("keeps a legacy NULL-workspace board visible from every workspace", async () => {
+    const boardA = createdTeamId(
+      await asAgent({ agentId: "lead-a", tier: "single", workingDirectory: WS_A }, () =>
+        teamCreateTool.execute({ objective: "Alpha goal" }, process.cwd())
+      )
+    );
+    const boardB = createdTeamId(
+      await asAgent({ agentId: "lead-b", tier: "single", workingDirectory: WS_B }, () =>
+        teamCreateTool.execute({ objective: "Beta goal" }, process.cwd())
+      )
+    );
+    // A NULL workspace is exactly the pre-workspace row shape; the store must
+    // keep it resolvable from any workspace (asserted, not re-implemented).
+    const legacy = createTeam({ objective: "Legacy goal", createdBy: "lead", now: Date.now() + 10_000 });
+    expect(legacy.workspace).toBeUndefined();
+
+    const fromA = await asAgent({ agentId: "worker-a", tier: "subagent", workingDirectory: WS_A }, () =>
+      teamStatusTool.execute({}, process.cwd())
+    );
+    expect(fromA).toContain(`Team ${legacy.id}`);
+    expect(fromA).toContain("Legacy goal");
+    expect(fromA).not.toContain(boardB);
+
+    const fromB = await asAgent({ agentId: "worker-b", tier: "subagent", workingDirectory: WS_B }, () =>
+      teamStatusTool.execute({}, process.cwd())
+    );
+    expect(fromB).toContain(`Team ${legacy.id}`);
+    expect(fromB).toContain("Legacy goal");
+    expect(fromB).not.toContain(boardA);
+
+    // The listing path is scoped too: each workspace sees the legacy board but
+    // never the other workspace's board.
+    const listA = await asAgent({ agentId: "worker-a", tier: "subagent", workingDirectory: WS_A }, () =>
+      teamStatusTool.execute({ allTeams: true }, process.cwd())
+    );
+    expect(listA).toContain(legacy.id);
+    expect(listA).not.toContain(boardB);
+
+    const listB = await asAgent({ agentId: "worker-b", tier: "subagent", workingDirectory: WS_B }, () =>
+      teamStatusTool.execute({ allTeams: true }, process.cwd())
+    );
+    expect(listB).toContain(legacy.id);
+    expect(listB).not.toContain(boardA);
+  });
+
+  it("still honours an explicit teamId over the workspace-resolved board", async () => {
+    const boardA = createdTeamId(
+      await asAgent({ agentId: "lead-a", tier: "single", workingDirectory: WS_A }, () =>
+        teamCreateTool.execute({ objective: "Alpha goal" }, process.cwd())
+      )
+    );
+    const boardB = createdTeamId(
+      await asAgent({ agentId: "lead-b", tier: "single", workingDirectory: WS_B }, () =>
+        teamCreateTool.execute({ objective: "Beta goal" }, process.cwd())
+      )
+    );
+
+    // Explicit ids are explicit lookups: workspace A may open board B by id.
+    const explicit = await asAgent({ agentId: "lead-a", tier: "single", workingDirectory: WS_A }, () =>
+      teamStatusTool.execute({ teamId: boardB }, process.cwd())
+    );
+    expect(explicit).toContain(`Team ${boardB}`);
+    expect(explicit).toContain("Beta goal");
+
+    // Without the id the workspace still decides.
+    const implicit = await asAgent({ agentId: "lead-a", tier: "single", workingDirectory: WS_A }, () =>
+      teamStatusTool.execute({}, process.cwd())
+    );
+    expect(implicit).toContain(`Team ${boardA}`);
+    expect(implicit).not.toContain(boardB);
   });
 });

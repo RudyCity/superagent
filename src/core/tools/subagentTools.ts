@@ -207,6 +207,19 @@ export const defineSubagentTool: Tool = {
   },
 };
 
+/**
+ * The workspace whose board an invoked subagent belongs to. Derived, never
+ * caller-supplied: the calling agent's working directory first, then the tool's
+ * `cwd` argument, then the process cwd. Only trimming happens here — blank→legacy
+ * and the case-insensitive match are the store's job (`listTeams`).
+ */
+export function deriveTeamWorkspace(agentWorkingDirectory?: string, cwd?: string): string | undefined {
+  for (const candidate of [agentWorkingDirectory, cwd, process.cwd()]) {
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+  }
+  return undefined;
+}
+
 export const invokeSubagentTool: Tool = {
   name: "invoke_subagent",
   description: "Invoke an instance of a defined subagent to run a background task.",
@@ -488,7 +501,8 @@ export const invokeSubagentTool: Tool = {
       const teamCtx = await import("../team/teamContext.js");
       if (teamCtx.isTeamCoordinationEnabled()) {
         const requestedTeam = typeof args.teamId === "string" && args.teamId.trim() ? args.teamId.trim() : undefined;
-        const resolvedTeamId = teamCtx.resolveActiveTeamId(requestedTeam);
+        const workspace = deriveTeamWorkspace(parentAgent?.workingDirectory, cwd);
+        const resolvedTeamId = teamCtx.resolveActiveTeamId(requestedTeam, workspace);
         if (requestedTeam && !resolvedTeamId) {
           return `Error: team "${requestedTeam}" not found.`;
         }
@@ -1385,7 +1399,9 @@ export const manageSubagentsTool: Tool = {
 
     if (action === "team") {
       const { getTeam, listTeams } = await import("../team/teamStore.js");
-      const teams = listTeams();
+      // A listing is still scoped: an agent must not enumerate another
+      // workspace's boards, while legacy NULL-workspace boards stay visible.
+      const teams = listTeams(deriveTeamWorkspace(agentLocalStorage.getStore()?.workingDirectory, cwd));
       if (teams.length === 0) return "No teams. Create one with team_create(objective:'...').";
       const lines: string[] = ["Team Boards:"];
       for (const summary of teams) {

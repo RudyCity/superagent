@@ -25,6 +25,14 @@ export const R1_OWNER_TOOLS: readonly string[] = Object.freeze([
   "superagent_server_health",
   "superagent_request_file_access",
   "superagent_request_application_access",
+  // Team board reads: the safe-only owner may observe the shared goal, board,
+  // inbox and task rows, but never the four mutating team tools (create, task,
+  // message, close). `superagent_team_inbox` advances only the caller's own
+  // read cursor, so it is still a read-classification tool.
+  "superagent_team_status",
+  "superagent_team_inbox",
+  "superagent_team_goal_get",
+  "superagent_team_task_list",
 ]);
 
 export function canUnlockMcpDangerousTools(input: {
