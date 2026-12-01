@@ -1,8 +1,8 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { ThinkingWord } from "./common/LoadingIndicators.js";
-import { wrapTextForDisplay, visibleLength } from "../utils/responseScroll.js";
-import { resolveCarriageReturns } from "../utils/text.js";
+import { wrapTextForDisplay } from "../utils/responseScroll.js";
+import { displayWidth, resolveCarriageReturns, truncateForRow } from "../utils/text.js";
 import type { WrappedChatLine } from "./chat-area.js";
 
 /**
@@ -32,6 +32,27 @@ export function extractThinkingAndContent(
   }
 
   return { cleanContent, reasoning: finalReasoning };
+}
+
+/**
+ * First paragraph of a reasoning stream, flattened onto one row.
+ *
+ * Every thinking row leads with this text instead of a generic label, so the
+ * reader sees what the model is actually reasoning about. Bullets and heading
+ * marks are dropped because the row is prose, not the document itself, and the
+ * result never contains a newline: `chat-area.tsx` maps one terminal row per
+ * line entry, so a wrapping preview would break mouse hit tests.
+ */
+export function firstThinkingParagraph(reasoning: string): string {
+  const text = resolveCarriageReturns(reasoning.replace(/\r\n/g, "\n")).trim();
+  if (!text) return "";
+
+  const paragraph = text.split(/\n[ \t]*\n/).map((part) => part.trim()).find(Boolean) ?? text;
+  return paragraph
+    .replace(/^#{1,6}[ \t]+/gm, "")
+    .replace(/^[ \t]*[-*+>][ \t]+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export interface WrapThinkingOptions {
@@ -66,13 +87,23 @@ export function wrapThinkingToLines({
   const lineCount = rLines.length;
 
   if (!isExpanded && !isStreaming) {
-    // Collapsed single-line preview
-    const labelText = `▶ 🧠 Thought process (${lineCount} line${lineCount === 1 ? "" : "s"}) [click or Ctrl+O to expand]`;
+    // Collapsed preview shows the reasoning text itself (first lines joined into
+    // one row) so the thinking is readable without expanding the box. The label
+    // is width-aware, matching the other collapsed rows.
+    const previewText = rLines
+      .map((l) => l.replace(/\s+/g, " ").trim())
+      .filter(Boolean)
+      .join(" » ");
+    const suffix = ` (${lineCount} line${lineCount === 1 ? "" : "s"} · Ctrl+O)`;
+    // "[R] " renders 4 columns and matches the loading row's brand mark.
+    const previewWidth = Math.max(12, chatWidth - displayWidth(marginSpaces) - 4 - displayWidth(suffix) - 1);
+    const preview = truncateForRow(previewText, previewWidth);
+    const labelText = `[R] ${preview}${suffix}`;
     const node = (
       <Box flexDirection="row">
         <Text color="gray" dimColor>{marginSpaces}</Text>
         <Text color="cyan" dimColor>
-          ▶ 🧠 <Text italic>Thought process</Text> ({lineCount} line{lineCount === 1 ? "" : "s"}) <Text dimColor>[click to expand]</Text>
+          [R] <Text italic>{preview}</Text><Text dimColor>{suffix}</Text>
         </Text>
       </Box>
     );
@@ -82,20 +113,23 @@ export function wrapThinkingToLines({
       type: "thinking",
       isCollapsible: true,
       isThinking: true,
-      length: visibleLength(marginSpaces + labelText),
+      length: displayWidth(marginSpaces + labelText),
     });
     return result;
   }
 
-  // Expanded or actively streaming view
-  const toggleLabel = isStreaming
-    ? `▼ 🧠 Thinking process (live)`
-    : `▼ 🧠 Thought process [click or Ctrl+O to collapse]`;
+  // Expanded or actively streaming view. The row leads with the first paragraph
+  // of the reasoning instead of a generic title, mirroring the `[R]` mark the
+  // loading row uses before any reasoning text exists.
+  const toggleSuffix = isStreaming ? " (streaming...)" : " [click or Ctrl+O to collapse]";
+  const toggleBudget = Math.max(12, chatWidth - displayWidth(marginSpaces) - 4 - displayWidth(toggleSuffix) - 1);
+  const togglePreview = truncateForRow(firstThinkingParagraph(cleanReasoning), toggleBudget);
+  const toggleLabel = `[R] ${togglePreview}${toggleSuffix}`;
   const toggleNode = (
     <Box flexDirection="row">
       <Text color="gray" dimColor>{marginSpaces}</Text>
       <Text color="cyan" dimColor>
-        ▼ 🧠 <Text italic>Thought process</Text> {isStreaming ? <Text dimColor>(streaming...)</Text> : <Text dimColor>[click or Ctrl+O to collapse]</Text>}
+        [R] <Text italic>{togglePreview}</Text><Text dimColor>{toggleSuffix}</Text>
       </Text>
     </Box>
   );
@@ -105,7 +139,7 @@ export function wrapThinkingToLines({
     type: "thinking",
     isCollapsible: !isStreaming,
     isThinking: true,
-    length: visibleLength(marginSpaces + toggleLabel),
+    length: displayWidth(marginSpaces + toggleLabel),
   });
 
   // Top border of thinking box

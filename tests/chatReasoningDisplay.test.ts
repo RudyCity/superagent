@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import React from "react";
-import { extractThinkingAndContent, wrapThinkingToLines } from "../src/components/chat-thinking.js";
+import { extractThinkingAndContent, firstThinkingParagraph, wrapThinkingToLines } from "../src/components/chat-thinking.js";
+import { displayWidth } from "../src/utils/text.js";
 import { wrapChatLineToLines, computeWrappedLines } from "../src/components/chat-area.js";
 import type { ChatLine } from "../src/core/slash-commands.js";
 
@@ -85,6 +86,154 @@ describe("chat-thinking", () => {
       expect(result[0].isCollapsible).toBe(false); // not collapsible while actively streaming
       expect(result[0].isThinking).toBe(true);
     });
+  });
+});
+
+describe("collapsed thinking preview", () => {
+  /** Flatten the text content of the rendered row so the preview can be asserted on. */
+  function collectText(node: unknown): string {
+    if (node === null || node === undefined || node === false || node === true) return "";
+    if (typeof node === "string" || typeof node === "number") return String(node);
+    if (Array.isArray(node)) return node.map(collectText).join("");
+    if (React.isValidElement(node)) return collectText((node.props as { children?: unknown }).children);
+    return "";
+  }
+
+  it("renders the reasoning text instead of only a label", () => {
+    const result = wrapThinkingToLines({
+      reasoning: "Pengguna meminta teks thinking ditampilkan\nbaris kedua tetap diringkas",
+      isExpanded: false,
+      lineIndex: 4,
+      chatWidth: 120,
+      hideTimeline: true,
+    });
+
+    expect(result.length).toBe(1);
+    const row = collectText(result[0].node);
+    expect(row).toContain("Pengguna meminta teks thinking ditampilkan");
+    expect(row).toContain("baris kedua tetap diringkas");
+    expect(row).toContain("2 lines");
+    expect(row).toContain("Ctrl+O");
+    expect(row.length).toBeLessThanOrEqual(120);
+  });
+
+  it("truncates the preview at the chat width", () => {
+    const result = wrapThinkingToLines({
+      reasoning: "Analisis panjang ".repeat(20),
+      isExpanded: false,
+      lineIndex: 5,
+      chatWidth: 60,
+      hideTimeline: true,
+    });
+
+    const row = collectText(result[0].node);
+    expect(row).toContain("Analisis panjang");
+    expect(row.endsWith("...") || row.includes("...")).toBe(true);
+    expect(row.length).toBeLessThanOrEqual(60);
+  });
+
+  it("keeps the expanded view unchanged", () => {
+    const result = wrapThinkingToLines({
+      reasoning: "Step 1\nStep 2",
+      isExpanded: true,
+      lineIndex: 6,
+      chatWidth: 120,
+      hideTimeline: true,
+    });
+
+    const text = result.map((line) => collectText(line.node)).join("\n");
+    expect(text).toContain("REASONING PROCESS");
+    expect(text).toContain("Step 1");
+    expect(text).toContain("END REASONING");
+  });
+});
+
+describe("thinking rows lead with the [R] mark", () => {
+  /** Flatten the text content of a rendered row so its label can be asserted on. */
+  function collectText(node: unknown): string {
+    if (node === null || node === undefined || node === false || node === true) return "";
+    if (typeof node === "string" || typeof node === "number") return String(node);
+    if (Array.isArray(node)) return node.map(collectText).join("");
+    if (React.isValidElement(node)) return collectText((node.props as { children?: unknown }).children);
+    return "";
+  }
+
+  it("labels the collapsed preview with the mark instead of an arrow and brain glyph", () => {
+    const result = wrapThinkingToLines({
+      reasoning: "Analisis arsitektur",
+      isExpanded: false,
+      lineIndex: 0,
+      chatWidth: 100,
+      hideTimeline: true,
+    });
+
+    const row = collectText(result[0].node);
+    expect(row).toContain("[R] Analisis arsitektur");
+    expect(row).not.toContain("▶");
+    expect(row).not.toContain("🧠");
+  });
+
+  it("labels the streaming header with the mark and only the first paragraph", () => {
+    const result = wrapThinkingToLines({
+      reasoning: "Menimbang dua pendekatan.\n\nParagraf kedua tidak boleh jadi label.",
+      isExpanded: true,
+      lineIndex: -1,
+      chatWidth: 100,
+      hideTimeline: true,
+      isStreaming: true,
+    });
+
+    const header = collectText(result[0].node);
+    expect(header).toContain("[R] Menimbang dua pendekatan.");
+    expect(header).toContain("(streaming...)");
+    expect(header).not.toContain("Paragraf kedua");
+    expect(header).not.toContain("▼");
+    expect(header).not.toContain("🧠");
+  });
+
+  it("labels the expanded header with the mark and keeps the collapse hint", () => {
+    const result = wrapThinkingToLines({
+      reasoning: "Membaca ulang kontrak animasi.",
+      isExpanded: true,
+      lineIndex: 2,
+      chatWidth: 100,
+      hideTimeline: true,
+    });
+
+    const header = collectText(result[0].node);
+    expect(header).toContain("[R] Membaca ulang kontrak animasi.");
+    expect(header).toContain("Ctrl+O to collapse");
+  });
+
+  it("never wraps the thinking header on a narrow terminal", () => {
+    for (const chatWidth of [40, 60, 80]) {
+      const result = wrapThinkingToLines({
+        reasoning: "Paragraf pertama yang sangat panjang ".repeat(6),
+        isExpanded: true,
+        lineIndex: 3,
+        chatWidth,
+        hideTimeline: false,
+        isStreaming: true,
+      });
+
+      const header = collectText(result[0].node);
+      expect(header).not.toContain("\n");
+      expect(displayWidth(header)).toBeLessThanOrEqual(chatWidth);
+    }
+  });
+});
+
+describe("firstThinkingParagraph", () => {
+  it("returns the first paragraph flattened onto one row", () => {
+    expect(firstThinkingParagraph("Heading\n\nbody text")).toBe("Heading");
+  });
+
+  it("drops markdown bullets and heading marks", () => {
+    expect(firstThinkingParagraph("## Judul\n- poin satu\n* poin dua")).toBe("Judul poin satu poin dua");
+  });
+
+  it("returns an empty string for blank reasoning", () => {
+    expect(firstThinkingParagraph("   \n\n  ")).toBe("");
   });
 });
 
