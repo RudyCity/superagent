@@ -2,20 +2,39 @@
  * subagentRows.ts — Pure row model for the subagent list above the input.
  *
  * Every subagent in the session gets a row (not just the running ones), so a
- * finished worker can still be opened and read. Kept free of Ink/React so the
- * ordering and glyphs can be asserted without mounting the TUI.
+ * finished worker can still be opened and read. Transcripts found on disk are
+ * merged in as `from disk` rows, using their `#meta` header when present.
+ * Kept free of Ink/React so ordering and glyphs can be asserted without the TUI.
  */
 
 export interface SubagentRow {
   id: string;
   typeName: string;
   role: string;
+  /** Ordering/status bucket. Disk-only rows use "persisted". */
   status: string;
+  /** Human-readable status shown in the list. */
+  statusLabel: string;
   glyph: string;
   isRunning: boolean;
-  /** What the action stream should describe; running workers only. */
+  /** What the action stream should describe; live workers only. */
   isActive: boolean;
+  /** A persisted transcript exists for this id. */
+  hasLog: boolean;
+  /** Row came from a transcript on disk, not from the in-memory registry. */
+  fromDisk: boolean;
 }
+
+/** Persisted input: either a bare id or a transcript entry with metadata. */
+export type PersistedRowInput =
+  | string
+  | {
+      id: string;
+      typeName?: string;
+      role?: string;
+      status?: string;
+      meta?: { typeName?: string; role?: string; status?: string };
+    };
 
 const STATUS_ORDER: Record<string, number> = {
   running: 0,
@@ -50,18 +69,35 @@ export function isActiveSubagentStatus(status: string): boolean {
   return status === "running" || status === "waiting" || status === "paused" || status === "idle";
 }
 
+function normalizePersisted(entry: PersistedRowInput): {
+  id: string;
+  typeName?: string;
+  role?: string;
+  status?: string;
+} {
+  if (typeof entry === "string") return { id: entry };
+  return {
+    id: entry.id,
+    typeName: entry.typeName ?? entry.meta?.typeName,
+    role: entry.role ?? entry.meta?.role,
+    status: entry.status ?? entry.meta?.status,
+  };
+}
+
 /**
  * Build the ordered row list. Running work sorts first, then paused/waiting,
- * then finished work, so the list stays useful as workers complete.
- *
- * `persistedIds` are transcript ids found on disk that no longer exist in
- * memory: they are appended as `persisted` rows so a finished worker can still
- * be opened and read after its process exited.
+ * then finished work, then disk-only transcripts.
  */
 export function collectSubagentRows(
   instances: Iterable<[string, any]>,
-  persistedIds: Iterable<string> = []
+  persisted: Iterable<PersistedRowInput> = []
 ): SubagentRow[] {
+  const disk = new Map<string, ReturnType<typeof normalizePersisted>>();
+  for (const entry of persisted) {
+    const normalized = normalizePersisted(entry);
+    if (normalized.id) disk.set(normalized.id, normalized);
+  }
+
   const rows: SubagentRow[] = [];
   const seen = new Set<string>();
   for (const [id, inst] of instances) {
@@ -73,24 +109,31 @@ export function collectSubagentRows(
       typeName: String(inst.typeName ?? "subagent"),
       role: String(inst.role ?? "worker"),
       status,
+      statusLabel: status,
       glyph: subagentStatusGlyph(status),
       isRunning: status === "running",
       isActive: isActiveSubagentStatus(status),
+      hasLog: disk.has(id),
+      fromDisk: false,
     });
   }
-  for (const id of persistedIds) {
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
+
+  for (const [id, entry] of disk) {
+    if (seen.has(id)) continue;
     rows.push({
       id,
-      typeName: "subagent",
-      role: "from disk",
+      typeName: entry.typeName ?? "subagent",
+      role: entry.role ?? "from disk",
       status: "persisted",
+      statusLabel: entry.status ?? "persisted",
       glyph: subagentStatusGlyph("persisted"),
       isRunning: false,
       isActive: false,
+      hasLog: true,
+      fromDisk: true,
     });
   }
+
   return rows.sort(
     (a, b) => (STATUS_ORDER[a.status] ?? 99) - (STATUS_ORDER[b.status] ?? 99)
   );

@@ -207,6 +207,7 @@ export const settingsCommand: SlashCommand = {
         `│ • Hide Timeline Line : ${s.hideTimeline ? "ENABLED" : "DISABLED"}`,
         `│ • MCP Activity (chat): ${s.hideMcpActivity !== false ? "HIDDEN (journal only)" : "VISIBLE"}`,
         `│ • Team Coordination: ${s.teamCoordination === true ? "ENABLED (shared board)" : "DISABLED"}`,
+        `│ • Subagent Rows Shown: ${s.maxSubagentsVisible ?? 3}`,
         `│ • MCP Activity Journal: ~/.superagent-r/mcp-activity.jsonl`,
         `│ • Startup Setup Prompt: ${s.skipStartupPrompt ? "OFF (SKIPPED)" : "ON (ENABLED)"}`,
         `│ • Request Classifier : ${s.classifierEnabled !== false ? "ENABLED" : "DISABLED"}`,
@@ -242,6 +243,7 @@ export const settingsCommand: SlashCommand = {
         "  /setting-hide-timeline <on|off>",
         "  /setting-hide-mcp-activity <on|off> (on = journal only, off = show in chat)",
         "  /setting-team-coordination <on|off> (on = shared goal/task board tools)",
+        "  /setting-max-subagents <1-10> (subagent rows listed above the input)",
         "  /setting-startup-prompt <on|off>",
         "  /setting-advisor <on|off>",
         "  /setting-classifier <on|off>",
@@ -973,6 +975,52 @@ export const settingHideMcpActivityCommand: SlashCommand = {
   }
 };
 
+// /setting-max-subagents command
+export const settingMaxSubagentsCommand: SlashCommand = {
+  name: "setting-max-subagents",
+  description: "Set how many subagent rows are listed above the input (1-10)",
+  execute(args, ctx) {
+    const now = Date.now();
+    const val = args.trim();
+    const current = getSettings().maxSubagentsVisible ?? 3;
+    if (!val) {
+      ctx.addLine({
+        type: "system",
+        content:
+          "Usage: /setting-max-subagents <1-10>\n" +
+          "  Controls how many subagent rows are visible above the input before the list scrolls.\n" +
+          `Current value: ${current}`,
+        timestamp: now,
+      });
+      return;
+    }
+    const next = Number.parseInt(val, 10);
+    if (!Number.isFinite(next) || next < 1 || next > 10) {
+      ctx.addLine({
+        type: "error",
+        content: "Error: value must be an integer between 1 and 10.",
+        timestamp: now,
+      });
+      return;
+    }
+    try {
+      updateSettings({ maxSubagentsVisible: next });
+      ctx.addLine({
+        type: "system",
+        content: `✓ Subagent rows visible: ${next}.`,
+        timestamp: now,
+      });
+    } catch (err: any) {
+      ctx.addLine({
+        type: "error",
+        content: `Failed to save setting: ${err.message}`,
+        timestamp: now,
+      });
+    }
+  }
+};
+
+
 // /setting-startup-prompt command
 export const settingStartupPromptCommand: SlashCommand = {
   name: "setting-startup-prompt",
@@ -1333,6 +1381,7 @@ registry.register(settingForcePromptToolsCommand);
 registry.register(settingHideTimelineCommand);
 registry.register(settingHideMcpActivityCommand);
 registry.register(settingTeamCoordinationCommand);
+registry.register(settingMaxSubagentsCommand);
 registry.register(settingStartupPromptCommand);
 registry.register(settingClassifierCommand);
 registry.register(settingClassifierThresholdCommand);

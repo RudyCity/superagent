@@ -305,14 +305,16 @@ export function App({
   const [runningTasksCount, setRunningTasksCount] = useState(0);
   const [runningSubagentsCount, setRunningSubagentsCount] = useState(0);
   /** Transcript ids found on disk (workers that may no longer be in memory). */
-  const [persistedTranscriptIds, setPersistedTranscriptIds] = useState<string[]>([]);
+  const [persistedTranscripts, setPersistedTranscripts] = useState<
+    import("./utils/subagentTranscriptFile.js").PersistedTranscript[]
+  >([]);
 
   useEffect(() => {
     // Poll instead of fs.watch: a watcher would hold an OS handle on a directory
     // the CLI cannot guarantee it will close cleanly on every exit path.
     const load = () => {
       try {
-        setPersistedTranscriptIds(listPersistedSubagentTranscripts(50).map((entry) => entry.id));
+        setPersistedTranscripts(listPersistedSubagentTranscripts(50));
       } catch {
         /* board stays empty if the directory is unreadable */
       }
@@ -568,7 +570,10 @@ export function App({
   const maxHistoryVisible = settings.maxHistoryVisible ?? 3;
   const maxSubagentsVisible = Math.min(Math.max(settings.maxSubagentsVisible ?? 3, 1), 10);
   /** Rows = live workers + transcripts on disk that are no longer in memory. */
-  const persistedOnlyIds = persistedTranscriptIds.filter((id) => !subagentInstances.has(id));
+  const persistedOnlyIds = persistedTranscripts
+    .filter((entry) => !subagentInstances.has(entry.id))
+    .map((entry) => entry.id);
+  const persistedOnlyTranscripts = persistedTranscripts.filter((entry) => !subagentInstances.has(entry.id));
   const subagentRowsCount = subagentInstances.size + persistedOnlyIds.length;
   const maxProcsVisible = settings.maxProcsVisible ?? 3;
 
@@ -2066,6 +2071,7 @@ export function App({
     setViewedSubagentId,
     subagentViewScroll,
     setSubagentViewScroll,
+    persistedSubagentIds: persistedOnlyIds,
     procsScrollOffset,
     setProcsScrollOffset,
     procsSelectedIndex,
@@ -3616,7 +3622,7 @@ export function App({
             <ActiveAgentsList
               focusMode={focusMode}
               subagentRowsCount={subagentRowsCount}
-              persistedSubagentIds={persistedOnlyIds}
+              persistedTranscripts={persistedOnlyTranscripts}
               runningTasksCount={runningTasksCount}
               subagentsScrollOffset={subagentsScrollOffset}
               subagentsSelectedIndex={subagentsSelectedIndex}

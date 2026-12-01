@@ -3,20 +3,75 @@
  * read after the CLI process that owned it is gone.
  *
  * Written next to the existing JSON reports (`~/.superagent-r/subagents/`), one
- * `<id>.log` per worker, using the same builder as the TUI view.
+ * `<id>.log` per worker. The first line is a `#meta {json}` header carrying the
+ * worker identity, so a transcript row can show real type/role/status instead of
+ * a generic "from disk". Files written before this header existed still parse:
+ * they simply have no metadata.
  */
 
 import fs from "fs";
-import os from "os";
 import path from "path";
+import { getRootConfigDir } from "../core/config/paths.js";
 import { buildSubagentTranscript } from "./subagentTranscript.js";
 
+const META_PREFIX = "#meta ";
+const META_VERSION = 1;
+const DEFAULT_MAX_AGE_DAYS = 7;
+const DEFAULT_MAX_FILES = 100;
+
+export interface TranscriptMeta {
+  version: number;
+  id: string;
+  typeName?: string;
+  role?: string;
+  status?: string;
+  at?: number;
+}
+
+export interface PersistedTranscript {
+  id: string;
+  mtimeMs: number;
+  meta?: TranscriptMeta;
+}
+
+export interface PruneOptions {
+  maxAgeDays?: number;
+  maxFiles?: number;
+  now?: number;
+}
+
 export function subagentTranscriptDir(): string {
-  return path.join(os.homedir(), ".superagent-r", "subagents");
+  // getRootConfigDir honors SUPERAGENT_CONFIG_DIR and the test worker profile, so
+  // this resolves to ~/.superagent-r/subagents in production and to a throwaway
+  // temp directory under vitest.
+  return path.join(getRootConfigDir(), "subagents");
 }
 
 export function subagentTranscriptPath(subagentId: string): string {
   return path.join(subagentTranscriptDir(), `${subagentId}.log`);
+}
+
+export function serializeTranscriptMeta(inst: any): string {
+  const meta: TranscriptMeta = {
+    version: META_VERSION,
+    id: String(inst?.id ?? "unknown"),
+    typeName: typeof inst?.typeName === "string" ? inst.typeName : undefined,
+    role: typeof inst?.role === "string" ? inst.role : undefined,
+    status: typeof inst?.status === "string" ? inst.status : undefined,
+    at: Date.now(),
+  };
+  return `${META_PREFIX}${JSON.stringify(meta)}`;
+}
+
+export function parseTranscriptMeta(line: string | undefined): TranscriptMeta | undefined {
+  if (typeof line !== "string" || !line.startsWith(META_PREFIX)) return undefined;
+  try {
+    const parsed = JSON.parse(line.slice(META_PREFIX.length)) as TranscriptMeta;
+    if (!parsed || typeof parsed.id !== "string") return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -30,7 +85,9 @@ export function persistSubagentTranscript(inst: any): string | undefined {
   try {
     fs.mkdirSync(subagentTranscriptDir(), { recursive: true });
     const file = subagentTranscriptPath(String(id));
-    fs.writeFileSync(file, `${buildSubagentTranscript(inst).join("\n")}\n`, "utf-8");
+    const body = buildSubagentTranscript(inst).join("\n");
+    fs.writeFileSync(file, `${serializeTranscriptMeta(inst)}\n${body}\n`, "utf-8");
+    prunePersistedSubagentTranscripts();
     return file;
   } catch {
     return undefined;
@@ -45,8 +102,7 @@ export function subagentTranscriptExists(subagentId: string): boolean {
   }
 }
 
-/** Read a persisted transcript, or undefined when it is missing/unreadable. */
-export function readPersistedSubagentTranscript(subagentId: string): string[] | undefined {
+function readTranscriptLines(subagentId: string): string[] | undefined {
   try {
     const raw = fs.readFileSync(subagentTranscriptPath(subagentId), "utf-8");
     const lines = raw.split(/\r?\n/);
@@ -57,9 +113,16 @@ export function readPersistedSubagentTranscript(subagentId: string): string[] | 
   }
 }
 
-export interface PersistedTranscript {
-  id: string;
-  mtimeMs: number;
+/** Read a persisted transcript without its metadata header. */
+export function readPersistedSubagentTranscript(subagentId: string): string[] | undefined {
+  const lines = readTranscriptLines(subagentId);
+  if (!lines) return undefined;
+  return parseTranscriptMeta(lines[0]) ? lines.slice(1) : lines;
+}
+
+export function readPersistedTranscriptMeta(subagentId: string): TranscriptMeta | undefined {
+  const lines = readTranscriptLines(subagentId);
+  return lines ? parseTranscriptMeta(lines[0]) : undefined;
 }
 
 /**
@@ -76,7 +139,12 @@ export function listPersistedSubagentTranscripts(limit = 50): PersistedTranscrip
       const id = name.slice(0, -4);
       if (!id) continue;
       try {
-        entries.push({ id, mtimeMs: fs.statSync(path.join(dir, name)).mtimeMs });
+        const file = path.join(dir, name);
+        entries.push({
+          id,
+          mtimeMs: fs.statSync(file).mtimeMs,
+          meta: parseTranscriptMeta(fs.readFileSync(file, "utf-8").split(/\r?\n/, 1)[0]),
+        });
       } catch {
         /* skip unreadable entry */
       }
@@ -84,5 +152,47 @@ export function listPersistedSubagentTranscripts(limit = 50): PersistedTranscrip
     return entries.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, Math.max(1, limit));
   } catch {
     return [];
+  }
+}
+
+/**
+ * Delete transcript logs that are older than `maxAgeDays`, or beyond the newest
+ * `maxFiles`. JSON reports are never touched. Returns how many files were
+ * removed. Best-effort: a failure to prune must not fail a subagent run.
+ */
+export function prunePersistedSubagentTranscripts(opts: PruneOptions = {}): number {
+  const maxAgeDays = opts.maxAgeDays ?? DEFAULT_MAX_AGE_DAYS;
+  const maxFiles = opts.maxFiles ?? DEFAULT_MAX_FILES;
+  const now = opts.now ?? Date.now();
+  try {
+    const dir = subagentTranscriptDir();
+    if (!fs.existsSync(dir)) return 0;
+    const entries: Array<{ file: string; mtimeMs: number }> = [];
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith(".log")) continue;
+      const file = path.join(dir, name);
+      try {
+        entries.push({ file, mtimeMs: fs.statSync(file).mtimeMs });
+      } catch {
+        /* skip */
+      }
+    }
+    entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const maxAgeMs = Math.max(0, maxAgeDays) * 24 * 60 * 60 * 1000;
+    let removed = 0;
+    entries.forEach((entry, index) => {
+      const tooOld = maxAgeMs > 0 && now - entry.mtimeMs > maxAgeMs;
+      const tooMany = index >= Math.max(1, maxFiles);
+      if (!tooOld && !tooMany) return;
+      try {
+        fs.unlinkSync(entry.file);
+        removed++;
+      } catch {
+        /* keep going */
+      }
+    });
+    return removed;
+  } catch {
+    return 0;
   }
 }

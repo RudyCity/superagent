@@ -89,6 +89,8 @@ export interface KeyboardHandlerContext {
   /** Lines scrolled up inside an open subagent transcript (0 = follow the tail). */
   subagentViewScroll?: number;
   setSubagentViewScroll?: React.Dispatch<React.SetStateAction<number>>;
+  /** Transcript ids on disk so finished workers stay selectable by keyboard. */
+  persistedSubagentIds?: string[];
   procsScrollOffset: number;
   setProcsScrollOffset: React.Dispatch<React.SetStateAction<number>>;
   procsSelectedIndex: number;
@@ -186,6 +188,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     setViewedSubagentId,
     subagentViewScroll = 0,
     setSubagentViewScroll,
+    persistedSubagentIds = [],
     procsScrollOffset,
     setProcsScrollOffset,
     procsSelectedIndex,
@@ -419,13 +422,24 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     }
 
     if (focusMode === "subagents" && !activeWizard) {
-      const rows = collectSubagentRows(subagentInstances.entries());
+      const rows = collectSubagentRows(subagentInstances.entries(), persistedSubagentIds);
       const total = rows.length;
       const maxScroll = Math.max(0, total - maxSubagentsVisible);
       const anchorWindow = (selected: number) => {
         setSubagentsSelectedIndex?.(selected);
         setSubagentsScrollOffset?.(Math.max(0, Math.min(selected - (maxSubagentsVisible - 1), maxScroll)));
       };
+      const pageStep = (key as any)?.pageUp || inputChar === "\u001b[5~"
+        ? -10
+        : (key as any)?.pageDown || inputChar === "\u001b[6~"
+          ? 10
+          : 0;
+      if (pageStep !== 0) {
+        anchorWindow(
+          Math.min(Math.max(0, subagentsSelectedIndex + pageStep), Math.max(0, total - 1))
+        );
+        return;
+      }
       if (key.upArrow) {
         anchorWindow(Math.max(0, subagentsSelectedIndex - 1));
         return;

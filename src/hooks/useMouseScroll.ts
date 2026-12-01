@@ -1,4 +1,4 @@
-﻿import { useEffect, type MutableRefObject } from "react";
+import { useEffect, type MutableRefObject } from "react";
 import { useStdin } from "ink";
 import { planApprovalChromeHeight } from "../components/plan-approval-dialog.js";
 import fs from "fs";
@@ -452,13 +452,17 @@ export function useMouseScroll(
       }
     };
 
-    process.stdout.write(enableMouseTracking);
+    // Only touch the real terminal when Ink owns stdout. An injected emitter
+    // means a test harness, where writing mouse-tracking sequences would leak
+    // raw escape codes into the test output.
+    const ownsTerminal = !eventEmitterOverride;
+    if (ownsTerminal) process.stdout.write(enableMouseTracking);
     emitter?.on("input", handleMouseInput);
     // Last-resort cleanup: disable mouse tracking if process exits without React cleanup running
     const emergencyCleanup = () => {
       try {
         emitter?.off("input", handleMouseInput);
-        process.stdout.write(disableMouseTracking);
+        if (ownsTerminal) process.stdout.write(disableMouseTracking);
         // Ink owns stdin raw mode. Do not switch the keyboard to canonical
         // input when an agent handles SIGINT without exiting the CLI.
       } catch {}
@@ -468,7 +472,7 @@ export function useMouseScroll(
 
     return () => {
       emitter?.off("input", handleMouseInput);
-      process.stdout.write(disableMouseTracking);
+      if (ownsTerminal) process.stdout.write(disableMouseTracking);
       // Remove emergency handlers so they don't fire after normal cleanup
       process.off("exit", emergencyCleanup);
     };

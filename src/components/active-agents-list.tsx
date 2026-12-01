@@ -8,8 +8,8 @@ interface ActiveAgentsListProps {
   focusMode: string;
   /** Total subagent rows (finished workers stay listed so they can be read). */
   subagentRowsCount: number;
-  /** Transcript ids found on disk that are no longer in memory. */
-  persistedSubagentIds?: string[];
+  /** Transcripts found on disk that are no longer in memory. */
+  persistedTranscripts?: import("../utils/subagentRows.js").PersistedRowInput[];
   runningTasksCount: number;
   subagentsScrollOffset: number;
   subagentsSelectedIndex?: number;
@@ -24,7 +24,7 @@ interface ActiveAgentsListProps {
 export const ActiveAgentsList = memo(function ActiveAgentsList({
   focusMode,
   subagentRowsCount,
-  persistedSubagentIds = [],
+  persistedTranscripts = [],
   runningTasksCount,
   subagentsScrollOffset,
   subagentsSelectedIndex = 0,
@@ -49,7 +49,7 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
     return null;
   }
 
-  const subagentRows = collectSubagentRows(subagentInstances.entries(), persistedSubagentIds);
+  const subagentRows = collectSubagentRows(subagentInstances.entries(), persistedTranscripts);
   const workspacePath = workspace || process.cwd();
   const runningProcs = Array.from(backgroundTasks.entries()).filter(([_, task]) => !task.hasExited && !task.isHidden && isTaskInWorkspace(task.cwd, workspacePath));
 
@@ -98,7 +98,7 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
               const currentAction = streams[streamTick % streams.length];
               return (
                 <Text key={row.id} color={isSelected ? "white" : row.isActive ? "yellow" : "gray"} wrap="truncate">
-                  │  {branchChar} {cursor}{row.glyph} {row.id} | {row.typeName} | {row.role} ({row.status}) | {currentAction}
+                  │  {branchChar} {cursor}{row.hasLog ? "📄 " : ""}{row.glyph} {row.id} | {row.typeName} | {row.role} ({row.statusLabel}) | {currentAction}
                 </Text>
               );
             })}
