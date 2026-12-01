@@ -7,11 +7,34 @@ const BACKOFF_LADDER_MS = [5000, 10000, 20000, 50000, 100000];
 const MIN_RETRY_DELAY_MS = 1000;
 const MAX_RETRY_DELAY_MS = 120000;
 
+/** Fraction of a ladder delay that may be shaved off or added as jitter. */
+export const DEFAULT_JITTER_RATIO = 0.2;
+
 export type OverloadedRetrySource = "retry-after" | "backoff";
 
 export interface OverloadedRetryPlan {
   delayMs: number;
   source: OverloadedRetrySource;
+}
+
+export interface RetryJitterOptions {
+  /** Source of randomness in [0, 1). Defaults to `Math.random`. */
+  random?: () => number;
+  /** Jitter spread, e.g. `0.2` for ±20%. `0` disables jitter. */
+  ratio?: number;
+}
+
+/**
+ * Spreads a ladder delay over `base * (1 ± ratio)` so that several sessions
+ * waking to the same provider do not retry in lockstep. Provider hints are
+ * never jittered: their pace is the server's own instruction.
+ */
+function jitterLadderDelay(baseMs: number, options?: RetryJitterOptions): number {
+  const ratio = options?.ratio ?? DEFAULT_JITTER_RATIO;
+  if (ratio <= 0) return baseMs;
+  const random = options?.random ?? Math.random;
+  const spread = (Math.min(Math.max(random(), 0), 0.9999) * 2 - 1) * ratio;
+  return Math.round(baseMs * (1 + spread));
 }
 
 /**
@@ -20,7 +43,11 @@ export interface OverloadedRetryPlan {
  * server's own pace; the ladder is only the fallback and the sleep is clamped
  * so a hostile or misconfigured header cannot stall the turn for hours.
  */
-export function planOverloadedRetry(err: unknown, attempt: number): OverloadedRetryPlan {
+export function planOverloadedRetry(
+  err: unknown,
+  attempt: number,
+  options?: RetryJitterOptions
+): OverloadedRetryPlan {
   const hintedMs = extractRetryAfterMs(err);
   if (hintedMs !== undefined) {
     return {
@@ -30,7 +57,8 @@ export function planOverloadedRetry(err: unknown, attempt: number): OverloadedRe
   }
 
   const ladderIndex = Math.max(0, attempt - 1);
-  const delayMs = BACKOFF_LADDER_MS[ladderIndex] ?? BACKOFF_LADDER_MS[BACKOFF_LADDER_MS.length - 1];
+  const baseMs = BACKOFF_LADDER_MS[ladderIndex] ?? BACKOFF_LADDER_MS[BACKOFF_LADDER_MS.length - 1];
+  const delayMs = Math.min(MAX_RETRY_DELAY_MS, Math.max(MIN_RETRY_DELAY_MS, jitterLadderDelay(baseMs, options)));
   return { delayMs, source: "backoff" };
 }
 

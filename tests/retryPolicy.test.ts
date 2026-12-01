@@ -48,9 +48,24 @@ describe("planOverloadedRetry", () => {
   });
 
   it("uses the backoff ladder when there is no hint", () => {
-    expect(planOverloadedRetry({ statusCode: 429 }, 1)).toEqual({ delayMs: 5000, source: "backoff" });
-    expect(planOverloadedRetry({ statusCode: 429 }, 3)).toEqual({ delayMs: 20000, source: "backoff" });
-    expect(planOverloadedRetry({ statusCode: 429 }, 9)).toEqual({ delayMs: 100000, source: "backoff" });
+    expect(planOverloadedRetry({ statusCode: 429 }, 1, { ratio: 0 })).toEqual({ delayMs: 5000, source: "backoff" });
+    expect(planOverloadedRetry({ statusCode: 429 }, 3, { ratio: 0 })).toEqual({ delayMs: 20000, source: "backoff" });
+    expect(planOverloadedRetry({ statusCode: 429 }, 9, { ratio: 0 })).toEqual({ delayMs: 100000, source: "backoff" });
+  });
+
+  it("spreads ladder delays by the jitter ratio", () => {
+    // random() = 0 → base * (1 - ratio); 0.75 → base * (1 + ratio / 2).
+    expect(planOverloadedRetry({ statusCode: 429 }, 3, { random: () => 0 }).delayMs).toBe(16000);
+    expect(planOverloadedRetry({ statusCode: 429 }, 3, { random: () => 0.75 }).delayMs).toBe(22000);
+    expect(planOverloadedRetry({ statusCode: 429 }, 3, { random: () => 0.5 }).delayMs).toBe(20000);
+    // Defaults to ±20% and keeps the delay inside the safety clamp.
+    expect(planOverloadedRetry({ statusCode: 429 }, 1, { random: () => 0 }).delayMs).toBe(4000);
+    expect(planOverloadedRetry({ statusCode: 429 }, 5, { random: () => 0.9999, ratio: 0.5 }).delayMs).toBe(120000);
+  });
+
+  it("never jitters a provider-supplied Retry-After", () => {
+    const plan = planOverloadedRetry({ responseHeaders: { "retry-after": "7" } }, 1, { random: () => 0 });
+    expect(plan).toEqual({ delayMs: 7000, source: "retry-after" });
   });
 
   it("formats one status line carrying the attempt and hint source", () => {
