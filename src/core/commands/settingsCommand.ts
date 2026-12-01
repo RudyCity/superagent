@@ -206,6 +206,7 @@ export const settingsCommand: SlashCommand = {
         `│ • Force Prompt Tools : ${s.forcePromptBasedToolCalling ? "ENABLED" : "DISABLED"}`,
         `│ • Hide Timeline Line : ${s.hideTimeline ? "ENABLED" : "DISABLED"}`,
         `│ • MCP Activity (chat): ${s.hideMcpActivity !== false ? "HIDDEN (journal only)" : "VISIBLE"}`,
+        `│ • Team Coordination: ${s.teamCoordination === true ? "ENABLED (shared board)" : "DISABLED"}`,
         `│ • MCP Activity Journal: ~/.superagent-r/mcp-activity.jsonl`,
         `│ • Startup Setup Prompt: ${s.skipStartupPrompt ? "OFF (SKIPPED)" : "ON (ENABLED)"}`,
         `│ • Request Classifier : ${s.classifierEnabled !== false ? "ENABLED" : "DISABLED"}`,
@@ -240,6 +241,7 @@ export const settingsCommand: SlashCommand = {
         "  /setting-force-prompt-tools <on|off>",
         "  /setting-hide-timeline <on|off>",
         "  /setting-hide-mcp-activity <on|off> (on = journal only, off = show in chat)",
+        "  /setting-team-coordination <on|off> (on = shared goal/task board tools)",
         "  /setting-startup-prompt <on|off>",
         "  /setting-advisor <on|off>",
         "  /setting-classifier <on|off>",
@@ -889,7 +891,48 @@ export const settingHideTimelineCommand: SlashCommand = {
   }
 };
 
-// /setting-hide-mcp-activity command
+// /setting-team-coordination command
+export const settingTeamCoordinationCommand: SlashCommand = {
+  name: "setting-team-coordination",
+  description: "Enable or disable the shared team goal/task board (team_* tools)",
+  execute(args, ctx) {
+    const now = Date.now();
+    const val = args.trim().toLowerCase();
+    if (!val || (val !== "on" && val !== "off")) {
+      const enabled = getSettings().teamCoordination === true;
+      ctx.addLine({
+        type: "system",
+        content:
+          "Usage: /setting-team-coordination <on|off>\n" +
+          "  on  = register the team_* tools and the TEAM CONTRACT for agents\n" +
+          "  off = hide every team_* tool (default)\n" +
+          `Current value: ${enabled ? "on" : "off"}\n` +
+          "Board: ~/.superagent-r/teams.db",
+        timestamp: now,
+      });
+      return;
+    }
+    const enabled = val === "on";
+    try {
+      updateSettings({ teamCoordination: enabled });
+      ctx.addLine({
+        type: "system",
+        content: enabled
+          ? "✓ Team coordination enabled. The primary agent can create a team with team_create; subagents receive the shared board."
+          : "✓ Team coordination disabled. team_* tools are hidden; existing board data stays in ~/.superagent-r/teams.db.",
+        timestamp: now,
+      });
+    } catch (err: any) {
+      ctx.addLine({
+        type: "error",
+        content: `Failed to save setting: ${err.message}`,
+        timestamp: now,
+      });
+    }
+  }
+};
+
+
 export const settingHideMcpActivityCommand: SlashCommand = {
   name: "setting-hide-mcp-activity",
   description: "Hide or show MCP tool-call activity in the chat (events always stay in the journal)",
@@ -1289,6 +1332,7 @@ registry.register(settingRmemoryCommand);
 registry.register(settingForcePromptToolsCommand);
 registry.register(settingHideTimelineCommand);
 registry.register(settingHideMcpActivityCommand);
+registry.register(settingTeamCoordinationCommand);
 registry.register(settingStartupPromptCommand);
 registry.register(settingClassifierCommand);
 registry.register(settingClassifierThresholdCommand);

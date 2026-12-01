@@ -455,3 +455,18 @@ tests/sharedMemoryLiveness.test.ts            13 passed
 2. `/setting-team-coordination` once `settingsCommand.ts` is free (P5).
 3. Full suite + `wiki:sync`/`wiki:validate` + version bump and CHANGELOG once the concurrent release lands (P6).
 4. ADR-008 before the flag is turned on by default.
+
+### Round 2 completion (2026-12-01, v1.14.159)
+
+The deferrals above are closed:
+
+| Item | State | Evidence |
+|---|---|---|
+| `invoke_subagent(teamId, taskId, reportTo)` | **DONE** | joins the board, auto-claims, injects `TEAM_CONTRACT_RULE` + capped snapshot, releases claims on finish/timeout/kill |
+| `manage_subagents(action:'team')` | **DONE** | boards, owners, stale leases |
+| `getSubagentSystemPrompt(..., teamContext)` call-site | **DONE** | contract and snapshot injected only for team members |
+| `/setting-team-coordination <on\|off>` | **DONE** | command registered, `/settings` row, help line |
+| P6 verify/ship | **DONE** | `bun run build` exit 0, version `1.14.159` in all four manifests (`releaseManifestParity` 3/3), 15 team tests + focused regressions green |
+
+Still open by design: ADR-008, and flipping `teamCoordination` to true by default.
+

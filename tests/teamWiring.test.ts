@@ -78,6 +78,21 @@ describe("team tool wiring", () => {
     expect(result).toMatch(/No open team/);
   });
 
+  it("appends the TEAM CONTRACT plus snapshot only when a team context is supplied", async () => {
+    const { getSubagentSystemPrompt, TEAM_CONTRACT_RULE } = await import("../src/core/prompts.js");
+    const withoutTeam = await getSubagentSystemPrompt("unregistered-type", "BASE PROMPT");
+    expect(withoutTeam).toBe("BASE PROMPT");
+
+    const withTeam = await getSubagentSystemPrompt(
+      "unregistered-type",
+      "BASE PROMPT",
+      "## TEAM CONTEXT\nTeam: t1"
+    );
+    expect(withTeam).toContain("BASE PROMPT");
+    expect(withTeam).toContain(TEAM_CONTRACT_RULE);
+    expect(withTeam).toContain("Team: t1");
+  });
+
   it("renders a capped snapshot with goal, board and own task", async () => {
     const team = createTeam({ objective: "Shared goal", createdBy: "lead", now: 1_000_000 });
     joinTeam(team.id, { agentId: "worker-1", typeName: "coder", role: "coder" }, 1_000_000);

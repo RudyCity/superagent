@@ -256,6 +256,26 @@ export const invokeSubagentTool: Tool = {
           "automatically injected into the subagent system prompt. The subagent must not touch " +
           "files outside this list. If it needs to, it must STOP and report to the parent.",
       },
+      teamId: {
+        type: "string",
+        description:
+          "Optional team id from team_create. When set (and teamCoordination is enabled), the subagent " +
+          "joins the shared board, receives the TEAM CONTRACT plus the current goal/board snapshot, " +
+          "and releases its claims when it finishes.",
+      },
+      taskId: {
+        type: "string",
+        description:
+          "Optional board task id to claim before the subagent starts (e.g. 't3'). Claiming fails closed " +
+          "when the task is taken or its dependencies are unfinished.",
+      },
+      reportTo: {
+        type: "string",
+        enum: ["lead", "team"],
+        description:
+          "Where the final report lands. 'lead' (default) keeps the current parent-report behaviour; " +
+          "'team' also posts the outcome to the shared board log.",
+      },
       toolset: {
         type: "string",
         enum: ["coder", "researcher", "reviewer", "software-tester", "security-engineer", "chrome-agent"],
@@ -378,7 +398,7 @@ export const invokeSubagentTool: Tool = {
 
     // Pick the restricted toolset and prompt (dynamic import to avoid circular dep with toolsets.ts)
     const { subagentToolsets, defaultSubagentToolset } = await import("./toolsets.js");
-    const { getSubagentSystemPrompt } = await import("../prompts.js");
+    const { getSubagentSystemPrompt, TEAM_CONTRACT_RULE } = await import("../prompts.js");
     const originalBasePrompt = await getSubagentSystemPrompt(typeName, subType.systemPrompt);
     let optimizedGuidelines = "";
     try {
@@ -459,6 +479,59 @@ export const invokeSubagentTool: Tool = {
         `Do NOT merely print code blocks or scripts in your response text without creating or modifying the actual files on disk.\n`
       : "";
 
+    // ── Team Coordination Layer: join the shared board before the agent starts ──
+    let activeTeamId: string | undefined;
+    let teamContextBlock = "";
+    let teamStore: typeof import("../team/teamStore.js") | undefined;
+    try {
+      const teamCtx = await import("../team/teamContext.js");
+      if (teamCtx.isTeamCoordinationEnabled()) {
+        const requestedTeam = typeof args.teamId === "string" && args.teamId.trim() ? args.teamId.trim() : undefined;
+        const resolvedTeamId = teamCtx.resolveActiveTeamId(requestedTeam);
+        if (requestedTeam && !resolvedTeamId) {
+          return `Error: team "${requestedTeam}" not found.`;
+        }
+        if (resolvedTeamId) {
+          teamStore = await import("../team/teamStore.js");
+          const team = teamStore.getTeam(resolvedTeamId);
+          if (!team) return `Error: team "${resolvedTeamId}" not found.`;
+          if (team.status !== "open") return `Error: team "${resolvedTeamId}" is closed.`;
+          teamStore.joinTeam(resolvedTeamId, { agentId: subagentId, typeName, role });
+          activeTeamId = resolvedTeamId;
+
+          const requestedTask = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined;
+          if (requestedTask) {
+            const claim = teamStore.claimTask(resolvedTeamId, requestedTask, subagentId, teamCtx.getTeamLeaseMs());
+            if (!claim.ok) {
+              return `Error: cannot claim task "${requestedTask}" for this subagent (${claim.reason}${claim.assignee ? `, held by ${claim.assignee}` : ""}).`;
+            }
+          }
+          const refreshed = teamStore.getTeam(resolvedTeamId);
+          if (refreshed) {
+            teamContextBlock = teamCtx.buildTeamSnapshot(refreshed, subagentId, requestedTask);
+          }
+        }
+      }
+    } catch (err: any) {
+      return `Error: team setup failed: ${err?.message ?? String(err)}`;
+    }
+
+    /**
+     * Post the final report to the board (when reportTo:'team') and release every
+     * claim this worker holds. Best-effort: cleanup must never mask the real result.
+     */
+    const finishTeamMembership = (report?: string) => {
+      if (!activeTeamId || !teamStore) return;
+      try {
+        if (args.reportTo === "team" && report && report.trim()) {
+          teamStore.appendMessage(activeTeamId, subagentId, "handoff", report, "broadcast");
+        }
+        teamStore.leaveTeam(activeTeamId, subagentId);
+      } catch {
+        /* board cleanup must not fail the subagent */
+      }
+    };
+
     const resolvedPrompt = (() => {
       const withReport = baseSystemPrompt.includes("SUBAGENT TASK REPORT")
         ? `${baseSystemPrompt}${writeMandate}`
@@ -474,8 +547,11 @@ export const invokeSubagentTool: Tool = {
         : "";
 
       const withScope = fileScopeBlock ? `${fileScopeBlock}${withReport}` : withReport;
-      if (!contextSnippet) return withScope;
-      return `## INHERITED WORKSPACE CONTEXT (from parent agent)\n${contextSnippet}\n\n---\n\n${withScope}`;
+      const withTeam = teamContextBlock
+        ? `${TEAM_CONTRACT_RULE}\n\n${teamContextBlock}\n\n---\n\n${withScope}`
+        : withScope;
+      if (!contextSnippet) return withTeam;
+      return `## INHERITED WORKSPACE CONTEXT (from parent agent)\n${contextSnippet}\n\n---\n\n${withTeam}`;
     })();
     // Ensure report directory exists before subagent starts
     try { fs.mkdirSync(SUBAGENT_REPORTS_DIR, { recursive: true }); } catch {}
@@ -631,6 +707,9 @@ export const invokeSubagentTool: Tool = {
     agentInstance.subagentType = typeName;
     // Inherit approved plan state so subagent's internal blocking gates don't falsely activate
     agentInstance.planState = "APPROVED";
+    // Board identity: the conversation id is stable and unique per worker.
+    agentInstance.agentId = subagentId;
+    agentInstance.teamId = activeTeamId;
 
     const instance: SubagentInstance = {
       id: subagentId,
@@ -675,6 +754,7 @@ export const invokeSubagentTool: Tool = {
         instance.status = delegationReportFailed(outcome) ? "error" : "completed";
         instance.reportOutcome = outcome;
         instance.completedAt = Date.now();
+        finishTeamMembership(instance.result);
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
         instance.agent = undefined;
         notifySubagentsChanged();
@@ -686,6 +766,7 @@ export const invokeSubagentTool: Tool = {
         logs.push(`└──────────────────────────────────────────────\n`);
         instance.status = "error";
         instance.completedAt = Date.now();
+        finishTeamMembership(instance.result);
         instance.result = extractSubagentReport(agentInstance, subagentId) || instance.result;
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
         notifySubagentsChanged();
@@ -718,6 +799,7 @@ export const invokeSubagentTool: Tool = {
         instance.status = delegationReportFailed(outcome) ? "error" : "completed";
         instance.reportOutcome = outcome;
         instance.completedAt = Date.now();
+        finishTeamMembership(instance.result);
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
         instance.agent = undefined;
         notifySubagentsChanged();
@@ -744,6 +826,7 @@ export const invokeSubagentTool: Tool = {
         logs.push(`└──────────────────────────────────────────────\n`);
         instance.status = "error";
         instance.completedAt = Date.now();
+        finishTeamMembership(instance.result);
         instance.result = extractSubagentReport(agentInstance, subagentId) || instance.result;
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
         notifySubagentsChanged();
@@ -1151,7 +1234,7 @@ export const manageSubagentsTool: Tool = {
     properties: {
       action: {
         type: "string",
-        enum: ["list", "status", "logs", "report", "violations", "kill", "kill_all"],
+        enum: ["list", "status", "logs", "report", "violations", "team", "kill", "kill_all"],
         description: "Action to perform",
       },
       conversationIds: {
@@ -1293,7 +1376,34 @@ export const manageSubagentsTool: Tool = {
       return "All subagent instances terminated.";
     }
 
-    return formatUnknownActionError(action, ["list", "status", "logs", "report", "violations", "kill", "kill_all"], "Use \"report\" (singular), not \"reports\".");
+    if (action === "team") {
+      const { getTeam, listTeams } = await import("../team/teamStore.js");
+      const teams = listTeams();
+      if (teams.length === 0) return "No teams. Create one with team_create(objective:'...').";
+      const lines: string[] = ["Team Boards:"];
+      for (const summary of teams) {
+        lines.push(
+          `  - ${summary.id} (${summary.status}) ${summary.tasksDone}/${summary.tasksTotal} done, ` +
+            `${summary.members} member(s): ${summary.objective}`
+        );
+        const state = getTeam(summary.id);
+        for (const task of state?.tasks ?? []) {
+          lines.push(
+            `      ${task.id} [${task.status}] ${task.title}` +
+              (task.assignee ? ` <- ${task.assignee}` : "")
+          );
+        }
+        const stale = (state?.tasks ?? []).filter(
+          (task) => task.leaseExpiresAt !== undefined && task.leaseExpiresAt < Date.now()
+        );
+        if (stale.length > 0) {
+          lines.push(`      stale leases (will be reclaimed on next read): ${stale.map((t) => t.id).join(", ")}`);
+        }
+      }
+      return lines.join("\n");
+    }
+
+    return formatUnknownActionError(action, ["list", "status", "logs", "report", "violations", "team", "kill", "kill_all"], "Use \"report\" (singular), not \"reports\".");
   },
 };
 
