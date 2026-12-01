@@ -42,7 +42,7 @@ describe("projectScaffolder", () => {
     // Verify superagent internals are NOT copied
     expect(fs.existsSync(path.join(targetProjectDir, "chrome-extension"))).toBe(false);
     expect(fs.existsSync(path.join(targetProjectDir, "chrome-extension-delegate"))).toBe(false);
-    expect(fs.existsSync(path.join(targetProjectDir, "internal-hooks"))).toBe(false);
+    expect(fs.existsSync(path.join(targetProjectDir, "plugins"))).toBe(false);
     expect(fs.existsSync(path.join(targetProjectDir, "src", "core"))).toBe(false);
     expect(fs.existsSync(path.join(targetProjectDir, "src", "components"))).toBe(false);
     expect(fs.existsSync(path.join(targetProjectDir, "node_modules"))).toBe(false);

@@ -4,7 +4,7 @@ import os from "os";
 import type { ToolCall, ToolResult } from "./conversation.js";
 import { getRootConfigDir } from "./config.js";
 import { agentLocalStorage } from "./agent.js";
-import { runEventHooks } from "./tools/dynamicHooks.js";
+import { runEventHooks, runEventDecision } from "./tools/dynamicHooks.js";
 import { runDetachedToolPreflight, runDetachedToolReceipt } from "./assistant/assistantToolPreflight.js";
 import { workspaceMode } from "./ssh/workspaceMode.js";
 import { workspaceChainManager } from "./workspace/WorkspaceChainManager.js";
@@ -1502,8 +1502,17 @@ export async function executeToolCall(
       err.name = "AbortError";
       throw err;
     }
-    await runEventHooks("pre_tool", { toolName: toolCall.name, args: toolCall.args, cwd });
-    const result = await tool.execute(toolCall.args, cwd, signal);
+    const preToolDecision = await runEventDecision("pre_tool", { toolName: toolCall.name, args: toolCall.args, cwd });
+    if (preToolDecision?.denied) {
+      return {
+        toolCallId: toolCall.id,
+        name: toolCall.name,
+        result: `Error: Tool "${toolCall.name}" was blocked by plugin "${preToolDecision.pluginId || "unknown"}": ${preToolDecision.reason || "denied"}`,
+        isError: true,
+      };
+    }
+    const effectiveArgs = preToolDecision?.patch ? { ...toolCall.args, ...preToolDecision.patch } : toolCall.args;
+    const result = await tool.execute(effectiveArgs, cwd, signal);
     await runEventHooks("post_tool", { toolName: toolCall.name, args: toolCall.args, result, cwd });
     const isError = isErrorLikeToolResult(result);
     // Durable executor receipt after adapter completion and hooks, but before

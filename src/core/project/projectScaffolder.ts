@@ -42,7 +42,7 @@ const INCLUDED_DIRS = [
   "src",
   "assets",
   "scripts",
-  "internal-hooks",
+  "plugins",
   ".agents",
   "chrome-extension",
   "chrome-extension-delegate",

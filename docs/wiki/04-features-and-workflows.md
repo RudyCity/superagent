@@ -274,6 +274,48 @@ The row shown while the agent is thinking, the reasoning box's streaming row, an
 
 Contract tests live in `tests/thinking-word.test.ts`.
 
+---
+
+## 14. Plugin System
+
+Internal hooks became first-class plugins. One folder under `plugins/<id>/` declares every
+contribution through `plugin.json` v2 (`contributes.tools`, `commands`, `events`, `prompts`,
+`skills`); the legacy `hook.json` shape is adapted in memory and can be converted with
+`/plugin migrate`.
+
+```mermaid
+flowchart LR
+    A[plugins/ + internal-hooks/ + ~/.superagent-r/plugins] --> B[manifest parse + validate]
+    B -->|errors| Q[quarantine + diagnostic]
+    B -->|ok| C[PluginRegistry]
+    C --> D[toolsets by tier]
+    C --> E[slash commands]
+    C --> F[event bus]
+    C --> G[PromptRegistry slots]
+    B --> H[trust policy]
+    H -->|agent| I[no net / no veto]
+```
+
+- **Tier containment**: a plugin tool defaults to the primary tier and is never injected into
+  subagent toolsets unless the manifest declares `tier: "subagent"` or `"both"`.
+- **Collisions are explicit**: same-precedence duplicate tool names quarantine both plugins;
+  higher precedence shadows lower with a `shadowed` diagnostic.
+- **Prompt slots**: `task.guidance`, `domain.scope`, `tools.hints` and `subagent.<type>` are
+  gated by `when`, ordered by priority, capped by `budgetTokens`, and fenced with
+  `[plugin:<id>/<prompt>]`. No active prompt plugin means an empty block.
+- **Trust**: `plugins/.staging/` never loads; agent-authored plugins (`author: "agent"`) may
+  not request network access or register veto events; `/plugin enable` promotes a staged
+  plugin only on explicit human action.
+- **Events with decisions**: `tool.pre`/`command.pre` aliases can return
+  `{decision:"deny"}` or `{patch}`, timeout after 3 s, and a deny stops the tool before it runs.
+- **Authoring by the agent**: `plugin_scaffold`, `plugin_validate`, `plugin_test` and
+  `plugin_diff` (primary toolset only) create and lint `plugins/.staging/<id>/` without
+  enabling it.
+- **Observability**: `/plugin list|info|doctor|logs|migrate` and
+  `GET /api/plugins`, `GET /api/plugins/:id`, `POST /api/plugins/active`.
+
+See `docs/guides/plugins.md` for the full contract.
+
 
 
 

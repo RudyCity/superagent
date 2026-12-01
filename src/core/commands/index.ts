@@ -4,6 +4,7 @@ import "./configCommands.js";
 import "./agentCommands.js";
 import "./skillCommands.js";
 import "./internalHooksCommand.js";
+import "./pluginCommand.js";
 import "./memoryCommand.js";
 import "./motionCommand.js";
 import "./brainCommand.js";

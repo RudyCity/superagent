@@ -40,8 +40,8 @@ describe("Internal Hooks Feature", () => {
     // Verify chat lines logged success
     expect(lines.some(l => l.type === "system" && l.content.includes("Successfully initialized"))).toBe(true);
 
-    const hookDir = path.join(tempDir, "internal-hooks", "test-hook");
-    expect(fsSync.existsSync(path.join(hookDir, "hook.json"))).toBe(true);
+    const hookDir = path.join(tempDir, "plugins", "test-hook");
+    expect(fsSync.existsSync(path.join(hookDir, "plugin.json"))).toBe(true);
     expect(fsSync.existsSync(path.join(hookDir, "package.json"))).toBe(true);
     expect(fsSync.existsSync(path.join(hookDir, "index.js"))).toBe(true);
     expect(fsSync.existsSync(path.join(hookDir, "test-payload.json"))).toBe(true);
@@ -49,10 +49,12 @@ describe("Internal Hooks Feature", () => {
     expect(fsSync.existsSync(path.join(hookDir, "CHANGELOG.md"))).toBe(true);
     expect(fsSync.existsSync(path.join(hookDir, ".git"))).toBe(true);
 
-    // Verify content of hook.json
-    const hookJson = JSON.parse(await fs.readFile(path.join(hookDir, "hook.json"), "utf-8"));
-    expect(hookJson.name).toBe("test-hook");
-    expect(hookJson.command).toBe("bun index.js");
+    // Verify content of plugin.json
+    const pluginJson = JSON.parse(await fs.readFile(path.join(hookDir, "plugin.json"), "utf-8"));
+    expect(pluginJson.$schema).toBe("superagent.plugin/2");
+    expect(pluginJson.id).toBe("test-hook");
+    expect(pluginJson.contributes.tools[0].name).toBe("test-hook");
+    expect(pluginJson.contributes.tools[0].run.exec).toBe("bun index.js");
     const generatedPackage = JSON.parse(await fs.readFile(path.join(hookDir, "package.json"), "utf-8"));
     expect(generatedPackage.scripts.dev).toBe("bun index.js");
   }, 15000);
@@ -62,7 +64,7 @@ describe("Internal Hooks Feature", () => {
     const tools = loadDynamicHooks();
     expect(tools.length).toBe(1);
     expect(tools[0].name).toBe("test-hook");
-    expect(tools[0].description).toContain("Custom internal hook tool");
+    expect(tools[0].description).toContain("Custom plugin tool");
     expect(tools[0].parameters).toHaveProperty("type", "object");
   });
 
@@ -82,7 +84,7 @@ describe("Internal Hooks Feature", () => {
 
     // Verify focus was set and confirmation message was printed
     expect(focusedHook).toBe("test-hook");
-    expect(lines.some(l => l.content.includes("Workspace focus set to internal hook"))).toBe(true);
+    expect(lines.some(l => l.content.includes("Workspace focus set to plugin"))).toBe(true);
   });
 
   it("should clear workspace focus on /ih dev off", async () => {
@@ -101,7 +103,7 @@ describe("Internal Hooks Feature", () => {
 
     // Verify focus was cleared
     expect(focusedHook).toBeNull();
-    expect(lines.some(l => l.content.includes("Cleared active internal hook"))).toBe(true);
+    expect(lines.some(l => l.content.includes("Cleared active plugin"))).toBe(true);
   });
 
   it("should persist active hooks selection in model-config.json", async () => {
@@ -206,21 +208,34 @@ describe("Internal Hooks Feature", () => {
     saveActiveHooksForProject(tempDir, ["test-hook"]);
 
     // Write a hook.json with a slash command
-    const hookDir = path.join(tempDir, "internal-hooks", "test-hook");
+    const hookDir = path.join(tempDir, "plugins", "test-hook");
     const hookJson = {
+      $schema: "superagent.plugin/2",
+      id: "test-hook",
       name: "test-hook",
-      description: "Custom internal hook tool description",
-      command: "node index.js",
-      slash_commands: [
-        {
-          name: "hook-test-cmd",
-          aliases: ["htc"],
-          description: "Hook test command description",
-          command: "node index.js --test"
-        }
-      ]
+      version: "1.0.0",
+      description: "Custom plugin tool description",
+      kind: ["tool", "command"],
+      contributes: {
+        tools: [
+          {
+            name: "test-hook",
+            description: "Custom plugin tool description",
+            parameters: { type: "object", properties: {} },
+            run: { exec: "node index.js" },
+          },
+        ],
+        commands: [
+          {
+            name: "hook-test-cmd",
+            aliases: ["htc"],
+            description: "Hook test command description",
+            run: { exec: "node index.js --test" },
+          },
+        ],
+      },
     };
-    await fs.writeFile(path.join(hookDir, "hook.json"), JSON.stringify(hookJson, null, 2));
+    await fs.writeFile(path.join(hookDir, "plugin.json"), JSON.stringify(hookJson, null, 2));
 
     // Reload hooks (this registers the commands)
     loadDynamicHooks();
@@ -235,21 +250,29 @@ describe("Internal Hooks Feature", () => {
 
   it("should execute pre_tool and post_tool event hooks without throwing", async () => {
     const { runEventHooks } = await import("../src/core/tools/dynamicHooks.js");
-    const hookDir = path.join(tempDir, "internal-hooks", "test-hook");
+    const hookDir = path.join(tempDir, "plugins", "test-hook");
     
     // Update hook.json with event hooks
     const hookJson = {
+      $schema: "superagent.plugin/2",
+      id: "test-hook",
       name: "test-hook",
-      description: "Custom internal hook tool description",
-      command: "node index.js",
-      event_hooks: [
-        {
-          event: "pre_tool",
-          command: "node index.js --pre-tool-trigger"
-        }
-      ]
+      version: "1.0.0",
+      description: "Custom plugin tool description",
+      kind: ["tool", "event"],
+      contributes: {
+        tools: [
+          {
+            name: "test-hook",
+            description: "Custom plugin tool description",
+            parameters: { type: "object", properties: {} },
+            run: { exec: "node index.js" },
+          },
+        ],
+        events: [{ event: "pre_tool", run: { exec: "node index.js --pre-tool-trigger" } }],
+      },
     };
-    await fs.writeFile(path.join(hookDir, "hook.json"), JSON.stringify(hookJson, null, 2));
+    await fs.writeFile(path.join(hookDir, "plugin.json"), JSON.stringify(hookJson, null, 2));
 
     // Execute the hook event
     await expect(
@@ -259,7 +282,7 @@ describe("Internal Hooks Feature", () => {
 
   it("should dynamically load skills from active hooks skills subdirectory", async () => {
     const { getInstalledSkills } = await import("../src/core/config/skills.js");
-    const hookDir = path.join(tempDir, "internal-hooks", "test-hook");
+    const hookDir = path.join(tempDir, "plugins", "test-hook");
     const skillDir = path.join(hookDir, "skills", "dynamic-hook-skill");
     await fs.mkdir(skillDir, { recursive: true });
 
@@ -281,7 +304,7 @@ Dynamic hook skill body
 
   it("should dynamically load skills from active hooks .agents/skills subdirectory", async () => {
     const { getInstalledSkills } = await import("../src/core/config/skills.js");
-    const hookDir = path.join(tempDir, "internal-hooks", "test-hook-agents");
+    const hookDir = path.join(tempDir, "plugins", "test-hook-agents");
     const skillDir = path.join(hookDir, ".agents", "skills", "dynamic-hook-agents-skill");
     await fs.mkdir(skillDir, { recursive: true });
 
@@ -302,26 +325,29 @@ Dynamic hook agents skill body
   });
 
   it("should list discovered hooks and their exposed features on /ih list", async () => {
-    const hookDir = path.join(tempDir, "internal-hooks", "test-hook");
+    const hookDir = path.join(tempDir, "plugins", "test-hook");
     // Write hook.json with all capabilities to ensure they are reported
     const hookJson = {
+      $schema: "superagent.plugin/2",
+      id: "test-hook",
       name: "test-hook",
-      description: "Custom internal hook tool description",
-      command: "node index.js",
-      slash_commands: [
-        {
-          name: "hook-test-cmd",
-          command: "node index.js --test"
-        }
-      ],
-      event_hooks: [
-        {
-          event: "pre_tool",
-          command: "node index.js --pre-tool"
-        }
-      ]
+      version: "1.0.0",
+      description: "Custom plugin tool description",
+      kind: ["tool", "command", "event"],
+      contributes: {
+        tools: [
+          {
+            name: "test-hook",
+            description: "Custom plugin tool description",
+            parameters: { type: "object", properties: {} },
+            run: { exec: "node index.js" },
+          },
+        ],
+        commands: [{ name: "hook-test-cmd", run: { exec: "node index.js --test" } }],
+        events: [{ event: "pre_tool", run: { exec: "node index.js --pre-tool" } }],
+      },
     };
-    await fs.writeFile(path.join(hookDir, "hook.json"), JSON.stringify(hookJson, null, 2));
+    await fs.writeFile(path.join(hookDir, "plugin.json"), JSON.stringify(hookJson, null, 2));
 
     const lines: ChatLine[] = [];
     const mockCtx: SlashCommandContext = {
@@ -332,7 +358,7 @@ Dynamic hook agents skill body
 
     await internalHooksCommand.execute("list", mockCtx);
 
-    const listLine = lines.find(l => l.content.includes("Discovered Internal Hooks"));
+    const listLine = lines.find(l => l.content.includes("Discovered Plugins"));
     expect(listLine).toBeDefined();
     expect(listLine?.content).toContain("test-hook");
     expect(listLine?.content).toContain("Active");
@@ -340,7 +366,7 @@ Dynamic hook agents skill body
   });
 
   it("should write telemetry logs to hooks.log upon execution", async () => {
-    const logFile = path.join(tempDir, "internal-hooks", "hooks.log");
+    const logFile = path.join(tempDir, "plugins", "hooks.log");
     
     // Clear log if exists
     if (fsSync.existsSync(logFile)) {
@@ -380,7 +406,7 @@ Dynamic hook agents skill body
 
     await internalHooksCommand.execute("dev", mockCtx);
 
-    const devListLine = lines.find(l => l.content.includes("Available internal hooks for development"));
+    const devListLine = lines.find(l => l.content.includes("Available plugins for development"));
     expect(devListLine).toBeDefined();
     expect(devListLine?.content).toContain("test-hook");
     expect(devListLine?.content).toContain("Active");

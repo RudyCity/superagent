@@ -105,7 +105,7 @@ describe("P0 M1 Subprocess Registration Coverage & Splash Elimination", () => {
 
   it("3. Source code audit: all new subprocess spawn sites enforce windowsHide: true or launchIntent: headless", async () => {
     const filesToAudit = [
-      "src/core/tools/dynamicHooks.ts",
+      "src/core/plugins/runtime.ts",
       "src/core/tools/cliBridgeWorktreeManager.ts",
       "src/core/runtime/museWatchdogSupervisor.ts",
       "src/core/runtime/mcpOwnerLifecycle.ts",

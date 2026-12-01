@@ -7009,6 +7009,63 @@ export async function handleServerRoute(
     return true;
   }
 
+  // ─── Plugin Endpoints (successor of internal hooks) ─────────────────────────
+  if (pathname === "/api/plugins" && req.method === "GET") {
+    try {
+      const { pluginHost } = await import("./core/plugins/host.js");
+      sendJSON(res, 200, {
+        success: true,
+        plugins: pluginHost.getStatuses(),
+        diagnostics: pluginHost.getDiagnostics(),
+      });
+    } catch (err: any) {
+      sendJSON(res, 500, { error: err.message });
+    }
+    return true;
+  }
+
+  if (pathname === "/api/plugins/active" && req.method === "POST") {
+    const wsPath = resolveWorkspacePath(req);
+    if (!wsPath) {
+      sendJSON(res, 400, { error: "No active workspace path" });
+      return true;
+    }
+    try {
+      const bodyStr = await readBody(req);
+      const { activePlugins } = JSON.parse(bodyStr || "{}");
+      if (!Array.isArray(activePlugins)) {
+        sendJSON(res, 400, { error: "activePlugins must be an array of strings" });
+        return true;
+      }
+      const { saveActiveHooksForProject } = await import("./core/plugins/host.js");
+      saveActiveHooksForProject(wsPath, activePlugins);
+      const { refreshDynamicHooks } = await import("./core/tools/index.js");
+      refreshDynamicHooks();
+      sendJSON(res, 200, { success: true });
+    } catch (err: any) {
+      sendJSON(res, 500, { error: err.message });
+    }
+    return true;
+  }
+
+  if (pathname.startsWith("/api/plugins/") && req.method === "GET") {
+    try {
+      const rawId = decodeURIComponent(pathname.slice("/api/plugins/".length)).replace(/\/+$/, "");
+      const { pluginHost } = await import("./core/plugins/host.js");
+      const plugin = pluginHost
+        .getStatuses()
+        .find((status) => status.id === rawId || status.dirName === rawId);
+      if (!plugin) {
+        sendJSON(res, 404, { success: false, error: `Plugin "${rawId}" not found` });
+        return true;
+      }
+      sendJSON(res, 200, { success: true, plugin, diagnostics: pluginHost.getDiagnostics() });
+    } catch (err: any) {
+      sendJSON(res, 500, { error: err.message });
+    }
+    return true;
+  }
+
   // ─── Skills Endpoints ───────────────────────────────────────────────────────
   if (pathname === "/api/skills" && req.method === "POST") {
     try {

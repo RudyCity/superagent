@@ -47,7 +47,7 @@ describe("Windows Subprocess Console Splash Elimination — Regression & Soak Su
       "src/core/tools/shellTools.ts",
       "src/core/mcp/tools/workspaceTools.ts",
       "src/core/commands/terminalCommand.ts",
-      "src/core/tools/dynamicHooks.ts",
+      "src/core/plugins/runtime.ts",
       "src/core/tools/processInspectionTools.ts",
       "src/core/tools/helpers.ts",
       "src/core/mcp/openaiTunnelClient.ts",

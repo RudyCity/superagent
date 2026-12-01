@@ -22,8 +22,10 @@ import {
 const DASHBOARD_DISABLED_COMMANDS = new Set(["/goal"]);
 
 const BUILTIN_DESCRIPTIONS: Record<string, string> = {
-  "/internal-hooks": "Manage custom internal hook tools — init, dev, or select active hooks",
-  "/ih": "Manage custom internal hook tools — init, dev, or select active hooks",
+  "/plugin": "Manage plugins — list, inspect, enable, or disable contributed tools, commands, events, prompts and skills",
+  "/plugins": "Manage plugins (alias: /plugin)",
+  "/internal-hooks": "Manage custom internal hook tools — init, dev, or select active hooks (legacy; use /plugin)",
+  "/ih": "Manage custom internal hook tools (legacy alias: /internal-hooks)",
   "/model": "Switch active LLM model or configure per-tier models",
   "/mode": "View or switch active operational mode (/mode implement, /mode ask, /mode debug)",
   "/mp": "Quick-switch model preset (e.g. /mp fast, /mp default). Shortcut: /mp-<name>",
@@ -65,6 +67,7 @@ const BUILTIN_DESCRIPTIONS: Record<string, string> = {
   "/setting-hide-timeline": "Hide or show the timeline lines connecting turns (on or off)",
   "/setting-hide-mcp-activity": "Hide or show MCP tool-call activity in the chat (on or off)",
   "/setting-team-coordination": "Enable or disable the shared team goal/task board (on or off)",
+  "/setting-max-subagents": "Set how many subagent rows are listed above the input (1-10)",
   "/setting-startup-prompt": "Configure whether to show or skip the startup setup prompt (on or off)",
   "/setting-classifier": "Enable or disable multi-category request classifier (on or off)",
   "/setting-classifier-threshold": "Set classifier heuristic confidence threshold (high, medium, low)",
@@ -727,6 +730,11 @@ export function getDashboardSuggestions(originalQuery: string, cursorPosition: n
       return filterSuggestions(possibilities, query);
     }
 
+    if (mainCommand === "/setting-max-subagents") {
+      const possibilities = Array.from({ length: 10 }, (_, index) => `/setting-max-subagents ${index + 1}`);
+      return filterSuggestions(possibilities, query);
+    }
+
     if (mainCommand === "/setting-startup-prompt") {
       const possibilities = [
         "/setting-startup-prompt on",
@@ -1019,20 +1027,34 @@ export function getDashboardSuggestions(originalQuery: string, cursorPosition: n
       return filterSuggestions([prefix, `${prefix} on`, `${prefix} full`, `${prefix} off`, `${prefix} status`, `${prefix} block add`, `${prefix} block remove`, `${prefix} block list`, `${prefix} block check`, `${prefix} block clear`], query);
     }
 
-    if (mainCommand === "/internal-hooks" || mainCommand === "/ih") {
-      const subSuggestions = [`${parts[0]} init`, `${parts[0]} dev`, `${parts[0]} list`, `${parts[0]} active`];
+    if (
+      mainCommand === "/plugin" ||
+      mainCommand === "/plugins" ||
+      mainCommand === "/internal-hooks" ||
+      mainCommand === "/ih"
+    ) {
+      const isPluginCommand = mainCommand === "/plugin" || mainCommand === "/plugins";
+      const subSuggestions = isPluginCommand
+        ? ["list", "info", "enable", "disable", "init", "dev", "active"].map(sub => `${parts[0]} ${sub}`)
+        : [`${parts[0]} init`, `${parts[0]} dev`, `${parts[0]} list`, `${parts[0]} active`];
       if (parts.length === 1) {
         return subSuggestions;
       }
       const sub = parts[1]?.toLowerCase();
       if (sub === "dev" || sub === "init") {
-        const hooksRoot = path.join(process.cwd(), "internal-hooks");
-        let hookDirs: string[] = [];
-        if (fs.existsSync(hooksRoot)) {
+        const pluginRoots = [
+          path.join(process.cwd(), "plugins"),
+          path.join(process.cwd(), "internal-hooks"),
+        ];
+        const hookDirs: string[] = [];
+        for (const root of pluginRoots) {
+          if (!fs.existsSync(root)) continue;
           try {
-            hookDirs = fs.readdirSync(hooksRoot, { withFileTypes: true })
-              .filter(item => item.isDirectory())
-              .map(item => `${parts[0]} ${sub} ${item.name}`);
+            hookDirs.push(
+              ...fs.readdirSync(root, { withFileTypes: true })
+                .filter(item => item.isDirectory() && !item.name.startsWith("."))
+                .map(item => `${parts[0]} ${sub} ${item.name}`),
+            );
           } catch {}
         }
         if (sub === "dev") {

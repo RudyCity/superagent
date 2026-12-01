@@ -24,7 +24,8 @@ import {
   chromeExtensionToolset,
   delegateToolset
 } from "./toolsets.js";
-import { loadDynamicHooks } from "./dynamicHooks.js";
+import { pluginAuthoringTools } from "./pluginTools.js";
+import { pluginHost } from "../plugins/host.js";
 import { bumpToolRegistryVersion } from "./toolRegistryVersion.js";
 
 // ─── H2+H8 (audit fix) ─────────────────────────────────────────────────
@@ -227,6 +228,7 @@ import { switchModeTool } from "./modeTools.js";
 
 export const allTools: Tool[] = [
   ...delegateToolset,
+  ...pluginAuthoringTools,
   studioGenerateTool,
   studioReviseTool,
   studioStatusTool,
@@ -464,7 +466,18 @@ export async function bootstrapSubagentTypes(): Promise<void> {
 }
 
 let loadedDynamicTools: Tool[] = [];
-let watcher: fs.FSWatcher | null = null;
+let watchers: fs.FSWatcher[] = [];
+
+/** Resolve a manifest-declared toolset name to its live array. */
+function resolvePluginToolset(name: string): Tool[] | null {
+  if (name === "superagentToolset") return superagentToolset;
+  if (name === "chromeExtensionToolset") return chromeExtensionToolset;
+  if (name === "defaultSubagentToolset") return defaultSubagentToolset;
+  if (subagentToolsets && Object.prototype.hasOwnProperty.call(subagentToolsets, name)) {
+    return subagentToolsets[name] || null;
+  }
+  return null;
+}
 
 export function refreshDynamicHooks(): void {
   bumpToolRegistryVersion();
@@ -497,18 +510,35 @@ export function refreshDynamicHooks(): void {
 
   // 2. Load and add new dynamic tools
   try {
-    loadedDynamicTools = loadDynamicHooks();
-    if (loadedDynamicTools.length > 0) {
-      if (Array.isArray(allTools)) allTools.push(...loadedDynamicTools);
-      if (Array.isArray(superagentToolset)) superagentToolset.push(...loadedDynamicTools);
-      if (Array.isArray(chromeExtensionToolset)) chromeExtensionToolset.push(...loadedDynamicTools);
-      if (Array.isArray(defaultSubagentToolset)) defaultSubagentToolset.push(...loadedDynamicTools);
-      if (subagentToolsets && typeof subagentToolsets === "object") {
-        for (const key of Object.keys(subagentToolsets)) {
-          if (Array.isArray(subagentToolsets[key])) {
-            subagentToolsets[key].push(...loadedDynamicTools);
+    pluginHost.reload();
+    const pluginEntries = pluginHost.getToolEntries();
+    loadedDynamicTools = pluginEntries.map((entry) => entry.tool);
+    for (const entry of pluginEntries) {
+      const tool = entry.tool;
+      // The catalog always lists the tool so describe_tool can resolve it.
+      if (Array.isArray(allTools)) allTools.push(tool);
+
+      const reachesPrimary = entry.tier !== "subagent";
+      const reachesSubagents = entry.tier === "both" || entry.tier === "subagent";
+      if (reachesPrimary) {
+        if (Array.isArray(superagentToolset)) superagentToolset.push(tool);
+        if (Array.isArray(chromeExtensionToolset)) chromeExtensionToolset.push(tool);
+      }
+      if (reachesSubagents) {
+        if (Array.isArray(defaultSubagentToolset)) defaultSubagentToolset.push(tool);
+        if (subagentToolsets && typeof subagentToolsets === "object") {
+          for (const key of Object.keys(subagentToolsets)) {
+            if (Array.isArray(subagentToolsets[key])) subagentToolsets[key].push(tool);
           }
         }
+      }
+      for (const toolsetName of entry.toolsets) {
+        const target = resolvePluginToolset(toolsetName);
+        if (!target) {
+          console.warn(`[Plugin Host] Plugin "${entry.pluginId}" targets unknown toolset "${toolsetName}"`);
+          continue;
+        }
+        if (!target.includes(tool)) target.push(tool);
       }
     }
   } catch (err: any) {
@@ -516,18 +546,23 @@ export function refreshDynamicHooks(): void {
   }
 
   // 3. Setup file watcher for hot-reloading (skip in Vitest to avoid open handle warnings)
-  if (!watcher && !process.env.VITEST) {
-    try {
-      const hooksRoot = path.join(process.cwd(), "internal-hooks");
-      if (fs.existsSync(hooksRoot)) {
-        watcher = fs.watch(hooksRoot, { recursive: true }, (eventType, filename) => {
-          if (filename && (filename.endsWith("hook.json") || filename.includes("hook.json"))) {
-            refreshDynamicHooks();
-          }
-        });
+  if (watchers.length === 0 && !process.env.VITEST) {
+    for (const rootName of ["plugins", "internal-hooks"]) {
+      try {
+        const root = path.join(process.cwd(), rootName);
+        if (!fs.existsSync(root)) continue;
+        watchers.push(
+          fs.watch(root, { recursive: true }, (_eventType, filename) => {
+            if (!filename) return;
+            const changed = String(filename);
+            if (changed.endsWith("plugin.json") || changed.endsWith("hook.json")) {
+              refreshDynamicHooks();
+            }
+          }),
+        );
+      } catch {
+        // Hot reload is best-effort; a missing watch root must not break startup.
       }
-    } catch (err) {
-      // Ignore
     }
   }
 }

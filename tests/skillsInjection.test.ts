@@ -324,7 +324,7 @@ describe("Skill Preloading Enhancements", () => {
 
       expect(capturedSystemPrompt).toContain("HOOK FOCUS");
       expect(capturedSystemPrompt).toContain("my-test-hook");
-      expect(capturedSystemPrompt).toContain("internal-hooks/my-test-hook");
+      expect(capturedSystemPrompt).toContain("plugins/my-test-hook");
     } finally {
       setActiveDevHookGlobal(null);
     }

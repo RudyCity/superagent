@@ -900,6 +900,20 @@ describe("New API Endpoints", () => {
     expect(body.success).toBe(true);
   });
 
+  it("GET /api/plugins returns plugin status and diagnostics", async () => {
+    const { status, body } = await getJSON(port, "/api/plugins");
+    expect(status).toBe(200);
+    expect(body.success).toBe(true);
+    expect(Array.isArray(body.plugins)).toBe(true);
+    expect(Array.isArray(body.diagnostics)).toBe(true);
+  });
+
+  it("GET /api/plugins/:id returns 404 for an unknown plugin", async () => {
+    const { status, body } = await getJSON(port, "/api/plugins/does-not-exist");
+    expect(status).toBe(404);
+    expect(body.success).toBe(false);
+  });
+
   it("POST /api/skills without name returns 400", async () => {
     const { status } = await postJSON(port, "/api/skills", {});
     expect(status).toBe(400);

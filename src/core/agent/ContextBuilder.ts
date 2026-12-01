@@ -16,6 +16,7 @@ import { buildBudgetedPromptContext } from "./PromptContextBudget.js";
 import { getAgentActiveModelName } from "./AgentUtils.js";
 import { scopeSystemPromptForDomain } from "./PromptDomainScope.js";
 import { taskPromptModules } from "./TaskPromptModules.js";
+import { promptRegistry } from "../plugins/promptRegistry.js";
 import type { Agent } from "../agent.js";
 
 export class ContextBuilder {
@@ -249,7 +250,7 @@ export class ContextBuilder {
       const { getActiveDevHookGlobal } = await import("../tools/state.js");
       const activeDevHook = getActiveDevHookGlobal();
       if (activeDevHook) {
-        devHookNotice = `\n\n🛠️ HOOK FOCUS: "${activeDevHook}" — CWD is internal-hooks/${activeDevHook}/. Access files by name (e.g. "index.js"), NOT with "internal-hooks/${activeDevHook}/" prefix. Use "../../" for parent project files.`;
+        devHookNotice = `\n\n🛠️ HOOK FOCUS: "${activeDevHook}" — CWD is plugins/${activeDevHook}/. Access files by name (e.g. "index.js"), NOT with "plugins/${activeDevHook}/" prefix. Use "../../" for parent project files.`;
       }
     } catch {}
 
@@ -358,6 +359,13 @@ export class ContextBuilder {
       continuationContext: previousUserContext,
       goal: agent.goalMode || "",
     });
+    // Plugin prompt slots render only when an active plugin contributes; with no
+    // plugins the block is an empty string and the assembled prompt is unchanged.
+    const pluginPromptGuidance = promptRegistry.renderBlock({
+      userText: userInputText,
+      tier: agent.tier === "subagent" ? "subagent" : "single",
+      subagentType: agent.subagentType,
+    });
 
     let activeMode = "implement";
     if (agent.activeModeOverride) {
@@ -464,6 +472,7 @@ export class ContextBuilder {
     const scopedIdentityPrompt = scopeSystemPromptForDomain(activeSystemPrompt, agent.currentClassification?.domain);
     const systemPrompt = [scopedIdentityPrompt, toolRestrictionNotice, runtimeCapabilitiesText, activeModeNotice,
       taskSpecificGuidance,
+      pluginPromptGuidance,
       toolDiscoveryInstruction, executionDirective, goalModeAddendum, brainWorkspaceNotice, budgetedSystemContext.text]
       .filter(Boolean).join("\n");
     const stepsRemaining = maxIterations === Infinity ? Infinity : (maxIterations - 1);

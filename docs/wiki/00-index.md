@@ -86,22 +86,9 @@ graph TD
 ## 🔄 Real-time Codebase Sync Status
 
 <!-- RECENT_SYNC_LOG_START -->
-### 🕒 Last Sync Event: 2026-11-30 11:09:18 UTC (Multi-Workspace: superagent, t-line)
+### 🕒 Last Sync Event: 2026-12-01 07:49:04 UTC (Multi-Workspace: superagent, t-line)
 | Modified Source File | Impacted Wiki Section | Change Trigger |
 |:---|:---|:---|
-| `.agents/AGENTS.md` | [06-developer-onboarding.md](./06-developer-onboarding.md) | AI-agent instructions or contributor workflow modified |
-| `.env.example` | [05-infrastructure-and-devops.md](./05-infrastructure-and-devops.md) | Infrastructure / DevOps Config modified |
 | `package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |
-| `src/core/agent/AgentUtils.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
 | `src/core/agent/ContextBuilder.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/agent/GuidelineLoader.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/agent/HistoryManager.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/agent/LoopIterationProcessor.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/agent/MessageBuilder.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/agent/PathResolver.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/agent/PromptLogger.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/agent/RequestProcessor.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/agent/SystemPromptPolicy.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/agent/ToolExecutor.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/assistant/assistantTaskRuntime.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
 <!-- RECENT_SYNC_LOG_END -->
