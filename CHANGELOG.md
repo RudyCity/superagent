@@ -1,3 +1,8 @@
+## [1.14.157] - 2026-12-01
+### Release: pin the Tauri CLI that matches the current NSIS helper release
+- The first `v1.14.156-rc.1` multi-OS run built Windows, macOS, Linux, the LAN clients and both extensions, and failed only at the Windows NSIS step: `tauri-bundler` refused its own tool download with `hash mismatch of downloaded file` for `nsis_tauri_utils v0.5.3`. The upstream release asset for 0.5.3 has changed since the pinned `@tauri-apps/cli@2.12.4` recorded its SHA-256, so that version can never validate it again.
+- `scripts/build-standalone-windows.ts` and `scripts/build-standalone-unix.ts` now pin `@tauri-apps/cli@2.13.0`, which fetches `nsis_tauri_utils v0.6.1` and verifies the hash that release actually publishes today (`83AEDE92…DB96`, confirmed against the downloaded archive). Historical `v1.14.156-rc.1` is retained as a failed-build record and produced no GitHub release.
+- No application code changed in this patch: the failure was in the packaging toolchain, not in the retired multi-agent surface. Release-readiness evidence moves to `docs/reports/2026-12-01-release-readiness-1.14.157-rc.1.md`.
 ## [1.14.156] - 2026-12-01
 ### Guards, transports and terminal rows: the follow-ups from the retirement audit
 - **Provider transport late-bound the global fetch**: `models.ts` built the retrying transport with `createRetryingFetch(globalThis.fetch)`, which captured whatever `fetch` existed at module load. Tests, polyfills and host instrumentation that replace the global afterwards were silently bypassed, so `config.test.ts` fetched nothing and fell back to the 256000 default context window. The transport now resolves `globalThis.fetch` per attempt; `tests/config.test.ts` passes 28/28 again.

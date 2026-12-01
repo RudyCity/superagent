@@ -1,11 +1,16 @@
-# Release readiness — v1.14.156-rc.1 (Superagent)
+# Release readiness — v1.14.157-rc.1 (Superagent)
 
 - **Date**: 2026-12-01
-- **Source**: `main` @ the commit tagged `v1.14.156-rc.1`
-- **Version**: `package.json` 1.14.156; Tray `Cargo.toml`, `tauri.conf.json` and the `superagent-tray` `Cargo.lock` block all 1.14.156
+- **Source**: `main` @ the commit tagged `v1.14.157-rc.1`
+- **Version**: `package.json` 1.14.157; Tray `Cargo.toml`, `tauri.conf.json` and the `superagent-tray` `Cargo.lock` block all 1.14.157
 - **Scope**: this is the first release after the `--multi` 3-tier retirement, so it also validates the single-agent runtime end to end.
 - **Status**: **artifact build is ready to start; publication is NOT approved.** Tag push triggers the multi-OS build; the publish gate then requires the full 15-asset inventory and an explicit operator decision.
 
+## Incident before this candidate: the v1.14.156-rc.1 run (46580915468)
+
+The first attempt at the same source (tag `v1.14.156-rc.1`) built **5 of 6** artifacts and failed only on the Windows NSIS step: the pinned `@tauri-apps/cli@2.12.4` downloaded `nsis_tauri_utils v0.5.3` and rejected it (`hash mismatch of downloaded file`) because that upstream release asset changed after 2.12.4 recorded its SHA-256. Android APK, macOS ARM64 DMG, Linux DEB/AppImage, Chrome ZIPs and the Windows LAN GUI all succeeded. The tag is retained as a failed-build record; GitHub published no release.
+
+The fix is toolchain-only: `@tauri-apps/cli@2.13.0`, which requests `nsis_tauri_utils v0.6.1` and verifies the hash the release publishes today (`83AEDE92…DB96`, re-downloaded and checked). No application code changed.
 ## What this candidate contains
 
 - Retirement of the `--multi` 3-tier orchestration (Master/Superagent/subagent worktrees → single agent + ephemeral subagents), its MCP/HTTP contract changes, legacy-config tolerance and documentation (ADR-001 superseded, ADR-007, `docs/archive/2026-11-30-multi-3tier-retirement.md`).
@@ -17,8 +22,8 @@
 | Gate | Command | Result |
 |---|---|---|
 | Typecheck | `bun --bun x tsc --noEmit` | exit 0 |
-| Build (emit + postbuild) | `bun run build` | exit 0; Core build manifest `78fb029b…`; named MCP launchers version 1.14.156 |
-| Tray native compile | `cargo check --manifest-path apps/superagent-tray/src-tauri/Cargo.toml` | exit 0 (`superagent-tray v1.14.156`) |
+| Build (emit + postbuild) | `bun run build` | exit 0; Core build manifest `78fb029b…`; named MCP launchers version 1.14.157 |
+| Tray native compile | `cargo check --manifest-path apps/superagent-tray/src-tauri/Cargo.toml` | exit 0 (`superagent-tray v1.14.157`) |
 | Delegate gate | `bun run verify:delegate` | exit 0 (16 files / 156 tests, discovery 2/2 PASS) |
 | Extension JS | `bun run verify:extension-js` | exit 0 (20 files) |
 | Fast release guards | `bun run test:guards` | 4/4 pass (script imports, manifest parity incl. single Cargo.lock version) |
@@ -37,13 +42,13 @@ The unified prerelease contract requires **15 public assets** (14 verified input
 
 | Asset | Produced by | Local? |
 |---|---|---|
-| `SuperAgent_1.14.156_x64-setup.exe` | Windows CI (Tauri NSIS) | possible locally but not certified; must come from the tagged CI run |
-| `SuperAgent_1.14.156_aarch64.dmg` | macOS ARM64 CI | no |
-| `SuperAgent_1.14.156_amd64.deb`, `_amd64.AppImage` | Linux x64 CI | no |
+| `SuperAgent_1.14.157_x64-setup.exe` | Windows CI (Tauri NSIS) | possible locally but not certified; must come from the tagged CI run |
+| `SuperAgent_1.14.157_aarch64.dmg` | macOS ARM64 CI | no |
+| `SuperAgent_1.14.157_amd64.deb`, `_amd64.AppImage` | Linux x64 CI | no |
 | `SuperAgent-LAN-Client-<ver>-Windows-x64-setup.exe`, portable zips | Windows CI | no |
 | `SuperAgent-LAN-Android-<ver>-debug.apk` + `-metadata.json` | Android CI | no |
 | Delegate / SidePanel ZIPs + receipts | `stage-release-extensions.mjs` from tagged manifests | no (must be tagged) |
-| `SuperAgent-MCP-Backend-1.14.156-windows-x64.tgz` | MCP backend packaging step | no (CI) |
+| `SuperAgent-MCP-Backend-1.14.157-windows-x64.tgz` | MCP backend packaging step | no (CI) |
 | `SHA256SUMS.txt` | publish job | no |
 
 ## R0–R7 gate status (`docs/guides/runtime-r3-r7-release-gates.md`)
@@ -62,7 +67,7 @@ Per `.agents/AGENTS.md`, an R0–R7 `blocked` state means **no automatic product
 
 ```powershell
 # 1. Push the prepared tag to trigger the multi-OS prerelease build (remote action).
-git push origin v1.14.156-rc.1
+git push origin v1.14.157-rc.1
 
 # 2. Watch the tagged run.
 gh run list --workflow "release-windows-standalone.yml" --limit 3
