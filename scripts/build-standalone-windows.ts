@@ -7,7 +7,7 @@ const root = path.resolve(import.meta.dir, "..");
 const trayRoot = path.join(root, "apps", "superagent-tray");
 if (process.platform !== "win32") throw new Error("Use the normal tray build on non-Windows platforms");
 const cli = process.execPath;
-const run = spawnSync(cli, ["x", "@tauri-apps/cli@2.12.4", "build", "--config",
+const run = spawnSync(cli, ["x", "@tauri-apps/cli@2.13.0", "build", "--config",
   "src-tauri/tauri.conf.json", "--config",
   "src-tauri/tauri.standalone.conf.json", "--ci",
   "--bundles", "nsis"], {

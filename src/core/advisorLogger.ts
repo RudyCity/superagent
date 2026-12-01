@@ -8,7 +8,9 @@ export type AdvisorReason =
   | "hallucinated_tool"
   | "consecutive_errors"
   | "consecutive_errors_pause"
+  | "pattern_memory_telemetry"
   | "pattern_memory_warning"
+  | "repeated_read_telemetry"
   | "repeated_read_warning"
   | "repeated_read_loop"
   | "alternating_loop_warning"
@@ -17,7 +19,11 @@ export type AdvisorReason =
 export interface AdvisorEvent {
   timestamp: string;
   agentId?: string;
-  action: "warn_agent" | "pause_execution";
+  /**
+   * `telemetry` records a soft signal (read churn, pattern memory) that is never
+   * injected into the prompt and never pauses execution.
+   */
+  action: "warn_agent" | "pause_execution" | "telemetry";
   reason: AdvisorReason;
   toolNames?: string[];
   consecutiveCount?: number;
@@ -29,6 +35,8 @@ export interface AdvisorMetrics {
   totalEvents: number;
   totalWarnings: number;
   totalPauses: number;
+  /** Soft signals: recorded for observability, never injected or enforced. */
+  totalTelemetry: number;
   /** Warning the agent earned again for the same tool on a later step without changing behaviour. */
   repeatedWarnings: number;
   reasonsCount: Record<string, number>;
@@ -258,12 +266,14 @@ export function getAdvisorMetrics(): AdvisorMetrics {
   const toolCounts: Record<string, number> = {};
   let totalWarnings = 0;
   let totalPauses = 0;
+  let totalTelemetry = 0;
   let repeatedWarnings = 0;
   let previous: AdvisorEvent | undefined;
 
   for (const e of events) {
     if (e.action === "warn_agent") totalWarnings++;
     if (e.action === "pause_execution") totalPauses++;
+    if (e.action === "telemetry") totalTelemetry++;
 
     reasonsCount[e.reason] = (reasonsCount[e.reason] || 0) + 1;
 
@@ -276,6 +286,7 @@ export function getAdvisorMetrics(): AdvisorMetrics {
     // Same reason and tool on a later step: the agent kept the behaviour the
     // warning asked it to change. Coarse proxy for an unfollowed warning.
     if (
+      e.action !== "telemetry" &&
       previous &&
       previous.action === e.action &&
       previous.reason === e.reason &&
@@ -295,6 +306,7 @@ export function getAdvisorMetrics(): AdvisorMetrics {
     totalEvents: events.length,
     totalWarnings,
     totalPauses,
+    totalTelemetry,
     repeatedWarnings,
     reasonsCount,
     topLoopTools,

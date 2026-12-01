@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { RealtimeAdvisor } from "../src/core/advisor.js";
+import { clearAdvisorEvents, getAdvisorEvents } from "../src/core/advisorLogger.js";
 import type { ToolCall, ToolResult } from "../src/core/conversation.js";
 
-describe("RealtimeAdvisor - Loop Detection & Repeated Read Guard", () => {
+describe("RealtimeAdvisor - Loop Detection & Read Telemetry", () => {
   let advisor: RealtimeAdvisor;
 
   beforeEach(() => {
@@ -15,52 +16,69 @@ describe("RealtimeAdvisor - Loop Detection & Repeated Read Guard", () => {
     });
   });
 
-  it("warns when reading the exact same file chunk 3 times non-consecutively without any edits", () => {
+  it("records repeated reads as telemetry without warning or pausing", () => {
+    const loggingAdvisor = new RealtimeAdvisor({
+      enableLogging: true,
+      enableAdaptiveScaling: false,
+      enablePatternMemory: false,
+      warningThreshold: 3,
+      pauseThreshold: 5,
+    });
+    clearAdvisorEvents();
+
     const chunkCall: ToolCall[] = [
       { id: "1", name: "read", args: { filePath: "src/core/agent.ts", offset: 1, limit: 100 } },
     ];
     const chunkResult: ToolResult[] = [
       { toolCallId: "1", name: "read", result: "file content 1" },
     ];
-    const otherCall: ToolCall[] = [
-      { id: "other", name: "list_dir", args: { path: "src" } },
-    ];
-    const otherResult: ToolResult[] = [
-      { toolCallId: "other", name: "list_dir", result: "files" },
+    const filler = (i: number): [ToolCall[], ToolResult[]] => [
+      [{ id: `f-${i}`, name: "glob", args: { pattern: `*.${i}` } }],
+      [{ toolCallId: `f-${i}`, name: "glob", result: `hit ${i}` }],
     ];
 
-    expect(advisor.evaluateStep(chunkCall, chunkResult).action).toBe("pass");
-    advisor.evaluateStep(otherCall, otherResult);
-    expect(advisor.evaluateStep(chunkCall, chunkResult).action).toBe("pass");
-    advisor.evaluateStep(otherCall, otherResult);
+    expect(loggingAdvisor.evaluateStep(chunkCall, chunkResult).action).toBe("pass");
+    loggingAdvisor.evaluateStep(...filler(1));
+    expect(loggingAdvisor.evaluateStep(chunkCall, chunkResult).action).toBe("pass");
+    loggingAdvisor.evaluateStep(...filler(2));
+    expect(loggingAdvisor.evaluateStep(chunkCall, chunkResult).action).toBe("pass");
 
-    const res3 = advisor.evaluateStep(chunkCall, chunkResult);
-    expect(res3.action).toBe("warn_agent");
-    expect(res3.message).toContain("read 'agent.ts' (offset 1, limit 100) 3 times without making any edits");
+    const telemetry = getAdvisorEvents(20).filter(e => e.reason === "repeated_read_telemetry");
+    expect(telemetry).toHaveLength(1);
+    expect(telemetry[0].action).toBe("telemetry");
+    expect(telemetry[0].consecutiveCount).toBe(3);
+    expect(loggingAdvisor.getHealthScore()).toBe(100);
   });
 
-  it("pauses execution when reading the exact same file chunk 5 times non-consecutively without any edits", () => {
+  it("never pauses for repeated reads, even past the old pause threshold", () => {
+    const loggingAdvisor = new RealtimeAdvisor({
+      enableLogging: true,
+      enableAdaptiveScaling: false,
+      enablePatternMemory: false,
+      warningThreshold: 3,
+      pauseThreshold: 5,
+    });
+    clearAdvisorEvents();
+
     const chunkCall: ToolCall[] = [
       { id: "read", name: "read", args: { filePath: "src/core/agent.ts", offset: 1, limit: 100 } },
     ];
     const chunkResult: ToolResult[] = [
       { toolCallId: "read", name: "read", result: "content" },
     ];
-    const otherCall: ToolCall[] = [
-      { id: "other", name: "list_dir", args: { path: "src" } },
-    ];
-    const otherResult: ToolResult[] = [
-      { toolCallId: "other", name: "list_dir", result: "files" },
-    ];
 
-    for (let i = 1; i <= 4; i++) {
-      advisor.evaluateStep(chunkCall, chunkResult);
-      advisor.evaluateStep(otherCall, otherResult);
+    for (let i = 1; i <= 6; i++) {
+      // Vary the filler so the hard alternating-cycle guard cannot fire: this
+      // test isolates read behaviour, not a genuine cycle.
+      const filler: ToolCall[] = [{ id: `f-${i}`, name: "glob", args: { pattern: `*.${i}` } }];
+      const fillerResult: ToolResult[] = [{ toolCallId: `f-${i}`, name: "glob", result: `hit ${i}` }];
+
+      expect(loggingAdvisor.evaluateStep(chunkCall, chunkResult).action).toBe("pass");
+      loggingAdvisor.evaluateStep(filler, fillerResult);
     }
 
-    const res5 = advisor.evaluateStep(chunkCall, chunkResult);
-    expect(res5.action).toBe("pause_execution");
-    expect(res5.message).toContain("unprogressed read loop: 'agent.ts' (offset 1, limit 100) was read 5 times");
+    expect(loggingAdvisor.getHealthScore()).toBe(100);
+    expect(getAdvisorEvents(20).filter(e => e.reason === "repeated_read_telemetry")).toHaveLength(1);
   });
 
   it("does not flag re-reads separated by unrelated work beyond the repeat window", () => {
@@ -85,7 +103,7 @@ describe("RealtimeAdvisor - Loop Detection & Repeated Read Guard", () => {
     expect(advisor.getHealthScore()).toBe(100);
   });
 
-  it("releases the read penalty once the repeat window has passed", () => {
+  it("releases the read telemetry record once the repeat window has passed", () => {
     const readCall: ToolCall[] = [{ id: "r", name: "read", args: { filePath: "src/core/advisor.ts" } }];
     const readResult: ToolResult[] = [{ toolCallId: "r", name: "read", result: "content" }];
     const listing = (i: number): [ToolCall[], ToolResult[]] => [
@@ -93,15 +111,17 @@ describe("RealtimeAdvisor - Loop Detection & Repeated Read Guard", () => {
       [{ toolCallId: `list-${i}`, name: "list_dir", result: `files ${i}` }],
     ];
 
-    advisor.evaluateStep(readCall, readResult);
+    // Dense re-reads stay silent and keep the score at 100; the telemetry record
+    // is emitted once, and the window forgets it instead of penalising forever.
+    const read = () => advisor.evaluateStep(readCall, readResult);
+    expect(read().action).toBe("pass");
     advisor.evaluateStep(...listing(1));
-    advisor.evaluateStep(readCall, readResult);
+    expect(read().action).toBe("pass");
     advisor.evaluateStep(...listing(2));
-    const warned = advisor.evaluateStep(readCall, readResult);
-    expect(warned.action).toBe("warn_agent");
-    expect(warned.healthScore).toBeLessThan(100);
+    expect(read().action).toBe("pass");
+    expect(advisor.getHealthScore()).toBe(100);
 
-    for (let i = 3; i <= 7; i++) advisor.evaluateStep(...listing(i));
+    for (let i = 3; i <= 9; i++) advisor.evaluateStep(...listing(i));
     expect(advisor.getHealthScore()).toBe(100);
   });
 

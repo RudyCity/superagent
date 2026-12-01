@@ -1813,6 +1813,7 @@ async function loadAdvisorPanel() {
       row("Events", metrics.totalEvents ?? 0),
       row("Warnings", metrics.totalWarnings ?? 0),
       row("Pauses", metrics.totalPauses ?? 0),
+      row("Telemetry (soft)", metrics.totalTelemetry ?? 0),
       row("Repeat warns", metrics.repeatedWarnings ?? 0),
     ].join("");
 

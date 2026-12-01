@@ -44,15 +44,18 @@ export interface AdvisorOptions {
 interface ReadTracker {
   count: number;
   stepIndex: number;
-}interface AgentState {
+  reported?: boolean;
+}
+
+interface AgentState {
   consecutiveErrorsCount: number;
   consecutiveSameCallCount: number;
   lastCallKey: string;
   lastResultSig: string;
   successStreak: number;
-  patternWarningHits: number;
   cycleWarningHits: number;
   recentReads: Map<string, ReadTracker>;
+  reportedPatterns: Set<string>;
   callHistory: HistoryEntry[];
   stepIndex: number;
 }
@@ -60,9 +63,8 @@ interface ReadTracker {
 const MAX_TRACKED_AGENTS = 30;
 const MAX_RECENT_READS_PER_AGENT = 100;
 const MAX_CALL_HISTORY_STEPS = 12;
-// A re-read of the same path+range only counts toward the read-loop guard while
-// the previous read is this many steps old or newer. Work in between means the
-// agent moved on and came back on purpose, not that it is stuck re-inspecting.
+// A re-read of the same path+range stays relevant to telemetry, and to the hard
+// guard's window, only while the previous read is this many steps old or newer.
 const READ_REPEAT_WINDOW_STEPS = 4;
 const MIN_READ_REPEAT_WINDOW = 2;
 const MAX_READ_REPEAT_WINDOW = 50;
@@ -159,15 +161,16 @@ export class RealtimeAdvisor {
         lastCallKey: "",
         lastResultSig: "",
         successStreak: 0,
-        patternWarningHits: 0,
         cycleWarningHits: 0,
         recentReads: new Map(),
+        reportedPatterns: new Set(),
         callHistory: [],
         stepIndex: 0,
       };
       this.agentStates.set(agentId, state);
     }
     if (!state.recentReads) state.recentReads = new Map();
+    if (!state.reportedPatterns) state.reportedPatterns = new Set();
     if (!state.callHistory) state.callHistory = [];
     return state;
   }
@@ -188,20 +191,9 @@ export class RealtimeAdvisor {
     if (state.cycleWarningHits > 0) {
       score -= Math.min(state.cycleWarningHits * 25, 50);
     }
-    // Penalize repeat pattern memory warnings
-    if (state.patternWarningHits > 0) {
-      score -= Math.min(state.patternWarningHits, 3) * 5;
-    }
-    // Penalize repeated unmodified file reads that are still inside the repeat window
-    if (state.recentReads) {
-      const healthWindowSteps = Math.max(this.readRepeatWindow, this.baseWarningThreshold);
-      for (const [, read] of state.recentReads) {
-        if (state.stepIndex - read.stepIndex > healthWindowSteps) continue;
-        if (read.count > 2) {
-          score -= Math.min((read.count - 2) * 15, 45);
-        }
-      }
-    }
+    // Soft signals (read churn, pattern memory) are telemetry only and no longer
+    // lower the score; the score is shown with hard warnings and must reflect
+    // what actually blocked progress.
     // Boost score for sustained successful execution
     if (state.successStreak >= 5) {
       score = Math.min(100, score + 10);
@@ -276,36 +268,27 @@ export class RealtimeAdvisor {
       }
     }
 
-    // Check Pattern Memory for pre-execution early warnings
+    // Pattern memory is a soft signal: record it once per signature for telemetry,
+    // never interrupt the agent for it. The hard tiers below (identical calls,
+    // cycles, errors) are what actually stop unproductive work.
     if (this.enablePatternMemory && toolCalls.length > 0) {
       for (const tc of toolCalls) {
         // A failing test or build command is expected work, not a broken call.
         if (isCommandRunnerTool(tc.name)) continue;
         const sig = `${tc.name}:${sortedJsonStringify(tc.args)}`;
+        if (state.reportedPatterns.has(sig)) continue;
         const pattern = getFailedPattern(sig);
-        if (pattern) {
-          state.patternWarningHits++;
-          const suggestion = `Tool signature '${tc.name}' previously failed ${pattern.failCount} times with error: "${pattern.errorMessage}". Double-check arguments before proceeding.`;
-          const message = `ADVISOR PATTERN WARNING: This specific tool call pattern (${tc.name}) has failed repeatedly in previous sessions. Suggestion: ${suggestion}`;
-          const autoCorrectionHint = this.getAutoCorrectionSkillHint({ action: "warn_agent" }, [tc.name]);
+        if (!pattern) continue;
+        state.reportedPatterns.add(sig);
 
-          if (this.enableLogging) {
-            logAdvisorEvent({
-              agentId,
-              action: "warn_agent",
-              reason: "pattern_memory_warning",
-              toolNames: [tc.name],
-              message,
-              suggestion,
-            });
-          }
-          return {
-            action: "warn_agent",
-            message,
-            suggestion,
-            healthScore: this.getHealthScore(agentId),
-            autoCorrectionHint,
-          };
+        if (this.enableLogging) {
+          logAdvisorEvent({
+            agentId,
+            action: "telemetry",
+            reason: "pattern_memory_telemetry",
+            toolNames: [tc.name],
+            message: `Advisor telemetry: '${tc.name}' previously failed ${pattern.failCount} times with "${pattern.errorMessage}" (soft signal, no enforcement).`,
+          });
         }
       }
     }
@@ -439,83 +422,55 @@ export class RealtimeAdvisor {
         };
       }
 
-      // Check for file modifications vs repeated read inspections
+      // Soft signal only: repeated file reads are recorded for telemetry and are
+      // never enforced. Reading is the research activity itself, and re-opening a
+      // file between greps is not a loop. Hard evidence lives in the identical-call,
+      // cycle and error checks below (and in LoopProgressGuard).
       const hasWriteTool = toolCalls.some(tc => WRITE_TOOLS.has(tc.name.toLowerCase()));
       if (hasWriteTool) {
         state.recentReads.clear();
       } else {
         const readCalls = toolCalls.filter(tc => READ_TOOLS.has(tc.name.toLowerCase()));
         if (readCalls.length > 0) {
-          const readWarnThreshold = Math.max(3, warningThreshold);
-          const readPauseThreshold = Math.max(5, pauseThreshold);
+          const telemetryThreshold = Math.max(3, warningThreshold);
           const readWindowSteps = Math.max(this.readRepeatWindow, warningThreshold);
+          const seenThisStep = new Set<string>();
           for (const rc of readCalls) {
-            const targets = extractReadTargets(rc);
-            for (const target of targets) {
+            for (const target of extractReadTargets(rc)) {
               const norm = target.filePath.trim().toLowerCase();
               const targetKey = `${norm}::${target.rangeKey}`;
+              // A batch may list the same path twice; count it once.
+              if (seenThisStep.has(targetKey)) continue;
+              seenThisStep.add(targetKey);
+
               const previous = state.recentReads.get(targetKey);
               const stillInsideWindow =
                 previous !== undefined && state.stepIndex - previous.stepIndex <= readWindowSteps;
               const readCount = (stillInsideWindow && previous ? previous.count : 0) + 1;
+              const alreadyReported = stillInsideWindow && previous ? previous.reported === true : false;
 
               // Bound recentReads map size
               if (state.recentReads.size >= MAX_RECENT_READS_PER_AGENT) {
                 const oldest = state.recentReads.keys().next().value;
                 if (oldest) state.recentReads.delete(oldest);
               }
-              state.recentReads.set(targetKey, { count: readCount, stepIndex: state.stepIndex });
 
-              if (readCount >= readPauseThreshold) {
+              if (readCount >= telemetryThreshold && !alreadyReported) {
+                state.recentReads.set(targetKey, { count: readCount, stepIndex: state.stepIndex, reported: true });
                 const baseName = target.filePath.split(/[\/\\]/).pop() || target.filePath;
                 const rangeDesc = target.isChunk ? ` (${target.rangeLabel})` : "";
-                const suggestion = `Repeatedly reading '${baseName}'${rangeDesc} without edits. Synthesize your findings and answer the user directly, or make required file edits.`;
-                const message = `Advisor detected an unprogressed read loop: '${baseName}'${rangeDesc} was read ${readCount} times without any file modifications. Pausing execution. Suggestion: ${suggestion}`;
-                const autoCorrectionHint = "[SYSTEM AUTO-CORRECTION SKILL]: File inspection loop limit reached. STOP reading the same files. Synthesize collected data or execute edits.";
-
                 if (this.enableLogging) {
                   logAdvisorEvent({
                     agentId,
-                    action: "pause_execution",
-                    reason: "repeated_read_loop",
+                    action: "telemetry",
+                    reason: "repeated_read_telemetry",
                     toolNames: [rc.name],
                     consecutiveCount: readCount,
-                    message,
-                    suggestion,
+                    message: `Advisor telemetry: '${baseName}'${rangeDesc} read ${readCount} times within ${readWindowSteps} steps (soft signal, no enforcement).`,
                   });
                 }
-                return {
-                  action: "pause_execution",
-                  message,
-                  suggestion,
-                  healthScore: this.getHealthScore(agentId),
-                  autoCorrectionHint,
-                };
-              } else if (readCount >= readWarnThreshold) {
-                const baseName = target.filePath.split(/[\/\\]/).pop() || target.filePath;
-                const rangeDesc = target.isChunk ? ` (${target.rangeLabel})` : "";
-                const suggestion = `Avoid re-reading '${baseName}'${rangeDesc}. Synthesize your answer with existing context or proceed with concrete actions.`;
-                const message = `ADVISOR WARNING: You have read '${baseName}'${rangeDesc} ${readCount} times without making any edits. Do not repeat identical file inspections. Suggestion: ${suggestion}`;
-                const autoCorrectionHint = "[SYSTEM AUTO-CORRECTION SKILL]: Repeated read warning. Synthesize your findings and reply to the user, or take concrete action instead of reading again.";
-
-                if (this.enableLogging) {
-                  logAdvisorEvent({
-                    agentId,
-                    action: "warn_agent",
-                    reason: "repeated_read_warning",
-                    toolNames: [rc.name],
-                    consecutiveCount: readCount,
-                    message,
-                    suggestion,
-                  });
-                }
-                return {
-                  action: "warn_agent",
-                  message,
-                  suggestion,
-                  healthScore: this.getHealthScore(agentId),
-                  autoCorrectionHint,
-                };
+              } else {
+                state.recentReads.set(targetKey, { count: readCount, stepIndex: state.stepIndex, reported: alreadyReported });
               }
             }
           }

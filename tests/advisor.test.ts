@@ -97,11 +97,16 @@ describe("Real-Time Execution Advisor", () => {
     expect(result.recommendedBackoffMs).toBeGreaterThan(0);
   });
 
-  it("should warn early on historical failing tool patterns (Pattern Memory)", () => {
+  it("records historical failing tool patterns as telemetry instead of warning", () => {
+    const loggingAdvisor = new RealtimeAdvisor({
+      enableLogging: true,
+      enableAdaptiveScaling: false,
+      enablePatternMemory: true,
+    });
+    clearAdvisorEvents();
+
     const toolCallSignature = 'invalid_action:{"key":"fail"}';
-    logFailedPattern(toolCallSignature, "invalid_action", "Invalid key provided");
-    logFailedPattern(toolCallSignature, "invalid_action", "Invalid key provided");
-    logFailedPattern(toolCallSignature, "invalid_action", "Invalid key provided");
+    for (let i = 0; i < 3; i++) logFailedPattern(toolCallSignature, "invalid_action", "Invalid key provided");
 
     const toolCalls: ToolCall[] = [
       { id: "1", name: "invalid_action", args: { key: "fail" } }
@@ -110,9 +115,14 @@ describe("Real-Time Execution Advisor", () => {
       { toolCallId: "1", name: "invalid_action", result: "ready" }
     ];
 
-    const result = advisor.evaluateStep(toolCalls, toolResults);
-    expect(result.action).toBe("warn_agent");
-    expect(result.message).toContain("ADVISOR PATTERN WARNING");
+    expect(loggingAdvisor.evaluateStep(toolCalls, toolResults).action).toBe("pass");
+    const telemetry = getAdvisorEvents(20).filter(e => e.reason === "pattern_memory_telemetry");
+    expect(telemetry).toHaveLength(1);
+    expect(telemetry[0].action).toBe("telemetry");
+
+    // Logged once per signature, not on every later step.
+    expect(loggingAdvisor.evaluateStep(toolCalls, toolResults).action).toBe("pass");
+    expect(getAdvisorEvents(20).filter(e => e.reason === "pattern_memory_telemetry")).toHaveLength(1);
   });
 
   it("does not pre-warn command runners from pattern memory", () => {
@@ -144,21 +154,38 @@ describe("Real-Time Execution Advisor", () => {
     expect(advisor.getHealthScore()).toBe(100);
   });
 
-  it("syncSettings widens the read repeat window", () => {
+  it("syncSettings widens the telemetry window", () => {
+    const loggingAdvisor = new RealtimeAdvisor({
+      enableLogging: true,
+      enablePatternMemory: false,
+      enableAdaptiveScaling: false,
+    });
+    clearAdvisorEvents();
+
     const readCall: ToolCall[] = [{ id: "r", name: "read", args: { filePath: "src/core/window.ts" } }];
     const readResult: ToolResult[] = [{ toolCallId: "r", name: "read", result: "content" }];
     const filler = (i: number): ToolCall[] => [{ id: `f-${i}`, name: "glob", args: { pattern: `*.${i}` } }];
     const fillerResult = (i: number): ToolResult[] => [{ toolCallId: `f-${i}`, name: "glob", result: `hit ${i}` }];
+    const telemetry = () => getAdvisorEvents(40).filter(e => e.reason === "repeated_read_telemetry");
 
-    advisor.syncSettings({ advisorReadRepeatWindow: 10 });
+    // Default window (4): reads seven steps apart never accumulate.
+    loggingAdvisor.evaluateStep(readCall, readResult);
+    for (let i = 1; i <= 6; i++) loggingAdvisor.evaluateStep(filler(i), fillerResult(i));
+    expect(loggingAdvisor.evaluateStep(readCall, readResult).action).toBe("pass");
+    for (let i = 7; i <= 12; i++) loggingAdvisor.evaluateStep(filler(i), fillerResult(i));
+    expect(loggingAdvisor.evaluateStep(readCall, readResult).action).toBe("pass");
+    expect(telemetry()).toHaveLength(0);
 
-    advisor.evaluateStep(readCall, readResult);
-    for (let i = 1; i <= 6; i++) advisor.evaluateStep(filler(i), fillerResult(i));
-    expect(advisor.evaluateStep(readCall, readResult).action).toBe("pass");
-    for (let i = 7; i <= 12; i++) advisor.evaluateStep(filler(i), fillerResult(i));
-    const warned = advisor.evaluateStep(readCall, readResult);
-    expect(warned.action).toBe("warn_agent");
-    expect(warned.message).toContain("without making any edits");
+    // Widened window (10): the same spacing accumulates to the telemetry threshold.
+    loggingAdvisor.syncSettings({ advisorReadRepeatWindow: 10 });
+    for (let i = 13; i <= 18; i++) loggingAdvisor.evaluateStep(filler(i), fillerResult(i));
+    expect(loggingAdvisor.evaluateStep(readCall, readResult).action).toBe("pass");
+    for (let i = 19; i <= 24; i++) loggingAdvisor.evaluateStep(filler(i), fillerResult(i));
+    expect(loggingAdvisor.evaluateStep(readCall, readResult).action).toBe("pass");
+
+    expect(telemetry()).toHaveLength(1);
+    expect(telemetry()[0].action).toBe("telemetry");
+    expect(loggingAdvisor.getHealthScore()).toBe(100);
   });
 
   it("should isolate loop detection per agentId", () => {

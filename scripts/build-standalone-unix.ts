@@ -15,7 +15,7 @@ if (override && !(process.platform === "linux" && override === "deb")) {
   throw new Error("Only the Linux DEB override is supported");
 }
 const p = spawnSync(process.execPath, [
-  "x", "@tauri-apps/cli@2.12.4", "build",
+  "x", "@tauri-apps/cli@2.13.0", "build",
   "--config", "src-tauri/tauri.conf.json",
   "--config", "src-tauri/tauri.standalone.unix.conf.json",
   "--ci", "--bundles", override || bundles,
