@@ -18,6 +18,9 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     // Conversation timeline/tree guides are hidden by default. Users can
     // re-enable them with /setting-hide-timeline off.
     hideTimeline: true,
+    // MCP tool-call activity is journaled but never printed into the chat.
+    // Users can re-enable the chat lines with /setting-hide-mcp-activity off.
+    hideMcpActivity: true,
     // RMemory defaults ON. An explicit per-user OFF still takes precedence.
     enableRmemory: true,
     rmemoryEmbeddingProvider: "local",
@@ -29,10 +32,10 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     advisorErrorThreshold: 5,
     advisorAdaptiveScaling: true,
     advisorPatternMemory: true,
+    advisorReadRepeatWindow: 4,
     skipStartupPrompt: false,
   },
   trustedDirectories: [],
-    advisorReadRepeatWindow: 4,
   providers: [
     {
       id: "default-anthropic",

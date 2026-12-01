@@ -721,6 +721,36 @@ describe("Slash Commands: /settings & /setting-*", () => {
     expect(s6).toContain("/setting-hide-timeline off");
   });
 
+  it("defaults MCP tool-call activity to hidden from the chat", () => {
+    expect(DEFAULT_CONFIG.settings?.hideMcpActivity).toBe(true);
+    expect(getSettings().hideMcpActivity).toBe(true);
+  });
+
+  it("should configure MCP activity visibility when running /setting-hide-mcp-activity", () => {
+    handleSlashCommand("/setting-hide-mcp-activity", mockCtx as any);
+    expect(addedLines[addedLines.length - 1].content).toContain("Usage: /setting-hide-mcp-activity");
+
+    handleSlashCommand("/setting-hide-mcp-activity invalid", mockCtx as any);
+    expect(addedLines[addedLines.length - 1].content).toContain("Usage: /setting-hide-mcp-activity");
+
+    handleSlashCommand("/setting-hide-mcp-activity off", mockCtx as any);
+    expect(getSettings().hideMcpActivity).toBe(false);
+    expect(addedLines[addedLines.length - 1].content).toContain("shown in the chat");
+
+    handleSlashCommand("/setting-hide-mcp-activity on", mockCtx as any);
+    expect(getSettings().hideMcpActivity).toBe(true);
+    expect(addedLines[addedLines.length - 1].content).toContain("MCP activity hidden from chat");
+  });
+
+  it("should return autocomplete suggestions for setting-hide-mcp-activity", () => {
+    const s1 = getDashboardSuggestions("/setting-hide");
+    expect(s1).toContain("/setting-hide-mcp-activity");
+
+    const s2 = getDashboardSuggestions("/setting-hide-mcp-activity ");
+    expect(s2).toContain("/setting-hide-mcp-activity on");
+    expect(s2).toContain("/setting-hide-mcp-activity off");
+  });
+
   it("should configure startup setup prompt when running /setting-startup-prompt", () => {
     handleSlashCommand("/setting-startup-prompt", mockCtx as any);
     expect(addedLines[addedLines.length - 1].content).toContain("Usage: /setting-startup-prompt");

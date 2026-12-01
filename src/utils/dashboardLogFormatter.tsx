@@ -2,7 +2,18 @@ import React from "react";
 import { Box, Text } from "ink";
 import { renderLogInlineStyles } from "../components/dashboard/inspector-panel.js";
 import { wrapTextForDisplay } from "./responseScroll.js";
+import { compactToolDescription, truncateForRow } from "./text.js";
 import { AgentSession } from "../components/multi-agent-dashboard.js";
+
+/**
+ * Width left for a collapsed preview in the dashboard log feed after the nest
+ * prefix, the "↳ " marker and the trailing status/hint text. A fixed 47-char
+ * cut used to hide tool parameters (`... with parameters {"co...`) even on
+ * wide terminals; size the cut from the feed width instead.
+ */
+function previewBudget(feedWidth: number, nestPrefix: string, suffix: string, indent = 4): number {
+  return Math.max(24, feedWidth - nestPrefix.length - indent - 2 - suffix.length - 1);
+}
 
 interface LogGroup {
   isBox: boolean;
@@ -348,7 +359,10 @@ export function computeWrappedLogs(
           const statusIcon = merged.isError ? "✗" : "✓";
           const statusLabel = merged.isError ? "failed" : "done";
           const statusColor = merged.isError ? "red" : "green";
-          const preview = firstContent.length > 50 ? firstContent.slice(0, 47) + "..." : firstContent;
+          const preview = truncateForRow(
+            compactToolDescription(firstContent),
+            previewBudget(feedWidth, nestPrefix, ` ${statusIcon} ${statusLabel}  (Ctrl+O)`)
+          );
           wrappedLines.push(
             <Box flexDirection="row" key={`log-collapsed-${groupIdx}`} width={feedWidth}>
               <Text color="gray" dimColor={group.dimColor} wrap="truncate-end">
@@ -390,8 +404,8 @@ export function computeWrappedLogs(
 
         const icon = group.label.includes("TOOL START") ? "▶ " :
                      group.label.includes("FAIL") ? "✗ " : "✓ ";
-        const preview = firstContent.length > 50 ? firstContent.slice(0, 47) + "..." : firstContent;
         const displayColor = isTool ? "gray" : group.color;
+        const preview = truncateForRow(compactToolDescription(firstContent), previewBudget(feedWidth, nestPrefix, ` ${icon} (Ctrl+O)`));
         wrappedLines.push(
           <Box flexDirection="row" key={`log-collapsed-${groupIdx}`} width={feedWidth}>
             <Text color={displayColor} dimColor={group.dimColor} wrap="truncate-end">
@@ -404,7 +418,10 @@ export function computeWrappedLogs(
 
       const prefix = nestPrefix + (groupIdx === 0 ? "┌───" : (groupIdx === groups.length - 1 ? "└───" : "├───"));
       const firstContent = group.rawLines[0] || "";
-      const preview = firstContent.length > 50 ? firstContent.slice(0, 47) + "..." : firstContent;
+      const preview = truncateForRow(
+        firstContent,
+        Math.max(24, feedWidth - prefix.length - ` [ ▶ ${group.label} ] Ctrl+O`.length - 2)
+      );
       wrappedLines.push(
         <Box flexDirection="row" key={`log-collapsed-${groupIdx}`} width={feedWidth}>
           <Text color={group.color} dimColor wrap="truncate-end">

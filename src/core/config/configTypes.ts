@@ -66,24 +66,30 @@ export interface SystemSettings {
   maxProcsVisible?: number;
   forcePromptBasedToolCalling?: boolean;
   hideTimeline?: boolean;
+  /**
+   * Keep MCP tool-call activity out of the chat transcript (default: hidden).
+   * The append-only journal (~/.superagent-r/mcp-activity.jsonl) is always written,
+   * so hiding the chat lines never loses audit evidence.
+   */
+  hideMcpActivity?: boolean;
   enableAdvisor?: boolean;
   advisorWarningThreshold?: number;
   advisorPauseThreshold?: number;
   advisorErrorThreshold?: number;
   advisorAdaptiveScaling?: boolean;
   advisorPatternMemory?: boolean;
-  /** Log level for prompt logging: off | metadata (no messages) | full (all content) */
-  promptLogLevel?: "off" | "metadata" | "full";
-  /**
-   * Force single-agent mode (suppress Master/Superagent/Subagent
-   * orchestration). Previously stored in `process.env.SINGLE_AGENT_MODE`
-   * — migrated to JSON config in v1.5.0 (audit finding H4).
   /**
    * Agent steps a repeated read of the same path+range stays relevant before the
    * read-loop guard forgets it (default 4). Work in between resets the counter,
    * and the effective window never drops below the warning threshold.
    */
   advisorReadRepeatWindow?: number;
+  /** Log level for prompt logging: off | metadata (no messages) | full (all content) */
+  promptLogLevel?: "off" | "metadata" | "full";
+  /**
+   * Force single-agent mode (suppress Master/Superagent/Subagent
+   * orchestration). Previously stored in `process.env.SINGLE_AGENT_MODE`
+   * — migrated to JSON config in v1.5.0 (audit finding H4).
    */
   singleAgentMode?: boolean;
   /** Offline Piper TTS binary path for Superagent Studio voiceover */

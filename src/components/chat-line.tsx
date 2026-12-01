@@ -1,8 +1,9 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { formatCompactNumber, minimizePathInDescription } from "../utils/text.js";
+import { formatCompactNumber, minimizePathInDescription, truncateForRow, compactToolDescription } from "../utils/text.js";
 import type { ChatLine } from "../core/slash-commands.js";
-import { capDisplayLines } from "../utils/responseScroll.js";
+import { capDisplayLines, visibleLength } from "../utils/responseScroll.js";
+import { SYSTEM_INFO_PALETTE } from "../utils/tuiPalette.js";
 
 /** Returns true if the given chat line type supports collapse/expand */
 export function isCollapsibleType(type: string): boolean {
@@ -472,18 +473,23 @@ export function renderToolEnd(content: string, isError: boolean): React.ReactNod
 }
 
 /** Render a nested child line with extra indentation under a parent */
-function renderNestedChild(rawChild: ChatLine, childIdx: number, isCollapsed: boolean, parentColor: string): React.ReactNode {
+function renderNestedChild(rawChild: ChatLine, childIdx: number, isCollapsed: boolean, parentColor: string, rowWidth: number = 80): React.ReactNode {
   const child = {
     ...rawChild,
     content: rawChild.content.replace(/\r\n/g, "\n").replace(/\r/g, "")
   };
+  // Indent used by every nested row: "│        " (9 columns).
+  const nestedPrefixWidth = 9;
+  // Width left for a description once the indent, the "↳ " marker and the status
+  // suffix are reserved; keeps tool parameters visible instead of a 52-char stub.
+  const descBudget = (suffix: string) =>
+    Math.max(20, rowWidth - nestedPrefixWidth - 2 - visibleLength(suffix) - 1);
 
    if (child.type === "tool_start") {
     const content = child.content.replace(/^[⚡📖] /, "");
     const firstLine = content.split("\n")[0];
     const cleanDescRaw = firstLine.replace(/^Detail:\s*/i, "").trim();
     const minimizedDesc = minimizePathInDescription(cleanDescRaw);
-    const cleanDesc = minimizedDesc.length > 60 ? minimizedDesc.slice(0, 57) + "..." : minimizedDesc;
     const isAskQuestion = cleanDescRaw.startsWith("Asking user:");
     const questionText = isAskQuestion ? cleanDescRaw.replace(/^Asking user:\s*/i, "").trim() : "";
     const merged = child.mergedResult;
@@ -494,8 +500,16 @@ function renderNestedChild(rawChild: ChatLine, childIdx: number, isCollapsed: bo
         const statusIcon = merged.isError ? "✗" : "✓";
         const statusLabel = merged.isError ? "failed" : "done";
         const statusColor = merged.isError ? "red" : "gray";
-        const mergedDesc = minimizePathInDescription(merged.description);
-        const displayDesc = mergedDesc.length > 55 ? mergedDesc.slice(0, 52) + "..." : mergedDesc;
+        const mergedDesc = compactToolDescription(minimizePathInDescription(merged.description));
+        const diffMatch = merged.content.match(/\+(\d+)\s+-(\d+)/);
+        const diffStats = diffMatch
+          ? { added: parseInt(diffMatch[1], 10), removed: parseInt(diffMatch[2], 10) }
+          : null;
+        const diffStatsText = diffStats && diffStats.added === 0 && diffStats.removed === 0 ? "" : diffStats ? (" +" + diffStats.added + " -" + diffStats.removed) : "";
+        const displayDesc = truncateForRow(
+          mergedDesc,
+          descBudget(` ${statusIcon} ${statusLabel}  (Ctrl+O)` + diffStatsText)
+        );
         if (isAskQuestion) {
           // For ask_question, show question + answer inline
           const outputLine = merged.content.split("\n").find(l => l.startsWith("Output:"));
@@ -509,10 +523,6 @@ function renderNestedChild(rawChild: ChatLine, childIdx: number, isCollapsed: bo
             </Box>
           );
         }
-        const diffMatch = merged.content.match(/\+(\d+)\s+-(\d+)/);
-        const diffStats = diffMatch
-          ? { added: parseInt(diffMatch[1], 10), removed: parseInt(diffMatch[2], 10) }
-          : null;
         return (
           <Box key={`child-${childIdx}`} flexDirection="row">
             <Text color="gray" dimColor>│        </Text>
@@ -531,6 +541,7 @@ function renderNestedChild(rawChild: ChatLine, childIdx: number, isCollapsed: bo
         );
       }
       // ── Collapsed, tool still running ────────────────────────────
+      const runningDesc = truncateForRow(compactToolDescription(minimizedDesc), descBudget(" (Ctrl+O)"));
       return (
         <Box key={`child-${childIdx}`} flexDirection="column">
           {isAskQuestion ? (
@@ -544,7 +555,7 @@ function renderNestedChild(rawChild: ChatLine, childIdx: number, isCollapsed: bo
             <Box flexDirection="row">
               <Text color="gray" dimColor>│        </Text>
               <Text color="gray">
-                <Text bold color="gray">↳ </Text><Text color="gray">{cleanDesc}</Text> <Text dimColor italic>(Ctrl+O)</Text>
+                <Text bold color="gray">↳ </Text><Text color="gray">{runningDesc}</Text> <Text dimColor italic>(Ctrl+O)</Text>
               </Text>
             </Box>
           )}
@@ -562,6 +573,11 @@ function renderNestedChild(rawChild: ChatLine, childIdx: number, isCollapsed: bo
     const expandedDiffStats = expandedDiffMatch
       ? { added: parseInt(expandedDiffMatch[1], 10), removed: parseInt(expandedDiffMatch[2], 10) }
       : null;
+    const expandedDiffStatsText = expandedDiffStats && !(expandedDiffStats.added === 0 && expandedDiffStats.removed === 0) ? (" +" + expandedDiffStats.added + " -" + expandedDiffStats.removed) : "";
+    const headerDesc = truncateForRow(
+      compactToolDescription(minimizedDesc),
+      descBudget(` ${merged ? mergedIcon : ""} (Ctrl+O)` + expandedDiffStatsText)
+    );
 
     return (
       <Box key={`child-${childIdx}`} flexDirection="column">
@@ -570,7 +586,7 @@ function renderNestedChild(rawChild: ChatLine, childIdx: number, isCollapsed: bo
           <Text color="gray" dimColor>│        </Text>
           <Text color="gray">▼ </Text>
           <Text color="gray">
-            {cleanDesc}
+            {headerDesc}
           </Text>
           {merged && (
             <Text bold color={mergedColor}> {mergedIcon}</Text>
@@ -637,7 +653,11 @@ function renderNestedChild(rawChild: ChatLine, childIdx: number, isCollapsed: bo
     const firstLine = contentText.split("\n")[0];
     const cleanDescRaw = firstLine.replace(/^(Completed|Failed|Loaded instructions)\s*-\s*/i, "").trim();
     const minimizedDesc = minimizePathInDescription(cleanDescRaw);
-    const cleanDesc = minimizedDesc.length > 60 ? minimizedDesc.slice(0, 57) + "..." : minimizedDesc;
+    const endSuffix = isError ? "(click to view error)" : "(click to view output)";
+    const cleanDesc = truncateForRow(
+      compactToolDescription(minimizedDesc),
+      Math.max(20, rowWidth - 9 - 4 - visibleLength(endSuffix) - 2)
+    );
 
     const isAskQuestion = cleanDescRaw.startsWith("Asking user:");
     const questionText = isAskQuestion ? cleanDescRaw.replace(/^Asking user:\s*/i, "").trim() : "";
@@ -770,7 +790,7 @@ export const ChatLineComponent = React.memo(function ChatLineComponent({
   // Helper: extract description from content
   const extractDescription = (content: string): string => {
     const firstLine = content.split("\n")[0].replace(/^[⚡✓✗📖🚨]\s*/, "").trim();
-    const minimized = minimizePathInDescription(firstLine);
+    const minimized = compactToolDescription(minimizePathInDescription(firstLine));
     return minimized.length > 60 ? minimized.slice(0, 57) + "..." : minimized;
   };
 
@@ -831,7 +851,7 @@ export const ChatLineComponent = React.memo(function ChatLineComponent({
           )}
           {children.length > 0 && children.map((child, childIdx) => {
             const isChildCollapsed = isCollapsibleType(child.type) && !expandedChildren.has(childIdx);
-            return renderNestedChild(child, childIdx, isChildCollapsed, "gray");
+            return renderNestedChild(child, childIdx, isChildCollapsed, "gray", chatWidth || 80);
           })}
           <Box flexDirection="row">
             <Text color="gray" dimColor>│ </Text>
@@ -972,25 +992,25 @@ export const ChatLineComponent = React.memo(function ChatLineComponent({
         const preview = firstLine.length > 50 ? firstLine.slice(0, 47) + "..." : firstLine;
         return (
           <Box flexDirection="column">
-            <Text color="gray" dimColor>
-              ├─── [ <Text bold color="gray">▶ ℹ️ System:</Text> <Text dimColor>{preview}</Text> ] <Text dimColor italic>Ctrl+O</Text>
+            <Text color={SYSTEM_INFO_PALETTE.title}>
+              ├─── [ <Text bold color={SYSTEM_INFO_PALETTE.title}>▶ System:</Text> <Text color={SYSTEM_INFO_PALETTE.body}>{preview}</Text> ] <Text color={SYSTEM_INFO_PALETTE.hint} italic>Ctrl+O</Text>
             </Text>
           </Box>
         );
       }
       return (
         <Box flexDirection="column">
-          <Text color="gray" dimColor>
-            ├─── [ <Text bold color="gray">ℹ️ SYSTEM_INFO</Text> ] <Text dimColor italic>Ctrl+O</Text>
+          <Text color={SYSTEM_INFO_PALETTE.title}>
+            ├─── [ <Text bold color={SYSTEM_INFO_PALETTE.title}>SYSTEM_INFO</Text> ] <Text color={SYSTEM_INFO_PALETTE.hint} italic>Ctrl+O</Text>
           </Text>
           {line.content.split("\n").map((l, idx) => (
             <Box key={idx} flexDirection="row">
-              <Text color="gray" dimColor>│    </Text>
-              <Text color="gray" italic>{l}</Text>
+              <Text color={SYSTEM_INFO_PALETTE.body}>│    </Text>
+              <Text color={SYSTEM_INFO_PALETTE.body} italic>{l}</Text>
             </Box>
           ))}
           <Box flexDirection="row">
-            <Text color="gray" dimColor>│ </Text>
+            <Text color={SYSTEM_INFO_PALETTE.body}>│ </Text>
           </Box>
         </Box>
       );

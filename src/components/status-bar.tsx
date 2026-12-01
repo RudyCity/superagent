@@ -1,6 +1,6 @@
 import React, { memo } from "react";
 import { Box, Text } from "ink";
-import { ThinkingWord } from "./common/LoadingIndicators.js";
+import { SessionSpinner } from "./common/LoadingIndicators.js";
 
 export interface StatusBarProps {
   modelName: string;
@@ -31,8 +31,8 @@ export interface StatusBarProps {
 }
 
 function LoadingIndicator() {
-  // Fixed-width animated word; one row, so status rows below stay aligned.
-  return <ThinkingWord brightColor="cyan" />;
+  // Single pulsing [R] mark; one row, so status rows below stay aligned.
+  return <SessionSpinner />;
 }
 
 export const StatusBar = memo(function StatusBar(props: StatusBarProps) {

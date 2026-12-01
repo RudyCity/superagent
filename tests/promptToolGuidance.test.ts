@@ -38,7 +38,8 @@ describe("prompt and command guidance", () => {
     expect(prompts).toContain("Target PID ONLY");
     expect(prompts).not.toContain("taskkill /F /IM bun.exe");
     expect(prompts).not.toContain("## Rencana Perubahan");
-    expect(prompts).toContain("Terminal-rendered plain text");
+    expect(prompts).toContain("Match the active renderer");
+    expect(prompts).not.toContain("No markdown headings");
     expect(prompts).toContain("ANSWER_DEPTH");
     expect(prompts).toContain("spawn 'researcher' for broad");
   });

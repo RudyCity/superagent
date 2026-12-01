@@ -5,7 +5,7 @@ vi.mock("../src/core/tools/helpers.js", () => ({
 }));
 
 import { getSystemPrompt } from "../src/core/config/base.js";
-import { MASTER_AGENT_SYSTEM_PROMPT } from "../src/core/prompts.js";
+import { MASTER_AGENT_SYSTEM_PROMPT, CHROME_EXTENSION_SYSTEM_PROMPT } from "../src/core/prompts.js";
 import { SUBAGENT_SYSTEM_PROMPTS, SUPERAGENT_SYSTEM_PROMPT } from "../src/core/prompts.js";
 
 describe("base system prompt", () => {
@@ -59,5 +59,31 @@ describe("tier reasoning prompt", () => {
     expect(MASTER_AGENT_SYSTEM_PROMPT).toContain("list_tools({intent");
     expect(MASTER_AGENT_SYSTEM_PROMPT).toContain("describe_tool({names:[");
     expect(MASTER_AGENT_SYSTEM_PROMPT).toContain("ANALYZE & ROUTE");
+  });
+
+  it("puts the ordered execution contract first for every executing tier", () => {
+    const prompts = [
+      MASTER_AGENT_SYSTEM_PROMPT,
+      SUPERAGENT_SYSTEM_PROMPT("feature", "branch", "worktree"),
+      CHROME_EXTENSION_SYSTEM_PROMPT,
+      SUBAGENT_SYSTEM_PROMPTS.coder,
+    ];
+    for (const prompt of prompts) {
+      expect(prompt).toContain("EXECUTION_ORDER");
+      expect(prompt).toContain("READ_BEFORE_EDIT");
+      expect(prompt).toContain("TOOL_INTEGRITY");
+    }
+  });
+
+  it("does not forbid markdown that the active renderer supports", () => {
+    const prompts = [
+      MASTER_AGENT_SYSTEM_PROMPT,
+      SUPERAGENT_SYSTEM_PROMPT("feature", "branch", "worktree"),
+      CHROME_EXTENSION_SYSTEM_PROMPT,
+    ];
+    for (const prompt of prompts) {
+      expect(prompt).toContain("Match the active renderer");
+      expect(prompt).not.toContain("No markdown headings");
+    }
   });
 });

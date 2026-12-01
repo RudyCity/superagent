@@ -571,7 +571,9 @@ export function App({
     });
   }, []);
 
-// Subscribe to real-time MCP activity (tool calls & results) from local or cross-process MCP servers
+// Subscribe to real-time MCP activity (tool calls & results) from local or cross-process MCP servers.
+  // Hidden by default: every event is still journaled to ~/.superagent-r/mcp-activity.jsonl.
+  const mcpActivityInChat = !(settings.hideMcpActivity ?? true);
   useEffect(() => {
     let unsubscribe: (() => void) | undefined;
     import("./core/mcp/mcpActivityBus.js")
@@ -582,14 +584,14 @@ export function App({
             content: lineContent,
             timestamp: Date.now(),
           });
-        }, { workspace: workspacePath });
+        }, { workspace: workspacePath, enabled: mcpActivityInChat });
       })
       .catch(() => {});
 
     return () => {
       if (unsubscribe) unsubscribe();
     };
-  }, [addLine, workspacePath]);
+  }, [addLine, workspacePath, mcpActivityInChat]);
 
   /** Append a tool-related line (tool_start/tool_end) as a child of the last assistant message */
   const addToolChild = useCallback((child: ChatLine) => {
@@ -2499,7 +2501,7 @@ export function App({
         case "checkpoint_auto":
           addLine({
             type: "system",
-            content: `💾 Auto-checkpoint: ${event.name} [${event.id}]`,
+            content: `Auto-checkpoint: ${event.name} [${event.id}]`,
             timestamp: Date.now(),
           });
           break;
