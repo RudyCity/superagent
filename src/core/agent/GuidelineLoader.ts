@@ -1,10 +1,22 @@
 import path from "path";
 import fs from "fs";
-import { getPackageRootDir } from "../config.js";
+import { getPackageRootDir, getSettings } from "../config.js";
 import { inferAssistantDomain, isEngineeringIntent } from "../assistantRouting.js";
+import { discoverProjectDocs, type ProjectDoc } from "../projectDocs.js";
 
 export class GuidelineLoader {
   private static readonly MAX_SKILL_LINES = 300;
+  /** Fast-path replies get a condensed digest, not the full rulebook. */
+  private static readonly MAX_FASTPATH_RULE_LINES = 40;
+  /** Optional design system / persona documents are capped to stay token-bounded. */
+  private static readonly MAX_DESIGN_DOC_LINES = 120;
+  private static readonly MAX_SOUL_DOC_LINES = 80;
+  /** Skill names whose headers (not full bodies) are shown on the fast path. */
+  private static readonly FASTPATH_SKILL_KEYS = [
+    "instruction-fidelity",
+    "karpathy-guidelines",
+    "superagent-planning",
+  ];
   private static readonly MANDATORY_SKILLS: Array<{ key: string; label: string }> = [
     { key: "karpathy-guidelines",           label: "BEHAVIORAL CODING GUIDELINES (karpathy-guidelines)" },
     { key: "superagent-planning",            label: "PLANNING AND TASK GUIDELINES (superagent-planning)" },
@@ -51,6 +63,90 @@ export class GuidelineLoader {
     ].join("\n");
   }
 
+  private static readCappedDoc(filePath: string, maxLines: number): string {
+    const cleaned = this.compressTelegraphic(fs.readFileSync(filePath, "utf-8")).trim();
+    const lines = cleaned.split("\n");
+    if (lines.length <= maxLines) return cleaned;
+    return [...lines.slice(0, maxLines), `... [truncated — full content at: ${filePath}]`].join("\n");
+  }
+
+  /**
+   * Optional project documents (`design.md` locks a design system, `soul.md`
+   * holds an agent persona). Both are optional conventions: when absent the
+   * prompt is byte-identical to before.
+   */
+  private static buildProjectDocSections(workspaceDir: string): string[] {
+    const sections: string[] = [];
+    for (const doc of discoverProjectDocs(workspaceDir, { includeDesignSubdirs: true })) {
+      const maxLines = doc.kind === "design" ? this.MAX_DESIGN_DOC_LINES : this.MAX_SOUL_DOC_LINES;
+      let content = "";
+      try {
+        content = this.readCappedDoc(doc.filePath, maxLines);
+      } catch {
+        continue;
+      }
+      if (!content) continue;
+      const label = this.docLabel(doc, workspaceDir);
+      const header = doc.kind === "design" ? "PROJECT DESIGN SYSTEM" : "AGENT PERSONA";
+      sections.push(`${header} (${label}):\n${content}`);
+    }
+    return sections;
+  }
+
+  private static docLabel(doc: ProjectDoc, workspaceDir: string): string {
+    const rel = path.relative(workspaceDir, doc.filePath).replace(/\\/g, "/");
+    return rel && !rel.startsWith("..") ? rel : path.basename(doc.filePath);
+  }
+
+  /** First heading line of a SKILL.md (frontmatter stripped), without its body. */
+  private static extractSkillHeader(filePath: string): string {
+    const lines = fs.readFileSync(filePath, "utf-8").split(/\r?\n/);
+    let start = 0;
+    if (lines[0]?.trim() === "---") {
+      for (let i = 1; i < lines.length; i++) {
+        if (lines[i].trim() === "---") {
+          start = i + 1;
+          break;
+        }
+      }
+    }
+    for (let i = start; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      return line.replace(/^#+\s*/, "").slice(0, 240);
+    }
+    return "";
+  }
+
+  private static buildFastPathSkillHeaders(workspaceDir: string): string {
+    const rows: string[] = [];
+    for (const key of this.FASTPATH_SKILL_KEYS) {
+      const candidates = [
+        path.join(workspaceDir, ".agents", "skills", key, "SKILL.md"),
+        path.join(process.cwd(), ".agents", "skills", key, "SKILL.md"),
+        path.join(getPackageRootDir(), ".agents", "skills", key, "SKILL.md"),
+      ];
+      const found = candidates.find((candidate) => fs.existsSync(candidate));
+      if (!found) continue;
+      try {
+        const header = this.extractSkillHeader(found);
+        if (header) rows.push(`- ${key} (full text: ${found}): ${header}`);
+      } catch {}
+    }
+    return rows.join("\n");
+  }
+
+  /** `settings.guidelines.fastPathRulesLines`; 0 disables the digest, default 40. */
+  private static fastPathRuleLineBudget(): number {
+    try {
+      const configured = getSettings().guidelines?.fastPathRulesLines;
+      if (typeof configured === "number" && Number.isFinite(configured)) {
+        return Math.min(300, Math.max(0, Math.floor(configured)));
+      }
+    } catch {}
+    return this.MAX_FASTPATH_RULE_LINES;
+  }
+
   public static buildFastPathWorkspaceContext(workingDirectory: string, includeProjectRules = true): string {
     const workspaceDir = workingDirectory || process.cwd();
     const sections: string[] = [
@@ -66,14 +162,29 @@ export class GuidelineLoader {
       path.join(workspaceDir, ".agents", "agents.md"),
     ];
     let loadedScopedPath: string | null = null;
+    const ruleBudget = this.fastPathRuleLineBudget();
     for (const p of scopedRulePaths) {
       if (fs.existsSync(p)) {
         try {
-          sections.push(`PROJECT-SCOPED RULES (.agents/AGENTS.md):\n${fs.readFileSync(p, "utf-8").trim()}`);
-          loadedScopedPath = p;
+          const digest = ruleBudget > 0 ? this.readCappedDoc(p, ruleBudget) : "";
+          if (digest) {
+            sections.push(
+              `PROJECT-SCOPED RULES (condensed — read the full ${p} before any file change):\n${digest}`
+            );
+            loadedScopedPath = p;
+          }
         } catch {}
         break;
       }
+    }
+
+    for (const docSection of this.buildProjectDocSections(workspaceDir)) {
+      sections.push(docSection);
+    }
+
+    const skillHeaders = this.buildFastPathSkillHeaders(workspaceDir);
+    if (skillHeaders) {
+      sections.push(`MANDATORY SKILLS (headers only — read the full SKILL.md before acting):\n${skillHeaders}`);
     }
 
     const pkgPath = path.join(workspaceDir, "package.json");
@@ -137,6 +248,10 @@ export class GuidelineLoader {
         } catch {}
         break;
       }
+    }
+
+    for (const docSection of this.buildProjectDocSections(baseDir)) {
+      text += `\n\n${docSection}\n`;
     }
 
     // We accept both the legacy lowercase `agents.md` and the

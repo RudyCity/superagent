@@ -121,11 +121,11 @@ export class FastPath {
             }
           }
 
-          // Minimal system prompt for conversational replies, grounded with active workspace and project overview
+          // Minimal system prompt for conversational replies, grounded with active workspace, project rules digest and project overview
           const baseSystemPrompt = (agent as any).customSystemPrompt || (agent as any).config.systemPrompt || "";
           const workspaceDir = agent.worktreePath || agent.workingDirectory || process.cwd();
           const { GuidelineLoader } = await import("./GuidelineLoader.js");
-          const workspaceContext = GuidelineLoader.buildFastPathWorkspaceContext(workspaceDir, false);
+          const workspaceContext = GuidelineLoader.buildFastPathWorkspaceContext(workspaceDir, true);
           const engineOrPreset = (agent as any).activeEngine || (agent as any).currentPreset || (agent as any).config?.activePresetId?.single || "";
           const conversationalIdentity = (agent as any).customSystemPrompt ? baseSystemPrompt : resolveAssistantIdentity(engineOrPreset);
           const convSystemPrompt = `${conversationalIdentity}

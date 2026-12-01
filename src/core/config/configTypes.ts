@@ -107,6 +107,12 @@ export interface SystemSettings {
   teamLeaseMs?: number;
   /** Maximum concurrent team members (default 6). */
   teamMaxMembers?: number;
+  /**
+   * Project-guideline injection controls.
+   * `fastPathRulesLines` caps the condensed AGENTS.md digest injected on the
+   * conversational fast path (0 disables it; default 40).
+   */
+  guidelines?: { fastPathRulesLines?: number };
 }
 
 export interface McpServerConfigBase {

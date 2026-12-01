@@ -801,6 +801,7 @@ export function getSettings(): SystemSettings {
     motionPiperBin: s.motionPiperBin,
     motionPiperModel: s.motionPiperModel,
     motionMaxRenderers: s.motionMaxRenderers,
+    guidelines: { fastPathRulesLines: s.guidelines?.fastPathRulesLines ?? 40 },
   };
 }
 

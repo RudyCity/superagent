@@ -4,6 +4,7 @@ import crypto from "crypto";
 import { exec } from "child_process";
 import { promisify } from "util";
 import { getRootConfigDir, getWorkspaceId } from "./config/paths.js";
+import { discoverProjectDocs } from "./projectDocs.js";
 
 const execAsync = promisify(exec);
 
@@ -123,6 +124,17 @@ export async function getWorkspaceFingerprint(dir: string): Promise<{
   } else {
     const rawFiles = await walkDirectory(resolvedDir, resolvedDir);
     fileList = rawFiles.map((f) => f.path);
+  }
+
+  // Optional design/persona documents may live in ignored dirs (`.agents/`),
+  // be gitignored, or sit in per-app subdirectories. Track them explicitly so
+  // editing design.md/soul.md invalidates the cached workspace context.
+  const knownPaths = new Set(fileList);
+  for (const doc of discoverProjectDocs(resolvedDir, { includeDesignSubdirs: true })) {
+    const relPath = path.relative(resolvedDir, doc.filePath).replace(/\\/g, "/");
+    if (!relPath || relPath.startsWith("..") || knownPaths.has(relPath)) continue;
+    knownPaths.add(relPath);
+    fileList.push(relPath);
   }
 
   // Sort files deterministically by path
