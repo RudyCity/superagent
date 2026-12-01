@@ -307,13 +307,23 @@ sequenceDiagram
     MCP-->>Desktop: goal, members, tasks, counts
 ```
 
+### Runtime rules for spawning and cancelling workers
+
+- **A spawn always claims a task.** `invoke_subagent` inside a team claims the named `taskId` or the first ready pending task; a board with nothing claimable refuses the spawn instead of starting a worker that has no job. The oldest pending task is taken first, so two workers spawned from one turn split the board rather than colliding.
+- **Only the store enforces capacity.** `joinTeam(teamId, member, now, maxMembers)` refuses a new member once `active + idle >= teamMaxMembers` (default 6), and every entry point — the model tools, MCP, and the spawn path — joins through it, so no surface can exceed the cap the others honour.
+- **Overlapping write scopes cannot be claimed in parallel.** When a task declares `fileScope`, a claim is refused with `scope_conflict` (naming the holding task and path) while another in-progress task on the board declares an overlapping path. The matcher understands literal paths, directories, `*`, `**` and `?`, and is deliberately conservative: a false positive costs one refused claim, a false negative costs a lost edit.
+- **A claim stays leased while its worker works.** The lease renews at every agent step, after every tool batch, and on a wall-clock heartbeat at half the lease, so a single long build cannot hand the task to a second worker mid-flight. Renewal never bumps the task revision, so it cannot invalidate the worker's own compare-and-set update.
+- **Cancelling has one path.** Esc, Ctrl+C and `manage_subagents(kill | kill_all)` all call `cancelSubagent`, which aborts the worker, releases its claim synchronously, marks it `terminated` and drops the row — a late report cannot flip the status to `completed` or re-join the board.
+- **A completed report closes its task.** When the worker leaves, a `completed` report is written back as `status: "done"` with the report excerpt as evidence; any other outcome records the reason as a blocker and lets `leaveTeam` return the task to `pending`.
+- **The event log is bounded.** Each board keeps its newest 2,000 events; older rows are pruned on append, which is plenty for the inbox cursor and `team_status` (both cap a read at 200).
+
 ### Honest limits
 
 - **Legacy boards stay profile-wide by design.** New boards carry a normalized `workspace`, and write and match share one normalizer, so `D:/proj/`, `d:\proj` and `D:\proj\` resolve to the same board. A `teamId` owned by another workspace is rejected (`getTeamForWorkspace` returns `undefined`), while rows created before the column existed are `NULL` and deliberately remain visible from any workspace.
 - **Safe-only owners can read, never mutate.** `R1_OWNER_TOOLS` lists the four `safe` team tools (`_status`, `_inbox`, `_goal_get`, `_task_list`); the four mutating tools stay outside that allowlist, and an explicit `allowedTools` ceiling is never widened by `--allow-dangerous`.
 - **Gateway mode advertises only the safe four.** The mutating four are not in the initial lean catalog; they are discovered with `superagent_tool_search` and called through `superagent_tool_execute`, like other non-eager tool families.
 - **There is still no goal-amendment tool, deliberately.** Rewriting the shared objective over a tunnel needs an operator-approval path that does not exist yet.
-- **A board task the worker never completes returns to `pending`** when the worker leaves, so the lead must read the report before assuming the work landed.
+- **A task a worker never completes returns to `pending`** when the worker leaves, with the reason recorded as a blocker; only a report classified as completed closes it. The lead should still read the report rather than trusting a status alone.
 
 ---
 

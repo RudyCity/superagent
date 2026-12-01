@@ -18,6 +18,9 @@ export interface TeamAssignmentClaim {
   reason?: string;
   assignee?: string;
   blockingDeps?: string[];
+  /** Set when `reason` is `scope_conflict`. */
+  conflictTaskId?: string;
+  conflictPath?: string;
 }
 
 /** The slice of the team store this decision needs; the real store satisfies it. */
@@ -56,6 +59,7 @@ export function assignTeamWorkerTask(
 
   const pending = store.listTasks(teamId).filter((task) => task.status === "pending" && !task.assignee);
   const blocked = new Set<string>();
+  const scopeBusy: string[] = [];
   let taken = 0;
   for (const task of pending) {
     const claim = store.claimTask(teamId, task.id, agentId, leaseMs);
@@ -65,6 +69,11 @@ export function assignTeamWorkerTask(
       taken++;
       continue;
     }
+    // Another worker is writing those paths right now; try a disjoint task.
+    if (claim.reason === "scope_conflict") {
+      scopeBusy.push(`${claim.conflictPath ?? "write scope"} held by ${claim.conflictTaskId ?? "an in-progress task"}`);
+      continue;
+    }
     for (const dep of claim.blockingDeps ?? []) blocked.add(dep);
   }
 
@@ -72,6 +81,12 @@ export function assignTeamWorkerTask(
     return {
       ok: false,
       message: `team "${teamId}" has no pending task for ${agentId}; add one with team_task action:"add" before spawning a worker.`,
+    };
+  }
+  if (scopeBusy.length > 0 && blocked.size === 0 && taken === 0) {
+    return {
+      ok: false,
+      message: `team "${teamId}" has no ready task for ${agentId}: write scope is busy (${scopeBusy.join("; ")}). Wait for that worker or give this one a disjoint fileScope.`,
     };
   }
   if (blocked.size === 0 && taken > 0) {

@@ -95,7 +95,7 @@ function ensureMember(teamId: string, team?: TeamState): boolean {
   if (state.members.some((m) => m.agentId === id && m.status !== "left")) return true;
   if (isLead() && state.members.some((m) => m.role === "lead" && m.status !== "left")) {
     // A different lead identity (e.g. after a restart) adopts the team.
-    joinTeam(teamId, { agentId: id, typeName: "single", role: "lead" });
+    joinTeam(teamId, { agentId: id, typeName: "single", role: "lead" }, Date.now(), getTeamMaxMembers());
     return true;
   }
   if (!isLead()) {
@@ -103,10 +103,10 @@ function ensureMember(teamId: string, team?: TeamState): boolean {
       agentId: id,
       typeName: agent?.subagentType ?? "subagent",
       role: agent?.subagentType ?? "worker",
-    });
+    }, Date.now(), getTeamMaxMembers());
     return true;
   }
-  joinTeam(teamId, { agentId: id, typeName: "single", role: "lead" });
+  joinTeam(teamId, { agentId: id, typeName: "single", role: "lead" }, Date.now(), getTeamMaxMembers());
   return true;
 }
 
@@ -402,7 +402,7 @@ export const teamTaskTool: Tool = {
         ensureMember(teamId, resolved.team);
         const maxMembers = getTeamMaxMembers();
         const active = listMembers(teamId).filter((m) => m.status === "active" || m.status === "idle");
-        if (active.length > maxMembers && !active.some((m) => m.agentId === callerId())) {
+        if (active.length >= maxMembers && !active.some((m) => m.agentId === callerId())) {
           return `Error: team member limit reached (${maxMembers}).`;
         }
         const result = claimTask(teamId, taskId, callerId(), getTeamLeaseMs());
@@ -414,6 +414,9 @@ export const teamTaskTool: Tool = {
             return `Error: blocked by unfinished dependencies: ${(result.blockingDeps ?? []).join(", ")}.`;
           }
           if (result.reason === "terminal") return `Error: task ${taskId} is already ${result.task?.status}.`;
+          if (result.reason === "scope_conflict") {
+            return `Error: task ${taskId} writes ${result.conflictPath ?? "a path"} that task ${result.conflictTaskId ?? "(in progress)"} is already working in. Pick a task with a disjoint fileScope or wait for that one to finish.`;
+          }
           if (result.reason === "not_member") return "Error: you are not a member of this team.";
           if (result.reason === "closed") return "Error: team is closed.";
           return `Error: task ${taskId} not found.`;

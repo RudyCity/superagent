@@ -139,3 +139,42 @@ describe("assignTeamWorkerTask", () => {
     expect(result.message).toContain("every pending task is already claimed");
   });
 });
+
+describe("assignTeamWorkerTask write scopes", () => {
+  it("skips a task whose scope is busy and takes the next ready one", () => {
+    const claims: string[] = [];
+    const store: TeamAssignmentStore = {
+      listTasks: () => [
+        { id: "t1", status: "pending" },
+        { id: "t2", status: "pending" },
+      ],
+      claimTask: (_teamId, taskId) => {
+        claims.push(taskId);
+        return taskId === "t1"
+          ? { ok: false, reason: "scope_conflict", conflictTaskId: "tx", conflictPath: "src/core/**" }
+          : { ok: true };
+      },
+    };
+
+    expect(assignTeamWorkerTask(store, "team-1", "worker-1", LEASE)).toEqual({
+      ok: true,
+      taskId: "t2",
+      autoClaimed: true,
+    });
+    expect(claims).toEqual(["t1", "t2"]);
+  });
+
+  it("explains a board whose write scopes are all busy", () => {
+    const store: TeamAssignmentStore = {
+      listTasks: () => [{ id: "t1", status: "pending" }],
+      claimTask: () => ({ ok: false, reason: "scope_conflict", conflictTaskId: "tx", conflictPath: "src/**" }),
+    };
+
+    const result = assignTeamWorkerTask(store, "team-1", "worker-1", LEASE);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected a refusal");
+    expect(result.message).toContain("write scope is busy");
+    expect(result.message).toContain("src/**");
+  });
+});

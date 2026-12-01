@@ -1,0 +1,43 @@
+/**
+ * escapeInterrupt.test.ts — the Esc decision is pure so the TUI key path is
+ * covered without rendering Ink. A wizard owns Esc, and any of a busy lead, a
+ * running tool, or a live worker is enough to interrupt.
+ */
+import { describe, expect, it } from "vitest";
+
+import { shouldInterruptOnEscape } from "../src/hooks/escapeInterrupt.js";
+
+const idle = {
+  isEscape: true,
+  wizardActive: false,
+  isProcessing: false,
+  isExecutingTool: false,
+  leadRunning: false,
+  activeSubagents: 0,
+};
+
+describe("shouldInterruptOnEscape", () => {
+  it("does nothing when the key is not Esc", () => {
+    expect(shouldInterruptOnEscape({ ...idle, isEscape: false, leadRunning: true })).toBe(false);
+  });
+
+  it("leaves Esc to an open wizard", () => {
+    expect(shouldInterruptOnEscape({ ...idle, wizardActive: true, leadRunning: true, activeSubagents: 5 })).toBe(false);
+  });
+
+  it("does nothing when the session is already idle", () => {
+    expect(shouldInterruptOnEscape(idle)).toBe(false);
+  });
+
+  it.each([
+    { field: "isProcessing" as const },
+    { field: "isExecutingTool" as const },
+    { field: "leadRunning" as const },
+  ])("interrupts while $field is true", ({ field }) => {
+    expect(shouldInterruptOnEscape({ ...idle, [field]: true })).toBe(true);
+  });
+
+  it("interrupts when only workers are alive", () => {
+    expect(shouldInterruptOnEscape({ ...idle, activeSubagents: 5 })).toBe(true);
+  });
+});

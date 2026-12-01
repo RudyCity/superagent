@@ -18,6 +18,7 @@ import fs from "fs";
 import path from "path";
 import { getGlobalConfigDir } from "../config/paths.js";
 import { createSqliteDb } from "../storage/historyDb.js";
+import { findScopeConflict } from "./teamScopeLock.js";
 import {
   DEFAULT_LEASE_MS,
   MAX_LEASE_MS,
@@ -35,8 +36,10 @@ import {
   type TeamTaskStatus,
 } from "./teamTypes.js";
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS teams (
+/** Newest events kept per board; older rows are pruned on append. */
+const TEAM_EVENT_RETENTION = 2_000;
+
+const SCHEMA = `CREATE TABLE IF NOT EXISTS teams (
   id         TEXT PRIMARY KEY,
   goal_json  TEXT NOT NULL,
   revision   INTEGER NOT NULL DEFAULT 1,
@@ -264,6 +267,16 @@ function appendEvent(
   db.prepare(
     "INSERT INTO team_events (team_id, at, kind, agent_id, payload) VALUES (?, ?, ?, ?, ?)"
   ).run(teamId, at, kind, agentId, JSON.stringify(payload));
+
+  // Bounded log: a board that runs for days must not grow the database forever.
+  // `listEvents` already caps a read at 200, so keeping the newest window is
+  // enough for the inbox and for `team_status`.
+  const cutoff = db
+    .prepare("SELECT seq FROM team_events WHERE team_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?")
+    .get(teamId, TEAM_EVENT_RETENTION);
+  if (cutoff?.seq !== undefined) {
+    db.prepare("DELETE FROM team_events WHERE team_id = ? AND seq <= ?").run(teamId, Number(cutoff.seq));
+  }
 }
 
 // ─── Teams and goals ─────────────────────────────────────────────────────────
@@ -547,10 +560,13 @@ export function listTasks(teamId: string): TeamTask[] {
 
 export interface ClaimResult {
   ok: boolean;
-  reason?: "not_found" | "closed" | "taken" | "dependency" | "terminal" | "not_member";
+  reason?: "not_found" | "closed" | "taken" | "dependency" | "terminal" | "not_member" | "scope_conflict";
   task?: TeamTask;
   assignee?: string;
   blockingDeps?: string[];
+  /** Set with `scope_conflict`: the in-progress task that already holds a path. */
+  conflictTaskId?: string;
+  conflictPath?: string;
 }
 
 export function claimTask(
@@ -602,6 +618,31 @@ export function claimTask(
     if (blocking.length > 0) {
       db.exec("ROLLBACK");
       return { ok: false, reason: "dependency", blockingDeps: blocking, task };
+    }
+
+    // Write-scope guard: another in-progress task that declares overlapping
+    // paths must not be worked in parallel, whatever the model was told.
+    if (task.fileScope.length > 0) {
+      const inProgress = db
+        .prepare(
+          "SELECT id, file_scope FROM team_tasks WHERE team_id = ? AND id != ? " +
+            "AND status IN ('claimed','in_progress','blocked','review')"
+        )
+        .all(teamId, taskId) as any[];
+      const occupied = inProgress
+        .map((row) => ({ taskId: String(row.id), scope: parseArray(row.file_scope) }))
+        .filter((entry) => entry.scope.length > 0);
+      const conflict = findScopeConflict(task.fileScope, occupied);
+      if (conflict) {
+        db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reason: "scope_conflict",
+          task,
+          conflictTaskId: conflict.taskId,
+          conflictPath: conflict.candidateEntry,
+        };
+      }
     }
 
     const res = db
@@ -826,11 +867,31 @@ export function renewLease(
 export function joinTeam(
   teamId: string,
   member: { agentId: string; typeName?: string; role?: string },
-  now: number = Date.now()
+  now: number = Date.now(),
+  maxMembers?: number
 ): TeamMember | undefined {
   const db = getTeamDb();
   const team = db.prepare("SELECT status FROM teams WHERE id = ?").get(teamId);
   if (!team || String(team.status) !== "open") return undefined;
+
+  // Capacity belongs to the store, not to one tool: the spawn path, the model
+  // tools and MCP all join here, so a limit enforced at any single caller would
+  // leave the other two open.
+  if (maxMembers !== undefined) {
+    const existing = db
+      .prepare("SELECT status FROM team_members WHERE team_id = ? AND agent_id = ?")
+      .get(teamId, member.agentId);
+    const alreadyActive = existing && String(existing.status) !== "left";
+    if (!alreadyActive) {
+      const row = db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM team_members WHERE team_id = ? AND status IN ('active','idle')"
+        )
+        .get(teamId);
+      if (Number(row?.n ?? 0) >= maxMembers) return undefined;
+    }
+  }
+
   db.prepare(
     "INSERT INTO team_members (team_id, agent_id, type_name, role, status, last_seen_seq, joined_at) " +
       "VALUES (?, ?, ?, ?, 'active', 0, ?) " +

@@ -20,6 +20,7 @@ import os from "os";
 import { isDestructiveCommand } from "../requestClassifier.js";
 import { persistSubagentTranscript } from "../../utils/subagentTranscriptFile.js";
 import { startTeamHeartbeat, stopTeamHeartbeat } from "../team/teamHeartbeat.js";
+import { settleTeamTask } from "../team/teamSettlement.js";
 
 /** Directory where subagent JSON reports are persisted. */
 const SUBAGENT_REPORTS_DIR = path.join(os.homedir(), ".superagent-r", "subagents");
@@ -500,6 +501,7 @@ export const invokeSubagentTool: Tool = {
     // ── Team Coordination Layer: join the shared board before the agent starts ──
     let activeTeamId: string | undefined;
     let claimedTaskId: string | undefined;
+    let teamLeaseMs = 0;
     let teamContextBlock = "";
     let teamStore: typeof import("../team/teamStore.js") | undefined;
     try {
@@ -520,7 +522,16 @@ export const invokeSubagentTool: Tool = {
             return `Error: team "${resolvedTeamId}" not found for this workspace.`;
           }
           if (team.status !== "open") return `Error: team "${resolvedTeamId}" is closed.`;
-          teamStore.joinTeam(resolvedTeamId, { agentId: subagentId, typeName, role });
+          const maxMembers = teamCtx.getTeamMaxMembers();
+          const joined = teamStore.joinTeam(
+            resolvedTeamId,
+            { agentId: subagentId, typeName, role },
+            Date.now(),
+            maxMembers
+          );
+          if (!joined) {
+            return `Error: team "${resolvedTeamId}" already has ${maxMembers} active members; finish or leave a worker before spawning another.`;
+          }
           activeTeamId = resolvedTeamId;
 
           // A team worker owns one board task: the named one, or the first ready
@@ -539,10 +550,11 @@ export const invokeSubagentTool: Tool = {
             return `Error: ${assignment.message}`;
           }
           claimedTaskId = assignment.taskId;
+          teamLeaseMs = teamCtx.getTeamLeaseMs();
 
           // Wall-clock renewal: a single long tool call can outlive the lease on
           // its own, so the beat runs independently of the agent loop.
-          startTeamHeartbeat(resolvedTeamId, subagentId, { leaseMs: teamCtx.getTeamLeaseMs() });
+          startTeamHeartbeat(resolvedTeamId, subagentId, { leaseMs: teamLeaseMs });
 
           const refreshed = teamStore.getTeamForWorkspace(resolvedTeamId, workspace);
           if (refreshed) {
@@ -563,13 +575,27 @@ export const invokeSubagentTool: Tool = {
       : (activeTeamId ? "team" : "lead");
 
     /**
+     * A report that says "completed" must also close its board task; otherwise
+     * the board keeps showing `pending` for work that actually landed.
+     */
+    const settleBoardTask = (report: string | undefined, outcome: string | undefined) => {
+      if (!activeTeamId || !teamStore || !claimedTaskId) return;
+      try {
+        settleTeamTask(teamStore, activeTeamId, claimedTaskId, subagentId, report, outcome, teamLeaseMs);
+      } catch {
+        /* settling is best-effort; the report itself is never lost */
+      }
+    };
+
+    /**
      * Post the final report to the board (when reportTo:'team') and release every
      * claim this worker holds. Best-effort: cleanup must never mask the real result.
      */
-    const finishTeamMembership = (report?: string) => {
+    const finishTeamMembership = (report?: string, outcome?: string) => {
       stopTeamHeartbeat(subagentId);
       if (!activeTeamId || !teamStore) return;
       try {
+        settleBoardTask(report, outcome);
         if (reportTo === "team" && report && report.trim()) {
           teamStore.appendMessage(activeTeamId, subagentId, "handoff", report, "broadcast");
         }
@@ -807,7 +833,7 @@ export const invokeSubagentTool: Tool = {
         instance.reportOutcome = outcome;
         instance.completedAt = Date.now();
         persistSubagentTranscript(instance);
-        finishTeamMembership(instance.result);
+        finishTeamMembership(instance.result, outcome);
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
         instance.agent = undefined;
         notifySubagentsChanged();
@@ -823,7 +849,7 @@ export const invokeSubagentTool: Tool = {
         instance.status = "error";
         instance.completedAt = Date.now();
         persistSubagentTranscript(instance);
-        finishTeamMembership(instance.result);
+        finishTeamMembership(instance.result, "failed");
         instance.result = extractSubagentReport(agentInstance, subagentId) || instance.result;
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
         notifySubagentsChanged();
@@ -860,7 +886,7 @@ export const invokeSubagentTool: Tool = {
         instance.reportOutcome = outcome;
         instance.completedAt = Date.now();
         persistSubagentTranscript(instance);
-        finishTeamMembership(instance.result);
+        finishTeamMembership(instance.result, outcome);
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
         instance.agent = undefined;
         notifySubagentsChanged();
@@ -889,7 +915,7 @@ export const invokeSubagentTool: Tool = {
         instance.status = "error";
         instance.completedAt = Date.now();
         persistSubagentTranscript(instance);
-        finishTeamMembership(instance.result);
+        finishTeamMembership(instance.result, "failed");
         instance.result = extractSubagentReport(agentInstance, subagentId) || instance.result;
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
         notifySubagentsChanged();
@@ -1419,26 +1445,21 @@ export const manageSubagentsTool: Tool = {
       if (!conversationIds || conversationIds.length === 0) {
         return "Error: conversationIds is required for kill action.";
       }
+      const { cancelSubagent } = await import("./subagentCancel.js");
+      const cancelled: string[] = [];
       for (const id of conversationIds) {
         const inst = resolveSubagentInstance(id);
-        if (inst) {
-          persistSubagentTranscript(inst);
-          inst.agent?.abort?.();
-          subagentInstances.delete(inst.id);
-        }
+        if (inst && cancelSubagent(inst.id, "kill")) cancelled.push(inst.id);
       }
-      notifySubagentsChanged();
-      return `Terminated subagents: ${conversationIds.join(", ")}`;
+      return cancelled.length > 0
+        ? `Terminated subagents: ${cancelled.join(", ")} (board claims released).`
+        : `No running subagent matched: ${conversationIds.join(", ")}.`;
     }
 
     if (action === "kill_all") {
-      for (const [id, inst] of subagentInstances.entries()) {
-        persistSubagentTranscript(inst);
-        inst.agent?.abort?.();
-      }
-      subagentInstances.clear();
-      notifySubagentsChanged();
-      return "All subagent instances terminated.";
+      const { cancelAllSubagents } = await import("./subagentCancel.js");
+      const cancelled = cancelAllSubagents("kill_all");
+      return `Terminated ${cancelled} subagent instance${cancelled === 1 ? "" : "s"}; board claims released.`;
     }
 
     if (action === "team") {

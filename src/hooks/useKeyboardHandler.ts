@@ -12,6 +12,7 @@ import { getDefaultModel } from "../core/slash-commands.js";
 import { readFileTail } from "../utils/logTail.js";
 import { listCheckpointsForSession, terminateActiveTasksAndSubagents, restoreCheckpoint, deleteCheckpointById, type Checkpoint } from "../core/checkpoints.js";
 import { getToolDescription } from "../core/permissions.js";
+import { shouldInterruptOnEscape } from "./escapeInterrupt.js";
 import { collectSubagentRows } from "../utils/subagentRows.js";
 import { registerSubagentType, allTools, backgroundTasks, subagentInstances, subscribeToTasks, subscribeToSubagents, subscribeToSchedules, subscribeToActiveOutput, registerQuestionHandler, notifySubagentsChanged, isTaskInWorkspace, clearActiveToolOutput } from "../core/tools.js";
 import { isMuseWatcherActive, abortActiveMuseBatch, hasActiveMuseBatch } from "../core/remoteAgent/museWatcher.js";
@@ -341,12 +342,17 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     // Interrupt an active turn before panel-specific Escape handlers consume the key.
     // Without this, ESC in history/chat/checklist only changes focus while the
     // agent keeps running. Wizard navigation retains its existing precedence.
-    if (isEscape && !activeWizard && (
-      isProcessing ||
-      isExecutingTool ||
-      agentRef.current?.isAgentRunning() ||
-      [...subagentInstances.values()].some((inst) => inst.status === "running" || inst.status === "waiting")
-    )) {
+    const escapeInterrupt = shouldInterruptOnEscape({
+      isEscape,
+      wizardActive: !!activeWizard,
+      isProcessing: !!isProcessing,
+      isExecutingTool: !!isExecutingTool,
+      leadRunning: !!agentRef.current?.isAgentRunning(),
+      activeSubagents: [...subagentInstances.values()].filter(
+        (inst) => inst.status === "running" || inst.status === "waiting"
+      ).length,
+    });
+    if (escapeInterrupt) {
       stopRunningSubagents();
       agentRef.current?.abort();
       setIsProcessing(false);
