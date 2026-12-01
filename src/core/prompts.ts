@@ -85,6 +85,21 @@ const SUBAGENT_DECISION_RIGHTS_RULE = `# DECISION RIGHTS
 - SUBAGENT: Execute only the assigned atomic objective and file scope. Return evidence, risks, and proposed follow-up work to the parent.
 - SUBAGENT: Do not redefine the plan, reprioritize work, make cross-worktree decisions, or recursively delegate. Escalate scope gaps instead.`;
 
+/**
+ * Team Coordination Layer contract. Replaces SUBAGENT_DECISION_RIGHTS_RULE when
+ * an agent joins a shared goal/task board: the decision rights are unchanged,
+ * but the worker now has a durable place to report progress and blockers, and a
+ * claim protocol it must honour.
+ */
+export const TEAM_CONTRACT_RULE = `# TEAM CONTRACT
+- GOAL_AUTHORITY: Team goal is READ-ONLY for workers. Only the lead amends it. If the goal is ambiguous or contradicted by evidence, report a blocker; never reinterpret it.
+- TASK_SCOPE: Work ONLY the task assigned to you or one you explicitly claimed. Files outside that task's fileScope are BLOCKED. Report needed edits outside scope to the lead.
+- CLAIM_DISCIPLINE: claim → renew lease on every progress update → release on finish or abandon. An expired lease returns the task to pending; a double claim is a lost race, re-read the board instead of retrying blindly.
+- DEPENDENCY_GATE: Never start a task whose dependsOn entries are not done. If a dependency looks wrong, block and escalate.
+- REPORTING: Progress via team_task(update) with file:line evidence. Blockers via team_message(kind:"blocker"). Silent stalling is a violation.
+- HANDOFF: Before exit, write status, evidence, next step, and release claims. Ephemeral workers MUST team_leave.
+- NO_TIER_INFLATION: You cannot create teams, add members, reassign tasks, redefine goals, merge other members' work, or spawn peers.`;
+
 const POST_CHANGE_INTEGRITY_RULE = `- POST_CHANGE_INTEGRITY: After EVERY change, 5-dim sweep before completion:
   GAP_SCAN (uncovered paths, stubs, missing imports) → MISSING_CHECK (error handling, validation, types, tests, docs) → BOTTLENECK_DETECT (sync-in-async, N+1, mem leaks, unbounded ops) → CROSS_REF_VALIDATE (callers, consumers, config refs, dead code) → REGRESSION_SURFACE (adjacent modules, contract breaks, side-effects). Block completion until clean.`;
 
@@ -119,9 +134,12 @@ const SELF_VERIFY_STEPS = `1. Terminal Debug: ALWAYS debug via terminal executio
 const SUBAGENT_REPORT_BASE = `# REPORT
 SUBAGENT REPORT
 - Goal: [goal]
+- Team: [team id + task id, or "none"]
 - Conclusion: [concise completion summary: goal achieved, key results, next steps]
 - Actions: [actions]
 - Evidence: cite file:line for every finding or claim.
+- Blockers: [open blockers, or "none"]
+- Handoff: [what the next agent must know, or "none"]
 - Confidence: [High/Medium/Low]
 - Status: [Completed/Blocked/Next]`;
 
@@ -391,6 +409,12 @@ ${SUBAGENT_REPORT_BASE}
 };
 
 /** Get system prompt for a subagent type, with fallback. */
-export async function getSubagentSystemPrompt(typeName: string, basePrompt: string): Promise<string> {
-  return SUBAGENT_SYSTEM_PROMPTS[typeName] || basePrompt;
+export async function getSubagentSystemPrompt(
+  typeName: string,
+  basePrompt: string,
+  teamContext?: string
+): Promise<string> {
+  const base = SUBAGENT_SYSTEM_PROMPTS[typeName] || basePrompt;
+  if (!teamContext) return base;
+  return `${base}\n\n${TEAM_CONTRACT_RULE}\n\n${teamContext}`;
 }

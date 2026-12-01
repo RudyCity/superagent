@@ -95,6 +95,16 @@ export interface SystemSettings {
   motionMaxRenderers?: number;
   /** Suppress initial provider and API key setup prompt on startup */
   skipStartupPrompt?: boolean;
+  /**
+   * Team Coordination Layer: expose the shared `team_*` goal/task board to the
+   * primary agent and its subagents (default: false). When off, team tools are
+   * filtered out of every toolset and no team context is injected.
+   */
+  teamCoordination?: boolean;
+  /** Claim lease for a shared board task (default 600000 ms = 10 min). */
+  teamLeaseMs?: number;
+  /** Maximum concurrent team members (default 6). */
+  teamMaxMembers?: number;
 }
 
 export interface McpServerConfigBase {

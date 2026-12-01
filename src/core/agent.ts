@@ -93,6 +93,10 @@ export class Agent {
   public worktreePath: string | null = null;
   /** For subagents: subagent type name (e.g. researcher, coder, reviewer) */
   public subagentType?: string;
+  /** Stable identity used by the Team Coordination Layer board (members, claims, messages). */
+  public agentId: string = `agent-${Math.random().toString(36).slice(2, 10)}`;
+  /** Active team id when this agent participates in a shared goal/task board. */
+  public teamId?: string;
   public workingDirectory: string;
   public planState: "IDLE" | "PLANNING_PENDING" | "APPROVED" = "IDLE";
   /** True when approvePlan() was explicitly called this session; prevents stale-state resets. */
@@ -473,6 +477,16 @@ export class Agent {
           }),
         ];
       }
+    }
+
+    // Team Coordination Layer: register the shared-board tools only when the
+    // teamCoordination setting is on, and give workers the non-lead subset.
+    if (!this.customTools) {
+      const { teamTools, teamWorkerTools } = await import("./tools/teamTools.js");
+      const { filterTeamTools } = await import("./team/teamContext.js");
+      const layer = this.tier === "single" ? teamTools : teamWorkerTools;
+      const present = new Set(tools.map((tool) => tool.name));
+      tools = filterTeamTools([...tools, ...layer.filter((tool) => !present.has(tool.name))]);
     }
 
     if (!(await isRmemoryActive())) {

@@ -1289,6 +1289,22 @@ export function getToolDescription(
       return `Searching pinned knowledge: ${s(args.query)}`;
     case "manage_tasks":
       return `Managing tasks (${s(args.action)})`;
+    case "team_create":
+      return `Creating team with goal: ${s(args.objective)}`;
+    case "team_goal":
+      return `Team goal (${s(args.action ?? "get")}) for ${s(args.teamId ?? "active team")}`;
+    case "team_task":
+      return `Team task board (${s(args.action ?? "list")})${args.taskId ? `: ${s(args.taskId)}` : ""}`;
+    case "team_status":
+      return `Reading team board (${s(args.detail ?? "board")})`;
+    case "team_message":
+      return `Posting ${s(args.kind ?? "note")} to team (${s(args.to ?? "broadcast")})`;
+    case "team_inbox":
+      return `Reading team inbox`;
+    case "team_leave":
+      return `Leaving team and releasing held tasks`;
+    case "team_close":
+      return `Closing team (${s(args.outcome ?? "completed")})`;
     case "manage_plan":
       return `Managing plan (${s(args.action)})`;
     case "cross_workspace_exec": {
