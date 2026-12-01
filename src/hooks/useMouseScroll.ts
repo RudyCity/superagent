@@ -4,6 +4,8 @@ import { planApprovalChromeHeight } from "../components/plan-approval-dialog.js"
 import fs from "fs";
 import path from "path";
 import os from "os";
+import { subagentInstances } from "../core/tools.js";
+import { collectSubagentRows } from "../utils/subagentRows.js";
 
 function logMouseDebug(msg: string) {
   if (process.env.DEBUG_MOUSE !== "true") return;
@@ -99,6 +101,12 @@ export interface SingleAgentMouseContext {
 
   // On input prompt click
   onInputClick?: (x: number, y: number) => void;
+
+  // Subagent row click support
+  subagentsScrollOffset?: number;
+  subagentsSelectedIndex?: number;
+  setSubagentsSelectedIndex?: (val: number | ((prev: number) => number)) => void;
+  onOpenSubagent?: (id: string) => void;
 }
 
 /**
@@ -312,9 +320,23 @@ export function useMouseScroll(
               }
               break;
             }
-            case "subagents":
+            case "subagents": {
               ctx.setFocusMode("subagents");
+              // Clicking a row selects it and opens that worker's transcript; the
+              // section header (first row of the boundary) only focuses the list.
+              const rows = collectSubagentRows(subagentInstances.entries());
+              const rowIndex = y - (clickedSection.startRow + 1);
+              if (rowIndex >= 0 && rowIndex < ctx.maxSubagentsVisible && rows.length > 0) {
+                const absolute = Math.min(
+                  Math.max(0, rowIndex + (ctx.subagentsScrollOffset ?? 0)),
+                  rows.length - 1
+                );
+                ctx.setSubagentsSelectedIndex?.(absolute);
+                const target = rows[absolute];
+                if (target) ctx.onOpenSubagent?.(target.id);
+              }
               break;
+            }
             case "procs":
               ctx.setFocusMode("procs");
               break;

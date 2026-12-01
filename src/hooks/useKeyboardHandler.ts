@@ -86,6 +86,9 @@ export interface KeyboardHandlerContext {
   /** When set, the chat area shows that subagent's transcript instead of the main chat. */
   viewedSubagentId?: string | null;
   setViewedSubagentId?: React.Dispatch<React.SetStateAction<string | null>>;
+  /** Lines scrolled up inside an open subagent transcript (0 = follow the tail). */
+  subagentViewScroll?: number;
+  setSubagentViewScroll?: React.Dispatch<React.SetStateAction<number>>;
   procsScrollOffset: number;
   setProcsScrollOffset: React.Dispatch<React.SetStateAction<number>>;
   procsSelectedIndex: number;
@@ -181,6 +184,8 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     setSubagentsSelectedIndex,
     viewedSubagentId = null,
     setViewedSubagentId,
+    subagentViewScroll = 0,
+    setSubagentViewScroll,
     procsScrollOffset,
     setProcsScrollOffset,
     procsSelectedIndex,
@@ -265,6 +270,16 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         setFocusMode?.("input");
         setSubagentsScrollOffset?.(0);
         setSubagentsSelectedIndex?.(0);
+        setSubagentViewScroll?.(0);
+        return;
+      }
+      if (key.upArrow) {
+        setSubagentViewScroll?.(subagentViewScroll + 1);
+        return;
+      }
+      if (key.downArrow) {
+        setSubagentViewScroll?.(Math.max(0, subagentViewScroll - 1));
+        return;
       }
       return;
     }
@@ -413,6 +428,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         const selected = rows[Math.min(Math.max(0, subagentsSelectedIndex), Math.max(0, total - 1))];
         if (selected) {
           setViewedSubagentId?.(selected.id);
+          setSubagentViewScroll?.(0);
           setFocusMode?.("chat");
           return;
         }

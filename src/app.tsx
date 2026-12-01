@@ -444,6 +444,8 @@ export function App({
   const [subagentsSelectedIndex, setSubagentsSelectedIndex] = useState(0);
   /** When set, the chat area shows that subagent's transcript instead of the main chat. */
   const [viewedSubagentId, setViewedSubagentId] = useState<string | null>(null);
+  /** Lines scrolled up inside an open subagent transcript (0 = follow the tail). */
+  const [subagentViewScroll, setSubagentViewScroll] = useState(0);
   const [procsScrollOffset, setProcsScrollOffset] = useState(0);
   const [procsSelectedIndex, setProcsSelectedIndex] = useState(0);
 
@@ -1055,6 +1057,11 @@ export function App({
           addLine,
           exit,
           agent: agentRef.current,
+          onOpenSubagent: (id: string) => {
+            setViewedSubagentId(id);
+            setSubagentViewScroll(0);
+            setFocusMode("chat");
+          },
           setActiveWizard: (w: any) => {
             setActiveWizard(w);
           },
@@ -1079,7 +1086,11 @@ export function App({
             setActiveDevHookGlobal(name);
             if (agentRef.current) {
               if (name) {
-                agentRef.current.workingDirectory = path.join(originalWorkingDirectoryRef.current, "internal-hooks", name);
+                agentRef.current.workingDirectory = path.join(
+                  originalWorkingDirectoryRef.current,
+                  tryStatSync(path.join(originalWorkingDirectoryRef.current, "plugins", name))?.isDirectory() ? "plugins" : "internal-hooks",
+                  name,
+                );
               } else {
                 agentRef.current.workingDirectory = originalWorkingDirectoryRef.current;
               }
@@ -1130,7 +1141,11 @@ export function App({
             setActiveDevHookGlobal(name);
             if (agentRef.current) {
               if (name) {
-                agentRef.current.workingDirectory = path.join(originalWorkingDirectoryRef.current, "internal-hooks", name);
+                agentRef.current.workingDirectory = path.join(
+                  originalWorkingDirectoryRef.current,
+                  tryStatSync(path.join(originalWorkingDirectoryRef.current, "plugins", name))?.isDirectory() ? "plugins" : "internal-hooks",
+                  name,
+                );
               } else {
                 agentRef.current.workingDirectory = originalWorkingDirectoryRef.current;
               }
@@ -1229,7 +1244,11 @@ export function App({
             setActiveDevHookGlobal(name);
             if (agentRef.current) {
               if (name) {
-                agentRef.current.workingDirectory = path.join(originalWorkingDirectoryRef.current, "internal-hooks", name);
+                agentRef.current.workingDirectory = path.join(
+                  originalWorkingDirectoryRef.current,
+                  tryStatSync(path.join(originalWorkingDirectoryRef.current, "plugins", name))?.isDirectory() ? "plugins" : "internal-hooks",
+                  name,
+                );
               } else {
                 agentRef.current.workingDirectory = originalWorkingDirectoryRef.current;
               }
@@ -1626,19 +1645,30 @@ export function App({
         return filterSuggestions(terminalSuggestions, currentInput);
       }
 
-      if (mainCommand === "/internal-hooks" || mainCommand === "/ih") {
-        const subSuggestions = [`${mainCommand} init`, `${mainCommand} dev`, `${mainCommand} active`];
+      if (
+        mainCommand === "/plugin" ||
+        mainCommand === "/plugins" ||
+        mainCommand === "/internal-hooks" ||
+        mainCommand === "/ih"
+      ) {
+        const isPluginCommand = mainCommand === "/plugin" || mainCommand === "/plugins";
+        const subSuggestions = isPluginCommand
+          ? ["list", "info", "enable", "disable", "init", "dev", "active"].map(sub => `${mainCommand} ${sub}`)
+          : [`${mainCommand} init`, `${mainCommand} dev`, `${mainCommand} active`];
         if (parts.length === 2) {
           return filterSuggestions(subSuggestions, currentInput);
         }
         if (parts.length >= 3 && parts[1].toLowerCase() === "dev") {
-          const hooksRoot = path.join(process.cwd(), "internal-hooks");
-          let hookDirs: string[] = [];
-          if (tryStatSync(hooksRoot)?.isDirectory()) {
+          const pluginRoots = [path.join(process.cwd(), "plugins"), path.join(process.cwd(), "internal-hooks")];
+          const hookDirs: string[] = [];
+          for (const hooksRoot of pluginRoots) {
+            if (!tryStatSync(hooksRoot)?.isDirectory()) continue;
             try {
-              hookDirs = fsSync.readdirSync(hooksRoot, { withFileTypes: true })
-                .filter(item => item.isDirectory())
-                .map(item => `${mainCommand} dev ${item.name}`);
+              hookDirs.push(
+                ...fsSync.readdirSync(hooksRoot, { withFileTypes: true })
+                  .filter(item => item.isDirectory() && !item.name.startsWith("."))
+                  .map(item => `${mainCommand} dev ${item.name}`),
+              );
             } catch {}
           }
           return filterSuggestions(hookDirs, currentInput);
@@ -2016,6 +2046,8 @@ export function App({
     setSubagentsSelectedIndex,
     viewedSubagentId,
     setViewedSubagentId,
+    subagentViewScroll,
+    setSubagentViewScroll,
     procsScrollOffset,
     setProcsScrollOffset,
     procsSelectedIndex,
@@ -3039,7 +3071,9 @@ export function App({
 
     const unsubSubagents = subscribeToSubagents(() => {
       setRunningSubagentsCount(
-        Array.from(subagentInstances.values()).filter((s) => s.status === "running").length
+        Array.from(subagentInstances.values()).filter(
+          (s) => s.status === "running" || s.status === "waiting"
+        ).length
       );
       setSubagentRowsCount(subagentInstances.size);
       const activeList = Array.from(subagentInstances.values());
@@ -3449,6 +3483,14 @@ export function App({
     responseLinesCount,
     sections: sectionBounds,
     setSubagentsScrollOffset,
+    subagentsScrollOffset,
+    subagentsSelectedIndex,
+    setSubagentsSelectedIndex,
+    onOpenSubagent: (id: string) => {
+      setViewedSubagentId(id);
+      setSubagentViewScroll(0);
+      setFocusMode("chat");
+    },
     setProcsScrollOffset,
     setChecklistScrollOffset,
     runningSubagentsCount,
@@ -3504,6 +3546,7 @@ export function App({
             <SubagentChatView
               subagentId={viewedSubagentId}
               terminalHeight={terminalHeight}
+              scroll={subagentViewScroll}
             />
           )}
 

@@ -23,6 +23,8 @@ export interface SlashCommandContext {
   addLine: (line: ChatLine) => void;
   exit: () => void;
   agent: Agent | null;
+  /** Open the interactive subagent transcript view for a worker id. */
+  onOpenSubagent?: (id: string) => void;
   clearLines?: () => void;
   setContextLimit?: (limit: number) => void;
   setActiveModel?: (model: string) => void;

@@ -53,6 +53,10 @@ export const agentsCommand: SlashCommand = {
         return;
       }
       const [id, inst] = found;
+      if (sub === "view" && ctx.onOpenSubagent) {
+        ctx.onOpenSubagent(id);
+        return;
+      }
       const { buildSubagentTranscript } = await import("../../utils/subagentTranscript.js");
       const body = buildSubagentTranscript(inst).join("\n");
       ctx.addLine({

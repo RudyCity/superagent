@@ -18,6 +18,7 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { isDestructiveCommand } from "../requestClassifier.js";
+import { persistSubagentTranscript } from "../../utils/subagentTranscriptFile.js";
 
 /** Directory where subagent JSON reports are persisted. */
 const SUBAGENT_REPORTS_DIR = path.join(os.homedir(), ".superagent-r", "subagents");
@@ -754,6 +755,7 @@ export const invokeSubagentTool: Tool = {
         instance.status = delegationReportFailed(outcome) ? "error" : "completed";
         instance.reportOutcome = outcome;
         instance.completedAt = Date.now();
+        persistSubagentTranscript(instance);
         finishTeamMembership(instance.result);
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
         instance.agent = undefined;
@@ -766,6 +768,7 @@ export const invokeSubagentTool: Tool = {
         logs.push(`└──────────────────────────────────────────────\n`);
         instance.status = "error";
         instance.completedAt = Date.now();
+        persistSubagentTranscript(instance);
         finishTeamMembership(instance.result);
         instance.result = extractSubagentReport(agentInstance, subagentId) || instance.result;
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
@@ -799,6 +802,7 @@ export const invokeSubagentTool: Tool = {
         instance.status = delegationReportFailed(outcome) ? "error" : "completed";
         instance.reportOutcome = outcome;
         instance.completedAt = Date.now();
+        persistSubagentTranscript(instance);
         finishTeamMembership(instance.result);
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
         instance.agent = undefined;
@@ -826,6 +830,7 @@ export const invokeSubagentTool: Tool = {
         logs.push(`└──────────────────────────────────────────────\n`);
         instance.status = "error";
         instance.completedAt = Date.now();
+        persistSubagentTranscript(instance);
         finishTeamMembership(instance.result);
         instance.result = extractSubagentReport(agentInstance, subagentId) || instance.result;
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
@@ -1359,6 +1364,7 @@ export const manageSubagentsTool: Tool = {
       for (const id of conversationIds) {
         const inst = resolveSubagentInstance(id);
         if (inst) {
+          persistSubagentTranscript(inst);
           inst.agent?.abort?.();
           subagentInstances.delete(inst.id);
         }
@@ -1369,6 +1375,7 @@ export const manageSubagentsTool: Tool = {
 
     if (action === "kill_all") {
       for (const [id, inst] of subagentInstances.entries()) {
+        persistSubagentTranscript(inst);
         inst.agent?.abort?.();
       }
       subagentInstances.clear();

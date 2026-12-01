@@ -1,6 +1,6 @@
 {
   "name": "superagent",
-  "version": "1.14.161",
+  "version": "1.14.162",
   "description": "Terminal-native general-purpose AI assistant for research, writing, productivity, automation and software development",
   "type": "module",
   "bin": {
@@ -111,6 +111,7 @@
     "@types/ssh2": "^1.15.5",
     "@types/ssh2-sftp-client": "^9.0.6",
     "@types/ws": "^8.18.1",
+    "ink-testing-library": "^4.0.0",
     "jszip": "3.10.1",
     "tsx": "^4.19.4",
     "vitest": "^4.1.8"

@@ -21,15 +21,22 @@ export { buildSubagentTranscript } from "../utils/subagentTranscript.js";
 interface SubagentChatViewProps {
   subagentId: string;
   terminalHeight: number;
+  /** Lines scrolled up from the tail; 0 follows the newest output. */
+  scroll?: number;
 }
 
 export const SubagentChatView = memo(function SubagentChatView({
   subagentId,
   terminalHeight,
+  scroll = 0,
 }: SubagentChatViewProps) {
   const instance = subagentInstances.get(subagentId);
   const height = Math.max(6, terminalHeight - 8);
-  const lines = buildSubagentTranscript(instance, { maxLines: height });
+  const allLines = buildSubagentTranscript(instance);
+  const maxScroll = Math.max(0, allLines.length - height);
+  const clampedScroll = Math.min(Math.max(0, scroll), maxScroll);
+  const end = allLines.length - clampedScroll;
+  const lines = allLines.slice(Math.max(0, end - height), end);
 
   return (
     <Box flexDirection="column" paddingX={1} height={height}>
@@ -38,7 +45,10 @@ export const SubagentChatView = memo(function SubagentChatView({
           ╭───[ {instance ? subagentStatusGlyph(String(instance.status)) : "•"} 🤖 SUBAGENT CHAT · {subagentId}
           {instance ? ` · ${instance.status}` : ""} ]
         </Text>
-        <Text dimColor>[Esc / Ctrl+G] back to main chat</Text>
+        <Text dimColor>
+          {clampedScroll > 0 ? `[↑/↓ scroll ${clampedScroll}/${maxScroll}] ` : ""}
+          [Esc / Ctrl+G] back
+        </Text>
       </Box>
       {!instance && (
         <Text color="red">This subagent is no longer in memory; its final report may still exist on disk.</Text>
