@@ -14,11 +14,11 @@
   <img src="assets/Video_SuperAgent.gif" alt="SuperAgent terminal interface demonstration">
 </p>
 
-SuperAgent combines a local CLI/Core runtime with authorized tools, multi-project MCP integration, Chrome CDP/Delegate coordination, optional desktop companions, and consent-based local-network support. Some features are experimental, available only in source, and not yet included in published installers.
+SuperAgent combines a local CLI/Core runtime with authorized tools, multi-project MCP integration, Chrome CDP/Delegate coordination, plugin extensions, shared team coordination, optional desktop companions, and consent-based local-network support. Some features are experimental, available only in source, and not yet included in published installers.
 
 **Release status (17 November 2026):** The latest published GitHub Release is **[v1.14.104-rc.2](https://github.com/RudyCity/superagent/releases/tag/v1.14.104-rc.2)**, a unified prerelease with multi-OS standalone installers, Chrome extensions, and portable LAN companion assets. All independent build jobs and the publication gate enforce SHA-256 checksum integrity; 14 assets include Windows, macOS, Linux, Chrome Delegate & SidePanel, Android, Windows LAN GUI/CLI (setup + portable), and `SHA256SUMS.txt`. Older prereleases remain available. **Downloading or installing this release does not automatically deploy, restart, or assume ownership of an existing Core, MCP, or Delegate session.**
 
-**Navigate:** [Downloads](#downloads-and-release-status) · [Quick start](#quick-start-from-source) · [Capabilities](#capabilities) · [Managed Chrome CDP](#managed-chrome-cdp-and-human-supervision) · [Security](#security-model) · [Development](#development-and-verification) · [Documentation](#documentation)
+**Navigate:** [Downloads](#downloads-and-release-status) · [Quick start](#quick-start-from-source) · [Capabilities](#capabilities) · [Plugins & team](#plugins-and-team-coordination) · [Managed Chrome CDP](#managed-chrome-cdp-and-human-supervision) · [Security](#security-model) · [Development](#development-and-verification) · [Documentation](#documentation)
 
 ## Downloads and release status
 
@@ -163,6 +163,8 @@ When a system package manager changes `PATH`, open a fresh terminal and rerun `s
 | **Muse / channels** | Remote AI task coordination via supported transports and tunnels | Remote exposure and side effects require explicit configuration. |
 | **Media / documents** | Conversion, image/media processing and document operations | Some formats need local binaries, models or optional packages. |
 | **LAN preview** | Consented diagnostics, device pairing, file/folder exchange and Android Internet tunnel | Android 0.10.1 and Windows LAN 0.2.0 ship as separate debug/unsigned previews; physical-device certification is pending. |
+| **Plugins (source)** | `plugin.json` v2 contributions — tools, slash commands, event hooks, prompt-slot guidance and skills — with tier containment and trust staging | Plugin code runs with your OS privileges; staged and agent-authored plugins never load until `/plugin enable`. |
+| **Team coordination (source)** | One shared goal and claimable task board for the lead and its subagents, exposed to MCP and T-Line | The board is app-owned SQLite; only the lead mutates tasks, and no goal amendment is exposed over MCP. |
 
 These describe the evolving source project, **not a promise that every capability appears in a specific published installer**. Check release notes and runtime tool availability.
 
@@ -187,6 +189,49 @@ Desktop Live source now includes three bounded JPEG presets in the local Tray: S
 **Desktop Live native approval attestation (B10 source-only):** Preview initiation now requires a one-time 30-second challenge from the authenticated loopback Core plus an HMAC-SHA256 proof generated **inside the native Tray after the OS approval dialog**, tied to exact PID, window ID, application, title and bounds. `consent:true` and the Core bearer alone cannot start a preview; forged/replayed proofs are rejected and burned. The signing secret is stored separately from the Core HTTP token, never returned over HTTP or exposed to WebView JavaScript. This is a **local-user file-key boundary**, not proof against hostile same-account processes; Windows ACL/OS-keystore attestation and installed Tray testing remain mandatory for remote access. No internet desktop endpoint or remote input is enabled. WSL2 Ubuntu x64 passed the Linux X11 helper script's build/checksum verification, but not physical X11 capture.
 
 **Desktop Live Unix hardening and remote policy foundation (B11 development source):** The six independently scoped parallel implementation tracks have been integrated in commit `c0415613`. Native macOS SCK and Linux X11 window verification are strengthened; a separate one-window Wayland portal consent helper is checksum-pinned but does **not** expose PipeWire frames or authorize AT-SPI capture. New `remoteSessionPolicy`, `remoteViewerFrames`, `remoteControlAuthority`, and `remoteInputGuard` modules enforce short-lived viewer and control scopes, one active viewer/controller, bounded frames, semantic-only inputs and immediate human takeover revocation. These modules are **not connected to a remote socket or OS input dispatch** and cannot be used to start internet desktop access. The Unix package/CI paths now check native helper integrity. Windows integration checks passed (238 tests, 12 skipped; 5 additional real WGC tests pass; Core build and Tauri `cargo check` pass), and Ubuntu WSL2 verified the X11 helper build. **macOS/Wayland/X11 physical host capture, trusted private remote transport, installed package certification, signing and R0–R7 remain blocked**; no production activation, push, release or service restart has occurred. See [the B11 verification ledger](docs/plans/2026-11-14-universal-desktop-live-control.md).
+
+## Plugins and team coordination
+
+**Development source (`main`, 1.15.x):** both features below are source work that the published v1.14.104-rc.2 prerelease predates — the plugin system from 1.15.0 and the team board from 1.14.159 onward. No installer in that release bundles them.
+
+### Plugins
+
+Plugins replaced the prototype `internal-hooks/` layer. One folder under `plugins/<id>/` declares every contribution through `plugin.json` (`superagent.plugin/2`); the legacy `hook.json` shape is still read and converts with `/plugin migrate`, and `internal-hooks/` plus `/ih` remain legacy aliases.
+
+| Contribution | What it registers |
+| --- | --- |
+| `tools` | Agent tools with a tier — `primary` by default, `subagent` or `both` only on explicit opt-in |
+| `commands` | Slash commands and their aliases |
+| `events` | `tool.pre`/`tool.post`, `command.pre`/`command.post`, `session.start`, `turn.start`, `turn.end`, `subagent.spawn` and `prompt.build` |
+| `prompts` | Prompt-slot fragments (`task.guidance`, `domain.scope`, `tools.hints`, `subagent.<type>`) gated by `when`, ordered by priority and capped by `budgetTokens` |
+| `skills` | Packaged `SKILL.md` skill folders |
+
+Each rendered prompt fragment carries a `[plugin:<id>/<prompt>]` provenance fence, and with no active prompt plugin the base prompt is byte-identical to a plugin-free run. Same-precedence duplicate tool names quarantine **both** plugins instead of letting the last writer win, and a plugin tool never reaches a subagent toolset unless the manifest declares it. A hook may return `{decision:"deny"}` or `{patch}`; a deny from a `canDeny` event stops the tool before it executes, and hooks time out after 3 seconds without blocking the turn.
+
+**Trust and staging.** `plugins/.staging/<id>/` is never loaded; `/plugin enable <id>` promotes it after human review. Agent-authored plugins (`author: "agent"`) cannot request network access or register veto-capable events, and v2 child processes receive a restricted environment holding only the variables declared in `permissions.env.read`. Plugin code runs with your OS privileges — there is no sandbox — so review a plugin before enabling it.
+
+The lifecycle is covered by `/plugin list`, `info <id>`, `doctor`, `logs [id] [lines]`, `enable`, `disable`, `discard`, `reload`, `migrate`, `init`, `dev` and `active`, backed by `GET /api/plugins`, `GET /api/plugins/:id`, `GET /api/plugins/:id/logs?lines=N`, `POST /api/plugins/active` and `POST /api/plugins/:id/action`. The primary agent can author plugins with `plugin_scaffold`, `plugin_validate`, `plugin_test` and `plugin_diff`; all four write to `.staging/` and none of them enables a plugin.
+
+See the [plugin guide](docs/guides/plugins.md) for the manifest contract and the [plugin authoring skill](.agents/skills/plugin-authoring/SKILL.md).
+
+### Team coordination
+
+The team layer gives one lead and its workers a durable shared goal, a claimable task board and an append-only event log on `~/.superagent-r/teams.db` (SQLite, WAL, separate from `history.db`). It adds coordination to the existing single execution mode; it is not a new agent tier.
+
+- **The topology stays a star.** The primary agent is the lead and ephemeral subagents are workers — no Master layer and no per-agent worktree.
+- **The invariants live in the store, not in a prompt.** A goal amends only against the revision the writer last read, a claim is a conditional `UPDATE` so a lost race returns the winner, a dependent task cannot be claimed until its dependencies are `done`, an expired lease returns a task to `pending`, and a worker that leaves or is killed releases every claim it holds.
+- **Eight `team_*` tools** — `team_create`, `team_goal`, `team_task`, `team_status`, `team_message`, `team_inbox`, `team_leave`, `team_close`. Only the lead creates a team, amends the goal, adds or removes tasks and closes the board; a worker claims, updates and releases its own task. `team_task(update, status:"done")` refuses a task with no evidence, and no team tool blocks waiting.
+- **`invoke_subagent` is team-first.** A spawn claims a board task or does not happen: a named `taskId` claims as before, and without one the first pending task in creation order is claimed automatically, so workers spawned in a single turn split the board instead of colliding. An empty board refuses the spawn with an actionable message and leaves no ghost member behind.
+- **Cancellation releases the board synchronously.** `Esc` and `Ctrl+C` abort the worker, return its task to `pending`, mark the member `left` and persist the transcript, and a late report cannot flip a cancelled worker to `completed`. Claims renew at every step and after each tool batch, so a long build does not lose its lease.
+- **Boards are workspace-scoped.** Write and match share one normalizer, so `D:/proj/`, `d:\proj` and `D:\proj\` resolve to one board; a `teamId` from another workspace is rejected, while boards created before the column existed stay profile-wide.
+
+Coordination is on by default (`settings.teamCoordination`); `/setting-team-coordination off` filters every team tool out and stops team context injection.
+
+**MCP and T-Line exposure.** Eight `superagent_team_*` tools: `_status`, `_inbox`, `_goal_get` and `_task_list` are **safe** reads, while `_create`, `_task`, `_message` and `_close` are **dangerous** writes that need `--allow-dangerous` plus write scope. The actor is derived from the verified transport identity (`mcp:<hash>`), so the client recorded in `team.createdBy` is the lead and every other client is a worker; there is deliberately no goal-amendment tool, so a remote client can never rewrite the shared objective. The T-Line desktop reads one board snapshot from `GET /api/team/state` behind the `team_state` capability; the panel itself lives in the T-Line repository.
+
+### The retired `--multi` mode
+
+The former three-tier `--multi` orchestration is removed: there is no `--multi` flag, no Master Agent layer, no per-Superagent worktree lifecycle and no legacy superagent registry. SuperAgent has exactly one execution mode, and the team board coordinates that single mode instead of restoring a hierarchy. This is separate from the [multi-tab Delegate orchestrator](docs/guides/superagent-delegate-multitab-orchestrator.md), which coordinates browser tabs, not agent tiers. Documentation that still describes a master/superagent tier is historical.
 
 ## Managed Chrome CDP and human supervision
 
@@ -246,6 +291,9 @@ On Windows with the native build toolchain, `bun run installer:build` stages, ve
 | [Managed CDP 1.14.70 evidence](docs/reports/2026-11-11-cdp-visual-preview-workflow-release-evidence.md) | Private preview, navigation consent, replay workflow, Windows build and release gates |
 | [Managed CDP 1.14.69 evidence](docs/reports/2026-11-11-cdp-live-iframe-human-approved-replay-evidence.md) | Live state, local hold, iframe/OOPIF, operator approval and E2E boundaries |
 | [Independent MCP projects](docs/mcp/independent-projects.md) | Project registry, scopes and owner grants |
+| [Plugin system](docs/guides/plugins.md) | Manifest v2, contributions, prompt slots, trust/staging, commands and HTTP routes |
+| [Team coordination](docs/plans/2026-12-01-subagent-team-coordination-layer-master-plan.md) | Board invariants, the lead/worker split, and the MCP/T-Line exposure plan |
+| [Team ADR-008](docs/wiki/07-adrs-and-decisions.md) | Why the team layer is a board on the single runtime, not a restored 3-tier hierarchy |
 | [LAN client development preview](docs/guides/superagent-lan-client.md) | Windows/Android pairing, transfers and limitations |
 | [Android LAN companion](apps/superagent-lan-android/README.md) | Android permissions and physical-device release gates |
 | [Project documentation](docs/) | Design plans, audits and implementation notes |
