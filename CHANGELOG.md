@@ -1,3 +1,10 @@
+## [1.14.150] - 2026-12-01
+### History rows: the speaker banner is gone, the index tag stays
+- The assistant history header used to print `├─── [ ✦ SUPERAGENT R ] [#16]`. The label said the same thing on every turn and spent 18 columns doing it, so the row now renders `├─── [#16]`: timeline connector plus index tag, nothing else. `hideTimeline` rows render `  [#16]`; `src/components/chat-area.tsx`.
+- Unchanged on purpose: the `(STREAMING...)` and `SYSTEM_CALL: EXECUTING...` banners, which report a live phase rather than who is speaking, and the reasoning rows, which already carry `[R] <first paragraph>`.
+- `src/components/chat-line.tsx` keeps its own copy of that header inside `ChatLineComponent`; `chat-area.tsx` imports that component but never renders it, so the copy is dead UI rather than a second live path. It was left untouched because the file carries another agent's in-flight work.
+- `tests/chatReasoningDisplay.test.ts` pins that a history row shows `[#16]` and neither `SUPERAGENT R` nor `✦`.
+
 ## [1.14.149] - 2026-12-01
 ### Thinking: the "(THINKING...)" banner is gone
 - `computeWrappedLines` no longer emits the `✦ SUPERAGENT R (THINKING...)` header row while the model is thinking. The `[R] <first paragraph>` row directly below already names the phase, so the banner only pushed the reasoning down one terminal row on every turn; `src/components/chat-area.tsx`.

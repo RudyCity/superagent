@@ -732,10 +732,12 @@ export function wrapChatLineToLines({
         ? { text: cleanContent, truncated: false }
         : capDisplayLines(cleanContent, maxResponseLines || 12, chatWidth || 80);
 
+      // History rows carry only their index tag: the speaker is always the
+      // assistant here, and the label spent 18 columns saying so on every turn.
       const headerNode = (
         <Box flexDirection="row">
           <Text color="gray" dimColor>
-            {hideTimeline ? "  [ " : `${isFirst ? "┌" : "├"}─── [ `}<Text bold color="gray">✦ SUPERAGENT R</Text> ]{lineIndex !== undefined ? <Text color="gray"> [#{lineIndex}]</Text> : null}
+            {hideTimeline ? "  " : `${isFirst ? "┌" : "├"}───`}{lineIndex !== undefined ? <Text color="gray"> [#{lineIndex}]</Text> : null}
           </Text>
         </Box>
       );
