@@ -208,7 +208,7 @@ export const settingsCommand: SlashCommand = {
         `│ • Startup Setup Prompt: ${s.skipStartupPrompt ? "OFF (SKIPPED)" : "ON (ENABLED)"}`,
         `│ • Request Classifier : ${s.classifierEnabled !== false ? "ENABLED" : "DISABLED"}`,
         `│ • Classifier Threshold: ${s.classifierConfidenceThreshold ?? "high"}`,
-        `│ • Advisor Active      : ${s.enableAdvisor !== false ? "ENABLED" : "DISABLED"}  warn=${s.advisorWarningThreshold ?? 3}  pause=${s.advisorPauseThreshold ?? 5}  error=${s.advisorErrorThreshold ?? 5}  adaptive=${s.advisorAdaptiveScaling !== false ? "on" : "off"}  pattern=${s.advisorPatternMemory !== false ? "on" : "off"}`,
+        `│ • Advisor Active      : ${s.enableAdvisor !== false ? "ENABLED" : "DISABLED"}  warn=${s.advisorWarningThreshold ?? 3}  pause=${s.advisorPauseThreshold ?? 5}  error=${s.advisorErrorThreshold ?? 5}  window=${s.advisorReadRepeatWindow ?? 4}  adaptive=${s.advisorAdaptiveScaling !== false ? "on" : "off"}  pattern=${s.advisorPatternMemory !== false ? "on" : "off"}`,
         `│ • RMemory Active     : ${s.enableRmemory ? "ENABLED" : "DISABLED"}`,
         `│ • RMemory Provider   : ${getRMemoryDiagnostics().provider}`,
         `│ • RMemory Model      : ${getRMemoryDiagnostics().modelName} (${getRMemoryDiagnostics().dimensions} dims)`,
@@ -1059,7 +1059,7 @@ export const settingAdvisorCommand: SlashCommand = {
           `  adaptive  : ${s.advisorAdaptiveScaling !== false ? "on" : "off"}   (scale thresholds for benign tools)`,
           `  pattern   : ${s.advisorPatternMemory !== false ? "on" : "off"}   (warn on historically failing patterns)`,
           "",
-          "Usage: /setting-advisor <on|off|warn=N|pause=N|error=N|adaptive=on/off|pattern=on/off|metrics|reset|audit|standard>",
+          "Usage: /setting-advisor <on|off|warn=N|pause=N|error=N|window=N|adaptive=on/off|pattern=on/off|metrics|reset|audit|standard>",
         ].join("\n"),
         timestamp: now,
       });
@@ -1102,6 +1102,7 @@ export const settingAdvisorCommand: SlashCommand = {
         type: "system",
         content: "✓ Advisor event logs, pattern memory, and agent execution states cleared.",
         timestamp: now,
+          `  window    : ${s.advisorReadRepeatWindow ?? 4}   (steps a repeated read stays relevant)`,
       });
       return;
     }
@@ -1126,6 +1127,7 @@ export const settingAdvisorCommand: SlashCommand = {
       }
       return;
     }
+          `  Repeat Warns   : ${m.repeatedWarnings}   (same warning earned again on a later step)`,
 
     if (val === "standard" || val === "mode standard") {
       try {
@@ -1163,11 +1165,11 @@ export const settingAdvisorCommand: SlashCommand = {
     }
 
     // key=value sub-commands
-    const match = val.match(/^(warn|pause|error|adaptive|pattern)=(.+)$/i);
+    const match = val.match(/^(warn|pause|error|window|adaptive|pattern)=(.+)$/i);
     if (!match) {
       ctx.addLine({
         type: "error",
-        content: `Unknown option "${val}". Use: on | off | warn=N | pause=N | error=N | adaptive=on/off | pattern=on/off | metrics | reset | audit | standard`,
+        content: `Unknown option "${val}". Use: on | off | warn=N | pause=N | error=N | window=N | adaptive=on/off | pattern=on/off | metrics | reset | audit | standard`,
         timestamp: now,
       });
       return;
@@ -1176,21 +1178,27 @@ export const settingAdvisorCommand: SlashCommand = {
     const [, key, rawValue] = match;
 
     // Numeric threshold keys
-    if (key === "warn" || key === "pause" || key === "error") {
+    if (key === "warn" || key === "pause" || key === "error" || key === "window") {
       const n = parseInt(rawValue, 10);
-      if (isNaN(n) || n < 1 || n > 100) {
-        ctx.addLine({ type: "error", content: `Invalid value "${rawValue}" — must be an integer between 1 and 100.`, timestamp: now });
+      const isWindow = key === "window";
+      const minValue = isWindow ? 2 : 1;
+      const maxValue = isWindow ? 50 : 100;
+      if (isNaN(n) || n < minValue || n > maxValue) {
+        ctx.addLine({ type: "error", content: `Invalid value "${rawValue}" — must be an integer between ${minValue} and ${maxValue}.`, timestamp: now });
         return;
       }
       const settingKey =
-        key === "warn"  ? "advisorWarningThreshold" :
-        key === "pause" ? "advisorPauseThreshold" :
-                          "advisorErrorThreshold";
+        key === "warn"   ? "advisorWarningThreshold" :
+        key === "pause"  ? "advisorPauseThreshold" :
+        key === "window" ? "advisorReadRepeatWindow" :
+                           "advisorErrorThreshold";
       try {
         updateSettings({ [settingKey]: n });
         ctx.addLine({
           type: "system",
-          content: `✓ Advisor ${key} threshold set to: ${n}`,
+          content: isWindow
+            ? `✓ Advisor read repeat window set to: ${n} steps (a repeated read older than this is forgotten)`
+            : `✓ Advisor ${key} threshold set to: ${n}`,
           timestamp: now,
         });
       } catch (err: any) {

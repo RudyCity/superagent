@@ -749,6 +749,7 @@ export function getSettings(): SystemSettings {
     advisorAdaptiveScaling: s.advisorAdaptiveScaling ?? true,
     advisorPatternMemory: s.advisorPatternMemory ?? true,
     skipStartupPrompt: s.skipStartupPrompt ?? false,
+    advisorReadRepeatWindow: s.advisorReadRepeatWindow ?? 4,
     singleAgentMode: s.singleAgentMode,
     motionPiperBin: s.motionPiperBin,
     motionPiperModel: s.motionPiperModel,

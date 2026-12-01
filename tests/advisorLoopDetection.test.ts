@@ -63,6 +63,48 @@ describe("RealtimeAdvisor - Loop Detection & Repeated Read Guard", () => {
     expect(res5.message).toContain("unprogressed read loop: 'agent.ts' (offset 1, limit 100) was read 5 times");
   });
 
+  it("does not flag re-reads separated by unrelated work beyond the repeat window", () => {
+    const auditRead: ToolCall[] = [
+      { id: "audit", name: "read", args: { filePaths: [".audit_diff_a.txt"] } },
+    ];
+    const auditResult: ToolResult[] = [
+      { toolCallId: "audit", name: "read", result: "diff --git a/src/utils/text.ts b/src/utils/text.ts" },
+    ];
+    const work = (i: number): ToolCall[] => [
+      { id: `work-${i}`, name: "run_command", args: { command: `git log -n ${i}` } },
+    ];
+    const workResult = (i: number): ToolResult[] => [
+      { toolCallId: `work-${i}`, name: "run_command", result: `commit ${i}` },
+    ];
+
+    expect(advisor.evaluateStep(auditRead, auditResult).action).toBe("pass");
+    for (let i = 0; i < 5; i++) advisor.evaluateStep(work(i), workResult(i));
+    expect(advisor.evaluateStep(auditRead, auditResult).action).toBe("pass");
+    for (let i = 5; i < 10; i++) advisor.evaluateStep(work(i), workResult(i));
+    expect(advisor.evaluateStep(auditRead, auditResult).action).toBe("pass");
+    expect(advisor.getHealthScore()).toBe(100);
+  });
+
+  it("releases the read penalty once the repeat window has passed", () => {
+    const readCall: ToolCall[] = [{ id: "r", name: "read", args: { filePath: "src/core/advisor.ts" } }];
+    const readResult: ToolResult[] = [{ toolCallId: "r", name: "read", result: "content" }];
+    const listing = (i: number): [ToolCall[], ToolResult[]] => [
+      [{ id: `list-${i}`, name: "list_dir", args: { path: `src/dir_${i}` } }],
+      [{ toolCallId: `list-${i}`, name: "list_dir", result: `files ${i}` }],
+    ];
+
+    advisor.evaluateStep(readCall, readResult);
+    advisor.evaluateStep(...listing(1));
+    advisor.evaluateStep(readCall, readResult);
+    advisor.evaluateStep(...listing(2));
+    const warned = advisor.evaluateStep(readCall, readResult);
+    expect(warned.action).toBe("warn_agent");
+    expect(warned.healthScore).toBeLessThan(100);
+
+    for (let i = 3; i <= 7; i++) advisor.evaluateStep(...listing(i));
+    expect(advisor.getHealthScore()).toBe(100);
+  });
+
   it("allows reading different chunks/ranges of the same file more than 3 times without warning or pausing (sepotong-sepotong)", () => {
     for (let i = 1; i <= 6; i++) {
       const call: ToolCall[] = [

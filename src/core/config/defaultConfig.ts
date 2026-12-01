@@ -32,6 +32,7 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     skipStartupPrompt: false,
   },
   trustedDirectories: [],
+    advisorReadRepeatWindow: 4,
   providers: [
     {
       id: "default-anthropic",

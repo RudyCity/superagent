@@ -11,6 +11,7 @@ import {
   extractReadPaths,
   isPollingOrStatusCall,
   hasStateMutatingAction,
+  isCommandRunnerTool,
   computeResultSignature,
   generateCycleSuggestion,
   generateRecoverySuggestion,
@@ -34,12 +35,16 @@ export interface AdvisorOptions {
   warningThreshold?: number;
   pauseThreshold?: number;
   errorThreshold?: number;
+  readRepeatWindow?: number;
   enableLogging?: boolean;
   enableAdaptiveScaling?: boolean;
   enablePatternMemory?: boolean;
 }
 
-interface AgentState {
+interface ReadTracker {
+  count: number;
+  stepIndex: number;
+}interface AgentState {
   consecutiveErrorsCount: number;
   consecutiveSameCallCount: number;
   lastCallKey: string;
@@ -47,19 +52,32 @@ interface AgentState {
   successStreak: number;
   patternWarningHits: number;
   cycleWarningHits: number;
-  recentReads: Map<string, number>;
+  recentReads: Map<string, ReadTracker>;
   callHistory: HistoryEntry[];
+  stepIndex: number;
 }
 
 const MAX_TRACKED_AGENTS = 30;
 const MAX_RECENT_READS_PER_AGENT = 100;
 const MAX_CALL_HISTORY_STEPS = 12;
+// A re-read of the same path+range only counts toward the read-loop guard while
+// the previous read is this many steps old or newer. Work in between means the
+// agent moved on and came back on purpose, not that it is stuck re-inspecting.
+const READ_REPEAT_WINDOW_STEPS = 4;
+const MIN_READ_REPEAT_WINDOW = 2;
+const MAX_READ_REPEAT_WINDOW = 50;
+
+function clampReadRepeatWindow(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return READ_REPEAT_WINDOW_STEPS;
+  return Math.min(MAX_READ_REPEAT_WINDOW, Math.max(MIN_READ_REPEAT_WINDOW, Math.trunc(value)));
+}
 
 export class RealtimeAdvisor {
   private agentStates: Map<string, AgentState> = new Map();
   private baseWarningThreshold: number;
   private basePauseThreshold: number;
   private baseErrorThreshold: number;
+  private readRepeatWindow: number;
   private enableLogging: boolean;
   private enableAdaptiveScaling: boolean;
   private enablePatternMemory: boolean;
@@ -68,6 +86,7 @@ export class RealtimeAdvisor {
     this.baseWarningThreshold = options?.warningThreshold ?? 3;
     this.basePauseThreshold = options?.pauseThreshold ?? 5;
     this.baseErrorThreshold = options?.errorThreshold ?? 5;
+    this.readRepeatWindow = clampReadRepeatWindow(options?.readRepeatWindow);
     this.enableLogging = options?.enableLogging ?? true;
     this.enableAdaptiveScaling = options?.enableAdaptiveScaling ?? true;
     this.enablePatternMemory = options?.enablePatternMemory ?? true;
@@ -77,6 +96,7 @@ export class RealtimeAdvisor {
     if (options.warningThreshold !== undefined) this.baseWarningThreshold = options.warningThreshold;
     if (options.pauseThreshold !== undefined) this.basePauseThreshold = options.pauseThreshold;
     if (options.errorThreshold !== undefined) this.baseErrorThreshold = options.errorThreshold;
+    if (options.readRepeatWindow !== undefined) this.readRepeatWindow = clampReadRepeatWindow(options.readRepeatWindow);
     if (options.enableLogging !== undefined) this.enableLogging = options.enableLogging;
     if (options.enableAdaptiveScaling !== undefined) this.enableAdaptiveScaling = options.enableAdaptiveScaling;
     if (options.enablePatternMemory !== undefined) this.enablePatternMemory = options.enablePatternMemory;
@@ -91,12 +111,14 @@ export class RealtimeAdvisor {
     advisorWarningThreshold?: number;
     advisorPauseThreshold?: number;
     advisorErrorThreshold?: number;
+    advisorReadRepeatWindow?: number;
     advisorAdaptiveScaling?: boolean;
     advisorPatternMemory?: boolean;
   }): void {
     if (s.advisorWarningThreshold !== undefined) this.baseWarningThreshold = s.advisorWarningThreshold;
     if (s.advisorPauseThreshold   !== undefined) this.basePauseThreshold   = s.advisorPauseThreshold;
     if (s.advisorErrorThreshold   !== undefined) this.baseErrorThreshold   = s.advisorErrorThreshold;
+    if (s.advisorReadRepeatWindow !== undefined) this.readRepeatWindow     = clampReadRepeatWindow(s.advisorReadRepeatWindow);
     if (s.advisorAdaptiveScaling  !== undefined) this.enableAdaptiveScaling = s.advisorAdaptiveScaling;
     if (s.advisorPatternMemory    !== undefined) this.enablePatternMemory   = s.advisorPatternMemory;
   }
@@ -141,6 +163,7 @@ export class RealtimeAdvisor {
         cycleWarningHits: 0,
         recentReads: new Map(),
         callHistory: [],
+        stepIndex: 0,
       };
       this.agentStates.set(agentId, state);
     }
@@ -169,11 +192,13 @@ export class RealtimeAdvisor {
     if (state.patternWarningHits > 0) {
       score -= Math.min(state.patternWarningHits, 3) * 5;
     }
-    // Penalize repeated unmodified file reads
+    // Penalize repeated unmodified file reads that are still inside the repeat window
     if (state.recentReads) {
-      for (const [, count] of state.recentReads) {
-        if (count > 2) {
-          score -= Math.min((count - 2) * 15, 45);
+      const healthWindowSteps = Math.max(this.readRepeatWindow, this.baseWarningThreshold);
+      for (const [, read] of state.recentReads) {
+        if (state.stepIndex - read.stepIndex > healthWindowSteps) continue;
+        if (read.count > 2) {
+          score -= Math.min((read.count - 2) * 15, 45);
         }
       }
     }
@@ -222,6 +247,7 @@ export class RealtimeAdvisor {
     }
 
     const state = this.getAgentState(agentId);
+    state.stepIndex++;
     const { warningThreshold, pauseThreshold } = this.getEffectiveThresholds(toolCalls);
 
     // Record failing patterns into Pattern Memory & detect transient errors
@@ -253,6 +279,8 @@ export class RealtimeAdvisor {
     // Check Pattern Memory for pre-execution early warnings
     if (this.enablePatternMemory && toolCalls.length > 0) {
       for (const tc of toolCalls) {
+        // A failing test or build command is expected work, not a broken call.
+        if (isCommandRunnerTool(tc.name)) continue;
         const sig = `${tc.name}:${sortedJsonStringify(tc.args)}`;
         const pattern = getFailedPattern(sig);
         if (pattern) {
@@ -420,19 +448,23 @@ export class RealtimeAdvisor {
         if (readCalls.length > 0) {
           const readWarnThreshold = Math.max(3, warningThreshold);
           const readPauseThreshold = Math.max(5, pauseThreshold);
+          const readWindowSteps = Math.max(this.readRepeatWindow, warningThreshold);
           for (const rc of readCalls) {
             const targets = extractReadTargets(rc);
             for (const target of targets) {
               const norm = target.filePath.trim().toLowerCase();
               const targetKey = `${norm}::${target.rangeKey}`;
-              const readCount = (state.recentReads.get(targetKey) || 0) + 1;
+              const previous = state.recentReads.get(targetKey);
+              const stillInsideWindow =
+                previous !== undefined && state.stepIndex - previous.stepIndex <= readWindowSteps;
+              const readCount = (stillInsideWindow && previous ? previous.count : 0) + 1;
 
               // Bound recentReads map size
               if (state.recentReads.size >= MAX_RECENT_READS_PER_AGENT) {
                 const oldest = state.recentReads.keys().next().value;
                 if (oldest) state.recentReads.delete(oldest);
               }
-              state.recentReads.set(targetKey, readCount);
+              state.recentReads.set(targetKey, { count: readCount, stepIndex: state.stepIndex });
 
               if (readCount >= readPauseThreshold) {
                 const baseName = target.filePath.split(/[\/\\]/).pop() || target.filePath;

@@ -78,6 +78,12 @@ export interface SystemSettings {
    * Force single-agent mode (suppress Master/Superagent/Subagent
    * orchestration). Previously stored in `process.env.SINGLE_AGENT_MODE`
    * — migrated to JSON config in v1.5.0 (audit finding H4).
+  /**
+   * Agent steps a repeated read of the same path+range stays relevant before the
+   * read-loop guard forgets it (default 4). Work in between resets the counter,
+   * and the effective window never drops below the warning threshold.
+   */
+  advisorReadRepeatWindow?: number;
    */
   singleAgentMode?: boolean;
   /** Offline Piper TTS binary path for Superagent Studio voiceover */
