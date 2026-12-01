@@ -64,7 +64,8 @@ describe("Senopati V6.5 host authorization boundary (no live tools)", () => {
     expect(getProjectCapabilityForTool("superagent_exec_command")).toBe("execute");
     expect(getProjectCapabilityForTool("superagent_write_files")).toBe("write");
     expect(DISABLED_MCP_TOOLS.has("superagent_run_task")).toBe(true);
-    expect(DISABLED_MCP_TOOLS.has("superagent_invoke")).toBe(true);
+        // Retired with the 3-tier orchestration: no definition, no classification.
+    expect(DISABLED_MCP_TOOLS.has("superagent_invoke")).toBe(false);
   });
   it("never escalates a read-only grant when the classifier requests tools", () => {
     const policy = isolatedPolicy();

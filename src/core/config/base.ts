@@ -174,6 +174,7 @@ ${shellPrompt}
 - Freshness: reject stale plans/summaries contradicted by code or test results.
 
 # SUBAGENTS
+- RESEARCH_ROUTING: Direct search/read for small scope; spawn 'researcher' for broad discovery or multi-source web research.
 - Built-in via 'invoke_subagent': 'researcher' (read-only research/web), 'coder' (code/edits/features), 'reviewer' (review/QA/debug), 'software-tester' (browser/UI tests & E2E verification), 'security-engineer' (vuln audit), 'chrome-agent' (browser automation, CDP/vision DOM control, macros), 'general' (misc), 'writer' (docs). Custom: 'define_subagent'. Use wait: true for blocking execution, or yield turn on background spawn. Always assign disjoint fileScope.
 
 # CLI BRIDGE

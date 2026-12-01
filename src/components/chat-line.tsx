@@ -916,7 +916,7 @@ export const ChatLineComponent = React.memo(function ChatLineComponent({
       const contentText = line.content.replace(/^Error: /, "");
       if (isCollapsed) {
         const firstLine = contentText.split("\n")[0];
-        const preview = firstLine.length > 50 ? firstLine.slice(0, 47) + "..." : firstLine;
+        const preview = truncateForRow(firstLine, Math.max(24, (chatWidth ?? 80) - 30));
         return (
           <Box flexDirection="column">
             <Text color="gray" dimColor>
@@ -950,7 +950,7 @@ export const ChatLineComponent = React.memo(function ChatLineComponent({
         const headerColor = isError ? "red" : "magenta";
         const tagText = isError ? "🔌 MCP_TOOL_FAILED" : "🔌 MCP_ACTIVITY";
         if (isCollapsed) {
-          const preview = firstLine.length > 55 ? firstLine.slice(0, 52) + "..." : firstLine;
+          const preview = truncateForRow(firstLine, Math.max(24, (chatWidth ?? 80) - 44));
           return (
             <Box flexDirection="column">
               <Text color="gray" dimColor>
@@ -989,7 +989,7 @@ export const ChatLineComponent = React.memo(function ChatLineComponent({
       }
       if (isCollapsed) {
         const firstLine = line.content.split("\n")[0];
-        const preview = firstLine.length > 50 ? firstLine.slice(0, 47) + "..." : firstLine;
+        const preview = truncateForRow(firstLine, Math.max(24, (chatWidth ?? 80) - 30));
         return (
           <Box flexDirection="column">
             <Text color={SYSTEM_INFO_PALETTE.title}>

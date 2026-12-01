@@ -1,6 +1,6 @@
 {
   "name": "superagent",
-  "version": "1.14.155",
+  "version": "1.14.156",
   "description": "Terminal-native general-purpose AI assistant for research, writing, productivity, automation and software development",
   "type": "module",
   "bin": {
@@ -17,6 +17,7 @@
     "audit:effect-guards": "bun scripts/audit-effect-guards.ts",
     "advisor:replay": "bun scripts/advisor-replay.ts",
     "test": "bun --bun x vitest run",
+    "test:guards": "bun --bun x vitest run tests/scriptsImportParity.test.ts tests/releaseManifestParity.test.ts",
     "test:unit": "bun --bun x vitest run --maxWorkers=4 --exclude \"**/*integration*\" --exclude \"**/*Integration*\" --exclude \"**/*e2e*\" --exclude \"**/*E2E*\"",
     "test:integration": "bun --bun x vitest run tests/*integration*.test.ts tests/*Integration*.test.ts",
     "verify:extension-js": "bun scripts/verify-extension-js.mjs",

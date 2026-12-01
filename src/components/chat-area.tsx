@@ -1016,7 +1016,7 @@ export function wrapChatLineToLines({
       const contentText = line.content.replace(/^Error: /, "");
       if (isCollapsed) {
         const firstLine = contentText.split("\n")[0];
-        const preview = firstLine.length > 50 ? firstLine.slice(0, 47) + "..." : firstLine;
+        const preview = truncateForRow(firstLine, Math.max(24, chatWidth - 30));
         const node = (
           <Box flexDirection="row">
             <Text color="gray" dimColor>
@@ -1063,7 +1063,7 @@ export function wrapChatLineToLines({
     case "system": {
       if (isCollapsed) {
         const firstLine = line.content.split("\n")[0];
-        const preview = firstLine.length > 50 ? firstLine.slice(0, 47) + "..." : firstLine;
+        const preview = truncateForRow(firstLine, Math.max(24, chatWidth - 30));
         const node = (
           <Box flexDirection="row">
             <Text color={SYSTEM_INFO_PALETTE.title}>

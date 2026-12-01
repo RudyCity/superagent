@@ -147,7 +147,7 @@ export function compileMotionChartLayers(options: MotionChartOptions): MotionLay
   // 2. Chart Specific Content
   if (type === "benchmark") {
     const rawItems = options.items && options.items.length > 0 ? options.items : [
-      { label: "Superagent 3-Tier Multi-Agent", value: 0.42, displayValue: "0.42s (7x Faster)", accent: accentColor, isHero: true },
+      { label: "Superagent Single-Agent Runtime", value: 0.42, displayValue: "0.42s (7x Faster)", accent: accentColor, isHero: true },
       { label: "Traditional Monolithic Assistant", value: 2.85, displayValue: "2.85s", accent: "#64748B" },
       { label: "Sequential Single-Thread Agent", value: 4.10, displayValue: "4.10s", accent: "#475569" },
     ];

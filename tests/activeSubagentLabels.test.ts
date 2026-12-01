@@ -13,7 +13,6 @@ const state = vi.hoisted(() => ({
 vi.mock("../src/core/tools.js", () => ({ ...state, isTaskInWorkspace: () => true }));
 
 import { ActiveAgentsList } from "../src/components/active-agents-list.js";
-import { ActiveSubagentsPanel } from "../src/components/dashboard/active-subagents-panel.js";
 
 const cleanups: Array<() => void> = [];
 beforeEach(() => state.subagentInstances.clear());
@@ -60,11 +59,8 @@ const views = {
     maxSuperagentsVisible: 5, maxSubagentsVisible: limit, maxProcsVisible: 5,
     collapsedSections: { superagents: false, subagents: false, procs: false },
   }),
-  dashboard: (offset = 0, limit = 5) => React.createElement(ActiveSubagentsPanel, {
-    subagentInstances: state.subagentInstances, agentsScrollOffset: offset,
-    maxAgentsVisible: limit, focusArea: "agents",
-    getLatestSubagentAction: () => "Review panel",
-  }),
+  // The dashboard panel was retired with the 3-tier mode; ActiveAgentsList is
+  // the only surviving renderer of subagent labels.
 };
 
 for (const [name, view] of Object.entries(views)) {

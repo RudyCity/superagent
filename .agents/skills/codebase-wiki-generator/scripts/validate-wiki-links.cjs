@@ -62,7 +62,9 @@ function slugify(heading) {
 for (const file of mdFiles) {
   const fullPath = path.join(resolvedWiki, file);
   const content = fs.readFileSync(fullPath, 'utf8');
-  const lines = content.split('\n');
+  // Split on both EOL styles: a Windows checkout keeps CRLF, and a trailing
+  // "\r" makes the heading pattern's `(.+)$` fail so every anchor looks missing.
+  const lines = content.split(/\r?\n/);
   const slugs = new Set();
 
   for (const line of lines) {

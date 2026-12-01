@@ -194,7 +194,7 @@ describe("Instance Current Task Tracking via MCP", () => {
   describe("MCP Tools: superagent_get_status & superagent_update_tasks & superagent_manage", () => {
 
 
-    it("superagent_manage is hidden and rejected by the MCP server", async () => {
+    it("superagent_manage is not exposed after the 3-tier retirement", async () => {
       const server = createTaskMcpServer();
       const listHandler = (server as any)._requestHandlers.get(ListToolsRequestSchema.shape.method.value);
       const callHandler = (server as any)._requestHandlers.get(CallToolRequestSchema.shape.method.value);
@@ -202,7 +202,9 @@ describe("Instance Current Task Tracking via MCP", () => {
       const listed = await listHandler({ method: "tools/list", params: {} });
       expect(listed.tools.map((tool: any) => tool.name)).not.toContain("superagent_manage");
 
-      await expect(callHandler({
+      // The tool is no longer defined at all, so the server answers an error
+      // instead of executing it (it used to be defined-but-disabled).
+      const rejected = await callHandler({
         method: "tools/call",
         params: {
           name: "superagent_manage",
@@ -212,7 +214,8 @@ describe("Instance Current Task Tracking via MCP", () => {
             currentOnly: true,
           },
         },
-      })).rejects.toThrow("disabled and not exposed by this MCP server");
+      });
+      expect(rejected.isError).toBe(true);
     });
   });
 

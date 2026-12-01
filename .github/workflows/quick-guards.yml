@@ -1,0 +1,26 @@
+name: Quick Guards
+# Fast, dependency-light gates for the two regressions that release jobs used to
+# catch too late: a script importing a symbol `src/` no longer exports, and a
+# duplicated/mismatched version between package.json, the Tray manifests and
+# Cargo.lock.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guards:
+    name: Script imports + release manifests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: bun run test:guards

@@ -21,7 +21,6 @@ function customCatalog(...tools: Tool[]): Tool[] {
 
 describe.each([
   ["Single Mode", "single"],
-  ["Multi Mode worker", "superagent"],
 ] as const)("Agent-scoped discovery execution — %s", (_label, tier) => {
   const agents: Agent[] = [];
 

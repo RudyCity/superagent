@@ -218,7 +218,10 @@ describe("external ChatGPT lifecycle — persistent MCP pull worker contract", (
 
   it("does not expose internal agent controls over MCP", () => {
     expect(DISABLED_MCP_TOOLS.has("superagent_run_task")).toBe(true);
-    expect(DISABLED_MCP_TOOLS.has("superagent_send_message")).toBe(true);
+        // The retired 3-tier orchestration left no such control: it is neither
+    // defined nor disabled, so it cannot be advertised or authorized.
+    expect(DISABLED_MCP_TOOLS.has("superagent_send_message")).toBe(false);
+    expect(MCP_TOOL_CLASSIFICATION.superagent_send_message).toBeUndefined();
     expect(MCP_TOOL_CLASSIFICATION.superagent_lifecycle).toBe("dangerous");
     expect(MCP_TOOL_CLASSIFICATION.superagent_lifecycle_status).toBe("safe");
     expect(getProjectCapabilityForTool("superagent_lifecycle")).toBe("execute");

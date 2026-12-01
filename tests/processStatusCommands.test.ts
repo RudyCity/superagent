@@ -103,6 +103,6 @@ describe("Process CLI read-only observability and workspace privacy", () => {
   });
   it("/doctor refuses unsupported input instead of other OS scans", async () => {
     await doctorCommand.execute("all",ctx());
-    expect(lines.join("\n")).toContain("Usage: /doctor [processes|terminal|tools");
+    expect(lines.join("\n")).toContain("Usage: /doctor [processes|terminal|transport|tools");
   });
 });

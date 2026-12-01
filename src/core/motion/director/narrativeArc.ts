@@ -237,7 +237,7 @@ await agent.execute("Architect & Deploy");`;
 
   const codeCardLayers = compileCodeCardLayers({
     code: codeString,
-    filename: "masterAgent.ts",
+    filename: "agent.ts",
     language: "TypeScript",
     x: Math.round(width * 0.22),
     y: Math.round(height * 0.26),
@@ -268,7 +268,7 @@ await agent.execute("Architect & Deploy");`;
     subtitle: "End-to-End Feature Execution Speed",
     accentColor,
     items: [
-      { label: `${productName} 3-Tier Multi-Agent`, value: 0.38, displayValue: "0.38s (7x Faster ⚡)", isHero: true, accent: accentColor },
+      { label: `${productName} Single-Agent Runtime`, value: 0.38, displayValue: "0.38s (7x Faster ⚡)", isHero: true, accent: accentColor },
       { label: "Traditional Monolithic Assistant", value: 2.75, displayValue: "2.75s", accent: "#64748B" },
       { label: "Sequential Single-Thread Agent", value: 3.90, displayValue: "3.90s", accent: "#475569" },
     ],

@@ -23,8 +23,12 @@ let legacyCacheMigrated = false;
  * Shared provider transport. A socket drop that happens before the response
  * starts is retried here, so one upstream hiccup never reaches the agent loop
  * as a chat-level "Communication error".
+ *
+ * The inner call resolves `globalThis.fetch` per attempt instead of capturing it
+ * at module load: tests, polyfills and host instrumentation replace the global
+ * after import, and a captured reference would silently bypass them.
  */
-const providerFetch = createRetryingFetch(globalThis.fetch);
+const providerFetch = createRetryingFetch((input, init) => globalThis.fetch(input, init));
 
 // The retry is otherwise silent: a recovered drop would leave no trace of a
 // degrading endpoint. `superagent-server.log` is the durable, Tray-readable sink.

@@ -41,7 +41,9 @@ describe("prompt and command guidance", () => {
     expect(prompts).toContain("Match the active renderer");
     expect(prompts).not.toContain("No markdown headings");
     expect(prompts).toContain("ANSWER_DEPTH");
-    expect(prompts).toContain("spawn 'researcher' for broad");
+    // The research-routing rule moved to the primary prompt with the 3-tier retirement.
+    const base = fs.readFileSync(path.resolve(process.cwd(), "src/core/config/base.ts"), "utf-8");
+    expect(base).toContain("spawn 'researcher' for broad");
   });
 
   it("documents tool failure recovery guidance", () => {

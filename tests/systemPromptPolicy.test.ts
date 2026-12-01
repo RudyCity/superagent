@@ -55,9 +55,11 @@ describe("system prompt runtime policy", () => {
     expect(full).toContain("replace_file_content");
     expect(full).toContain("apply_patch");
     expect(full).toContain("Infer user intent automatically without waiting for explicit tool names");
-    const master = getToolDiscoveryGuidance("master", tools, "implement");
-    expect(master).toContain("Master routing:");
-    expect(master).toContain("invoke_superagent");
+    // Single-agent is the only tier: a legacy "master" argument must behave like
+    // the primary agent and never advertise retired orchestration routing.
+    const legacyMaster = getToolDiscoveryGuidance("master", tools, "implement");
+    expect(legacyMaster).not.toContain("Master routing:");
+    expect(legacyMaster).not.toContain("invoke_superagent");
   });
 
   it("requires explicit completion evidence and preserves goal mode partial status", () => {

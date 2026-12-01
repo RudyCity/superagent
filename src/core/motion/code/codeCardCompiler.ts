@@ -142,7 +142,7 @@ export function compileCodeCardLayers(options: CodeCardOptions): MotionLayer[] {
   const layers: MotionLayer[] = [];
   const {
     code,
-    filename = "masterAgent.ts",
+    filename = "agent.ts",
     language = "TypeScript",
     x,
     y,

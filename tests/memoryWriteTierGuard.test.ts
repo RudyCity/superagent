@@ -88,7 +88,7 @@ describe("runtime tier guard in write tools (M4+M5)", () => {
         "/tmp"
       );
       expect(typeof result).toBe("string");
-      expect(result).toMatch(/restricted to Master Agent and Superagent/);
+      expect(result).toMatch(/restricted to the primary agent tier/);
       expect(result).toMatch(/subagent/);
     });
   });
@@ -109,7 +109,7 @@ describe("runtime tier guard in write tools (M4+M5)", () => {
         content: "hi",
       } as any);
       expect(typeof result).toBe("string");
-      expect(result).toMatch(/restricted to Master Agent and Superagent/);
+      expect(result).toMatch(/restricted to the primary agent tier/);
     });
   });
 
@@ -128,7 +128,7 @@ describe("runtime tier guard in write tools (M4+M5)", () => {
         "/tmp"
       );
       expect(typeof result).toBe("string");
-      expect(result).toMatch(/restricted to Master Agent and Superagent/);
+      expect(result).toMatch(/restricted to the primary agent tier/);
     });
   });
 });
