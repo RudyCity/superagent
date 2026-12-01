@@ -281,14 +281,17 @@ export const invokeSubagentTool: Tool = {
         type: "string",
         description:
           "Optional board task id to claim before the subagent starts (e.g. 't3'). Claiming fails closed " +
-          "when the task is taken or its dependencies are unfinished.",
+          "when the task is taken or its dependencies are unfinished. When the subagent joins a team and " +
+          "taskId is omitted, the first ready pending task is claimed automatically, and a board with no " +
+          "ready task refuses the spawn.",
       },
       reportTo: {
         type: "string",
         enum: ["lead", "team"],
         description:
-          "Where the final report lands. 'lead' (default) keeps the current parent-report behaviour; " +
-          "'team' also posts the outcome to the shared board log.",
+          "Where the final report lands. 'team' also posts the outcome to the shared board log; " +
+          "'lead' keeps it in the parent report only. Defaults to 'team' when the subagent joins a team, " +
+          "otherwise 'lead'.",
       },
       toolset: {
         type: "string",
@@ -495,6 +498,7 @@ export const invokeSubagentTool: Tool = {
 
     // ── Team Coordination Layer: join the shared board before the agent starts ──
     let activeTeamId: string | undefined;
+    let claimedTaskId: string | undefined;
     let teamContextBlock = "";
     let teamStore: typeof import("../team/teamStore.js") | undefined;
     try {
@@ -518,16 +522,26 @@ export const invokeSubagentTool: Tool = {
           teamStore.joinTeam(resolvedTeamId, { agentId: subagentId, typeName, role });
           activeTeamId = resolvedTeamId;
 
+          // A team worker owns one board task: the named one, or the first ready
+          // one. A board with nothing claimable refuses the spawn instead of
+          // starting a worker that has no job.
           const requestedTask = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined;
-          if (requestedTask) {
-            const claim = teamStore.claimTask(resolvedTeamId, requestedTask, subagentId, teamCtx.getTeamLeaseMs());
-            if (!claim.ok) {
-              return `Error: cannot claim task "${requestedTask}" for this subagent (${claim.reason}${claim.assignee ? `, held by ${claim.assignee}` : ""}).`;
+          const { assignTeamWorkerTask } = await import("../team/teamAssignment.js");
+          const assignment = assignTeamWorkerTask(teamStore, resolvedTeamId, subagentId, teamCtx.getTeamLeaseMs(), requestedTask);
+          if (!assignment.ok) {
+            // Do not leave a member row behind for a spawn that never starts.
+            try {
+              teamStore.leaveTeam(resolvedTeamId, subagentId);
+            } catch {
+              /* board cleanup must not mask the refusal */
             }
+            return `Error: ${assignment.message}`;
           }
+          claimedTaskId = assignment.taskId;
+
           const refreshed = teamStore.getTeamForWorkspace(resolvedTeamId, workspace);
           if (refreshed) {
-            teamContextBlock = teamCtx.buildTeamSnapshot(refreshed, subagentId, requestedTask);
+            teamContextBlock = teamCtx.buildTeamSnapshot(refreshed, subagentId, claimedTaskId);
           }
         }
       }
@@ -536,13 +550,21 @@ export const invokeSubagentTool: Tool = {
     }
 
     /**
+     * Where the final report lands. Inside a team the board is the default
+     * audience; outside one the lead is.
+     */
+    const reportTo: "lead" | "team" = args.reportTo === "lead" || args.reportTo === "team"
+      ? args.reportTo
+      : (activeTeamId ? "team" : "lead");
+
+    /**
      * Post the final report to the board (when reportTo:'team') and release every
      * claim this worker holds. Best-effort: cleanup must never mask the real result.
      */
     const finishTeamMembership = (report?: string) => {
       if (!activeTeamId || !teamStore) return;
       try {
-        if (args.reportTo === "team" && report && report.trim()) {
+        if (reportTo === "team" && report && report.trim()) {
           teamStore.appendMessage(activeTeamId, subagentId, "handoff", report, "broadcast");
         }
         teamStore.leaveTeam(activeTeamId, subagentId);

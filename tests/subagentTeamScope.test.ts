@@ -46,7 +46,9 @@ vi.mock("../src/core/agent.js", async (importOriginal) => {
       }
       writeToLogFile() {}
       sendMessage() {
-        throw new Error("model loop must not start in a team-scope test");
+        // A spawned worker stays "running" for the duration of the test instead of
+        // finishing and releasing its claim before the assertions can read it.
+        return new Promise<never>(() => undefined);
       }
     },
   };
@@ -57,10 +59,12 @@ import { deriveTeamWorkspace, invokeSubagentTool, manageSubagentsTool } from "..
 import { subagentInstances, subagentTypes } from "../src/core/tools/state.js";
 import { resolveActiveTeamId } from "../src/core/team/teamContext.js";
 import {
+  addTasks,
   createTeam,
   getTeam,
   getTeamDb,
   getTeamDbPath,
+  listEvents,
   resetTeamStoreForTests,
 } from "../src/core/team/teamStore.js";
 
@@ -94,6 +98,21 @@ function asParent<T>(workingDirectory: string, fn: () => T): T {
 
 function hasProbeMember(teamId: string): boolean {
   return (getTeam(teamId)?.members ?? []).some((member) => member.typeName === SCOPE_TYPE);
+}
+
+/**
+ * A refused spawn joins the board and leaves it again, so the board still proves
+ * which workspace was targeted without keeping a member that never worked.
+ */
+function joinedThenLeft(teamId: string, agentType: string = SCOPE_TYPE): boolean {
+  const events = listEvents(teamId, 0, 200);
+  const joined = events.some((event) => event.kind === "member.joined");
+  const left = events.some((event) => event.kind === "member.left");
+  // Left rows stay in the store as history; only a live row would be a leak.
+  const stray = (getTeam(teamId)?.members ?? []).some(
+    (member) => member.typeName === agentType && member.status !== "left"
+  );
+  return joined && left && !stray;
 }
 
 /** A spawn call that always dies at the board claim, after the join. */
@@ -166,7 +185,7 @@ describe("invoke_subagent team seam (tool-level)", () => {
 
     expect(result).toContain('cannot claim task "t-does-not-exist"');
     expect(result).toContain("not_found");
-    expect(hasProbeMember(boardA.id)).toBe(true);
+    expect(joinedThenLeft(boardA.id)).toBe(true);
     expect(getTeam(boardB.id)!.members).toHaveLength(0);
   });
 
@@ -178,8 +197,72 @@ describe("invoke_subagent team seam (tool-level)", () => {
 
     expect(result).toContain('cannot claim task "t-does-not-exist"');
     expect(result).toContain("not_found");
-    expect(hasProbeMember(boardA.id)).toBe(true);
+    expect(joinedThenLeft(boardA.id)).toBe(true);
     expect(getTeam(boardB.id)!.members).toHaveLength(0);
+  });
+});
+
+describe("team-first spawn (tool-level)", () => {
+  it("claims the first ready board task when the lead omits taskId", async () => {
+    const board = createTeam({ objective: "Audit board", createdBy: "lead", now: 1_000, workspace: WS_A });
+    addTasks(board.id, [{ title: "Audit the store", description: "Check the CAS writes" }], "lead", 1_100);
+
+    const result = String(
+      await asParent(WS_A, () =>
+        invokeSubagentTool.execute({ typeName: SCOPE_TYPE, role: "Scope probe", prompt: "Audit the board" }, WS_A)
+      )
+    );
+
+    expect(result).toContain("Invoked subagent");
+    const team = getTeam(board.id)!;
+    const worker = team.members.find((member) => member.typeName === SCOPE_TYPE)!;
+    expect(worker).toBeDefined();
+    expect(worker.currentTaskId).toBe("t1");
+    expect(team.tasks.find((task) => task.id === "t1")!.assignee).toBe(worker.agentId);
+    expect(team.tasks.find((task) => task.id === "t1")!.status).toBe("claimed");
+  });
+
+  it("splits two ready tasks across two workers instead of giving both to one", async () => {
+    const board = createTeam({ objective: "Audit board", createdBy: "lead", now: 1_000, workspace: WS_A });
+    addTasks(
+      board.id,
+      [
+        { title: "Audit the store", description: "Check the CAS writes" },
+        { title: "Audit the tools", description: "Check the permission surface" },
+      ],
+      "lead",
+      1_100
+    );
+
+    await asParent(WS_A, () =>
+      invokeSubagentTool.execute({ typeName: SCOPE_TYPE, role: "Scope probe", prompt: "Audit A" }, WS_A)
+    );
+    await asParent(WS_A, () =>
+      invokeSubagentTool.execute({ typeName: SCOPE_TYPE, role: "Scope probe", prompt: "Audit B" }, WS_A)
+    );
+
+    const tasks = getTeam(board.id)!.tasks;
+    const owners = tasks.map((task) => task.assignee);
+    expect(tasks.map((task) => task.status)).toEqual(["claimed", "claimed"]);
+    expect(owners[0]).toBeTruthy();
+    expect(owners[1]).toBeTruthy();
+    expect(owners[0]).not.toBe(owners[1]);
+  });
+
+  it("refuses the spawn and leaves no member behind when the board has no ready task", async () => {
+    const board = createTeam({ objective: "Empty board", createdBy: "lead", now: 1_000, workspace: WS_A });
+
+    const result = String(
+      await asParent(WS_A, () =>
+        invokeSubagentTool.execute({ typeName: SCOPE_TYPE, role: "Scope probe", prompt: "Audit nothing" }, WS_A)
+      )
+    );
+
+    expect(result).toMatch(/^Error: team /);
+    expect(result).toContain("no pending task");
+    expect(getTeam(board.id)!.members.filter((member) => member.status !== "left")).toHaveLength(0);
+    expect(joinedThenLeft(board.id)).toBe(true);
+    expect(subagentInstances.size).toBe(0);
   });
 });
 
