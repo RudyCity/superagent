@@ -79,6 +79,12 @@ export interface KeyboardHandlerContext {
   setChecklistScrollOffset: React.Dispatch<React.SetStateAction<number>>;
   subagentsScrollOffset: number;
   setSubagentsScrollOffset: React.Dispatch<React.SetStateAction<number>>;
+  /** Cursor over the visible subagent rows (Enter opens the selected one). */
+  subagentsSelectedIndex?: number;
+  setSubagentsSelectedIndex?: React.Dispatch<React.SetStateAction<number>>;
+  /** When set, the chat area shows that subagent's transcript instead of the main chat. */
+  viewedSubagentId?: string | null;
+  setViewedSubagentId?: React.Dispatch<React.SetStateAction<string | null>>;
   procsScrollOffset: number;
   setProcsScrollOffset: React.Dispatch<React.SetStateAction<number>>;
   procsSelectedIndex: number;
@@ -170,6 +176,10 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     setChecklistScrollOffset,
     subagentsScrollOffset,
     setSubagentsScrollOffset,
+    subagentsSelectedIndex = 0,
+    setSubagentsSelectedIndex,
+    viewedSubagentId = null,
+    setViewedSubagentId,
     procsScrollOffset,
     setProcsScrollOffset,
     procsSelectedIndex,
@@ -243,6 +253,19 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
   handlerRef.current = (inputChar, key) => {
     const isEscape = !!(key?.escape || ((inputChar === "\x1b" || inputChar === "\u001b") && inputChar.length === 1));
     const isCtrlC = !!(inputChar === "\x03" || (key?.ctrl && inputChar === "c"));
+
+    // Subagent chat view: Esc or Enter returns to the main chat. Every other key
+    // is swallowed so a read-only transcript cannot drive the main input.
+    // Ctrl+C keeps its global meaning so the user can still abort/exit.
+    if (viewedSubagentId && !isCtrlC) {
+      if (isEscape || key?.return) {
+        setViewedSubagentId?.(null);
+        setFocusMode?.("input");
+        setSubagentsScrollOffset?.(0);
+        setSubagentsSelectedIndex?.(0);
+      }
+      return;
+    }
 
     // Ctrl+C when wizard is active: always cancel wizard first, never exit app.
     // This check must be BEFORE focusedResponseIndex and focusMode checks
@@ -369,20 +392,33 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     }
 
     if (focusMode === "subagents" && !activeWizard) {
+      const runningSubagents = [...subagentInstances.values()].filter((s) => s.status === "running");
+      const total = runningSubagents.length;
+      const maxScroll = Math.max(0, total - maxSubagentsVisible);
+      const anchorWindow = (selected: number) => {
+        setSubagentsSelectedIndex?.(selected);
+        setSubagentsScrollOffset?.(Math.max(0, Math.min(selected - (maxSubagentsVisible - 1), maxScroll)));
+      };
       if (key.upArrow) {
-        setSubagentsScrollOffset((prev) => Math.max(0, prev - 1));
+        anchorWindow(Math.max(0, subagentsSelectedIndex - 1));
         return;
       }
       if (key.downArrow) {
-        setSubagentsScrollOffset((prev) => {
-          const runningSubagentsCount = [...subagentInstances.values()].filter((s) => s.status === "running").length;
-          const maxScroll = Math.max(0, runningSubagentsCount - maxSubagentsVisible);
-          return Math.min(prev + 1, maxScroll);
-        });
+        anchorWindow(Math.min(Math.max(0, total - 1), subagentsSelectedIndex + 1));
         return;
       }
-      if (isEscape || key.return) {
-        setFocusMode("input");
+      if (key.return) {
+        const selected = runningSubagents[Math.min(Math.max(0, subagentsSelectedIndex), Math.max(0, total - 1))];
+        if (selected) {
+          setViewedSubagentId?.(selected.id);
+          setFocusMode?.("chat");
+          return;
+        }
+        setFocusMode?.("input");
+        return;
+      }
+      if (isEscape) {
+        setFocusMode?.("input");
         return;
       }
       if (inputChar && !key.ctrl && !key.meta && (inputChar.length > 1 || inputChar >= ' ')) {

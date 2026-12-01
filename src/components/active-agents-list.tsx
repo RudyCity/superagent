@@ -8,6 +8,7 @@ interface ActiveAgentsListProps {
   runningSubagentsCount: number;
   runningTasksCount: number;
   subagentsScrollOffset: number;
+  subagentsSelectedIndex?: number;
   procsScrollOffset: number;
   maxSubagentsVisible: number;
   maxProcsVisible: number;
@@ -21,6 +22,7 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
   runningSubagentsCount,
   runningTasksCount,
   subagentsScrollOffset,
+  subagentsSelectedIndex = 0,
   procsScrollOffset,
   maxSubagentsVisible,
   maxProcsVisible,
@@ -71,7 +73,7 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
         const scrollIndicator = hasScroll
           ? ` [Scroll: ${subagentsScrollOffset + 1}-${Math.min(totalSubs, subagentsScrollOffset + maxSubagentsVisible)}/${totalSubs}]`
           : "";
-        const helpText = isFocused ? " [↑/▼ Scroll │ Esc Exit]" : "";
+        const helpText = isFocused ? " [↑/▼ Select │ Enter Open │ Esc Exit]" : "";
         const visibleSubs = runningSubagents.slice(subagentsScrollOffset, subagentsScrollOffset + maxSubagentsVisible);
         return (
           <Box flexDirection="column" marginTop={0}>
@@ -80,12 +82,15 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
             </Text>
             {visibleSubs.map((inst, index) => {
               const isLast = index === visibleSubs.length - 1;
+              const absIndex = subagentsScrollOffset + index;
+              const isSelected = isFocused && absIndex === subagentsSelectedIndex;
               const branchChar = isLast ? "└──" : "├──";
+              const cursor = isSelected ? "▶ " : "  ";
               const streams = getSubagentActionStreams(inst.logs, inst.prompt);
               const currentAction = streams[streamTick % streams.length];
               return (
-                <Text key={inst.id} color="yellow" wrap="truncate">
-                  │  {branchChar} {inst.id} | Type: {inst.typeName} | Role: {inst.role} ({inst.status}) | Action: <Text italic color="white">{currentAction}</Text>
+                <Text key={inst.id} color={isSelected ? "white" : "yellow"} wrap="truncate">
+                  │  {branchChar} {cursor}{inst.id} | Type: {inst.typeName} | Role: {inst.role} ({inst.status}) | Action: <Text italic color="white">{currentAction}</Text>
                 </Text>
               );
             })}

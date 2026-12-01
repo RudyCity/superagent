@@ -11,22 +11,71 @@ import {
   isTaskInWorkspace,
 } from "../tools.js";
 import { killProcessTree } from "../tools/shellTools.js";
+import { subagentTypes } from "../tools/state.js";
 import { workspaceMode } from "../ssh/workspaceMode.js";
 import { getGlobalConfigDir } from "../config.js";
 
 // /agents command
 export const agentsCommand: SlashCommand = {
   name: "agents",
-  description: "List active subagents and defined subagent types",
-  execute(args, ctx) {
+  description: "List subagents, or show one subagent's process log (/agents logs [id])",
+  async execute(args, ctx) {
+    const parts = args.trim().split(/\s+/).filter(Boolean);
+    const sub = parts[0]?.toLowerCase();
+
+    // /agents logs [id|type|role] — print a worker's transcript into the chat.
+    // Same builder as the interactive subagent view, so both agree.
+    if (sub === "logs" || sub === "view") {
+      const target = parts[1];
+      const entries = Array.from(subagentInstances.entries());
+      if (entries.length === 0) {
+        ctx.addLine({
+          type: "error",
+          content: "No subagents in this session yet.",
+          timestamp: Date.now(),
+        });
+        return;
+      }
+      const found =
+        (target ? entries.find(([id]) => id === target) : undefined) ??
+        (target
+          ? entries.find(([, inst]) => inst.typeName === target || inst.role === target)
+          : undefined) ??
+        (!target ? entries[entries.length - 1] : undefined);
+      if (!found) {
+        ctx.addLine({
+          type: "error",
+          content:
+            `Subagent "${target}" not found.\n` +
+            `Known: ${entries.map(([id, inst]) => `${id} (${inst.typeName})`).join(", ")}`,
+          timestamp: Date.now(),
+        });
+        return;
+      }
+      const [id, inst] = found;
+      const { buildSubagentTranscript } = await import("../../utils/subagentTranscript.js");
+      const body = buildSubagentTranscript(inst).join("\n");
+      ctx.addLine({
+        type: "system",
+        content: `┌───[ 🧾 SUBAGENT LOGS · ${id} ]\n${body}\n└──────────────────────────────────────────────`,
+        timestamp: Date.now(),
+      });
+      return;
+    }
+
     const activeList = Array.from(subagentInstances.entries());
     const lines = [
       "┌───[ 🤖 ACTIVE SUBAGENTS & TYPES ]",
       "│ ",
       "│ [DEFINED TYPES]",
-      "│  ├─ researcher : codebase research & context gathering",
-      "│  ├─ coder      : code writing & editing",
-      "│  └─ reviewer   : debugging, review & testing",
+      ...(() => {
+        const types = Array.from(subagentTypes.values());
+        if (types.length === 0) return ["│  └─ None"];
+        return types.map(
+          (t, index) =>
+            `│  ${index === types.length - 1 ? "└─" : "├─"} ${t.name}: ${t.description}`
+        );
+      })(),
       "│ ",
       "│ [ACTIVE INSTANCES]",
     ];

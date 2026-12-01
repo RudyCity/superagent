@@ -24,6 +24,7 @@ import path from "path";
 import { backgroundTasks, subagentInstances, subscribeToTasks, subscribeToSubagents, subscribeToSchedules, subscribeToActiveOutput, registerQuestionHandler, notifyTasksChanged, setActiveDevHookGlobal, isTaskInWorkspace, clearActiveToolOutput, appendActiveToolOutput } from "./core/tools.js";
 import { ProcessingIndicator } from "./components/common/LoadingIndicators.js";
 import { ActiveAgentsList } from "./components/active-agents-list.js";
+import { SubagentChatView } from "./components/subagent-chat-view.js";
 import { TaskChecklist } from "./components/task-checklist.js";
 import { HistoryPanel } from "./components/history-panel.js";
 import { execa } from "execa";
@@ -437,6 +438,10 @@ export function App({
 
   const [checklistScrollOffset, setChecklistScrollOffset] = useState(0);
   const [subagentsScrollOffset, setSubagentsScrollOffset] = useState(0);
+  /** Cursor over the subagent rows above the input (Enter opens the selected one). */
+  const [subagentsSelectedIndex, setSubagentsSelectedIndex] = useState(0);
+  /** When set, the chat area shows that subagent's transcript instead of the main chat. */
+  const [viewedSubagentId, setViewedSubagentId] = useState<string | null>(null);
   const [procsScrollOffset, setProcsScrollOffset] = useState(0);
   const [procsSelectedIndex, setProcsSelectedIndex] = useState(0);
 
@@ -2005,6 +2010,10 @@ export function App({
     setChecklistScrollOffset,
     subagentsScrollOffset,
     setSubagentsScrollOffset,
+    subagentsSelectedIndex,
+    setSubagentsSelectedIndex,
+    viewedSubagentId,
+    setViewedSubagentId,
     procsScrollOffset,
     setProcsScrollOffset,
     procsSelectedIndex,
@@ -3487,8 +3496,16 @@ export function App({
       <Box flexDirection="row" flexGrow={1}>
         <Box flexDirection="column" width="100%" flexGrow={1}>
           
+          {/* Subagent transcript view — Esc returns to the main chat */}
+          {viewedSubagentId && (
+            <SubagentChatView
+              subagentId={viewedSubagentId}
+              terminalHeight={terminalHeight}
+            />
+          )}
+
           {/* Render Chat & Logs */}
-          <ChatArea
+          {!viewedSubagentId && <ChatArea
             showBanner={showBanner}
             classifierStatus={classifierStatus}
             embeddingStatus={embeddingStatus}
@@ -3528,7 +3545,7 @@ export function App({
             wrappedLines={wrappedLines}
             activeToolName={activeToolName}
             activeToolDesc={activeToolDesc}
-          />
+          />}
 
           {/* Active Agents, Tasks checklists & Wizard dialogs */}
           <Box flexDirection="column" paddingX={1} marginTop={1} flexShrink={0}>
@@ -3537,6 +3554,7 @@ export function App({
               runningSubagentsCount={runningSubagentsCount}
               runningTasksCount={runningTasksCount}
               subagentsScrollOffset={subagentsScrollOffset}
+              subagentsSelectedIndex={subagentsSelectedIndex}
               procsScrollOffset={procsScrollOffset}
               maxSubagentsVisible={maxSubagentsVisible}
               maxProcsVisible={maxProcsVisible}
