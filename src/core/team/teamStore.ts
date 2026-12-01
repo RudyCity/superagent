@@ -322,6 +322,33 @@ export function getTeam(teamId: string, now: number = Date.now()): TeamState | u
 }
 
 /**
+ * Workspace-bound team lookup — the store's single source of truth for whether
+ * a board may be reached from a workspace. Rules:
+ *  - board not found → `undefined`;
+ *  - `workspace` omitted or blank → exactly `getTeam` (callers that legitimately
+ *    have no workspace keep the pre-workspace behaviour);
+ *  - board has a workspace that differs from the normalized query → `undefined`,
+ *    compared with the same rule `listTeams` uses (SQL `COLLATE NOCASE` on
+ *    Windows, exact elsewhere);
+ *  - board has a NULL workspace (created before the column existed) → returned,
+ *    because legacy boards are profile-wide and visible from any workspace.
+ */
+export function getTeamForWorkspace(
+  teamId: string,
+  workspace?: string,
+  now: number = Date.now()
+): TeamState | undefined {
+  const scope = normalizeWorkspace(workspace);
+  if (!scope) return getTeam(teamId, now);
+  const db = getTeamDb();
+  const allowed = db
+    .prepare("SELECT 1 FROM teams WHERE id = ? AND (workspace IS NULL OR " + WORKSPACE_MATCH_SQL + ")")
+    .get(teamId, scope);
+  if (!allowed) return undefined;
+  return getTeam(teamId, now);
+}
+
+/**
  * Boards visible to a workspace. With `workspace` omitted every board is
  * returned (pre-workspace behaviour, kept for backward compatibility). With a
  * workspace the argument is normalized with the same helper used on write and

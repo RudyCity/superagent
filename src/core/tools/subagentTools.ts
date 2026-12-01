@@ -508,8 +508,12 @@ export const invokeSubagentTool: Tool = {
         }
         if (resolvedTeamId) {
           teamStore = await import("../team/teamStore.js");
-          const team = teamStore.getTeam(resolvedTeamId);
-          if (!team) return `Error: team "${resolvedTeamId}" not found.`;
+          // Workspace-bound lookup: an explicit teamId from another workspace
+          // must fail here, before any join or claim touches that board.
+          const team = teamStore.getTeamForWorkspace(resolvedTeamId, workspace);
+          if (!team) {
+            return `Error: team "${resolvedTeamId}" not found for this workspace.`;
+          }
           if (team.status !== "open") return `Error: team "${resolvedTeamId}" is closed.`;
           teamStore.joinTeam(resolvedTeamId, { agentId: subagentId, typeName, role });
           activeTeamId = resolvedTeamId;
@@ -521,7 +525,7 @@ export const invokeSubagentTool: Tool = {
               return `Error: cannot claim task "${requestedTask}" for this subagent (${claim.reason}${claim.assignee ? `, held by ${claim.assignee}` : ""}).`;
             }
           }
-          const refreshed = teamStore.getTeam(resolvedTeamId);
+          const refreshed = teamStore.getTeamForWorkspace(resolvedTeamId, workspace);
           if (refreshed) {
             teamContextBlock = teamCtx.buildTeamSnapshot(refreshed, subagentId, requestedTask);
           }

@@ -227,7 +227,7 @@ describe("team tool wiring", () => {
     expect(listB).not.toContain(boardA);
   });
 
-  it("still honours an explicit teamId over the workspace-resolved board", async () => {
+  it("rejects an explicit teamId that belongs to another workspace", async () => {
     const boardA = createdTeamId(
       await asAgent({ agentId: "lead-a", tier: "single", workingDirectory: WS_A }, () =>
         teamCreateTool.execute({ objective: "Alpha goal" }, process.cwd())
@@ -239,12 +239,20 @@ describe("team tool wiring", () => {
       )
     );
 
-    // Explicit ids are explicit lookups: workspace A may open board B by id.
-    const explicit = await asAgent({ agentId: "lead-a", tier: "single", workingDirectory: WS_A }, () =>
+    // Knowing another workspace's id is not permission to read it: the board
+    // lookup is workspace-bound, so a foreign id is reported as not found.
+    const foreign = await asAgent({ agentId: "lead-a", tier: "single", workingDirectory: WS_A }, () =>
       teamStatusTool.execute({ teamId: boardB }, process.cwd())
     );
-    expect(explicit).toContain(`Team ${boardB}`);
-    expect(explicit).toContain("Beta goal");
+    expect(foreign).toMatch(/not found for this workspace/i);
+    expect(foreign).not.toContain("Beta goal");
+
+    // An explicit id from the caller's own workspace still works.
+    const own = await asAgent({ agentId: "lead-a", tier: "single", workingDirectory: WS_A }, () =>
+      teamStatusTool.execute({ teamId: boardA }, process.cwd())
+    );
+    expect(own).toContain(`Team ${boardA}`);
+    expect(own).toContain("Alpha goal");
 
     // Without the id the workspace still decides.
     const implicit = await asAgent({ agentId: "lead-a", tier: "single", workingDirectory: WS_A }, () =>

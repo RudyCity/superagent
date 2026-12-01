@@ -20,12 +20,14 @@
  * Workspace scoping: the caller's workspace is the one the MCP server already
  * resolved for this dispatch (`runWithMcpWorkspace`), never a client-supplied
  * argument. Reads resolve the default board with
- * `resolveActiveTeamId(args.teamId, workspace)` and `team_create` persists that
- * workspace on the new board, so a client defaults to its own workspace's
- * board instead of the newest board in the profile. Legacy boards without a
- * workspace (NULL) stay visible everywhere. An explicitly named `teamId` is
- * still honoured as given: the store exposes no per-team workspace enforcement,
- * so the adapter cannot reject a board id that belongs to another workspace.
+ * `resolveActiveTeamId(args.teamId, workspace)`, then validate the result with
+ * the store's workspace-bound lookup (`getTeamForWorkspace`), and `team_create`
+ * persists that workspace on the new board, so a client defaults to its own
+ * workspace's board instead of the newest board in the profile. Naming an
+ * explicit `teamId` is still an explicit lookup, but it can only reach a board
+ * of the dispatch workspace: a foreign board answers "not found for this
+ * workspace" without exposing its content. Legacy boards without a workspace
+ * (NULL) stay visible everywhere.
  */
 
 import crypto from "node:crypto";
@@ -41,6 +43,7 @@ import {
   getInboxCursor,
   getTask,
   getTeam,
+  getTeamForWorkspace,
   joinTeam,
   listEvents,
   releaseTask,
@@ -374,8 +377,17 @@ function resolveTeamForCall(
   if (!teamId) {
     return { error: "No open team. Create one with superagent_team_create(objective:'...') first." };
   }
-  const team = getTeam(teamId);
-  if (!team) return { error: `Team "${teamId}" not found.` };
+  const team = getTeamForWorkspace(teamId, options.workspace);
+  if (!team) {
+    // A board that belongs to another workspace is indistinguishable from a
+    // missing one on purpose: the response names the requested id, never the
+    // foreign board or its content.
+    return {
+      error: options.workspace
+        ? `Team "${teamId}" not found for this workspace.`
+        : `Team "${teamId}" not found.`,
+    };
+  }
   if (options.mutation && team.status !== "open") {
     return { error: `Team "${teamId}" is closed; board mutations are rejected.` };
   }

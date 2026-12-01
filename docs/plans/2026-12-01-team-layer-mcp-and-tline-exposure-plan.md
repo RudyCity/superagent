@@ -186,12 +186,17 @@ Actor identity: `mcp:<sha256(transport identity + stable connection key)>`; lead
 
 | # | Original deviation | Now |
 |---|---|---|
-| 1 | Workspace scoping not enforced | **Closed for implicit resolution.** The store gained a `workspace` column (+ idempotent `ALTER`, no backfill; legacy NULL stays visible), normalized at write and match (absolute path, trailing separator stripped, `COLLATE NOCASE` on Windows). Agent tools, subagent team context, MCP dispatch (`getMcpWorkspacePath()` inside `runWithMcpWorkspace`) and the T-Line route all resolve within their workspace. **Residual:** an explicit `teamId` from another workspace is still honoured — `getTeam(id)` has no per-team workspace check; closing it needs store-level enforcement. |
+| 1 | Workspace scoping not enforced | **Closed.** Store column + normalizer, and `getTeamForWorkspace(teamId, workspace?)` rejects a foreign explicit `teamId` (`undefined` → "not found for this workspace"); legacy `NULL` boards stay visible everywhere by design. Agent tools, subagent team context, MCP dispatch and the T-Line route all resolve through it. |
 | 2 | Safe-only owners cannot see the four read tools | **Closed.** The four safe team tools are in `R1_OWNER_TOOLS`; the four dangerous ones stay excluded. **Caveat:** an R1 owner with *zero* project grants still hits the pre-existing `[PROJECT_GRANT_MISSING]` default-deny, because `_inbox` advances a durable cursor and is not stateless metadata. The R1 test grants a project capability, which is the normal R1 state. |
 | 3 | Gateway does not eagerly advertise team tools | **Closed for the safe four.** They are in `MCP_GATEWAY_EAGER_CORE_TOOL_NAMES`; the dangerous four stay discoverable only through `superagent_tool_search`/`_execute`. |
 | 4 | Audit content code-read, not asserted | **Closed.** `tests/mcpTeamPolicy.test.ts` asserts the real JSONL sink: tool name + `teamId`/`taskId` present, a 4 000-char message body absent, `args` bounded < 600 bytes. |
-| 5 | HTTP/OAuth round-trip unproven | **Still open.** Team dispatch is exercised in-process with an injected OAuth identity; the stateless HTTP path is reasoned, not tested. |
+| 5 | HTTP/OAuth round-trip unproven | **Closed.** `tests/mcpTeamHttpRoundtrip.test.ts` starts the real transport on `127.0.0.1:0`, drives independent stateless POSTs with a production bearer token, and proves actor stability *behaviourally*: create records `createdBy = mcp:<16 hex>`, a later stateless request reads that board, and a lead-only `task add` succeeds — while a different token yields a different actor and a safe-only listener rejects `team_create`. Six consecutive green runs, no fixed port, no leaked listeners. |
 | 6 | Desktop panel missing | **Still open by design** — separate repo. |
+
+### Decision record
+
+Governance closed: **ADR-008** ("Team Coordination Layer: a shared goal and task board on the single-agent runtime") in `docs/wiki/07-adrs-and-decisions.md`, `Supersedes: None — explicitly does not supersede ADR-007`.
+
 
 
 ### T-Line track — shipped (server side)

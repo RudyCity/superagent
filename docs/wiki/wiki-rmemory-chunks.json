@@ -4,42 +4,42 @@
     "document": "00-index.md",
     "section": "Superagent Technical Architecture Wiki",
     "content": "Welcome to the comprehensive technical architecture wiki and developer documentation for **Superagent**.\n\nSuperagent is an interactive, terminal-based AI coding assistant featuring a terminal UI, real-time context token tracking, and a single-agent execution runtime that can spawn ephemeral subagents for atomic work. It bridges local development with desktop clients ([t-line](file:///d:/backup%20from%20pc%20asus/Documents%20Development/t-line)), remote browser automation, and an MCP server with separately authenticated remote Muse WebSocket coordination.\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.974Z"
+    "updatedAt": "2026-12-01T10:55:56.790Z"
   },
   {
     "id": "wiki-dba9f2885e6e28e3",
     "document": "00-index.md",
     "section": "Architecture Quick Map",
     "content": "```mermaid\ngraph TD\n    classDef core fill:#1e293b,stroke:#38bdf8,stroke-width:2px,color:#fff;\n    classDef tools fill:#0f172a,stroke:#818cf8,stroke-width:2px,color:#fff;\n    classDef sub fill:#111827,stroke:#34d399,stroke-width:2px,color:#fff;\n    classDef ext fill:#1f2937,stroke:#fbbf24,stroke-width:2px,color:#fff;\n\n    Client[\"💻 Terminal UI / t-line Client / Chrome Extension\"]:::ext\n\n    subgraph Runtime[\"Single-Agent Runtime\"]\n        AG[\"🤖 Superagent (Agent Loop & Dispatcher)\"]:::core\n        CM[\"🧠 Context Manager & Token Tracker\"]:::core\n        TOOLS[\"🧰 superagentToolset (shell, file, MCP tools)\"]:::tools\n        DB[(\"🗄️ SQLite History & FTS5\")]:::core\n    end\n\n    subgraph Ephemeral[\"Ephemeral Subagents (Spawned On Demand)\"]\n        SUB1[\"🔍 Researcher Agent\"]:::sub\n        SUB2[\"⚡ Coder Agent\"]:::sub\n        SUB3[\"🧪 Tester Agent\"]:::sub\n        SUB4[\"🌐 Chrome Remote Agent\"]:::sub\n    end\n\n    Client --> AG\n    AG --> CM\n    AG --> TOOLS\n    AG --> DB\n    TOOLS --> SUB1\n    TOOLS --> SUB2\n    TOOLS --> SUB3\n    TOOLS --> SUB4\n```\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.974Z"
+    "updatedAt": "2026-12-01T10:55:56.790Z"
   },
   {
     "id": "wiki-de32c8d0e04bf34a",
     "document": "00-index.md",
     "section": "Wiki Chapters",
-    "content": "| Chapter | File | Core Content |\n|---|---|---|\n| **00** | [00-index.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/00-index.md) | Table of contents, tech stack badges, system map, and key principles |\n| **01** | [01-architecture-overview.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/01-architecture-overview.md) | Single-agent runtime (+ ephemeral subagents), C4 context & container diagrams, execution loop, client bridge modes |\n| **02** | [02-domain-models-and-data.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/02-domain-models-and-data.md) | SQLite schema (`history.db`), `model-config.json` schema, context & token tracking models, state machines |\n| **03** | [03-api-and-contracts.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/03-api-and-contracts.md) | CLI commands, MCP tool schemas and permissions, independent multi-project routing (see [operations guide](../mcp/independent-projects.md)), Muse chat envelope contract, Team Coordination Layer MCP tools and T-Line team read model, Chrome WebSocket bridge, desktop bridge |\n| **04** | [04-features-and-workflows.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/04-features-and-workflows.md) | Single-agent execution and subagent delegation, context compaction, browser automation, Muse MCP readiness and two-way chat, Team Coordination Layer exposure |\n| **05** | [05-infrastructure-and-devops.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/05-infrastructure-and-devops.md) | Node/Bun runtime, TypeScript build pipeline, ~/.superagent-r/ storage layout, logging, error handling |\n| **06** | [06-developer-onboarding.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/06-developer-onboarding.md) | Setup instructions, development commands, testing guidelines, prompt authoring rules (Concepts A, B, C) |\n| **07** | [07-adrs-and-decisions.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/07-adrs-and-decisions.md) | Architecture Decision Records (ADRs), including the superseded 3-tier isolation design, SQLite transcripts, JSON config, and WebSockets |\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.974Z"
+    "content": "| Chapter | File | Core Content |\n|---|---|---|\n| **00** | [00-index.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/00-index.md) | Table of contents, tech stack badges, system map, and key principles |\n| **01** | [01-architecture-overview.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/01-architecture-overview.md) | Single-agent runtime (+ ephemeral subagents), C4 context & container diagrams, execution loop, client bridge modes |\n| **02** | [02-domain-models-and-data.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/02-domain-models-and-data.md) | SQLite schema (`history.db`), `model-config.json` schema, context & token tracking models, state machines |\n| **03** | [03-api-and-contracts.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/03-api-and-contracts.md) | CLI commands, MCP tool schemas and permissions, independent multi-project routing (see [operations guide](../mcp/independent-projects.md)), Muse chat envelope contract, Team Coordination Layer MCP tools and T-Line team read model, Chrome WebSocket bridge, desktop bridge |\n| **04** | [04-features-and-workflows.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/04-features-and-workflows.md) | Single-agent execution and subagent delegation, context compaction, browser automation, Muse MCP readiness and two-way chat, Team Coordination Layer exposure |\n| **05** | [05-infrastructure-and-devops.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/05-infrastructure-and-devops.md) | Node/Bun runtime, TypeScript build pipeline, ~/.superagent-r/ storage layout, logging, error handling |\n| **06** | [06-developer-onboarding.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/06-developer-onboarding.md) | Setup instructions, development commands, testing guidelines, prompt authoring rules (Concepts A, B, C) |\n| **07** | [07-adrs-and-decisions.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/07-adrs-and-decisions.md) | Architecture Decision Records (ADRs), including the superseded 3-tier isolation design, SQLite transcripts, JSON config, WebSockets, and the Team Coordination Layer (ADR-008) |\n\n---",
+    "updatedAt": "2026-12-01T10:55:56.790Z"
   },
   {
     "id": "wiki-2c529952e9e6df2f",
     "document": "00-index.md",
     "section": "Technology Stack",
     "content": "| Layer | Technology | Key Details |\n|---|---|---|\n| **Runtime & Execution** | Node.js (v20+ / v22+) & Bun | High-performance CLI runtime, TypeScript execution with `tsx` |\n| **Terminal UI Framework** | React 18 & Ink | Cyberpunk terminal styling, ANSI styling, interactive widgets |\n| **AI SDK & Model Providers** | Vercel AI SDK (`ai`), `@ai-sdk/*` | Multi-provider support: Anthropic Claude, Google Gemini, OpenAI, OpenRouter, DeepSeek, Ollama, Custom API |\n| **Tokenization & Context** | `tiktoken`, `@anthropic-ai/tokenizer` | Model-specific context window tracking, compaction strategies, semantic analysis |\n| **Storage & Persistence** | SQLite (`better-sqlite3` / raw SQL) | `~/.superagent-r/history.db` single source of truth, FTS5 full-text transcript search |\n| **Configuration** | JSON-only (`model-config.json`) | Zero `process.env` pollution, profile switching, tiered model assignments |\n| **Process & Worktrees** | Execa & Git Worktrees | Explicit worktree operations via the `git_worktree` tool; CLI-Bridge delegate jobs use `<repo>/.worktrees/` |\n| **Remote Browser Bridge** | WebSocket (`ws`) | Port 9223 serverless bridge connecting CLI with Chrome extension |\n| **Testing** | Vitest | Unit, integration, and anti-regression testing suite in `tests/` |\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.974Z"
+    "updatedAt": "2026-12-01T10:55:56.790Z"
   },
   {
     "id": "wiki-8319ffb85c529f5e",
     "document": "00-index.md",
     "section": "Core Design Principles",
     "content": "1. **Single-Agent Runtime with Ephemeral Delegation**: One primary agent owns the session loop, context window, and file edits; ephemeral subagents perform atomic research, coding, review, and testing tasks and report back to it. There is no separate orchestration tier and no per-agent worktree lifecycle.\n2. **Zero `process.env` Dependency**: All configurations, API keys, presets, and model assignments reside exclusively in `~/.superagent-r/model-config.json`.\n3. **SQLite Single Source of Truth**: Chat transcripts, messages, and session metadata are stored and searched in SQLite (`history.db`) with FTS5. The historical `.json` files are 0-byte structural identifiers.\n4. **Dynamic Context Engine**: Active token tracking prevents context window overflows through predictive summarization, pinning preservation, and semantic pruning.\n5. **English-Only Standard**: All user-facing text, UI labels, log entries, comments, documentation, and prompt strings are strictly written in English.",
-    "updatedAt": "2026-12-01T10:13:22.974Z"
+    "updatedAt": "2026-12-01T10:55:56.790Z"
   },
   {
-    "id": "wiki-b1cd14787a7c48a7",
+    "id": "wiki-100bcde455dfd4a3",
     "document": "00-index.md",
-    "section": "🕒 Last Sync Event: 2026-12-01 10:13:22 UTC (Multi-Workspace: superagent, t-line)",
-    "content": "| Modified Source File | Impacted Wiki Section | Change Trigger |\n|:---|:---|:---|\n| `package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |\n| `src/core/mcp/mcpSafeOwnerPolicy.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |\n| `src/core/mcp/mcpToolGateway.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |\n| `src/core/mcp/tools/teamMcpTools.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |\n<!-- RECENT_SYNC_LOG_END -->",
-    "updatedAt": "2026-12-01T10:13:22.974Z"
+    "section": "🕒 Last Sync Event: 2026-12-01 10:55:56 UTC (Multi-Workspace: superagent, t-line)",
+    "content": "| Modified Source File | Impacted Wiki Section | Change Trigger |\n|:---|:---|:---|\n| `package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |\n| `src/core/mcp/tools/teamMcpTools.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |\n<!-- RECENT_SYNC_LOG_END -->",
+    "updatedAt": "2026-12-01T10:55:56.790Z"
   },
   {
     "id": "wiki-934cfa8c536b5616",
@@ -172,182 +172,182 @@
     "document": "03-api-and-contracts.md",
     "section": "03. API & External Contracts",
     "content": "This document catalogs all user interfaces, CLI commands, tool interfaces, WebSocket bridge contracts, and external client integrations.\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-dec14fba4dff5dad",
     "document": "03-api-and-contracts.md",
     "section": "Desktop Live Tray management (1.14.99)",
     "content": "Desktop Live is a session-management console in SuperAgent Tray for native OS windows, managed Chrome CDP tabs, and CDP Delegate tabs. Each entry has a verified exact handle and a scoped stop/takeover action that never closes the host application or browser tab. Authenticated agents use the owner-token-bound `superagent_desktop_ui` `live_inventory` and `live_stop` commands.\n\nNative Tray uses allowlisted IPC to a Core local Bearer endpoint that rejects forwarded connections. The **separately enabled remote Tray management-only gateway** binds loopback on a dedicated origin and requires a separate hashed scrypt password, short-lived Secure/HttpOnly cookie and CSRF for mutations. It provides only inventory/stop/logout; **no** screenshot, frame, live video, VNC, input, Chrome debugger, native Tauri IPC, or Core bearer travels through the gateway. Password rotation closes the gateway and revokes existing sessions. Named mode uses an operator-controlled hostname; Quick mode launches a separate, explicitly approved cloudflared child and presents its temporary `*.trycloudflare.com` URL. Neither mode touches MCP ingress or exposes screen frames. External reachability is independently verified before deployment claims.\n\nSee [Desktop Live security contract](../guides/desktop-live-private-viewer-ui.md).",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-9bd1791ef205fe23",
     "document": "03-api-and-contracts.md",
     "section": "Python MCP Client (external integration)",
     "content": "An installable Python 3.11+ client and local stdio bridge lives at [`integrations/python-mcp-client/`](../../integrations/python-mcp-client/README.md). It consumes an existing SuperAgent Streamable HTTP `/mcp` endpoint and exposes dynamically authorized tools, resources, and prompts through stdio for compatible host applications. OAuth PKCE and static Bearer credentials are supported; the bridge does not own or restart Core/MCP services. The endpoint URL, authorization scope and optional Bearer token are supplied by the client environment, separate from SuperAgent model configuration.\n\nBoth `superagent mcp tunnel start` and `/mcp tunnel start`, plus their `tunnel status` views, display the Python MCP package GitHub source URL and one-shot Git installation command separately from the live MCP endpoint URL, PowerShell OAuth login and stdio bridge instructions. The GitHub installation URL resolves the canonical `main` branch package in `integrations/python-mcp-client/` via a Git subdirectory selector, while the separate login command resolves the local packaged client when the SuperAgent checkout includes it. A private OpenAI tunnel ID is never treated as an HTTPS MCP endpoint; fallback URLs are loopback-only. Bootstrap and Bearer secrets are not embedded in the generated one-shot command.",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-8b4e7d461655573c",
     "document": "03-api-and-contracts.md",
     "section": "Launch in Server Bridge Mode for Desktop Client (t-line)",
     "content": "superagent --server 3000 --client-mode tline\n```\n\n| Flag | Type | Description | Default |\n|---|---|---|---|\n| `--server [port]` | number | Starts Superagent as an IPC/WebSocket server | `3000` |\n| `--client-mode [mode]` | string | External client adapter (`tline` \\| `chrome-extension`) | none |\n| `--version` / `-v` | boolean | Displays current version | - |\n| `--help` / `-h` | boolean | Displays command-line help | - |\n\n`--multi` and the `SUPERAGENT_MULTI` environment variable no longer exist. Single-agent execution is the only mode, so there is no launch switch for it; the preset CLI still accepts `--single` to target the single-agent preset (`superagent preset use <name> --single`, `superagent preset show <name> --single`).\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-7804f96d4f871e73",
     "document": "03-api-and-contracts.md",
     "section": "2. Interactive Slash Commands",
     "content": "Superagent features built-in terminal wizard commands:\n\n| Slash Command | Handler | Description |\n|---|---|---|\n| `/login` | `src/core/config/providers.ts` | Multi-provider credential wizard (add/switch Anthropic, Google, OpenAI, OpenRouter, Ollama) |\n| `/model` | `src/core/config/providers.ts` | Configure presets, the primary-agent model, and subagent model assignments |\n| `/settings` | `src/core/config/jsonConfig.ts` | Adjust concurrency, streaming, max iterations, and token thresholds |\n| `/clear` | `src/cli.tsx` | Reset session context window while preserving SQLite history |\n| `/compact` | `src/core/context/ContextManager.ts` | Manually trigger LLM-driven context summarization and pruning |\n| `/history` | `src/core/storage/historyDb.ts` | Search previous conversation transcripts using SQLite FTS5 |\n| `/terminal [preset]` | `src/core/tools/systemTools.ts` | Run or initialize terminal automation presets |\n| `/yolo [on\\|off\\|status]` | `src/core/commands/coreCommands.ts` | Toggle scoped YOLO mode (auto-approve actions within project & 1 parent level above) |\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-585d37932ee63bc3",
     "document": "03-api-and-contracts.md",
     "section": "3. Toolset Contracts",
     "content": "Tools are defined in `src/core/tools/` and mapped to the primary agent and subagent roles in `src/core/tools/toolsets.ts`:",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-fd581742d6ec0788",
     "document": "03-api-and-contracts.md",
     "section": "Primary Agent Toolset (`superagentToolset`)",
     "content": "The single execution mode runs the primary agent with `superagentToolset`. Beyond shell, file, search, browser, and MCP tools, it exposes subagent lifecycle tools and explicit worktree operations:\n\n| Tool Name | Parameters | Description |\n|---|---|---|\n| `invoke_subagent` | `{ typeName: string, role: string, prompt: string, wait?: boolean, mode?: 'inline' \\| 'background', timeoutMs?: number, inheritContext?: boolean, fileScope?: string[], toolset?: string, enableWriteTools?: boolean }` | Spawns an ephemeral subagent instance; with `wait: true` or `mode: 'inline'` it returns the subagent's final report. |\n| `define_subagent` | `{ name: string, description: string, systemPrompt: string, toolset?: string, baseType?: string, enableWriteTools?: boolean }` | Defines a reusable subagent type with its own prompt and toolset category. |\n| `send_message` | `{ recipientId: string, message: string, wait?: boolean }` | Sends a follow-up instruction to an active subagent and optionally waits for its report. |\n| `manage_subagents` | `{ action: 'list' \\| 'status' \\| 'logs' \\| 'report' \\| 'violations' \\| 'kill' \\| 'kill_all', conversationIds?: string[] }` | Lists subagent types and instances, reads status/logs/reports, or terminates subagents. |\n| `git_worktree` | `{ action: 'list' \\| 'add' \\| 'remove' \\| 'prune', path?: string, branch?: string, force?: boolean }` | Manages explicit Git worktrees for optional isolation; worktrees are no longer provisioned automatically per agent. |",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-243107ce0c21e845",
     "document": "03-api-and-contracts.md",
     "section": "File, Shell & Search Tools",
     "content": "The primary agent and the subagents that are granted write access share the canonical file and shell tool contracts:\n\n| Tool Name | Description |\n|---|---|\n| `read` | Reads text or code file contents, with an optional line range. |\n| `write` / `write_to_file` | Creates or overwrites files in the workspace. |\n| `edit` / `replace_file_content` | Performs surgical single-block replacements. |\n| `multi_replace_file_content` | Applies multiple block replacements in one call. |\n| `apply_patch` | Applies unified diff patches. |\n| `glob` / `grep` | Finds files by pattern and searches file contents. |\n| `run_command` / `bash` | Executes shell commands through `execa` in the session working directory. |",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-9d62a413974e69c1",
     "document": "03-api-and-contracts.md",
     "section": "Subagent Toolsets (`subagentToolsets`)",
     "content": "Subagents receive only the tools scoped to their type:\n\n| Subagent type | Focus |\n|---|---|\n| `researcher` | Read-only codebase exploration and reporting. |\n| `coder` | File writing, patching, and command execution. |\n| `reviewer` | Code review and verification reads. |\n| `software-tester` | Test execution and failure triage. |\n| `security-engineer` | Security-focused review. |\n| `chrome-agent` | Chrome/browser control; browser automation is isolated to this type. |",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-04c82208d54654a8",
     "document": "03-api-and-contracts.md",
     "section": "Progressive Tool Schema Discovery",
     "content": "The primary agent and its subagents use progressive schema exposure. The authorized tool catalog remains complete inside the Agent, but the model initially receives only the canonical `list_tools` and `describe_tool` schemas.\n\n- `list_tools` searches the current Agent's authorized catalog and returns concise names/descriptions. Listing a tool does not expose its argument schema.\n- `describe_tool` returns full schemas only for names in that authorized catalog. Successfully described schemas are added to that Agent's model-visible set on the next model request.\n- Discovered schemas remain available through the recognized continuation of the current task. An independent top-level task, mode switch, changed catalog fingerprint, or Agent disposal clears discovery state.\n- The primary agent uses this behavior. Specialized Subagents retain their existing full, role-specific toolsets.\n- Discovery is not authorization. The model-visible schema list is separate from the full execution catalog, and `ToolExecutor`/permission checks remain the authority for tool execution.\n- Native tool calling and prompt/XML-based tool calling use the same model-visible schema projection. Runtime capability notices are derived from the authorized catalog so undiscovered shell/write/network tools are not incorrectly reported as disabled.\n- `get_tools` and `describe_tools` are compatibility aliases resolved by the runtime. Model calls must use the canonical schema names actually advertised: `list_tools` and `describe_tool`.\n\nProgressive discovery keeps the first request small: only the two discovery schemas are serialized instead of the full tool catalog. Any token figure for the full catalog is a serialized-schema estimate, not provider-billed usage, and runtime eligibility filters can lower the active tool counts. Historical measurements and implementation scope: `docs/plans/2026-10-14-dynamic-tool-discovery-single-multi-plan.md`.\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-a0500332b8eb3ed9",
     "document": "03-api-and-contracts.md",
     "section": "4. MCP Independent Multi-Project Routing",
     "content": "The MCP gateway can select registered local projects and standalone SSH projects by stable project ID. Workspace Chains are optional and remain reserved for workflows that coordinate multiple nodes.\n\n- Use project registry tools to list, inspect, register, update, and remove project metadata.\n- Pass projectId to supported workspace-scoped operations to route a single tool call; a per-call target does not change the session default.\n- Access grants are bound to the authenticated MCP identity and separated into read, write, execute, Git, worktree, planning, and chain capabilities. Project registry mutations and grant creation require locally enabled Full YOLO; registration does not imply access.\n- Standalone SSH uses a separate connection per registered project and supports workspace inspection, exec, batched file reads/writes, listing/search, and Git. Unsupported operations fail closed instead of falling back to local files.\n- The SSH project root guards supported file operations but does not sandbox shell commands. Execute capability runs with the SSH account's OS privileges. MCP SSH does not prompt interactively for passwords.\n\nSee [Independent MCP Projects](../mcp/independent-projects.md) for tool examples, access setup, routing rules, and security limitations.\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-7bcc798eefa9ecb7",
     "document": "03-api-and-contracts.md",
     "section": "5. Remote Chrome WebSocket Bridge API (Port 9223)",
     "content": "Superagent incorporates a serverless WebSocket server (`src/core/tools/remoteChromeBridge.ts`) listening on `ws://127.0.0.1:9223`. Lightweight Chrome extensions connect to this bridge to execute automated browser tasks.",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-e351f822eab18e8c",
     "document": "03-api-and-contracts.md",
     "section": "Message Envelope Specification",
     "content": "All WebSocket frames follow a JSON-RPC 2.0 styled contract:\n\n```typescript\ninterface ChromeBridgeRequest {\n  id: string;             // Unique message UUID\n  action: ChromeAction;   // Action verb\n  params: Record<string, any>;\n}\n\ninterface ChromeBridgeResponse {\n  id: string;\n  success: boolean;\n  data?: any;\n  error?: string;\n}\n```",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-eaaf03b052b29868",
     "document": "03-api-and-contracts.md",
     "section": "Supported Actions",
     "content": "| Action | Parameters | Response Payload | Description |\n|---|---|---|---|\n| `get_tabs` | `{}` | `{ tabs: Array<{ id: number, url: string, title: string }> }` | Lists all active browser tabs. |\n| `navigate` | `{ tabId: number, url: string }` | `{ status: 'loaded', url: string }` | Navigates a tab to target URL. |\n| `get_dom` | `{ tabId: number, selector?: string }` | `{ html: string, text: string }` | Extracts serialized DOM or text content. |\n| `click` | `{ tabId: number, selector: string }` | `{ clicked: true }` | Dispatches native click event to DOM element. |\n| `type` | `{ tabId: number, selector: string, text: string }` | `{ typed: true }` | Fills input field with text value. |\n| `screenshot` | `{ tabId: number, format?: 'png' \\| 'jpeg' }` | `{ base64Image: string }` | Captures viewport screenshot. |\n| `evaluate_js` | `{ tabId: number, script: string }` | `{ result: any }` | Evaluates arbitrary JavaScript in tab context. |\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-d1caee2fe9325d43",
     "document": "03-api-and-contracts.md",
     "section": "5. Desktop Bridge Protocol (`t-line`)",
     "content": "When Superagent is launched with `--server 3000 --client-mode tline`, it exposes HTTP endpoints and WebSocket streams for the desktop application:\n\n- **`POST /api/chat`**: Dispatches a new user turn to the active session.\n- **`GET /api/stream`**: Server-Sent Events (SSE) or WebSocket streaming LLM token chunks and tool status updates.\n- **`GET /api/history`**: Retrieves session transcripts from SQLite.\n- **`POST /api/models`**: Updates provider configurations and active presets in `model-config.json`.",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-a1754a0da8af3ed4",
     "document": "03-api-and-contracts.md",
     "section": "6. MCP HTTP Tools & Muse Direct Chat Contract",
     "content": "Superagent exposes MCP over Streamable HTTP. This endpoint is distinct from the Muse WebSocket tunnel: an MCP client calls a registered Superagent tool, while Superagent uses its active authenticated Muse WebSocket watcher to relay direct chat.",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-3f64676cf2aef73b",
     "document": "03-api-and-contracts.md",
     "section": "Remote-agent tool catalog",
     "content": "| Tool | Classification | Contract |\n|---|---|---|\n| `superagent_muse_chat_status` | Safe, read-only | Optional `port`; returns watcher state, transport type, connection state, `canChat`, and a readiness reason when unavailable. It does not send a message. |\n| `superagent_muse_chat` | Dangerous, opt-in | Required `text` (max 12,000 characters), optional `port`, optional `timeoutMs` (1,000-120,000; default 30,000). Returns only after a correlated Muse reply. |\n| `superagent_telegram_send_to_muse` | Dangerous, opt-in | Required `text`. Reports Telegram acceptance only, not that Muse processed or answered the message. |\n| `superagent_muse_tunnel_start` | Dangerous, opt-in | Optional `port`; starts the verified Muse WebSocket watcher and tunnel without exposing the WebSocket token. |\n| `superagent_muse_tunnel_restart` | Dangerous, opt-in | Optional `port`; restarts only the verified Muse tunnel, never the MCP HTTP server. |\n\nThe MCP tool registry and its permission classifications are the source of truth. Disabled tools are filtered from discovery independently of dangerous-tool opt-in. Tool counts must be derived from the list of tools actually exposed to the selected client, not maintained as numeric constants.",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-185a38b2d2e8e987",
     "document": "03-api-and-contracts.md",
     "section": "Correlated chat envelope",
     "content": "Direct chat uses the existing chat envelope with two correlation fields:\n\n```typescript\ninterface ChatEnvelope {\n  v: 1;\n  kind: \"chat\";\n  id?: string;        // Unique ID for this outgoing or response message\n  reply_to?: string;  // Request ID being answered\n  text: string;\n}\n```\n\nThe request receives a unique ID. Muse must respond with a new unique `id` and `reply_to` equal to the request ID. The watcher resolves only the matching pending request. Timeout, send failure, or WebSocket disconnect returns an error; it must not be reported as a successful conversation. Chat requests are not task execution requests; use the existing task envelope workflow when asking Muse to perform project work.\n\nSee [Muse MCP workflow examples](../mcp/muse-chat-workflows.md) for readiness checks, tunnel management, Telegram delivery, and direct chat examples.\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-f6a23801a257da99",
     "document": "03-api-and-contracts.md",
     "section": "7. MCP Session Prompt Contract (Tray)",
     "content": "`GET` / `POST /api/desktop/mcp-agent-prompt` is a loopback-only, Core-authenticated Tray route. It stores one operator prompt per profile in `<config>/mcp-agent-prompt.json` (mode `0600`, 6000-character cap, control characters stripped, newest-first change history of the last 10 saves) and reports which running owners were reloaded.\n\n- The saved text is appended to the canonical initialize instructions by `composeMcpSessionInstructions`, so an MCP client receives it at the start of every session. An explicit `McpServerOptions.instructions` value still replaces the whole string for that call site.\n- `POST` reconfigures each verified reloadable managed owner with its existing tool mode and exposure, which closes its sessions. Busy, non-reloadable or unverifiable owners are returned in `skipped` and are never force-restarted.\n- `POST /api/desktop/mcp-agent-prompt/preview` composes a candidate draft with the canonical protocol and returns `effective` plus lengths; it never persists or reloads anything.\n- `history[]` keeps the full text of the last 10 saved versions, newest first, so the Tray can restore a version into the editor or diff it against the current draft. Restoring only fills the editor; nothing is applied to clients until an explicit save.\n- The Tray labels the version equal to the active prompt as `current` (restore disabled for it), lets the operator diff against either the draft or the active saved prompt, and exports the active prompt plus all retained versions as Markdown.\n- The prompt is guidance only. OAuth scopes, Security Approval grants, project grants and host file rules remain independent authorization gates.\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-324227374f2829b2",
     "document": "03-api-and-contracts.md",
     "section": "8. Team Coordination Layer Contracts (MCP + T-Line)",
     "content": "The Team Coordination Layer (TCL) is a durable shared goal plus a claimable task board. Its write path is the agent's `team_*` tools or the MCP tools below; its desktop read path is one T-Line endpoint. `src/core/team/teamStore.ts` stays the single source of truth for claims, leases, dependencies, revisions and event cursors — both exposures are adapters over it and add no new board semantics.",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-246f2de154cfabf3",
     "document": "03-api-and-contracts.md",
     "section": "8.1 MCP team tools",
     "content": "Eight tools live in `src/core/mcp/tools/teamMcpTools.ts` and are classified by `TEAM_MCP_TOOL_CLASSIFICATIONS`, which `mcpToolPolicy` merges into the global MCP classification.\n\n| Tool | Class | Purpose | Key arguments |\n|---|---|---|---|\n| `superagent_team_status` | safe | Read the board: goal, members, task rows, per-status counts, and leases reclaimed by this call. | `teamId?`; `detail` = `summary`, `board` (default) or `full` |\n| `superagent_team_inbox` | safe | Read board events after the caller's stored cursor and advance that cursor. Non-blocking. | `teamId?`; `since?`; `max?` (1–200, default 50); `all?` |\n| `superagent_team_goal_get` | safe | Read the single shared goal: objective, acceptance, non-goals, constraints, revision. | `teamId?` |\n| `superagent_team_task_list` | safe | List task rows with status, assignee, dependencies, file scope, acceptance, evidence, blockers, revision. | `teamId?`; `status?` |\n| `superagent_team_create` | dangerous | Create a team with one goal and an empty board; the caller joins as its lead. | `objective` (required); `acceptance?`; `nonGoals?`; `constraints?` |\n| `superagent_team_task` | dangerous | Board operations: `add`, `add_bulk`, `claim`, `update`, `release`, `remove`, `list`. | `action` (required); `teamId?`; `taskId?`; `title?`; `description?`; `tasks?`; `status?`; `evidence?`; `addEvidence?`; `blockers?`; `addBlockers?`; `dependsOn?`; `fileScope?`; `acceptance?`; `expectedRevision?` |\n| `superagent_team_message` | dangerous | Post a note, blocker, handoff or question to the board log; joins the caller when needed. | `message` (required, at most 500 characters); `teamId?`; `to?`; `kind?` |\n| `superagent_team_close` | dangerous | Close the board; `completed` requires every task to be done or cancelled. | `teamId?`; `outcome` = `completed` (default) or `aborted` |\n\n- **No goal amendment exists.** `superagent_team_goal_amend` is not defined. The goal is read-only over MCP in this version; rewrites remain a local agent action behind the lead gate until an operator-approval path exists.\n- **The existing gates apply unchanged.** The four `safe` tools need read scope. The four `dangerous` tools need the owner's `--allow-dangerous` opt-in **and** write scope; an explicit `allowedTools` allowlist is a hard ceiling that `--allow-dangerous` never widens. A safe-only owner (`lockSafeTools`) does not see the team tools at all.\n- **Flag first, store second.** With `teamCoordination` off, every tool fails closed before any store lookup.\n- **Actor identity.** A team MCP call acts as `mcp:<hash>`: `resolveTeamMcpActor` hashes the verified transport identity (mode plus OAuth subject or credential hash) together with the stable per-session key into a 16-hex-character id. The actor recorded in `team.createdBy` is the lead; every other client is a worker. The actor never comes from `agentLocalStorage` or chat YOLO.\n- **Lead versus worker.** Only the lead (`team.createdBy` equals the caller's actor) may `add`/`add_bulk` or `remove` tasks and close the team. Workers claim, update their own task, release it, and post messages; updating someone else's task is rejected as forbidden.\n- **Board semantics are the store's.** Claim is one conditional `BEGIN IMMEDIATE` update: a lost race returns the winner's assignee as an error, never a second assignment. A claim writes a lease (default 10 minutes, clamped between 30 seconds and the configured maximum) that expired-lease sweeps return to `pending`. Unfinished `dependsOn` entries block a claim. `expectedRevision` is an optimistic-concurrency guard and a mismatch is a conflict. `status` = `done` requires at least one evidence entry. Mutations are rejected once the team is closed.\n- **The MCP path is not workspace-scoped yet.** A team MCP call resolves the board without a workspace key, so it cannot reject a `teamId` that belongs to another workspace; only the T-Line route below constrains which team it reads. Per-workspace boards need the workspace dimension in the store plus the adapters wiring it through.",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-a714c531d45140dd",
     "document": "03-api-and-contracts.md",
     "section": "8.2 T-Line read model: `GET /api/team/state`",
     "content": "The route is read-only and reuses the existing T-Line inspection gate (`resolveWorkspacePath` + `resolveSession`, both validated against trusted roots). It introduces no new auth scheme, and v1 has no mutation endpoint: writes stay in the agent tools or MCP.\n\n| Condition | Result |\n|---|---|\n| Method other than `GET` | **405** `{ \"success\": false, \"error\": \"Read-only endpoint.\" }` |\n| No active session, `clientMode` is not `tline`, or the session workspace differs from the requested workspace | **403** fail closed |\n| `teamId` given but not the active team | **403** validated, not looked up |\n| `teamCoordination` off, no open team, or unreadable store | **200** with the empty payload, never 404 |\n| Otherwise | **200** compact snapshot with `Cache-Control: no-store` |\n\n`teamId` is *validated rather than looked up*: omitted means the newest open team and anything else fails closed, so a client cannot select an arbitrary board. An empty board is an empty payload (not an error), so an older desktop hides the panel instead of erroring.\n\n`TeamStatePayload` — `blockers` is a count, and `counts.claimed` folds `in_progress` in, matching `team_status`:\n\n```json\n{\n  \"team\": { \"id\": \"team-...\", \"status\": \"open\",\n            \"goal\": { \"objective\": \"...\", \"acceptance\": [\"...\"], \"revision\": 1 } },\n  \"members\": [{ \"agentId\": \"...\", \"role\": \"lead\", \"status\": \"active\", \"currentTaskId\": \"t1\" }],\n  \"tasks\": [{ \"id\": \"t1\", \"title\": \"...\", \"status\": \"claimed\", \"assignee\": \"...\",\n              \"leaseExpiresAt\": 1764600000000, \"dependsOn\": [], \"blockers\": 1 }],\n  \"counts\": { \"total\": 1, \"pending\": 0, \"claimed\": 1, \"done\": 0 }\n}\n```\n\n`team: null`, empty `members` and `tasks`, and zeroed `counts` form the empty board. `assignee`, `leaseExpiresAt` and `currentTaskId` are `null` when unset.",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-ff8f61da96b24ac3",
     "document": "03-api-and-contracts.md",
     "section": "8.3 `team_state` capability",
     "content": "`TLINE_HTTP_ACTIONS` declares `{ id: \"team_state\", method: \"GET\", path: \"/api/team/state\", access: \"read\" }`, appended after the existing entries. It is an additive read action, so `TLINE_CAPABILITY_CONTRACT_VERSION` stays **1**: a desktop that does not know the id ignores it and keeps the panel hidden, and no existing action changes shape. `buildTlineCapabilityManifest` emits it in `httpActions`.",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-30c15701c31c6ccd",
     "document": "03-api-and-contracts.md",
     "section": "8.4 Task-runtime boundary",
     "content": "A T-Line task runs as a worker, never as the lead. `TASK_RUNTIME_TEAM_TOOL_NAMES` therefore holds exactly five names — `team_task`, `team_status`, `team_message`, `team_inbox`, `team_leave` — offered only in the `coding` domain and only while `teamCoordination` is on (`taskRuntimeTeamToolNames`). `filterTaskRuntimeTools` applies that same union to the model-facing catalog and the executor allowlist, so the two cannot drift. `team_create`, `team_close` and `team_goal` are absent: a task cannot create, close, or read/rewrite the shared goal.\n\n---",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-856e249eb22d74e0",
     "document": "03-api-and-contracts.md",
     "section": "🌐 Superagent (Interactive Terminal AI Coding Assistant)",
     "content": "| Method | Endpoint Route | Auth Guard | Description | Source File |\n|:---|:---|:---|:---|:---|",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-e3a259821a8f117b",
     "document": "03-api-and-contracts.md",
     "section": "🌐 t-line (Desktop Client for Superagent)",
     "content": "| Method | Endpoint Route | Auth Guard | Description | Source File |\n|:---|:---|:---|:---|:---|\n\n<!-- API_CATALOG_END -->",
-    "updatedAt": "2026-12-01T10:13:22.961Z"
+    "updatedAt": "2026-12-01T10:55:56.775Z"
   },
   {
     "id": "wiki-d26f5281ae3adce9",
@@ -669,224 +669,266 @@
     "document": "07-adrs-and-decisions.md",
     "section": "07. Architecture Decision Records (ADRs)",
     "content": "This document records the foundational architectural decisions made in Superagent following the MADR (Markdown Architecture Decision Record) standard.\n\n---",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-32be2dde52f672f1",
     "document": "07-adrs-and-decisions.md",
     "section": "ADR-001: 3-Tier Multi-Agent Hierarchy & Git Worktree Isolation",
     "content": "- **Status**: Superseded on 2026-11-30 by ADR-007\n- **Date**: 2026-03-01\n- **Deciders**: Architecture Core Team\n- **Superseded because**: the 3-tier hierarchy and its per-Superagent worktree lifecycle were hard-retired in favour of one single-agent mode with ephemeral subagents. See [the 2026-11-30 retirement record](../archive/2026-11-30-multi-3tier-retirement.md).\n\n> Historical record: the decision below was implemented and later superseded. Do not use it as current guidance.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-47ee9ec9f48691ef",
     "document": "07-adrs-and-decisions.md",
     "section": "Context & Problem Statement",
     "content": "Direct LLM multi-file modifications in a single workspace often lead to file contention, broken intermediate builds, lost changes during rollback, and context window bloat when attempting complex features with multiple parallel roles.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-abb8974768c51e4d",
     "document": "07-adrs-and-decisions.md",
     "section": "Decision",
     "content": "Implement a strict 3-tier hierarchy:\n1. **Master Agent (Tier 1)**: Acts as the high-level planner and orchestrator in the main repository. Prohibited from editing files directly.\n2. **Superagent (Tier 2)**: Allocated a dedicated Git worktree (`~/.superagent-r/worktrees/<name>`) and feature branch (`feature/<name>`) to build, run, and verify features in isolation.\n3. **Subagent (Tier 3)**: Ephemeral agents (`researcher`, `coder`, `reviewer`, `tester`) that execute atomic sub-tasks inside the parent Superagent's worktree.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-7a84869780aa56ee",
     "document": "07-adrs-and-decisions.md",
     "section": "Consequences",
     "content": "- **Positive**: Complete filesystem and git branch isolation between concurrent features. Zero risk of dirtying the main working tree.\n- **Positive**: Clean context boundaries per tier.\n- **Negative**: Requires Git 2.30+ worktree support on the host machine.\n\n---",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-c60be12e0ff2396d",
     "document": "07-adrs-and-decisions.md",
     "section": "ADR-002: SQLite as Single Source of Truth for Session Transcripts",
     "content": "- **Status**: Accepted & Implemented\n- **Date**: 2026-04-15\n- **Deciders**: Storage & Performance Team",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-d4bbcacbadd90add",
     "document": "07-adrs-and-decisions.md",
     "section": "Context & Problem Statement",
     "content": "Storing conversation transcripts as large JSON files causes excessive disk I/O on every turn, makes cross-session full-text search inefficient, and risks data corruption on abrupt process exits.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-759da3284ca72eb1",
     "document": "07-adrs-and-decisions.md",
     "section": "Decision",
     "content": "Migrate all chat transcripts, dialogue turns, tool calls, and execution metadata to SQLite (`~/.superagent-r/history.db`) with Write-Ahead Logging (WAL) and an FTS5 full-text search virtual table. Historical `.json` files are preserved as 0-byte markers solely for path resolution and artifact anchoring.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-7f7b6737a4b5af76",
     "document": "07-adrs-and-decisions.md",
     "section": "Consequences",
     "content": "- **Positive**: ACID compliance prevents corrupted transcripts.\n- **Positive**: Instant BM25 full-text search across millions of tokens via FTS5.\n- **Positive**: Sub-millisecond turn persistence and indexing.\n\n---",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-70ecc2f6158cf352",
     "document": "07-adrs-and-decisions.md",
     "section": "ADR-003: Zero `process.env` Dependency for Configuration",
     "content": "- **Status**: Accepted & Implemented\n- **Date**: 2026-05-10\n- **Deciders**: Security & Runtime Team",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-5d9dbd6d63985aef",
     "document": "07-adrs-and-decisions.md",
     "section": "Context & Problem Statement",
     "content": "Relying on `.env` files and `process.env` variables created severe issues with credential leakage, multi-provider collision, tier model overrides, and background subagent state desynchronization.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-9b916b674609f6b3",
     "document": "07-adrs-and-decisions.md",
     "section": "Decision",
     "content": "Completely eliminate `process.env` for all AI providers, API keys, presets, tier models, and system settings. Store all runtime configuration exclusively in `~/.superagent-r/model-config.json` accessed through typed helper functions in `src/core/config/jsonConfig.ts` and `src/core/config/providers.ts`.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-00d568c0c5705dd9",
     "document": "07-adrs-and-decisions.md",
     "section": "Consequences",
     "content": "- **Positive**: Clear multi-provider profiles with instant switching without restarting the process.\n- **Positive**: Per-tier model assignments (e.g. Master uses Sonnet, Subagents use Haiku or Flash).\n- **Positive**: Absolute security and isolation against accidental environment variable exposure.\n\n---",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-71de1528d8007282",
     "document": "07-adrs-and-decisions.md",
     "section": "ADR-004: Serverless WebSocket Bridge for Remote Chrome Control",
     "content": "- **Status**: Superseded for new installations; original backend retained for compatibility\n- **Date**: 2026-06-20\n- **Deciders**: Integrations Team\n\n**Historical decision superseded for new installations (11 November 2026):** the standalone Remote Chrome extension package referenced below was removed. Current supported paired browser automation uses `chrome-extension-delegate/` with an authenticated bridge on port 17341 and explicit CDP opt-in. The port 9223 backend is temporarily retained for legacy compatibility; this ADR records the original design, not current installation guidance.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-c004953b43aa9407",
     "document": "07-adrs-and-decisions.md",
     "section": "Context & Problem Statement",
     "content": "Automating browser tasks typically requires heavy Puppeteer or Playwright instances that consume gigabytes of RAM, cannot access existing user sessions/logins, and frequently encounter anti-bot bot-detection challenges.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-e189fdedd007d3d5",
     "document": "07-adrs-and-decisions.md",
     "section": "Decision",
     "content": "Implement a serverless WebSocket server (`src/core/tools/remoteChromeBridge.ts`) listening on `ws://127.0.0.1:9223`. Pair this with a lightweight Manifest V3 Chrome extension (`chrome-extension-remote/`) that developers install in their normal Chrome browser profile.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-c498d6c656af7671",
     "document": "07-adrs-and-decisions.md",
     "section": "Consequences",
     "content": "- **Positive**: Zero overhead; connects directly to the developer's active browser profile with pre-authenticated sessions.\n- **Positive**: Fast DOM extraction, clicks, navigation, and screenshots without spawning headless processes.\n- **Negative**: Requires the developer to have Chrome open with the remote extension installed when running browser tasks.\n\n---",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-cc07933e1f77c11a",
     "document": "07-adrs-and-decisions.md",
     "section": "ADR-005: Pluggable Context Window Compaction Architecture",
     "content": "- **Status**: Accepted & Implemented\n- **Date**: 2026-07-12\n- **Deciders**: Context Engine Team",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-422de7ebff069753",
     "document": "07-adrs-and-decisions.md",
     "section": "Context & Problem Statement",
     "content": "Long-running multi-agent coding sessions easily exceed 128k/200k token context limits. Uncontrolled truncation causes catastrophic loss of original user constraints and architectural plans.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-a57637667d706351",
     "document": "07-adrs-and-decisions.md",
     "section": "Decision",
     "content": "Build a centralized `ContextManager` with pluggable strategies:\n1. **`PinningStrategy`**: Automatically detects and locks crucial architectural requirements and pinned items (`is_pinned = 1`).\n2. **`SummarizationStrategy`**: Prompts the LLM (or uses heuristic fallback) to create structured semantic checkpoints for completed milestones.\n3. **`PruningStrategy`**: Selectively strips large obsolete tool outputs while retaining summaries.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-54cfeee49d775da9",
     "document": "07-adrs-and-decisions.md",
     "section": "Consequences",
     "content": "- **Positive**: Sessions can run indefinitely without hitting context limits or losing core instructions.\n- **Positive**: Real-time token tracking calibrated to specific model tokenizers via `tiktoken`.\n\n---",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-26baf57ebb09d181",
     "document": "07-adrs-and-decisions.md",
     "section": "ADR-006: MCP Tunnel Dual Auth Modes for ChatGPT Compatibility",
     "content": "- **Status**: Accepted & Implemented (v1.7.0)\n- **Date**: 2026-10-06\n- **Deciders**: Integrations Team",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-b4cde9a855975cd6",
     "document": "07-adrs-and-decisions.md",
     "section": "Context & Problem Statement",
     "content": "The /muse tunnel start --mcp command exposes a Streamable HTTP MCP server through a public Cloudflare quick tunnel with a single static Bearer token. This works for generic MCP clients but is incompatible with ChatGPT remote MCP requirements: OAuth 2.1 authorization-code plus PKCE, protected-resource discovery, per-session lifecycle, and approval-gated tool access. Changing the default auth behavior would break existing static-Bearer clients.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-86505d1fe8469492",
     "document": "07-adrs-and-decisions.md",
     "section": "Decision",
     "content": "Support two explicit authentication modes on the MCP tunnel:\n\n1. **static-bearer** (default): existing behavior preserved - one transient Bearer token, constant-time comparison, safe-tool allowlist. Backward compatibility is guaranteed; no silent behavior change.\n2. **oauth**: OAuth 2.1 authorization-code plus PKCE flow for ChatGPT. Exposes public discovery endpoints:\n   - GET /.well-known/oauth-protected-resource (protected-resource metadata)\n   - GET /.well-known/oauth-authorization-server (authorization-server metadata)\n   - Owner-consent authorization endpoint plus token endpoint (code exchange, refresh rotation).\n   - Unauthenticated /mcp requests receive a standards-shaped WWW-Authenticate: Bearer challenge pointing at the protected-resource metadata URL.\n\n/mcp remains the canonical MCP endpoint in both modes. OAuth metadata endpoints are public discovery endpoints and never require the MCP access token.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-e4244300f2216683",
     "document": "07-adrs-and-decisions.md",
     "section": "Security Boundary",
     "content": "The Cloudflare tunnel URL is public. Authorization, session ownership, and tool authorization are enforced inside the MCP server - never by URL obscurity. The tunnel only provides transport.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-8bd10b20e0ed39f5",
     "document": "07-adrs-and-decisions.md",
     "section": "ChatGPT Acceptance Target",
     "content": "- OAuth 2.1 authorization-code plus PKCE (S256) completes end-to-end.\n- Protected-resource and authorization-server metadata are discoverable.\n- WWW-Authenticate challenges are returned for unauthenticated requests.\n- Per-session transport isolation; reconnect with the same mcp-session-id works.\n- Safe tools callable after approval; dangerous tools remain opt-in and gated.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-97ab899680b2085d",
     "document": "07-adrs-and-decisions.md",
     "section": "Consequences",
     "content": "- **Positive**: Generic MCP clients keep working unchanged (static-bearer default).\n- **Positive**: ChatGPT can connect via standards-compliant OAuth without custom client work.\n- **Negative**: OAuth mode adds operational surface (consent page, token lifecycle, session registry).\n- **Negative**: Two auth paths must be maintained and tested; dangerous tools require OAuth mode for ChatGPT write access.\n\n---",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-cd8e4ab018471e82",
     "document": "07-adrs-and-decisions.md",
     "section": "ADR-007: Retire the 3-Tier Multi-Agent Orchestration",
     "content": "- **Status**: Accepted & Implemented\n- **Date**: 2026-11-30\n- **Deciders**: Architecture Core Team\n- **Supersedes**: ADR-001",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-48357c67f64b1547",
     "document": "07-adrs-and-decisions.md",
     "section": "Context & Problem Statement",
     "content": "ADR-001 introduced a Master Agent that planned and merged work, Superagents that owned isolated Git worktrees, and Subagents that ran atomic tasks. In practice the orchestration tier and the per-Superagent worktree lifecycle carried a second execution mode through every layer: the CLI flag, the model-preset schema, prompts, toolsets, server endpoints, and a dedicated dashboard. That surface was expensive to maintain and verify, it split model configuration and session behaviour into parallel branches, and the single-agent loop could already delegate atomic work to ephemeral subagents.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-41ed84f9d23a5f62",
     "document": "07-adrs-and-decisions.md",
     "section": "Decision",
     "content": "Hard-retire the `--multi` 3-tier orchestration. Superagent keeps exactly one execution mode: a single primary agent that can still spawn ephemeral subagents through `invoke_subagent`, `define_subagent`, `send_message`, and `manage_subagents` in `src/core/tools/subagentTools.ts`. The primary agent runs `superagentToolset`; subagents run their role-scoped toolsets from `subagentToolsets`.\n\nRemoved files: `src/core/masterAgent.ts`, `src/core/tools/superagentTools.ts`, `src/core/tools/superagentRegistry.ts`, `src/core/workspaceIsolation.ts`, `src/core/config/executionMode.ts`, `src/components/multi-agent-dashboard.tsx`, `src/components/dashboard/`, `src/hooks/useDashboard*.ts`, and `src/utils/dashboardLogFormatter.tsx`.\n\nRemoved symbols include `masterToolset`, `ORCHESTRATION_TOOL_NAMES`, `MASTER_AGENT_SYSTEM_PROMPT`, `SUPERAGENT_SYSTEM_PROMPT`, `invokeSuperagentTool`, `awaitSuperagentsTool`, `mergeSuperagentsTool`, `manageSuperagentsTool`, `defineSuperagentTool`, `sendMessageToSuperagentTool`, `readPeerSuperagentFileTool`, `listPeerSuperagentsTool`, `MasterAgent`, `validatePostMerge`, `resolveFileConflicts`, `parseConflictHunks`, `detectPackageManager`, `setupWorkspaceForSession`, `pruneWorktrees`, `resolveModelExecutionMode`, the `--multi` CLI flag, and the `SUPERAGENT_MULTI` environment variable.\n\nRemoved server endpoints: `/api/superagents/message`, `/api/superagents/invoke`, and `/api/superagents/manage`. `/api/orchestration/*` belongs to the separate CLI-Bridge feature and is unaffected.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-1eef51fe5977eda1",
     "document": "07-adrs-and-decisions.md",
     "section": "Consequences",
     "content": "- **Positive**: One execution mode, one model-preset path, one toolset story, and no dashboard state to keep in sync.\n- **Positive**: Subagent delegation stays available for atomic work, with per-subagent model overrides.\n- **Negative**: No built-in branch-level isolation for parallel feature work; explicit `git_worktree` operations or CLI-Bridge delegate jobs are the remaining isolation mechanisms.\n- **Negative**: Existing config files and sessions need the compatibility path documented in the archival record.\n- **Neutral**: ADR-001 is retained as a historical record only.",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-7e96d46fd1f0e43e",
     "document": "07-adrs-and-decisions.md",
     "section": "How to Revive",
-    "content": "Revival is a new decision, not a flag flip. Restore the deleted files and symbols from the last commit before the retirement commit(s) on `feat/archive-multi-3tier`, re-add the CLI flag, preset schema, toolsets, prompts, dashboard and hooks, server endpoints, and `SUPERAGENT_MULTI` handling, then repeat the full verification suite and write a new ADR that supersedes ADR-007. Migration notes and evidence placeholders: [the 2026-11-30 retirement record](../archive/2026-11-30-multi-3tier-retirement.md).",
-    "updatedAt": "2026-12-01T03:56:24.239Z"
+    "content": "Revival is a new decision, not a flag flip. Restore the deleted files and symbols from the last commit before the retirement commit(s) on `feat/archive-multi-3tier`, re-add the CLI flag, preset schema, toolsets, prompts, dashboard and hooks, server endpoints, and `SUPERAGENT_MULTI` handling, then repeat the full verification suite and write a new ADR that supersedes ADR-007. Migration notes and evidence placeholders: [the 2026-11-30 retirement record](../archive/2026-11-30-multi-3tier-retirement.md).\n\n---",
+    "updatedAt": "2026-12-01T10:35:36.086Z"
+  },
+  {
+    "id": "wiki-f69c0ae487ea4ec0",
+    "document": "07-adrs-and-decisions.md",
+    "section": "ADR-008: Team Coordination Layer: a shared goal and task board on the single-agent runtime",
+    "content": "- **Status**: Accepted & Implemented (v1.14.159, extended by v1.15.1 and v1.15.3)\n- **Date**: 2026-12-01\n- **Deciders**: Architecture Core Team\n- **Supersedes**: None — this ADR explicitly does **not** supersede ADR-007\n\n> This ADR adds a **coordination layer on top of the single-agent runtime**. It does not restore the retired tier: no Master Agent, no per-agent worktrees, no `--multi`, no `superagentTools.ts`. The decision in ADR-007 remains in force unchanged.",
+    "updatedAt": "2026-12-01T10:35:36.086Z"
+  },
+  {
+    "id": "wiki-a84fcd8980ba81e6",
+    "document": "07-adrs-and-decisions.md",
+    "section": "Context & Problem Statement",
+    "content": "ADR-007 retired the 3-tier hierarchy on 2026-11-30 and left exactly one execution mode: a single primary agent that can spawn ephemeral subagents. That mode delegates atomic work well and parallel work badly. Subagents are ephemeral, their registry is a global in-memory map, and their only durable output is the report that returns to the parent. Two subagents started in the same turn therefore have no shared state: neither can see what the other was asked to do, who owns which file, or whether a prerequisite is finished. Coordination had to be relayed through the parent, which serializes it.\n\nThe existing messaging primitives do not close that gap. `send_message` is synchronous by default, so a worker that asks a peer a question and waits blocks its own turn and can deadlock two peers waiting on each other; subagents never receive `manage_tasks`, and `save_shared_memory` is hard-blocked for them. The result was the predictable failure mode of parallel delegation: duplicated work, contradictory edits, and no auditable record of who did what.\n\nADR-007's own \"How to Revive\" clause sets the governance bar: restoring multi-agent orchestration is \"a new decision, not a flag flip\" and needs a new ADR that supersedes ADR-007. Two facts made a straight revival the wrong answer. First, the expensive part of ADR-001 was never the sharing — it was the second execution tier carried through the CLI flag, the model-preset schema, prompts, toolsets, server endpoints and a dedicated dashboard. A durable board is **data**, not a tier, and it needs none of that surface. Second, ADR-007's revival path (restore the deleted files from `feat/archive-multi-3tier`) is unavailable in this clone — the branch is absent, so the choice was between building a layer or having no coordination at all. The retirement was therefore respected, not reversed: the coordination layer was built new on top of the one remaining execution mode.",
+    "updatedAt": "2026-12-01T10:35:36.086Z"
+  },
+  {
+    "id": "wiki-f0f1cea5ddff69db",
+    "document": "07-adrs-and-decisions.md",
+    "section": "Decision",
+    "content": "1. **One shared goal and one claimable board, in a dedicated store.** `~/.superagent-r/teams.db` is a separate SQLite file opened through the existing `createSqliteDb` driver with WAL, `synchronous=NORMAL`, `foreign_keys=ON` and `busy_timeout=5000`. It holds four tables (`teams`, `team_members`, `team_tasks`, `team_events`) created idempotently. A separate file was chosen over a table inside `history.db`: a shared board is a concurrent-writers problem that the JSON + spin-lock pattern cannot serve, `historyDb.ts` is already over the repo's 1 000-line cap, and an independent file keeps board corruption from taking down transcripts (and vice versa).\n\n2. **The invariants live in the store, not in prompts.** `teamStore` enforces: a single goal per team, amended only with a matching `expectedRevision`; one claim per task via a conditional `UPDATE ... WHERE assignee IS NULL OR assignee = ?` (`changes === 0` is a lost race and returns the winner instead of double-assigning); a dependency gate that refuses a claim while any `dependsOn` task is not `done`; lease expiry (10 min default, clamped 30 s–60 min) with a lazy sweep on board read and on claim that returns abandoned work to `pending` and writes a `task.reclaimed` event; revision conflict detection on task updates; `status: \"done\"` rejected with zero evidence entries; and `team_leave` / kill / timeout / failure releasing every claim the member holds so an aborted worker never strands a task. Closing a team requires all tasks terminal unless the lead closes with `outcome: \"aborted\"`.\n\n3. **Star topology, spawners stay primary-only.** The primary agent is the lead; ephemeral subagents are workers; there is no peer spawning and no merge tier. The `team_*` family has eight tools — `team_create`, `team_goal`, `team_task`, `team_status`, `team_message`, `team_inbox`, `team_leave`, `team_close`. The primary toolset gets all eight; subagents get six, with `team_create` and `team_close` withheld so a worker cannot reshape or dissolve the team. Guards check the caller's tier and membership, not the prompt. Messaging is an append-only event log with a per-member cursor (`team_inbox`), so nothing in the layer ever blocks on another agent — the deliberate fix for the `send_message` deadlock risk.\n\n4. **`teamCoordination` defaults to on, with a kill switch.** `settings.teamCoordination` defaults to `true`; `/setting-team-coordination on|off` toggles it, and when off the tools are filtered out of the assembled toolset so the model never sees one it cannot use. Board data survives a toggle: leases expire lazily, and re-enabling resumes from the same state.\n\n5. **The board is workspace-scoped.** The `teams` table carries a `workspace` column added by an idempotent `ALTER` migration with **no backfill** — pre-existing rows stay `NULL` and remain visible from every workspace, because guessing a workspace for an old board would silently move it. One normalizer serves both write and match: trim → absolute path → trailing separator stripped (a bare root such as `C:\\` is kept intact), with `COLLATE NOCASE` on Windows. Every surface resolves the workspace itself rather than trusting a client argument: the agent tools derive the calling agent's `workingDirectory`, MCP reads the value the server already resolved for the dispatch, and the T-Line route uses the workspace its session gate validated.\n\n6. **MCP exposure is 8 tools with a 4/4 split.** `superagent_team_status`, `_inbox`, `_goal_get` and `_task_list` are **safe** reads; `superagent_team_create`, `_task`, `_message` and `_close` are **dangerous** mutations that require the existing `--allow-dangerous` opt-in plus write scope. The actor is derived from the verified transport session, never from the ambient chat: `mcp:<sha256(transport identity + stable session key)[:16]>`. The client recorded in `team.createdBy` is the lead and may add/remove tasks and close the board; every other MCP client is a worker. `superagent_team_goal_amend` is deliberately **absent** in this version — rewriting the shared objective over a tunnel is the highest-risk mutation and has no operator-approval path yet. The flag is checked before any store call, so a disabled layer never creates or opens `teams.db`.\n\n7. **T-Line gets a read path, not a second write path.** `GET /api/team/state` returns a compact board projection (goal, members, tasks, counts; `blockers` is a count) and reuses the existing T-Line inspection gate: no valid `tline` session bound to that workspace fails closed with 403, a non-GET is 405, and a known `teamId` other than the active team is rejected rather than served. A disabled layer or a missing board returns 200 with an empty payload so an older desktop hides the panel instead of erroring. There is **no** mutation endpoint: claiming and reporting stay in the agent (`team_task`) or MCP, so each surface has exactly one write path. The detached task runtime gains the five worker tools (`team_task`, `team_status`, `team_message`, `team_inbox`, `team_leave`); lead-only tools stay out because a T-Line task is a worker.",
+    "updatedAt": "2026-12-01T10:35:36.086Z"
+  },
+  {
+    "id": "wiki-718a9eb5ea52ceb3",
+    "document": "07-adrs-and-decisions.md",
+    "section": "Consequences",
+    "content": "- **Positive**: Coordination is durable. The goal, the tasks, ownership, blockers and evidence survive process exit, restart and crash instead of living only in a prompt that disappears with the worker.\n- **Positive**: Claims are auditable and races have one winner. The conditional claim plus the revision counter plus the event log leave a record of who claimed, changed and released each task, and a second claimant gets the winner's id instead of a silent double assignment.\n- **Positive**: No second execution mode. There is no Master tier, no worktree lifecycle, no `--multi` flag, no `SUPERAGENT_MULTI`, and no parallel preset/toolset/dashboard branch — the single-agent model configuration path is untouched.\n- **Positive**: Ephemeral safety by construction. A killed, timed-out or crashed worker releases its claims through `team_leave` or lease expiry, so aborted work returns to `pending` rather than appearing assigned forever.\n- **Negative**: The board is a second store to keep healthy — its own file, schema, migration and retention story, outside the `history.db` backup and vacuum domain. A `teams.db` problem is a separate failure mode with its own recovery.\n- **Negative**: Agents pay the tool-definition cost even when idle. With the layer on by default, every primary agent turn carries eight extra tool definitions and every subagent six, whether or not a team exists.\n- **Negative (resolved in the same release)**: Cross-workspace enforcement landed at the store level: `getTeamForWorkspace(teamId, workspace)` returns `undefined` when a board belongs to a different workspace, and the agent tools, MCP dispatch and subagent team setup all resolve through it, so a caller that knows another workspace's board id is reported \"not found for this workspace\" instead of being served. Legacy rows (`workspace IS NULL`) remain visible from any workspace by design, because they predate the dimension and cannot be attributed.\n- **Neutral**: `manage_tasks` stays a primary-private planner checklist and `team_task` is the shared board; workers still never receive `manage_tasks`, so the two boards cannot disagree about who is doing what.\n- **Neutral / open**: The T-Line desktop panel is in the T-Line repository, not this one — only the server-side read model ships here. The MCP team dispatch is exercised in-process with an injected identity; the stateless HTTP/OAuth round trip is reasoned, not covered by an end-to-end test.",
+    "updatedAt": "2026-12-01T10:35:36.086Z"
+  },
+  {
+    "id": "wiki-5d7c4d7bbc694157",
+    "document": "07-adrs-and-decisions.md",
+    "section": "Alternatives Considered",
+    "content": "- **JSON + spin-lock store (the `sharedMemoryTools` pattern) — rejected.** It is adequate for rare writes and wrong for a task board: claims need an atomic conditional update across processes, and file-level locking plus JSON rewrite turns every claim, lease renewal and status change into a full-file race.\n- **A `team_*` table family inside `history.db` — rejected.** `historyDb.ts` is already past the repo's file-size cap, and coupling the board to the transcript database merges two failure domains: a transcript corruption would take the board down with it, and vice versa.\n- **Peer-to-peer teams with a mailbox scheduler — rejected.** It reintroduces exactly the cost ADR-007 removed: a scheduler, deadlock handling and worker-to-worker spawning. It also breaks the tier-enforcement rule that keeps spawners in the primary toolset only, and the star topology needs none of that machinery.\n- **Restoring ADR-007's 3-tier hierarchy — rejected.** That is the ADR-007 revival path: a second execution mode carried through CLI flags, preset schema, prompts, toolsets, server endpoints and a dashboard, and its archive branch is not even present in this clone. It would require a new ADR superseding ADR-007, and it solves a bigger problem than the one observed.",
+    "updatedAt": "2026-12-01T10:35:36.086Z"
+  },
+  {
+    "id": "wiki-4c8d6c7918281d2c",
+    "document": "07-adrs-and-decisions.md",
+    "section": "How to Change It",
+    "content": "Any of the following is a new decision and needs its own ADR superseding ADR-008 (and, where it touches the retirement, explicitly arguing against ADR-007):\n- Moving to a peer or mesh topology, allowing workers to spawn or message-block each other, or adding a mailbox scheduler.\n- Adding a mutating T-Line endpoint (claim, complete or release from the desktop) — it would break the one-write-path-per-surface rule.\n- Exposing goal rewriting over MCP (`superagent_team_goal_amend`), or any mutation whose blast radius spans the whole board. Enabling it before an operator-approval path exists is out of scope.\n- Dropping or relaxing the workspace dimension (making boards profile-wide again), or relaxing the compensating rule that a foreign explicit `teamId` is reported as not-found — both are store-level changes that must be recorded with their migration and visibility rules.\n- Changing the store's guarantees: moving the board into `history.db`, replacing SQLite with a service, or weakening the claim / lease / dependency / evidence invariants.\n- Reintroducing a Master tier, per-agent worktrees or `--multi` for any reason — that is an ADR-007 revival and cannot be done through this layer.",
+    "updatedAt": "2026-12-01T10:35:36.086Z"
   },
   {
     "id": "wiki-aaea718ead4601ba",

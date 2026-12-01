@@ -21,6 +21,7 @@ import {
   getInboxCursor,
   getTask,
   getTeam,
+  getTeamForWorkspace,
   joinTeam,
   leaveTeam,
   listEvents,
@@ -112,7 +113,10 @@ function ensureMember(teamId: string, team?: TeamState): boolean {
 /**
  * Resolve the board for this call. An explicit `teamId` is an explicit lookup
  * and wins; otherwise only a board visible from `workspace` (matching plus
- * legacy NULL-workspace boards) may become active.
+ * legacy NULL-workspace boards) may become active. The lookup itself is
+ * workspace-bound: naming another workspace's board yields a not-found error
+ * rather than that board. Legacy NULL-workspace boards stay reachable
+ * everywhere, and a caller with no workspace keeps the pre-workspace lookup.
  */
 function resolveTeamOrError(
   explicit: string | undefined,
@@ -122,8 +126,14 @@ function resolveTeamOrError(
   if (!teamId) {
     return { error: "No open team. Create one with team_create(objective:'...') first." };
   }
-  const team = getTeam(teamId);
-  if (!team) return { error: `Team "${teamId}" not found.` };
+  const team = getTeamForWorkspace(teamId, workspace);
+  if (!team) {
+    return {
+      error: workspace
+        ? `Team "${teamId}" not found for this workspace.`
+        : `Team "${teamId}" not found.`,
+    };
+  }
   return { team, teamId };
 }
 
