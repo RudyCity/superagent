@@ -10,6 +10,21 @@ import { contentToString } from "../conversation.js";
 import { isValidBase64Image } from "../../utils/imageUtils.js";
 import type { Agent } from "../agent.js";
 
+/**
+ * Runtime notices are stored in the transcript as `system` so they never pollute
+ * the user/assistant history, but the model must still receive them. They are
+ * projected to the provider as a `user` notice: several providers reject a
+ * mid-conversation `system` role, while a user turn after a tool result is valid.
+ */
+function isRuntimeNotice(content: string): boolean {
+  const trimmed = content.trim();
+  return (
+    /^advisor[\s:]/i.test(trimmed) ||
+    trimmed.startsWith("[SYS]") ||
+    trimmed.startsWith("[SYSTEM AUTO-CORRECTION SKILL]")
+  );
+}
+
 export class MessageBuilder {
 
   public modelSupportsVision(modelName: string, agent?: Agent): boolean {
@@ -418,6 +433,11 @@ export class MessageBuilder {
           coreMessages.push({
             role: "system",
             content: rawContent,
+          });
+        } else if (isRuntimeNotice(rawContent)) {
+          coreMessages.push({
+            role: "user",
+            content: `[SYSTEM NOTICE]\n${rawContent.trim()}`,
           });
         }
         continue;

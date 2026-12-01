@@ -1,3 +1,10 @@
+## [1.14.152] - 2026-12-01
+### Advisor: warnings now actually reach the model
+- `RealtimeAdvisor` warnings were stored in the transcript as `system` messages, and `MessageBuilder.buildPlaintextMessages` dropped every system message except RMemory before the provider call. The agent therefore never saw an `ADVISOR WARNING`, an `ADVISOR PATTERN WARNING`, or a pause notice: only the UI event and `superagent.log` did. Runtime notices are now projected to the provider as a `[SYSTEM NOTICE]` user turn, because several providers reject a mid-conversation `system` role while a user turn after a tool result is valid; `src/core/agent/MessageBuilder.ts`.
+- `[SYS]` continuation nudges and `[SYSTEM AUTO-CORRECTION SKILL]` guidance travel the same path and are delivered too. RMemory context keeps its existing `system` projection, and unrelated system text such as `Agent execution aborted by user.` is still withheld from the model.
+- `tests/advisorPromptInjection.test.ts` pins delivery of the advisor warning, the `[SYS]` nudge, the pause notice, and the RMemory/unrelated split, plus the assistant tool-call/tool-result pair staying valid when a notice is injected between them.
+- Core and Tray are aligned at `1.14.152`.
+
 ## [1.14.151] - 2026-12-01
 ### Advisor: recorded-payload regressions, a read-only replay audit, and a panel
 - `tests/advisorWindowCommand.test.ts` drives `/setting-advisor window=N` against an isolated `SUPERAGENT_CONFIG_DIR`: it asserts the value reaches `model-config.json`, that `1`, `51` and `abc` are rejected without changing the current window, and that both the status table and the usage line report it.
