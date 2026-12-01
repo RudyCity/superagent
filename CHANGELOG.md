@@ -1,3 +1,10 @@
+## [1.14.153] - 2026-12-01
+### Advisor: delivery is proven end to end, and escalation stops repeating itself
+- `tests/agentAutonomousLoop.test.ts` now drives two real `LoopIterationProcessor` iterations with a stubbed tool executor: the first step earns an advisor warning, the second asserts on the `messages` handed to the `streamText` stub that both `[SYSTEM NOTICE]` and the `ADVISOR WARNING` body are present. Delivery is covered end to end instead of only at the projection unit.
+- `MessageBuilder` projects one notice per signature: an escalating warning issued at 3, 4 and 5 repeats reaches the model once, at its latest count, so three near-identical notices no longer fill the window. The signature ignores the escalation count and the advisor health score, while notices that differ by target (`element [8]` versus `element [31]`) or by reason stay separate; `src/core/agent/MessageBuilder.ts`.
+- `tests/advisorPromptInjection.test.ts` pins both the collapse and the target/reason separation.
+- Core and Tray are aligned at `1.14.153`.
+
 ## [1.14.152] - 2026-12-01
 ### Advisor: warnings now actually reach the model
 - `RealtimeAdvisor` warnings were stored in the transcript as `system` messages, and `MessageBuilder.buildPlaintextMessages` dropped every system message except RMemory before the provider call. The agent therefore never saw an `ADVISOR WARNING`, an `ADVISOR PATTERN WARNING`, or a pause notice: only the UI event and `superagent.log` did. Runtime notices are now projected to the provider as a `[SYSTEM NOTICE]` user turn, because several providers reject a mid-conversation `system` role while a user turn after a tool result is valid; `src/core/agent/MessageBuilder.ts`.

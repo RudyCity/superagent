@@ -25,6 +25,20 @@ function isRuntimeNotice(content: string): boolean {
   );
 }
 
+/**
+ * Groups the same notice issued at different escalation counts ("3 times",
+ * "4 times", "5 times") and with different health scores. The model only needs
+ * the latest state of a warning, not every step of the escalation.
+ */
+function noticeSignature(content: string): string {
+  return content
+    .replace(/\[Advisor Health Score: \d+%\]/gi, " ")
+    .replace(/\b\d+\s+(times|consecutive)\b/gi, (_match, unit: string) => `N ${unit}`)
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
 export class MessageBuilder {
 
   public modelSupportsVision(modelName: string, agent?: Agent): boolean {
@@ -426,7 +440,20 @@ export class MessageBuilder {
     supportsVision: boolean = true
   ): void {
     const messages = agent.conversation.getMessages();
-    for (const m of messages) {
+
+    // One projection per notice signature: an escalating warning is delivered at
+    // its latest count instead of three near-identical notices filling context.
+    const latestNoticeIndex = new Map<string, number>();
+    messages.forEach((message, index) => {
+      if (message.role !== "system") return;
+      const content = contentToString(message.content);
+      if (!isRuntimeNotice(content)) return;
+      latestNoticeIndex.set(noticeSignature(content), index);
+    });
+    const retainedNotices = new Set(latestNoticeIndex.values());
+
+    for (let index = 0; index < messages.length; index++) {
+      const m = messages[index];
       if (m.role === "system") {
         const rawContent = contentToString(m.content);
         if (rawContent.startsWith("[RMemory Agent Memory Context]:")) {
@@ -434,7 +461,7 @@ export class MessageBuilder {
             role: "system",
             content: rawContent,
           });
-        } else if (isRuntimeNotice(rawContent)) {
+        } else if (isRuntimeNotice(rawContent) && retainedNotices.has(index)) {
           coreMessages.push({
             role: "user",
             content: `[SYSTEM NOTICE]\n${rawContent.trim()}`,

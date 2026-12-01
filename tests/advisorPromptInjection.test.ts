@@ -72,6 +72,50 @@ describe("runtime notices reach the model", () => {
     expect(rendered(messages)).not.toContain("Agent execution aborted by user.");
   });
 
+  it("collapses an escalating warning to its latest count", () => {
+    const warn = (count: number, health: number) =>
+      `ADVISOR WARNING: You have read 'a.ts' ${count} times without making any edits. Do not repeat identical file inspections.\n` +
+      `[Advisor Health Score: ${health}%]`;
+
+    const messages = buildFrom([
+      { role: "user", content: "audit the page" },
+      { role: "assistant", content: "Reading." },
+      { role: "system", content: warn(3, 85) },
+      { role: "assistant", content: "Reading again." },
+      { role: "system", content: warn(4, 75) },
+      { role: "assistant", content: "Still reading." },
+      { role: "system", content: warn(5, 65) },
+      { role: "user", content: "continue" },
+    ]);
+
+    const text = rendered(messages);
+    expect((text.match(/without making any edits/g) ?? []).length).toBe(1);
+    expect((text.match(/\[SYSTEM NOTICE\]/g) ?? []).length).toBe(1);
+    expect(text).toContain("5 times without making any edits");
+    expect(text).not.toContain("3 times without");
+  });
+
+  it("keeps notices that differ by target or reason", () => {
+    const element = (index: number) =>
+      `ADVISOR WARNING: You are cycling between repeated tool actions (control_chrome_cdp) across recent steps. ` +
+      `Do not interact with element [${index}] again.`;
+
+    const messages = buildFrom([
+      { role: "user", content: "browse" },
+      { role: "system", content: element(8) },
+      { role: "assistant", content: "Trying another element." },
+      { role: "system", content: element(31) },
+      { role: "assistant", content: "Still trying." },
+      { role: "system", content: "ADVISOR PATTERN WARNING: This specific tool call pattern (run_command) has failed repeatedly." },
+      { role: "user", content: "continue" },
+    ]);
+
+    const text = rendered(messages);
+    expect(text).toContain("element [8]");
+    expect(text).toContain("element [31]");
+    expect(text).toContain("ADVISOR PATTERN WARNING");
+  });
+
   it("keeps the assistant tool-call/tool-result pair valid around an injected notice", () => {
     const agent: any = {
       isMultiAgent: false,
