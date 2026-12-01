@@ -208,6 +208,37 @@ Plugins replaced the prototype `internal-hooks/` layer. One folder under `plugin
 
 Each rendered prompt fragment carries a `[plugin:<id>/<prompt>]` provenance fence, and with no active prompt plugin the base prompt is byte-identical to a plugin-free run. Same-precedence duplicate tool names quarantine **both** plugins instead of letting the last writer win, and a plugin tool never reaches a subagent toolset unless the manifest declares it. A hook may return `{decision:"deny"}` or `{patch}`; a deny from a `canDeny` event stops the tool before it executes, and hooks time out after 3 seconds without blocking the turn.
 
+A minimal manifest with one tool:
+
+```json
+{
+  "$schema": "superagent.plugin/2",
+  "id": "hello-plugin",
+  "name": "Hello Plugin",
+  "version": "1.0.0",
+  "description": "Greet the workspace from a plugin tool.",
+  "kind": ["tool"],
+  "engine": { "superagent": ">=1.15.0", "runtime": "bun", "entry": "index.js" },
+  "permissions": { "fs": { "read": ["workspace"], "write": [] }, "net": false, "exec": [], "env": { "read": [] } },
+  "contributes": {
+    "tools": [
+      {
+        "name": "hello_greet",
+        "description": "Print a greeting for the given name.",
+        "parameters": {
+          "type": "object",
+          "properties": { "name": { "type": "string" } },
+          "required": ["name"]
+        },
+        "tier": "primary",
+        "risk": "read",
+        "run": { "exec": "bun index.js --tool hello_greet", "timeoutMs": 10000 }
+      }
+    ]
+  }
+}
+```
+
 **Trust and staging.** `plugins/.staging/<id>/` is never loaded; `/plugin enable <id>` promotes it after human review. Agent-authored plugins (`author: "agent"`) cannot request network access or register veto-capable events, and v2 child processes receive a restricted environment holding only the variables declared in `permissions.env.read`. Plugin code runs with your OS privileges — there is no sandbox — so review a plugin before enabling it.
 
 The lifecycle is covered by `/plugin list`, `info <id>`, `doctor`, `logs [id] [lines]`, `enable`, `disable`, `discard`, `reload`, `migrate`, `init`, `dev` and `active`, backed by `GET /api/plugins`, `GET /api/plugins/:id`, `GET /api/plugins/:id/logs?lines=N`, `POST /api/plugins/active` and `POST /api/plugins/:id/action`. The primary agent can author plugins with `plugin_scaffold`, `plugin_validate`, `plugin_test` and `plugin_diff`; all four write to `.staging/` and none of them enables a plugin.
@@ -226,6 +257,17 @@ The team layer gives one lead and its workers a durable shared goal, a claimable
 - **Boards are workspace-scoped.** Write and match share one normalizer, so `D:/proj/`, `d:\proj` and `D:\proj\` resolve to one board; a `teamId` from another workspace is rejected, while boards created before the column existed stay profile-wide.
 
 Coordination is on by default (`settings.teamCoordination`); `/setting-team-coordination off` filters every team tool out and stops team context injection.
+
+A lead hands work out without copying its context:
+
+```text
+team_create({ objective: "Harden the auth middleware", acceptance: ["auth tests green"] })  → teamId
+team_task({ action: "add", title: "Audit the auth middleware" })                            → t1
+invoke_subagent({ typeName: "reviewer", role: "reviewer", teamId, taskId: "t1" })           → t1 claimed
+team_task({ action: "update", taskId: "t1", status: "done", evidence: ["src/auth.ts:42"] })
+team_message({ kind: "handoff", to: "broadcast", message: "Auth audit finished; see t1." })
+team_close({ outcome: "completed" })
+```
 
 **MCP and T-Line exposure.** Eight `superagent_team_*` tools: `_status`, `_inbox`, `_goal_get` and `_task_list` are **safe** reads, while `_create`, `_task`, `_message` and `_close` are **dangerous** writes that need `--allow-dangerous` plus write scope. The actor is derived from the verified transport identity (`mcp:<hash>`), so the client recorded in `team.createdBy` is the lead and every other client is a worker; there is deliberately no goal-amendment tool, so a remote client can never rewrite the shared objective. The T-Line desktop reads one board snapshot from `GET /api/team/state` behind the `team_state` capability; the panel itself lives in the T-Line repository.
 

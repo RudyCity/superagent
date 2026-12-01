@@ -286,7 +286,7 @@ The Team Coordination Layer gives one lead and its workers a durable shared goal
 | MCP | Eight `superagent_team_*` tools: four `safe` reads (`status`, `inbox`, `goal_get`, `task_list`) and four `dangerous` writes (`create`, `task`, `message`, `close`). The actor is `mcp:<hash>` derived from the verified transport identity; the client recorded in `team.createdBy` is the lead and every other client is a worker. There is no goal-amendment tool. |
 | T-Line | One read-only endpoint, `GET /api/team/state`, plus the `team_state` capability, returning a compact board snapshot for a desktop panel. |
 | T-Line task runtime | The five worker tools only, in the `coding` domain: a task can claim and report, never create or close. |
-| Desktop panel | Server-ready, not built here. The panel, its poller and the empty state live in the T-Line repository. |
+| Desktop panel | Implemented in the T-Line repository and verified field by field against the payload contract (1.15.5); this repository only serves the read model. |
 
 ```mermaid
 sequenceDiagram
@@ -309,10 +309,11 @@ sequenceDiagram
 
 ### Honest limits
 
-- **Boards are profile-wide until the workspace dimension lands.** No exposure keys a board by workspace: the T-Line route reads only the active team, but an MCP call cannot reject a `teamId` that belongs to another workspace. Per-workspace boards need the store dimension (column plus migration) and then the adapters.
-- **Safe-only MCP owners do not see the read tools.** `R1_OWNER_TOOLS` is a hard allowlist that does not list the four `safe` team tools, so a `lockSafeTools` owner gets none of them. The classification is correct; widening a security allowlist without explicit operator intent was out of scope.
-- **Gateway mode discovers the tools.** Under `tool_search` exposure the team tools are not in the initial lean catalog; they are found with `superagent_tool_search` and called through `superagent_tool_execute`, like other non-eager tool families.
-- **No live board in a desktop yet.** The T-Line panel is a separate-repo deliverable; until it ships, the read model is consumed by tests rather than a visible UI.
+- **Legacy boards stay profile-wide by design.** New boards carry a normalized `workspace`, and write and match share one normalizer, so `D:/proj/`, `d:\proj` and `D:\proj\` resolve to the same board. A `teamId` owned by another workspace is rejected (`getTeamForWorkspace` returns `undefined`), while rows created before the column existed are `NULL` and deliberately remain visible from any workspace.
+- **Safe-only owners can read, never mutate.** `R1_OWNER_TOOLS` lists the four `safe` team tools (`_status`, `_inbox`, `_goal_get`, `_task_list`); the four mutating tools stay outside that allowlist, and an explicit `allowedTools` ceiling is never widened by `--allow-dangerous`.
+- **Gateway mode advertises only the safe four.** The mutating four are not in the initial lean catalog; they are discovered with `superagent_tool_search` and called through `superagent_tool_execute`, like other non-eager tool families.
+- **There is still no goal-amendment tool, deliberately.** Rewriting the shared objective over a tunnel needs an operator-approval path that does not exist yet.
+- **A board task the worker never completes returns to `pending`** when the worker leaves, so the lead must read the report before assuming the work landed.
 
 ---
 
