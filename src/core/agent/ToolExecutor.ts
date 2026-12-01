@@ -43,7 +43,23 @@ const PARALLEL_READ_ONLY_TOOL_NAMES = new Set([
   "list_tools", "describe_tool", "read_shared_memory", "rmemory_search",
   "search_history", "inspect_session", "query_history",
 ]);
+/**
+ * Dispatch-only tools start asynchronous work and return an identifier. A batch
+ * of them publishes independent jobs, so it may overlap like a read batch —
+ * unless the call itself asks for a blocking run, which keeps it a barrier.
+ */
+const PARALLEL_DISPATCH_TOOL_NAMES = new Set([
+  "invoke_subagent",
+]);
 const MAX_PARALLEL_TOOL_CALLS = 6;
+
+function isBlockingDispatchCall(tc: ToolCall): boolean {
+  const args = (tc.args ?? {}) as Record<string, unknown>;
+  // Mirrors the tool's own precedence: an explicit mode wins over `wait`.
+  if (args.mode === "inline") return true;
+  if (args.mode === "background") return false;
+  return args.wait === true;
+}
 
 function isIndependentReadOnlyCall(tc: ToolCall, workspacePath: string): boolean {
   return PARALLEL_READ_ONLY_TOOL_NAMES.has(tc.name) &&
@@ -53,6 +69,19 @@ function isIndependentReadOnlyCall(tc: ToolCall, workspacePath: string): boolean
     !isToolCallOutOfBounds(tc, workspacePath);
 }
 
+/** A background delegation only starts a worker, so several can overlap. */
+function isIndependentDispatchCall(tc: ToolCall, workspacePath: string): boolean {
+  return PARALLEL_DISPATCH_TOOL_NAMES.has(tc.name) &&
+    !isBlockingDispatchCall(tc) &&
+    !isModelConfigAccess(tc, workspacePath) &&
+    !isToolCallOutOfBounds(tc, workspacePath);
+}
+
+function isParallelSafeCall(tc: ToolCall, workspacePath: string): boolean {
+  return isIndependentReadOnlyCall(tc, workspacePath) ||
+    isIndependentDispatchCall(tc, workspacePath);
+}
+
 export interface ToolCallScheduleGroup {
   calls: ToolCall[];
   parallel: boolean;
@@ -60,35 +89,36 @@ export interface ToolCallScheduleGroup {
 
 /**
  * Build a conservative dependency-aware schedule for one model turn:
- * consecutive safe read-only calls can overlap; every mutation, shell call,
- * approval, and unknown/stateful tool acts as a barrier. That preserves model
- * order across side effects while still parallelizing independent read batches
- * on either side of a barrier.
+ * consecutive safe calls (independent reads and background delegation starts)
+ * can overlap; every mutation, shell call, approval, blocking delegation, and
+ * unknown/stateful tool acts as a barrier. That preserves model order across
+ * side effects while still parallelizing independent batches on either side of
+ * a barrier.
  */
 export function buildToolCallSchedule(toolCalls: ToolCall[], workspacePath = process.cwd()): ToolCallScheduleGroup[] {
   const groups: ToolCallScheduleGroup[] = [];
-  let readonlyBatch: ToolCall[] = [];
-  const flushReadonly = () => {
-    if (readonlyBatch.length > 0) {
-      groups.push({ calls: readonlyBatch, parallel: readonlyBatch.length > 1 });
-      readonlyBatch = [];
+  let parallelBatch: ToolCall[] = [];
+  const flushParallel = () => {
+    if (parallelBatch.length > 0) {
+      groups.push({ calls: parallelBatch, parallel: parallelBatch.length > 1 });
+      parallelBatch = [];
     }
   };
 
   for (const toolCall of toolCalls) {
-    if (isIndependentReadOnlyCall(toolCall, workspacePath)) {
-      readonlyBatch.push(toolCall);
+    if (isParallelSafeCall(toolCall, workspacePath)) {
+      parallelBatch.push(toolCall);
     } else {
-      flushReadonly();
+      flushParallel();
       groups.push({ calls: [toolCall], parallel: false });
     }
   }
-  flushReadonly();
+  flushParallel();
   return groups;
 }
 
 export function shouldParallelizeToolCalls(toolCalls: ToolCall[], workspacePath = process.cwd()): boolean {
-  return toolCalls.length > 1 && toolCalls.every((tc) => isIndependentReadOnlyCall(tc, workspacePath));
+  return toolCalls.length > 1 && toolCalls.every((tc) => isParallelSafeCall(tc, workspacePath));
 }
 
 export class ToolExecutor {

@@ -40,6 +40,12 @@ const makeToolCall = (id: string, name = "read"): ToolCall => ({
   args: { filePaths: [`src/${id}.ts`] },
 });
 
+const spawnCall = (id: string, args: Record<string, unknown> = {}): ToolCall => ({
+  id,
+  name: "invoke_subagent",
+  args: { typeName: "reviewer", role: id, prompt: `task ${id}`, ...args },
+});
+
 function makeAgent(isMultiAgent: boolean) {
   return {
     getActiveTools: vi.fn(async () => []),
@@ -161,6 +167,57 @@ describe("ToolExecutor parallel dispatch", () => {
     expect(exposedProperties).not.toContain("replacementContent");
     const result = await (tool as any).execute(args, process.cwd());
     expect(String(result)).toContain("disabled");
+  });
+
+  it("overlaps background delegation starts in one model turn", () => {
+    const calls = [spawnCall("spawn-a"), spawnCall("spawn-b", { mode: "background" })];
+
+    expect(shouldParallelizeToolCalls(calls, process.cwd())).toBe(true);
+    expect(buildToolCallSchedule(calls, process.cwd()).map((group) => ({
+      ids: group.calls.map((call) => call.id),
+      parallel: group.parallel,
+    }))).toEqual([{ ids: ["spawn-a", "spawn-b"], parallel: true }]);
+  });
+
+  it("keeps blocking delegations as ordered barriers", () => {
+    const calls = [
+      spawnCall("spawn-inline", { mode: "inline" }),
+      spawnCall("spawn-wait", { wait: true }),
+      spawnCall("spawn-bg-wait", { mode: "background", wait: true }),
+      spawnCall("spawn-bg"),
+    ];
+
+    // An explicit mode wins over `wait`, exactly like the tool's own precedence.
+    expect(buildToolCallSchedule(calls, process.cwd()).map((group) => ({
+      ids: group.calls.map((call) => call.id),
+      parallel: group.parallel,
+    }))).toEqual([
+      { ids: ["spawn-inline"], parallel: false },
+      { ids: ["spawn-wait"], parallel: false },
+      { ids: ["spawn-bg-wait", "spawn-bg"], parallel: true },
+    ]);
+  });
+
+  it("does not let a background delegation jump a mutating barrier", () => {
+    const calls = [
+      spawnCall("spawn-a"),
+      { id: "write-a", name: "write_to_file", args: { files: [{ filePath: "src/x.ts", content: "x" }] } },
+      spawnCall("spawn-b"),
+    ] as ToolCall[];
+
+    expect(shouldParallelizeToolCalls(calls, process.cwd())).toBe(false);
+    expect(buildToolCallSchedule(calls, process.cwd()).map((group) => group.calls.map((call) => call.id)))
+      .toEqual([["spawn-a"], ["write-a"], ["spawn-b"]]);
+  });
+
+  it("starts background delegations concurrently while preserving result order", async () => {
+    const agent = makeAgent(false);
+    const calls = [spawnCall("spawn-a"), spawnCall("spawn-b"), spawnCall("spawn-c")];
+
+    const results = await ToolExecutor.executeTools(agent as any, calls, [], [], true, "test prompt");
+
+    expect(executionState.maxActive).toBeGreaterThan(1);
+    expect(results.map((result) => result.toolCallId)).toEqual(["spawn-a", "spawn-b", "spawn-c"]);
   });
 
   it("auto-normalizes stringified JSON array in readTool", async () => {
