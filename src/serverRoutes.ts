@@ -7150,6 +7150,7 @@ export async function handleServerRoute(
       sendJSON(res, 200, {
         success: true,
         plugins: pluginHost.getStatuses(),
+        staged: pluginHost.getStagedStatuses(),
         diagnostics: pluginHost.getDiagnostics(),
       });
     } catch (err: any) {
@@ -7182,12 +7183,115 @@ export async function handleServerRoute(
     return true;
   }
 
+  if (pathname.startsWith("/api/plugins/") && pathname.endsWith("/action") && req.method === "POST") {
+    const rawId = decodeURIComponent(pathname.slice("/api/plugins/".length, -"/action".length)).replace(/\/+$/, "");
+    try {
+      const bodyStr = await readBody(req);
+      const { action } = JSON.parse(bodyStr || "{}");
+      const { pluginHost } = await import("./core/plugins/host.js");
+      const { promoteStagedPlugin, setPluginActive } = await import("./core/plugins/lifecycle.js");
+      const reloadRuntime = async () => {
+        const { refreshDynamicHooks } = await import("./core/tools/index.js");
+        refreshDynamicHooks();
+      };
+      const wsPath = resolveWorkspacePath(req);
+
+      if (action === "reload") {
+        pluginHost.reload();
+        await reloadRuntime();
+        sendJSON(res, 200, { success: true });
+        return true;
+      }
+
+      if (action === "discard") {
+        const staged = pluginHost
+          .getStagedStatuses()
+          .find((entry) => entry.id === rawId || entry.dirName === rawId);
+        if (!staged) {
+          sendJSON(res, 404, { success: false, error: `No staged plugin "${rawId}"` });
+          return true;
+        }
+        try {
+          fs.rmSync(path.join(process.cwd(), "plugins", ".staging", staged.dirName), { recursive: true, force: true });
+        } catch (error: any) {
+          sendJSON(res, 500, { success: false, error: `Failed to discard: ${error?.message || error}` });
+          return true;
+        }
+        pluginHost.reload();
+        await reloadRuntime();
+        sendJSON(res, 200, { success: true, discarded: staged.id });
+        return true;
+      }
+
+      if (action === "promote") {
+        const promoted = promoteStagedPlugin(rawId);
+        if (!promoted.ok) {
+          sendJSON(res, 400, { success: false, error: promoted.error });
+          return true;
+        }
+        if (wsPath) setPluginActive(wsPath, promoted.id, true);
+        await reloadRuntime();
+        sendJSON(res, 200, { success: true, promoted });
+        return true;
+      }
+
+      if (action === "enable" || action === "disable") {
+        if (!wsPath) {
+          sendJSON(res, 400, { error: "No active workspace path" });
+          return true;
+        }
+        const status = [...pluginHost.getStatuses(), ...pluginHost.getStagedStatuses()]
+          .find((entry) => entry.id === rawId || entry.dirName === rawId);
+        if (!status) {
+          sendJSON(res, 404, { success: false, error: `Plugin "${rawId}" not found` });
+          return true;
+        }
+        if (action === "enable" && (status.status === "quarantined" || status.status === "staged")) {
+          sendJSON(res, 409, {
+            success: false,
+            error: "Plugin is not loadable: fix its manifest or promote it first",
+          });
+          return true;
+        }
+        const activation = setPluginActive(wsPath, rawId, action === "enable");
+        await reloadRuntime();
+        sendJSON(res, 200, { success: true, active: activation.active });
+        return true;
+      }
+
+      sendJSON(res, 400, { success: false, error: `Unknown action "${action}"` });
+    } catch (err: any) {
+      sendJSON(res, 500, { error: err.message });
+    }
+    return true;
+  }
+
+  if (pathname.startsWith("/api/plugins/") && pathname.endsWith("/logs") && req.method === "GET") {
+    const rawId = decodeURIComponent(pathname.slice("/api/plugins/".length, -"/logs".length)).replace(/\/+$/, "");
+    try {
+      const requestUrl = new URL(req.url || "/", "http://127.0.0.1");
+      const requested = Number.parseInt(requestUrl.searchParams.get("lines") || "80", 10);
+      const lineCount = Math.max(1, Math.min(400, Number.isFinite(requested) ? requested : 80));
+      const { tailPluginLog } = await import("./core/plugins/lifecycle.js");
+      const { pluginHost } = await import("./core/plugins/host.js");
+      const known = [...pluginHost.getStatuses(), ...pluginHost.getStagedStatuses()]
+        .some((entry) => entry.id === rawId || entry.dirName === rawId);
+      if (!known) {
+        sendJSON(res, 404, { success: false, error: `Plugin "${rawId}" not found` });
+        return true;
+      }
+      sendJSON(res, 200, { success: true, ...tailPluginLog(rawId, lineCount) });
+    } catch (err: any) {
+      sendJSON(res, 500, { error: err.message });
+    }
+    return true;
+  }
+
   if (pathname.startsWith("/api/plugins/") && req.method === "GET") {
     try {
       const rawId = decodeURIComponent(pathname.slice("/api/plugins/".length)).replace(/\/+$/, "");
       const { pluginHost } = await import("./core/plugins/host.js");
-      const plugin = pluginHost
-        .getStatuses()
+      const plugin = [...pluginHost.getStatuses(), ...pluginHost.getStagedStatuses()]
         .find((status) => status.id === rawId || status.dirName === rawId);
       if (!plugin) {
         sendJSON(res, 404, { success: false, error: `Plugin "${rawId}" not found` });

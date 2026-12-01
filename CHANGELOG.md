@@ -1,3 +1,10 @@
+## [1.15.7] - 2026-12-01
+### Plugin management surface: staged review, actions, logs and full CLI control
+- **Staged plugins are visible**: `GET /api/plugins` now returns a `staged` list read from `plugins/.staging/` with trust `staged`, and `/plugin list` plus `/plugin doctor` count them. They still never load until promoted.
+- **One lifecycle module**: promotion, activation and log tailing moved into `src/core/plugins/lifecycle.ts`, shared by `/plugin enable`, `POST /api/plugins/:id/action` and the desktop panel so the three surfaces cannot drift.
+- **New commands**: `/plugin reload` re-reads every manifest and rebuilds registrations; `/plugin discard <id>` deletes a staged folder only (never an installed plugin); `/plugin logs <id> [lines]` narrows the tail to one plugin.
+- **HTTP management**: `POST /api/plugins/:id/action` accepts `enable`, `disable`, `promote`, `discard` and `reload` with real status codes (404 unknown plugin, 409 not loadable); `GET /api/plugins/:id/logs?lines=N` returns that plugin's entries and reports whether they matched.
+- **Verification**: `tsc` clean, build 1.15.7, 145 focused plugin/server tests green.
 ## [1.15.6] - 2026-12-01
 ### Batched `invoke_subagent` calls start their workers together instead of one at a time
 - **Background delegation is a parallel-safe call**: `buildToolCallSchedule` treated every non-read-only tool as an ordered barrier, so a lead that emitted three `invoke_subagent` calls in one turn started worker 2 only after worker 1 returned. The 2026-12-01 CLI run shows what that cost: the first spawn was inline, so the next worker joined the board exactly when the previous one died (`Subagent timed out after 600000ms`, 14:57→15:07), and only the later batch that used background mode ran three auditors concurrently for ten minutes. `PARALLEL_DISPATCH_TOOL_NAMES` plus `isIndependentDispatchCall` now let a batch of background spawns overlap exactly like a read-only batch; `mode:"inline"` or `wait:true` keeps the call a barrier, `mode` wins over `wait` as it does in the tool, and mutations, shell calls and approvals still cut the schedule.

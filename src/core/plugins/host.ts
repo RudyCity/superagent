@@ -60,7 +60,7 @@ export interface PluginStatus {
   legacy: boolean;
   trust: TrustLevel;
   active: boolean;
-  status: "loaded" | "inactive" | "quarantined";
+  status: "loaded" | "inactive" | "quarantined" | "staged";
   issues: ManifestIssue[];
   toolNames: string[];
   commandNames: string[];
@@ -620,6 +620,39 @@ export class PluginHost {
 
   getAvailable(): HookMetadata[] {
     return this.scanAvailable();
+  }
+
+  /**
+   * Staged plugins live in `plugins/.staging/` and are never registered, but the
+   * management surface lists them so a human can review and promote them.
+   */
+  getStagedStatuses(): PluginStatus[] {
+    const root = path.join(process.cwd(), "plugins", ".staging");
+    if (!fs.existsSync(root)) return [];
+    const staged: PluginStatus[] = [];
+    for (const entry of safeReadDir(root)) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const dir = path.join(root, entry.name);
+      const { manifest, issues, sourceFile } = readPluginManifest(dir, entry.name);
+      if (!manifest) continue;
+      staged.push({
+        id: manifest.id,
+        dirName: entry.name,
+        dir,
+        sourceFile,
+        legacy: manifest.legacy,
+        trust: "staged",
+        active: false,
+        status: "staged",
+        issues: [...issues],
+        toolNames: manifest.tools.map((tool) => tool.name),
+        commandNames: manifest.commands.map((command) => command.name),
+        eventNames: manifest.events.map((event) => event.event),
+        promptIds: manifest.prompts.map((prompt) => prompt.id),
+        permissions: summarizePermissions(manifest),
+      });
+    }
+    return staged;
   }
 
   getStatuses(): PluginStatus[] {

@@ -632,6 +632,15 @@ issues; `/plugin migrate --all` reports no remaining legacy manifests.
 `GET /api/superagent/plugins` (trust, status, contribution counts, permissions and
 quarantine reasons). It is read-only by design; enable/disable stays in the console.
 
+**Management surface (2026-12-01, follow-up):** staging is now visible (`staged` in
+`GET /api/plugins`), and lifecycle actions are shared by CLI and HTTP through
+`src/core/plugins/lifecycle.ts`. `POST /api/plugins/:id/action` supports `enable`,
+`disable`, `promote`, `discard` (staged only) and `reload`; `GET /api/plugins/:id/logs`
+tails one plugin. `/plugin` gained `reload`, `discard <id>` and `logs <id> [lines]`. The
+T-Line panel now performs those actions with a two-step confirmation, expands details and
+loads logs in place. Verification: 145 focused plugin/server tests, frontend+backend `tsc`
+clean in both repos, builds green, release parity green at 1.15.7 / 1.3.800.
+
 
 ## 17. M0 verification evidence (2026-12-01)
 

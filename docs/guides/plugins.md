@@ -98,11 +98,23 @@ is byte-identical to a plugin-free run.
 | `/plugin list` | status, contribution kinds, quarantine reasons |
 | `/plugin info <id>` | trust, permissions, contributions, issues |
 | `/plugin doctor` | registration counts, trust summary, diagnostics |
-| `/plugin logs [n]` | tail `plugins/hooks.log` |
+| `/plugin logs [id] [lines]` | tail `plugins/hooks.log`, optionally narrowed to one plugin |
 | `/plugin enable <id>` | activate, and promote a staged plugin after review |
 | `/plugin disable <id>` | deactivate for this project |
+| `/plugin discard <id>` | delete a staged folder (installed plugins are never removed) |
+| `/plugin reload` | re-read every manifest and rebuild registrations |
 | `/plugin migrate <id\|--all>` | convert `hook.json` to `plugin.json` (keeps `hook.json.bak`) |
 | `/plugin init <name>` / `dev` / `active` | scaffold, dev focus, interactive picker |
+
+### HTTP surface
+
+| Route | Purpose |
+|---|---|
+| `GET /api/plugins` | `plugins` (live), `staged` (`.staging/`), `diagnostics` |
+| `GET /api/plugins/:id` | one plugin's status and issues |
+| `GET /api/plugins/:id/logs?lines=N` | log lines for that plugin, plus `matched` |
+| `POST /api/plugins/active` | replace the active list for the workspace |
+| `POST /api/plugins/:id/action` | `enable`, `disable`, `promote`, `discard`, `reload`; 404 unknown, 409 not loadable |
 
 `/ih` and `/internal-hooks` remain aliases.
 

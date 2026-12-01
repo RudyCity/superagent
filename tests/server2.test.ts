@@ -930,6 +930,54 @@ describe("New API Endpoints", () => {
     expect(String(body.error)).toContain("array");
   });
 
+  it("GET /api/plugins includes the staged list", async () => {
+    const { status, body } = await getJSON(port, "/api/plugins");
+    expect(status).toBe(200);
+    expect(Array.isArray(body.staged)).toBe(true);
+  });
+
+  it("POST /api/plugins/:id/action enables and disables a plugin", async () => {
+    const enabled = await postJSON(port, "/api/plugins/wp/action", { action: "enable" }, {
+      "x-workspace-path": server2TestWorkspace,
+    });
+    expect(enabled.status).toBe(200);
+    expect(enabled.body.success).toBe(true);
+    expect(Array.isArray(enabled.body.active)).toBe(true);
+
+    const disabled = await postJSON(port, "/api/plugins/wp/action", { action: "disable" }, {
+      "x-workspace-path": server2TestWorkspace,
+    });
+    expect(disabled.status).toBe(200);
+    expect(disabled.body.success).toBe(true);
+  });
+
+  it("POST /api/plugins/:id/action returns 404 for an unknown plugin", async () => {
+    const { status } = await postJSON(port, "/api/plugins/unknown-plugin/action", { action: "enable" }, {
+      "x-workspace-path": server2TestWorkspace,
+    });
+    expect(status).toBe(404);
+  });
+
+  it("POST /api/plugins/:id/action rejects an unknown action", async () => {
+    const { status, body } = await postJSON(port, "/api/plugins/wp/action", { action: "explode" }, {
+      "x-workspace-path": server2TestWorkspace,
+    });
+    expect(status).toBe(400);
+    expect(String(body.error)).toContain("Unknown action");
+  });
+
+  it("GET /api/plugins/:id/logs returns lines for a known plugin", async () => {
+    const { status, body } = await getJSON(port, "/api/plugins/wp/logs?lines=20");
+    expect(status).toBe(200);
+    expect(body.success).toBe(true);
+    expect(Array.isArray(body.lines)).toBe(true);
+  });
+
+  it("GET /api/plugins/:id/logs returns 404 for an unknown plugin", async () => {
+    const { status } = await getJSON(port, "/api/plugins/nope/logs");
+    expect(status).toBe(404);
+  });
+
   it("POST /api/skills without name returns 400", async () => {
     const { status } = await postJSON(port, "/api/skills", {});
     expect(status).toBe(400);
