@@ -571,6 +571,9 @@ const CERTIFIED_NON_FILE_TOOLS = new Set([
   "superagent_device_file_finish", "superagent_device_file_abort",
   "superagent_device_capabilities", "superagent_muse_file_status",
   "superagent_muse_file_cancel", "superagent_switch_workspace",
+  "superagent_team_status", "superagent_team_inbox", "superagent_team_goal_get",
+  "superagent_team_task_list", "superagent_team_create", "superagent_team_task",
+  "superagent_team_message", "superagent_team_close",
 ]);
 /**
  * The Delegate history sync writes only its app-owned SQLite mirror. It is NOT

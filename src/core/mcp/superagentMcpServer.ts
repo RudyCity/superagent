@@ -231,6 +231,10 @@ import {
   WORKSPACE_CHAIN_MCP_TOOL_DEFS,
   dispatchWorkspaceChainMcpTool,
 } from "./tools/workspaceChainMcpTools.js";
+import {
+  TEAM_MCP_TOOL_DEFS,
+  dispatchTeamMcpTool,
+} from "./tools/teamMcpTools.js";
 
 const MCP_LOG_FILE = path.join(os.homedir(), ".superagent-r", "superagent-mcp.log");
 
@@ -569,6 +573,7 @@ export const MCP_TOOL_DEFINITIONS = [
     ...PDF_MCP_TOOL_DEFS,
     ...MEDIA_MCP_TOOL_DEFS,
     ...DESKTOP_UI_MCP_TOOL_DEFS,
+    ...TEAM_MCP_TOOL_DEFS,
 ];
 
 const activeMcpServerInstances = new Set<Server>();
@@ -1165,6 +1170,14 @@ export function createSuperagentMcpServer(options: McpServerOptions = {}): Serve
             if (planSkillsRes) return planSkillsRes;
             const networkRes = await dispatchNetworkContentMcpTool(name, args);
             if (networkRes) return networkRes;
+            // Team board access derives its actor from this verified MCP
+            // transport identity (never from agentLocalStorage); the stable
+            // per-connection key keeps claims and inbox cursors tied to it.
+            const teamRes = await dispatchTeamMcpTool(name, args, {
+              identity,
+              sessionId: delegatePrincipalSessionId,
+            });
+            if (teamRes) return teamRes;
             throw new McpError(ErrorCode.MethodNotFound, "Tool '" + name + "' not recognized.");
         }
       }

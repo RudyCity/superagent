@@ -13,6 +13,9 @@ export const TLINE_HTTP_ACTIONS = [
   { id: "studio.status", method: "GET", path: "/api/motion", access: "read" },
   { id: "studio.projects", method: "GET", path: "/api/motion/projects", access: "read" },
   { id: "studio.bundle", method: "POST", path: "/api/motion/projects/:id/bundle", access: "workspace-operator" },
+  // Read-only team board. Appended, never reordered: a client that does not
+  // know this id ignores it and keeps the panel hidden.
+  { id: "team_state", method: "GET", path: "/api/team/state", access: "read" },
 ] as const;
 
 export const TLINE_STREAM_ACTIONS = [
@@ -40,6 +43,9 @@ export function buildTlineCapabilityManifest(version: string) {
     }))
     .filter((c) => /^[a-z][a-z0-9-]*$/.test(c.name))
     .sort((a, b) => a.name.localeCompare(b.name));
+  // `schemaVersion` is the contract generation, not the action count. Appending
+  // a known-safe read action is additive and needs no bump: a client that does
+  // not know `team_state` ignores the unknown id and keeps working.
   return {
     schemaVersion: TLINE_CAPABILITY_CONTRACT_VERSION,
     server: "superagent",

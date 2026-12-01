@@ -168,6 +168,99 @@ function startChatTurnRuntime(session: any, broadcastEvent: (event: any) => void
   });
 }
 
+/** Team board projection for the read-only T-Line panel. `blockers` is a count,
+ * not the strings: the desktop only renders a badge and the payload stays small.
+ * A named team other than the active one resolves to `null` (the route rejects
+ * it), so a caller cannot select an arbitrary board. A disabled layer or a
+ * missing team is an empty board, never an error: an older desktop must render
+ * an empty state instead of failing. */
+export interface TeamStatePayload {
+  team: {
+    id: string;
+    status: string;
+    goal: { objective: string; acceptance: string[]; revision: number };
+  } | null;
+  members: Array<{
+    agentId: string;
+    role: string;
+    status: string;
+    currentTaskId: string | null;
+  }>;
+  tasks: Array<{
+    id: string;
+    title: string;
+    status: string;
+    assignee: string | null;
+    leaseExpiresAt: number | null;
+    dependsOn: string[];
+    blockers: number;
+  }>;
+  counts: { total: number; pending: number; claimed: number; done: number };
+}
+
+export function emptyTeamStatePayload(): TeamStatePayload {
+  return {
+    team: null,
+    members: [],
+    tasks: [],
+    counts: { total: 0, pending: 0, claimed: 0, done: 0 },
+  };
+}
+
+export async function buildTeamStatePayload(requestedTeamId?: string): Promise<TeamStatePayload | null> {
+  try {
+    const { isTeamCoordinationEnabled, resolveActiveTeamId } = await import("./core/team/teamContext.js");
+    if (!isTeamCoordinationEnabled()) return emptyTeamStatePayload();
+    // The store has no workspace column, so the board is profile-wide and the
+    // request may only ever read the newest open team. Naming a different team
+    // is a mismatch to reject, not an arbitrary lookup to serve.
+    const activeTeamId = resolveActiveTeamId();
+    if (!activeTeamId) return emptyTeamStatePayload();
+    if (requestedTeamId && requestedTeamId !== activeTeamId) return null;
+    const { getTeam } = await import("./core/team/teamStore.js");
+    const state = getTeam(activeTeamId);
+    if (!state) return emptyTeamStatePayload();
+    const tasks = state.tasks.map((task) => ({
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      assignee: task.assignee ?? null,
+      leaseExpiresAt: task.leaseExpiresAt ?? null,
+      dependsOn: [...task.dependsOn],
+      blockers: task.blockers.length,
+    }));
+    return {
+      team: {
+        id: state.id,
+        status: state.status,
+        goal: {
+          objective: state.goal.objective,
+          acceptance: [...state.goal.acceptance],
+          revision: state.goal.revision,
+        },
+      },
+      members: state.members.map((member) => ({
+        agentId: member.agentId,
+        role: member.role,
+        status: member.status,
+        currentTaskId: member.currentTaskId ?? null,
+      })),
+      tasks,
+      counts: {
+        total: tasks.length,
+        // Same convention as team_status / buildTeamSnapshot: claimed folds
+        // in_progress in, done is terminal completion only.
+        pending: tasks.filter((task) => task.status === "pending").length,
+        claimed: tasks.filter((task) => task.status === "claimed" || task.status === "in_progress").length,
+        done: tasks.filter((task) => task.status === "done").length,
+      },
+    };
+  } catch {
+    // An unreadable store must render as an empty board, never as a failure.
+    return emptyTeamStatePayload();
+  }
+}
+
 export async function handleServerRoute(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -579,6 +672,36 @@ export async function handleServerRoute(
   if (pathname === "/api/tline/capabilities" && req.method === "GET") {
     const { buildTlineCapabilityManifest } = await import("./core/channels/tlineCapabilities.js");
     sendJSON(res, 200, buildTlineCapabilityManifest(getSuperAgentVersion()));
+    return true;
+  }
+
+  // Read-only team board for the T-Line desktop panel. This reuses the exact
+  // T-Line read gate from the inspection surface (an active tline-mode session
+  // bound to the request's workspace, both validated against trusted roots), so
+  // no new auth scheme exists here and the client can never choose the
+  // workspace. The board itself is profile-wide; a `teamId` naming anything but
+  // the active team fails closed. Layer off / no team returns 200 with an empty
+  // board so an older desktop hides the panel instead of erroring.
+  if (pathname === "/api/team/state") {
+    if (req.method !== "GET") {
+      sendJSON(res, 405, { success: false, error: "Read-only endpoint." });
+      return true;
+    }
+    const workspace = resolveWorkspacePath(req);
+    const session = resolveSession(req);
+    if (!workspace || !session || session.clientMode !== "tline" ||
+      session.workspace.toLowerCase() !== workspace.toLowerCase()) {
+      sendJSON(res, 403, { success: false, error: "Active T-Line session is required for this workspace." });
+      return true;
+    }
+    const requestedTeamId = parsedUrl.searchParams.get("teamId")?.trim() || undefined;
+    const payload = await buildTeamStatePayload(requestedTeamId);
+    if (!payload) {
+      sendJSON(res, 403, { success: false, error: "Requested team is not the active team for this workspace." });
+      return true;
+    }
+    res.setHeader("Cache-Control", "no-store");
+    sendJSON(res, 200, payload);
     return true;
   }
 

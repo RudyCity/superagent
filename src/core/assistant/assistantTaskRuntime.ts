@@ -55,6 +55,38 @@ export function getDetachedTaskRuntime(
   };
 }
 
+/**
+ * Team tools a T-Line task may use: claim/report operations only. A T-Line task
+ * is a worker, never the lead, so `team_create` and `team_close` are absent;
+ * `team_goal` is also omitted here to keep the task surface to claiming and
+ * reporting rather than goal reading. These only mutate the coordination board,
+ * never workspace files.
+ */
+export const TASK_RUNTIME_TEAM_TOOL_NAMES = [
+  "team_task", "team_status", "team_message", "team_inbox", "team_leave",
+] as const;
+
+/** Domains that own implementation work and therefore see the shared board. */
+const TASK_RUNTIME_TEAM_DOMAINS: ReadonlySet<string> = new Set(["coding"]);
+
+/** Pure: team tool names a task domain gets. Flag-gated so a disabled layer is
+ * never advertised in the model catalog (the tool would fail at execution). */
+export function taskRuntimeTeamToolNames(domain: string, enabled: boolean): string[] {
+  return enabled && TASK_RUNTIME_TEAM_DOMAINS.has(domain)
+    ? [...TASK_RUNTIME_TEAM_TOOL_NAMES]
+    : [];
+}
+
+/** Pure: the executor allowlist and the model-facing catalog filter for one
+ * detached task. Kept separate from the model turn so the capability boundary
+ * is directly testable. */
+export function filterTaskRuntimeTools<T extends { name: string }>(
+  catalog: readonly T[], domainToolNames: readonly string[], teamToolNames: readonly string[],
+): { tools: T[]; allowed: Set<string> } {
+  const allowed = new Set<string>([...domainToolNames, ...teamToolNames]);
+  return { tools: catalog.filter(tool => allowed.has(tool.name)), allowed };
+}
+
 /** Model turn with a strict read-only toolset and deny-by-default approvals.
  * Returns text only; the caller validates and persists any proposed artifact. */
 export async function generateDetachedReadOnlyText(
@@ -73,13 +105,25 @@ export async function generateDetachedReadOnlyText(
       throw new Error("Detached analysis requires a local directory without symlink traversal");
     }
   }
-  const [{ Agent }, { superagentToolset }] = await Promise.all([
-    import("../agent.js"), import("../tools/toolsets.js"),
+  const [{ Agent }, { superagentToolset }, { teamWorkerTools }] = await Promise.all([
+    import("../agent.js"), import("../tools/toolsets.js"), import("../tools/teamTools.js"),
   ]);
   // Explicit user-selected capability profile. No automatic tool escalation.
   const domain = getAssistantTaskDomain(task.domain);
-  const allowed = new Set(domain.toolNames);
-  const toolset = superagentToolset.filter(tool => allowed.has(tool.name));
+  const { isTeamCoordinationEnabled } = await import("../team/teamContext.js");
+  const teamToolNames = taskRuntimeTeamToolNames(domain.id, isTeamCoordinationEnabled());
+  // Team tools mutate the coordination board (its own store), never the
+  // workspace, so the dispatcher's read-mode workspace claim stays truthful.
+  // They are merged into the catalog here instead of into the domain descriptor
+  // list: the descriptors are the base-tool boundary, while the team layer is a
+  // flag-gated, separately registered set (same split as agent.ts).
+  const catalog = teamToolNames.length === 0 ? superagentToolset : [
+    ...superagentToolset,
+    ...teamWorkerTools.filter(tool =>
+      !superagentToolset.some(existing => existing.name === tool.name)),
+  ];
+  const { tools: toolset, allowed } =
+    filterTaskRuntimeTools(catalog, domain.toolNames, teamToolNames);
   // The executor also enforces the allowlist to prevent a dynamic tool from
   // evading the model-facing catalog restriction.
   let output = "";

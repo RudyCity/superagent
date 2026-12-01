@@ -13,7 +13,7 @@ describe("authenticated T-Line capability contract", () => {
   it("separates safe read-only HTTP operations from explicit workspace-operator actions", () => {
     const readOnly = TLINE_HTTP_ACTIONS.filter(a => a.access === "read");
     expect(readOnly.map(a => a.id)).toEqual([
-      "daemon.status", "gateway.status", "studio.status", "studio.projects",
+      "daemon.status", "gateway.status", "studio.status", "studio.projects", "team_state",
     ]);
     expect(readOnly.every(a => a.method === "GET")).toBe(true);
     expect(TLINE_HTTP_ACTIONS.find(a => a.id === "studio.bundle")).toMatchObject({
