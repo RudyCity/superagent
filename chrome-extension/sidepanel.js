@@ -118,12 +118,14 @@ const tabWorkspace = document.getElementById("tab-workspace");
 const tabHistory = document.getElementById("tab-history");
 const tabMacros = document.getElementById("tab-macros");
 const tabVision = document.getElementById("tab-vision");
+const tabAdvisor = document.getElementById("tab-advisor");
 
 const viewWorkspace = document.getElementById("view-workspace");
 const viewChat = document.getElementById("view-chat");
 const viewHistory = document.getElementById("view-history");
 const viewMacros = document.getElementById("view-macros");
 const viewVision = document.getElementById("view-vision");
+const viewAdvisor = document.getElementById("view-advisor");
 
 const btnRefreshHistory = document.getElementById("btn-refresh-history-sidebar");
 const modelPresetSelect = document.getElementById("model-preset");
@@ -542,6 +544,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (tabHistory) tabHistory.addEventListener("click", () => handleSidebarTabClick("history"));
   if (tabMacros) tabMacros.addEventListener("click", () => handleSidebarTabClick("macros"));
   if (tabVision) tabVision.addEventListener("click", () => handleSidebarTabClick("vision"));
+if (tabAdvisor) tabAdvisor.addEventListener("click", () => handleSidebarTabClick("advisor"));
 
 
   // Document Refresh Listeners
@@ -1658,12 +1661,14 @@ function switchSidebarTab(tabId) {
   if (tabHistory) tabHistory.classList.remove("active");
   if (tabMacros) tabMacros.classList.remove("active");
   if (tabVision) tabVision.classList.remove("active");
+  if (tabAdvisor) tabAdvisor.classList.remove("active");
   
   // Hide all sidebar views
   if (viewWorkspace) viewWorkspace.classList.add("hidden");
   if (viewHistory) viewHistory.classList.add("hidden");
   if (viewMacros) viewMacros.classList.add("hidden");
   if (viewVision) viewVision.classList.add("hidden");
+  if (viewAdvisor) viewAdvisor.classList.add("hidden");
   
   if (tabId === "history") {
     if (tabHistory) tabHistory.classList.add("active");
@@ -1682,12 +1687,18 @@ function switchSidebarTab(tabId) {
     if (viewVision) viewVision.classList.remove("hidden");
     if (sidebarTitle) sidebarTitle.textContent = "UI Vision";
     activeSidebarTab = "vision";
+  } else if (tabId === "advisor") {
+    if (tabAdvisor) tabAdvisor.classList.add("active");
+    if (viewAdvisor) viewAdvisor.classList.remove("hidden");
+    if (sidebarTitle) sidebarTitle.textContent = "Advisor";
+    activeSidebarTab = "advisor";
+    loadAdvisorPanel();
   }
 }
 
 function handleSidebarTabClick(tabId) {
   const leftSidebar = document.getElementById("left-sidebar");
-  const tabButton = tabId === "history" ? tabHistory : tabId === "macros" ? tabMacros : tabVision;
+  const tabButton = tabId === "history" ? tabHistory : tabId === "macros" ? tabMacros : tabId === "advisor" ? tabAdvisor : tabVision;
   
   if (leftSidebar && !leftSidebar.classList.contains("hidden") && activeSidebarTab === tabId) {
     // Toggle off
@@ -1709,6 +1720,7 @@ function switchTab(tabId) {
     if (tabHistory) tabHistory.classList.remove("active");
     if (tabMacros) tabMacros.classList.remove("active");
     if (tabVision) tabVision.classList.remove("active");
+    if (tabAdvisor) tabAdvisor.classList.remove("active");
   } else {
     switchSidebarTab(tabId);
   }
@@ -1761,6 +1773,64 @@ async function loadBrowserMacrosList() {
 
 const btnRefreshMacros = document.getElementById("btn-refresh-macros");
 if (btnRefreshMacros) btnRefreshMacros.addEventListener("click", loadBrowserMacrosList);
+
+// ─── Advisor Panel ────────────────────────────────────────────────────────────
+async function loadAdvisorPanel() {
+  const container = document.getElementById("advisor-panel");
+  if (!container) return;
+  if (!BASE_URL) {
+    container.innerHTML = `<div class="p-3 text-center text-vscode-muted text-[11px]">Connect to Core to read advisor status.</div>`;
+    return;
+  }
+  container.innerHTML = `<div class="p-3 text-center text-vscode-muted text-[11px]">Loading...</div>`;
+  try {
+    const res = await fetch(`${BASE_URL}/api/advisor/status`);
+    const payload = await res.json();
+    if (!payload || payload.success !== true) {
+      throw new Error(payload && payload.error ? payload.error : "unexpected response");
+    }
+    const config = payload.config || {};
+    const metrics = payload.metrics || {};
+    const onOff = (value) => (value === false ? "off" : "on");
+    const row = (label, value) =>
+      `<div class="flex justify-between gap-1"><span class="text-vscode-muted">${escapeHtml(label)}</span><span class="font-mono text-vscode-light">${escapeHtml(value)}</span></div>`;
+    const card = (title, rows) =>
+      `<div class="p-2 rounded border border-vscode-dim bg-vscode-inner flex flex-col gap-1 text-[11px]">
+         <div class="font-semibold text-vscode-light uppercase tracking-wider text-[10px]">${escapeHtml(title)}</div>
+         ${rows}
+       </div>`;
+
+    const guardRows = [
+      row("Enabled", onOff(config.enabled)),
+      row("Warn / pause", `${config.warnThreshold ?? "?"} / ${config.pauseThreshold ?? "?"}`),
+      row("Error threshold", config.errorThreshold ?? "?"),
+      row("Read window", `${config.readRepeatWindow ?? "?"} steps`),
+      row("Adaptive scaling", onOff(config.adaptiveScaling)),
+      row("Pattern memory", onOff(config.patternMemory)),
+    ].join("");
+
+    const metricRows = [
+      row("Events", metrics.totalEvents ?? 0),
+      row("Warnings", metrics.totalWarnings ?? 0),
+      row("Pauses", metrics.totalPauses ?? 0),
+      row("Repeat warns", metrics.repeatedWarnings ?? 0),
+    ].join("");
+
+    const topTools = Array.isArray(metrics.topLoopTools) && metrics.topLoopTools.length
+      ? card("Top repeated tools", metrics.topLoopTools.map((entry) => row(entry.tool, entry.count)).join(""))
+      : "";
+    const reasons = metrics.reasonsCount && Object.keys(metrics.reasonsCount).length
+      ? card("Warning breakdown", Object.entries(metrics.reasonsCount).map(([reason, count]) => row(reason, count)).join(""))
+      : "";
+
+    container.innerHTML = card("Loop guard", guardRows) + card("Session metrics", metricRows) + topTools + reasons;
+  } catch (err) {
+    container.innerHTML = `<div class="p-3 text-center text-vscode-muted text-[11px]">Failed to load advisor status: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+const btnRefreshAdvisor = document.getElementById("btn-refresh-advisor");
+if (btnRefreshAdvisor) btnRefreshAdvisor.addEventListener("click", loadAdvisorPanel);
 
 // [Document rendering, markdown parsing, and sessions switcher moved to sidepanel-ui.js and sidepanel-history.js]
 

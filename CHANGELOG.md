@@ -1,3 +1,11 @@
+## [1.14.151] - 2026-12-01
+### Advisor: recorded-payload regressions, a read-only replay audit, and a panel
+- `tests/advisorWindowCommand.test.ts` drives `/setting-advisor window=N` against an isolated `SUPERAGENT_CONFIG_DIR`: it asserts the value reaches `model-config.json`, that `1`, `51` and `abc` are rejected without changing the current window, and that both the status table and the usage line report it.
+- `tests/advisorCycleSignature.test.ts` replays tool outputs captured from `history.db`. A genuine recorded click/snapshot loop on a Chrome admin page is still stopped with full-payload hashing; two recorded snapshots from a sign-in page that share the old 160-character prefix but differ later no longer form a period-2 cycle, which the previous prefix fingerprint would have reported.
+- `scripts/advisor-replay.ts` (`bun run advisor:replay`) replays the most recent sessions read-only and compares the cumulative read counter with the step window, alongside the other flags raised by the build. `--limit`, `--mode`, `--db` and `--json` are supported; the database is opened read-only and no live config is touched.
+- `GET /api/advisor/status` now returns a `config` block (enabled, warn/pause/error thresholds, `readRepeatWindow`, adaptive scaling, pattern memory) next to the existing metrics, and the Chrome extension gains an Advisor tab that renders that config and `repeatedWarnings`; `src/serverRoutes.ts`, `chrome-extension/sidepanel.{html,js}`, pinned by `tests/advisorStatusRoute.test.ts`.
+- Core and Tray are aligned at `1.14.151` (`apps/superagent-tray/src-tauri/{tauri.conf.json,Cargo.toml,Cargo.lock}`).
+
 ## [1.14.150] - 2026-12-01
 ### History rows: the speaker banner is gone, the index tag stays
 - The assistant history header used to print `├─── [ ✦ SUPERAGENT R ] [#16]`. The label said the same thing on every turn and spent 18 columns doing it, so the row now renders `├─── [#16]`: timeline connector plus index tag, nothing else. `hideTimeline` rows render `  [#16]`; `src/components/chat-area.tsx`.

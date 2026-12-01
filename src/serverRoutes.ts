@@ -4473,8 +4473,19 @@ export async function handleServerRoute(
   // Advisor Status & Events routes for Chrome Extension / Web Panel
   if (pathname === "/api/advisor/status" && req.method === "GET") {
     const { getAdvisorMetrics } = await import("./core/advisorLogger.js");
+    const { getSettings } = await import("./core/config/jsonConfig.js");
     const metrics = getAdvisorMetrics();
-    sendJSON(res, 200, { success: true, metrics });
+    const settings = getSettings();
+    const config = {
+      enabled: settings.enableAdvisor !== false,
+      warnThreshold: settings.advisorWarningThreshold ?? 3,
+      pauseThreshold: settings.advisorPauseThreshold ?? 5,
+      errorThreshold: settings.advisorErrorThreshold ?? 5,
+      readRepeatWindow: settings.advisorReadRepeatWindow ?? 4,
+      adaptiveScaling: settings.advisorAdaptiveScaling !== false,
+      patternMemory: settings.advisorPatternMemory !== false,
+    };
+    sendJSON(res, 200, { success: true, config, metrics });
     return true;
   }
 
