@@ -22,6 +22,11 @@ import {
 } from "../src/core/team/teamStore.js";
 import { subagentInstances } from "../src/core/tools/state.js";
 import { cancelAllSubagents, cancelSubagent } from "../src/core/tools/subagentCancel.js";
+import {
+  startTeamHeartbeat,
+  stopAllTeamHeartbeats,
+  teamHeartbeatCount,
+} from "../src/core/team/teamHeartbeat.js";
 import type { SubagentInstance } from "../src/core/tools/types.js";
 
 const WS = "D:\\CancelWs";
@@ -67,10 +72,12 @@ function fakeInstance(status: SubagentInstance["status"], teamId: string): Subag
 beforeEach(() => {
   freshDb();
   subagentInstances.clear();
+  stopAllTeamHeartbeats();
 });
 
 afterEach(() => {
   subagentInstances.clear();
+  stopAllTeamHeartbeats();
 });
 
 describe("cancelSubagent", () => {
@@ -135,6 +142,17 @@ describe("cancelSubagent", () => {
 
     const leftEvents = getTeam(teamId)!.members.filter((member) => member.status === "left");
     expect(leftEvents).toHaveLength(1);
+  });
+
+  it("stops the lease beat when the worker is cancelled", () => {
+    const teamId = seedBoard();
+    subagentInstances.set("worker-1", fakeInstance("running", teamId));
+    startTeamHeartbeat(teamId, "worker-1", { leaseMs: 600_000, intervalMs: 60_000 });
+    expect(teamHeartbeatCount()).toBe(1);
+
+    cancelSubagent("worker-1", "Esc");
+
+    expect(teamHeartbeatCount()).toBe(0);
   });
 
   it("cancels a worker that never joined a board without touching the store", () => {

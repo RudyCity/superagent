@@ -8,6 +8,7 @@
  * result or re-join the board.
  */
 import { leaveTeam } from "../team/teamStore.js";
+import { stopTeamHeartbeat } from "../team/teamHeartbeat.js";
 import { persistSubagentTranscript } from "../../utils/subagentTranscriptFile.js";
 import { notifySubagentsChanged, subagentInstances } from "./state.js";
 import type { SubagentInstance } from "./types.js";
@@ -24,6 +25,9 @@ export function cancelSubagent(id: string, reason: string, now: number = Date.no
   if (!inst || inst.cancelledAt) return false;
 
   inst.cancelledAt = now;
+  // Stop the lease beat first: the board release below is the last word on the
+  // claim, and a tick that lands after it must not resurrect a dead worker's lease.
+  stopTeamHeartbeat(id);
   try {
     inst.agent?.abort?.();
   } catch {

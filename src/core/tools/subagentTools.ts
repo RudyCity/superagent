@@ -19,6 +19,7 @@ import path from "path";
 import os from "os";
 import { isDestructiveCommand } from "../requestClassifier.js";
 import { persistSubagentTranscript } from "../../utils/subagentTranscriptFile.js";
+import { startTeamHeartbeat, stopTeamHeartbeat } from "../team/teamHeartbeat.js";
 
 /** Directory where subagent JSON reports are persisted. */
 const SUBAGENT_REPORTS_DIR = path.join(os.homedir(), ".superagent-r", "subagents");
@@ -539,6 +540,10 @@ export const invokeSubagentTool: Tool = {
           }
           claimedTaskId = assignment.taskId;
 
+          // Wall-clock renewal: a single long tool call can outlive the lease on
+          // its own, so the beat runs independently of the agent loop.
+          startTeamHeartbeat(resolvedTeamId, subagentId, { leaseMs: teamCtx.getTeamLeaseMs() });
+
           const refreshed = teamStore.getTeamForWorkspace(resolvedTeamId, workspace);
           if (refreshed) {
             teamContextBlock = teamCtx.buildTeamSnapshot(refreshed, subagentId, claimedTaskId);
@@ -562,6 +567,7 @@ export const invokeSubagentTool: Tool = {
      * claim this worker holds. Best-effort: cleanup must never mask the real result.
      */
     const finishTeamMembership = (report?: string) => {
+      stopTeamHeartbeat(subagentId);
       if (!activeTeamId || !teamStore) return;
       try {
         if (reportTo === "team" && report && report.trim()) {
