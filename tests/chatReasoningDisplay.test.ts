@@ -269,7 +269,7 @@ describe("chat-area reasoning integration", () => {
     expect(header).not.toContain("✦");
   });
 
-  it("opens a history row on its index tag with no leading space", () => {
+  it("aligns a history row's index tag with the body gutter", () => {
     function flatten(node: unknown): string {
       if (node === null || node === undefined || node === false || node === true) return "";
       if (typeof node === "string" || typeof node === "number") return String(node);
@@ -295,8 +295,14 @@ describe("chat-area reasoning integration", () => {
     });
 
     const header = flatten(rows[0].node);
-    expect(header).toBe("[#2]");
-    expect(header.startsWith(" ")).toBe(false);
+    // Two-space gutter plus the tag: only the redundant third space is gone.
+    expect(header).toBe("  [#2]");
+
+    const body = flatten(rows[1].node);
+    const headerIndent = header.length - header.trimStart().length;
+    const bodyIndent = body.length - body.trimStart().length;
+    expect(headerIndent).toBe(bodyIndent);
+    expect(bodyIndent).toBe(2);
   });
 
   it("should render thinking block in wrapChatLineToLines when reasoning is present", () => {
