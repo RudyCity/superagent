@@ -1,3 +1,10 @@
+## [1.14.158] - 2026-12-01
+### Documentation: the docs stop describing the retired 3-tier orchestration
+- **`.agents/AGENTS.md` no longer names an agent tier**: the runtime contract reads as one primary agent plus role-scoped ephemeral subagents - "no Master Agent layer", `AgentTier` out of the key-file list, model helpers described as role overrides instead of per-tier routers, and the toolset rule retitled "Subagent Toolset Enforcement". The helper names themselves (`getTierModel`, `setTierModel`, `getAllTierModels`, `setAllTierModels`, `clearTierModel`) are unchanged in source; only the documentation stopped advertising them.
+- **`README.md`**: the Chrome capability row now says "Managed CDP control for concurrent browser agents" and the cursor bullet is "Agent cursor presence". No behavioural claim changed.
+- **`README_FULL.md`**: headings are now "Chrome CDP Browser Gateway", "Hermes-Style Delegated Outcome Reporting" and "Brain — Autonomous Scratch, Delegated Tasks and Recovery", and `/model` switches "custom model configurations". The dropped sentence linked `docs/plans/2026-10-22-multi-agent-chrome-cdp-sessions.md`; the plan file and its title stay untouched because they are historical evidence.
+- **No code changed.** `bun run test:guards` passes 4/4 (release-manifest parity included) at `1.14.158`, and `git diff` contains only documentation plus the version bump.
+
 ## [1.14.157] - 2026-12-01
 ### Release: pin the Tauri CLI that matches the current NSIS helper release
 - The first `v1.14.156-rc.1` multi-OS run built Windows, macOS, Linux, the LAN clients and both extensions, and failed only at the Windows NSIS step: `tauri-bundler` refused its own tool download with `hash mismatch of downloaded file` for `nsis_tauri_utils v0.5.3`. The upstream release asset for 0.5.3 has changed since the pinned `@tauri-apps/cli@2.12.4` recorded its SHA-256, so that version can never validate it again.
