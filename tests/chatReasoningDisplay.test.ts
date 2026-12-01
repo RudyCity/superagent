@@ -337,4 +337,38 @@ describe("chat-area reasoning integration", () => {
     const thinkingNodes = wrapped.filter((l) => l.isThinking);
     expect(thinkingNodes.length).toBeGreaterThan(1);
   });
+
+  it("does not draw the THINKING banner above the reasoning box", () => {
+    function flatten(node: unknown): string {
+      if (node === null || node === undefined || node === false || node === true) return "";
+      if (typeof node === "string" || typeof node === "number") return String(node);
+      if (Array.isArray(node)) return node.map(flatten).join("");
+      if (React.isValidElement(node)) return flatten((node.props as { children?: unknown }).children);
+      return "";
+    }
+
+    const wrapped = computeWrappedLines({
+      lines: [],
+      chatWidth: 80,
+      maxAssistantResponseLines: 12,
+      expandedLines: new Set(),
+      expandedChildren: new Map(),
+      expandedThinking: new Set(),
+      tokensUp: 0,
+      tokensDown: 0,
+      modelName: "deepseek-r1",
+      isProcessing: true,
+      streamDisplay: "",
+      reasoningDisplay: "Menimbang dua pendekatan.",
+      isExecutingTool: false,
+      activeToolOutput: "",
+      timeLeft: null,
+      formatCompactNumber: (n) => String(n),
+    });
+
+    const text = wrapped.map((line) => flatten(line.node)).join("\n");
+    expect(text).not.toContain("THINKING...");
+    expect(text).not.toContain("SUPERAGENT R (THINKING");
+    expect(text).toContain("[R] Menimbang dua pendekatan.");
+  });
 });

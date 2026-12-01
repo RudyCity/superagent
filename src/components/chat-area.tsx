@@ -1274,15 +1274,8 @@ export function computeWrappedLines({
     const contentLines = wrapMarkdownToLines(streamDisplay, "gray", chatWidth, -1, hideTimeline);
     result.push(...contentLines);
   } else if (isProcessing && !hasStream && !isExecutingTool) {
-    const headerNode = (
-      <Box flexDirection="row">
-        <Text color="gray" dimColor>
-          {hideTimeline ? "  [ " : `${borderPrefix}─── [ `}<Text bold color="gray">✦ SUPERAGENT R (THINKING...)</Text> ]
-        </Text>
-      </Box>
-    );
-    result.push({ node: headerNode, lineIndex: -1, type: "assistant", isHeader: true });
-
+    // No "(THINKING...)" banner. The [R] row below already states the phase, so
+    // the banner only pushed the reasoning down a row on every thinking turn.
     if (hasReasoning) {
       const thinkingLines = wrapThinkingToLines({
         reasoning: reasoningDisplay!.trim(),

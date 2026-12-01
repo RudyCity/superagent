@@ -1,3 +1,9 @@
+## [1.14.149] - 2026-12-01
+### Thinking: the "(THINKING...)" banner is gone
+- `computeWrappedLines` no longer emits the `✦ SUPERAGENT R (THINKING...)` header row while the model is thinking. The `[R] <first paragraph>` row directly below already names the phase, so the banner only pushed the reasoning down one terminal row on every turn; `src/components/chat-area.tsx`.
+- Kept on purpose: the `(STREAMING...)` banner, which marks a different phase and only appears once answer text is already flowing, and the `SYSTEM_CALL: EXECUTING...` banner, which reports tool progress rather than thinking.
+- `tests/chatReasoningDisplay.test.ts` pins that a thinking turn renders the `[R]` row and neither `THINKING...` nor `SUPERAGENT R (THINKING`, including the case where the reasoning text is still empty and the loading row is the only content.
+
 ## [1.14.148] - 2026-12-01
 ### Thinking rows: the `[R]` mark now carries the first reasoning paragraph
 - The reasoning box header and the collapsed reasoning preview stopped opening with an arrow plus the brain glyph. Both lead with the same `[R]` mark the loading row paints, immediately followed by the first paragraph of the thinking text, so the busy row and the reasoning rows read as one voice instead of three different labels; `src/components/chat-thinking.tsx`.
