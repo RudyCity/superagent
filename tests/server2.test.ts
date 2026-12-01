@@ -914,6 +914,22 @@ describe("New API Endpoints", () => {
     expect(body.success).toBe(false);
   });
 
+  it("POST /api/plugins/active persists the active plugin list", async () => {
+    const { status, body } = await postJSON(port, "/api/plugins/active", { activePlugins: ["demo"] }, {
+      "x-workspace-path": server2TestWorkspace,
+    });
+    expect(status).toBe(200);
+    expect(body.success).toBe(true);
+  });
+
+  it("POST /api/plugins/active rejects a non-array payload", async () => {
+    const { status, body } = await postJSON(port, "/api/plugins/active", { activePlugins: "demo" }, {
+      "x-workspace-path": server2TestWorkspace,
+    });
+    expect(status).toBe(400);
+    expect(String(body.error)).toContain("array");
+  });
+
   it("POST /api/skills without name returns 400", async () => {
     const { status } = await postJSON(port, "/api/skills", {});
     expect(status).toBe(400);
