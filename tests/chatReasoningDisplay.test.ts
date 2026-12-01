@@ -269,6 +269,36 @@ describe("chat-area reasoning integration", () => {
     expect(header).not.toContain("✦");
   });
 
+  it("opens a history row on its index tag with no leading space", () => {
+    function flatten(node: unknown): string {
+      if (node === null || node === undefined || node === false || node === true) return "";
+      if (typeof node === "string" || typeof node === "number") return String(node);
+      if (Array.isArray(node)) return node.map(flatten).join("");
+      if (React.isValidElement(node)) return flatten((node.props as { children?: unknown }).children);
+      return "";
+    }
+
+    const rows = wrapChatLineToLines({
+      line: { type: "assistant", content: "Final answer", timestamp: Date.now() },
+      isFirst: false,
+      lineIndex: 2,
+      tokensUp: 10,
+      tokensDown: 20,
+      modelName: "test-model",
+      maxResponseLines: 12,
+      chatWidth: 80,
+      isLastAssistant: true,
+      isCollapsed: false,
+      expandedChildren: new Set(),
+      hideTimeline: true,
+      isThinkingExpanded: false,
+    });
+
+    const header = flatten(rows[0].node);
+    expect(header).toBe("[#2]");
+    expect(header.startsWith(" ")).toBe(false);
+  });
+
   it("should render thinking block in wrapChatLineToLines when reasoning is present", () => {
     const line: ChatLine = {
       type: "assistant",

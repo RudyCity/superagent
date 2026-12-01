@@ -753,10 +753,13 @@ export function wrapChatLineToLines({
 
       // History rows carry only their index tag: the speaker is always the
       // assistant here, and the label spent 18 columns saying so on every turn.
+      // The tag hangs in the left margin at column 0. Keeping the two-space
+      // gutter in front of it only pushed the one glyph that identifies the row
+      // one column to the right of every other row's anchor.
       const headerNode = (
         <Box flexDirection="row">
           <Text color="gray" dimColor>
-            {hideTimeline ? "  " : `${isFirst ? "┌" : "├"}───`}{lineIndex !== undefined ? <Text color="gray"> [#{lineIndex}]</Text> : null}
+            {hideTimeline ? null : `${isFirst ? "┌" : "├"}─── `}{lineIndex !== undefined ? <Text color="gray">[#{lineIndex}]</Text> : null}
           </Text>
         </Box>
       );
