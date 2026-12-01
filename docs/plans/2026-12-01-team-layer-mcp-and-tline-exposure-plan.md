@@ -191,7 +191,9 @@ Actor identity: `mcp:<sha256(transport identity + stable connection key)>`; lead
 | 3 | Gateway does not eagerly advertise team tools | **Closed for the safe four.** They are in `MCP_GATEWAY_EAGER_CORE_TOOL_NAMES`; the dangerous four stay discoverable only through `superagent_tool_search`/`_execute`. |
 | 4 | Audit content code-read, not asserted | **Closed.** `tests/mcpTeamPolicy.test.ts` asserts the real JSONL sink: tool name + `teamId`/`taskId` present, a 4 000-char message body absent, `args` bounded < 600 bytes. |
 | 5 | HTTP/OAuth round-trip unproven | **Closed.** `tests/mcpTeamHttpRoundtrip.test.ts` starts the real transport on `127.0.0.1:0`, drives independent stateless POSTs with a production bearer token, and proves actor stability *behaviourally*: create records `createdBy = mcp:<16 hex>`, a later stateless request reads that board, and a lead-only `task add` succeeds — while a different token yields a different actor and a safe-only listener rejects `team_create`. Six consecutive green runs, no fixed port, no leaked listeners. |
-| 6 | Desktop panel missing | **Still open by design** — separate repo. |
+| 6 | Desktop panel missing | **Closed in the T-Line repo** (commit `84df653`, pinned by conformance test `acd497f`): `SuperAgentTeamBoard.tsx` + `superAgentTeamState.ts` + a backend proxy, gated on the `team_state` capability. Verified contract-compatible field by field against `TeamStatePayload` (13 paths match; T-Line's validator is only laxer), T-Line team tests pass 41/41, and no file needed changing on either side. |
+| 7 | POSIX workspace branch unexecuted | **Closed via CI.** `.github/workflows/quick-guards.yml` (already `ubuntu-24.04`) gained a `Team workspace scoping (POSIX branch)` step running the workspace suites on Linux, so the POSIX comparison path executes instead of being inspected on Windows only. The step's command was verified locally (16/16) and the workflow YAML parses under `yaml@2.9.1`. |
+
 
 ### Decision record
 

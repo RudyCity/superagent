@@ -24,3 +24,9 @@ jobs:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
       - run: bun run test:guards
+      # Team-board workspace matching is platform-dependent: Windows uses
+      # `COLLATE NOCASE` and native separators, POSIX compares exact paths. These
+      # suites must run on Linux so the POSIX branch is executed, not just
+      # inspected on a Windows dev machine.
+      - name: Team workspace scoping (POSIX branch)
+        run: bun --bun x vitest run tests/teamWorkspaceScope.test.ts tests/teamIdWorkspaceBoundary.test.ts
