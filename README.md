@@ -208,7 +208,7 @@ Plugins replaced the prototype `internal-hooks/` layer. One folder under `plugin
 
 Each rendered prompt fragment carries a `[plugin:<id>/<prompt>]` provenance fence, and with no active prompt plugin the base prompt is byte-identical to a plugin-free run. Same-precedence duplicate tool names quarantine **both** plugins instead of letting the last writer win, and a plugin tool never reaches a subagent toolset unless the manifest declares it. A hook may return `{decision:"deny"}` or `{patch}`; a deny from a `canDeny` event stops the tool before it executes, and hooks time out after 3 seconds without blocking the turn.
 
-A minimal manifest with one tool:
+A minimal manifest with a tool, a deny/patch-capable `tool.pre` hook and a gated prompt slot (`prompts/hello.md` must exist for the slot to render):
 
 ```json
 {
@@ -216,8 +216,8 @@ A minimal manifest with one tool:
   "id": "hello-plugin",
   "name": "Hello Plugin",
   "version": "1.0.0",
-  "description": "Greet the workspace from a plugin tool.",
-  "kind": ["tool"],
+  "description": "Greet the workspace, guard shell calls and add task guidance.",
+  "kind": ["tool", "event", "prompt"],
   "engine": { "superagent": ">=1.15.0", "runtime": "bun", "entry": "index.js" },
   "permissions": { "fs": { "read": ["workspace"], "write": [] }, "net": false, "exec": [], "env": { "read": [] } },
   "contributes": {
@@ -233,6 +233,25 @@ A minimal manifest with one tool:
         "tier": "primary",
         "risk": "read",
         "run": { "exec": "bun index.js --tool hello_greet", "timeoutMs": 10000 }
+      }
+    ],
+    "events": [
+      {
+        "event": "tool.pre",
+        "onTools": ["bash"],
+        "canDeny": true,
+        "canPatch": true,
+        "run": { "exec": "bun index.js --event tool.pre", "timeoutMs": 3000 }
+      }
+    ],
+    "prompts": [
+      {
+        "id": "hello.guidance",
+        "slot": "task.guidance",
+        "when": { "regex": "greet|hello" },
+        "path": "prompts/hello.md",
+        "priority": 50,
+        "budgetTokens": 200
       }
     ]
   }
@@ -268,6 +287,19 @@ team_task({ action: "update", taskId: "t1", status: "done", evidence: ["src/auth
 team_message({ kind: "handoff", to: "broadcast", message: "Auth audit finished; see t1." })
 team_close({ outcome: "completed" })
 ```
+
+The same board from an MCP client — the four reads are safe, the four mutations need `--allow-dangerous`:
+
+```text
+superagent_team_status({ detail: "board" })                                  # safe: goal, members, tasks, counts
+superagent_team_inbox({ since: 0, all: true })                               # safe: board events, advances own cursor
+superagent_team_create({ objective: "Harden the auth middleware" })          # dangerous: caller becomes lead
+superagent_team_task({ action: "add", title: "Audit the auth middleware" })  # dangerous: lead-only
+superagent_team_task({ action: "update", taskId: "t1", status: "done", evidence: ["src/auth.ts:42"] })
+superagent_team_close({ outcome: "completed" })                              # dangerous: lead-only
+```
+
+Omit `teamId` to target the newest open team, and start with `superagent_team_status` — it reports the goal, members, task rows, per-status counts and any leases reclaimed by that call without mutating the board.
 
 **MCP and T-Line exposure.** Eight `superagent_team_*` tools: `_status`, `_inbox`, `_goal_get` and `_task_list` are **safe** reads, while `_create`, `_task`, `_message` and `_close` are **dangerous** writes that need `--allow-dangerous` plus write scope. The actor is derived from the verified transport identity (`mcp:<hash>`), so the client recorded in `team.createdBy` is the lead and every other client is a worker; there is deliberately no goal-amendment tool, so a remote client can never rewrite the shared objective. The T-Line desktop reads one board snapshot from `GET /api/team/state` behind the `team_state` capability; the panel itself lives in the T-Line repository.
 
