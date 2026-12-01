@@ -268,6 +268,120 @@ export function minimizePathInDescription(str: string): string {
   return str;
 }
 
+/** Matches SGR color/style sequences so they can be skipped when measuring. */
+// eslint-disable-next-line no-control-regex
+const ANSI_SGR = /\x1b\[[0-9;]*[A-Za-z]/g;
+
+/**
+ * Display width of a single code point, in terminal columns.
+ *
+ * Terminals render East Asian wide/fullwidth characters and emoji in two
+ * columns, and combining marks in zero. Counting UTF-16 code units (the naive
+ * `String#length`) undercounts wide glyphs, which lets a "truncated" row
+ * overflow the width it was truncated to.
+ */
+function codePointWidth(cp: number): number {
+  // Combining marks, zero-width characters, variation selectors.
+  if (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    cp === 0xfeff
+  ) {
+    return 0;
+  }
+  // East Asian Wide / Fullwidth blocks, plus emoji.
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) || // Hangul Jamo
+    (cp >= 0x2e80 && cp <= 0x303e) || // CJK radicals, Kangxi, CJK symbols
+    (cp >= 0x3041 && cp <= 0x33ff) || // Hiragana, Katakana, CJK compatibility
+    (cp >= 0x3400 && cp <= 0x4dbf) || // CJK Extension A
+    (cp >= 0x4e00 && cp <= 0x9fff) || // CJK Unified Ideographs
+    (cp >= 0xa000 && cp <= 0xa4cf) || // Yi
+    (cp >= 0xac00 && cp <= 0xd7a3) || // Hangul syllables
+    (cp >= 0xf900 && cp <= 0xfaff) || // CJK compatibility ideographs
+    (cp >= 0xfe30 && cp <= 0xfe6f) || // CJK compatibility forms
+    (cp >= 0xff00 && cp <= 0xff60) || // Fullwidth forms
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1f64f) || // emoji
+    (cp >= 0x1f680 && cp <= 0x1f6ff) ||
+    (cp >= 0x1f900 && cp <= 0x1f9ff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd) // CJK Extension B and beyond
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+/**
+ * Terminal display width of `text`, ignoring ANSI SGR sequences.
+ *
+ * Unlike `String#length`, this counts wide glyphs as two columns and combining
+ * marks as zero, so it matches what the terminal actually paints.
+ */
+export function displayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text.replace(ANSI_SGR, "")) {
+    width += codePointWidth(ch.codePointAt(0) ?? 0);
+  }
+  return width;
+}
+
+/**
+ * Clamp a single-line preview to the width that is actually left on its row.
+ *
+ * Collapsed tool rows used to cut descriptions at a fixed 52–57 characters,
+ * which hid tool parameters (the `{"co...` stub) even on wide terminals.
+ * Sizing the cut from the row width keeps the parameter JSON visible without
+ * wrapping the row, and falls back to the raw text when no width is known.
+ *
+ * Width is measured in display columns rather than UTF-16 code units, and the
+ * string is walked by code point, so a wide (CJK/emoji) glyph is never split
+ * into a lone surrogate and never overflows the budget it was truncated to.
+ *
+ * Text that already fits is returned untouched, ANSI sequences included. When a
+ * cut is required the SGR sequences are dropped rather than sliced, because a
+ * half-emitted escape sequence would corrupt the rest of the row.
+ */
+export function truncateForRow(text: string, maxWidth: number): string {
+  if (!Number.isFinite(maxWidth)) return text;
+  const width = Math.max(4, Math.floor(maxWidth));
+  if (displayWidth(text) <= width) return text;
+
+  const plain = text.replace(ANSI_SGR, "");
+  const budget = width - 3; // reserve columns for the ellipsis
+  let out = "";
+  let used = 0;
+  for (const ch of plain) {
+    const w = codePointWidth(ch.codePointAt(0) ?? 0);
+    if (used + w > budget) break;
+    out += ch;
+    used += w;
+  }
+  return out + "...";
+}
+
+const GENERIC_TOOL_DESCRIPTION = /^(?:[⚡📖🚨]\s*)?Running tool (\S+) with parameters (.+)$/s;
+
+/**
+ * Collapse the generic fallback description (`Running tool X with parameters
+ * {...}`) into the compact row form `X({...})`.
+ *
+ * The sentence form spent ~30 columns on boilerplate before the arguments even
+ * started, which pushed the parameters off the row on ordinary terminals.
+ * Tool-specific descriptions (`Reading file: ...`) are returned unchanged.
+ */
+export function compactToolDescription(description: string): string {
+  const match = GENERIC_TOOL_DESCRIPTION.exec(description.trim());
+  if (!match) return description;
+  return `${match[1]}(${match[2]})`;
+}
+
+/** True when {@link compactToolDescription} rewrites the description (tool name is already in the label). */
+export function isGenericToolDescription(description: string): boolean {
+  return GENERIC_TOOL_DESCRIPTION.test(description.trim());
+}
+
 export function cleanAssistantResponse(text: string): string {
   if (!text) return "";
   let cleaned = text;

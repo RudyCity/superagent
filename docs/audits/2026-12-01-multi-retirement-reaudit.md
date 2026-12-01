@@ -43,6 +43,16 @@
 | **Scripts guard (root cause of F3)** | New `tests/scriptsImportParity.test.ts` walks `scripts/**/*.ts`, resolves every relative `../src/...` import and checks the named export exists in the target module, with a minimum-scanned assertion so the guard cannot pass vacuously. | `4/4` guard tests pass; would have failed on the pre-fix `masterToolset` import. |
 | **Manifest guard (root cause of F1)** | New `tests/releaseManifestParity.test.ts` parses `package.json`, Tray `Cargo.toml`, `tauri.conf.json` and the `superagent-tray` block of `Cargo.lock`; it fails on a duplicated `version` key, a version mismatch, or any repeated key inside a lock package block. | `4/4` guard tests pass. |
 
+## Integration log (main was moving during this work)
+
+`main` advanced three times while the audit ran (`02744d9c` → `8c8ff2a3` → `9dd276df`) because several agents were committing to it concurrently. The retirement branch was re-integrated each time:
+
+- `8c8ff2a3` carried the advisor read-repeat window with two in-flight lines in places that do not compile on their own: `advisorReadRepeatWindow: 4` outside the `settings` block in `defaultConfig.ts`, and a stray template element (plus its `Repeat Warns` counterpart) in `settingAdvisorCommand`. Integration put both values back inside their blocks/arrays so the merged tree typechecks; the author of that work may fold the same edits differently when it finishes, in which case the merge will simply keep their final form.
+- `9dd276df` raised the package version to `1.14.149`, so the retirement takes `1.14.150` and its CHANGELOG entry was renumbered accordingly.
+- Merge commits: `615a17a4` (first main integration) and `3cf005ec` (second), each a true two-parent merge.
+
+Because `main` keeps moving, the branch is delivered merge-ready rather than force-merged: when the concurrent work settles, `git merge main` (or `--ff-only` if it is still linear) applies it. Nothing in the retirement depends on the agent work in flight.
+
 ## Evidence
 
 ```text
