@@ -51,11 +51,14 @@ Superagent features built-in terminal wizard commands:
 | `/login` | `src/core/config/providers.ts` | Multi-provider credential wizard (add/switch Anthropic, Google, OpenAI, OpenRouter, Ollama) |
 | `/model` | `src/core/config/providers.ts` | Configure presets, the primary-agent model, and subagent model assignments |
 | `/settings` | `src/core/config/jsonConfig.ts` | Adjust concurrency, streaming, max iterations, and token thresholds |
+| `/setting-fastpath-rules <0-300>` | `src/core/commands/guidelinesSettingsCommand.ts` | Cap the condensed `.agents/AGENTS.md` digest injected on the conversational fast path (`0` disables it; the full loop always injects the complete rules) |
 | `/clear` | `src/cli.tsx` | Reset session context window while preserving SQLite history |
 | `/compact` | `src/core/context/ContextManager.ts` | Manually trigger LLM-driven context summarization and pruning |
 | `/history` | `src/core/storage/historyDb.ts` | Search previous conversation transcripts using SQLite FTS5 |
 | `/terminal [preset]` | `src/core/tools/systemTools.ts` | Run or initialize terminal automation presets |
 | `/yolo [on\|off\|status]` | `src/core/commands/coreCommands.ts` | Toggle scoped YOLO mode (auto-approve actions within project & 1 parent level above) |
+
+**Project context inputs.** The full loop and the conversational fast path both read `.agents/AGENTS.md`; `design.md`/`DESIGN.md` (120-line cap) and `soul.md`/`SOUL.md` (80-line cap) are injected as `PROJECT DESIGN SYSTEM` / `AGENT PERSONA` when present, labelled by relative path, including per-app files under `apps/`, `packages/`, `services/`, `libs/` and `products/`. Editing any of them invalidates `~/.superagent-r/workspace-caches`. The fast path logs one `FastPath context:` line per turn (`chars`, `sections`, `rules budget`, injected markers) so the default digest budget can be calibrated from real sessions.
 
 ---
 

@@ -137,7 +137,7 @@ export class GuidelineLoader {
   }
 
   /** `settings.guidelines.fastPathRulesLines`; 0 disables the digest, default 40. */
-  private static fastPathRuleLineBudget(): number {
+  public static getFastPathRuleLineBudget(): number {
     try {
       const configured = getSettings().guidelines?.fastPathRulesLines;
       if (typeof configured === "number" && Number.isFinite(configured)) {
@@ -162,7 +162,7 @@ export class GuidelineLoader {
       path.join(workspaceDir, ".agents", "agents.md"),
     ];
     let loadedScopedPath: string | null = null;
-    const ruleBudget = this.fastPathRuleLineBudget();
+    const ruleBudget = this.getFastPathRuleLineBudget();
     for (const p of scopedRulePaths) {
       if (fs.existsSync(p)) {
         try {

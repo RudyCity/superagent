@@ -244,6 +244,7 @@ export const helpCommand: SlashCommand = {
         "  /setting-checklist-limit <number> - Set task checklist visible limit",
         "  /setting-history-limit <number> - Set checklist history visible limit",
         "  /setting-procs-limit <number> - Set processes panel visible limit",
+        "  /setting-fastpath-rules <0-300> - Cap the condensed AGENTS.md digest on the conversational fast path (0 = off)",
         "  /setting-classifier <on|off> - Enable or disable multi-category request classifier",
         "  /setting-classifier-threshold <high|medium|low> - Set classifier heuristic confidence threshold",
         "  /setting-rmemory - Configure RMemory settings",

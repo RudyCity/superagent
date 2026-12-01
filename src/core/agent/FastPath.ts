@@ -34,6 +34,13 @@ export function cleanThinkingTags(text: string, existingReasoning = ""): { clean
   return { cleanText: rawText, reasoning };
 }
 
+/** Compact, log-readable summary of the injected fast-path context (calibration data). */
+export function formatFastPathContextTelemetry(context: string, rulesBudget: number): string {
+  const markers = ["PROJECT-SCOPED RULES", "PROJECT DESIGN SYSTEM", "AGENT PERSONA", "MANDATORY SKILLS"]
+    .filter((marker) => context.includes(marker));
+  return `FastPath context: ${context.length} chars, ${context.split("\n\n").length} sections, rules budget ${rulesBudget} lines, injected [${markers.join(", ") || "none"}]`;
+}
+
 export class FastPath {
   /**
    * Lightweight response path for high-confidence conversational messages.
@@ -126,6 +133,15 @@ export class FastPath {
           const workspaceDir = agent.worktreePath || agent.workingDirectory || process.cwd();
           const { GuidelineLoader } = await import("./GuidelineLoader.js");
           const workspaceContext = GuidelineLoader.buildFastPathWorkspaceContext(workspaceDir, true);
+
+          // One calibration line per turn: size, sections and what actually made
+          // it into the prompt. Read from superagent.log to tune the default budget.
+          try {
+            agent.writeToLogFile(
+              "INFO",
+              formatFastPathContextTelemetry(workspaceContext, GuidelineLoader.getFastPathRuleLineBudget())
+            );
+          } catch {}
           const engineOrPreset = (agent as any).activeEngine || (agent as any).currentPreset || (agent as any).config?.activePresetId?.single || "";
           const conversationalIdentity = (agent as any).customSystemPrompt ? baseSystemPrompt : resolveAssistantIdentity(engineOrPreset);
           const convSystemPrompt = `${conversationalIdentity}
