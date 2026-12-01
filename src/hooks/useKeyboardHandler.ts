@@ -263,12 +263,14 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     const isEscape = !!(key?.escape || ((inputChar === "\x1b" || inputChar === "\u001b") && inputChar.length === 1));
     const isCtrlC = !!(inputChar === "\x03" || (key?.ctrl && inputChar === "c"));
 
-    // Subagent chat view: Esc or Enter returns to the main chat. Every other key
-    // is swallowed so a read-only transcript cannot drive the main input.
+    // Subagent chat view: Esc or Ctrl+G returns to the main chat. The main input
+    // stays focused while a worker is on screen, so Enter submits to that worker
+    // through ChatTextInput and typing/backspace are owned by the input itself;
+    // this branch only claims navigation and the keys that leave the view.
     // Ctrl+C keeps its global meaning so the user can still abort/exit.
     if (viewedSubagentId && !isCtrlC) {
       const ctrlG = !!(key?.ctrl && inputChar === "g");
-      if (isEscape || key?.return || ctrlG) {
+      if (isEscape || ctrlG) {
         setViewedSubagentId?.(null);
         setFocusMode?.("input");
         setSubagentsScrollOffset?.(0);
@@ -453,7 +455,8 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         if (selected) {
           setViewedSubagentId?.(selected.id);
           setSubagentViewScroll?.(0);
-          setFocusMode?.("chat");
+          // Keep the input focused: the worker view is a chat, not a dead pane.
+          setFocusMode?.("input");
           return;
         }
         setFocusMode?.("input");

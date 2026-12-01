@@ -32,6 +32,7 @@ import { resolveCarriageReturns, formatArgs, formatCompactNumber, filterSuggesti
 import { createIncrementalStreamCleaner } from "./utils/streamText.js";
 import { reconstructChatLines } from "./utils/uiHelpers.js";
 import { listPersistedSubagentTranscripts } from "./utils/subagentTranscriptFile.js";
+import { sendSubagentChatMessage, resolveSubagentChat } from "./core/tools/subagentChat.js";
 import { tryStatSync } from "./core/tools/helpers.js";
 import { getTruncatedAssistantIndexes } from "./utils/responseScroll.js";
 import { wrapTextForDisplay } from "./utils/responseScroll.js";
@@ -464,6 +465,10 @@ export function App({
   const [viewedSubagentId, setViewedSubagentId] = useState<string | null>(null);
   /** Lines scrolled up inside an open subagent transcript (0 = follow the tail). */
   const [subagentViewScroll, setSubagentViewScroll] = useState(0);
+  /** True while a message is being delivered to the worker shown in the chat area. */
+  const [subagentChatBusy, setSubagentChatBusy] = useState(false);
+  /** One-line explanation shown in the worker view when a send is refused. */
+  const [subagentChatNotice, setSubagentChatNotice] = useState<string | null>(null);
   const [procsScrollOffset, setProcsScrollOffset] = useState(0);
   const [procsSelectedIndex, setProcsSelectedIndex] = useState(0);
 
@@ -877,6 +882,42 @@ export function App({
         preview: trimmed.slice(0, 100)
       });
 
+      // Worker chat: while a subagent transcript is on screen the input belongs to
+      // that worker, so a submitted turn never touches the main conversation, its
+      // run state, or its token accounting.
+      if (viewedSubagentId && !activeWizard) {
+        if (attachments.length > 0) {
+          setSubagentChatNotice("Images cannot be sent to a worker; remove the attachment first.");
+          return;
+        }
+        if (!trimmed) return;
+        setInput("");
+        setIsPasted(false);
+        setPastePrefixLength(0);
+        setPasteSuffixLength(0);
+        setLastTabPrefix(null);
+        setHistoryIndex(-1);
+        setScrollOffset(0);
+        setHistory((prev) => {
+          if (prev.length > 0 && prev[prev.length - 1] === trimmed) return prev;
+          return [...prev, trimmed].slice(-200);
+        });
+        setSubagentChatNotice(null);
+        setSubagentChatBusy(true);
+        try {
+          const availability = resolveSubagentChat(viewedSubagentId);
+          const result = await sendSubagentChatMessage(viewedSubagentId, trimmed, {
+            cwd: availability.instance?.parentAgent?.workingDirectory || agentRef.current?.workingDirectory,
+          });
+          if (!result.ok) {
+            setSubagentChatNotice(result.detail || "Message was not delivered.");
+          }
+        } finally {
+          setSubagentChatBusy(false);
+        }
+        return;
+      }
+
       if (isProcessing && !activeWizard) {
         logInput("Message submitted during isProcessing=true, showing submit queue dialog", {
           preview: trimmed.slice(0, 100)
@@ -1083,7 +1124,8 @@ export function App({
           onOpenSubagent: (id: string) => {
             setViewedSubagentId(id);
             setSubagentViewScroll(0);
-            setFocusMode("chat");
+            setSubagentChatNotice(null);
+            setFocusMode("input");
           },
           setActiveWizard: (w: any) => {
             setActiveWizard(w);
@@ -3513,7 +3555,8 @@ export function App({
     onOpenSubagent: (id: string) => {
       setViewedSubagentId(id);
       setSubagentViewScroll(0);
-      setFocusMode("chat");
+      setSubagentChatNotice(null);
+      setFocusMode("input");
     },
     setProcsScrollOffset,
     setChecklistScrollOffset,
@@ -3565,12 +3608,14 @@ export function App({
       <Box flexDirection="row" flexGrow={1}>
         <Box flexDirection="column" width="100%" flexGrow={1}>
           
-          {/* Subagent transcript view — Esc returns to the main chat */}
+          {/* Subagent chat view — Enter sends to the worker, Esc returns to the main chat */}
           {viewedSubagentId && (
             <SubagentChatView
               subagentId={viewedSubagentId}
               terminalHeight={terminalHeight}
               scroll={subagentViewScroll}
+              busy={subagentChatBusy}
+              notice={subagentChatNotice}
             />
           )}
 
@@ -3734,7 +3779,11 @@ export function App({
                     value={input}
                     onChange={handleInputChange}
                     onSubmit={pendingSubmitMessage ? () => {} : handleSubmit}
-                    placeholder={getWizardPlaceholder()}
+                    placeholder={
+                      viewedSubagentId
+                        ? "Message this worker (Enter send, Esc back)..."
+                        : getWizardPlaceholder()
+                    }
                     onAttachImage={handleAttachImage}
                     onPasteImage={handlePasteImage}
                     onRemoveLastAttachment={handleRemoveLastAttachment}
