@@ -618,6 +618,20 @@ suites, and three environment-dependent packaging suites (LAN build identity, po
 checksums, FFmpeg motion smoke). Version parity across `package.json`, `Cargo.toml`,
 `tauri.conf.json` and `Cargo.lock` was fixed in this change and its three guard suites pass.
 
+**`wp` sample decision (2026-12-01):** `plugins/wp` stays local user data and remains
+gitignored. `wp-sites.json` holds real site paths, so committing it would leak
+machine-specific data; the public reference is the manifest example in
+`docs/guides/plugins.md`. A sanitized fixture can be added under `tests/fixtures/` if a
+repo-level example is ever needed.
+
+**Live surface check (2026-12-01):** `/plugin doctor` on the real workspace reports
+`1 loaded, 0 quarantined, 0 inactive`, one tool, trust `user`, no legacy manifests and no
+issues; `/plugin migrate --all` reports no remaining legacy manifests.
+
+**T-Line panel (2026-12-01):** Settings → Plugins renders Core status through
+`GET /api/superagent/plugins` (trust, status, contribution counts, permissions and
+quarantine reasons). It is read-only by design; enable/disable stays in the console.
+
 
 ## 17. M0 verification evidence (2026-12-01)
 
