@@ -787,6 +787,40 @@ export function sweepExpiredLeases(
   }
 }
 
+/**
+ * Extend the lease on every task this member still holds. A worker that spends
+ * longer than one lease inside a single step (a long build, a big audit) must
+ * not lose its claim to the sweep while it is still working. Content does not
+ * change, so the revision is deliberately NOT bumped: renewal must not
+ * invalidate the worker's own compare-and-set update.
+ */
+export function renewLease(
+  teamId: string,
+  agentId: string,
+  leaseMs: number = DEFAULT_LEASE_MS,
+  now: number = Date.now()
+): string[] {
+  const db = getTeamDb();
+  const lease = Math.min(Math.max(leaseMs, 30_000), MAX_LEASE_MS);
+  const rows = db
+    .prepare(
+      "SELECT id FROM team_tasks WHERE team_id = ? AND assignee = ? " +
+        "AND status IN ('claimed','in_progress','blocked','review')"
+    )
+    .all(teamId, agentId) as any[];
+  if (rows.length === 0) return [];
+  const update = db.prepare(
+    "UPDATE team_tasks SET lease_expires_at = ? WHERE team_id = ? AND id = ? AND assignee = ?"
+  );
+  const renewed: string[] = [];
+  for (const row of rows) {
+    const id = String(row.id);
+    update.run(now + lease, teamId, id, agentId);
+    renewed.push(id);
+  }
+  return renewed;
+}
+
 // ─── Members ─────────────────────────────────────────────────────────────────
 
 export function joinTeam(

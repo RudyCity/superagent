@@ -77,6 +77,7 @@ export class LoopIterationProcessor {
     maxIterations: number,
     signal?: AbortSignal
   ): Promise<{ shouldBreak: boolean; goalStatus?: "complete" | "aborted" | "error" | "incomplete"; taskIncomplete?: boolean }> {
+    await renewTeamWorkerLease(agent);
     const {
       finalSystemPrompt: builderSystemPrompt,
       messages: builderMessages,
@@ -1007,6 +1008,9 @@ Do NOT stop, give up, or return conversational greetings. Immediately execute th
       finalSystemPrompt,
       signal
     );
+    // A tool batch can outlive the lease on its own: renew again before the next
+    // model step so the claim never expires under an active worker.
+    await renewTeamWorkerLease(agent);
     if (toolResults.length > 0 && !toolResults.every(r => r.isError)) {
       agent.textOnlyContinuationNudges = 0;
     }
@@ -1127,5 +1131,23 @@ Do NOT stop, give up, or return conversational greetings. Immediately execute th
     }
 
     return { shouldBreak: false };
+  }
+}
+
+/**
+ * A worker that spends longer than one lease inside a single step (a long build,
+ * a big audit) must not lose its board claim to the sweep while it is still
+ * working — a second worker could then claim the same task. Renewal is
+ * best-effort: a session without a board pays nothing and never fails a step.
+ */
+async function renewTeamWorkerLease(agent: Agent): Promise<void> {
+  if (agent.tier !== "subagent" || !agent.teamId || !agent.agentId) return;
+  try {
+    const { getTeamLeaseMs, isTeamCoordinationEnabled } = await import("../team/teamContext.js");
+    if (!isTeamCoordinationEnabled()) return;
+    const { renewLease } = await import("../team/teamStore.js");
+    renewLease(agent.teamId, agent.agentId, getTeamLeaseMs());
+  } catch {
+    /* a missing or locked board must not fail the step */
   }
 }

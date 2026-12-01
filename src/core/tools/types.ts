@@ -66,6 +66,12 @@ export interface SubagentInstance {
   /** Explicit outcome declared in agent report; unverified is not proof of success. */
   reportOutcome?: "completed" | "blocked" | "partial" | "failed" | "cancelled" | "unverified";
   completedAt?: number;
+  /**
+   * Set when a human cancelled this worker (Esc/Ctrl+C). The board claim is
+   * released at that moment, and the pending report path must not overwrite the
+   * terminated status or re-join the board.
+   */
+  cancelledAt?: number;
   tokenUsage?: { prompt: number; completion: number };
   parentId?: string;
   historyFilePath?: string;

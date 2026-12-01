@@ -8,7 +8,8 @@ const __dirname = path.dirname(__filename);
 
 import { getConfig, closeHistoryDb } from "./core/config.js";
 import { isDirectoryTrusted, addTrustedDirectory, ensureDirectoryTrusted } from "./core/config/jsonConfig.js";
-import { backgroundTasks, isTaskInWorkspace, subagentInstances, masterAgentRef } from "./core/tools/state.js";
+import { backgroundTasks, isTaskInWorkspace, masterAgentRef } from "./core/tools/state.js";
+import { cancelAllSubagents } from "./core/tools/subagentCancel.js";
 import { killProcessTree } from "./core/tools/shellTools.js";
 import { closeMcpServers } from "./core/mcp/McpManager.js";
 import { logCli } from "./core/utils/unifiedLogger.js";
@@ -65,15 +66,10 @@ function restoreTerminal() {
 }
 
 function abortAllAgents() {
-  // Abort all running subagents
-  for (const inst of subagentInstances.values()) {
-    if (inst.status === "running") {
-      try { inst.agent.abort(); } catch {}
-      inst.status = "completed";
-      inst.result = "[Cancelled by user (SIGINT)]";
-      try { inst.agent.saveHistorySync(); } catch {}
-    }
-  }
+  // Cancelling releases each worker's board claim synchronously, marks it
+  // `terminated`, and removes it from the instance map — the same path Esc uses,
+  // so the two interrupt keys can never disagree about the shared board.
+  cancelAllSubagents("SIGINT");
   // Abort master agent
   if (masterAgentRef && masterAgentRef.isAgentRunning && masterAgentRef.isAgentRunning()) {
     try { masterAgentRef.abort(); } catch {}

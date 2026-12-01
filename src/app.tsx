@@ -22,6 +22,7 @@ import { createCheckpoint, terminateActiveTasksAndSubagents } from "./core/check
 import { getToolDescription, isYoloMode, isFullYoloMode, isToolCallWithinYoloScope } from "./core/permissions.js";
 import path from "path";
 import { backgroundTasks, subagentInstances, subscribeToTasks, subscribeToSubagents, subscribeToSchedules, subscribeToActiveOutput, registerQuestionHandler, notifyTasksChanged, setActiveDevHookGlobal, isTaskInWorkspace, clearActiveToolOutput, appendActiveToolOutput } from "./core/tools.js";
+import { cancelAllSubagents } from "./core/tools/subagentCancel.js";
 import { ProcessingIndicator } from "./components/common/LoadingIndicators.js";
 import { ActiveAgentsList } from "./components/active-agents-list.js";
 import { SubagentChatView } from "./components/subagent-chat-view.js";
@@ -771,22 +772,17 @@ export function App({
   }, [addLine]);
 
   const stopRunningSubagents = useCallback(() => {
-    const runningSubagents = Array.from(subagentInstances.values()).filter((s) => s.status === "running");
-    if (runningSubagents.length === 0) {
+    const cancelled = cancelAllSubagents("Esc");
+    if (cancelled === 0) {
       return 0;
-    }
-
-    for (const inst of runningSubagents) {
-      inst.agent.abort();
-      subagentInstances.delete(inst.id);
     }
 
     addLine({
       type: "system",
-      content: `Interrupted ${runningSubagents.length} running subagent${runningSubagents.length === 1 ? "" : "s"}.`,
+      content: `Interrupted ${cancelled} active subagent${cancelled === 1 ? "" : "s"}.`,
       timestamp: Date.now(),
     });
-    return runningSubagents.length;
+    return cancelled;
   }, [addLine]);
 
   const openLatestTruncatedResponse = useCallback(() => {

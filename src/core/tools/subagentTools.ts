@@ -788,6 +788,11 @@ export const invokeSubagentTool: Tool = {
         } else {
           await agentInstance.sendMessage(prompt);
         }
+        if (instance.cancelledAt) {
+          // A human cancelled this worker; the board claim is already released
+          // and the status is `terminated`, so this is not a completed run.
+          return `Subagent "${typeName}" (Role: ${role}) was cancelled.`;
+        }
         closeThinkingNode();
         logs.push(`└──────────────────────────────────────────────\n`);
         instance.result = extractSubagentReport(agentInstance, subagentId);
@@ -803,6 +808,9 @@ export const invokeSubagentTool: Tool = {
         appendMasterLog(`[INFO] Subagent "${typeName}" [ID: ${subagentId}] reported outcome: ${outcome}.`);
         return `Subagent "${typeName}" (Role: ${role}) reported outcome: ${outcome}. Report:\n\n${instance.result || "(no report)"}`;
       } catch (err: any) {
+        if (instance.cancelledAt) {
+          return `Subagent "${typeName}" (Role: ${role}) was cancelled.`;
+        }
         closeThinkingNode();
         logs.push(`[ERROR] Subagent failed: ${err.message}\n`);
         logs.push(`└──────────────────────────────────────────────\n`);
@@ -833,6 +841,9 @@ export const invokeSubagentTool: Tool = {
 
       const finalizeSuccess = () => {
         if (settled) return;
+        // Cancelled workers were already settled by cancelSubagent: keep the
+        // `terminated` status and the board release it performed.
+        if (instance.cancelledAt) return;
         settled = true;
         clearTimer();
         closeThinkingNode();
@@ -863,6 +874,7 @@ export const invokeSubagentTool: Tool = {
 
       const finalizeError = (message: string) => {
         if (settled) return;
+        if (instance.cancelledAt) return;
         settled = true;
         clearTimer();
         closeThinkingNode();

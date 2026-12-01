@@ -345,7 +345,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
       isProcessing ||
       isExecutingTool ||
       agentRef.current?.isAgentRunning() ||
-      [...subagentInstances.values()].some((inst) => inst.status === "running")
+      [...subagentInstances.values()].some((inst) => inst.status === "running" || inst.status === "waiting")
     )) {
       stopRunningSubagents();
       agentRef.current?.abort();
