@@ -29,7 +29,7 @@ import { SubagentChatView } from "./components/subagent-chat-view.js";
 import { TaskChecklist } from "./components/task-checklist.js";
 import { HistoryPanel } from "./components/history-panel.js";
 import { execa } from "execa";
-import { resolveCarriageReturns, formatArgs, formatCompactNumber, filterSuggestions, getInsertion, getPasteSplit, stripSgrMouseSequences, updatePasteState, getActiveCommandContext } from "./utils/text.js";
+import { resolveCarriageReturns, formatArgs, formatCompactNumber, filterSuggestions, getInsertion, getPasteSplit, stripSgrMouseSequences, updatePasteState, getActiveCommandContext, isRetryStatusBanner, stripTrailingRetryStatusLines } from "./utils/text.js";
 import { createIncrementalStreamCleaner } from "./utils/streamText.js";
 import { reconstructChatLines } from "./utils/uiHelpers.js";
 import { listPersistedSubagentTranscripts } from "./utils/subagentTranscriptFile.js";
@@ -754,6 +754,8 @@ export function App({
     if (rawContent || reasoning) {
       let content = textStreamCleaner.cleanFinal(rawContent).trim();
       content = content.replace(/(?:\r?\n|^)\s*(?:\[SYS\]\s*)?Retrying in \d+s\.\.\.\s*$/g, "").trim();
+      // Retry status is transient UI state, never part of the saved answer.
+      content = stripTrailingRetryStatusLines(content).trim();
       if (content || reasoning) {
         addLine({
           type: "assistant",
@@ -2287,23 +2289,35 @@ export function App({
             clearTimeout(streamTimeoutRef.current);
             streamTimeoutRef.current = null;
           }
+          if (isRetryStatusBanner(event.content)) {
+            // A new attempt's banner replaces the previous attempt's status line
+            // instead of stacking one status line per retry.
+            streamBufferRef.current = stripTrailingRetryStatusLines(streamBufferRef.current);
+            textStreamCleaner.reset();
+          }
+
           if (event.content.startsWith("\r") && !event.content.startsWith("\r\n")) {
+            const tickContent = event.content.replace(/^\r/, "");
             // If incoming content is a retry countdown ticker, overwrite any preceding countdown line
-            if (/Retrying in \d+s\.\.\./.test(event.content)) {
+            if (/Retrying in \d+s\.\.\./.test(tickContent)) {
               const match = streamBufferRef.current.match(/(\n)?\s*Retrying in \d+s\.\.\.\s*$/);
               if (match && match.index !== undefined) {
-                streamBufferRef.current = streamBufferRef.current.slice(0, match.index) + (match[1] || "") + event.content.replace(/^\r/, "");
+                const prefix = streamBufferRef.current.slice(0, match.index);
+                // Keep one space between the retry label and the countdown so the
+                // status never renders as "...(429).Retrying in 15s...".
+                const separator = match[1] ?? (prefix.length > 0 && !/\s$/.test(prefix) ? " " : "");
+                streamBufferRef.current = prefix + separator + tickContent;
                 textStreamCleaner.reset();
               } else {
                 const lastNewlineIdx = streamBufferRef.current.lastIndexOf("\n");
                 const lineStart = lastNewlineIdx === -1 ? 0 : lastNewlineIdx + 1;
-                streamBufferRef.current = streamBufferRef.current.slice(0, lineStart) + event.content.slice(1);
+                streamBufferRef.current = streamBufferRef.current.slice(0, lineStart) + tickContent;
                 textStreamCleaner.reset();
               }
             } else {
               const lastNewlineIdx = streamBufferRef.current.lastIndexOf("\n");
               const lineStart = lastNewlineIdx === -1 ? 0 : lastNewlineIdx + 1;
-              streamBufferRef.current = streamBufferRef.current.slice(0, lineStart) + event.content.slice(1);
+              streamBufferRef.current = streamBufferRef.current.slice(0, lineStart) + tickContent;
               textStreamCleaner.reset();
             }
           } else {
@@ -2370,7 +2384,7 @@ export function App({
           }
           const content = streamBufferRef.current.trim();
           const reasoning = reasoningBufferRef.current.trim();
-          const effectiveContent = content.replace(/(?:\r?\n|^)\s*(?:\[SYS\]\s*)?Retrying in \d+s\.\.\.\s*$/g, "").trim();
+          const effectiveContent = stripTrailingRetryStatusLines(content).trim();
           if (effectiveContent || reasoning) {
             flushBuffer();
           } else {

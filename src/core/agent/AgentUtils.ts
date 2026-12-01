@@ -223,6 +223,118 @@ export function extractErrorResponseBody(err: unknown): string | undefined {
   return undefined;
 }
 
+function readHeaderValue(headers: unknown, name: string): string | undefined {
+  if (!headers) return undefined;
+  const lookupName = name.toLowerCase();
+
+  if (typeof (headers as any).get === "function") {
+    const value = (headers as any).get(name);
+    return typeof value === "string" && value.trim() ? value.trim() : undefined;
+  }
+
+  if (typeof headers !== "object") return undefined;
+  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+    if (key.toLowerCase() !== lookupName) continue;
+    if (typeof value === "string" && value.trim()) return value.trim();
+    if (Array.isArray(value) && typeof value[0] === "string" && value[0].trim()) return value[0].trim();
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Parse an HTTP `Retry-After` value (delta-seconds, HTTP-date or duration like `1m30s`). */
+function parseRetryAfterValue(raw: string): number | undefined {
+  const value = raw.trim();
+  if (!value) return undefined;
+
+  if (/^\d+(?:\.\d+)?$/.test(value)) {
+    const seconds = Number(value);
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
+  }
+
+  const parts = value.match(/(\d+(?:\.\d+)?)\s*(ms|s|m|h)/gi);
+  if (parts && parts.length > 0) {
+    let totalMs = 0;
+    for (const part of parts) {
+      const match = /(\d+(?:\.\d+)?)\s*(ms|s|m|h)/i.exec(part);
+      if (!match) continue;
+      const amount = parseFloat(match[1]);
+      const unit = match[2].toLowerCase();
+      totalMs += unit === "ms" ? amount : unit === "s" ? amount * 1000 : unit === "m" ? amount * 60000 : amount * 3600000;
+    }
+    if (totalMs > 0) return totalMs;
+  }
+
+  const dateMs = Date.parse(value);
+  if (!Number.isNaN(dateMs)) {
+    return Math.max(0, dateMs - Date.now());
+  }
+  return undefined;
+}
+
+/**
+ * Extracts the wait time a provider asked for in a 429/503 response.
+ * Checks response headers (`retry-after`), provider-specific retry fields and
+ * the response body (`Please try again in 2.5s`). Returns milliseconds.
+ */
+export function extractRetryAfterMs(err: unknown): number | undefined {
+  if (!err || typeof err !== "object") return undefined;
+
+  let current: any = err;
+  let bodyText: string | undefined;
+  let depth = 0;
+
+  while (current && typeof current === "object" && depth < 8) {
+    depth++;
+
+    const headers = current.responseHeaders ?? current.headers ?? current.response?.headers;
+    const headerValue =
+      readHeaderValue(headers, "retry-after") ??
+      readHeaderValue(headers, "x-ratelimit-reset-requests");
+    if (headerValue) {
+      const parsed = parseRetryAfterValue(headerValue);
+      if (parsed !== undefined) return parsed;
+    }
+
+    if (typeof current.retryAfterMs === "number" && Number.isFinite(current.retryAfterMs) && current.retryAfterMs >= 0) {
+      return current.retryAfterMs;
+    }
+    if (typeof current.retryAfter === "number" && Number.isFinite(current.retryAfter) && current.retryAfter >= 0) {
+      // Telegram-style `retry_after` is seconds; OpenAI-style mirrors it as well.
+      return current.retryAfter < 1000 ? current.retryAfter * 1000 : current.retryAfter;
+    }
+
+    if (!bodyText) {
+      const body = current.responseBody ?? current.text ?? current.body;
+      if (typeof body === "string" && body.trim()) bodyText = body.trim();
+    }
+
+    if (current.lastError) {
+      current = current.lastError;
+    } else if (Array.isArray(current.errors) && current.errors.length > 0) {
+      current = current.errors[current.errors.length - 1];
+    } else if (current.cause) {
+      current = current.cause;
+    } else if (current.error && typeof current.error === "object" && current.error !== current) {
+      current = current.error;
+    } else {
+      break;
+    }
+  }
+
+  if (bodyText) {
+    const match = /(?:try again in|retry after)\s*(\d+(?:\.\d+)?)\s*(ms|seconds?|s|minutes?|m)\b/i.exec(bodyText);
+    if (match) {
+      const amount = parseFloat(match[1]);
+      const unit = match[2].toLowerCase();
+      const ms = unit.startsWith("ms") ? amount : unit.startsWith("m") ? amount * 60000 : amount * 1000;
+      if (ms > 0) return ms;
+    }
+  }
+
+  return undefined;
+}
+
 export function isRetryableError(err: unknown): boolean {
   if (!err) return false;
 

@@ -1,0 +1,51 @@
+import { extractRetryAfterMs } from "./AgentUtils.js";
+
+/** Attempts allowed for overloaded/rate-limited providers before failing the turn. */
+export const MAX_OVERLOADED_RETRIES = 5;
+
+const BACKOFF_LADDER_MS = [5000, 10000, 20000, 50000, 100000];
+const MIN_RETRY_DELAY_MS = 1000;
+const MAX_RETRY_DELAY_MS = 120000;
+
+export type OverloadedRetrySource = "retry-after" | "backoff";
+
+export interface OverloadedRetryPlan {
+  delayMs: number;
+  source: OverloadedRetrySource;
+}
+
+/**
+ * Decides how long to wait before retrying a 429/503. A provider-provided
+ * `Retry-After` wins over the local backoff ladder so retries follow the
+ * server's own pace; the ladder is only the fallback and the sleep is clamped
+ * so a hostile or misconfigured header cannot stall the turn for hours.
+ */
+export function planOverloadedRetry(err: unknown, attempt: number): OverloadedRetryPlan {
+  const hintedMs = extractRetryAfterMs(err);
+  if (hintedMs !== undefined) {
+    return {
+      delayMs: Math.min(MAX_RETRY_DELAY_MS, Math.max(MIN_RETRY_DELAY_MS, hintedMs)),
+      source: "retry-after",
+    };
+  }
+
+  const ladderIndex = Math.max(0, attempt - 1);
+  const delayMs = BACKOFF_LADDER_MS[ladderIndex] ?? BACKOFF_LADDER_MS[BACKOFF_LADDER_MS.length - 1];
+  return { delayMs, source: "backoff" };
+}
+
+/**
+ * Single-line retry status shared by every loop variant. The message starts
+ * and ends with a newline and carries the attempt counter so the renderer can
+ * collapse repeated attempts into one updating line.
+ */
+export function describeOverloadedRetry(
+  label: string,
+  plan: OverloadedRetryPlan,
+  attempt: number,
+  maxRetries: number
+): string {
+  const seconds = Math.max(1, Math.round(plan.delayMs / 1000));
+  const sourceHint = plan.source === "retry-after" ? ", retry-after" : "";
+  return `\n[SYS] ${label}. Retrying in ${seconds}s (attempt ${attempt}/${maxRetries}${sourceHint})...\n`;
+}

@@ -28,6 +28,7 @@ import {
   describeDiscardedOutput,
 } from "./attemptOutputGuard.js";
 import { isInformationalRequest, isAutoSeededSingleTask, MAX_TEXT_ONLY_CONTINUATIONS, MAX_AUTONOMOUS_CONTINUATIONS, isNeedsInputOrLimitation, isRepetitiveNarration } from "./ChecklistContinuationGuard.js";
+import { MAX_OVERLOADED_RETRIES, describeOverloadedRetry, planOverloadedRetry } from "./RetryPolicy.js";
 
 async function handleUnavailableTool(
   rawMsg: string,
@@ -397,7 +398,7 @@ export class LoopIterationProcessor {
               const isOverloaded = statusCode === 429 || statusCode === 503 || err.status === 429 || err.status === 503 || /overloaded/i.test(rawMsg) || /rate limit/i.test(rawMsg);
 
               attempt++;
-              const currentMaxRetries = isOverloaded ? 5 : maxRetries;
+              const currentMaxRetries = isOverloaded ? MAX_OVERLOADED_RETRIES : maxRetries;
               if (attempt > currentMaxRetries || (!isRetryable && !isContextOverflow)) {
                 if (isPayloadTooLarge) throw new Error(`Payload size limit exceeded (413). System prompt (${(Buffer.byteLength(system, "utf-8") / 1024).toFixed(1)} KB) and tool schemas exceed model payload limit. Try reducing history length.`);
                 if (isContextOverflow) throw new Error(`Context length limit exceeded (${rawMsg}). Prompt and history exceed model context limit.`);
@@ -473,13 +474,19 @@ export class LoopIterationProcessor {
 
               const isRateLimit = statusCode === 429 || err.status === 429 || /rate limit/i.test(rawMsg);
               const is503 = statusCode === 503 || err.status === 503 || /overloaded/i.test(rawMsg);
-              const overloadedDelays = [5000, 10000, 20000, 50000, 100000];
 
               if (isRateLimit || is503) {
-                const retryLabel = isRateLimit ? "Rate limit" : "Server overloaded";
-                const delay = overloadedDelays[attempt - 1] ?? 100000;
-                agent.onEvent({ type: "text", content: `\n[SYS] ${retryLabel}. Retrying in ${delay / 1000}s (attempt ${attempt}/${currentMaxRetries})...\n` });
-                await agent.delayWithCountdown(attempt, delay, signal);
+                const retryLabel = isRateLimit ? "Rate limit (429)" : "Server overloaded (503)";
+                const plan = planOverloadedRetry(err, attempt);
+                agent.writeToLogFile(
+                  "WARN",
+                  `[stream] ${retryLabel}: ${rawMsg}. Retrying in ${plan.delayMs / 1000}s (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
+                );
+                agent.onEvent({
+                  type: "text",
+                  content: describeOverloadedRetry(retryLabel, plan, attempt, currentMaxRetries),
+                });
+                await agent.delayWithCountdown(attempt, plan.delayMs, signal);
                 continue;
               }
 
@@ -592,7 +599,7 @@ export class LoopIterationProcessor {
               const isOverloaded = statusCode === 429 || statusCode === 503 || err.status === 429 || err.status === 503 || /overloaded/i.test(rawMsg) || /rate limit/i.test(rawMsg);
 
               attempt++;
-              const currentMaxRetries = isOverloaded ? 5 : maxRetries;
+              const currentMaxRetries = isOverloaded ? MAX_OVERLOADED_RETRIES : maxRetries;
               if (attempt > currentMaxRetries || (!isRetryable && !isContextOverflow)) {
                 if (isPayloadTooLarge) throw new Error(`Payload size limit exceeded (413).`);
                 if (isContextOverflow) throw new Error(`Context length limit exceeded (${rawMsg}). Prompt and history exceed model context limit.`);
@@ -644,14 +651,19 @@ export class LoopIterationProcessor {
 
               const isRateLimit = statusCode === 429 || err.status === 429 || /rate limit/i.test(rawMsg);
               const is503 = statusCode === 503 || err.status === 503 || /overloaded/i.test(rawMsg);
-              const overloadedDelays = [5000, 10000, 20000, 50000, 100000];
 
               if (isRateLimit || is503) {
-                const delay = overloadedDelays[attempt - 1] ?? 100000;
                 const label = isRateLimit ? "Rate limit (429)" : "Server overloaded (503)";
-                agent.writeToLogFile("WARN", `${label}: ${rawMsg}. Retrying in ${delay / 1000}s (attempt ${attempt}/${currentMaxRetries})`);
-                agent.onEvent({ type: "text", content: `\n[SYS] ${label}. Retrying in ${delay / 1000}s...\n` });
-                await agent.delayWithCountdown(attempt, delay, signal);
+                const plan = planOverloadedRetry(err, attempt);
+                agent.writeToLogFile(
+                  "WARN",
+                  `${label}: ${rawMsg}. Retrying in ${plan.delayMs / 1000}s (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
+                );
+                agent.onEvent({
+                  type: "text",
+                  content: describeOverloadedRetry(label, plan, attempt, currentMaxRetries),
+                });
+                await agent.delayWithCountdown(attempt, plan.delayMs, signal);
                 continue;
               }
 
@@ -770,7 +782,7 @@ export class LoopIterationProcessor {
             const isOverloaded = statusCode === 429 || statusCode === 503 || err.status === 429 || err.status === 503 || /overloaded/i.test(rawMsg) || /rate limit/i.test(rawMsg);
 
             attempt++;
-            const currentMaxRetries = isOverloaded ? 5 : maxRetries;
+            const currentMaxRetries = isOverloaded ? MAX_OVERLOADED_RETRIES : maxRetries;
             if (attempt > currentMaxRetries || !isRetryable) {
               if (rawMsg.toLowerCase().includes("empty response")) {
                 throw new Error("Empty response from model. Check your endpoint/model config.");
@@ -811,14 +823,21 @@ export class LoopIterationProcessor {
               continue;
             }
 
-            const isRateLimit = err.status === 429 || /rate limit/i.test(rawMsg);
-            const is503 = err.status === 503 || /overloaded/i.test(rawMsg);
-            const overloadedDelays = [5000, 10000, 20000, 50000, 100000];
+            const isRateLimit = statusCode === 429 || err.status === 429 || /rate limit/i.test(rawMsg);
+            const is503 = statusCode === 503 || err.status === 503 || /overloaded/i.test(rawMsg);
 
             if (isRateLimit || is503) {
-              const delay = overloadedDelays[attempt - 1] ?? 100000;
-              agent.onEvent({ type: "text", content: `\n[SYS] Retrying in ${delay / 1000}s...\n` });
-              await agent.delayWithCountdown(attempt, delay, signal);
+              const retryLabel = isRateLimit ? "Rate limit (429)" : "Server overloaded (503)";
+              const plan = planOverloadedRetry(err, attempt);
+              agent.writeToLogFile(
+                "WARN",
+                `[xml-fallback] ${retryLabel}: ${rawMsg}. Retrying in ${plan.delayMs / 1000}s (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
+              );
+              agent.onEvent({
+                type: "text",
+                content: describeOverloadedRetry(retryLabel, plan, attempt, currentMaxRetries),
+              });
+              await agent.delayWithCountdown(attempt, plan.delayMs, signal);
               continue;
             }
 

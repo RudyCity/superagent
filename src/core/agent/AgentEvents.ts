@@ -241,7 +241,7 @@ export function formatError(err: unknown): string {
 
           // Friendly hint when provider returns 429 Rate Limit
           if (status === 429) {
-            extra += " [hint: Rate limit reached (429). Retrying with backoff or consider switching provider/model]";
+            extra += " [hint: Rate limit reached (429). Retrying with the provider's Retry-After when supplied; if it persists, lower the request rate with /setting-rpm or switch provider/model with /model]";
           }
 
           // Friendly hint when provider returns 401 Unauthorized

@@ -8,6 +8,56 @@ export function resolveCarriageReturns(text: string): string {
   return processed.join("\n");
 }
 
+/**
+ * True when `text` is a transient provider-retry status line emitted by the
+ * agent loop, e.g. `[SYS] Rate limit (429). Retrying in 15s (attempt 2/5)...`
+ * or a bare countdown tick `Retrying in 15s...`.
+ */
+export function isRetryStatusText(text: string): boolean {
+  const line = text.trim();
+  if (!line) return false;
+  if (/^\[SYS\]\s*(?:Rate limit|Server overloaded|Communication error)\b/i.test(line)) return true;
+  if (/^\[SYS\][^\n]*Retrying in \d+s\b/i.test(line)) return true;
+  return /^Retrying in \d+s\.\.\./i.test(line);
+}
+
+/**
+ * True when `text` is a fresh retry banner (the `[SYS] ... Retrying in Xs`
+ * line sent at the start of every attempt), as opposed to a countdown tick
+ * that only updates the trailing seconds of the current line.
+ */
+export function isRetryStatusBanner(text: string): boolean {
+  return /^\s*\[SYS\][^\n]*Retrying in \d+s\b/i.test(text);
+}
+
+/**
+ * Remove the trailing block of retry-status lines so consecutive attempts
+ * update a single status line instead of stacking one line per attempt.
+ * Content before the first trailing status line is preserved verbatim.
+ */
+export function stripTrailingRetryStatusLines(text: string): string {
+  if (!text) return text;
+  const lines = text.split("\n");
+  let end = lines.length;
+  let index = lines.length - 1;
+  let sawStatus = false;
+
+  while (index >= 0) {
+    if (lines[index].trim() === "") {
+      index--;
+      continue;
+    }
+    if (!isRetryStatusText(lines[index])) {
+      break;
+    }
+    sawStatus = true;
+    end = index;
+    index--;
+  }
+
+  return sawStatus ? lines.slice(0, end).join("\n") : text;
+}
+
 export function formatArgs(args: Record<string, unknown>): string {
   const entries = Object.entries(args);
   if (entries.length === 0) return "{}";
