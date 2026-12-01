@@ -46,6 +46,18 @@ if (!fs.existsSync(resolvedWiki)) {
   process.exit(1);
 }
 
+/**
+ * Deterministic chunk timestamp: the source document's mtime, so repeated syncs
+ * over unchanged docs produce byte-identical chunk files (no review noise).
+ */
+function sourceDocTimestamp(file) {
+  try {
+    return fs.statSync(path.join(resolvedWiki, file)).mtime.toISOString();
+  } catch {
+    return '1970-01-01T00:00:00.000Z';
+  }
+}
+
 console.log(`🧠 [1/3] Chunking Wiki documentation for Vector RAG search...`);
 
 const mdFiles = fs.readdirSync(resolvedWiki).filter(f => f.endsWith('.md'));
@@ -55,6 +67,7 @@ for (const file of mdFiles) {
   const fullPath = path.join(resolvedWiki, file);
   const content = fs.readFileSync(fullPath, 'utf8');
   const lines = content.split(/\r?\n/);
+  const docTimestamp = sourceDocTimestamp(file);
 
   let currentSectionTitle = path.basename(file, '.md');
   let currentChunkLines = [];
@@ -64,26 +77,13 @@ for (const file of mdFiles) {
       if (currentChunkLines.length > 0) {
         const text = currentChunkLines.join('\n').trim();
         if (text.length > 50) {
-          
-/**
- * Deterministic chunk timestamp: the newest source-document mtime, so repeated
- * syncs over unchanged docs produce byte-identical chunk files (no review noise).
- */
-function sourceDocTimestamp(file) {
-  try {
-    return fs.statSync(path.join(wikiDir, file)).mtime.toISOString();
-  } catch {
-    return "1970-01-01T00:00:00.000Z";
-  }
-}
-
-const chunkId = crypto.createHash('sha256').update(`${file}:${currentSectionTitle}:${text.slice(0, 100)}`).digest('hex').slice(0, 16);
+          const chunkId = crypto.createHash('sha256').update(`${file}:${currentSectionTitle}:${text.slice(0, 100)}`).digest('hex').slice(0, 16);
           memoryChunks.push({
             id: `wiki-${chunkId}`,
             document: file,
             section: currentSectionTitle,
             content: text,
-            updatedAt: sourceDocTimestamp(file)
+            updatedAt: docTimestamp
           });
         }
         currentChunkLines = [];
@@ -104,7 +104,7 @@ const chunkId = crypto.createHash('sha256').update(`${file}:${currentSectionTitl
         document: file,
         section: currentSectionTitle,
         content: text,
-        updatedAt: sourceDocTimestamp(file)
+        updatedAt: docTimestamp
       });
     }
   }

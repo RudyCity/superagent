@@ -55,6 +55,7 @@ graph TD
 | **05** | [05-infrastructure-and-devops.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/05-infrastructure-and-devops.md) | Node/Bun runtime, TypeScript build pipeline, ~/.superagent-r/ storage layout, logging, error handling |
 | **06** | [06-developer-onboarding.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/06-developer-onboarding.md) | Setup instructions, development commands, testing guidelines, prompt authoring rules (Concepts A, B, C) |
 | **07** | [07-adrs-and-decisions.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/07-adrs-and-decisions.md) | Architecture Decision Records (ADRs), including the superseded 3-tier isolation design, SQLite transcripts, JSON config, WebSockets, and the Team Coordination Layer (ADR-008) |
+| **08** | [08-skills-catalog.md](08-skills-catalog.md) | Generated skills library catalog: frontmatter contract, capability inventory, module topology reference, and the drift gate that keeps the page honest |
 
 ---
 

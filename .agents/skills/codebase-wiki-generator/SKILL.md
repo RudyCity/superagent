@@ -1,7 +1,7 @@
 ---
 name: codebase-wiki-generator
 description: >-
-  Triggered when creating, generating, updating, or maintaining a comprehensive, multi-tiered codebase wiki (architecture documentation, C4 system design, domain models & ERD, API catalogs, data flows, deployment runbooks, onboarding guides, ADRs) for a project or monorepo, including automatic incremental updates when codebase changes occur.
+  Triggered when creating, generating, updating, or maintaining a comprehensive, multi-tiered codebase wiki (architecture documentation, C4 system design, domain models & ERD, API catalogs, data flows, deployment runbooks, onboarding guides, ADRs, module dependency topology, and skills/capability catalogs) for a project or monorepo, including automatic incremental updates when codebase changes occur.
 ---
 
 # Codebase Wiki Generator & Auto-Sync Suite (`codebase-wiki-generator`)
@@ -21,8 +21,8 @@ Provides an enterprise-grade, multi-dimensional methodology and automated toolin
 - **English**: "update wiki on changes", "sync wiki with code", "update API documentation in wiki", "refresh ERD in wiki", "watch codebase and auto-sync wiki", "sync multi workspace".
 
 ### 3. Auditing & Link Validation
-- **Indonesian**: "cek kesehatan link wiki", "validasi dokumentasi wiki", "audit kelengkapan wiki".
-- **English**: "validate wiki links", "audit wiki completeness", "check broken links in docs".
+- **Indonesian**: "cek kesehatan link wiki", "validasi dokumentasi wiki", "audit kelengkapan wiki", "dokumentasikan skills", "katalog skills", "wiki skills".
+- **English**: "validate wiki links", "audit wiki completeness", "check broken links in docs", "document the skills library", "skills catalog", "module topology graph".
 
 ---
 
@@ -53,6 +53,11 @@ The wiki suite natively supports declarative configuration via `docs/wiki/wiki-c
 }
 ```
 
+Optional keys: `skillsDir` (default `.agents/skills`) selects the skills library documented in
+Phase 8, and `coverageRoots` (default `src`, `apps`, `scripts`, `integrations`,
+`chrome-extension`, `chrome-extension-delegate`, `.agents/skills`) selects the code areas the
+coverage gate expects the wiki to reference.
+
 When multi-workspace configuration is present:
 - **API Catalog (`extract-api-catalog.cjs`)**: Scans routes across all registered repositories and outputs grouped contract tables with clickable source links.
 - **Database ERD (`extract-db-erd.cjs`)**: Merges database schemas into unified Mermaid ERDs with cross-system foreign key mappings.
@@ -75,12 +80,13 @@ docs/wiki/
 ├── 05-infrastructure-and-devops.md# Docker, CI/CD, Environment Matrix, Logging & Monitoring
 ├── 06-developer-onboarding.md     # Local Setup, Commands Cheat Sheet, Debugging, Testing Rules
 ├── 07-adrs-and-decisions.md       # Architecture Decision Records (ADRs) in MADR format
+├── 08-skills-catalog.md           # Generated skills/capability catalog (frontmatter index)
 └── auto-sync-manifest.json        # Auto-generated hash & file-mapping manifest for incremental sync
 ```
 
 ---
 
-## 7-Phase Execution Workflow
+## Execution Workflow (8 Phases)
 
 ```
 ┌────────────────────────────────────────────────────────┐
@@ -95,6 +101,7 @@ docs/wiki/
                             ▼
 ┌────────────────────────────────────────────────────────┐
 │ Phase 3: C4 Architecture & Component Modeling (Mermaid)│
+│ Phase 3b: Module Topology Graph (generated)            │
 └───────────────────────────┬────────────────────────────┘
                             │
                             ▼
@@ -115,6 +122,7 @@ docs/wiki/
                             ▼
 ┌────────────────────────────────────────────────────────┐
 │ Phase 7: DevOps, Onboarding, Verification & Auto-Sync  │
+│ Phase 8: Skills & Capability Catalog (generated)       │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -208,6 +216,37 @@ graph TD
 
 ---
 
+### Phase 3b: Module Topology Graph (Generated)
+
+Do not hand-draw the repository topology: derive it from the manifests that actually
+define modules (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, browser-extension
+`manifest.json`). Hand-drawn dependency diagrams go stale on the next refactor and hide
+which edges are real.
+
+```powershell
+# Preview without writing
+node ".agents/skills/codebase-wiki-generator/scripts/extract-module-graph.cjs"
+
+# Patch the generated block into the architecture page
+node ".agents/skills/codebase-wiki-generator/scripts/extract-module-graph.cjs" --update-wiki --wiki-file "docs/wiki/01-architecture-overview.md"
+
+# Machine-readable graph for tooling or CI
+node ".agents/skills/codebase-wiki-generator/scripts/extract-module-graph.cjs" --json "docs/wiki/module-graph.json"
+```
+
+Output rules:
+
+1. **Nodes are manifests, not folders.** A directory without a manifest is not a module; it
+   appears in the code-mass table instead.
+2. **Only real edges.** An arrow exists only when one module declares another as a
+   dependency (or a Cargo `path = "../x"` dependency resolves to a known module).
+3. **Mark development-only edges.** Dotted arrows are `devDependencies`/`dev-dependencies`;
+   they must not be presented as runtime coupling.
+4. **Generated block, human prose.** The `<!-- MODULE_GRAPH_START -->` block owns the
+   Mermaid graph and inventory tables. Write the architectural narrative around it.
+
+---
+
 ### Phase 4: Domain Entities, ERD & Data Lifecycle
 
 Fill `02-domain-models-and-data.md` with:
@@ -294,6 +333,48 @@ sequenceDiagram
    ```powershell
    node ".agents/skills/codebase-wiki-generator/scripts/validate-wiki-links.cjs" --wiki-dir "docs/wiki"
    ```
+3. **Validate Coverage & Generated Pages** (reachability, undocumented code areas, skills-catalog drift, placeholder text):
+   ```powershell
+   node ".agents/skills/codebase-wiki-generator/scripts/validate-wiki-coverage.cjs" --strict
+   ```
+   `validate-wiki-links.cjs` answers "do the links resolve?"; `validate-wiki-coverage.cjs` answers "does the wiki still describe this repository?". Run both before claiming the wiki is fresh.
+
+---
+
+### Phase 8: Skills & Capability Catalog (Generated)
+
+When the repository ships a skills library (`.agents/skills`, `.claude/skills`, or any folder
+of `SKILL.md` packages), the wiki must index it. An undocumented library is invisible
+capability: nobody can tell whether a skill was removed, renamed, or never existed.
+
+```powershell
+# Preview counts only
+node ".agents/skills/codebase-wiki-generator/scripts/extract-skills-catalog.cjs"
+
+# Generate or refresh the catalog page
+node ".agents/skills/codebase-wiki-generator/scripts/extract-skills-catalog.cjs" --update-wiki
+
+# Fail the build when the page drifted from the library
+node ".agents/skills/codebase-wiki-generator/scripts/extract-skills-catalog.cjs" --check
+
+# Export the machine-readable catalog
+node ".agents/skills/codebase-wiki-generator/scripts/extract-skills-catalog.cjs" --json "docs/wiki/skills-catalog.json"
+```
+
+Catalog contract:
+
+| Aspect | Rule |
+|:---|:---|
+| Source of truth | `SKILL.md` frontmatter (`name`, `description`, `when_to_use`, `version`, `category`) |
+| Missing fields | Reported as gaps in the summary table — never invent a description |
+| Ordering | Category then skill id; no timestamps, so re-runs are byte-identical |
+| Ownership | Everything between `<!-- SKILLS_CATALOG_START -->` and `<!-- SKILLS_CATALOG_END -->` is generated |
+| Drift | `validate-wiki-coverage.cjs` runs `--check` and fails on a stale catalog |
+
+Read [`references/skills-catalog-rules.md`](./references/skills-catalog-rules.md) before
+editing the page, and start from
+[`templates/08-skills-catalog.template.md`](./templates/08-skills-catalog.template.md) for a
+new wiki.
 
 ---
 
@@ -315,6 +396,8 @@ The script performs **Smart Impact Mapping**:
 | `schema/**`, `migrations/**`, `entities/**` | `02-domain-models-and-data.md` | Updates table inventory, timestamps, and marks schema diffs |
 | `package.json`, `pnpm-workspace.yaml`, `configs/**` | `01-architecture-overview.md` | Refreshes dependency versions and monorepo package tree |
 | `docker-compose*`, `Dockerfile`, `.github/workflows/**` | `05-infrastructure-and-devops.md` | Syncs container service ports and CI/CD triggers |
+| `.agents/skills/**`, `skills/**` | `08-skills-catalog.md` | Regenerates the skills catalog block (skipped when the page does not exist yet) |
+| `package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `manifest.json` | `01-architecture-overview.md` (Module Topology) | Rebuilds the generated module graph block when its markers exist |
 | Any changed code feature file | `00-index.md` | Updates `Last Updated` timestamp and recent changes log |
 
 ### Method B: Real-Time File Watcher Daemon
@@ -370,6 +453,8 @@ When pair programming or executing tasks:
   - [`generate-wiki-scaffold.cjs`](./scripts/generate-wiki-scaffold.cjs)
   - [`extract-api-catalog.cjs`](./scripts/extract-api-catalog.cjs)
   - [`extract-db-erd.cjs`](./scripts/extract-db-erd.cjs)
+  - [`extract-module-graph.cjs`](./scripts/extract-module-graph.cjs)
+  - [`extract-skills-catalog.cjs`](./scripts/extract-skills-catalog.cjs)
   - [`ai-sync-summarizer.cjs`](./scripts/ai-sync-summarizer.cjs)
   - [`sync-wiki-to-rmemory.cjs`](./scripts/sync-wiki-to-rmemory.cjs)
   - [`sync-wiki-on-change.cjs`](./scripts/sync-wiki-on-change.cjs)
@@ -377,6 +462,7 @@ When pair programming or executing tasks:
   - [`setup-git-hooks.cjs`](./scripts/setup-git-hooks.cjs)
   - [`validate-wiki-freshness.cjs`](./scripts/validate-wiki-freshness.cjs)
   - [`validate-wiki-links.cjs`](./scripts/validate-wiki-links.cjs)
+  - [`validate-wiki-coverage.cjs`](./scripts/validate-wiki-coverage.cjs)
 - **Templates**:
   - [`00-index.template.md`](./templates/00-index.template.md)
   - [`01-architecture-overview.template.md`](./templates/01-architecture-overview.template.md)
@@ -386,10 +472,12 @@ When pair programming or executing tasks:
   - [`05-infrastructure-and-devops.template.md`](./templates/05-infrastructure-and-devops.template.md)
   - [`06-developer-onboarding.template.md`](./templates/06-developer-onboarding.template.md)
   - [`07-adrs-and-decisions.template.md`](./templates/07-adrs-and-decisions.template.md)
+  - [`08-skills-catalog.template.md`](./templates/08-skills-catalog.template.md)
 - **References**:
   - [`auto-sync-impact-rules.md`](./references/auto-sync-impact-rules.md)
   - [`c4-diagram-guidelines.md`](./references/c4-diagram-guidelines.md)
   - [`wiki-structure-standard.md`](./references/wiki-structure-standard.md)
   - [`domain-driven-mapping.md`](./references/domain-driven-mapping.md)
+  - [`skills-catalog-rules.md`](./references/skills-catalog-rules.md)
 - **Examples**:
   - [`sample-wiki-structure.md`](./examples/sample-wiki-structure.md)

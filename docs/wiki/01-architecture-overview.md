@@ -169,3 +169,50 @@ Remote-agent MCP logic is split by responsibility:
 | `remoteAgentMcpTools.ts` | Compatibility exports and dispatcher aggregation. |
 
 The transports remain intentionally separate: the client calls Superagent's MCP HTTP endpoint, while direct Muse conversation uses the independently authenticated Muse WebSocket session. `superagent_muse_chat_status` is safe/read-only; message delivery and tunnel lifecycle tools are dangerous/opt-in. The direct-chat handler returns only after a chat reply's `reply_to` matches the originating request ID.
+
+---
+
+<!-- MODULE_GRAPH_START -->
+## Module Topology
+
+Auto-generated from build manifests — **do not edit by hand**. Regenerate with `node .agents/skills/codebase-wiki-generator/scripts/extract-module-graph.cjs --update-wiki`.
+
+Discovered **7 module(s)** across 4 stack(s) and **0 internal dependency edge(s)** at scan depth 3. Arrows point from a dependent module to the module it consumes.
+
+## Module Inventory
+
+| Module | Stack | Version | Path | Runtime Deps | Dev Deps |
+|:---|:---|:---|:---|:---|:---|
+| `superagent (root)` | node | 1.15.12 | `.` | 0 | 0 |
+| `superagent-lan-windows` | rust | 0.2.2 | `apps/superagent-lan-windows/src-tauri` | 0 | 0 |
+| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.15.12 | `apps/superagent-tray/src-tauri` | 0 | 0 |
+| `Super Agent R - AI Autonomous your working.` | browser-extension | 1.0.1 | `chrome-extension` | 0 | 0 |
+| `SuperAgent Delegate` | browser-extension | 1.10.2 | `chrome-extension-delegate` | 0 | 0 |
+| `superagent-mcp-client` | python | 0.1.0 | `integrations/python-mcp-client` | 0 | 0 |
+| `wp-hook` | node | 1.0.0 | `plugins/wp` | 0 | 0 |
+
+## Top-Level Directory Code Mass
+
+Code mass is measured by footprint, not by intent: a large number is a hint that the area deserves deeper wiki coverage, not proof that it is architecturally important.
+
+| Directory | Files | Code Files | Size (MB) | Code Files per 100 Files |
+|:---|:---|:---|:---|:---|
+| `tests/` | 1252 | 1215 | 12.07 | 97 |
+| `integrations/` | 2024 | 1173 | 44.65 | 58 |
+| `src/` | 1056 | 1040 | 13.14 | 98 |
+| `scripts/` | 180 | 157 | 1.02 | 87 |
+| `apps/` | 323 | 105 | 174.47 | 33 |
+| `chrome-extension/` | 21 | 14 | 0.48 | 67 |
+| `scratch/` | 130 | 14 | 12.23 | 11 |
+| `native/` | 23 | 11 | 0.60 | 48 |
+| `chrome-extension-delegate/` | 10 | 6 | 0.16 | 60 |
+| `bridge/` | 5 | 3 | 0.01 | 60 |
+| `muse-bridge-kit/` | 8 | 2 | 0.03 | 25 |
+| `plugins/` | 13 | 2 | 0.02 | 15 |
+| `models/` | 60 | 1 | 1110.89 | 2 |
+| `tools/` | 1 | 1 | 0.01 | 100 |
+| `assets/` | 1 | 0 | 0.15 | 0 |
+| `docs/` | 417 | 0 | 4.13 | 0 |
+| `patches/` | 3 | 0 | 0.00 | 0 |
+
+<!-- MODULE_GRAPH_END -->

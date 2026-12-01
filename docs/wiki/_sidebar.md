@@ -7,3 +7,4 @@
   * [🚢 Infrastructure, Storage & DevOps](05-infrastructure-and-devops.md)
   * [🚀 Developer Onboarding Guide](06-developer-onboarding.md)
   * [📜 Architecture Decision Records](07-adrs-and-decisions.md)
+  * [🧠 Skills & Capability Catalog](08-skills-catalog.md)

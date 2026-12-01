@@ -98,11 +98,16 @@ if (config && config.primaryWorkspace) {
 // 1. Gather changed files across workspaces
 const changedFiles = [];
 const changedByWorkspace = new Map();
+const primaryWorkspaceName = workspaces[0] ? workspaces[0].name : 'smart-seller';
 
 for (const ws of workspaces) {
   let wsChanged = [];
   if (explicitFiles.length > 0) {
-    wsChanged = explicitFiles.filter(f => f.startsWith(ws.name) || ws.name === 'smart-seller');
+    // Explicit file paths belong to the primary workspace unless they are
+    // prefixed with another workspace's name; hardcoding a project name here
+    // silently dropped every --files entry for other repositories.
+    const isPrimary = ws.name === primaryWorkspaceName || ws.name === 'smart-seller';
+    wsChanged = explicitFiles.filter(f => isPrimary || f.startsWith(ws.name));
   } else if (useGitDiff) {
     try {
       const statusOutput = execSync('git status --porcelain', { cwd: ws.baseDir, encoding: 'utf8' });
@@ -134,6 +139,8 @@ const impact = {
   features: false,     // 04-features-and-workflows.md
   devops: false,       // 05-infrastructure-and-devops.md
   onboarding: false,   // 06-developer-onboarding.md
+  skillsCatalog: false,// 08-skills-catalog.md (generated)
+  moduleGraph: false,  // 01-architecture-overview.md module topology (generated)
   index: true          // 00-index.md (always update timestamp)
 };
 
@@ -182,6 +189,20 @@ for (const file of changedFiles) {
     changedDetails.push({ file: norm, target: '06-developer-onboarding.md', reason: 'AI-agent instructions or contributor workflow modified' });
   }
 
+  if (norm.startsWith('.agents/skills/') || norm.startsWith('skills/')) {
+    impact.skillsCatalog = true;
+    changedDetails.push({ file: norm, target: '08-skills-catalog.md', reason: 'Skills library package or frontmatter modified' });
+  }
+
+  if (norm.endsWith('package.json') || norm.endsWith('Cargo.toml') || norm.endsWith('pyproject.toml') || norm.endsWith('go.mod') || /(^|\/)manifest\.json$/.test(norm)) {
+    impact.moduleGraph = true;
+    // package.json already reports the architecture impact above; do not log the
+    // same file twice for the same target page.
+    if (!changedDetails.some(detail => detail.file === norm && detail.target === '01-architecture-overview.md')) {
+      changedDetails.push({ file: norm, target: '01-architecture-overview.md', reason: 'Module manifest or dependency graph modified' });
+    }
+  }
+
   if (norm.startsWith('docs/mcp/')) {
     impact.features = true;
     changedDetails.push({ file: norm, target: '04-features-and-workflows.md', reason: 'MCP/Muse workflow documentation modified' });
@@ -204,6 +225,8 @@ console.log(`   - 02-domain-models-and-data.md: ${impact.domainData ? '🔴 ACTI
 console.log(`   - 03-api-and-contracts.md     : ${impact.apiContracts ? '🔴 ACTION REQUIRED (Auto-Extracting)' : '🟢 Up to date'}`);
 console.log(`   - 04-features-and-workflows.md: ${impact.features ? '🔴 ACTION REQUIRED' : '🟢 Up to date'}`);
 console.log(`   - 05-infrastructure-and-devops.md: ${impact.devops ? '🔴 ACTION REQUIRED' : '🟢 Up to date'}`);
+console.log(`   - 08-skills-catalog.md        : ${impact.skillsCatalog ? '🔴 ACTION REQUIRED (Auto-Regenerating)' : '🟢 Up to date'}`);
+console.log(`   - 01 module topology          : ${impact.moduleGraph ? '🔴 ACTION REQUIRED (Auto-Regenerating)' : '🟢 Up to date'}`);
 console.log(`   - 00-index.md                 : 🔵 Updating Timestamp & Sync Log`);
 
 // 3. Perform automated updates
@@ -236,6 +259,43 @@ if (impact.domainData) {
     });
   } catch (e) {
     console.log(`⚠️ Auto-ERD extraction warning: ${e.message}`);
+  }
+}
+
+// B2. Auto-regenerate generated pages (skills catalog, module topology)
+if (impact.skillsCatalog) {
+  const catalogPage = path.join(resolvedWiki, '08-skills-catalog.md');
+  if (!fs.existsSync(catalogPage)) {
+    console.log('   ℹ️ Skills changed but 08-skills-catalog.md does not exist yet; skipping catalog regeneration.');
+  } else {
+    const catalogScript = path.resolve(__dirname, 'extract-skills-catalog.cjs');
+    try {
+      execSync(`node "${catalogScript}" --update-wiki --wiki-file "${catalogPage.replace(/\\/g, '/')}"`, {
+        cwd: rootDir,
+        stdio: 'inherit'
+      });
+    } catch (e) {
+      console.log(`⚠️ Skills catalog regeneration warning: ${e.message}`);
+    }
+  }
+}
+
+if (impact.moduleGraph) {
+  const architecturePage = path.join(resolvedWiki, '01-architecture-overview.md');
+  const hasMarker = fs.existsSync(architecturePage)
+    && fs.readFileSync(architecturePage, 'utf8').includes('<!-- MODULE_GRAPH_START -->');
+  if (!hasMarker) {
+    console.log('   ℹ️ Module manifests changed but the architecture page has no MODULE_GRAPH block; skipping regeneration.');
+  } else {
+    const graphScript = path.resolve(__dirname, 'extract-module-graph.cjs');
+    try {
+      execSync(`node "${graphScript}" --update-wiki --wiki-file "${architecturePage.replace(/\\/g, '/')}"`, {
+        cwd: rootDir,
+        stdio: 'inherit'
+      });
+    } catch (e) {
+      console.log(`⚠️ Module topology regeneration warning: ${e.message}`);
+    }
   }
 }
 
@@ -288,8 +348,9 @@ if (fs.existsSync(indexPath)) {
 
 // D. Auto-sync semantic chunks to rMemory Vector Store for AI Copilot
 const rmemoryScript = path.resolve(__dirname, 'sync-wiki-to-rmemory.cjs');
+const rmemoryOutput = path.join(wikiDir, 'wiki-rmemory-chunks.json').replace(/\\/g, '/');
 try {
-  execSync(`node "${rmemoryScript}" --wiki-dir "${wikiDir}"`, {
+  execSync(`node "${rmemoryScript}" --wiki-dir "${wikiDir}" --output-json "${rmemoryOutput}"`, {
     cwd: rootDir,
     stdio: 'inherit'
   });
