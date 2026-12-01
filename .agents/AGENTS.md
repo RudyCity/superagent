@@ -68,7 +68,7 @@ T-Line implements the other side in `backend/src/superAgentRuntimeTarget.ts`,
 
 ## Single-Agent Runtime (+ Ephemeral Subagents)
 
-Superagent has exactly one execution mode: a single primary agent that can spawn ephemeral subagents for atomic work. There is no Master Agent tier and no per-Superagent git worktree lifecycle.
+Superagent has exactly one execution mode: a single primary agent that can spawn ephemeral subagents for atomic work. There is no Master Agent layer and no per-Superagent git worktree lifecycle.
 
 ```
 Superagent  (primary agent: session loop, implementation, verification)
@@ -83,7 +83,7 @@ Superagent  (primary agent: session loop, implementation, verification)
 
 ### Key Files
 - `src/core/agent.ts` — Primary agent loop and dispatcher
-- `src/core/tools/types.ts` — Shared types: `AgentTier`, `SubagentInstance`, `ToolSet`
+- `src/core/tools/types.ts` — Shared types: `SubagentInstance`, `ToolSet`
 - `src/core/tools/toolsets.ts` — ToolSet definitions (`superagentToolset`, `subagentToolsets`, `delegateToolset`)
 - `src/core/prompts.ts` — System prompts with dynamic context injection
 - `src/core/tools/state.ts` — Shared subagent registry, instances map, event emitters
@@ -138,7 +138,7 @@ Superagent  (primary agent: session loop, implementation, verification)
 - **Interactive Tool Discovery & Inspection** (`src/core/commands/coreCommands.ts`, `src/core/tools/toolDiscoveryTools.ts`, `src/core/tools/index.ts`, v1.13.43):
   - Added `/tools` slash command supporting interactive tool listing (`/tools [list]`), tool schema inspection (`/tools describe <name>`), and fuzzy tool search (`/tools search <query>`).
   - Added resilient tool aliases: `get_tools`, `describe_tools`, `get_tool`, `cdp`, `emulate_device`, `drag_and_drop` to prevent invocation errors when models use alternate phrasing.
-  - Updated `/help` listing and system prompts across all tiers and configurations to enforce `TOOL_FIRST` discipline and responsive browser testing workflows.
+  - Updated `/help` listing and system prompts across all agent configurations to enforce `TOOL_FIRST` discipline and responsive browser testing workflows.
 - **Set-of-Mark (SoM) Vision & Layout Audit Engine** (`src/core/tools/chromeVisionTools.ts`, `scripts/vision_server.py`, v1.13.30+):
   - Unified vision stack exclusively on `racineai/UI-DETR-1` (~535MB RF-DETR Medium); completely eliminated legacy Microsoft OmniParser.
   - Implemented Set-of-Mark (SoM) perception (`perceive_page`): draws prominent numeric badge labels (`[1]`, `[2]`, `[3]...`) and color-coded bounding boxes on screenshots.
@@ -161,23 +161,19 @@ Superagent  (primary agent: session loop, implementation, verification)
 - **Model Config & Credentials — JSON ONLY, NO process.env**: All provider credentials, model configurations, active presets, model assignments, profiles, and system settings are stored exclusively in `~/.superagent-r/model-config.json`. There is **NO** use of `process.env` for model, provider, or settings data anywhere in production code. This is a hard rule with NO exceptions:
   - **Reading models**: Use helper functions from `src/core/config/providers.ts`:
     - `getEffectiveMasterModel(mode)` — returns the effective primary model name; `mode` accepts `"single"` or `"auto"` (both resolve to the single-agent preset)
-    - `getTierModel(mode, tier)` — returns a specific model (`tier`: `"superagent"`, `"subagent"`, `"researcher"`, `"coder"`, `"reviewer"`, or any custom subagent name)
-    - `getAllTierModels(mode)` — returns a `Record<string, string>` of all tier models including subagent details
-  - **Writing models**: Use helper functions from `src/core/config/providers.ts`:
-    - `setTierModel(mode, tier, modelName, providerProfileId?)` — writes a specific tier's model to JSON and persists
-    - `setAllTierModels(mode, modelName, providerProfileId?)` — writes ALL tiers at once to JSON and persists
-    - `clearTierModel(mode, tier)` — clears a tier's model override
+    - Role overrides are resolved by the same helper group for the primary agent and for each subagent role (`"superagent"`, `"subagent"`, `"researcher"`, `"coder"`, `"reviewer"`, or any custom subagent name)
+  - **Writing models**: Use the matching write helpers in `src/core/config/providers.ts` to set one role override, set every role at once, or clear a role override — all persisted to JSON.
   - **Provider info**: Use `getActiveProviderName()` and `getConfiguredProviders()` — both read from JSON, never from env vars.
   - **System settings** (concurrency, rate limit, streaming, context window, max iterations): Use `getSettings()` to read and `updateSettings()` to write — both from `src/core/config/jsonConfig.ts`. These functions read/write directly to `model-config.json`. **NEVER use `process.env` to read or write settings.**
   - `/login` (add provider wizard): use `addProvider()` to save to JSON, then `switchActiveProvider()` to activate.
-  - `/model` (model/preset wizard): use `savePreset()`, `applyModelPreset()`, `setTierModel()`, `setAllTierModels()` — all JSON.
+  - `/model` (model/preset wizard): use `savePreset()`, `applyModelPreset()`, and the model write helpers — all JSON.
   - `/settings` (settings commands): use `getSettings()` to display and `updateSettings()` to persist — all JSON.
-  - **NEVER read or write `process.env.MODEL`, `process.env.MODEL_*`, `process.env.ACTIVE_PROVIDER`, `process.env.ANTHROPIC_API_KEY`, `process.env.CUSTOM_BASE_URL`, `process.env.OPENAI_API_KEY`, `process.env.SUPERAGENT_MAX_CONCURRENCY`, `process.env.SUPERAGENT_RATE_LIMIT_*`, `process.env.DISABLE_STREAMING`, `process.env.CONTEXT_WINDOW_LIMIT`, or `process.env.MAX_ITERATIONS`** — all of these have been fully migrated to JSON config helpers (`getSettings()`, `getTierModel()`, `getConfiguredProviders()`, etc.).
+  - **NEVER read or write `process.env.MODEL`, `process.env.MODEL_*`, `process.env.ACTIVE_PROVIDER`, `process.env.ANTHROPIC_API_KEY`, `process.env.CUSTOM_BASE_URL`, `process.env.OPENAI_API_KEY`, `process.env.SUPERAGENT_MAX_CONCURRENCY`, `process.env.SUPERAGENT_RATE_LIMIT_*`, `process.env.DISABLE_STREAMING`, `process.env.CONTEXT_WINDOW_LIMIT`, or `process.env.MAX_ITERATIONS`** — all of these have been fully migrated to JSON config helpers (`getSettings()`, `getConfiguredProviders()`, etc.).
   - **`updateEnvFile()` has been removed** — it no longer exists. The file `src/core/config/env.ts` has been deleted. All config flows through `jsonConfig.ts` functions.
 - **Interactive Prompts**: Ensure any executed shell command processes are monitored for interactive inputs (such as asking for yes/no confirmation) to alert the user rather than hanging in the background.
 - **Test Location**: Always create and place all test files inside the `tests/` directory at the project root. Do not place test files under the `src/` directory.
 - **Circular Dependency Prevention**: `toolsets.ts` and `prompts.ts` are imported by multiple tool files. Any tool file that needs to import from `toolsets.ts` or `prompts.ts` MUST use dynamic `import()` inside the `execute()` function body — never a top-level static import — to avoid circular module dependency errors.
-- **Tier Enforcement (Subagent Tiers)**: Do NOT add subagent spawners or other primary-agent orchestration tools to any subagent toolset. Each subagent role must only have the tools listed for it in `subagentToolsets` in `toolsets.ts`; the primary agent is the only caller of `define_subagent`, `invoke_subagent`, `send_message`, and `manage_subagents`.
+- **Subagent Toolset Enforcement**: Do NOT add subagent spawners or other primary-agent orchestration tools to any subagent toolset. Each subagent role must only have the tools listed for it in `subagentToolsets` in `toolsets.ts`; the primary agent is the only caller of `define_subagent`, `invoke_subagent`, `send_message`, and `manage_subagents`.
 - **Primary Agent Planning**: The primary agent owns implementation end to end: its Implementation Plan and Task Tracking files describe the actual edits, commands, and verification it will perform. It may delegate atomic research or parallel file work to ephemeral subagents when that reduces context cost, but the primary agent remains responsible for the final diff and for verifying the result.
 - **Commit, Versioning, and Changelog**: Every change, task, or completed feature must be staged and committed to the git repository. You must also bump the package version in `package.json` and document the changes in `CHANGELOG.md`.
 - **Code Limits & Architecture**: Keep all code files strictly under 1000 lines to ensure readability. Always design with a single source of truth, focus on modularity, maintainability, scalability, optimization, and strictly adhere to industry best practices.

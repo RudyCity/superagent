@@ -25,15 +25,13 @@ Superagent also pairs natively with **[t-line](https://github.com/RudyCity/t-lin
 
 ---
 
-### Chrome CDP Multi-Agent Gateway
+### Chrome CDP Browser Gateway
 
 SuperAgent CLI and MCP can coordinate multiple Bun agents across Chrome tabs with an atomic cross-process queue, secret session capabilities, read/write ownership checks, and session recovery. Use `superagent_chrome_cdp` with `claim_target`, then send the returned `sessionToken`, `agentId`, and `targetId` on every CDP/vision operation. Check `coordinator_status` for active sessions and queue pressure, and `release_target` when finished. The Chrome Extension bridge intentionally blocks actions while a CDP claim is active; separate profiles are required for separate browser logins.
 
 **Managed desktop browser announcements (experimental):** The local desktop's Rust process can now send a native-verified page-target registration over authenticated loopback to `POST /api/browser/managed/register`. Core verifies a currently reachable CDP target and writes a **90-second, token-free, cross-process registry entry** under the canonical CDP gateway directory; the MCP `superagent_browser_gateway` tool exposes it via `action=managed`. This is only discovery metadata: it does **not** claim, release, share, or control a tab. Agents must still call `discover` then `claim` or request owner-approved access using the existing gateway. This local announcement is not protection against another same-user process accessing an unauthenticated Chrome debugging port. No remote CDP tunnel should be opened.
 
 **Real Windows Chrome smoke:** `bun scripts/smoke-managed-chrome.ts` creates its own temporary Chrome profile and CDP coordinator, then tests discovery, runtime fingerprint matching, two authenticated gateway agent sessions, denial before owner approval, approved observer reading, owner release, browser shutdown invalidation, and cleanup of only its own spawned process. This runs actual installed Chrome in headless mode; it does **not** test Tauri GUI commands, the packaged installer, or production Core HTTP service-token exchange. The `managed` gateway projection hides registrations whose live browser fingerprint no longer matches (including after port reuse). Managed-session actions reject a changed browser identity even if a token lease has not yet expired.
-
-Complete workflow and limitations: [Multi-agent Chrome CDP sessions](docs/plans/2026-10-22-multi-agent-chrome-cdp-sessions.md).
 
 ## ✨ Key Features
 
@@ -197,7 +195,7 @@ The `control_chrome_vision` tool provides **human-like visual perception and spa
 |---|---|
 | `/setup` | Run interactive provider & initial setup wizard |
 | `/login` | Configure AI provider credentials (e.g. `/login openrouter sk-or-...`) |
-| `/model` | Switch model presets or custom tier configurations |
+| `/model` | Switch model presets or custom model configurations |
 | `/settings` | View current rate limit, concurrency & app settings |
 | `/setting-concurrency <0\|1>` | Set LLM concurrency limit |
 | `/setting-rpm <number>` | Set rate limit RPM |
@@ -403,7 +401,7 @@ The revision command produces an **inactive, immutable review candidate** with t
 
 **CLI Bridge project isolation:** Background delegation jobs and interactive sessions are scoped to the calling workspace. A job/session ID from another project cannot read logs, send messages or cancel processes. Explicit `cwd` may select only an existing child of the current workspace; artifact paths cannot escape it (including symlinks). Select the intended registered workspace explicitly before delegating to another project. This is verified with local test CLIs, not live SSH/provider acceptance. See `docs/plans/2026-10-20-superagent-hermes-phase-4-cli-bridge-workspace-isolation.md`.
 
-### Hermes-Style Multi-Agent Outcome Reporting
+### Hermes-Style Delegated Outcome Reporting
 
 Delegated subagent and superagent reports now distinguish declared `completed`, `blocked`, `partial`, `failed`, `cancelled`, and `unverified` outcomes. An agent execution returning does **not** by itself prove that the task passed verification. Background parent notifications label blocked/unverified results separately, and early termination requires a completed declaration **plus** passing tests. Explicit incomplete results cannot silently promote a Superagent to successful completion.
 
@@ -914,7 +912,7 @@ For request examples and transport details, see [Muse MCP workflows](docs/mcp/mu
 
 Selfdev is enabled by default for new configuration and collects bounded, redacted task evidence to propose operational lessons. Candidates require explicit review/approval before prompt injection. Use `superagent selfdev status`, `superagent selfdev doctor`, and `superagent selfdev metrics` to inspect it; use `superagent selfdev disable` to persistently opt out. See [Selfdev operations and safety](docs/selfdev.md) and the [Selfdev development plan](docs/plans/2026-10-14-selfdev-default-on-development-plan.md).
 
-### Brain — Autonomous Scratch, Multi-Agent Tasks and Recovery
+### Brain — Autonomous Scratch, Delegated Tasks and Recovery
 
 Brain stores per-session scratch files, finalized artifacts, bounded checkpoints and delegated-job references outside project worktrees under `~/.superagent-r/brain`. It works with the interactive CLI, MCP, and the [T-Line Brain Explorer](https://github.com/RudyCity/t-line); it does **not** turn scratch folders into an OS sandbox. Normal chat session persistence can initialize Brain, while `/brain delegate.start` and MCP `task.autostart` create isolated agent task scratch when delegating work.
 
