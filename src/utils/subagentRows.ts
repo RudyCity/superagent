@@ -26,6 +26,7 @@ const STATUS_ORDER: Record<string, number> = {
   error: 5,
   quarantined: 6,
   terminated: 7,
+  persisted: 8,
 };
 
 const STATUS_GLYPH: Record<string, string> = {
@@ -37,6 +38,7 @@ const STATUS_GLYPH: Record<string, string> = {
   error: "✕",
   quarantined: "⚠",
   terminated: "✖",
+  persisted: "▤",
 };
 
 export function subagentStatusGlyph(status: string): string {
@@ -51,11 +53,20 @@ export function isActiveSubagentStatus(status: string): boolean {
 /**
  * Build the ordered row list. Running work sorts first, then paused/waiting,
  * then finished work, so the list stays useful as workers complete.
+ *
+ * `persistedIds` are transcript ids found on disk that no longer exist in
+ * memory: they are appended as `persisted` rows so a finished worker can still
+ * be opened and read after its process exited.
  */
-export function collectSubagentRows(instances: Iterable<[string, any]>): SubagentRow[] {
+export function collectSubagentRows(
+  instances: Iterable<[string, any]>,
+  persistedIds: Iterable<string> = []
+): SubagentRow[] {
   const rows: SubagentRow[] = [];
+  const seen = new Set<string>();
   for (const [id, inst] of instances) {
     if (!inst) continue;
+    seen.add(id);
     const status = String(inst.status ?? "idle");
     rows.push({
       id,
@@ -67,6 +78,19 @@ export function collectSubagentRows(instances: Iterable<[string, any]>): Subagen
       isActive: isActiveSubagentStatus(status),
     });
   }
+  for (const id of persistedIds) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    rows.push({
+      id,
+      typeName: "subagent",
+      role: "from disk",
+      status: "persisted",
+      glyph: subagentStatusGlyph("persisted"),
+      isRunning: false,
+      isActive: false,
+    });
+  }
   return rows.sort(
     (a, b) => (STATUS_ORDER[a.status] ?? 99) - (STATUS_ORDER[b.status] ?? 99)
   );
@@ -75,4 +99,46 @@ export function collectSubagentRows(instances: Iterable<[string, any]>): Subagen
 /** Count of rows that can still make progress (used for the header hint). */
 export function countActiveSubagents(rows: SubagentRow[]): number {
   return rows.filter((row) => row.isActive).length;
+}
+
+export interface SubagentClickResolution {
+  /** Row within the visible window (0-based), or -1 for the section header. */
+  rowIndex: number;
+  /** Row within the full list (0-based). */
+  absoluteIndex: number;
+  /** Worker id to open, absent for a header click. */
+  id?: string;
+}
+
+/**
+ * Map a mouse click row onto a subagent row.
+ *
+ * The section boundary starts at the header row, so entries begin at
+ * `startRow + 1`. Returns undefined when the click is outside the subagents
+ * section entirely, and `rowIndex: -1` for the header (which toggles collapse,
+ * it does not open a worker).
+ */
+export function resolveSubagentRowClick(args: {
+  sections: Array<{ name: string; startRow: number; endRow: number }>;
+  y: number;
+  rows: SubagentRow[];
+  scrollOffset?: number;
+  maxVisible?: number;
+}): SubagentClickResolution | undefined {
+  const { sections, y, rows } = args;
+  const section = sections.find(
+    (candidate) => candidate.name === "subagents" && y >= candidate.startRow && y <= candidate.endRow
+  );
+  if (!section) return undefined;
+
+  const rowIndex = y - (section.startRow + 1);
+  if (rowIndex < 0) return { rowIndex: -1, absoluteIndex: -1 };
+  const maxVisible = args.maxVisible ?? Number.POSITIVE_INFINITY;
+  if (rowIndex >= maxVisible || rows.length === 0) return { rowIndex, absoluteIndex: -1 };
+
+  const absoluteIndex = Math.min(
+    Math.max(0, rowIndex + (args.scrollOffset ?? 0)),
+    rows.length - 1
+  );
+  return { rowIndex, absoluteIndex, id: rows[absoluteIndex]?.id };
 }

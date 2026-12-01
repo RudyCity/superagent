@@ -784,6 +784,7 @@ export function getSettings(): SystemSettings {
     maxChecklistVisible: s.maxChecklistVisible ?? 3,
     maxHistoryVisible: s.maxHistoryVisible ?? 3,
     maxProcsVisible: s.maxProcsVisible ?? 3,
+    maxSubagentsVisible: s.maxSubagentsVisible ?? 3,
     hideTimeline: s.hideTimeline ?? true,
     hideMcpActivity: s.hideMcpActivity ?? true,
     teamCoordination: s.teamCoordination ?? true,

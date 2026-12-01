@@ -31,6 +31,7 @@ import { execa } from "execa";
 import { resolveCarriageReturns, formatArgs, formatCompactNumber, filterSuggestions, getInsertion, getPasteSplit, stripSgrMouseSequences, updatePasteState, getActiveCommandContext } from "./utils/text.js";
 import { createIncrementalStreamCleaner } from "./utils/streamText.js";
 import { reconstructChatLines } from "./utils/uiHelpers.js";
+import { listPersistedSubagentTranscripts } from "./utils/subagentTranscriptFile.js";
 import { tryStatSync } from "./core/tools/helpers.js";
 import { getTruncatedAssistantIndexes } from "./utils/responseScroll.js";
 import { wrapTextForDisplay } from "./utils/responseScroll.js";
@@ -303,8 +304,23 @@ export function App({
   
   const [runningTasksCount, setRunningTasksCount] = useState(0);
   const [runningSubagentsCount, setRunningSubagentsCount] = useState(0);
-  /** Every subagent row (finished workers stay listed so their chat can be reopened). */
-  const [subagentRowsCount, setSubagentRowsCount] = useState(() => subagentInstances.size);
+  /** Transcript ids found on disk (workers that may no longer be in memory). */
+  const [persistedTranscriptIds, setPersistedTranscriptIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    // Poll instead of fs.watch: a watcher would hold an OS handle on a directory
+    // the CLI cannot guarantee it will close cleanly on every exit path.
+    const load = () => {
+      try {
+        setPersistedTranscriptIds(listPersistedSubagentTranscripts(50).map((entry) => entry.id));
+      } catch {
+        /* board stays empty if the directory is unreadable */
+      }
+    };
+    load();
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, []);
   
   const [goalMode, setGoalMode] = useState<{ goal: string; startedAt: number } | null>(null);
   const rmemoryStatus = useRmemoryStatus();
@@ -548,10 +564,12 @@ export function App({
 
   // Settings lookup may synchronously stat model-config.json; never do it
   // for every chat keystroke or active streaming repaint.
-  const settings = useMemo(() => getSettings(), [activeWizard, workspacePath, lines.length]);
-  const maxChecklistVisible = settings.maxChecklistVisible ?? 3;
+  const settings = useMemo(() => getSettings(), [activeWizard, workspacePath, lines.length]);  const maxChecklistVisible = settings.maxChecklistVisible ?? 3;
   const maxHistoryVisible = settings.maxHistoryVisible ?? 3;
-  const maxSubagentsVisible = 3;
+  const maxSubagentsVisible = Math.min(Math.max(settings.maxSubagentsVisible ?? 3, 1), 10);
+  /** Rows = live workers + transcripts on disk that are no longer in memory. */
+  const persistedOnlyIds = persistedTranscriptIds.filter((id) => !subagentInstances.has(id));
+  const subagentRowsCount = subagentInstances.size + persistedOnlyIds.length;
   const maxProcsVisible = settings.maxProcsVisible ?? 3;
 
   const [terminalHeight, setTerminalHeight] = useState(process.stdout.rows || 30);
@@ -3075,7 +3093,6 @@ export function App({
           (s) => s.status === "running" || s.status === "waiting"
         ).length
       );
-      setSubagentRowsCount(subagentInstances.size);
       const activeList = Array.from(subagentInstances.values());
       activeList.forEach((inst) => {
         if (inst.status === "completed" && inst.result && !(inst as any).notified) {
@@ -3486,6 +3503,7 @@ export function App({
     subagentsScrollOffset,
     subagentsSelectedIndex,
     setSubagentsSelectedIndex,
+    persistedSubagentIds: persistedOnlyIds,
     onOpenSubagent: (id: string) => {
       setViewedSubagentId(id);
       setSubagentViewScroll(0);
@@ -3598,6 +3616,7 @@ export function App({
             <ActiveAgentsList
               focusMode={focusMode}
               subagentRowsCount={subagentRowsCount}
+              persistedSubagentIds={persistedOnlyIds}
               runningTasksCount={runningTasksCount}
               subagentsScrollOffset={subagentsScrollOffset}
               subagentsSelectedIndex={subagentsSelectedIndex}

@@ -8,6 +8,8 @@ interface ActiveAgentsListProps {
   focusMode: string;
   /** Total subagent rows (finished workers stay listed so they can be read). */
   subagentRowsCount: number;
+  /** Transcript ids found on disk that are no longer in memory. */
+  persistedSubagentIds?: string[];
   runningTasksCount: number;
   subagentsScrollOffset: number;
   subagentsSelectedIndex?: number;
@@ -22,6 +24,7 @@ interface ActiveAgentsListProps {
 export const ActiveAgentsList = memo(function ActiveAgentsList({
   focusMode,
   subagentRowsCount,
+  persistedSubagentIds = [],
   runningTasksCount,
   subagentsScrollOffset,
   subagentsSelectedIndex = 0,
@@ -46,7 +49,7 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
     return null;
   }
 
-  const subagentRows = collectSubagentRows(subagentInstances.entries());
+  const subagentRows = collectSubagentRows(subagentInstances.entries(), persistedSubagentIds);
   const workspacePath = workspace || process.cwd();
   const runningProcs = Array.from(backgroundTasks.entries()).filter(([_, task]) => !task.hasExited && !task.isHidden && isTaskInWorkspace(task.cwd, workspacePath));
 

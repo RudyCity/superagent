@@ -14,6 +14,7 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     maxChecklistVisible: 3,
     maxHistoryVisible: 3,
     maxProcsVisible: 3,
+    maxSubagentsVisible: 3,
     forcePromptBasedToolCalling: false,
     // Conversation timeline/tree guides are hidden by default. Users can
     // re-enable them with /setting-hide-timeline off.

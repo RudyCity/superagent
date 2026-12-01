@@ -281,6 +281,16 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         setSubagentViewScroll?.(Math.max(0, subagentViewScroll - 1));
         return;
       }
+      // PageUp/PageDown: jump a screen-ish chunk. Ink does not expose these on
+      // every platform, so fall back to the raw xterm sequences.
+      if ((key as any)?.pageUp || inputChar === "\u001b[5~") {
+        setSubagentViewScroll?.(subagentViewScroll + 10);
+        return;
+      }
+      if ((key as any)?.pageDown || inputChar === "\u001b[6~") {
+        setSubagentViewScroll?.(Math.max(0, subagentViewScroll - 10));
+        return;
+      }
       return;
     }
 

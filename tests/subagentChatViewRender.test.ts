@@ -55,6 +55,8 @@ describe("SubagentChatView render", () => {
     const { lastFrame } = render(
       React.createElement(SubagentChatView, { subagentId: "missing-id", terminalHeight: 30 })
     );
-    expect(lastFrame() ?? "").toContain("no longer in memory");
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("from disk");
+    expect(frame).toMatch(/not found|No transcript on disk/);
   });
 });

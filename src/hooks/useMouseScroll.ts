@@ -1,11 +1,11 @@
-import { useEffect, type MutableRefObject } from "react";
+﻿import { useEffect, type MutableRefObject } from "react";
 import { useStdin } from "ink";
 import { planApprovalChromeHeight } from "../components/plan-approval-dialog.js";
 import fs from "fs";
 import path from "path";
 import os from "os";
 import { subagentInstances } from "../core/tools.js";
-import { collectSubagentRows } from "../utils/subagentRows.js";
+import { collectSubagentRows, resolveSubagentRowClick } from "../utils/subagentRows.js";
 
 function logMouseDebug(msg: string) {
   if (process.env.DEBUG_MOUSE !== "true") return;
@@ -106,6 +106,7 @@ export interface SingleAgentMouseContext {
   subagentsScrollOffset?: number;
   subagentsSelectedIndex?: number;
   setSubagentsSelectedIndex?: (val: number | ((prev: number) => number)) => void;
+  persistedSubagentIds?: string[];
   onOpenSubagent?: (id: string) => void;
 }
 
@@ -115,9 +116,16 @@ export interface SingleAgentMouseContext {
  * the latest context values from the ref on each event.
  */
 export function useMouseScroll(
-  ctxRef: MutableRefObject<SingleAgentMouseContext | null>
+  ctxRef: MutableRefObject<SingleAgentMouseContext | null>,
+  /**
+   * Test seam: the emitter that delivers raw stdin. Production passes nothing and
+   * uses Ink's internal emitter; a test can inject its own to exercise the SGR
+   * parsing without a real TTY.
+   */
+  eventEmitterOverride?: { on: (event: string, listener: (data: any) => void) => void; off: (event: string, listener: (data: any) => void) => void } | null
 ) {
   const { internal_eventEmitter } = useStdin();
+  const emitter = eventEmitterOverride ?? internal_eventEmitter;
 
   useEffect(() => {
     if (process.env.SUPERAGENT_CLI_DISABLE_MOUSE === "1") return;
@@ -253,7 +261,7 @@ export function useMouseScroll(
 
           const name = clickedSection.name;
 
-          // Handle header clicks → toggle collapse
+          // Handle header clicks â†’ toggle collapse
           if (name.endsWith("_header")) {
             const sectionName = name.replace("_header", "");
             ctx.toggleCollapse(sectionName);
@@ -283,7 +291,7 @@ export function useMouseScroll(
                   if (process.env.DEBUG_MOUSE === "true") {
                     logMouseDebug(`[MOUSE DEBUG] Matched position: index=${pos.index}, type=${pos.type}, isCollapsible=${pos.isCollapsible}, parentIndex=${pos.parentIndex}, childIndex=${pos.childIndex}, length=${pos.length}\n`);
                   }
-                  // Thinking line click → toggle thinking expand/collapse
+                  // Thinking line click â†’ toggle thinking expand/collapse
                   if (pos.isThinking && ctx.toggleThinkingExpand) {
                     if (process.env.DEBUG_MOUSE === "true") {
                       logMouseDebug(`[MOUSE DEBUG] Toggling thinking expand for index=${pos.index}\n`);
@@ -291,7 +299,7 @@ export function useMouseScroll(
                     ctx.toggleThinkingExpand(pos.index);
                     handledClick = true;
                   }
-                  // Nested child line click → toggle child expand/collapse
+                  // Nested child line click â†’ toggle child expand/collapse
                   else if (pos.parentIndex !== undefined && pos.childIndex !== undefined && pos.isCollapsible && ctx.toggleChildExpand) {
                     if (process.env.DEBUG_MOUSE === "true") {
                       logMouseDebug(`[MOUSE DEBUG] Toggling child expand for parent=${pos.parentIndex}, child=${pos.childIndex}\n`);
@@ -299,7 +307,7 @@ export function useMouseScroll(
                     ctx.toggleChildExpand(pos.parentIndex, pos.childIndex);
                     handledClick = true;
                   }
-                  // Collapsible line click → toggle expand/collapse
+                  // Collapsible line click â†’ toggle expand/collapse
                   else if (pos.isCollapsible && ctx.toggleLineExpand) {
                     if (process.env.DEBUG_MOUSE === "true") {
                       logMouseDebug(`[MOUSE DEBUG] Toggling line expand for index=${pos.index}\n`);
@@ -307,7 +315,7 @@ export function useMouseScroll(
                     ctx.toggleLineExpand(pos.index);
                     handledClick = true;
                   }
-                  // Truncated assistant line click → open scroll view
+                  // Truncated assistant line click â†’ open scroll view
                   else if (pos.isTruncated && pos.type === "assistant") {
                     ctx.openResponseAtIndex(pos.index);
                     handledClick = true;
@@ -324,16 +332,17 @@ export function useMouseScroll(
               ctx.setFocusMode("subagents");
               // Clicking a row selects it and opens that worker's transcript; the
               // section header (first row of the boundary) only focuses the list.
-              const rows = collectSubagentRows(subagentInstances.entries());
-              const rowIndex = y - (clickedSection.startRow + 1);
-              if (rowIndex >= 0 && rowIndex < ctx.maxSubagentsVisible && rows.length > 0) {
-                const absolute = Math.min(
-                  Math.max(0, rowIndex + (ctx.subagentsScrollOffset ?? 0)),
-                  rows.length - 1
-                );
-                ctx.setSubagentsSelectedIndex?.(absolute);
-                const target = rows[absolute];
-                if (target) ctx.onOpenSubagent?.(target.id);
+              const rows = collectSubagentRows(subagentInstances.entries(), ctx.persistedSubagentIds ?? []);
+              const hit = resolveSubagentRowClick({
+                sections: ctx.sections,
+                y,
+                rows,
+                scrollOffset: ctx.subagentsScrollOffset,
+                maxVisible: ctx.maxSubagentsVisible,
+              });
+              if (hit?.id) {
+                ctx.setSubagentsSelectedIndex?.(hit.absoluteIndex);
+                ctx.onOpenSubagent?.(hit.id);
               }
               break;
             }
@@ -444,12 +453,11 @@ export function useMouseScroll(
     };
 
     process.stdout.write(enableMouseTracking);
-    internal_eventEmitter?.on("input", handleMouseInput);
-
+    emitter?.on("input", handleMouseInput);
     // Last-resort cleanup: disable mouse tracking if process exits without React cleanup running
     const emergencyCleanup = () => {
       try {
-        internal_eventEmitter?.off("input", handleMouseInput);
+        emitter?.off("input", handleMouseInput);
         process.stdout.write(disableMouseTracking);
         // Ink owns stdin raw mode. Do not switch the keyboard to canonical
         // input when an agent handles SIGINT without exiting the CLI.
@@ -459,12 +467,12 @@ export function useMouseScroll(
     process.once("exit", emergencyCleanup);
 
     return () => {
-      internal_eventEmitter?.off("input", handleMouseInput);
+      emitter?.off("input", handleMouseInput);
       process.stdout.write(disableMouseTracking);
       // Remove emergency handlers so they don't fire after normal cleanup
       process.off("exit", emergencyCleanup);
     };
-  }, [internal_eventEmitter]); // Re-register when internal_eventEmitter changes
+  }, [emitter]); // Re-register when the input emitter changes
 }
 
 function scrollSection(

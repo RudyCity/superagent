@@ -36,3 +36,53 @@ export function persistSubagentTranscript(inst: any): string | undefined {
     return undefined;
   }
 }
+
+export function subagentTranscriptExists(subagentId: string): boolean {
+  try {
+    return fs.existsSync(subagentTranscriptPath(subagentId));
+  } catch {
+    return false;
+  }
+}
+
+/** Read a persisted transcript, or undefined when it is missing/unreadable. */
+export function readPersistedSubagentTranscript(subagentId: string): string[] | undefined {
+  try {
+    const raw = fs.readFileSync(subagentTranscriptPath(subagentId), "utf-8");
+    const lines = raw.split(/\r?\n/);
+    while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+    return lines;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface PersistedTranscript {
+  id: string;
+  mtimeMs: number;
+}
+
+/**
+ * List transcripts on disk, newest first. Used to keep finished workers visible
+ * in the subagent list after the CLI process that owned them exited.
+ */
+export function listPersistedSubagentTranscripts(limit = 50): PersistedTranscript[] {
+  try {
+    const dir = subagentTranscriptDir();
+    if (!fs.existsSync(dir)) return [];
+    const entries: PersistedTranscript[] = [];
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith(".log")) continue;
+      const id = name.slice(0, -4);
+      if (!id) continue;
+      try {
+        entries.push({ id, mtimeMs: fs.statSync(path.join(dir, name)).mtimeMs });
+      } catch {
+        /* skip unreadable entry */
+      }
+    }
+    return entries.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, Math.max(1, limit));
+  } catch {
+    return [];
+  }
+}

@@ -57,6 +57,8 @@ export interface SystemSettings {
   maxChecklistVisible?: number;
   maxHistoryVisible?: number;
   maxProcsVisible?: number;
+  /** Subagent rows shown above the input at once (default 3, clamped 1-10). */
+  maxSubagentsVisible?: number;
   forcePromptBasedToolCalling?: boolean;
   hideTimeline?: boolean;
   /**
