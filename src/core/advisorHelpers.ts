@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ToolCall, ToolResult } from "./conversation.js";
 import { snapshotStore } from "./tools/chromeCdpHelpers.js";
 import { normalizeBatchArg, extractFilePath } from "./permissions.js";
@@ -38,6 +39,27 @@ export const READ_TOOLS = new Set([
   "pdf_verify",
   "pdf_verify_signature",
 ]);
+
+/**
+ * Tools that run shell commands. A command that failed twice within the pattern
+ * TTL is usually an expected failure the agent is fixing (a red test), not a
+ * misuse of the tool signature, so pattern memory must not pre-warn on them.
+ */
+export const COMMAND_RUNNER_TOOLS = new Set([
+  "run_command",
+  "bash",
+  "bash_command",
+  "shell",
+  "execute_command",
+  "run_shell_command",
+  "exec_command",
+  "powershell",
+]);
+
+export function isCommandRunnerTool(name: string): boolean {
+  const normalized = name.startsWith("default_api:") ? name.slice(12) : name;
+  return COMMAND_RUNNER_TOOLS.has(normalized.toLowerCase());
+}
 
 export interface ReadTarget {
   filePath: string;
@@ -316,9 +338,19 @@ export function hasStateMutatingAction(toolCalls: ToolCall[], toolResults: ToolR
 
 export function computeResultSignature(toolResults: ToolResult[]): string {
   if (!toolResults || toolResults.length === 0) return "";
-  return toolResults
-    .map(r => `${r.name}:${r.isError ? "ERR" : "OK"}:${(r.result || "").trim().slice(0, 160)}`)
-    .join("|");
+  // Hash the whole payload: tool outputs frequently share a long prefix (JSON
+  // envelopes, page headers) while their status changed further down. A prefix
+  // fingerprint reported those changed steps as a cycle. Mirrors the exact
+  // hashing contract of LoopProgressGuard.
+  const digest = createHash("sha256");
+  for (const result of toolResults) {
+    digest.update(result.name);
+    digest.update("\u0000");
+    digest.update(result.isError ? "\u0001" : "\u0002");
+    digest.update(typeof result.result === "string" ? result.result : String(result.result ?? ""));
+    digest.update("\u0003");
+  }
+  return digest.digest("hex");
 }
 
 /**

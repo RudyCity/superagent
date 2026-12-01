@@ -101,6 +101,7 @@ describe("Real-Time Execution Advisor", () => {
     const toolCallSignature = 'invalid_action:{"key":"fail"}';
     logFailedPattern(toolCallSignature, "invalid_action", "Invalid key provided");
     logFailedPattern(toolCallSignature, "invalid_action", "Invalid key provided");
+    logFailedPattern(toolCallSignature, "invalid_action", "Invalid key provided");
 
     const toolCalls: ToolCall[] = [
       { id: "1", name: "invalid_action", args: { key: "fail" } }
@@ -112,6 +113,52 @@ describe("Real-Time Execution Advisor", () => {
     const result = advisor.evaluateStep(toolCalls, toolResults);
     expect(result.action).toBe("warn_agent");
     expect(result.message).toContain("ADVISOR PATTERN WARNING");
+  });
+
+  it("does not pre-warn command runners from pattern memory", () => {
+    const signature = 'run_command:{"command":"bun test failing"}';
+    for (let i = 0; i < 3; i++) {
+      logFailedPattern(signature, "run_command", "Command failed with exit code 1");
+    }
+    // The pattern is recorded, so the exemption is behavioural, not a threshold trick.
+    expect(getFailedPattern(signature)).not.toBeNull();
+
+    const result = advisor.evaluateStep(
+      [{ id: "1", name: "run_command", args: { command: "bun test failing" } }],
+      [{ toolCallId: "1", name: "run_command", result: "passed" }]
+    );
+    expect(result.action).toBe("pass");
+  });
+
+  it("forgets a repeated read once it falls outside the configured window", () => {
+    const readCall: ToolCall[] = [{ id: "r", name: "read", args: { filePath: "src/core/window.ts" } }];
+    const readResult: ToolResult[] = [{ toolCallId: "r", name: "read", result: "content" }];
+    const filler = (i: number): ToolCall[] => [{ id: `f-${i}`, name: "glob", args: { pattern: `*.${i}` } }];
+    const fillerResult = (i: number): ToolResult[] => [{ toolCallId: `f-${i}`, name: "glob", result: `hit ${i}` }];
+
+    advisor.evaluateStep(readCall, readResult);
+    for (let i = 1; i <= 6; i++) advisor.evaluateStep(filler(i), fillerResult(i));
+    expect(advisor.evaluateStep(readCall, readResult).action).toBe("pass");
+    for (let i = 7; i <= 12; i++) advisor.evaluateStep(filler(i), fillerResult(i));
+    expect(advisor.evaluateStep(readCall, readResult).action).toBe("pass");
+    expect(advisor.getHealthScore()).toBe(100);
+  });
+
+  it("syncSettings widens the read repeat window", () => {
+    const readCall: ToolCall[] = [{ id: "r", name: "read", args: { filePath: "src/core/window.ts" } }];
+    const readResult: ToolResult[] = [{ toolCallId: "r", name: "read", result: "content" }];
+    const filler = (i: number): ToolCall[] => [{ id: `f-${i}`, name: "glob", args: { pattern: `*.${i}` } }];
+    const fillerResult = (i: number): ToolResult[] => [{ toolCallId: `f-${i}`, name: "glob", result: `hit ${i}` }];
+
+    advisor.syncSettings({ advisorReadRepeatWindow: 10 });
+
+    advisor.evaluateStep(readCall, readResult);
+    for (let i = 1; i <= 6; i++) advisor.evaluateStep(filler(i), fillerResult(i));
+    expect(advisor.evaluateStep(readCall, readResult).action).toBe("pass");
+    for (let i = 7; i <= 12; i++) advisor.evaluateStep(filler(i), fillerResult(i));
+    const warned = advisor.evaluateStep(readCall, readResult);
+    expect(warned.action).toBe("warn_agent");
+    expect(warned.message).toContain("without making any edits");
   });
 
   it("should isolate loop detection per agentId", () => {

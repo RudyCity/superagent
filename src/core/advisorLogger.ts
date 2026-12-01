@@ -29,6 +29,8 @@ export interface AdvisorMetrics {
   totalEvents: number;
   totalWarnings: number;
   totalPauses: number;
+  /** Warning the agent earned again for the same tool on a later step without changing behaviour. */
+  repeatedWarnings: number;
   reasonsCount: Record<string, number>;
   topLoopTools: Array<{ tool: string; count: number }>;
 }
@@ -189,7 +191,10 @@ export function logFailedPattern(callSignature: string, toolName: string, errorM
 export function getFailedPattern(callSignature: string): { toolName: string; errorMessage: string; failCount: number } | null {
   ensurePatternCacheLoaded();
   const item = patternCache.get(callSignature);
-  if (!item || item.failCount < 2) return null;
+  // Two failures inside 24h are routinely one broken test the agent is fixing;
+  // pre-warning there is noise. Three failures describe an actual misuse of the
+  // same signature.
+  if (!item || item.failCount < 3) return null;
   // Skip stale patterns even on read
   if (item.lastFailed && Date.now() - new Date(item.lastFailed).getTime() > PATTERN_TTL_MS) {
     patternCache.delete(callSignature);
@@ -253,6 +258,8 @@ export function getAdvisorMetrics(): AdvisorMetrics {
   const toolCounts: Record<string, number> = {};
   let totalWarnings = 0;
   let totalPauses = 0;
+  let repeatedWarnings = 0;
+  let previous: AdvisorEvent | undefined;
 
   for (const e of events) {
     if (e.action === "warn_agent") totalWarnings++;
@@ -265,6 +272,18 @@ export function getAdvisorMetrics(): AdvisorMetrics {
         toolCounts[t] = (toolCounts[t] || 0) + 1;
       }
     }
+
+    // Same reason and tool on a later step: the agent kept the behaviour the
+    // warning asked it to change. Coarse proxy for an unfollowed warning.
+    if (
+      previous &&
+      previous.action === e.action &&
+      previous.reason === e.reason &&
+      (previous.toolNames || []).join(",") === (e.toolNames || []).join(",")
+    ) {
+      repeatedWarnings++;
+    }
+    previous = e;
   }
 
   const topLoopTools = Object.entries(toolCounts)
@@ -276,6 +295,7 @@ export function getAdvisorMetrics(): AdvisorMetrics {
     totalEvents: events.length,
     totalWarnings,
     totalPauses,
+    repeatedWarnings,
     reasonsCount,
     topLoopTools,
   };

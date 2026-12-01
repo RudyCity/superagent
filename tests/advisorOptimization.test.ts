@@ -99,9 +99,20 @@ describe("RealtimeAdvisor - Performance & Architecture Optimizations", () => {
     expect(events.length).toBeGreaterThanOrEqual(1);
     expect(events[events.length - 1].reason).toBe("alternating_loop_warning");
 
+    logAdvisorEvent({
+      agentId: "single",
+      action: "warn_agent",
+      reason: "alternating_loop_warning",
+      toolNames: ["control_chrome_cdp"],
+      consecutiveCount: 4,
+      message: "Browser audit warning repeated",
+      suggestion: "Navigate to next page",
+    });
+
     const metrics = getAdvisorMetrics();
-    expect(metrics.totalWarnings).toBeGreaterThanOrEqual(1);
-    expect(metrics.reasonsCount["alternating_loop_warning"]).toBeGreaterThanOrEqual(1);
+    expect(metrics.totalWarnings).toBeGreaterThanOrEqual(2);
+    expect(metrics.reasonsCount["alternating_loop_warning"]).toBeGreaterThanOrEqual(2);
+    expect(metrics.repeatedWarnings).toBe(1);
   });
 
   it("resets advisor logs and caches cleanly via clearAdvisorEvents", () => {

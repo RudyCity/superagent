@@ -172,6 +172,7 @@ export class Agent {
     warningThreshold: getSettings().advisorWarningThreshold ?? 3,
     pauseThreshold: getSettings().advisorPauseThreshold ?? 5,
     errorThreshold: getSettings().advisorErrorThreshold ?? 5,
+    readRepeatWindow: getSettings().advisorReadRepeatWindow ?? 4,
     enableAdaptiveScaling: getSettings().advisorAdaptiveScaling ?? true,
     enablePatternMemory: getSettings().advisorPatternMemory ?? true,
   });

@@ -75,6 +75,12 @@ export interface SystemSettings {
    * @deprecated no longer read; single-agent is always active.
    */
   singleAgentMode?: boolean;
+  /**
+   * Agent steps a repeated read of the same path+range stays relevant before the
+   * read-loop guard forgets it (default 4). Work in between resets the counter,
+   * and the effective window never drops below the warning threshold.
+   */
+  advisorReadRepeatWindow?: number;
   /** Offline Piper TTS binary path for Superagent Studio voiceover */
   motionPiperBin?: string;
   /** Offline Piper TTS ONNX model path for Superagent Studio voiceover */
