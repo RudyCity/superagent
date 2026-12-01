@@ -156,8 +156,10 @@ const coverageRoots = Array.isArray(config && config.coverageRoots) && config.co
 
 const combined = [...pageContents.values()].join('\n');
 const uncovered = [];
+let checkedRoots = 0;
 for (const root of coverageRoots) {
   if (!fs.existsSync(path.resolve(rootDir, root))) continue;
+  checkedRoots += 1;
   const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(`(^|[^\\w.\\/-])${escaped}(\\/|\\b)`);
   if (!pattern.test(combined)) uncovered.push(root);
@@ -166,7 +168,7 @@ for (const root of coverageRoots) {
 if (uncovered.length > 0) {
   record('code-area coverage', 'warning', `no wiki page references: ${uncovered.join(', ')}`);
 } else {
-  record('code-area coverage', 'pass', `all ${coverageRoots.length} coverage root(s) are referenced`);
+  record('code-area coverage', 'pass', `all ${checkedRoots} coverage root(s) present are referenced`);
 }
 
 // 3. Generated-page drift (skills catalog)
