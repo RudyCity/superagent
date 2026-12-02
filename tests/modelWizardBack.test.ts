@@ -15,6 +15,7 @@ let inputCallbacks: any[] = [];
 import { handleSlashCommand, type ChatLine } from "../src/core/slash-commands.js";
 import { useModelWizard } from "../src/hooks/wizard/useModelWizard.js";
 import { useKeyboardHandler } from "../src/hooks/useKeyboardHandler.js";
+import { keyboardAgentRefStub } from "./helpers/keyboardAgentRefMock.js";
 import { ensureGlobalConfigDir } from "../src/core/config/paths.js";
 import { clearModelConfigCache, getProviders, addProvider } from "../src/core/config/jsonConfig.js";
 
@@ -68,7 +69,7 @@ describe("Model Wizard Back Navigation", () => {
     agentRef: {
       current: {
         isMultiAgent: true,
-        isAgentRunning: () => false,
+        ...keyboardAgentRefStub(),
       }
     }
   };

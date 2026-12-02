@@ -3,6 +3,7 @@ import * as reactModule from "react";
 import * as inkModule from "ink";
 import { useKeyboardHandler } from "../src/hooks/useKeyboardHandler.js";
 import { useDashboardKeyboard } from "../src/hooks/useDashboardKeyboard.js";
+import { createKeyboardAgentRefMock } from "./helpers/keyboardAgentRefMock.js";
 
 let inputCallbacks: any[] = [];
 
@@ -37,7 +38,7 @@ describe("Tab Suggestion Cycling", () => {
     useKeyboardHandler({
       input: "/work",
       setInput: setInputMock,
-      agentRef: { current: { isAgentRunning: () => false } } as any,
+      agentRef: createKeyboardAgentRefMock(),
       lastTabPrefix: null,
       setLastTabPrefix: setLastTabPrefixMock,
       suggestions,
@@ -57,7 +58,7 @@ describe("Tab Suggestion Cycling", () => {
     useKeyboardHandler({
       input: "/worktree",
       setInput: setInputMock,
-      agentRef: { current: { isAgentRunning: () => false } } as any,
+      agentRef: createKeyboardAgentRefMock(),
       lastTabPrefix: "/work",
       setLastTabPrefix: setLastTabPrefixMock,
       suggestions,
@@ -122,7 +123,7 @@ describe("Tab Suggestion Cycling", () => {
     useKeyboardHandler({
       input: "/term",
       setInput: setInputMock,
-      agentRef: { current: { isAgentRunning: () => false } } as any,
+      agentRef: createKeyboardAgentRefMock(),
       lastTabPrefix: null,
       setLastTabPrefix: setLastTabPrefixMock,
       suggestions,

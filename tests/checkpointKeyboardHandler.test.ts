@@ -3,6 +3,7 @@ import React from "react";
 import * as inkModule from "ink";
 import { Console } from "node:console";
 import { useKeyboardHandler } from "../src/hooks/useKeyboardHandler.js";
+import { keyboardAgentRefStub } from "./helpers/keyboardAgentRefMock.js";
 import * as checkpointsModule from "../src/core/checkpoints.js";
 
 if (!console.Console) {
@@ -55,13 +56,13 @@ describe("Checkpoint Keyboard Handler Step 2 Tests", () => {
     const addLineMock = vi.fn();
 
     const mockAgent = {
+      ...keyboardAgentRefStub(),
       getCurrentHistoryFilePath: () => "mock/session.json",
       loadHistoryFromPath: vi.fn().mockResolvedValue(undefined),
       getHistory: () => ({
         getMessages: () => []
       }),
       planState: "IDLE",
-      isAgentRunning: () => false,
       workingDirectory: "/mock/cwd"
     };
 

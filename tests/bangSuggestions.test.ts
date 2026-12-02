@@ -12,6 +12,7 @@ import { useKeyboardHandler } from "../src/hooks/useKeyboardHandler.js";
 import { useDashboardKeyboard } from "../src/hooks/useDashboardKeyboard.js";
 import { registry } from "../src/core/commands/registry.js";
 import { terminalCommand } from "../src/core/commands/terminalCommand.js";
+import { createKeyboardAgentRefMock } from "./helpers/keyboardAgentRefMock.js";
 
 describe("Bang (!) Shortcut Suggestions and Tab Completion", () => {
   let inputCallbacks: any[] = [];
@@ -54,7 +55,7 @@ describe("Bang (!) Shortcut Suggestions and Tab Completion", () => {
       useKeyboardHandler({
         input: "!",
         setInput: setInputMock,
-        agentRef: { current: { isAgentRunning: () => false } } as any,
+        agentRef: createKeyboardAgentRefMock(),
         lastTabPrefix: null,
         setLastTabPrefix: setLastTabPrefixMock,
         suggestions,

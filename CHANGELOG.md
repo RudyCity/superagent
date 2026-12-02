@@ -1,3 +1,9 @@
+## [1.15.30] - 2026-12-02
+### A shared keyboard-hook mock stops the agentRef drift from recurring
+- **Problem**: `useKeyboardHandler` requires `agentRef` and calls `agentRef.current?.abort()`, `getCurrentHistoryFilePath()`, `isAgentRunning()` and `sendMessage()`. Six suites each hand-rolled that ref, so one method added to the hook broke all of them at once with a TypeError instead of a readable contract failure — which is exactly what happened when `isAgentRunning` arrived.
+- **Shared mock**: `tests/helpers/keyboardAgentRefMock.ts` exports `KEYBOARD_AGENT_REF_METHODS`, `keyboardAgentRefStub()` and `createKeyboardAgentRefMock()`; all six keyboard and wizard suites now build their ref from it instead of an inline object literal.
+- **Drift guard**: `tests/keyboardAgentRefContract.test.ts` re-derives the method list from the hook source, so a new `agentRef.current?.x()` call fails the suite and names the method the mock is missing, while a method the hook stopped calling fails as stale.
+- **Verification**: the guard plus the six migrated suites run green together (43/43 tests); a synthetic new call (`agentRef.current?.runDoctorChecks()`) is reported as missing, proving the guard actually bites.
 ## [1.15.29] - 2026-12-02
 ### The process registry stops lying about dead processes, and the Tray stops guessing
 - **Startup reconciliation now batches identity reads**: `reconcileStartupProcesses` prefetched nothing before, so every "running" record in scope spawned its own PowerShell probe. It now resolves creation identities with one `Win32_Process` projection per 512 PIDs (`readProcessStartIdentities`), while an injected `readIdentity` dependency and the second-pass orphan re-verification keep their per-record, fresh-read semantics.

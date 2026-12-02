@@ -13,6 +13,7 @@ const tempHome = path.join(process.cwd(), "tests", "temp-home-login-edit");
 import { handleSlashCommand, type ChatLine } from "../src/core/slash-commands.js";
 import { useLoginWizard } from "../src/hooks/wizard/useLoginWizard.js";
 import { useKeyboardHandler } from "../src/hooks/useKeyboardHandler.js";
+import { keyboardAgentRefStub } from "./helpers/keyboardAgentRefMock.js";
 import { ensureGlobalConfigDir } from "../src/core/config/paths.js";
 import { clearModelConfigCache, getProviders, addProvider } from "../src/core/config/jsonConfig.js";
 
@@ -66,7 +67,7 @@ describe("Login Wizard Provider Edition", () => {
     agentRef: {
       current: {
         isMultiAgent: true,
-        isAgentRunning: () => false,
+        ...keyboardAgentRefStub(),
       }
     }
   };
