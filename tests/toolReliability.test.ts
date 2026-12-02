@@ -16,7 +16,7 @@ describe("tool reliability guards", () => {
     const manageSubagentsTool = getToolByName("manage_subagents")!;
     const result = await manageSubagentsTool.execute({ action: "reports" }, cwd);
 
-    expect(result).toContain("Valid actions: list, status, logs, report, violations, kill, kill_all");
+    expect(result).toContain("Valid actions: list, status, logs, report, violations, team, kill, kill_all");
     expect(result).toContain("Use \"report\" (singular), not \"reports\"");
   });
 });

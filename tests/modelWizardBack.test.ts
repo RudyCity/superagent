@@ -68,6 +68,7 @@ describe("Model Wizard Back Navigation", () => {
     agentRef: {
       current: {
         isMultiAgent: true,
+        isAgentRunning: () => false,
       }
     }
   };

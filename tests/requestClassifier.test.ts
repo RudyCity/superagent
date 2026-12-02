@@ -843,7 +843,7 @@ describe("workspace inquiry and shell command regression (sess_1791681803342_i9v
     const { GuidelineLoader } = await import("../src/core/agent/GuidelineLoader.js");
     const ctx = GuidelineLoader.buildFastPathWorkspaceContext(process.cwd());
     expect(ctx).toContain(`# ACTIVE WORKSPACE: "${process.cwd()}"`);
-    expect(ctx).toContain("PROJECT-SCOPED RULES (.agents/AGENTS.md):");
+    expect(ctx).toMatch(/PROJECT-SCOPED RULES \(condensed — read the full .*AGENTS\.md/);
     expect(ctx).toContain("Readable & Structured Markdown Formatting");
     expect(ctx).toContain("PROJECT METADATA (package.json):");
   });

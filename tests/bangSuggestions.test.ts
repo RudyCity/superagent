@@ -54,6 +54,7 @@ describe("Bang (!) Shortcut Suggestions and Tab Completion", () => {
       useKeyboardHandler({
         input: "!",
         setInput: setInputMock,
+        agentRef: { current: { isAgentRunning: () => false } } as any,
         lastTabPrefix: null,
         setLastTabPrefix: setLastTabPrefixMock,
         suggestions,

@@ -66,6 +66,7 @@ describe("Login Wizard Provider Edition", () => {
     agentRef: {
       current: {
         isMultiAgent: true,
+        isAgentRunning: () => false,
       }
     }
   };
@@ -270,6 +271,7 @@ describe("Login Wizard Provider Edition", () => {
       wizardSelectedIndex: 3,
       setInput: mockCtx.setInput,
       addLine: mockCtx.addLine,
+      agentRef: mockCtx.agentRef,
       focusedResponseIndex: null,
       focusMode: "input",
       scrollOffset: 0,
@@ -306,6 +308,7 @@ describe("Login Wizard Provider Edition", () => {
       wizardSelectedIndex: 0,
       setInput: mockCtx.setInput,
       addLine: mockCtx.addLine,
+      agentRef: mockCtx.agentRef,
       focusedResponseIndex: null,
       focusMode: "input",
       scrollOffset: 0,

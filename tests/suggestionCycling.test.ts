@@ -37,6 +37,7 @@ describe("Tab Suggestion Cycling", () => {
     useKeyboardHandler({
       input: "/work",
       setInput: setInputMock,
+      agentRef: { current: { isAgentRunning: () => false } } as any,
       lastTabPrefix: null,
       setLastTabPrefix: setLastTabPrefixMock,
       suggestions,
@@ -56,6 +57,7 @@ describe("Tab Suggestion Cycling", () => {
     useKeyboardHandler({
       input: "/worktree",
       setInput: setInputMock,
+      agentRef: { current: { isAgentRunning: () => false } } as any,
       lastTabPrefix: "/work",
       setLastTabPrefix: setLastTabPrefixMock,
       suggestions,
@@ -120,6 +122,7 @@ describe("Tab Suggestion Cycling", () => {
     useKeyboardHandler({
       input: "/term",
       setInput: setInputMock,
+      agentRef: { current: { isAgentRunning: () => false } } as any,
       lastTabPrefix: null,
       setLastTabPrefix: setLastTabPrefixMock,
       suggestions,

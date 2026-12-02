@@ -66,6 +66,7 @@ describe("Login Wizard Provider Deletion", () => {
     agentRef: {
       current: {
         isMultiAgent: true,
+        isAgentRunning: () => false,
       }
     }
   };
@@ -244,6 +245,7 @@ describe("Login Wizard Provider Deletion", () => {
       wizardSelectedIndex: 0,
       setInput: mockCtx.setInput,
       addLine: mockCtx.addLine,
+      agentRef: mockCtx.agentRef,
       focusedResponseIndex: null,
       focusMode: "input",
       scrollOffset: 0,
@@ -288,6 +290,7 @@ describe("Login Wizard Provider Deletion", () => {
       wizardSelectedIndex: 0,
       setInput: mockCtx.setInput,
       addLine: mockCtx.addLine,
+      agentRef: mockCtx.agentRef,
       focusedResponseIndex: null,
       focusMode: "input",
       scrollOffset: 0,

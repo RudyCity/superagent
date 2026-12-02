@@ -43,7 +43,7 @@ async function output(element: React.ReactElement, columns = 240) {
     stdin.destroy();
     stderr.destroy();
   });
-  await vi.waitFor(() => expect(text).toContain("ACTIVE SUBAGENTS"));
+  await vi.waitFor(() => expect(text).toContain("SUBAGENTS"));
   return text.replace(/\x1b\[[0-9;]*m/g, "");
 }
 
@@ -53,11 +53,11 @@ function agent(id: string, typeName: string, status = "running") {
 
 const views = {
   list: (offset = 0, limit = 5) => React.createElement(ActiveAgentsList, {
-    focusMode: "subagents", runningSuperagentsCount: 0,
-    runningSubagentsCount: 2, runningTasksCount: 0,
-    superagentsScrollOffset: 0, subagentsScrollOffset: offset, procsScrollOffset: 0,
-    maxSuperagentsVisible: 5, maxSubagentsVisible: limit, maxProcsVisible: 5,
-    collapsedSections: { superagents: false, subagents: false, procs: false },
+    focusMode: "subagents",
+    subagentRowsCount: 2, runningTasksCount: 0,
+    subagentsScrollOffset: offset, procsScrollOffset: 0,
+    maxSubagentsVisible: limit, maxProcsVisible: 5,
+    collapsedSections: { subagents: false, procs: false },
   }),
   // The dashboard panel was retired with the 3-tier mode; ActiveAgentsList is
   // the only surviving renderer of subagent labels.
@@ -68,7 +68,7 @@ for (const [name, view] of Object.entries(views)) {
     it.each(["researcher", "custom-auditor"])("shows %s type alongside role and action", async (type) => {
       state.subagentInstances.set("a1", agent("a1", type));
       const text = await output(view());
-      expect(text).toContain(`a1 | Type: ${type} | Role: Inspect labels (running) | Action:`);
+      expect(text).toContain(`a1 | ${type} | Inspect labels (running) |`);
       expect(text).toContain("Review panel");
     });
 
@@ -77,15 +77,15 @@ for (const [name, view] of Object.entries(views)) {
       state.subagentInstances.set("a1", agent("a1", "researcher"));
       state.subagentInstances.set("a2", agent("a2", "custom-auditor"));
       const text = await output(view(1, 1));
-      expect(text).toContain("a2 | Type: custom-auditor | Role: Inspect labels");
-      expect(text).not.toContain("Type: researcher");
+      expect(text).toContain("a2 | custom-auditor | Inspect labels");
+      expect(text).not.toContain("| researcher |");
       expect(text).not.toContain("finished-type");
     });
 
     it("keeps type visible before a long action on a narrow terminal", async () => {
       state.subagentInstances.set("a1", { ...agent("a1", "coder"), prompt: `${"Review ".repeat(100)}ACTION_END_MARKER` });
       const text = await output(view(), 200);
-      expect(text).toContain("Type: coder | Role: Inspect labels (running) | Action:");
+      expect(text).toContain("coder | Inspect labels (running) |");
       expect(text).not.toContain("ACTION_END_MARKER");
     });
   });
