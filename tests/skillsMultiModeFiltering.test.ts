@@ -16,7 +16,6 @@ describe("Multi-Mode Skills Classification and Filtering", () => {
     expect(MULTI_MODE_SKILLS.has("master-agent-orchestration")).toBe(true);
     expect(MULTI_MODE_SKILLS.has("subagent-driven-development")).toBe(true);
     expect(MULTI_MODE_SKILLS.has("dispatching-parallel-agents")).toBe(true);
-    expect(MULTI_MODE_SKILLS.has("preventing-subagent-collisions")).toBe(true);
     expect(MULTI_MODE_SKILLS.has("testing-skills-with-subagents")).toBe(true);
     expect(MULTI_MODE_SKILLS.has("parallel-feature-development")).toBe(true);
     expect(MULTI_MODE_SKILLS.has("parallel-debugging")).toBe(true);
@@ -33,7 +32,7 @@ describe("Multi-Mode Skills Classification and Filtering", () => {
   it("isMultiModeSkill should correctly identify multi-mode vs single/general skills", () => {
     expect(isMultiModeSkill({ name: "master-agent-orchestration" })).toBe(true);
     expect(isMultiModeSkill({ name: "Subagent-Driven Development" })).toBe(true);
-    expect(isMultiModeSkill({ name: "custom-skill", path: "/path/to/preventing-subagent-collisions/SKILL.md" })).toBe(true);
+    expect(isMultiModeSkill({ name: "custom-skill", path: "/path/to/master-agent-orchestration/SKILL.md" })).toBe(true);
     expect(isMultiModeSkill({ name: "custom-skill", mode: "multi" })).toBe(true);
 
     expect(isMultiModeSkill({ name: "systematic-debugging" })).toBe(false);

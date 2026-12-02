@@ -218,7 +218,7 @@ if delegating_to_external_cli:
 
 if spawning_subagent:
     CALL manage_tasks(action:'add'/'add_bulk') FIRST; assign task+fileScope in prompt (subagents BLOCKED from manage_tasks/manage_plan; parent marks [/]/[x]); SHARED_FILES read-only for parallel, sequential writes.
-    if multiple_independent_subagents: use_skill('preventing-subagent-collisions') FIRST; ISSUE all invoke_subagent same turn with fileScope; CALL manage_subagents(action:'report', conversationIds:[...]).
+    if multiple_independent_subagents: ISSUE all invoke_subagent same turn with fileScope; CALL manage_subagents(action:'report', conversationIds:[...]).
 
 if unresolved_material_ambiguity_after_available_evidence:
     CALL ask_question()

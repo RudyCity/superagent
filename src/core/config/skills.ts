@@ -26,7 +26,6 @@ export const MULTI_MODE_SKILLS = new Set<string>([
   "master-agent-orchestration",
   "dispatching-parallel-agents",
   "subagent-driven-development",
-  "preventing-subagent-collisions",
   "testing-skills-with-subagents",
   "parallel-feature-development",
   "parallel-debugging",
