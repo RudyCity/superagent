@@ -224,6 +224,7 @@ export {
 import { manageWorkspaceChainTool, crossWorkspaceExecTool } from "../workspace/workspaceChainTools.js";
 import { listToolsTool, describeToolTool } from "./toolDiscoveryTools.js";
 import { switchModeTool } from "./modeTools.js";
+import { teamTools } from "./teamTools.js";
 
 
 export const allTools: Tool[] = [
@@ -361,6 +362,8 @@ export const allTools: Tool[] = [
   getMuseDirectChatReadinessTool,
   manageCoreTool,
   manageServicesTool,
+  // Declared in toolsets.ts as well: the registry must resolve every exposed name.
+  ...teamTools,
 ];
 
 import { TOOL_ALIASES, canonicalizeToolName } from "./toolAliases.js";

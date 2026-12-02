@@ -62,7 +62,7 @@ describe("team tool wiring", () => {
   });
 
   it("filters team tools out of any toolset when the layer is disabled", () => {
-    const all = [...superagentToolset, ...teamTools];
+    const all = [...superagentToolset];
     const off = filterTeamTools(all, false);
     expect(off.some((t) => TEAM_TOOL_NAMES.has(t.name))).toBe(false);
     expect(off.length).toBe(all.length - teamTools.length);

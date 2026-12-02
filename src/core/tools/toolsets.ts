@@ -161,6 +161,7 @@ import { switchModeTool } from "./modeTools.js";
 import { getRemoteServiceStatusTool } from "./remoteServiceTools.js";
 import { getMuseDirectChatReadinessTool } from "./remoteChatTools.js";
 import { pluginAuthoringTools } from "./pluginTools.js";
+import { teamTools, teamWorkerTools } from "./teamTools.js";
 
 // ─── Single-Agent Toolset (depth 0) ─────────────────────────────────────────
 // Full development toolset for the single agent; scoped to its workspace at runtime via permission layer.
@@ -279,6 +280,8 @@ export const superagentToolset: Tool[] = [
   launchChromeProfileTool, // launch Chrome with profile, optional URL, and remoteDebuggingPort
   listToolsTool,
   describeToolTool,
+  // Team Coordination Layer (lead set; gated at assembly by filterTeamTools).
+  ...teamTools,
 ];
 
 // ─── Chrome Extension Toolset ────────────────────────────────────────────────
@@ -512,6 +515,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     rmemoryReadCosTool,
     readSharedMemoryTool,
     sendMessageTool,
+    ...teamWorkerTools,
   ],
 
   coder: [
@@ -562,6 +566,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     readSharedMemoryTool,
     getLockStatsTool,
     sendMessageTool,
+    ...teamWorkerTools,
   ],
 
   reviewer: [
@@ -589,6 +594,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     rmemoryConversationSearchTool,
     rmemoryReadCosTool,
     readSharedMemoryTool,
+    ...teamWorkerTools,
   ],
 
   "software-tester": [
@@ -617,6 +623,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     rmemorySearchTool,
     rmemoryConversationSearchTool,
     rmemoryReadCosTool,
+    ...teamWorkerTools,
   ],
 
   "security-engineer": [
@@ -632,6 +639,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     rmemoryConversationSearchTool,
     rmemoryReadCosTool,
     readSharedMemoryTool,
+    ...teamWorkerTools,
   ],
 
   "chrome-agent": [
@@ -671,6 +679,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     getSkillsTool,
     useSkillTool,
     sendMessageTool,
+    ...teamWorkerTools,
   ],
 };
 
@@ -689,6 +698,7 @@ export const defaultSubagentToolset: Tool[] = [
   sendMessageTool,
   listToolsTool,
   describeToolTool,
+  ...teamWorkerTools,
 ];
 
 /**

@@ -479,15 +479,10 @@ export class Agent {
       }
     }
 
-    // Team Coordination Layer: register the shared-board tools only when the
-    // teamCoordination setting is on, and give workers the non-lead subset.
-    if (!this.customTools) {
-      const { teamTools, teamWorkerTools } = await import("./tools/teamTools.js");
-      const { filterTeamTools } = await import("./team/teamContext.js");
-      const layer = this.tier === "single" ? teamTools : teamWorkerTools;
-      const present = new Set(tools.map((tool) => tool.name));
-      tools = filterTeamTools([...tools, ...layer.filter((tool) => !present.has(tool.name))]);
-    }
+    // Team Coordination Layer: the declared toolsets carry the team tools, so
+    // gating happens here instead of injecting a second, undeclared source.
+    const { filterTeamTools } = await import("./team/teamContext.js");
+    tools = filterTeamTools(tools);
 
     if (!(await isRmemoryActive())) {
       tools = tools.filter((t) => !t.name.startsWith("rmemory_") || t.name === "rmemory_status");
