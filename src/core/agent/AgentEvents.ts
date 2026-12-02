@@ -1,8 +1,25 @@
 import type { ToolCall, ToolResult } from "../conversation.js";
 import type { ViolationRecord } from "../tools.js";
+import type { OverloadedRetrySource } from "./RetryPolicy.js";
+
+/**
+ * Structured companion of the `[SYS] ... Retrying in Xs` line so a client can
+ * render the retry in its own timeline instead of parsing chat text.
+ */
+export interface RetryStatusPayload {
+  label: string;
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  /** Cumulative wait for this turn, including this attempt. */
+  waitMs: number;
+  source: OverloadedRetrySource;
+  provider: string;
+  model: string;
+}
 
 export type AgentEvent =
-  | { type: "text"; content: string }
+  | { type: "text"; content: string; retry?: RetryStatusPayload }
   | { type: "reasoning"; content: string }
   | { type: "tool_start"; toolCall: ToolCall; description: string }
   | { type: "tool_end"; toolResult: ToolResult; description: string; toolCall?: ToolCall }

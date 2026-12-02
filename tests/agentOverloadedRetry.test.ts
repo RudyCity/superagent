@@ -36,6 +36,9 @@ describe("Agent - Server Overloaded Retry", () => {
 
     // Speed up tests by skipping the actual countdown delay
     delaySpy = vi.spyOn(Agent.prototype as any, "delayWithCountdown").mockResolvedValue(undefined);
+
+    // Neutralise the ±20% ladder jitter so the exact 5/10/20/50/100s contract holds.
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
   });
 
   afterEach(() => {

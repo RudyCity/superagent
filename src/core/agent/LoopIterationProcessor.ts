@@ -4,7 +4,7 @@ import { streamText, generateText, jsonSchema, type CoreMessage } from "ai";
 import path from "path";
 import { captureGitSnapshot, getGitDiffSummary } from "./GitUtils.js";
 import fs from "fs";
-import { getConfig, getSettings } from "../config.js";
+import { getConfig, getSettings, getActiveProviderName } from "../config.js";
 import { rateLimiter, concurrencyLimiter } from "../rateLimiter.js";
 import type { ToolCall, ToolResult } from "../conversation.js";
 import { contentToString } from "../conversation.js";
@@ -28,7 +28,7 @@ import {
   describeDiscardedOutput,
 } from "./attemptOutputGuard.js";
 import { isInformationalRequest, isAutoSeededSingleTask, MAX_TEXT_ONLY_CONTINUATIONS, MAX_AUTONOMOUS_CONTINUATIONS, isNeedsInputOrLimitation, isRepetitiveNarration } from "./ChecklistContinuationGuard.js";
-import { MAX_OVERLOADED_RETRIES, describeOverloadedRetry, planOverloadedRetry } from "./RetryPolicy.js";
+import { MAX_OVERLOADED_RETRIES, describeOverloadedRetry, planOverloadedRetry, type OverloadedRetryPlan } from "./RetryPolicy.js";
 
 async function handleUnavailableTool(
   rawMsg: string,
@@ -140,6 +140,38 @@ export class LoopIterationProcessor {
     let textContent = "";
     let toolCalls: ToolCall[] = [];
     let reasoningContent: string | undefined;
+
+    const rateLimitStats = { attempts: 0, waitMs: 0 };
+
+    const emitRateLimitRetry = (
+      label: string,
+      plan: OverloadedRetryPlan,
+      attempt: number,
+      maxRetries: number,
+    ) => {
+      rateLimitStats.attempts += 1;
+      rateLimitStats.waitMs += plan.delayMs;
+      const provider = getActiveProviderName() ?? "unknown";
+      const model = modelName || "unknown";
+      agent.writeToLogFile(
+        "WARN",
+        `[rate-limit] provider=${provider} model=${model} label="${label}" attempt=${attempt}/${maxRetries} delayMs=${plan.delayMs} source=${plan.source} cumulativeWaitMs=${rateLimitStats.waitMs}`,
+      );
+      agent.onEvent({
+        type: "text",
+        content: describeOverloadedRetry(label, plan, attempt, maxRetries),
+        retry: {
+          label,
+          attempt,
+          maxRetries,
+          delayMs: plan.delayMs,
+          waitMs: rateLimitStats.waitMs,
+          source: plan.source,
+          provider,
+          model,
+        },
+      });
+    };
 
     try {
       const activeTools = await agent.getModelVisibleTools();
@@ -480,12 +512,9 @@ export class LoopIterationProcessor {
                 const plan = planOverloadedRetry(err, attempt);
                 agent.writeToLogFile(
                   "WARN",
-                  `[stream] ${retryLabel}: ${rawMsg}. Retrying in ${plan.delayMs / 1000}s (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
+                  `[stream] ${retryLabel}: ${rawMsg}. ${plan.delayMs}ms backoff (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
                 );
-                agent.onEvent({
-                  type: "text",
-                  content: describeOverloadedRetry(retryLabel, plan, attempt, currentMaxRetries),
-                });
+                emitRateLimitRetry(retryLabel, plan, attempt, currentMaxRetries);
                 await agent.delayWithCountdown(attempt, plan.delayMs, signal);
                 continue;
               }
@@ -657,12 +686,9 @@ export class LoopIterationProcessor {
                 const plan = planOverloadedRetry(err, attempt);
                 agent.writeToLogFile(
                   "WARN",
-                  `${label}: ${rawMsg}. Retrying in ${plan.delayMs / 1000}s (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
+                  `${label}: ${rawMsg}. ${plan.delayMs}ms backoff (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
                 );
-                agent.onEvent({
-                  type: "text",
-                  content: describeOverloadedRetry(label, plan, attempt, currentMaxRetries),
-                });
+                emitRateLimitRetry(label, plan, attempt, currentMaxRetries);
                 await agent.delayWithCountdown(attempt, plan.delayMs, signal);
                 continue;
               }
@@ -831,12 +857,9 @@ export class LoopIterationProcessor {
               const plan = planOverloadedRetry(err, attempt);
               agent.writeToLogFile(
                 "WARN",
-                `[xml-fallback] ${retryLabel}: ${rawMsg}. Retrying in ${plan.delayMs / 1000}s (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
+                `[xml-fallback] ${retryLabel}: ${rawMsg}. ${plan.delayMs}ms backoff (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
               );
-              agent.onEvent({
-                type: "text",
-                content: describeOverloadedRetry(retryLabel, plan, attempt, currentMaxRetries),
-              });
+              emitRateLimitRetry(retryLabel, plan, attempt, currentMaxRetries);
               await agent.delayWithCountdown(attempt, plan.delayMs, signal);
               continue;
             }
@@ -852,6 +875,12 @@ export class LoopIterationProcessor {
         }
       }
     } finally {
+      if (rateLimitStats.attempts > 0) {
+        agent.writeToLogFile(
+          "INFO",
+          `[rate-limit] summary provider=${getActiveProviderName() ?? "unknown"} model=${modelName || "unknown"} attempts=${rateLimitStats.attempts} totalWaitMs=${rateLimitStats.waitMs} totalWaitSec=${Math.round(rateLimitStats.waitMs / 1000)}`,
+        );
+      }
       if (concurrencyLease) {
         concurrencyLimiter.release(concurrencyLease);
         concurrencyLease = null;
