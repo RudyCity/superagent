@@ -11,6 +11,7 @@ import { requestCoreSupervisor, runCoreSupervisor } from "./coreSupervisor.js";
 import { coreGuardianFile, runCoreGuardian } from "./coreGuardian.js";
 import { auditCoreColdStart } from "./coreColdStartAudit.js";
 import { archiveVerifiedColdRuntimeState } from "./coreColdReset.js";
+import { autoResolveNeverStartedTurns } from "./coreTurnReview.js";
 import { serverRuntimeLog } from "../utils/runtimeLog.js";
 
 export type CoreBootDecision = "already_running" | "fresh_guard" | "recover_survivors" | "cold_reset" | "refuse";
@@ -49,6 +50,18 @@ export async function runCoreBoot(options: {
     checkpointValid = true; storedMode = checkpoint.clientMode;
     checkpointModeMatches = !options.clientMode || options.clientMode === storedMode;
   } catch {}
+  if (!running) {
+    try {
+      const cured = autoResolveNeverStartedTurns();
+      if (cured.resolved.length > 0)
+        serverRuntimeLog("info", "Core boot: auto-cured " + cured.resolved.length +
+          " never-started chat turn(s) with recovery-evidence backups; no work was replayed.");
+      for (const failure of cured.failures)
+        serverRuntimeLog("warn", "Core boot: auto-cure left turn " + failure.turnId + " unresolved: " + failure.error);
+    } catch (error) {
+      serverRuntimeLog("warn", "Core boot: auto-cure unavailable: " + (error as Error).message);
+    }
+  }
   const cold = running ? null : await auditCoreColdStart(port);
   const snapshot: CoreBootSnapshot = {
     checkpointPresent,

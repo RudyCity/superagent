@@ -10,6 +10,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { getGlobalConfigDir, getRootConfigDir } from "../config/paths.js";
 import { coreCheckpointPath, readCoreCheckpoint, type CoreSupervisorCheckpoint } from "./coreSupervisorCheckpoint.js";
+import { RESOLVED_CHAT_TURN_SQL } from "./chatTurnStateContract.js";
 import { verifyWindowsProcessBirth } from "./mcpProcessBirth.js";
 import { coreGuardianFile, readCoreGuardianLease } from "./coreGuardian.js";
 import { requestCoreSupervisor } from "./coreSupervisor.js";
@@ -76,7 +77,7 @@ function readUnresolvedTurns(): number | null {
     try {
       const table = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'chat_turns'").get();
       if (!table) return 0;
-      const row = db.prepare("SELECT COUNT(*) AS count FROM chat_turns WHERE state NOT IN ('completed','failed','cancelled')").get() as { count: number };
+      const row = db.prepare("SELECT COUNT(*) AS count FROM chat_turns WHERE NOT (" + RESOLVED_CHAT_TURN_SQL + ")").get() as { count: number };
       return Number.isSafeInteger(row.count) && row.count >= 0 ? row.count : null;
     } finally { db.close(); }
   } catch { return null; }

@@ -2633,6 +2633,104 @@ async fn launch_server_process(port: u16) -> Result<u32, String> {
     ))
 }
 
+/// Runs the authenticated local Core review CLI and parses its JSON output.
+/// Arguments are passed as a vector (never through a shell) and are validated
+/// by the caller before they reach this helper.
+fn run_core_review_cli(args: Vec<String>) -> Result<Value, String> {
+    let (exe, extra_args) = find_superagent_executable()?;
+    let mut cmd = Command::new(&exe);
+    for arg in extra_args {
+        cmd.arg(arg);
+    }
+    for arg in &args {
+        cmd.arg(arg);
+    }
+    cmd.stdin(std::process::Stdio::null());
+    if let Ok(cwd) = std::env::current_dir() {
+        if !cwd.to_string_lossy().contains("tray-releases") {
+            cmd.current_dir(cwd);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
+        .output()
+        .map_err(|_| "Core review helper could not run".to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    if !output.status.success() {
+        let detail = stderr
+            .lines()
+            .chain(stdout.lines())
+            .find(|line| line.contains("Error:"))
+            .and_then(|line| line.split("Error:").nth(1))
+            .map(|line| line.trim().to_string())
+            .unwrap_or_else(|| "Core review helper failed".to_string());
+        return Err(detail.chars().take(300).collect());
+    }
+    let start = stdout
+        .find('{')
+        .ok_or_else(|| "Core review helper returned no JSON".to_string())?;
+    serde_json::from_str::<Value>(&stdout[start..])
+        .map_err(|_| "Core review helper returned invalid JSON".to_string())
+}
+
+#[tauri::command]
+async fn list_core_boot_blockers(port: Option<u16>) -> Result<Value, String> {
+    let target = port.unwrap_or(7888);
+    tokio::task::spawn_blocking(move || {
+        run_core_review_cli(vec![
+            "core".into(),
+            "blockers".into(),
+            "--port".into(),
+            target.to_string(),
+        ])
+    })
+    .await
+    .map_err(|_| "Core review task failed".to_string())?
+}
+
+#[tauri::command]
+async fn resolve_core_boot_turn(
+    turn_id: String,
+    outcome: String,
+    reason: String,
+) -> Result<Value, String> {
+    if turn_id.len() < 8
+        || turn_id.len() > 128
+        || !turn_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid chat turn id".into());
+    }
+    if outcome != "failed" && outcome != "cancelled" {
+        return Err("Invalid review outcome".into());
+    }
+    let reason = reason.trim().to_string();
+    if reason.len() < 3 || reason.len() > 500 {
+        return Err("Review reason must be 3-500 characters".into());
+    }
+    tokio::task::spawn_blocking(move || {
+        run_core_review_cli(vec![
+            "core".into(),
+            "resolve-turn".into(),
+            "--turn-id".into(),
+            turn_id,
+            "--as".into(),
+            outcome,
+            "--reason".into(),
+            reason,
+            "--confirm".into(),
+        ])
+    })
+    .await
+    .map_err(|_| "Core review task failed".to_string())?
+}
+
 async fn stop_core_server_inner(target: u16) -> Result<Value, String> {
     let dir = config_dir()?;
     let supervisor_file = dir.join(format!("core-supervisor-{}.json", target));
@@ -4815,6 +4913,8 @@ fn main() {
             tray_window_action,
             open_external_url,
             start_core_server,
+            list_core_boot_blockers,
+            resolve_core_boot_turn,
             stop_core_server,
             restart_core_server,
             get_core_version,

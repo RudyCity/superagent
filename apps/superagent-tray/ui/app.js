@@ -241,6 +241,21 @@ function setBanner(message, buttonText, action) {
   }
 }
 
+function isCoreBootBlocked(message) {
+  return /operator ownership review|exited before authenticated readiness/i.test(String(message || ""));
+}
+
+function openCoreBootReview(message) {
+  if (typeof window.__superagentOpenCoreReview !== "function") return false;
+  setBanner(
+    "Core tertahan chat yang belum selesai: " + message,
+    "Review",
+    () => window.__superagentOpenCoreReview(),
+  );
+  window.__superagentOpenCoreReview();
+  return true;
+}
+
 async function refresh() {
   if (state.loading) return;
   state.loading = true;
@@ -705,8 +720,10 @@ function install() {
         if (typeof runtimeRefresh === "function") await runtimeRefresh();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err || "Failed to start Core");
-        toast("Failed to start Core: " + msg, true);
-        setBanner("Core startup failed: " + msg, "Retry Start", () => startBtn.click());
+        if (!isCoreBootBlocked(msg) || !openCoreBootReview(msg)) {
+          toast("Failed to start Core: " + msg, true);
+          setBanner("Core startup failed: " + msg, "Retry Start", () => startBtn.click());
+        }
       } finally {
         startBtn.disabled = false;
         startBtn.innerHTML = originalHtml;
@@ -780,8 +797,10 @@ function install() {
 
   window.__TAURI__?.event?.listen?.("desktop-server-start-failed", async (evt) => {
     const detail = evt?.payload ? String(evt.payload) : "Process timed out";
-    toast("Failed to start Core: " + detail, true);
-    setBanner("Core startup failed: " + detail, "Retry Start", () => $("btn-start-core")?.click());
+    if (!isCoreBootBlocked(detail) || !openCoreBootReview(detail)) {
+      toast("Failed to start Core: " + detail, true);
+      setBanner("Core startup failed: " + detail, "Retry Start", () => $("btn-start-core")?.click());
+    }
     await refresh();
     if (typeof runtimeRefresh === "function") await runtimeRefresh();
   });

@@ -27,6 +27,7 @@
   <script src="./tray-access-password.js" defer></script>
   <script src="./titlebar.js" defer></script>
   <script src="./feedback.js" defer></script>
+<script src="./core-review.js" defer></script>
   <script src="./app.js" defer></script>
   <script src="./notifications.js" defer></script>
   <script src="./external-lifecycle.js" defer></script>
@@ -49,6 +50,7 @@
   <link rel="stylesheet" href="./named-tunnel-manager.css" />
   <script src="./updates.js" defer></script>
   <link rel="stylesheet" href="./updates.css" />
+<link rel="stylesheet" href="./core-review.css" />
   <script src="./logs.js" defer></script>
   <script src="./delegate.js" defer></script>
   <script src="./delegate-multitab.js" defer></script>
@@ -4653,6 +4655,40 @@
         <button type="button" id="close-options-cancel" class="button ghost">Batal</button>
       </div>
     </div>
+  </div>
+
+  <!-- Core boot operator review: only reachable when Core refuses to start. -->
+  <div id="core-review-overlay" class="overlay" hidden>
+    <section class="modal-dialog core-review-dialog" role="dialog" aria-modal="true"
+             aria-labelledby="core-review-title" aria-describedby="core-review-description" tabindex="-1">
+      <div class="modal-header">
+        <div>
+          <div class="modal-eyebrow">CORE BOOT &middot; OPERATOR REVIEW</div>
+          <h2 id="core-review-title">Core tertahan chat yang belum selesai</h2>
+        </div>
+        <button type="button" id="core-review-close" class="icon-button" aria-label="Close dialog">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="core-review-description" class="core-review-hint">
+          Tidak ada pekerjaan yang dijalankan ulang. Tinjau tiap chat, lalu tutup agar Core boleh start bersih.
+          Setiap keputusan dicadangkan dan dicatat di audit lokal.
+        </p>
+        <label id="core-review-filter-wrap" class="core-review-filter" hidden>
+          <span>Sesi</span>
+          <select id="core-review-filter"></select>
+        </label>
+        <div id="core-review-list" class="core-review-list"></div>
+        <p id="core-review-status" class="core-review-status" role="status" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="core-review-cancel" class="button ghost">Nanti</button>
+        <button type="button" id="core-review-retry" class="button primary" disabled>Mulai Core</button>
+      </div>
+    </section>
   </div>
 
   <!-- Shared, accessible, bounded notifications; created with textContent only. -->
