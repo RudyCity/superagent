@@ -5,7 +5,8 @@ import vm from "node:vm";
 
 const script=fs.readFileSync(path.resolve("apps/superagent-tray/ui/lifecycle.js"),"utf8");
 const html=fs.readFileSync(path.resolve("apps/superagent-tray/ui/index.html"),"utf8");
-function mount(options:{allow?:boolean;mutationError?:boolean;safeRestart?:boolean;muse?:boolean}={}){
+function mount(options:{allow?:boolean;mutationError?:boolean;safeRestart?:boolean;muse?:boolean;
+  supervisor?:boolean}={}){
   const nodes=new Map<string,any>(),handlers=new Map<string,Function>();
   const requests:Record<string,any>[]=[];
   const confirmations=vi.fn(()=>options.allow??true);
@@ -40,7 +41,15 @@ function mount(options:{allow?:boolean;mutationError?:boolean;safeRestart?:boole
       checks:[{service:"tray",state:"active",category:"ready",alive:true,ready:true,
         ownerVerified:true,reason:"safe",dependsOn:[]},
         ...(options.muse ? [{service:"muse",state:"inactive",category:"not_configured",alive:false,ready:false,
-          ownerVerified:false,reason:"No independent channel host",dependsOn:[]}] : [])],
+          ownerVerified:false,reason:"No independent channel host",dependsOn:[]}] : []),
+        ...(options.supervisor ? [{service:"process_supervisor",state:"embedded",category:"ready",
+          alive:true,ready:true,ownerVerified:false,
+          reason:"In-process ownership registry",dependsOn:[]}] : [])],
+      services:options.supervisor ? [{service:"process_supervisor",details:{
+        tracked:200,
+        lastMaintenance:{runs:4,terminalized:12,lastTerminalized:0,
+          lastRunAt:1793830000000,intervalMs:1800000,scheduled:true},
+      }}] : undefined,
       trayRelease:{activeDigest:"a".repeat(64)},
       safeLifecycle:{
         core:{ready:options.safeRestart===true,mutationAuthorized:false,reasons:options.safeRestart?[]:["BUILD_STALE"]},
@@ -125,6 +134,16 @@ describe("native lifecycle Runtime panel",()=>{
       x.children[0]?.children?.[0]?.textContent==="muse");
     expect(muse).toBeDefined();
     expect(muse.children[0].children[1].textContent).toBe("Not configured");
+  });
+  it("shows registry upkeep retirements on the process supervisor card",async()=>{
+    const m=mount({supervisor:true});
+    await m.window.__superagentLifecycleRefresh(true);
+    const card=m.node("lifecycle-services").children.find((x:any)=>
+      x.children[0]?.children?.[0]?.textContent==="process_supervisor");
+    expect(card).toBeDefined();
+    const notes=card!.children.map((child:any)=>child.textContent).join("\n");
+    expect(notes).toContain("Registry upkeep: 12 record(s) retired over 4 run(s)");
+    expect(notes).toContain("automatic every 30 min");
   });
   it("requires a reviewed plan and second confirmation to execute",async()=>{
     const m=mount({allow:false});

@@ -470,6 +470,26 @@ describe("SuperAgent Tray System Overview Dashboard", () => {
     expect(harness.byId("kpi-delegate-badge").textContent).toBe("Paired");
   });
 
+  it("flags a stale Delegate tab sample instead of presenting it as current", async () => {
+    const harness = mountOverview({
+      delegate: {
+        success: true,
+        running: true,
+        activeProfiles: [{ clientId: "client-1" }],
+        openSockets: 1,
+        tabTelemetry: {
+          state: "verified", tabs: 2, sessions: 2,
+          observedAt: Date.now() - 120_000, observedAgeMs: 120_000,
+        },
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(harness.byId("kpi-delegate-tabs").textContent).toBe("2 Tabs");
+    expect(harness.byId("kpi-delegate-meta").textContent).toMatch(/stale$/);
+  });
+
   it("merges security access audit log entries into recent activity feed", async () => {
     const harness = mountOverview({
       accessAudit: [

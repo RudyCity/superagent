@@ -510,7 +510,7 @@ async function inspectOne(service:ManagedServiceName,port:number|undefined,
       state.reason,{desktopProcess:true,coreUnaffected:true});
   }
   if(service==="process_supervisor"){
-    const {getProcessSupervisor}=await import("../process/processSupervisor.js");
+    const {getProcessSupervisor,getProcessRegistryMaintenanceStats}=await import("../process/processSupervisor.js");
     const report=await getProcessSupervisor().getProcessDiagnostics({
       callerWorkspaceRoot:process.cwd(),
     });
@@ -523,7 +523,9 @@ async function inspectOne(service:ManagedServiceName,port:number|undefined,
         historical:report.historicalCount,terminal:report.terminalCount,
         identityMismatch:report.identityMismatchCount,
         unverifiedPid:report.unverifiedPidCount,
-        stalePid:report.stalePidCount});
+        stalePid:report.stalePidCount,
+        // Startup and periodic upkeep retire dead records; surfaced read-only.
+        lastMaintenance:getProcessRegistryMaintenanceStats()});
   }
   return snap(service,port,owner?"unverified":"unknown",owner,false,["status"],
     "Public tunnel must be managed via its dedicated owner; listener PID is not shutdown authorization");

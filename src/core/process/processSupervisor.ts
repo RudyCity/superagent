@@ -596,6 +596,81 @@ export class ProcessSupervisor {
 let globalProcessSupervisor: ProcessSupervisor | null = null;
 let hasBootstrappedSupervisor = false;
 
+/**
+ * Registry upkeep cadence. Startup retirement alone was not enough: a
+ * persistent owner that dies later (kill, crash, host reboot) kept a "running"
+ * row until the next Core boot. This recurring pass retires those records
+ * without ever signalling a process.
+ */
+const REGISTRY_MAINTENANCE_INTERVAL_MS = 30 * 60 * 1000;
+let registryMaintenanceTimer: ReturnType<typeof setInterval> | null = null;
+let registryMaintenanceInFlight = false;
+let registryMaintenanceWorkspaceRoot: string | null = null;
+const registryMaintenanceStats = { runs: 0, terminalized: 0, lastTerminalized: 0, lastRunAt: 0 };
+
+export interface ProcessRegistryMaintenanceStats {
+  runs: number;
+  terminalized: number;
+  lastTerminalized: number;
+  lastRunAt: number | null;
+  intervalMs: number;
+  scheduled: boolean;
+}
+
+export function getProcessRegistryMaintenanceStats(): ProcessRegistryMaintenanceStats {
+  return {
+    runs: registryMaintenanceStats.runs,
+    terminalized: registryMaintenanceStats.terminalized,
+    lastTerminalized: registryMaintenanceStats.lastTerminalized,
+    lastRunAt: registryMaintenanceStats.lastRunAt || null,
+    intervalMs: REGISTRY_MAINTENANCE_INTERVAL_MS,
+    scheduled: registryMaintenanceTimer !== null,
+  };
+}
+
+/** One bounded upkeep pass. Single-flight: overlapping runs are skipped. */
+export async function runProcessRegistryMaintenance(): Promise<ProcessReconciliationReport | null> {
+  if (registryMaintenanceInFlight) return null;
+  registryMaintenanceInFlight = true;
+  try {
+    const report = await getProcessSupervisor().reconcileOnStartup({
+      callerWorkspaceRoot: registryMaintenanceWorkspaceRoot ?? process.cwd(),
+      applySafeTerminalTransitions: true,
+      maxEntries: 0,
+    });
+    registryMaintenanceStats.runs++;
+    registryMaintenanceStats.lastTerminalized = report.terminalized;
+    registryMaintenanceStats.terminalized += report.terminalized;
+    registryMaintenanceStats.lastRunAt = Date.now();
+    return report;
+  } catch (error) {
+    console.warn("[ProcessSupervisor] Periodic registry maintenance failed:",
+      error instanceof Error ? error.message : String(error));
+    return null;
+  } finally {
+    registryMaintenanceInFlight = false;
+  }
+}
+
+export function startProcessRegistryMaintenance(
+  intervalMs = REGISTRY_MAINTENANCE_INTERVAL_MS,
+  workspaceRoot?: string,
+): void {
+  registryMaintenanceWorkspaceRoot = workspaceRoot ?? process.cwd();
+  if (registryMaintenanceTimer) return;
+  const timer = setInterval(() => { void runProcessRegistryMaintenance(); }, intervalMs);
+  // Never keep the host alive just for upkeep.
+  timer.unref?.();
+  registryMaintenanceTimer = timer;
+}
+
+export function stopProcessRegistryMaintenance(): void {
+  if (registryMaintenanceTimer) {
+    clearInterval(registryMaintenanceTimer);
+    registryMaintenanceTimer = null;
+  }
+}
+
 export function getProcessSupervisor(options?: ProcessSupervisorOptions): ProcessSupervisor {
   if (!globalProcessSupervisor) {
     globalProcessSupervisor = new ProcessSupervisor(options);
@@ -631,6 +706,12 @@ export async function bootstrapProcessSupervisorOnStartup(
       // PID is provably absent become terminal. No process is signalled.
       applySafeTerminalTransitions: true,
     });
+    registryMaintenanceWorkspaceRoot = targetWs;
+    registryMaintenanceStats.runs++;
+    registryMaintenanceStats.lastTerminalized = report.terminalized;
+    registryMaintenanceStats.terminalized += report.terminalized;
+    registryMaintenanceStats.lastRunAt = Date.now();
+    startProcessRegistryMaintenance(REGISTRY_MAINTENANCE_INTERVAL_MS, targetWs);
 
     if (report.isCorrupt && !options.silent) {
       console.warn(
@@ -654,8 +735,15 @@ export async function bootstrapProcessSupervisorOnStartup(
 }
 
 export function resetProcessSupervisorForTest(): void {
+  stopProcessRegistryMaintenance();
   globalProcessSupervisor = null;
   hasBootstrappedSupervisor = false;
+  registryMaintenanceInFlight = false;
+  registryMaintenanceWorkspaceRoot = null;
+  registryMaintenanceStats.runs = 0;
+  registryMaintenanceStats.terminalized = 0;
+  registryMaintenanceStats.lastTerminalized = 0;
+  registryMaintenanceStats.lastRunAt = 0;
 }
 
 export function resetSupervisorBootstrapForTest(): void {

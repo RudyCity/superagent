@@ -136,17 +136,20 @@ export interface DelegateTabTelemetry {
   tabs: number | null;
   sessions: number | null;
   observedAt: number;
+  /** Age of the sample in ms so the client can flag stale counts. */
+  observedAgeMs: number;
 }
 
 export function projectDelegateTabTelemetry(source: {
   observedAt: number;
   sessionsStatus: "known" | "unknown";
   sessions: ReadonlyArray<{ clientId: string; tabId: number }>;
-}): DelegateTabTelemetry {
+}, now: number = Date.now()): DelegateTabTelemetry {
   const observedAt = Number.isSafeInteger(source.observedAt) && source.observedAt > 0
-    ? source.observedAt : Date.now();
+    ? source.observedAt : now;
+  const observedAgeMs = Math.max(0, now - observedAt);
   if (source.sessionsStatus !== "known" || !Array.isArray(source.sessions)) {
-    return { state: "unavailable", tabs: null, sessions: null, observedAt };
+    return { state: "unavailable", tabs: null, sessions: null, observedAt, observedAgeMs };
   }
   const tabs = new Set<string>();
   let sessions = 0;
@@ -156,7 +159,7 @@ export function projectDelegateTabTelemetry(source: {
     sessions++;
     tabs.add(session.clientId + ":" + session.tabId);
   }
-  return { state: "verified", tabs: tabs.size, sessions, observedAt };
+  return { state: "verified", tabs: tabs.size, sessions, observedAt, observedAgeMs };
 }
 
 /** Reads in-memory snapshots only, with the same MCP principal visibility fence. */

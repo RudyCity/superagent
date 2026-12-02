@@ -165,6 +165,17 @@ function lifeRenderSummary(data){
     card.append(header,description);
     if(deps)card.append(lifeNode("small","Dependencies: "+deps,"lifecycle-service-note"));
     if(item.reason)card.append(lifeNode("small",item.reason,"lifecycle-service-note"));
+    if(item.service==="process_supervisor"){
+      const supervisorEntry=Array.isArray(data?.services)
+        ? data.services.find(entry=>entry?.service==="process_supervisor"):null;
+      const upkeep=supervisorEntry?.details?.lastMaintenance;
+      card.append(lifeNode("small", upkeep&&typeof upkeep.runs==="number"
+        ? "Registry upkeep: "+upkeep.terminalized+" record(s) retired over "+upkeep.runs+" run(s)"
+          +(upkeep.lastRunAt?" · last "+new Date(upkeep.lastRunAt).toLocaleTimeString():"")
+          +(upkeep.scheduled?" · automatic every "+Math.round(upkeep.intervalMs/60000)+" min":" · automatic upkeep not scheduled")
+        : "Registry upkeep: no maintenance run recorded since this Core started",
+        "lifecycle-service-note"));
+    }
     if((item.service==="core"||item.service==="tray")&&data?.safeLifecycle){
       const verdict=data.safeLifecycle[item.service];
       const ready=verdict?.ready===true&&verdict?.mutationAuthorized===false;

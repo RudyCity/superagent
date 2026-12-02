@@ -47,6 +47,7 @@
     delegateClients: 0,
     delegatePaired: false,
     delegateTabsVerified: false,
+    delegateTabsStale: false,
     terminalTasks: 0,
     lanDevices: 0,
     lanActive: 0,
@@ -113,6 +114,7 @@
     overviewState.delegateClients = 0;
     overviewState.delegatePaired = false;
     overviewState.delegateTabsVerified = false;
+    overviewState.delegateTabsStale = false;
     overviewState.terminalTasks = 0;
     overviewState.jobsTotal = 0;
     overviewState.jobsActive = 0;
@@ -215,6 +217,8 @@
         // only real tab evidence, so it wins over the profile fallback.
         overviewState.delegateTabsVerified = tabTelemetry?.state === "verified" &&
           Number.isFinite(tabTelemetry.tabs);
+        overviewState.delegateTabsStale = overviewState.delegateTabsVerified &&
+          Number.isFinite(tabTelemetry.observedAgeMs) && tabTelemetry.observedAgeMs > 60000;
         overviewState.delegateTabs = overviewState.delegateTabsVerified ? tabTelemetry.tabs
           : Number.isFinite(reportedTabs) ? reportedTabs : profiles.length;
         overviewState.delegateClients = Number.isFinite(ds.connectedClientsCount)
@@ -437,7 +441,7 @@
     if (kpiDelMeta) {
       kpiDelMeta.textContent = !overviewState.delegatePaired ? "Awaiting Pairing"
         : overviewState.delegateTabsVerified
-          ? `${overviewState.delegateClients} paired · ${overviewState.delegateTabs} leased tab${overviewState.delegateTabs === 1 ? "" : "s"}`
+          ? `${overviewState.delegateClients} paired · ${overviewState.delegateTabs} leased tab${overviewState.delegateTabs === 1 ? "" : "s"}${overviewState.delegateTabsStale ? " · stale" : ""}`
           : "Extension Paired (:17341)";
     }
     if (kpiDelBadge) {
