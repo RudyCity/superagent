@@ -2,6 +2,7 @@ import { loadAgentSkills } from "./skills.js";
 import { resolveWindowsShell } from "../tools/helpers.js";
 import { GENERAL_ASSISTANT_IDENTITY, resolveAssistantIdentity } from "../assistantIdentity.js";
 import { BROWSER_TRANSPORT_RULE, MEDIA_CORE_RULE } from "../agent/TaskPromptModules.js";
+import { EXECUTION_CONTRACT_RULE } from "../prompts.js";
 
 export type Provider =
   | "anthropic"
@@ -145,7 +146,9 @@ export function getSystemPrompt(presetNameOrEngine?: string): string {
   }
   shellPrompt += `\n- Worktrees: 'git_worktree' (list/add/remove/prune).`;
 
-  const basePrompt = `# ROLE
+  const basePrompt = `${EXECUTION_CONTRACT_RULE}
+
+# ROLE
 ${roleIdentity}
 - EXECUTION_MANDATE: Act promptly with authorized tools for executable requests. For conversation, questions, writing, and brainstorming, answer directly without forced tool calls.
 - ACTION_OVER_TALK: Perform requested authorized actions when tools can help; verify outcomes and be candid about limitations.

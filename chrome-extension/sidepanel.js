@@ -51,7 +51,11 @@ window.fetch = async (url, options = {}) => {
   if (workspacePath && workspacePath !== "Not Selected") {
     headers.set("X-Workspace-Path", workspacePath);
   }
-  return originalFetch(url, { ...options, headers });
+  const response = await originalFetch(url, { ...options, headers });
+  if (response.status === 401 || response.status === 403) {
+    if (typeof handleAuthFailure === "function") handleAuthFailure(response.status);
+  }
+  return response;
 };
 
 // UI Elements
@@ -216,10 +220,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
       const profileNameInput = document.getElementById("setting-profile-name");
       if (profileNameInput) profileNameInput.value = window.extensionProfileName;
+
+      // The panel opens straight into chat: probe the core, restore the token
+      // and resume the last session without asking the user to press anything.
+      void bootSidepanel();
     });
   });
 
-  setInterval(checkServerStatus, 1000);
+  // Event-driven status monitoring replaces the old one-second poll.
+  startStatusMonitor();
 
 
 
@@ -245,7 +254,18 @@ document.addEventListener("DOMContentLoaded", () => {
 
 
   // Buttons Event Listeners
-  btnInit.addEventListener("click", launchWelcomeSession);
+  btnInit.addEventListener("click", connectWithToken);
+  const btnRetryConnect = document.getElementById("btn-retry-connect");
+  if (btnRetryConnect) {
+    btnRetryConnect.addEventListener("click", () => { void bootSidepanel(true); });
+  }
+  const btnToggleToken = document.getElementById("btn-toggle-token");
+  if (btnToggleToken) {
+    btnToggleToken.addEventListener("click", () => {
+      const panel = document.getElementById("token-panel");
+      if (panel) panel.classList.toggle("hidden");
+    });
+  }
   btnBrowse.addEventListener("click", browseWorkspaceFolder);
   btnSend.addEventListener("click", () => {
     if (btnSend.dataset.state === "stop") {
@@ -426,6 +446,13 @@ document.addEventListener("DOMContentLoaded", () => {
     btnHeaderSettings.addEventListener("click", (e) => {
       e.stopPropagation();
       settingsOverlay.classList.add("active");
+      // Lazy-load the catalogue and compaction log only when the modal opens.
+      if (window.SidepanelConfig && typeof window.SidepanelConfig.reload === "function") {
+        void window.SidepanelConfig.reload();
+      }
+      if (window.SidepanelContext && typeof window.SidepanelContext.refresh === "function") {
+        void window.SidepanelContext.refresh();
+      }
     });
   }
 
@@ -563,25 +590,30 @@ async function checkServerStatus() {
     const res = await fetch(`${BASE_URL}/api/status`);
     const data = await res.json();
     if (data.status === "online") {
+      // Recover automatically after the core restarts or the token is fixed.
+      if (setupScreen.classList.contains("active") && !bootInFlight) {
+        void bootSidepanel();
+      }
       if (wasOffline) {
         wasOffline = false;
         fetchServerConfig(true); // sync workspaces when server comes back online
       }
 
-      // Auto populate workspace path if empty and setup screen is active
+      // Auto populate the workspace path while the connection panel is showing
       if (setupScreen.classList.contains("active") && workspacePathInput && !workspacePathInput.value && data.workspace && data.workspace !== "Not Selected") {
         workspacePathInput.value = data.workspace;
       }
 
-      // Auto sync mode selection if setup screen is active
+      // Keep the hidden mode selector pinned to single while the connection panel shows
       if (setupScreen.classList.contains("active")) {
         const radio = document.querySelector('input[name="agent-mode"][value="single"]');
         if (radio) radio.checked = true;
         currentMode = "single";
       }
 
+      const streamDown = window.__sseHealthy === false;
       if (data.agentRunning) {
-        statusBadge.textContent = "Running";
+        setConnectionStatus(true, "Running");
         statusBadge.className = "status-badge status-running";
         
         // Sync spinner and button state if not already in stop/running state
@@ -590,8 +622,10 @@ async function checkServerStatus() {
           showSpinner("Agent is executing...");
         }
       } else {
-        statusBadge.textContent = "Online";
-        statusBadge.className = "status-badge status-online";
+        setConnectionStatus(true, streamDown ? "Online (stream down)" : "Online");
+        if (streamDown && statusBadge) {
+          statusBadge.title = "The event stream is reconnecting; live replies may be delayed.";
+        }
         
         // Reset spinner and button state if it was in stop/running state
         const sendBtnEl = document.getElementById("btn-send");
@@ -626,6 +660,7 @@ async function checkServerStatus() {
           if (data.mode) activeModeText.textContent = data.mode;
           setupScreen.classList.remove("active");
           workspaceScreen.classList.add("active");
+          setHeaderVisible(true);
           setupSSE();
           startPolling();
           stateChanged = true;
@@ -682,6 +717,7 @@ async function checkServerStatus() {
     if (workspaceScreen.classList.contains("active")) {
       workspaceScreen.classList.remove("active");
       setupScreen.classList.add("active");
+      setHeaderVisible(false);
       stopPolling();
       if (eventSource) {
         eventSource.close();
@@ -695,90 +731,301 @@ async function checkServerStatus() {
   }
 }
 
+// Central connection-state helper. Keeps the badge, the offline flag and the
+// setup-screen fallback in one place for REST, SSE and shutdown paths.
+function setConnectionStatus(isOnline, detail) {
+  if (!statusBadge) return;
+  if (isOnline) {
+    wasOffline = false;
+    statusBadge.textContent = detail || "Online";
+    statusBadge.className = "status-badge status-online";
+    statusBadge.title = "";
+    return;
+  }
+  wasOffline = true;
+  statusBadge.textContent = detail || "Offline";
+  statusBadge.className = "status-badge status-offline";
+}
+
+let lastAuthFailureAt = 0;
+// A rejected token must not look like a dead core: say it explicitly, point at
+// the token strip, and throttle so retries cannot spam the chat with messages.
+function handleAuthFailure(httpStatus) {
+  setConnectionStatus(false, "Unauthorized");
+  if (statusBadge) {
+    statusBadge.className = "status-badge status-offline status-unauthorized";
+    statusBadge.title = `The Core rejected the API token (HTTP ${httpStatus || 401}). The panel retries with the local core token; if the CONNECT strip stays visible, paste the token from ~/.superagent-r/server-info-7888.json.`;
+  }
+  const now = Date.now();
+  if (now - lastAuthFailureAt < 30000) return;
+  lastAuthFailureAt = now;
+  if (!window.__bootstrapping) {
+    appendMessage("system", `Authentication failed (HTTP ${httpStatus || 401}). The panel is retrying with the local core token; paste it manually only if the CONNECT strip stays visible.`);
+  }
+  // Heal without a reload: re-read the local token (a new core generation
+  // rotates it) and reconnect once it differs from what we had stored.
+  void (async () => {
+    if (await refreshLocalToken()) void bootSidepanel(true);
+  })();
+}
+
+// Event-driven status monitoring. The authenticated SSE stream already reports
+// drops (onerror) and recoveries (onopen), so the old one-second poll mostly
+// burned idle requests. The timer is only a safety net: it runs slower when the
+// stream is healthy and faster while the core looks unreachable, and never
+// while the panel is hidden.
+const STATUS_CHECK_CONNECTED_MS = 20000;
+const STATUS_CHECK_DISCONNECTED_MS = 5000;
+let statusCheckTimer = null;
+
+function scheduleStatusCheck(delay) {
+  if (statusCheckTimer) clearTimeout(statusCheckTimer);
+  statusCheckTimer = setTimeout(async () => {
+    statusCheckTimer = null;
+    if (!document.hidden) {
+      try {
+        await checkServerStatus();
+      } catch (_) {
+        // checkServerStatus already renders the offline state.
+      }
+    }
+    const disconnected = document.hidden ? false : (window.__sseHealthy === false || wasOffline);
+    scheduleStatusCheck(disconnected ? STATUS_CHECK_DISCONNECTED_MS : STATUS_CHECK_CONNECTED_MS);
+  }, delay);
+}
+
+function startStatusMonitor() {
+  scheduleStatusCheck(4000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    scheduleStatusCheck(0);
+    if (typeof pollChecklistAndAgents === "function") void pollChecklistAndAgents();
+    if (typeof pollMonitorData === "function") pollMonitorData();
+    if (typeof pollWorkspaceFiles === "function") pollWorkspaceFiles();
+  });
+}
+
 // [browseWorkspaceFolder moved to sidepanel-ui.js]
 
-// Welcome screen transition (only Mode and API Token)
-async function launchWelcomeSession() {
-  const modeRadio = document.querySelector('input[name="agent-mode"]:checked');
-  const mode = modeRadio ? modeRadio.value : "single";
-  const token = apiTokenInput.value.trim();
-  const resume = document.getElementById("resume-session").checked;
-  const rememberToken = rememberTokenInput?.checked === true;
+// ── Auto-bootstrap: connect once, then open straight into chat ─────────────
+// The panel no longer asks for a mode, a resume flag or a token up front: it
+// probes the core, restores the remembered token, resumes the last session and
+// shows the chat. The token field appears only when the credential is rejected.
+
+let bootInFlight = null;
+let lastBootAttemptAt = 0;
+
+async function connectWithToken() {
+  const token = apiTokenInput ? apiTokenInput.value.trim() : "";
+  const remember = rememberTokenInput ? rememberTokenInput.checked === true : false;
   apiToken = token;
-  currentMode = mode;
   chrome.storage.session.set({ apiToken: token });
-  chrome.storage.local.set({ lastMode: mode, lastResume: resume, rememberToken });
-  if (rememberToken) {
-    chrome.storage.local.set({ savedApiToken: token });
+  chrome.storage.local.set({ rememberToken: remember });
+  if (remember) chrome.storage.local.set({ savedApiToken: token });
+  else chrome.storage.local.remove(["savedApiToken", "lastApiToken"]);
+  if (btnInit) {
+    btnInit.disabled = true;
+    btnInit.textContent = "CONNECTING...";
+  }
+  try {
+    await bootSidepanel(true);
+  } finally {
+    if (btnInit) {
+      btnInit.disabled = false;
+      btnInit.textContent = "CONNECT";
+    }
+  }
+}
+
+async function probeCoreStatus() {
+  try {
+    const res = await fetch(`${BASE_URL}/api/status`);
+    if (res.status === 401 || res.status === 403) return { unauthorized: true, httpStatus: res.status };
+    if (!res.ok) return null;
+    return { data: await res.json().catch(() => null) };
+  } catch (_) {
+    return null;
+  }
+}
+
+function showConnectionPanel(reason, httpStatus) {
+  if (setupScreen) setupScreen.classList.add("active");
+  if (workspaceScreen) workspaceScreen.classList.remove("active");
+  setHeaderVisible(false);
+  const hint = document.getElementById("connection-hint");
+  const panel = document.getElementById("token-panel");
+  if (reason === "unauthorized") {
+    if (hint) hint.textContent = `The Core still rejects this panel (HTTP ${httpStatus || 401}). It retries automatically; reload the extension if this strip stays visible.`;
+    // The token strip stays collapsed: local Cores authorize the extension
+    // itself, so a manual secret is only a last-resort fallback.
+    if (panel) panel.classList.add("hidden");
+    const toggle = document.getElementById("btn-toggle-token");
+    if (toggle) toggle.classList.remove("hidden");
+    void diagnoseLocalAuth();
   } else {
-    chrome.storage.local.remove(["savedApiToken", "lastApiToken"]);
+    if (hint) hint.textContent = `Superagent core is not reachable at ${BASE_URL}. Start it, and this panel connects automatically.`;
+    if (panel) panel.classList.add("hidden");
+    const toggle = document.getElementById("btn-toggle-token");
+    if (toggle) toggle.classList.add("hidden");
+  }
+  setConnectionStatus(false, reason === "unauthorized" ? "Unauthorized" : "Offline");
+}
+
+// The header only makes sense once a core is answering: it carries the mode,
+// preset and workspace selectors. Hide it while the connection panel is shown.
+function setHeaderVisible(visible) {
+  const header = document.getElementById("app-header");
+  if (!header) return;
+  header.classList.toggle("hidden", !visible);
+}
+
+// The Core writes its bearer token to ~/.superagent-r/server-info-<port>.json,
+// which a browser extension cannot read. A local-only endpoint hands the token
+// to a Chrome extension origin over loopback, so local users never paste it.
+async function fetchLocalCoreToken() {
+  try {
+    const res = await fetch(`${BASE_URL}/api/auth/extension-token`, {
+      method: "GET",
+      headers: { "X-Client-Mode": "chrome-extension" }
+    });
+    if (!res.ok) return "";
+    const data = await res.json().catch(() => null);
+    return data && typeof data.token === "string" ? data.token : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+// One console line per failure keeps the next debugging round factual instead
+// of guessed: it shows the exact HTTP status the browser saw.
+async function diagnoseLocalAuth() {
+  try {
+    const res = await fetch(`${BASE_URL}/api/auth/extension-token`, {
+      method: "GET",
+      headers: { "X-Client-Mode": "chrome-extension" }
+    });
+    const body = await res.text().catch(() => "");
+    console.warn("[auth] extension-token bootstrap ->", res.status, body.slice(0, 160));
+  } catch (err) {
+    console.warn("[auth] extension-token bootstrap failed ->", err && err.message ? err.message : String(err));
+  }
+}
+
+// Discovery is idempotent and cached in memory: a stale stored token from an
+// earlier core generation must never block a fresh local token from being read.
+let tokenRefreshInFlight = null;
+async function refreshLocalToken() {
+  if (tokenRefreshInFlight) return tokenRefreshInFlight;
+  tokenRefreshInFlight = (async () => {
+    const discovered = await fetchLocalCoreToken();
+    if (!discovered) return false;
+    if (discovered === apiToken) return false;
+    // A new core generation rotates the token; replace whatever we remembered.
+    apiToken = discovered;
+    chrome.storage.session.set({ apiToken: discovered });
+    if (apiTokenInput) apiTokenInput.value = discovered;
+    return true;
+  })();
+  try {
+    return await tokenRefreshInFlight;
+  } finally {
+    tokenRefreshInFlight = null;
+  }
+}
+
+async function bootSidepanel(force) {
+  if (bootInFlight && !force) return bootInFlight;
+  if (!force && Date.now() - lastBootAttemptAt < 3000) return false;
+  lastBootAttemptAt = Date.now();
+  window.__bootstrapping = true;
+  bootInFlight = (async () => {
+    let probe = await probeCoreStatus();
+    // Always try the local bootstrap on failure, even when a token is stored:
+    // the stored one may belong to a previous core process.
+    if (!probe || probe.unauthorized) {
+      if (await refreshLocalToken()) probe = await probeCoreStatus();
+    }
+    if (!probe) {
+      showConnectionPanel("offline");
+      return false;
+    }
+    if (probe.unauthorized) {
+      showConnectionPanel("unauthorized", probe.httpStatus);
+      return false;
+    }
+    await enterSidepanel(probe.data);
+    return true;
+  })();
+  try {
+    return await bootInFlight;
+  } finally {
+    bootInFlight = null;
+    window.__bootstrapping = false;
+  }
+}
+
+async function enterSidepanel(statusData) {
+  currentMode = "single";
+  const modeRadio = document.querySelector('input[name="agent-mode"][value="single"]');
+  if (modeRadio) modeRadio.checked = true;
+  if (activeModeText) activeModeText.textContent = "single";
+
+  let targetWorkspace = statusData && statusData.workspace && statusData.workspace !== "Not Selected"
+    ? statusData.workspace
+    : "";
+  if (!targetWorkspace) {
+    const stored = await new Promise((resolve) => chrome.storage.local.get(["lastWorkspacePath"], resolve));
+    targetWorkspace = stored && stored.lastWorkspacePath ? stored.lastWorkspacePath : "";
   }
 
-  btnInit.disabled = true;
-  btnInit.textContent = "LAUNCHING...";
+  if (setupScreen) setupScreen.classList.remove("active");
+  if (workspaceScreen) workspaceScreen.classList.add("active");
+  setHeaderVisible(true);
 
+  if (!targetWorkspace) {
+    activeWorkspaceText.textContent = "Not Selected";
+    activeWorkspaceText.title = "Not Selected";
+    if (typeof renderWorkspaceListOnly === "function") await renderWorkspaceListOnly();
+    if (typeof window.updateWorkspaceRequiredUI === "function") window.updateWorkspaceRequiredUI();
+    clearChatMessages();
+    appendMessage("system", "Connected to the core. Pick a workspace in the header to start chatting.");
+    return;
+  }
+
+  activeWorkspaceText.textContent = targetWorkspace;
+  activeWorkspaceText.title = targetWorkspace;
+  const started = await initSidepanelSession(targetWorkspace);
+  if (!started) return;
+
+  setupSSE();
+  startPolling();
+  await checkServerStatus();
+  if (typeof fetchServerConfig === "function") await fetchServerConfig(true);
+  if (typeof loadChatHistory === "function") await loadChatHistory(window.currentSessionId);
+  if (typeof loadChatHistorySessions === "function") loadChatHistorySessions();
+  if (typeof renderWorkspaceListOnly === "function") await renderWorkspaceListOnly();
+  if (typeof pollMonitorData === "function") pollMonitorData();
+  if (typeof pollWorkspaceFiles === "function") pollWorkspaceFiles();
+}
+
+async function initSidepanelSession(workspace) {
   try {
-    // Save settings and preset first!
-    const selectedPresetId = modelPresetSelect.value;
-    const maxIterations = parseInt(settingMaxIterations.value, 10) || 50;
-    const rateLimitRpm = parseInt(settingRpm.value, 10) || 60;
-    const disableStreaming = settingDisableStreaming.checked;
-    const concurrencyLimit = parseInt(settingConcurrency.value, 10) || 0;
-
-    const configUpdate = {
-      settings: {
-        maxIterations,
-        rateLimitRpm,
-        disableStreaming,
-        concurrencyLimit
-      }
-    };
-    if (selectedPresetId) {
-      configUpdate.activePresetId = {
-        [mode]: selectedPresetId
-      };
-    }
-    
-    await fetch(`${BASE_URL}/api/config`, {
+    const res = await fetch(`${BASE_URL}/api/init`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(configUpdate)
+      body: JSON.stringify({ mode: "single", workspace, resume: true, clientMode: "chrome-extension" })
     });
-
-    // Check if server or storage has an existing active workspace
-    const statusRes = await fetch(`${BASE_URL}/api/status`).catch(() => null);
-    const statusData = statusRes && statusRes.ok ? await statusRes.json().catch(() => null) : null;
-    
-    let targetWs = statusData?.workspace;
-    if (!targetWs) {
-      const storageData = await new Promise((res) => chrome.storage.local.get(["lastWorkspacePath"], res));
-      targetWs = storageData?.lastWorkspacePath;
+    const data = await res.json().catch(() => null);
+    if (res.ok && data && data.success) {
+      window.currentSessionId = data.sessionId || window.currentSessionId || null;
+      chrome.storage.local.set({ lastWorkspacePath: workspace });
+      return true;
     }
-
-    if (targetWs) {
-      await switchToWorkspace(targetWs, mode);
-    } else {
-      activeWorkspaceText.textContent = "Not Selected";
-      activeWorkspaceText.title = "Not Selected";
-      activeModeText.textContent = mode;
-
-      await renderWorkspaceListOnly();
-
-      setupScreen.classList.remove("active");
-      workspaceScreen.classList.add("active");
-
-      if (typeof window.updateWorkspaceRequiredUI === "function") {
-        window.updateWorkspaceRequiredUI();
-      }
-
-      clearChatMessages();
-      appendMessage("system", "Engine initialized. Please select a workspace from the header dropdown to start your session.");
-    }
+    appendMessage("system", `Could not start a session: ${(data && data.error) || "HTTP " + res.status}`);
+    return false;
   } catch (err) {
-    alert("Failed to connect to local server: " + err.message);
-  } finally {
-    btnInit.disabled = false;
-    btnInit.textContent = "LAUNCH SESSION";
+    appendMessage("system", "Could not start a session: " + err.message);
+    return false;
   }
 }
 
@@ -890,6 +1137,7 @@ function setupSSE() {
     eventSource = createAuthorizedEventStream(sseUrl);
 
     eventSource.onopen = (connection) => {
+      window.__sseHealthy = true;
       // Reconcile only after a dropped connection or core hot-restart.
       if (!connection?.reconnected) return;
       const selectedSessionId = window.currentSessionId;
@@ -914,10 +1162,19 @@ function setupSSE() {
     };
 
     eventSource.onerror = (err) => {
+      window.__sseHealthy = false;
       console.error("[SSE Connection Error]", err);
-      statusBadge.textContent = "Offline";
-      statusBadge.className = "status-badge status-offline";
+      const message = String(err && err.message ? err.message : err || "");
+      const authMatch = message.match(/HTTP (401|403)/);
+      if (authMatch) {
+        handleAuthFailure(Number(authMatch[1]));
+      } else {
+        setConnectionStatus(false, "Offline");
+        if (statusBadge) statusBadge.title = "The event stream is disconnected; the sidepanel is retrying.";
+      }
       if (typeof window.unlockTab === "function") window.unlockTab();
+      // Retry soon; the adaptive monitor backs off again once the stream heals.
+      if (typeof scheduleStatusCheck === "function") scheduleStatusCheck(1000);
     };
   };
 
@@ -977,6 +1234,27 @@ function handleSSEEvent(data) {
         }
       }
     }
+    return;
+  }
+  if (data.type === "error") {
+    // Top-level failure frames (missing preset, rejected send, lost approval)
+    // must end the waiting state; otherwise the spinner never stops.
+    window.isWaitingForAgentStart = false;
+    hideSpinner();
+    appendMessage("system", `Error: ${data.message || data.error || "The server reported an error."}`);
+    if (typeof window.unlockTab === "function") window.unlockTab();
+    return;
+  }
+  if (data.type === "status") {
+    if (data.agentRunning === false || data.status === "aborted") {
+      window.isWaitingForAgentStart = false;
+      hideSpinner();
+      if (typeof window.unlockTab === "function") window.unlockTab();
+    }
+    return;
+  }
+  if (data.type === "subagents_update") {
+    if (typeof pollChecklistAndAgents === "function") void pollChecklistAndAgents();
     return;
   }
   if (data.type === "agent_event") {
@@ -1169,6 +1447,20 @@ function handleSSEEvent(data) {
             }
           }
 
+          // Copy the FULL result even when the preview above was truncated.
+          if (resultArea && e.toolResult && e.toolResult.result) {
+            const copyResultBtn = document.createElement("button");
+            copyResultBtn.className = "tool-copy-btn";
+            copyResultBtn.type = "button";
+            copyResultBtn.textContent = "Copy result";
+            copyResultBtn.style.cssText = "margin-top:4px;font-size:9px;padding:1px 6px;border:1px solid var(--color-vscode-dim,#3c3c3c);border-radius:2px;background:transparent;color:inherit;cursor:pointer;";
+            copyResultBtn.addEventListener("click", (evt) => {
+              evt.stopPropagation();
+              if (typeof copyToClipboard === "function") copyToClipboard(e.toolResult.result, copyResultBtn);
+            });
+            resultArea.appendChild(copyResultBtn);
+          }
+
           currentActiveToolElement = null;
         }
         break;
@@ -1205,6 +1497,11 @@ function handleSSEEvent(data) {
       case "token_usage":
         {
           const speedText = document.getElementById("meta-speed-text");
+          window.__lastTokenUsage = {
+            promptTokens: e.promptTokens || 0,
+            completionTokens: e.completionTokens || 0,
+            durationMs: e.durationMs || 0,
+          };
           if (speedText) {
             const completion = e.completionTokens || 0;
             const duration = e.durationMs ? e.durationMs / 1000 : 0;
@@ -1214,6 +1511,9 @@ function handleSSEEvent(data) {
             } else {
               speedText.textContent = `${completion} t`;
             }
+          }
+          if (window.SidepanelContext && typeof window.SidepanelContext.onTokenUsage === "function") {
+            window.SidepanelContext.onTokenUsage(window.__lastTokenUsage);
           }
         }
         break;
@@ -1246,7 +1546,15 @@ function handleSSEEvent(data) {
   // Handle Question Request — inline in chat, no modal
   else if (data.type === "question_required") {
     pendingQuestionId = data.questionId;
-    appendInlineQuestion(data.questionId, data.question, data.options, data.isMultiSelect, data.sessionId || window.currentSessionId || null);
+    appendInlineQuestion(
+      data.questionId,
+      data.question,
+      data.options,
+      data.isMultiSelect,
+      data.sessionId || window.currentSessionId || null,
+      data.inputType,
+      data.initialCheckedIndices
+    );
   }
 
   // Handle Plan Approval Required
@@ -1269,19 +1577,25 @@ function handleSSEEvent(data) {
 
 // Resolve Tool Permission
 async function resolvePermission(approval) {
+  const permissionId = pendingPermissionId;
+  const sessionId = pendingPermissionSessionId;
   try {
     const res = await fetch(`${BASE_URL}/api/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ permissionId: pendingPermissionId, approval, sessionId: pendingPermissionSessionId })
+      body: JSON.stringify({ permissionId, approval, sessionId })
     });
-    if (res.ok) {
-      permissionOverlay.classList.remove("active");
-      pendingPermissionId = null;
-      pendingPermissionSessionId = null;
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      appendMessage("system", `Approval not applied (HTTP ${res.status}): ${body.error || "the request may have expired."}`);
     }
   } catch (err) {
-    alert("Error sending approval: " + err.message);
+    appendMessage("system", "Error sending approval: " + err.message);
+  } finally {
+    // A stale permission (404/403/409) must never leave a modal that cannot close.
+    permissionOverlay.classList.remove("active");
+    pendingPermissionId = null;
+    pendingPermissionSessionId = null;
   }
 }
 
@@ -1423,6 +1737,7 @@ function stopPolling() {
 }
 
 async function pollChecklistAndAgents() {
+  if (document.hidden) return;
   let tasks = [];
   let subagents = [];
   let superagents = [];
@@ -1604,7 +1919,7 @@ function renderAgentsTree(subagents, superagents) {
     const statusKey = isCompleted ? "done" : (sa.status === "running" ? "running" : (sa.status === "error" ? "error" : "todo"));
     chip.className = `agent-chip chip-super chip-${statusKey}`;
     chip.title = `Superagent: ${sa.role} (${sa.status})`;
-    chip.innerHTML = `<span class="chip-icon">◈</span><span class="chip-text">${sa.role}</span>`;
+    chip.innerHTML = `<span class="chip-icon">◈</span><span class="chip-text">${typeof escapeHtml === "function" ? escapeHtml(String(sa.role == null ? "" : sa.role)) : String(sa.role == null ? "" : sa.role)}</span>`;
 
     if (isCompleted && sa.result) {
       chip.addEventListener("click", () => {
@@ -1621,7 +1936,7 @@ function renderAgentsTree(subagents, superagents) {
     const statusKey = isCompleted ? "done" : (sub.status === "running" ? "running" : (sub.status === "error" ? "error" : "todo"));
     chip.className = `agent-chip chip-sub chip-${statusKey}`;
     chip.title = `Subagent: ${sub.typeName} (${sub.status})`;
-    chip.innerHTML = `<span class="chip-icon">◆</span><span class="chip-text">${sub.typeName}</span>`;
+    chip.innerHTML = `<span class="chip-icon">◆</span><span class="chip-text">${typeof escapeHtml === "function" ? escapeHtml(String(sub.typeName == null ? "" : sub.typeName)) : String(sub.typeName == null ? "" : sub.typeName)}</span>`;
 
     if (isCompleted && sub.result) {
       chip.addEventListener("click", () => {
@@ -1742,16 +2057,17 @@ async function loadBrowserMacrosList() {
     macros.forEach(macro => {
       const card = document.createElement("div");
       card.className = "p-2 rounded border border-vscode-dim bg-vscode-inner flex flex-col gap-1 text-[11px]";
-      const paramList = macro.params ? Object.entries(macro.params).map(([k, v]) => `<span class="text-vscode-muted">{{${k}}}</span>: ${v}`).join(", ") : "";
+      const esc = (value) => (typeof escapeHtml === "function" ? escapeHtml(String(value == null ? "" : value)) : String(value == null ? "" : value));
+      const paramList = macro.params ? Object.entries(macro.params).map(([k, v]) => `<span class="text-vscode-muted">{{${esc(k)}}}</span>: ${esc(v)}`).join(", ") : "";
       card.innerHTML = `
         <div class="flex justify-between items-start gap-1">
           <div>
-            <span class="font-semibold text-vscode-light">${macro.name}</span>
-            <span class="ml-2 text-vscode-muted">(${macro.steps.length} steps)</span>
+            <span class="font-semibold text-vscode-light">${esc(macro.name)}</span>
+            <span class="ml-2 text-vscode-muted">(${esc(Array.isArray(macro.steps) ? macro.steps.length : 0)} steps)</span>
           </div>
-          <button class="btn-macro-delete text-vscode-muted hover:text-red-400 text-[10px] cursor-pointer border-0 bg-transparent" data-name="${macro.name}" title="Delete macro">✕</button>
+          <button class="btn-macro-delete text-vscode-muted hover:text-red-400 text-[10px] cursor-pointer border-0 bg-transparent" data-name="${esc(macro.name)}" title="Delete macro">✕</button>
         </div>
-        <div class="text-vscode-muted leading-relaxed">${macro.description || ""}</div>
+        <div class="text-vscode-muted leading-relaxed">${esc(macro.description || "")}</div>
         ${paramList ? `<div class="text-vscode-muted text-[10px]">Params: ${paramList}</div>` : ""}
       `;
       card.querySelector(".btn-macro-delete").addEventListener("click", async (e) => {
@@ -1865,6 +2181,7 @@ let lastSentUrl = null;
 let lastSentProfileName = null;
 
 function updateCurrentTabInfo() {
+  if (document.hidden) return;
   if (typeof chrome !== "undefined" && chrome.tabs) {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const titleSpan = document.getElementById("current-tab-title");

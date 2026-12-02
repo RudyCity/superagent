@@ -184,23 +184,6 @@ select:focus {
   transform: rotate(45deg);
 }
 
-/* Mode options */
-.mode-card {
-  border-radius: var(--border-radius-lg) !important;
-  box-shadow: var(--shadow-subtle);
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
-}
-
-.mode-card:hover {
-  border-color: var(--text-vscode-muted);
-  box-shadow: var(--shadow-elevation);
-}
-
-.mode-option input[type="radio"]:checked + .mode-card {
-  border-color: var(--border-vscode-bright) !important;
-  background: var(--accent-vscode-blue-light) !important;
-}
-
 /* Panels */
 .panel {
   display: none;

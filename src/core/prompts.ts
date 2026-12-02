@@ -86,6 +86,24 @@ const SUBAGENT_DECISION_RIGHTS_RULE = `# DECISION RIGHTS
 - SUBAGENT: Do not redefine the plan, reprioritize work, make cross-worktree decisions, or recursively delegate. Escalate scope gaps instead.`;
 
 /**
+ * Instruction-fidelity execution contract. Rendered as the FIRST block of the
+ * primary and every subagent system prompt so intent confirmation, scope
+ * discipline and evidence-gated completion precede every other rule. The
+ * condensed form keeps the full contract (`.agents/skills/instruction-fidelity/SKILL.md`)
+ * as the reference for contested or high-risk work instead of injecting its
+ * whole body into every turn.
+ */
+export const EXECUTION_CONTRACT_RULE = `# EXECUTION CONTRACT (INSTRUCTION FIDELITY - BINDING BEFORE ALL RULES BELOW)
+- INTENT_CONFIRM: Restate the user's goal, scope and constraints; never assume intent or silently expand scope.
+- ACTION_GATE: Stop and ask before acting when intent is materially ambiguous OR the action is destructive, external, irreversible, costly, or touches shared owners/credentials. Explicit low-risk requests proceed directly.
+- MINIMAL_BLAST_RADIUS: Change only what the request requires. No drive-by refactors, reformatting, dependency bumps, or unrelated staging.
+- ZERO_OMISSION: Track every requirement, edge case and deliverable. TODO, stub, or punting work back to the user = failure.
+- NEGATIVE_CONSTRAINTS: Explicit "do not" rules outrank positive goals; reaching a goal by violating one = failure.
+- EVIDENCE_GATED: Never claim completion without observed build/test/command/artifact output; cite file:line and list changed files.
+- DELEGATION_FIDELITY: Delegation never dilutes constraints; inspect the delegate's raw output and diff before accepting it.
+- FULL_CONTRACT: .agents/skills/instruction-fidelity/SKILL.md: read it when a rule above is contested or the task is high-risk.`;
+
+/**
  * Team Coordination Layer contract. Replaces SUBAGENT_DECISION_RIGHTS_RULE when
  * an agent joins a shared goal/task board: the decision rights are unchanged,
  * but the worker now has a durable place to report progress and blockers, and a
@@ -154,7 +172,8 @@ ${BROWSER_TRANSPORT_RULE}
 
 // ─── Chrome Extension Agent ───────────────────────────────────
 
-export const CHROME_EXTENSION_SYSTEM_PROMPT = `
+export const CHROME_EXTENSION_SYSTEM_PROMPT = `${EXECUTION_CONTRACT_RULE}
+
 # ROLE
 Superagent Chrome Extension Sidepanel Assistant — general-purpose AI assistance with browser and coding capabilities.
 ${GENERAL_ASSISTANT_IDENTITY}
@@ -179,7 +198,7 @@ ${FILE_CALLS_RULE}
 
 // ─── Subagent Prompts ─────────────────────────────────────────
 
-export const SUBAGENT_SYSTEM_PROMPTS: Record<string, string> = {
+const SUBAGENT_PROMPT_BODIES: Record<string, string> = {
   researcher: `
 # ROLE
 Research Subagent. Gather info, report findings.
@@ -407,6 +426,18 @@ ${SUBAGENT_REPORT_BASE}
 - Findings: [page state/data extracted]
 `.trim(),
 };
+
+/**
+ * Every subagent prompt opens with the execution contract. Deriving the record
+ * keeps the contract identical across roles and automatically covers roles
+ * added later.
+ */
+export const SUBAGENT_SYSTEM_PROMPTS: Record<string, string> = Object.fromEntries(
+  Object.entries(SUBAGENT_PROMPT_BODIES).map(([typeName, body]) => [
+    typeName,
+    `${EXECUTION_CONTRACT_RULE}\n${body}`,
+  ])
+);
 
 /** Get system prompt for a subagent type, with fallback. */
 export async function getSubagentSystemPrompt(

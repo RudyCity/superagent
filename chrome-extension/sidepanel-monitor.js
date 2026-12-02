@@ -1,5 +1,14 @@
 // Monitor module for Superagent Chrome Extension (File Changes, Background Processes, & Subagents)
 
+// Server- and model-controlled strings are untrusted; never inject them raw.
+function monitorEscape(value) {
+  return typeof escapeHtml === "function"
+    ? escapeHtml(String(value == null ? "" : value))
+    : String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      })[ch]);
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   const rightPanel = document.getElementById("right-side-panel");
   const toggleBtn = document.getElementById("btn-toggle-right-panel");
@@ -51,6 +60,7 @@ function getMonitorBaseUrl() {
 
 // Poll monitor data from server
 async function pollMonitorData() {
+  if (document.hidden) return;
   const rightPanel = document.getElementById("right-side-panel");
   if (!rightPanel || rightPanel.classList.contains("hidden")) return;
 
@@ -110,7 +120,11 @@ async function updateGitChanges() {
 
         const filename = c.filepath.split("/").pop().split("\\").pop();
 
-
+        item.innerHTML = `
+          <span class="px-1 py-0.5 text-[9px] rounded-[2px] font-mono font-semibold shrink-0 ${statusClass}">${monitorEscape(statusLabel)}</span>
+          <span class="font-mono text-vscode-primary overflow-hidden text-ellipsis whitespace-nowrap flex-1 text-right" title="${monitorEscape(c.filepath)}">${monitorEscape(filename)}</span>
+        `;
+        container.appendChild(item);
       });
     }
   } catch (err) {
@@ -155,8 +169,8 @@ async function updateBackgroundTasks() {
 
         item.innerHTML = `
           <div class="flex items-center justify-between gap-2">
-            <span class="font-mono text-vscode-bright font-bold overflow-hidden text-ellipsis whitespace-nowrap flex-1" title="${t.command}">${title}</span>
-            <button class="btn-kill-task px-1.5 py-0.5 text-[9px] bg-red-error/20 hover:bg-red-error text-red-error hover:text-white rounded-[2px] border border-red-error/30 cursor-pointer transition-colors duration-150" data-id="${t.id}">Kill</button>
+            <span class="font-mono text-vscode-bright font-bold overflow-hidden text-ellipsis whitespace-nowrap flex-1" title="${monitorEscape(t.command)}">${monitorEscape(title)}</span>
+            <button class="btn-kill-task px-1.5 py-0.5 text-[9px] bg-red-error/20 hover:bg-red-error text-red-error hover:text-white rounded-[2px] border border-red-error/30 cursor-pointer transition-colors duration-150" data-id="${monitorEscape(t.id)}">Kill</button>
           </div>
           <div class="flex justify-between items-center text-[9px] text-vscode-muted font-mono">
             <span>PID: ${t.id}</span>
@@ -239,11 +253,11 @@ async function updateActiveAgents() {
       item.className = "monitor-item flex flex-col gap-1 p-2 rounded-sm bg-vscode-inner border border-vscode-dim text-[11px]";
       item.innerHTML = `
         <div class="flex items-center justify-between gap-2">
-          <span class="font-bold text-vscode-bright overflow-hidden text-ellipsis whitespace-nowrap" title="${agent.role}">${agent.role}</span>
+          <span class="font-bold text-vscode-bright overflow-hidden text-ellipsis whitespace-nowrap" title="${monitorEscape(agent.role)}">${monitorEscape(agent.role)}</span>
           <span class="px-1.5 py-0.5 text-[9px] bg-vscode-blue/20 text-vscode-blue border border-vscode-blue/30 rounded-[2px] font-mono">Superagent</span>
         </div>
         <div class="flex justify-between items-center text-[9px] text-vscode-muted font-mono">
-          <span>ID: ${agent.id.slice(0, 8)}</span>
+          <span>ID: ${monitorEscape(agent.id.slice(0, 8))}</span>
           <span class="text-green-success font-semibold">Running</span>
         </div>
       `;
@@ -256,11 +270,11 @@ async function updateActiveAgents() {
       item.className = "monitor-item flex flex-col gap-1 p-2 rounded-sm bg-vscode-inner border border-vscode-dim text-[11px]";
       item.innerHTML = `
         <div class="flex items-center justify-between gap-2">
-          <span class="font-bold text-vscode-bright overflow-hidden text-ellipsis whitespace-nowrap" title="${agent.typeName}">${agent.typeName}</span>
+          <span class="font-bold text-vscode-bright overflow-hidden text-ellipsis whitespace-nowrap" title="${monitorEscape(agent.typeName)}">${monitorEscape(agent.typeName)}</span>
           <span class="px-1.5 py-0.5 text-[9px] bg-purple-500/20 text-purple-400 border border-purple-500/30 rounded-[2px] font-mono">Subagent</span>
         </div>
         <div class="flex justify-between items-center text-[9px] text-vscode-muted font-mono">
-          <span>ID: ${agent.id.slice(0, 8)}</span>
+          <span>ID: ${monitorEscape(agent.id.slice(0, 8))}</span>
           <span class="text-green-success font-semibold">Running</span>
         </div>
       `;

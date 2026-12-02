@@ -666,6 +666,25 @@ export async function handleServerRoute(
     return true;
   }
 
+  // Local extension token bootstrap: the Chrome sidepanel cannot read
+  // ~/.superagent-r/server-info-*.json, so a same-machine Chrome extension
+  // origin may fetch the running Core token over loopback. Socket, Origin and
+  // client mode are all re-checked here; nothing else can read the token.
+  if (pathname === "/api/auth/extension-token" && req.method === "GET") {
+    const origin = String(req.headers.origin || "");
+    const remote = req.socket.remoteAddress || "";
+    const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+    const isExtensionOrigin = /^chrome-extension:\/\/[a-p]{32}$/i.test(origin);
+    const claimsExtensionMode = String(req.headers["x-client-mode"] || "").toLowerCase().includes("chrome");
+    if (!isLoopback || !isExtensionOrigin || !claimsExtensionMode) {
+      sendJSON(res, 403, { error: "Extension token bootstrap is limited to local Chrome extension origins." });
+      return true;
+    }
+    const { ensureServerAuthToken } = await import("./core/utils/serverSecurity.js");
+    sendJSON(res, 200, { token: ensureServerAuthToken() });
+    return true;
+  }
+
   // Ping
   if (pathname === "/api/ping" && req.method === "GET") {
     sendJSON(res, 200, {

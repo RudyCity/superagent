@@ -39,9 +39,16 @@ function getActiveTab(callback) {
 
 // Execute browser automation control
 const browserControlTokens = new Map();
+const LOCAL_CONTROL_ID = "vision-manual";
+function isLocalBrowserControl(controlId) {
+  return controlId === LOCAL_CONTROL_ID;
+}
 async function executeBrowserControl(controlId, action, target, value, controlToken) {
-  if (typeof controlToken !== "string" || !controlToken) return;
-  browserControlTokens.set(controlId, controlToken);
+  // Panel-initiated actions (vision click, highlight, clear) carry no server
+  // token. Server-issued controls must present the exact token or they are dropped.
+  const isLocal = isLocalBrowserControl(controlId);
+  if (!isLocal && (typeof controlToken !== "string" || !controlToken)) return;
+  if (!isLocal) browserControlTokens.set(controlId, controlToken);
   getActiveTab(async function (activeTab) {
     if (!activeTab) {
       sendBrowserResult(controlId, "Error: No active tab found.", true);
@@ -699,7 +706,7 @@ async function executeBrowserControl(controlId, action, target, value, controlTo
             }
           });
           
-          executeBrowserControl(stepControlId, step.action, step.target, step.value || "");
+          executeBrowserControl(stepControlId, step.action, step.target, step.value || "", browserControlTokens.get(controlId));
         };
         
         runNextStep(0);
@@ -1543,6 +1550,8 @@ async function sendBrowserResult(controlId, result, isError) {
     callback(result, isError);
     return;
   }
+  // Local panel actions have no pending server request; posting would 404.
+  if (isLocalBrowserControl(controlId)) return;
   try {
     await fetch(`${BASE_URL}/api/browser/result`, {
       method: "POST",

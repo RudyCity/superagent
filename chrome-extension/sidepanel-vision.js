@@ -1,6 +1,17 @@
 // Vision Panel — Integrates UI-DETR-1 detection results into sidebar
 // Relies on global BASE_URL and apiToken from sidepanel.js
 
+// Detector output and error text are untrusted; escape before innerHTML.
+function visionEscape(value) {
+  return typeof escapeHtml === "function"
+    ? escapeHtml(String(value == null ? "" : value))
+    : String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      })[ch]);
+}
+
+const VISION_FIELD_LABELS = new Set(["input", "select", "checkbox", "textarea"]);
+
 function initVisionPanel() {
   const detectBtn = document.getElementById("btn-vision-detect");
   const clearBtn = document.getElementById("btn-vision-clear");
@@ -50,7 +61,9 @@ function initVisionPanel() {
 
   function getFilteredElements() {
     if (activeFilter === "all") return lastElements;
-    return lastElements.filter((el) => el.label === activeFilter || (activeFilter === "button" && el.label === "select"));
+    if (activeFilter === "field") return lastElements.filter((el) => VISION_FIELD_LABELS.has(el.label));
+    if (activeFilter === "button") return lastElements.filter((el) => el.label === "button");
+    return lastElements.filter((el) => el.label === activeFilter);
   }
 
   function applyFilterAndRender() {
@@ -100,7 +113,7 @@ function initVisionPanel() {
       applyFilterAndRender();
       if (canvasHint) canvasHint.classList.remove("hidden");
     } catch (err) {
-      elementsList.innerHTML = `<div class="p-2.5 text-[11px] text-red-error-light bg-red-error/10 border border-red-error/20 rounded-sm">Error: ${err.message}</div>`;
+      elementsList.innerHTML = `<div class="p-2.5 text-[11px] text-red-error-light bg-red-error/10 border border-red-error/20 rounded-sm">Error: ${visionEscape(err && err.message ? err.message : err)}</div>`;
     } finally {
       detectBtn.disabled = false;
       detectBtn.textContent = "Detect";
@@ -205,9 +218,9 @@ function initVisionPanel() {
       const labelContainer = document.createElement("div");
       labelContainer.className = "flex items-center gap-1.5 overflow-hidden";
       labelContainer.innerHTML = `
-        <span class="px-1 py-0.2 bg-vscode-sidebar text-[9px] font-mono font-bold rounded-xs shrink-0 text-vscode-muted">[${eid}]</span>
+        <span class="px-1 py-0.2 bg-vscode-sidebar text-[9px] font-mono font-bold rounded-xs shrink-0 text-vscode-muted">[${visionEscape(eid)}]</span>
         <span class="w-2 h-2 rounded-full shrink-0" style="background:${color};"></span>
-        <span class="text-[11px] font-semibold text-vscode-light capitalize truncate">${el.label}</span>
+        <span class="text-[11px] font-semibold text-vscode-light capitalize truncate">${visionEscape(el.label)}</span>
       `;
 
       const actionsContainer = document.createElement("div");

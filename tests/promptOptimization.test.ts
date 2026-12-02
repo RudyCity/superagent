@@ -9,7 +9,11 @@ import { SUBAGENT_SYSTEM_PROMPTS } from "../src/core/prompts.js";
 
 // Current prompt-size ceilings, refreshed from the rendered prompts.
 // Keep tight headroom so unrelated prompt growth remains visible.
-const baselines = { base: 14250, researcher: 6500, coder: 13200 };
+// base: raised for the instruction-fidelity execution contract, which is
+// prepended as the first block of the primary system prompt.
+// researcher/coder: raised because subagent prompts now open with the same
+// contract block.
+const baselines = { base: 15500, researcher: 6700, coder: 14400 };
 const prompts = {
   base: getSystemPrompt(),
   researcher: SUBAGENT_SYSTEM_PROMPTS.researcher,

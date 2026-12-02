@@ -717,11 +717,28 @@ export function wrapChatLineToLines({
   switch (line.type) {
     case "user": {
       const content = line.content.replace(/^❯ /, "");
+      // One margin row above the access-point header. Without it the header sat
+      // on the row directly under the previous block's separator, so two
+      // messages read as one paragraph. The trailing separator below is the
+      // matching gap, which keeps the block symmetrical in both timeline modes.
+      const leadingMarginNode = (
+        <Box flexDirection="row">
+          <Text color="gray" dimColor>{marginSpaces}</Text>
+        </Box>
+      );
+      result.push({ node: leadingMarginNode, lineIndex, type: "user" });
+
+      // The label is a sibling of the dimmed chrome instead of a child of it:
+      // nesting it inside the gray/dim Text inherited dimColor, which rendered
+      // the label as muted cyan no matter which color the inner Text asked for.
       const headerNode = (
         <Box flexDirection="row">
           <Text color="gray" dimColor>
-            {hideTimeline ? "  [ " : `${isFirst ? "┌" : "├"}─── [ `}<Text bold color="cyan">👤 ACCESS_POINT: USER</Text> ]{lineIndex !== undefined ? <Text dimColor> [#{lineIndex}]</Text> : null}
+            {hideTimeline ? "  [ " : `${isFirst ? "┌" : "├"}─── [ `}
           </Text>
+          <Text bold color="cyanBright">👤 ACCESS_POINT: USER</Text>
+          <Text color="gray" dimColor> ]</Text>
+          {lineIndex !== undefined ? <Text color="gray" dimColor> [#{lineIndex}]</Text> : null}
         </Box>
       );
       result.push({ node: headerNode, lineIndex, type: "user", isHeader: true });

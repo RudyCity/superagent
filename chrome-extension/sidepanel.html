@@ -7,9 +7,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="sidepanel.css">
+  <link rel="stylesheet" href="ui-refresh.css">
 </head>
 <body class="font-sans antialiased bg-vscode-editor text-vscode-primary h-screen flex flex-col overflow-hidden">
-  <header class="bg-vscode-activitybar border-b border-vscode-dim px-4 py-2 flex items-center justify-between z-10 shrink-0">
+  <header id="app-header" class="hidden bg-vscode-activitybar border-b border-vscode-dim px-4 py-2 flex items-center justify-between z-10 shrink-0">
     <div class="logo-container flex items-center">
       <h1 class="text-[12px] font-semibold tracking-wide text-white">Super Agent R</h1>
     </div>
@@ -22,11 +23,11 @@
       </div>
       <div class="flex items-center gap-1 text-[11px]">
         <span class="info-label text-vscode-muted">Preset:</span>
-        <select id="quick-preset-select" class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-1 py-0.5 font-mono text-[10px] outline-none max-w-[100px] hover:border-vscode-bright cursor-pointer" title="Quick Preset Selector"></select>
+        <select id="quick-preset-select" data-rui-select class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-1 py-0.5 font-mono text-[10px] outline-none max-w-[100px] hover:border-vscode-bright cursor-pointer" title="Quick Preset Selector"></select>
       </div>
       <div class="flex items-center gap-1 text-[11px]">
         <span class="info-label text-vscode-muted">Workspace:</span>
-        <select id="quick-workspace-select" class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-1.5 py-0.5 font-mono text-[10px] outline-none max-w-[130px] truncate hover:border-vscode-bright cursor-pointer" title="Select Active Workspace">
+        <select id="quick-workspace-select" data-rui-select class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-1.5 py-0.5 font-mono text-[10px] outline-none max-w-[130px] truncate hover:border-vscode-bright cursor-pointer" title="Select Active Workspace">
           <option value="">(Loading...)</option>
         </select>
         <button id="btn-header-add-workspace" class="bg-vscode-inner border border-vscode-dim hover:bg-vscode-hover text-vscode-light rounded-sm px-1.5 py-0.5 text-[11px] leading-none cursor-pointer" title="Add New Workspace">+</button>
@@ -42,46 +43,29 @@
   </header>
 
   <main class="flex-1 relative overflow-hidden">
-    <!-- Setup Screen -->
-    <section id="setup-screen" class="panel active bg-vscode-sidebar w-full p-5 flex flex-col gap-4 overflow-y-auto h-full">
-      <div class="section-header">
-        <h2 class="text-[12px] font-semibold uppercase text-vscode-muted tracking-wider mb-1">INITIALIZE ENGINE</h2>
+    <!-- Connection panel: only visible when the core is unreachable or the token is rejected -->
+    <section id="setup-screen" class="panel active bg-vscode-sidebar w-full p-4 flex flex-col gap-3 overflow-y-auto h-full justify-center">
+      <div class="flex flex-col gap-1">
+        <h2 class="text-[12px] font-semibold uppercase text-vscode-muted tracking-wider">Connecting to Superagent Core</h2>
+        <p id="connection-hint" class="text-[11px] text-vscode-muted leading-snug">Probing localhost:7888. The panel opens straight into chat once the core answers.</p>
       </div>
 
-      <div class="form-group flex flex-col gap-1.5">
+      <div id="token-panel" class="hidden flex flex-col gap-1.5">
         <label for="api-token" class="text-[11px] font-semibold text-vscode-primary">Engine API Token</label>
-        <input type="password" id="api-token" placeholder="Optional connection security token" class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright">
+        <input type="password" id="api-token" placeholder="Only needed when the core enforces a token" class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] outline-none h-[30px] focus:border-vscode-bright">
         <label class="flex items-center gap-2 text-[11px] text-vscode-muted leading-tight">
           <input type="checkbox" id="remember-token" class="accent-vscode-bright">
           Remember token on this device
         </label>
-        <span class="input-hint text-[11px] text-vscode-muted leading-tight">The authentication token if required by the local Superagent server.</span>
+        <button id="btn-init" class="btn btn-primary w-full font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center bg-vscode-blue text-white hover:bg-vscode-blue-hover h-[30px]">CONNECT</button>
       </div>
 
-      <div class="form-group flex flex-col gap-1.5">
-        <label class="text-[11px] font-semibold text-vscode-primary">Orchestration Mode</label>
-        <div class="mode-selector flex gap-2.5">
-          <label class="mode-option flex-1 cursor-pointer">
-            <input type="radio" name="agent-mode" value="single" checked class="hidden">
-            <div class="mode-card bg-vscode-inner border border-vscode-dim rounded-sm p-2.5 h-full transition-all duration-200 flex flex-col gap-1">
-              <h3 class="text-[12px] font-semibold text-vscode-light">Single Mode</h3>
-              <p class="text-[11px] text-vscode-muted leading-tight">Direct single agent execution, ideal for high-throughput cognitive scale-up and atomic operations.</p>
-            </div>
-          </label>
-        </div>
-      </div>
+      <button id="btn-retry-connect" class="btn btn-secondary w-full font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[30px]">RETRY CONNECTION</button>
+      <button id="btn-toggle-token" class="hidden bg-transparent border-0 text-[10px] text-vscode-muted hover:text-vscode-light underline cursor-pointer">Enter token manually</button>
 
-      <div class="form-group checkbox-group flex flex-col gap-1.5">
-        <label class="checkbox-container flex items-center gap-1.5 text-[12px] text-vscode-primary cursor-pointer">
-          <input type="checkbox" id="resume-session" checked class="hidden">
-          <span class="checkmark w-3.5 h-3.5 border border-vscode-dim rounded-sm inline-block relative bg-vscode-inner"></span>
-          Resume last active session history
-        </label>
-      </div>
-
-
-
-      <button id="btn-init" class="btn btn-primary w-full mt-1.5 font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors duration-150 bg-vscode-blue text-white hover:bg-vscode-blue-hover h-[30px]">LAUNCH SESSION</button>
+      <!-- Hidden compatibility inputs: sessions resume automatically in single mode. -->
+      <input type="checkbox" id="resume-session" checked class="hidden">
+      <input type="radio" name="agent-mode" value="single" checked class="hidden">
     </section>
 
 
@@ -324,7 +308,8 @@
 
                   <div class="toolbar-right flex items-center gap-2">
                     <div class="flex items-center gap-1.5 text-[9.5px] font-mono text-vscode-muted select-none">
-                      <select id="input-preset-select" class="bg-vscode-editor/60 border-0 rounded-md px-2 py-0.5 outline-none text-vscode-muted hover:text-vscode-light font-medium cursor-pointer font-mono text-[9px] max-w-[100px] truncate" title="Change active preset"></select>
+                      <select id="input-preset-select" data-rui-select class="bg-vscode-editor/60 border-0 rounded-md px-2 py-0.5 outline-none text-vscode-muted hover:text-vscode-light font-medium cursor-pointer font-mono text-[9px] max-w-[100px] truncate" title="Change active preset"></select>
+                      <button id="context-meter" class="bg-vscode-editor/60 border-0 rounded-md px-1.5 py-0.5 outline-none text-vscode-muted hover:text-vscode-light font-medium cursor-pointer font-mono text-[9px] whitespace-nowrap" title="Prompt tokens used. Click to compact history.">ctx --</button>
                       <span id="meta-model-name" class="hidden"></span>
                       <span id="meta-speed-text" class="text-green-success font-semibold px-1.5 py-0.5 rounded-md bg-green-success/10 border-0">0.0 t/s</span>
                     </div>
@@ -453,7 +438,7 @@
     </div>
   </div>
   <!-- Agent Job Summary overlay -->
-  <div id="summary-overlay" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
+  <div id="summary-overlay" data-dismissable="true" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
     <div class="modal bg-vscode-sidebar border border-vscode-bright rounded-sm shadow-2xl w-full max-w-[320px] flex flex-col">
       <div class="modal-header p-2.5 border-b border-vscode-dim flex justify-between items-center">
         <h3 id="summary-title" class="text-[11.5px] font-semibold text-vscode-light uppercase">Agent Job Summary</h3>
@@ -472,7 +457,7 @@
   </div>
 
   <!-- Settings overlay -->
-  <div id="settings-overlay" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
+  <div id="settings-overlay" data-dismissable="true" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
     <div class="modal bg-vscode-sidebar border border-vscode-bright rounded-sm shadow-2xl w-full max-w-[320px] flex flex-col">
       <div class="modal-header p-2.5 border-b border-vscode-dim flex justify-between items-center">
         <h3 class="text-[11.5px] font-semibold text-vscode-light uppercase">⚙️ Settings & Presets</h3>
@@ -481,8 +466,31 @@
       <div class="modal-body p-3 flex flex-col gap-2.5 max-h-[300px] overflow-y-auto">
         <div class="form-group flex flex-col gap-1.5">
           <label for="model-preset" class="text-[11px] font-semibold text-vscode-primary">Active Model Preset</label>
-          <select id="model-preset" class="form-select bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright"></select>
+          <select id="model-preset" data-rui-select class="form-select bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright"></select>
           <span class="input-hint text-[11px] text-vscode-muted leading-tight">Select the active model configuration preset.</span>
+        </div>
+
+        <div class="form-group flex flex-col gap-1.5 border-t border-vscode-dim pt-2.5">
+          <label class="text-[11px] font-semibold text-vscode-primary">Model Catalogue</label>
+          <select id="model-provider-select" data-rui-select class="form-select bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2 py-1 font-mono text-[11px] outline-none h-[28px] focus:border-vscode-bright" title="Provider profile"></select>
+          <select id="model-catalog-select" data-rui-select class="form-select bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2 py-1 font-mono text-[11px] outline-none h-[28px] focus:border-vscode-bright" title="Available models"></select>
+          <span id="model-catalog-status" class="input-hint text-[11px] text-vscode-muted leading-tight">Open settings to load models.</span>
+          <div class="flex items-center gap-1.5">
+            <button id="btn-refresh-models" class="btn btn-secondary font-sans font-medium text-[11px] px-2 py-1 border rounded-sm cursor-pointer bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[28px]">Refresh</button>
+            <button id="btn-apply-preset" class="btn btn-secondary font-sans font-medium text-[11px] px-2 py-1 border rounded-sm cursor-pointer bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[28px]">Apply Preset</button>
+          </div>
+          <input type="text" id="new-preset-name" placeholder="New preset name" class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] outline-none h-[30px] focus:border-vscode-bright">
+          <button id="btn-create-preset" class="btn btn-primary font-sans font-medium text-[11px] px-2 py-1 border border-transparent rounded-sm cursor-pointer bg-vscode-blue text-white hover:bg-vscode-blue-hover h-[28px]">Save Model as Preset</button>
+        </div>
+
+        <div class="form-group flex flex-col gap-1.5 border-t border-vscode-dim pt-2.5">
+          <label class="text-[11px] font-semibold text-vscode-primary">Context Budget</label>
+          <div class="flex items-center gap-1.5">
+            <button id="btn-context-compact" class="btn btn-secondary font-sans font-medium text-[11px] px-2 py-1 border rounded-sm cursor-pointer bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[28px]">Compact History</button>
+            <button id="btn-refresh-compaction" class="btn btn-secondary font-sans font-medium text-[11px] px-2 py-1 border rounded-sm cursor-pointer bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[28px]">Refresh Log</button>
+          </div>
+          <div id="compaction-history-list" class="flex flex-col gap-1 max-h-[110px] overflow-y-auto"></div>
+          <span class="input-hint text-[11px] text-vscode-muted leading-tight">Compaction summarises older turns when the context window fills up.</span>
         </div>
 
         <div class="form-group checkbox-group flex flex-col gap-1.5">
@@ -495,7 +503,7 @@
 
         <div class="form-group flex flex-col gap-1.5">
           <label for="setting-concurrency" class="text-[11px] font-semibold text-vscode-primary">Concurrency Limit</label>
-          <select id="setting-concurrency" class="form-select bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright">
+          <select id="setting-concurrency" data-rui-select class="form-select bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright">
             <option value="0">Disabled (0) - Run tasks concurrently</option>
             <option value="1">Enabled (1) - Run tasks sequentially</option>
           </select>
@@ -540,7 +548,7 @@
   </div>
 
   <!-- Add Workspace Modal overlay -->
-  <div id="add-workspace-overlay" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
+  <div id="add-workspace-overlay" data-dismissable="true" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
     <div class="modal bg-vscode-sidebar border border-vscode-bright rounded-sm shadow-2xl w-full max-w-[320px] flex flex-col">
       <div class="modal-header p-2.5 border-b border-vscode-dim flex justify-between items-center">
         <h3 class="text-[11.5px] font-semibold text-vscode-light uppercase">Add Workspace</h3>
@@ -563,7 +571,7 @@
   </div>
 
   <!-- Tag Details Edit Modal -->
-  <div id="tag-details-overlay" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
+  <div id="tag-details-overlay" data-dismissable="true" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
     <div class="modal bg-vscode-sidebar border border-vscode-bright rounded-sm shadow-2xl w-full max-w-[320px] flex flex-col">
       <div class="modal-header p-2.5 border-b border-vscode-dim flex justify-between items-center">
         <h3 id="tag-modal-title" class="text-[11.5px] font-semibold text-vscode-light uppercase">Tag Details</h3>
@@ -596,6 +604,10 @@
   <script src="sidepanel-sse.js"></script>
   <script src="sidepanel.js"></script>
   <script src="sidepanel-markdown.js"></script>
+  <script src="sidepanel-context.js"></script>
+  <script src="sidepanel-config.js"></script>
+  <script src="sidepanel-select.js"></script>
+  <script src="sidepanel-toast.js"></script>
   <script src="sidepanel-workspaces.js"></script>
   <script src="sidepanel-browser.js"></script>
   <script src="sidepanel-monitor.js"></script>

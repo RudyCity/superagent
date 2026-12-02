@@ -1,5 +1,45 @@
 // UI Helpers and DOM rendering functions for Superagent Chrome Extension
 
+// Copy text to the clipboard. The async Clipboard API needs a focused document
+// and a user gesture, so a hidden-textarea fallback keeps copy working in the
+// sidepanel's sandboxed context.
+async function copyToClipboard(text, button) {
+  const value = String(text == null ? "" : text);
+  if (!value) return false;
+  const showCopied = (label) => {
+    if (!button) return;
+    const previous = button.textContent;
+    button.textContent = label || "Copied";
+    setTimeout(() => { button.textContent = previous; }, 1200);
+  };
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(value);
+      showCopied();
+      if (typeof window.showToast === "function") {
+        window.showToast("Copied to clipboard", { kind: "success", timeoutMs: 2000 });
+      }
+      return true;
+    }
+  } catch (_) {
+    // Fall through to the textarea path.
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = value;
+    area.setAttribute("readonly", "");
+    area.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none;";
+    document.body.appendChild(area);
+    area.select();
+    const copied = document.execCommand("copy");
+    area.remove();
+    if (copied) showCopied();
+    return copied;
+  } catch (_) {
+    return false;
+  }
+}
+
 // Escape HTML utility
 function escapeHtml(str) {
   if (!str) return "";
@@ -387,7 +427,7 @@ function buildResultSuffix(toolCall, toolResult) {
 }
 
 // Append inline question bubble directly into chat
-function appendInlineQuestion(questionId, question, options, isMultiSelect, sessionId) {
+function appendInlineQuestion(questionId, question, options, isMultiSelect, sessionId, inputType, initialCheckedIndices) {
   hideSpinner();
   currentIsMultiSelect = !!isMultiSelect;
   currentQuestionIsArray = Array.isArray(question);
@@ -449,16 +489,37 @@ function appendInlineQuestion(questionId, question, options, isMultiSelect, sess
   customLabel.textContent = "Write-in response:";
   customLabel.className = "inline-question-custom-label";
   const customInput = document.createElement("input");
-  customInput.type = "text";
+  customInput.type = inputType === "password" ? "password" : "text";
   customInput.className = "inline-question-input";
-  customInput.placeholder = "Type your response...";
+  customInput.placeholder = inputType === "password" ? "Enter the secret value..." : "Type your response...";
+  const promptType = inputType === "password" ? "password" : (inputType === "text" ? "text" : "select");
+  msgDiv.dataset.inputType = promptType;
+  if (promptType === "password") {
+    customInput.autocomplete = "off";
+    customLabel.textContent = "Secret value (hidden):";
+  }
   customWrap.appendChild(customLabel);
   customWrap.appendChild(customInput);
   body.appendChild(customWrap);
 
-  // Show custom input for freeform (no options)
-  if ((!options || options.length === 0) && !currentQuestionIsArray) {
+  // Show custom input for freeform (no options) and for text/password prompts.
+  if (((!options || options.length === 0) && !currentQuestionIsArray) || promptType !== "select") {
     customWrap.classList.remove("hidden");
+  }
+
+  // Server-provided defaults (single-question prompts only; per-group indices
+  // for multi-item questions are not part of the wire contract).
+  if (!currentQuestionIsArray && Array.isArray(initialCheckedIndices) && initialCheckedIndices.length > 0) {
+    const optionButtons = Array.from(optsCon.querySelectorAll(".inline-option-btn"));
+    const multi = !!isMultiSelect;
+    const chosen = initialCheckedIndices
+      .map((idx) => optionButtons[idx])
+      .filter((btn) => btn && btn.dataset.value !== "Custom...");
+    chosen.slice(0, multi ? chosen.length : 1).forEach((btn) => {
+      btn.classList.add("selected");
+      const bullet = btn.querySelector(".inline-option-check, .inline-option-radio");
+      if (bullet) bullet.textContent = multi ? "✓" : "●";
+    });
   }
 
   // Wire up Custom... option visibility
@@ -571,9 +632,16 @@ async function submitInlineAnswer(msgDiv, questionId, customInput) {
       body.appendChild(doneEl);
       msgDiv.classList.add("msg-question-answered");
       pendingQuestionId = null;
+      return true;
     }
+    const failure = await res.json().catch(() => ({}));
+    // A 404/403/409 means the server already moved on; keep the bubble usable
+    // but say so instead of appearing to succeed.
+    appendMessage("system", `Answer not applied (HTTP ${res.status}): ${failure.error || "the question may have expired."}`);
+    return false;
   } catch (err) {
-    alert("Error submitting answer: " + err.message);
+    appendMessage("system", "Error submitting answer: " + err.message);
+    return false;
   }
 }
 
@@ -589,6 +657,26 @@ function appendMessage(role, text) {
   const header = document.createElement("div");
   header.className = "msg-header";
   header.textContent = role === "user" ? "USER" : (role === "system" ? "SYSTEM" : "SUPERAGENT");
+
+  // Copy affordance: clipboard API with a hidden-textarea fallback.
+  if (role !== "user") {
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "msg-copy-btn";
+    copyBtn.type = "button";
+    copyBtn.textContent = "Copy";
+    copyBtn.title = "Copy this message";
+    copyBtn.style.cssText = "margin-left:auto;font-size:9px;padding:1px 6px;border:1px solid var(--color-vscode-dim,#3c3c3c);border-radius:2px;background:transparent;color:inherit;cursor:pointer;";
+    copyBtn.addEventListener("click", (evt) => {
+      evt.stopPropagation();
+      const span = msgDiv.querySelector(".msg-content-text");
+      const value = msgDiv.dataset.rawMarkdown || (span ? span.textContent : "");
+      copyToClipboard(value, copyBtn);
+    });
+    header.style.display = "flex";
+    header.style.alignItems = "center";
+    header.style.gap = "6px";
+    header.appendChild(copyBtn);
+  }
 
   const content = document.createElement("div");
   content.className = "msg-content";

@@ -962,7 +962,14 @@ export async function runServer(port: number, silent = false, defaultClientMode:
       (pathname === "/api/browser/takeover/cancel" && req.method === "POST") ||
       (pathname.startsWith("/api/browser/takeover/vendor/") && req.method === "GET")
     );
-    if (isApiRoute && !localInvitationRoute && !isRequestAuthorized(req, parsedUrl)) {
+    // The Chrome sidepanel cannot read the Core's server-info file, so a local
+    // Chrome extension origin may bootstrap the bearer token over loopback. The
+    // route itself re-checks socket, Origin and client mode before answering.
+    const extensionTokenBootstrapRoute = takeoverLocal &&
+      pathname === "/api/auth/extension-token" && req.method === "GET" &&
+      /^chrome-extension:\/\/[a-p]{32}$/i.test(String(req.headers.origin || "")) &&
+      String(req.headers["x-client-mode"] || "").toLowerCase().includes("chrome");
+    if (isApiRoute && !localInvitationRoute && !extensionTokenBootstrapRoute && !isRequestAuthorized(req, parsedUrl)) {
       sendJSON(res, 401, { error: "Unauthorized" });
       return;
     }

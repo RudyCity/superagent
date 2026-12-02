@@ -31,6 +31,14 @@ function sanitizeHref(rawHref) {
 function formatMarkdown(text) {
   if (!text) return "";
 
+  // Tool log lines are model output: escape captured values before building HTML.
+  const mdEscape = (value) => String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
   const lines = text.split("\n");
   const formattedLines = lines.map(line => {
     const trimmed = line.trim();
@@ -49,8 +57,8 @@ function formatMarkdown(text) {
       const removed = editMatch[4];
       return `<div class="log-row log-edit">
         <span class="log-prefix">Edited</span>
-        <span class="badge badge-filetype badge-${type.toLowerCase().replace(/[^a-z0-9]/g, '')}">${type}</span>
-        <span class="log-filename">${file}</span>
+        <span class="badge badge-filetype badge-${type.toLowerCase().replace(/[^a-z0-9]/g, '')}">${mdEscape(type)}</span>
+        <span class="log-filename">${mdEscape(file)}</span>
         <span class="log-stat log-stat-added">+${added}</span>
         <span class="log-stat log-stat-removed">-${removed}</span>
       </div>`;
@@ -70,7 +78,7 @@ function formatMarkdown(text) {
       const command = runMatch[1].trim();
       return `<div class="log-row log-run">
         <span class="log-prefix">Ran</span>
-        <code class="log-command">${command}</code>
+        <code class="log-command">${mdEscape(command)}</code>
         <span class="log-chevron">&gt;</span>
       </div>`;
     }
@@ -92,7 +100,7 @@ function formatMarkdown(text) {
     if (workedMatch) {
       const duration = workedMatch[1];
       return `<div class="log-row log-worked">
-        <span class="log-worked-text">Worked for ${duration}</span>
+        <span class="log-worked-text">Worked for ${mdEscape(duration)}</span>
         <span class="log-chevron">▼</span>
       </div>`;
     }

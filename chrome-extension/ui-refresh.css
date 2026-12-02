@@ -1,0 +1,833 @@
+/*
+ * r-ui v3.5.0 refinement layer for the Superagent sidepanel.
+ *
+ * Loaded AFTER the generated sidepanel.css so it can retune the existing
+ * Material/VSCode token system WITHOUT renaming anything. Rules follow the
+ * r-ui doctrine:
+ *   - Project tokens are reused; no --r-ui-* namespace is forced (skill §11).
+ *   - One 1px uniform perimeter, no thick asymmetric left borders (Law 11).
+ *   - Buttons use fixed height tiers with optical baseline alignment (Law 12).
+ *   - Focus uses the WCAG 2.2 double ring (§16.1).
+ *   - Motion uses one spring curve and a 0.975 press (Law 5 / §15).
+ *   - Numbers are tabular so live telemetry does not jitter (§12.5).
+ */
+
+:root {
+  /* Registered accent, exposed as an rgb triple so tints stay derived. */
+  --ui-accent-rgb: 168, 199, 250;
+
+  --ui-surface-canvas: var(--bg-vscode-editor);
+  --ui-surface-panel: var(--bg-vscode-sidebar);
+  --ui-surface-raised: var(--bg-vscode-inner);
+  --ui-hairline: var(--border-vscode-dim);
+  --ui-hairline-strong: var(--border-vscode-bright);
+  --ui-text-primary: var(--text-vscode-primary);
+  --ui-text-secondary: var(--text-vscode-muted);
+  --ui-accent: var(--accent-vscode-blue);
+
+  --ui-radius-xs: 3px;
+  --ui-radius-sm: 4px;
+  --ui-radius-md: 6px;
+  --ui-radius-lg: 8px;
+
+  --ui-ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --ui-duration-instant: 160ms;
+  --ui-duration-normal: 220ms;
+
+  --ui-elevation-1: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --ui-elevation-2: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.32);
+}
+
+/* ── Focus: WCAG 2.2 double ring, never a naked outline:none ─────────────── */
+:where(button, a, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--ui-accent) !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 4px var(--ui-surface-canvas) !important;
+  border-radius: var(--ui-radius-sm);
+}
+
+::selection {
+  background: rgba(var(--ui-accent-rgb), 0.28);
+  color: var(--ui-text-primary);
+}
+
+/* ── Shell: compact 44px header, 1px hairlines only ─────────────────────── */
+#app-header {
+  height: 44px;
+  padding: 0 12px;
+  gap: 12px;
+  background: var(--ui-surface-panel);
+  border-bottom: 1px solid var(--ui-hairline);
+}
+
+#app-header h1 {
+  font-size: 12px;
+  letter-spacing: -0.01em;
+  color: var(--ui-text-primary);
+}
+
+.header-selectors {
+  gap: 12px;
+}
+
+.header-selectors .info-label {
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-size: 10px;
+  color: var(--ui-text-secondary);
+}
+
+#active-mode-text {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ui-text-primary);
+}
+
+#btn-header-add-workspace {
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-sm);
+  background: transparent;
+  color: var(--ui-text-secondary);
+}
+
+#btn-header-add-workspace:hover {
+  color: var(--ui-text-primary);
+  border-color: var(--ui-hairline-strong);
+}
+
+/* Status pill: colour is not the only channel; the dot carries the state. */
+#connection-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-hairline);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+#connection-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.9;
+}
+
+#connection-status.status-online {
+  color: var(--color-green-success);
+  border-color: rgba(196, 238, 208, 0.28);
+  background: rgba(196, 238, 208, 0.1);
+}
+
+#connection-status.status-running {
+  color: var(--ui-accent);
+  border-color: rgba(var(--ui-accent-rgb), 0.32);
+  background: rgba(var(--ui-accent-rgb), 0.1);
+}
+
+#connection-status.status-running::before {
+  animation: ruiPulse 1.8s var(--ui-ease-spring) infinite;
+}
+
+#connection-status.status-offline {
+  color: var(--color-red-error);
+  border-color: rgba(242, 139, 130, 0.28);
+  background: rgba(242, 139, 130, 0.1);
+}
+
+@keyframes ruiPulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+
+/* Header icon buttons: one tier, equal optical size (Law 12). */
+#btn-toggle-right-panel,
+#btn-header-settings {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-md);
+  background: transparent;
+  color: var(--ui-text-secondary);
+  transition: background var(--ui-duration-instant) var(--ui-ease-spring),
+    color var(--ui-duration-instant) var(--ui-ease-spring);
+}
+
+#btn-toggle-right-panel:hover,
+#btn-header-settings:hover {
+  background: var(--ui-surface-raised);
+  color: var(--ui-text-primary);
+}
+
+#btn-toggle-right-panel.active {
+  color: var(--ui-accent);
+  background: rgba(var(--ui-accent-rgb), 0.12);
+  border-color: rgba(var(--ui-accent-rgb), 0.28);
+}
+
+/* ── Connection panel: one calm centred column ──────────────────────────── */
+#setup-screen {
+  padding: 24px;
+  gap: 16px;
+  justify-content: center;
+  background: var(--ui-surface-canvas);
+}
+
+#setup-screen h2 {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: var(--ui-text-secondary);
+}
+
+#connection-hint {
+  max-width: 42ch;
+  margin-inline: auto;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ui-text-secondary);
+}
+
+#token-panel {
+  width: 100%;
+  max-width: 320px;
+  margin-inline: auto;
+  padding: 12px;
+  gap: 8px;
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-surface-panel);
+}
+
+#api-token {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface-canvas);
+  color: var(--ui-text-primary);
+  font-size: 12px;
+}
+
+#api-token:focus {
+  border-color: rgba(var(--ui-accent-rgb), 0.5);
+  box-shadow: 0 0 0 1px rgba(var(--ui-accent-rgb), 0.35);
+}
+
+#btn-init,
+#btn-retry-connect {
+  width: 100%;
+  max-width: 320px;
+  margin-inline: auto;
+  height: 30px;
+  border-radius: var(--ui-radius-md);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+#btn-init {
+  background: var(--ui-accent);
+  color: var(--ui-surface-canvas);
+}
+
+#btn-init:hover {
+  background: var(--accent-vscode-blue-hover);
+}
+
+#btn-retry-connect {
+  background: transparent;
+  border: 1px solid var(--ui-hairline);
+  color: var(--ui-text-secondary);
+}
+
+#btn-retry-connect:hover {
+  border-color: var(--ui-hairline-strong);
+  color: var(--ui-text-primary);
+}
+
+/* ── Chat canvas ────────────────────────────────────────────────────────── */
+#chat-messages {
+  gap: 8px;
+  padding: 12px;
+}
+
+.msg {
+  padding: 10px 12px;
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-surface-panel);
+}
+
+.msg-user {
+  background: var(--ui-surface-raised);
+  border-color: rgba(var(--ui-accent-rgb), 0.22);
+}
+
+.msg-agent {
+  border-color: var(--ui-hairline);
+}
+
+.msg-system {
+  padding: 6px 10px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--ui-text-secondary);
+  font-size: 11px;
+}
+
+.msg-header {
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ui-text-secondary);
+}
+
+.msg-content {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ui-text-primary);
+}
+
+.msg-content code,
+.tool-result-area,
+.tool-args {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.msg-copy-btn {
+  border-radius: var(--ui-radius-xs) !important;
+  transition: color var(--ui-duration-instant) var(--ui-ease-spring),
+    border-color var(--ui-duration-instant) var(--ui-ease-spring);
+}
+
+.msg-copy-btn:hover {
+  color: var(--ui-accent) !important;
+  border-color: rgba(var(--ui-accent-rgb), 0.4) !important;
+}
+
+/* Reasoning: quieter, collapsible, no card inside a card. */
+.reasoning-block {
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface-canvas);
+  color: var(--ui-text-secondary);
+}
+
+/* Tool rows: hairline pill, state carried by an icon + text (§13.4). */
+.tool-block {
+  margin-top: 8px;
+}
+
+.tool-row {
+  padding: 6px 8px;
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface-canvas);
+  transition: border-color var(--ui-duration-instant) var(--ui-ease-spring),
+    background var(--ui-duration-instant) var(--ui-ease-spring);
+}
+
+.tool-row:hover {
+  border-color: var(--ui-hairline-strong);
+  background: var(--ui-surface-raised);
+}
+
+.tool-row-name {
+  font-size: 11px;
+  letter-spacing: -0.01em;
+}
+
+.tool-row-args,
+.tool-row-suffix {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-row-status {
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-expand {
+  padding: 8px;
+  border: 1px solid var(--ui-hairline);
+  border-top: 0;
+  border-radius: 0 0 var(--ui-radius-md) var(--ui-radius-md);
+  background: var(--ui-surface-panel);
+}
+
+.tool-copy-btn {
+  border-radius: var(--ui-radius-xs) !important;
+  transition: color var(--ui-duration-instant) var(--ui-ease-spring);
+}
+
+.tool-copy-btn:hover {
+  color: var(--ui-accent) !important;
+}
+
+/* ── Composer: floating dock, one perimeter, calm focus ─────────────────── */
+.input-box-wrapper {
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-surface-panel);
+  box-shadow: var(--ui-elevation-1);
+  transition: border-color var(--ui-duration-normal) var(--ui-ease-spring),
+    box-shadow var(--ui-duration-normal) var(--ui-ease-spring);
+}
+
+.input-box-wrapper:focus-within {
+  border-color: rgba(var(--ui-accent-rgb), 0.5);
+  box-shadow: 0 0 0 1px rgba(var(--ui-accent-rgb), 0.28), var(--ui-elevation-1);
+}
+
+#chat-input {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ui-text-primary);
+}
+
+#chat-input::placeholder {
+  color: var(--ui-text-secondary);
+  opacity: 0.7;
+}
+
+.input-toolbar {
+  padding: 4px 6px 6px;
+}
+
+#btn-send {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-accent);
+  color: var(--ui-surface-canvas);
+  box-shadow: none;
+}
+
+#btn-send:hover {
+  background: var(--accent-vscode-blue-hover);
+}
+
+#btn-send:active,
+.btn:active {
+  transform: scale(0.975);
+}
+
+#btn-send[data-state="stop"] {
+  background: var(--color-red-error);
+  color: var(--ui-surface-canvas);
+}
+
+#context-meter,
+#meta-speed-text,
+#input-preset-select {
+  font-size: 9.5px;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+#context-meter {
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-sm);
+  background: transparent;
+}
+
+#context-meter:hover {
+  border-color: var(--ui-hairline);
+  color: var(--ui-text-primary);
+}
+
+/* Suggestion popover and task panel: same elevation language as the dock. */
+#suggestions-popover,
+#persistent-tasks-panel {
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-surface-panel);
+  box-shadow: var(--ui-elevation-2);
+}
+
+.agent-chip {
+  border-radius: 999px;
+  border: 1px solid var(--ui-hairline);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+.agent-chip.chip-running {
+  border-color: rgba(var(--ui-accent-rgb), 0.35);
+  background: rgba(var(--ui-accent-rgb), 0.1);
+  color: var(--ui-text-primary);
+}
+
+/* ── Right monitor panel: dense rows, tabular telemetry ─────────────────── */
+#right-side-panel {
+  background: var(--ui-surface-panel);
+  border-left: 1px solid var(--ui-hairline);
+}
+
+.section-sub-header {
+  height: 30px;
+  padding: 0 12px;
+  background: transparent;
+  border-bottom: 1px solid var(--ui-hairline);
+}
+
+.section-sub-header span:first-child {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ui-text-secondary);
+}
+
+.monitor-item {
+  padding: 6px 8px;
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-surface-canvas);
+  font-variant-numeric: tabular-nums;
+}
+
+.monitor-item:hover {
+  border-color: var(--ui-hairline-strong);
+}
+
+/* ── Modals and overlays ────────────────────────────────────────────────── */
+.overlay {
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.modal {
+  border: 1px solid var(--ui-hairline-strong);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-surface-panel);
+  box-shadow: var(--ui-elevation-2);
+}
+
+.modal-header {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--ui-hairline);
+}
+
+.modal-header h3 {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.modal-body {
+  padding: 12px;
+  gap: 10px;
+}
+
+.modal-footer {
+  padding: 10px 12px;
+  border-top: 1px solid var(--ui-hairline);
+  gap: 8px;
+}
+
+/* Equal-height button groups (Law 12). */
+.modal-footer .btn {
+  height: 30px;
+  border-radius: var(--ui-radius-md);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* Form controls: no floating labels, hairline perimeter, 30px tier. */
+.form-group {
+  gap: 6px;
+}
+
+.form-group > label {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ui-text-secondary);
+}
+
+.form-select,
+#workspace-path,
+#new-preset-name,
+#setting-max-iterations,
+#setting-rpm,
+#setting-msg-limit,
+#setting-files-limit,
+#setting-profile-name,
+#tag-modal-desc,
+#tag-modal-details-val,
+#question-custom-input {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface-canvas);
+  color: var(--ui-text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.form-select:focus,
+#workspace-path:focus,
+#new-preset-name:focus {
+  border-color: rgba(var(--ui-accent-rgb), 0.5);
+  box-shadow: 0 0 0 1px rgba(var(--ui-accent-rgb), 0.3);
+}
+
+.input-hint {
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--ui-text-secondary);
+}
+
+/* ── Custom select (r-ui accessible combobox) ───────────────────────────── */
+.rui-native-select {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+.rui-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 26px;
+  max-width: 160px;
+  padding: 0 8px;
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface-raised);
+  color: var(--ui-text-primary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color var(--ui-duration-instant) var(--ui-ease-spring),
+    background var(--ui-duration-instant) var(--ui-ease-spring);
+}
+
+.rui-select-trigger:hover {
+  border-color: var(--ui-hairline-strong);
+}
+
+.rui-select-trigger[aria-expanded="true"] {
+  border-color: rgba(var(--ui-accent-rgb), 0.5);
+  box-shadow: 0 0 0 1px rgba(var(--ui-accent-rgb), 0.25);
+}
+
+.rui-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rui-select-chevron {
+  flex: 0 0 auto;
+  color: var(--ui-text-secondary);
+  transition: transform var(--ui-duration-instant) var(--ui-ease-spring);
+}
+
+.rui-select-trigger[aria-expanded="true"] .rui-select-chevron {
+  transform: rotate(180deg);
+}
+
+.rui-select-popover {
+  position: fixed;
+  z-index: 20000;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  max-width: 320px;
+  max-height: 280px;
+  padding: 4px;
+  border: 1px solid var(--ui-hairline-strong);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-surface-panel);
+  box-shadow: var(--ui-elevation-2);
+  animation: ruiPopoverIn var(--ui-duration-instant) var(--ui-ease-spring);
+}
+
+@keyframes ruiPopoverIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.rui-select-search {
+  height: 26px;
+  margin: 2px 2px 4px;
+  padding: 0 8px;
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-surface-canvas);
+  color: var(--ui-text-primary);
+  font-size: 11px;
+}
+
+.rui-select-list {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.rui-select-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--ui-radius-sm);
+  color: var(--ui-text-primary);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.rui-select-option:hover,
+.rui-select-option.is-active {
+  background: rgba(var(--ui-accent-rgb), 0.12);
+}
+
+.rui-select-option[aria-selected="true"] {
+  background: rgba(var(--ui-accent-rgb), 0.16);
+  color: var(--ui-text-primary);
+}
+
+.rui-select-option::before {
+  content: "";
+  width: 3px;
+  height: 12px;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.rui-select-option[aria-selected="true"]::before {
+  background: var(--ui-accent);
+}
+
+.rui-select-empty {
+  padding: 8px;
+  font-size: 10.5px;
+  color: var(--ui-text-secondary);
+}
+
+/* ── Toast stack (r-ui Pillar 6) ────────────────────────────────────────── */
+.rui-toast-stack {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 30000;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.rui-toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 220px;
+  max-width: 320px;
+  padding: 8px 10px;
+  border: 1px solid var(--ui-hairline-strong);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-surface-panel);
+  box-shadow: var(--ui-elevation-2);
+  color: var(--ui-text-primary);
+  font-size: 11.5px;
+  line-height: 1.45;
+  pointer-events: auto;
+  animation: ruiToastIn var(--ui-duration-normal) var(--ui-ease-spring);
+}
+
+@keyframes ruiToastIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.rui-toast--success { border-color: rgba(196, 238, 208, 0.35); }
+.rui-toast--warning { border-color: rgba(253, 226, 147, 0.35); }
+.rui-toast--error { border-color: rgba(242, 139, 130, 0.35); }
+.rui-toast--info { border-color: rgba(var(--ui-accent-rgb), 0.35); }
+
+.rui-toast-icon {
+  flex: 0 0 auto;
+  font-size: 12px;
+}
+
+.rui-toast-message {
+  flex: 1 1 auto;
+}
+
+.rui-toast-action,
+.rui-toast-dismiss {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--ui-hairline);
+  border-radius: var(--ui-radius-sm);
+  background: transparent;
+  color: var(--ui-text-secondary);
+  font-size: 10px;
+  cursor: pointer;
+  transition: color var(--ui-duration-instant) var(--ui-ease-spring);
+}
+
+.rui-toast-action:hover,
+.rui-toast-dismiss:hover {
+  color: var(--ui-text-primary);
+  border-color: var(--ui-hairline-strong);
+}
+
+/* ── Scrollbars: thin, theme-neutral ────────────────────────────────────── */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-hairline-strong) transparent;
+}
+
+/* ── Accessibility & preference guards ──────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  #connection-status,
+  .msg,
+  .tool-row,
+  .rui-select-trigger,
+  .rui-toast {
+    border: 1px solid CanvasText;
+  }
+}

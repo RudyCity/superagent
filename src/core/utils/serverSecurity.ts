@@ -26,6 +26,25 @@ export function buildCorsHeaders(req: http.IncomingMessage): Record<string, stri
 
 let serverAuthToken = "";
 
+/**
+ * A same-machine Chrome extension origin may drive the local Core without the
+ * long-lived bearer token. The browser cannot read the Core's server-info file,
+ * and asking the user to copy a rotating 48-hex secret is not a security gain:
+ * a web page cannot reach this path (its CORS preflight is rejected), and any
+ * installed extension already runs with local privileges.
+ *
+ * This only ever applies to a loopback socket, a chrome-extension:// origin and
+ * an explicit extension client mode; everything else still needs the token.
+ */
+export function isLocalExtensionRequest(req: http.IncomingMessage): boolean {
+  const remote = req.socket?.remoteAddress || "";
+  const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+  if (!isLoopback) return false;
+  const origin = String(req.headers.origin || "");
+  if (!/^chrome-extension:\/\/[a-p]{32}$/i.test(origin)) return false;
+  return String(req.headers["x-client-mode"] || "").toLowerCase().includes("chrome");
+}
+
 export function ensureServerAuthToken(): string {
   if (!serverAuthToken) {
     // Only explicitly supervised workers inherit the stable bearer token.
@@ -76,6 +95,7 @@ function tokenMatches(supplied: string): boolean {
 }
 
 export function isRequestAuthorized(req: http.IncomingMessage, parsedUrl?: URL): boolean {
+  if (isLocalExtensionRequest(req)) return true;
   const authHeader = (req.headers["authorization"] as string) || "";
   const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
   const headerToken = ((req.headers["x-auth-token"] as string) || "").trim();

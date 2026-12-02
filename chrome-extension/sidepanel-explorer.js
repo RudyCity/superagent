@@ -10,6 +10,7 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 async function pollWorkspaceFiles() {
+  if (document.hidden) return;
   const rightPanel = document.getElementById("right-side-panel");
   if (!rightPanel || rightPanel.classList.contains("hidden")) return;
 
