@@ -1,3 +1,8 @@
+## [1.15.27] - 2026-12-02
+### The Core boot logger guard no longer fails on a correct boot decision
+- **Root cause**: `1.15.25` added a fourth `serverRuntimeLog("info", "Core boot:` call for the never-started-turn auto-cure in `coreBoot.ts`, but `tests/coreRuntimeLogEcho.test.ts` still asserted exactly three occurrences. The suite therefore failed on an intentional, reviewed code change rather than on a logging regression.
+- **Fix**: the guard now expects four, so it keeps pinning that every boot decision reaches the Tray-readable logger, still forbids a raw `console.log("Core boot:`, and covers the auto-cure path that `1.15.25` introduced.
+- **Verification**: `tests/coreRuntimeLogEcho.test.ts` 9/9 green in isolation; `releaseManifestParity`, `windowsStandaloneInstaller` and `cliBridgeProcessIdentity` green with the Tray manifests realigned to `1.15.27`; `bun run build` exits 0.
 ## [1.15.26] - 2026-12-02
 ### The Tray System Overview loads again instead of timing out into "Unavailable"
 - **Root cause**: `POST /api/desktop/lifecycle` answered in 74,000-109,000 ms. `getProcessDiagnostics` walked all 456 registry records and spawned one `Get-CimInstance Win32_Process` PowerShell per "running" PID (68 in the operator workspace, ~1.2 s each), and `serviceManager` calls it for `process_supervisor` before the whole inventory can return. The Tray's telemetry deadline is 10 s and the native inventory proxy timeout is 10 s, so readiness, MCP counters, the resource monitor, the diagnostics timeline and the lifecycle plan were permanently empty; one slow inventory also starved the notification projections into "Core unreachable" errors.

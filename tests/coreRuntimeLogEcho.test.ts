@@ -130,7 +130,7 @@ describe("Core CLI runtime-log wiring guards", () => {
 
   it("routes every Core boot decision through the Tray-readable logger", () => {
     expect(bootSource).toContain('import { serverRuntimeLog } from "../utils/runtimeLog.js";');
-    expect(bootSource.match(/serverRuntimeLog\("info", "Core boot:/g) ?? []).toHaveLength(3);
+    expect(bootSource.match(/serverRuntimeLog\("info", "Core boot:/g) ?? []).toHaveLength(4);
     expect(bootSource).not.toContain('console.log("Core boot:');
   });
 });
