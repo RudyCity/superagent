@@ -28,6 +28,7 @@ import {
   type ProcessRecord,
 } from "./processRegistry.js";
 import {
+  readProcessStartIdentities,
   readProcessStartIdentity,
   compareProcessStartIdentity,
 } from "../tools/cliBridgeProcessIdentity.js";
@@ -101,6 +102,8 @@ export interface ProcessReconciliationReport {
   entries: ReconciledProcessEntry[];
   mutatingJobsRequiringReview: number;
   jobAssessments: ReconciledJobAssessment[];
+  /** Records transitioned to a terminal state because the PID was provably absent. */
+  terminalized: number;
 }
 
 export interface ProcessReconciliationOptions {
@@ -108,6 +111,12 @@ export interface ProcessReconciliationOptions {
   graceMs?: number;
   maxEntries?: number;
   persistInterruptedMutations?: boolean;
+  /**
+   * Persist the terminal transition for a scoped record whose PID is provably
+   * absent. Off by default so reconciliation stays report-only unless the
+   * caller owns the registry lifecycle (startup bootstrap).
+   */
+  applySafeTerminalTransitions?: boolean;
 }
 
 export interface ProcessReconciliationDependencies {
@@ -215,6 +224,7 @@ export async function reconcileStartupProcesses(
     entries: [],
     mutatingJobsRequiringReview: 0,
     jobAssessments: [],
+    terminalized: 0,
   };
 
   // Fail closed if registry is corrupt
@@ -229,9 +239,24 @@ export async function reconcileStartupProcesses(
   const persistCheckpoint = deps.persistCheckpoint ?? writeJobCheckpoint;
 
   const allRecords = registry.listRecords();
+  const callerWs = normalizeWorkspacePath(options.callerWorkspaceRoot);
+
+  // One OS identity read per chunk instead of one PowerShell spawn per record.
+  // Injected deps keep their per-record semantics for tests and custom hosts;
+  // the second-pass orphan re-verification always re-reads fresh evidence.
+  const batchIdentities = deps.readIdentity ? null : await readProcessStartIdentities(
+    allRecords.filter((record) => {
+      if (typeof record.pid !== "number" || record.pid <= 0) return false;
+      if (isRecordTerminal(record.state)) return false;
+      if (!callerWs) return true;
+      const recordWs = normalizeWorkspacePath(record.ownership?.workspaceRoot);
+      return Boolean(recordWs) && recordWs === callerWs;
+    }).map((record) => record.pid),
+  );
+  const identityFor = (pid: number): Promise<string | null> =>
+    batchIdentities ? Promise.resolve(batchIdentities.get(pid) ?? null) : readIdentity(pid);
 
   for (const record of allRecords) {
-    const callerWs = normalizeWorkspacePath(options.callerWorkspaceRoot);
     const recordWs = normalizeWorkspacePath(record.ownership?.workspaceRoot);
 
     // Strict multi-tenant workspace boundary (P0-2 / P1-4):
@@ -281,7 +306,7 @@ export async function reconcileStartupProcesses(
           reason = `Historical process PID ${pid} is absent from OS process table.`;
           recommendedSafeAction = "none";
         } else if (presence === "pid_present_unverified") {
-          const liveIdentity = await Promise.resolve(readIdentity(pid)).catch(() => null);
+          const liveIdentity = await identityFor(pid).catch(() => null);
           const identityComp = compareProcessStartIdentity(record.creationIdentity, liveIdentity);
           if (identityComp === "mismatch") {
             classification = "identity_mismatch";
@@ -316,7 +341,7 @@ export async function reconcileStartupProcesses(
         reason = `Recorded PID ${pid} is absent from the OS process table.`;
         recommendedSafeAction = "none";
       } else if (presence === "pid_present_unverified") {
-        const liveIdentity = await Promise.resolve(readIdentity(pid)).catch(() => null);
+        const liveIdentity = await identityFor(pid).catch(() => null);
         const check = registry.verifyOwnership(record.recordId, liveIdentity, presence);
 
         if (check.status === "identity_mismatch_blocked") {
@@ -696,6 +721,18 @@ export async function reconcileStartupProcesses(
 
     counts[classification]++;
 
+    // Startup maintenance only: a scoped record whose PID is provably absent can
+    // never run again. Marking it terminal stops the registry accumulating
+    // phantom "running" rows that make later diagnostics walk dead PIDs.
+    if (options.applySafeTerminalTransitions === true && classification === "terminal" &&
+        !isRecordTerminal(record.state)) {
+      const updated = registry.updateRecord(record.recordId, {
+        state: "exited",
+        exitedAt: now,
+      });
+      if (updated) report.terminalized++;
+    }
+
     if (report.entries.length < maxEntries) {
       const maskedWorkspace = isForeign
         ? `[foreign_workspace:${crypto.createHash("sha256").update(recordWs || "").digest("hex").slice(0, 8)}]`
@@ -720,6 +757,53 @@ export async function reconcileStartupProcesses(
       });
     }
   }
+
+  if (options.applySafeTerminalTransitions === true) {
+    // Prior-generation records can never be adopted (safety invariant 3), so a
+    // dead one is safe to mark terminal even in another workspace: this writes
+    // lifecycle truth only and never reads or returns foreign content.
+    // Evidence is either "PID absent" or "PID reused by a different creation
+    // identity", which proves the recorded process is gone.
+    const maintenance = allRecords.filter((record) =>
+      record.runtimeGeneration !== currentGen &&
+      (record.state === "running" || record.state === "registered") &&
+      typeof record.pid === "number" && record.pid > 0);
+    const maintenanceIdentities = deps.readIdentity ? null
+      : await readProcessStartIdentities(maintenance.map((record) => record.pid));
+    const presenceByPid = new Map<number, PidObservation>();
+    for (const record of maintenance) {
+      const pid = record.pid as number;
+      let presence = presenceByPid.get(pid);
+      if (presence === undefined) {
+        presence = await Promise.resolve(observe(pid))
+          .catch(() => "unknown" as PidObservation);
+        presenceByPid.set(pid, presence);
+      }
+      // A persistent/external owner survives Core restarts by definition, so
+      // only definitive PID absence (never identity inference) may retire it.
+      const survivesRestart = record.lifecycle === "persistent" ||
+        record.lifecycle === "external" ||
+        ["keep_alive", "manual_only", "manual"].includes(record.cleanupPolicy);
+      let dead = presence === "pid_absent";
+      if (!dead && !survivesRestart && presence === "pid_present_unverified") {
+        const observed = maintenanceIdentities
+          ? (maintenanceIdentities.get(pid) ?? null)
+          : await readIdentity(pid).catch(() => null);
+        dead = compareProcessStartIdentity(record.creationIdentity, observed) === "mismatch";
+      }
+      if (!dead) continue;
+      // Re-read before mutating so a concurrent writer can never be clobbered.
+      const latest = registry.getRecord(record.recordId);
+      if (!latest || latest.pid !== record.pid ||
+          latest.runtimeGeneration !== record.runtimeGeneration ||
+          latest.state !== record.state) continue;
+      if (registry.updateRecord(record.recordId, { state: "exited", exitedAt: now })) {
+        report.terminalized++;
+      }
+    }
+  }
+
+  if (report.terminalized > 0) await registry.save();
 
   return report;
 }

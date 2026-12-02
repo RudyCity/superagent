@@ -575,7 +575,9 @@
       void checkPublishedVersions();
     } else resetReadiness("Lifecycle owner status unavailable; no cached green health is trusted.");
     renderSecurity(results.slice(2,7));
+    const budget=state.dashboard?.telemetryBudget;
     text("op-refresh-state",state.errors.length?"Partial telemetry: "+state.errors.join(", "):
+      budget?.exceeded?"Lifecycle telemetry exceeded "+budget.budgetMs+"ms budget ("+budget.durationMs+"ms)":
       "All available sources checked at "+localTime(Date.now()));
     const quality=$("op-refresh-state");
     if(quality)quality.dataset.tone=state.errors.length?"warning":"success";

@@ -2601,7 +2601,16 @@ export async function handleServerRoute(
       const { inspectDelegateListenerHealth } =
         await import("./core/delegate/delegateListenerHealth.js");
       const health = await inspectDelegateListenerHealth(status.running, desiredEnabled);
-      sendJSON(res, 200, { success: true, ...status, ...health });
+      // Verified lease tabs only, from in-memory state: no live RPC on a 15s poll.
+      let tabTelemetry: unknown = null;
+      try {
+        const { readDelegateTrayStatus, projectDelegateTabTelemetry } =
+          await import("./core/delegate/delegateStatusProjection.js");
+        tabTelemetry = projectDelegateTabTelemetry(readDelegateTrayStatus());
+      } catch {
+        tabTelemetry = null;
+      }
+      sendJSON(res, 200, { success: true, ...status, ...health, tabTelemetry });
     } catch (err: any) {
       sendJSON(res, 500, { success: false, error: err?.message || "Failed to inspect delegate status" });
     }

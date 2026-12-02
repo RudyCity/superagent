@@ -627,6 +627,9 @@ export async function bootstrapProcessSupervisorOnStartup(
     const targetWs = options.workspaceRoot ?? process.cwd();
     const report = await supervisor.reconcileOnStartup({
       callerWorkspaceRoot: targetWs,
+      // Scope-limited startup maintenance: only this workspace's records whose
+      // PID is provably absent become terminal. No process is signalled.
+      applySafeTerminalTransitions: true,
     });
 
     if (report.isCorrupt && !options.silent) {

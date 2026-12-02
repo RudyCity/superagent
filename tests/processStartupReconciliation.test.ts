@@ -330,4 +330,111 @@ describe("P0 M3 Crash-Safe Read-Only Startup Reconciliation", () => {
     expect(report.totalRecords).toBe(1);
     expect(sup.getLastReconciliationReport()).toBe(report);
   });
+
+  it("14. Startup maintenance terminalizes only scoped records with a provably absent PID", async () => {
+    const storage = path.join(tmpDir, "terminalize.json");
+    const reg = new ProcessRegistry({ storagePath: storage });
+    reg.addRecord(makeRecord({ recordId: "dead_local" }));
+    reg.addRecord(makeRecord({
+      recordId: "dead_foreign",
+      ownership: { workspaceRoot: FOREIGN_WS, jobId: "foreign_job" },
+    }));
+    reg.addRecord(makeRecord({
+      recordId: "kept_persistent",
+      lifecycle: "persistent",
+      cleanupPolicy: "keep_alive",
+    }));
+
+    const report = await reconcileStartupProcesses(
+      reg,
+      { callerWorkspaceRoot: WS, applySafeTerminalTransitions: true },
+      makeDeps({ observePid: () => "pid_absent" }),
+    );
+
+    expect(report.terminalized).toBe(1);
+    expect(reg.getRecord("dead_local")?.state).toBe("exited");
+    // Foreign workspace stays untouched: no cross-tenant registry mutation.
+    expect(reg.getRecord("dead_foreign")?.state).toBe("running");
+    // Persistent services are never terminalized by PID absence alone.
+    expect(reg.getRecord("kept_persistent")?.state).toBe("running");
+
+    const reopened = new ProcessRegistry({ storagePath: storage });
+    await reopened.load();
+    expect(reopened.getRecord("dead_local")?.state).toBe("exited");
+    expect(reopened.getRecord("dead_local")?.exitedAt).toBe(NOW);
+  });
+
+  it("15. Absent PIDs stay report-only unless the caller opts into terminal transitions", async () => {
+    const reg = new ProcessRegistry({ storagePath: path.join(tmpDir, "report-only.json") });
+    reg.addRecord(makeRecord({ recordId: "dead_report_only" }));
+
+    const report = await reconcileStartupProcesses(
+      reg,
+      { callerWorkspaceRoot: WS },
+      makeDeps({ observePid: () => "pid_absent" }),
+    );
+
+    expect(report.counts.terminal).toBe(1);
+    expect(report.terminalized).toBe(0);
+    expect(reg.getRecord("dead_report_only")?.state).toBe("running");
+  });
+
+  it("16. Prior-generation dead records are terminalized without exposing foreign workspaces", async () => {
+    const reg = new ProcessRegistry({ storagePath: path.join(tmpDir, "generation-maintenance.json") });
+    reg.addRecord(makeRecord({
+      recordId: "dead_prior_gen_foreign",
+      runtimeGeneration: "gen_old_12345_abc",
+      ownership: { workspaceRoot: FOREIGN_WS, jobId: "foreign_job" },
+      pid: 64001,
+    }));
+    reg.addRecord(makeRecord({
+      recordId: "alive_prior_gen",
+      runtimeGeneration: "gen_old_12345_abc",
+      pid: 64002,
+      creationIdentity: "win:999999999999999999",
+    }));
+    reg.addRecord(makeRecord({
+      recordId: "dead_prior_gen_persistent",
+      runtimeGeneration: "gen_old_12345_abc",
+      pid: 64003,
+      lifecycle: "persistent",
+      cleanupPolicy: "keep_alive",
+    }));
+    reg.addRecord(makeRecord({
+      recordId: "reused_pid_prior_gen",
+      runtimeGeneration: "gen_old_12345_abc",
+      pid: 64004,
+      creationIdentity: "win:638000000000000001",
+      ownership: { workspaceRoot: FOREIGN_WS, jobId: "foreign_job" },
+    }));
+    reg.addRecord(makeRecord({
+      recordId: "matched_pid_prior_gen",
+      runtimeGeneration: "gen_old_12345_abc",
+      pid: 64005,
+      creationIdentity: "win:638000000000000002",
+    }));
+
+    const report = await reconcileStartupProcesses(
+      reg,
+      { callerWorkspaceRoot: WS, applySafeTerminalTransitions: true },
+      makeDeps({
+        observePid: (pid) => (pid === 64001 || pid === 64003 ? "pid_absent" : "pid_present_unverified"),
+        readIdentity: async (pid) => (pid === 64005
+          ? "win:638000000000000002" : "win:999999999999999999"),
+      }),
+    );
+
+    expect(reg.getRecord("dead_prior_gen_foreign")?.state).toBe("exited");
+    expect(reg.getRecord("alive_prior_gen")?.state).toBe("running");
+    // A persistent owner survives Core restarts, so only a definitively absent
+    // PID retires it; PID reuse alone never does.
+    expect(reg.getRecord("dead_prior_gen_persistent")?.state).toBe("exited");
+    // A reused PID with a different creation identity proves the original
+    // process exited; a matching identity keeps the record alive.
+    expect(reg.getRecord("reused_pid_prior_gen")?.state).toBe("exited");
+    expect(reg.getRecord("matched_pid_prior_gen")?.state).toBe("running");
+    // Foreign content never appears in the report, only an aggregate count.
+    expect(JSON.stringify(report)).not.toContain(FOREIGN_WS);
+    expect(JSON.stringify(report)).not.toContain("foreign_job");
+  });
 });

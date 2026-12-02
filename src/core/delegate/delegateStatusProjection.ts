@@ -126,6 +126,39 @@ export function projectDelegateActionTelemetry(
   return { actionDiagnosticsStatus: "known", actionDiagnostics };
 }
 
+/**
+ * Verifiable tab evidence for the Tray KPI: only tabs a paired Delegate client
+ * currently holds a verified lease on. Never a browser tab enumeration and
+ * never an RPC round trip, because this is read on every status poll.
+ */
+export interface DelegateTabTelemetry {
+  state: "verified" | "unavailable";
+  tabs: number | null;
+  sessions: number | null;
+  observedAt: number;
+}
+
+export function projectDelegateTabTelemetry(source: {
+  observedAt: number;
+  sessionsStatus: "known" | "unknown";
+  sessions: ReadonlyArray<{ clientId: string; tabId: number }>;
+}): DelegateTabTelemetry {
+  const observedAt = Number.isSafeInteger(source.observedAt) && source.observedAt > 0
+    ? source.observedAt : Date.now();
+  if (source.sessionsStatus !== "known" || !Array.isArray(source.sessions)) {
+    return { state: "unavailable", tabs: null, sessions: null, observedAt };
+  }
+  const tabs = new Set<string>();
+  let sessions = 0;
+  for (const session of source.sessions) {
+    if (!session || typeof session.clientId !== "string" || !CLIENT_ID.test(session.clientId)) continue;
+    if (!positive(session.tabId)) continue;
+    sessions++;
+    tabs.add(session.clientId + ":" + session.tabId);
+  }
+  return { state: "verified", tabs: tabs.size, sessions, observedAt };
+}
+
 /** Reads in-memory snapshots only, with the same MCP principal visibility fence. */
 export function readDelegateTrayStatus(requestedClientId?: string) {
   const boundary = isDelegateMcpBoundary();

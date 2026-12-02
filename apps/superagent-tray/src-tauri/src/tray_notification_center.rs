@@ -404,7 +404,12 @@ pub fn resolve(dir: &Path, id: &str) -> Result<bool, String> {
 pub fn resolve_missing(
     dir: &Path, prefix: &str, active: &HashSet<String>,
 ) -> Result<usize, String> {
-    if !["mcp-pending:", "health:"].contains(&prefix) { return Err("Unsupported incident group".into()); }
+    // Every prefix here is an incident group a native producer actually
+    // publishes. The security approval projection uses "desktop-ui-pending:";
+    // omitting it made every refresh fail with "Unsupported incident group".
+    if !["mcp-pending:", "desktop-ui-pending:", "health:"].contains(&prefix) {
+        return Err("Unsupported incident group".into());
+    }
     let _guard = LEDGER_LOCK.lock().map_err(|_| "Notification store locked")?;
     let mut ledger = read(dir)?;
     let now = now_ms();
@@ -682,12 +687,22 @@ mod tests {
         let dir = isolated();
         publish(&dir, "security", "critical", "mcp-pending:one", "Pending", "Review").unwrap();
         publish(&dir, "security", "critical", "mcp-pending:two", "Pending", "Review").unwrap();
+        publish(&dir, "security", "critical", "desktop-ui-pending:three", "Pending", "Review").unwrap();
         let mut active = HashSet::new();
         active.insert("mcp-pending:one".to_owned());
+        active.insert("desktop-ui-pending:three".to_owned());
         assert_eq!(resolve_missing(&dir, "mcp-pending:", &active).unwrap(), 1);
         let rows = perform(&dir, "list", None).unwrap();
-        assert_eq!(rows["items"][0]["id"], "mcp-pending:two");
-        assert!(!rows["items"][0]["resolvedAt"].is_null());
+        let resolved = rows["items"].as_array().unwrap().iter()
+            .find(|entry| entry["id"] == "mcp-pending:two").unwrap();
+        assert!(!resolved["resolvedAt"].is_null());
+        let kept = rows["items"].as_array().unwrap().iter()
+            .find(|entry| entry["id"] == "desktop-ui-pending:three").unwrap();
+        assert!(kept["resolvedAt"].is_null());
+        // The security approval projection publishes this group; a missing
+        // allowlist entry failed the whole refresh with "Unsupported incident group".
+        assert_eq!(resolve_missing(&dir, "desktop-ui-pending:", &active).unwrap(), 0);
+        assert_eq!(resolve_missing(&dir, "desktop-ui-pending:", &HashSet::new()).unwrap(), 1);
         assert!(resolve_missing(&dir, "arbitrary:", &active).is_err());
         let _ = fs::remove_dir_all(dir);
     }

@@ -451,6 +451,25 @@ describe("SuperAgent Tray System Overview Dashboard", () => {
     expect(harness.byId("srv-terminal-meta").textContent).toBe("2 running tasks");
   });
 
+  it("reports the verified Delegate-lease tab count instead of the profile fallback", async () => {
+    const harness = mountOverview({
+      delegate: {
+        success: true,
+        running: true,
+        port: 17341,
+        activeProfiles: [{ clientId: "client-1" }, { clientId: "client-2" }],
+        openSockets: 2,
+        tabTelemetry: { state: "verified", tabs: 5, sessions: 6, observedAt: Date.now() },
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(harness.byId("kpi-delegate-tabs").textContent).toBe("5 Tabs");
+    expect(harness.byId("kpi-delegate-meta").textContent).toMatch(/^2 paired .*5 leased tabs$/);
+    expect(harness.byId("kpi-delegate-badge").textContent).toBe("Paired");
+  });
+
   it("merges security access audit log entries into recent activity feed", async () => {
     const harness = mountOverview({
       accessAudit: [

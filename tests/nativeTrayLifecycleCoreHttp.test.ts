@@ -81,6 +81,11 @@ describe("native lifecycle dashboard via actual authenticated Core",()=>{
     const dashboard=await call({action:"dashboard",service:"tray",limit:5},auth);
     expect(dashboard.code).toBe(200);
     expect(dashboard.data.data.summary.total).toBe(1);
+    // Every lifecycle reply carries its own wall-clock budget assessment so a
+    // slow inventory is visible instead of silently timing out in the Tray.
+    expect(dashboard.data.data.telemetryBudget.budgetMs).toBe(6000);
+    expect(typeof dashboard.data.data.telemetryBudget.durationMs).toBe("number");
+    expect(typeof dashboard.data.data.telemetryBudget.exceeded).toBe("boolean");
     const remote=await call({action:"profile"},
       {...auth,"X-Forwarded-For":"203.0.113.1"});
     expect(remote.code).toBe(403);

@@ -5,6 +5,7 @@
 import type http from "node:http";
 import {manageServices,validateManageServicesArgs,type ManageServicesArgs}
   from "./serviceManager.js";
+import {assessLifecycleTelemetry} from "./desktopLifecycleBudget.js";
 
 const SERVICES=new Set(["core","mcp","transport","channel_host","muse",
   "telegram","vision","guardian","daemon","tray","process_supervisor"]);
@@ -121,8 +122,18 @@ export async function handleNativeTrayLifecycleHttp(
     if(Buffer.byteLength(body,"utf8")>4096)
       throw new Error("DESKTOP_LIFECYCLE_BODY_TOO_LARGE");
     const data=parseNativeTrayLifecycleRequest(JSON.parse(body));
+    const startedAt=Date.now();
     const outcome=await manageServices(data);
-    sendJSON(res,200,{success:true,data:sanitizeNativeLifecycleView(outcome)});
+    const telemetry=assessLifecycleTelemetry(Date.now()-startedAt);
+    if(telemetry.exceeded){
+      // Loud on purpose: a slow inventory starves every Tray panel at once.
+      console.warn("[lifecycle] "+data.action+" exceeded the desktop telemetry budget: "
+        +telemetry.durationMs+"ms > "+telemetry.budgetMs+"ms");
+    }
+    sendJSON(res,200,{success:true,data:{
+      ...(sanitizeNativeLifecycleView(outcome) as Record<string,unknown>),
+      telemetryBudget:telemetry,
+    }});
   }catch(e){
     // Only stable allowlisted codes escape native boundary; raw tokens,
     // internal filesystem paths and command-line output remain server-side.

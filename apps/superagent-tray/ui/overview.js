@@ -46,6 +46,7 @@
     delegateTabs: 0,
     delegateClients: 0,
     delegatePaired: false,
+    delegateTabsVerified: false,
     terminalTasks: 0,
     lanDevices: 0,
     lanActive: 0,
@@ -111,6 +112,7 @@
     overviewState.delegateTabs = 0;
     overviewState.delegateClients = 0;
     overviewState.delegatePaired = false;
+    overviewState.delegateTabsVerified = false;
     overviewState.terminalTasks = 0;
     overviewState.jobsTotal = 0;
     overviewState.jobsActive = 0;
@@ -208,7 +210,13 @@
         const profiles = Array.isArray(ds.activeProfiles) ? ds.activeProfiles
           : Array.isArray(ds.clients) ? ds.clients : [];
         const reportedTabs = ds.activeTabsCount ?? (Array.isArray(ds.tabs) ? ds.tabs.length : null);
-        overviewState.delegateTabs = Number.isFinite(reportedTabs) ? reportedTabs : profiles.length;
+        const tabTelemetry = ds.tabTelemetry;
+        // Core exposes a verified count of Delegate-leased tabs; that is the
+        // only real tab evidence, so it wins over the profile fallback.
+        overviewState.delegateTabsVerified = tabTelemetry?.state === "verified" &&
+          Number.isFinite(tabTelemetry.tabs);
+        overviewState.delegateTabs = overviewState.delegateTabsVerified ? tabTelemetry.tabs
+          : Number.isFinite(reportedTabs) ? reportedTabs : profiles.length;
         overviewState.delegateClients = Number.isFinite(ds.connectedClientsCount)
           ? ds.connectedClientsCount : profiles.length;
         overviewState.delegatePaired = Boolean(ds.paired === true ||
@@ -427,7 +435,10 @@
     const kpiDelBadge = $("kpi-delegate-badge");
     if (kpiDelVal) kpiDelVal.textContent = overviewState.delegateObserved ? `${overviewState.delegateTabs} Tabs` : "Unknown";
     if (kpiDelMeta) {
-      kpiDelMeta.textContent = overviewState.delegatePaired ? "Extension Paired (:17341)" : "Awaiting Pairing";
+      kpiDelMeta.textContent = !overviewState.delegatePaired ? "Awaiting Pairing"
+        : overviewState.delegateTabsVerified
+          ? `${overviewState.delegateClients} paired · ${overviewState.delegateTabs} leased tab${overviewState.delegateTabs === 1 ? "" : "s"}`
+          : "Extension Paired (:17341)";
     }
     if (kpiDelBadge) {
       kpiDelBadge.textContent = overviewState.delegatePaired ? "Paired" : "Standby";
