@@ -413,6 +413,44 @@ describe("SuperAgent Tray System Overview Dashboard", () => {
     expect(harness.byId("kpi-security-badge").textContent).toBe("Configured");
   });
 
+  it("renders Chrome Delegate pairing and Terminal task counts from the live Core payload shapes", async () => {
+    // Core returns objects for both commands; the dashboard must not require
+    // the legacy shape or the KPI cards silently fall back to "Unavailable".
+    const harness = mountOverview({
+      delegate: {
+        success: true,
+        running: true,
+        port: 17341,
+        activeProfiles: [{ clientId: "client-1", label: "Chrome Delegate", extensionId: "ext-1", connectedAt: Date.now() }],
+        openSockets: 1,
+        pendingRequests: 0,
+        pairingCode: "D8ZH-AP98",
+        authMode: "pairing_required",
+        healthy: true,
+      },
+      terminal: {
+        success: true,
+        tasks: [
+          { id: "external-win-1", status: "running" },
+          { id: "external-win-2", status: "running" },
+          { id: "external-win-3", status: "exited" },
+        ],
+        runningCount: 2,
+        totalCount: 3,
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(harness.byId("kpi-delegate-tabs").textContent).toBe("1 Tabs");
+    expect(harness.byId("kpi-delegate-meta").textContent).toBe("Extension Paired (:17341)");
+    expect(harness.byId("kpi-delegate-badge").textContent).toBe("Paired");
+    expect(harness.byId("srv-delegate-pill").textContent).toBe("Paired");
+    expect(harness.byId("kpi-terminal-tasks").textContent).toBe("2 Running");
+    expect(harness.byId("srv-terminal-pill").textContent).toBe("Active");
+    expect(harness.byId("srv-terminal-meta").textContent).toBe("2 running tasks");
+  });
+
   it("merges security access audit log entries into recent activity feed", async () => {
     const harness = mountOverview({
       accessAudit: [

@@ -27,7 +27,10 @@ import {
   sanitizeProcessCommand,
 } from "./processRegistry.js";
 import { type ProcessLaunchIntent } from "./processSpawnPolicy.js";
-import { readProcessStartIdentity } from "../tools/cliBridgeProcessIdentity.js";
+import {
+  readProcessStartIdentities,
+  readProcessStartIdentity,
+} from "../tools/cliBridgeProcessIdentity.js";
 import { getWorkspaceId } from "../config/paths.js";
 import {
   reconcileStartupProcesses,
@@ -482,6 +485,10 @@ export class ProcessSupervisor {
 
     const entries: ProcessDiagnosticEntry[] = [];
 
+    // Resolve the scoped record set first so a single batched OS identity read
+    // serves every record. Per-record probes made a full registry scan spawn
+    // one PowerShell process per PID, which stalled the Tray lifecycle bridge.
+    const scoped: ProcessRecord[] = [];
     for (const record of allRecords) {
       if (filter.component && record.component !== filter.component) continue;
       if (filter.state && record.state !== filter.state) continue;
@@ -501,10 +508,17 @@ export class ProcessSupervisor {
           continue;
         }
       }
+      scoped.push(record);
+    }
 
+    const observedIdentities = await readProcessStartIdentities(scoped
+      .filter((record) => typeof record.pid === "number" && record.state === "running")
+      .map((record) => record.pid));
+
+    for (const record of scoped) {
       const observedIdentity =
         typeof record.pid === "number" && record.state === "running"
-          ? await readProcessStartIdentity(record.pid).catch(() => null)
+          ? observedIdentities.get(record.pid) ?? null
           : null;
       const check = this.registry.verifyOwnership(record.recordId, observedIdentity);
       const stalePid = (record.state === "running" || record.state === "registered") &&

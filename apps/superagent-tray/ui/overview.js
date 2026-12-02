@@ -203,15 +203,29 @@
       if (delegateStatus.status === "fulfilled" && delegateStatus.value) {
         const ds = delegateStatus.value;
         overviewState.delegateObserved = true;
-        overviewState.delegateTabs = ds.activeTabsCount || ds.tabs?.length || 0;
-        overviewState.delegateClients = ds.connectedClientsCount || ds.clients?.length || 0;
-        overviewState.delegatePaired = Boolean(ds.paired || overviewState.delegateClients > 0);
+        // Core reports paired extension profiles and open sockets, not raw tab
+        // counts, so fall back to the verified profile list instead of zero.
+        const profiles = Array.isArray(ds.activeProfiles) ? ds.activeProfiles
+          : Array.isArray(ds.clients) ? ds.clients : [];
+        const reportedTabs = ds.activeTabsCount ?? (Array.isArray(ds.tabs) ? ds.tabs.length : null);
+        overviewState.delegateTabs = Number.isFinite(reportedTabs) ? reportedTabs : profiles.length;
+        overviewState.delegateClients = Number.isFinite(ds.connectedClientsCount)
+          ? ds.connectedClientsCount : profiles.length;
+        overviewState.delegatePaired = Boolean(ds.paired === true ||
+          overviewState.delegateClients > 0 || Number(ds.openSockets) > 0);
       }
 
       // 4. Process Terminal Tasks
-      if (terminalTasks.status === "fulfilled" && Array.isArray(terminalTasks.value)) {
-        overviewState.terminalObserved = true;
-        overviewState.terminalTasks = terminalTasks.value.filter((t) => t.status === "running").length;
+      if (terminalTasks.status === "fulfilled" && terminalTasks.value) {
+        const payload = terminalTasks.value;
+        const tasks = Array.isArray(payload) ? payload
+          : Array.isArray(payload.tasks) ? payload.tasks : null;
+        if (tasks) {
+          overviewState.terminalObserved = true;
+          const reportedRunning = typeof payload.runningCount === "number" ? payload.runningCount : null;
+          overviewState.terminalTasks = reportedRunning !== null ? reportedRunning
+            : tasks.filter((t) => t.status === "running").length;
+        }
       }
 
       // 5. Process Tray Info

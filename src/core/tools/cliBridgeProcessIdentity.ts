@@ -9,6 +9,15 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const WINDOWS_PROBE_TIMEOUT_MS = 4000;
+const WINDOWS_BATCH_TIMEOUT_MS = 15000;
+// One Win32_Process projection costs roughly the same as one per-PID probe, so
+// a diagnostics pass over the whole registry must never spawn PowerShell per
+// record. Chunks stay well below the Windows command-line limit.
+const WINDOWS_BATCH_SIZE = 512;
+
+function isSafePid(pid: number | null | undefined): pid is number {
+  return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0;
+}
 
 /**
  * Fingerprints are host-local process creation metadata. They are not secret
@@ -50,6 +59,60 @@ export async function readProcessStartIdentity(pid: number | null | undefined): 
     // unsupported /proc are all inconclusive; never equate with "dead".
     return null;
   }
+}
+
+/** Reads CreationDate ticks for many PIDs in a single Win32_Process call. */
+async function readWindowsStartIdentities(
+  pids: number[],
+): Promise<{ ok: boolean; identities: Map<number, string | null> }> {
+  const identities = new Map<number, string | null>();
+  const requested = new Set(pids);
+  const ids = pids.join(",");
+  const command = "$ids=@(" + ids + "); "
+    + "Get-CimInstance Win32_Process -Property ProcessId,CreationDate | "
+    + "Where-Object { $ids -contains [int]$_.ProcessId } | "
+    + "ForEach-Object { \"$([int]$_.ProcessId)=$($_.CreationDate.ToUniversalTime().Ticks)\" }";
+  try {
+    const { stdout } = await execFileAsync("powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", command],
+      { timeout: WINDOWS_BATCH_TIMEOUT_MS, maxBuffer: 262144, windowsHide: true });
+    for (const line of stdout.split(/\r?\n/)) {
+      const match = /^(\d+)=(\d{15,20})$/.exec(line.trim());
+      if (!match) continue;
+      const pid = Number(match[1]);
+      if (requested.has(pid)) identities.set(pid, "win:" + match[2]);
+    }
+    return { ok: true, identities };
+  } catch {
+    // A failed batch is inconclusive, exactly like a failed single probe. The
+    // caller falls back to the bounded per-PID path; absence is never invented.
+    return { ok: false, identities };
+  }
+}
+
+/**
+ * Batch variant of {@link readProcessStartIdentity}. One OS call per chunk on
+ * Windows instead of one PowerShell spawn per PID; unknown PIDs stay null.
+ */
+export async function readProcessStartIdentities(
+  pids: ReadonlyArray<number | null | undefined>,
+): Promise<Map<number, string | null>> {
+  const unique = [...new Set(pids.filter(isSafePid))];
+  const identities = new Map<number, string | null>();
+  for (let index = 0; index < unique.length; index += WINDOWS_BATCH_SIZE) {
+    const chunk = unique.slice(index, index + WINDOWS_BATCH_SIZE);
+    if (process.platform === "win32" && chunk.length > 1) {
+      const batch = await readWindowsStartIdentities(chunk);
+      if (batch.ok) {
+        for (const pid of chunk) identities.set(pid, batch.identities.get(pid) ?? null);
+        continue;
+      }
+    }
+    const observed = await Promise.all(chunk.map(async pid =>
+      [pid, await readProcessStartIdentity(pid)] as const));
+    for (const [pid, identity] of observed) identities.set(pid, identity);
+  }
+  return identities;
 }
 
 export type ProcessIdentityComparison = "matched_unverified" | "mismatch" | "unknown";

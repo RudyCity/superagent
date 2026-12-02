@@ -3,7 +3,9 @@ import { drainAllServices } from "../src/core/runtime/unifiedDrain.js";
 
 describe("Unified Drain All Services", () => {
   it("orchestrates a safe, non-destructive drain across all background subsystems", async () => {
-    const report = await drainAllServices({ corePort: 7888 });
+    // Never target the operator's live Core port: draining 7888 inside a test
+    // stops the running supervisor and every Tray panel goes dark with it.
+    const report = await drainAllServices({ corePort: 47893 });
 
     expect(report).toBeDefined();
     expect(typeof report.ok).toBe("boolean");

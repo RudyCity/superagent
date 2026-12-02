@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
-import { compareProcessStartIdentity, readProcessStartIdentity } from "../src/core/tools/cliBridgeProcessIdentity.js";
+import {
+  compareProcessStartIdentity,
+  readProcessStartIdentities,
+  readProcessStartIdentity,
+} from "../src/core/tools/cliBridgeProcessIdentity.js";
 import { classifyDelegateRecovery } from "../src/core/tools/cliBridgeRecovery.js";
 import type { DelegateJob } from "../src/core/tools/cliBridgeDelegateJobs.js";
 
@@ -59,6 +63,29 @@ describe("Hermes Phase 4 read-only process creation identity", () => {
     expect(await readProcessStartIdentity(undefined)).toBeNull();
     expect(await readProcessStartIdentity(2147483000)).toBeNull();
   }, 15_000);
+
+  it("batches many PID identity reads without inventing absence", async () => {
+    const missingPid = 2147483000;
+    const started = Date.now();
+    const identities = await readProcessStartIdentities([
+      process.pid,
+      process.ppid,
+      missingPid,
+      process.pid,
+      -1,
+      undefined,
+    ]);
+    const elapsedMs = Date.now() - started;
+
+    const single = await readProcessStartIdentity(process.pid);
+    if (single !== null) expect(identities.get(process.pid)).toBe(single);
+    expect(identities.has(process.pid)).toBe(true);
+    expect(identities.has(missingPid)).toBe(true);
+    expect(identities.get(missingPid)).toBeNull();
+    expect(identities.has(-1)).toBe(false);
+    // A whole-registry scan still calls the OS once per chunk, not per PID.
+    expect(elapsedMs).toBeLessThan(15_000);
+  }, 30_000);
 
   it("distinguishes two separate process starts on the same executable", async () => {
     async function childFingerprint() {
