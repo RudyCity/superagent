@@ -20,10 +20,6 @@
  */
 import { Tool } from "./types.js";
 import { get as httpGet, request as httpRequest } from "http";
-import { spawn } from "child_process";
-import { existsSync } from "fs";
-import { join, dirname } from "path";
-import { fileURLToPath } from "url";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { withCdpTargetWrite, withCdpTargetRead } from "./chromeCdpSessionManager.js";
 import { createHash } from "node:crypto";
@@ -31,6 +27,7 @@ import { delegateCdpTransport } from "../delegate/cdpTransport.js";
 import { delegateTargetId, parseBrowserTargetId } from "../browserTransport/targetIdentity.js";
 import { resolveBrowserTransport } from "../browserTransport/router.js";
 import {resolveVisionPython, visionModelCacheDir, visionWeightsPath, visionWeightsReady} from "../runtime/visionPythonRuntime.js";
+import { ensureVisionDaemon, probeVisionDaemon } from "../runtime/visionDaemonWake.js";
 import { authorizeDelegateTarget, noteDelegateWriteSuccess, withDelegateTargetLock } from "../browserTransport/sessionCoordinator.js";
 import { collectDomSom, shouldFallbackToUiDetr, annotateDomScreenshot } from "./chromeVisionDom.js";
 
@@ -82,30 +79,6 @@ async function findPython(): Promise<string | null> {
   return resolveVisionPython()?.executable ?? null;
 }
 
-/**
- * Locate scripts/vision_server.py starting from this directory and walking up.
- */
-function findVisionServerScript(): string | null {
-  let here: string;
-  try {
-    // @ts-ignore - ESM context
-    here = typeof __dirname !== "undefined" ? __dirname : dirname(fileURLToPath(import.meta.url));
-  } catch {
-    here = process.cwd();
-  }
-  let dir = here;
-  for (let i = 0; i < 6; i++) {
-    const candidate = join(dir, "scripts", "vision_server.py");
-    if (existsSync(candidate)) return candidate;
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  const cwdCandidate = join(process.cwd(), "scripts", "vision_server.py");
-  if (existsSync(cwdCandidate)) return cwdCandidate;
-  return null;
-}
-
 /** Quick check: is the UI-DETR-1 service responding on /health? */
 export async function checkVisionServerHealth(): Promise<boolean> {
   return await visionHealth();
@@ -120,48 +93,8 @@ async function visionHealth(): Promise<boolean> {
   }
 }
 
-let visionStartInFlight: Promise<void> | null = null;
 async function ensureVisionRunning(): Promise<void> {
-  if (await visionHealth()) return;
-
-  if (visionStartInFlight) {
-    await visionStartInFlight;
-    if (await visionHealth()) return;
-    throw new Error(VISION_NOT_RUNNING_MSG);
-  }
-
-  visionStartInFlight = (async () => {
-    const script = findVisionServerScript();
-    if (!script) {
-      throw new Error("Vision server script not found (scripts/vision_server.py).");
-    }
-    const python = await findPython();
-    if (!python) {
-      throw new Error("Vision Python unavailable to MCP: configure SUPERAGENT_VISION_PYTHON with an absolute executable path or install Python for the service account.");
-    }
-
-    const child = spawn(python, [script, String(visionPort())], {
-      detached: true,
-      stdio: "ignore",
-      cwd: dirname(dirname(script)),
-      windowsHide: true,
-      env: { ...process.env, HF_HOME: visionModelCacheDir() },
-    });
-    child.unref();
-
-    const deadline = Date.now() + 60000;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 2000));
-      if (await visionHealth()) return;
-    }
-    throw new Error("UI-DETR-1 Vision service started but did not become ready within 60s.");
-  })();
-
-  try {
-    await visionStartInFlight;
-  } finally {
-    visionStartInFlight = null;
-  }
+  await ensureVisionDaemon({ port: visionPort() });
 }
 
 interface CdpTarget {
@@ -839,14 +772,27 @@ async function cmdStatus(): Promise<string> {
     }
     chromeLine = `- Chrome CDP (port ${cdpPort()}): ${cdpOk ? "connected" : "not reachable"}`;
   }
-  const serviceUp = await visionHealth();
+  const daemon = await probeVisionDaemon(visionPort());
+  const serviceUp = daemon.healthy;
+  const serviceLine = !serviceUp
+    ? "stopped (wakes on demand)"
+    : daemon.asleep
+      ? "running, asleep (model unloaded; the next request reloads it)"
+      : "running";
+  const idleLine = serviceUp
+    ? `- Idle sleep: model unloaded after ${daemon.idleUnloadSeconds ?? 0}s idle; ` +
+      (daemon.managed
+        ? "managed daemon never exits on its own"
+        : `daemon exits after ${daemon.idleExitSeconds ?? 0}s idle and the next request restarts it`)
+    : "- Idle sleep: default unload 300s / exit 1800s after the last request (never when managed)";
   const pythonRuntime = resolveVisionPython();
   const lines = [
     "UI-DETR-1 Set-of-Mark (SoM) Vision Status:",
     chromeLine,
     `- Perception engines: dom (live DOM/AX, always available) + UI-DETR-1 (${serviceUp ? "running" : "stopped (auto-starts on demand)"})`,
     `- UI-DETR-1 weights: ${visionWeightsReady() ? "cached" : "missing (~510 MB; command='setup' offers the download)"}`,
-    `- Vision daemon (port ${visionPort()}): ${serviceUp ? "running" : "stopped (auto-starts on demand)"}`,
+    `- Vision daemon (port ${visionPort()}): ${serviceLine}`,
+    idleLine,
     `- Model: racineai/UI-DETR-1 (~535MB RF-DETR Medium)`,
     `- Endpoints: /detect, /perceive (SoM tags), /diff (visual state verification)`,
     `- Cached Perception Sessions: ${visionCaches.size}`,

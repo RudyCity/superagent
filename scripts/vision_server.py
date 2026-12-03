@@ -1,8 +1,10 @@
 import sys
 import os
 import json
+import gc
 import hmac
 import re
+import time
 import threading
 import base64
 import io
@@ -53,22 +55,101 @@ MANAGED_VISION_ENABLED = bool(
 request_lock = threading.Lock()
 active_requests = 0
 managed_vision_stopping = False
+last_activity = time.monotonic()
+asleep_since = None
 CLASSES = ['button', 'field', 'heading', 'iframe', 'image', 'label', 'link', 'text']
 
+
+def _idle_seconds(name, default):
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return max(0, min(value, 24 * 60 * 60))
+
+
+# Idle sleep. The RF-DETR weights dominate this daemon's memory, so an unused
+# daemon first drops the model (unload) and then exits entirely (exit) to give
+# the Python/Torch footprint back to the OS. Both stages are seconds of
+# inactivity; 0 disables a stage. A managed daemon never exits on its own: its
+# owner record belongs to the service-manager lifecycle, which must be able to
+# verify and stop it.
+IDLE_UNLOAD_SECONDS = _idle_seconds("SUPERAGENT_VISION_IDLE_UNLOAD_SECONDS", 300)
+IDLE_EXIT_SECONDS = _idle_seconds("SUPERAGENT_VISION_IDLE_EXIT_SECONDS", 1800)
+IDLE_TICK_SECONDS = 5
+
+
+def decide_idle_action(idle_seconds, unload_after, exit_after, model_loaded, managed, active):
+    """Pure idle decision: 'none', 'unload' or 'exit'."""
+    if active > 0:
+        return "none"
+    if exit_after and not managed and idle_seconds >= exit_after:
+        return "exit"
+    if unload_after and model_loaded and idle_seconds >= unload_after:
+        return "unload"
+    return "none"
+
+
 def get_detector():
-    global detector
+    global detector, asleep_since
     if detector is None:
         print("Lazy loading RF-DETR model...")
         try:
             weights_path = hf_hub_download(repo_id="racineai/UI-DETR-1", filename="model.pth")
             detector = RFDETRMedium(pretrain_weights=weights_path, resolution=1600)
-            import gc
             gc.collect()
+            asleep_since = None
             print("Model loaded successfully!")
         except Exception as e:
             print(f"Error lazy loading model: {e}")
             raise e
     return detector
+
+
+def unload_idle_model():
+    """Drop the RF-DETR reference so the weights leave RAM. Caller holds request_lock."""
+    global detector, asleep_since
+    if detector is None:
+        return False
+    detector = None
+    asleep_since = time.monotonic()
+    gc.collect()
+    return True
+
+
+def _idle_monitor(server):
+    global managed_vision_stopping
+    while True:
+        time.sleep(IDLE_TICK_SECONDS)
+        idle_for = 0.0
+        action = "none"
+        with request_lock:
+            if managed_vision_stopping:
+                return
+            idle_for = time.monotonic() - last_activity
+            action = decide_idle_action(
+                idle_for, IDLE_UNLOAD_SECONDS, IDLE_EXIT_SECONDS,
+                detector is not None, MANAGED_VISION_ENABLED, active_requests,
+            )
+            if action == "unload":
+                unload_idle_model()
+            elif action == "exit":
+                managed_vision_stopping = True
+        if action == "unload":
+            print(f"Vision Server idle for {int(idle_for)}s: model unloaded; sleeping until the next request.")
+        elif action == "exit":
+            print(f"Vision Server idle for {int(idle_for)}s: shutting down; the next request restarts it on demand.")
+            threading.Thread(target=server.shutdown, daemon=True).start()
+            return
+
+
+def start_idle_monitor(server):
+    if not IDLE_UNLOAD_SECONDS and not IDLE_EXIT_SECONDS:
+        return
+    threading.Thread(target=_idle_monitor, args=(server,), daemon=True).start()
 
 from PIL import ImageDraw, ImageFont
 
@@ -120,7 +201,7 @@ def annotate_som(img: Image.Image, elements: list) -> str:
 
 class VisionRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self):
-        global active_requests, managed_vision_stopping
+        global active_requests, managed_vision_stopping, last_activity
         if self.path == "/_superagent/vision/recycle_shutdown":
             if not LEGACY_RECYCLE_ENABLED:
                 self.send_error(404)
@@ -186,6 +267,7 @@ class VisionRequestHandler(BaseHTTPRequestHandler):
                 self.send_error(503, "Managed Vision shutdown in progress")
                 return
             active_requests += 1
+            last_activity = time.monotonic()
         try:
             self.do_POST_inference()
         finally:
@@ -300,18 +382,27 @@ class VisionRequestHandler(BaseHTTPRequestHandler):
             
     def do_GET(self):
         if self.path == "/health":
-            self.send_json_response({
-                "status": "healthy",
+            with request_lock:
+                idle_for = int(max(0.0, time.monotonic() - last_activity))
+                active = active_requests
+                stopping = managed_vision_stopping
+            payload = {
+                "status": "stopping" if stopping else "healthy",
                 "model_loaded": detector is not None,
+                "asleep": detector is None and asleep_since is not None,
+                "idle_seconds": idle_for,
+                "idle_unload_seconds": IDLE_UNLOAD_SECONDS,
+                "idle_exit_seconds": IDLE_EXIT_SECONDS,
                 "supportsGracefulRecycle": LEGACY_RECYCLE_ENABLED,
-                "activeRequests": active_requests,
-                **({
+                "activeRequests": active,
+            }
+            if MANAGED_VISION_ENABLED:
+                payload.update({
                     "managed": True,
                     "ownerPid": os.getpid(),
                     "instanceId": MANAGED_VISION_INSTANCE,
-                    "activeRequests": active_requests,
-                } if MANAGED_VISION_ENABLED else {})
-            })
+                })
+            self.send_json_response(payload)
         else:
             self.send_response(404)
             self.end_headers()
@@ -342,6 +433,12 @@ def run(port=8095):
     except ImportError:
         httpd = HTTPServer(server_address, VisionRequestHandler)
     print(f"Vision Server running locally on http://127.0.0.1:{port}")
+    print(
+        "Idle sleep: unload model after "
+        f"{IDLE_UNLOAD_SECONDS or 'never'}s, exit after {IDLE_EXIT_SECONDS or 'never'}s"
+        + (" (managed owner: unload only)" if MANAGED_VISION_ENABLED else "")
+    )
+    start_idle_monitor(httpd)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

@@ -118,6 +118,12 @@ export const controlBrowserTabTool: Tool = {
         }
         
         const threshold = args.value ? parseFloat(String(args.value)) : 0.35;
+        const { ensureVisionDaemon } = await import("../runtime/visionDaemonWake.js");
+        try {
+          await ensureVisionDaemon({ port: 8095 });
+        } catch (wakeError: any) {
+          return `UI Detection unavailable: ${wakeError?.message || String(wakeError)}`;
+        }
         const response = await fetch("http://127.0.0.1:8095/detect", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

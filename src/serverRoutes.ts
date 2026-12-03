@@ -4876,6 +4876,15 @@ export async function handleServerRoute(
             screenshotPath = match ? match[1].trim() : path.join(wsPath || lastActiveWorkspace, "chrome_screenshot.png");
       }
       
+      // The Vision daemon sleeps when idle and may have exited; wake it first.
+      const { ensureVisionDaemon } = await import("./core/runtime/visionDaemonWake.js");
+      try {
+        await ensureVisionDaemon({ port: 8095 });
+      } catch (wakeError: any) {
+        sendJSON(res, 503, { error: `Vision service unavailable: ${wakeError?.message || String(wakeError)}` });
+        return true;
+      }
+
       const response = await fetch("http://127.0.0.1:8095/detect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
