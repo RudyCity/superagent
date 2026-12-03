@@ -670,17 +670,16 @@ export async function handleServerRoute(
   // ~/.superagent-r/server-info-*.json, so a same-machine Chrome extension
   // origin may fetch the running Core token over loopback. Socket, Origin and
   // client mode are all re-checked here; nothing else can read the token.
-  if (pathname === "/api/auth/extension-token" && req.method === "GET") {
-    const origin = String(req.headers.origin || "");
+  // Support POST (always carries Origin in Chromium extensions) and GET.
+  if (pathname === "/api/auth/extension-token" && (req.method === "POST" || req.method === "GET")) {
+    const { ensureServerAuthToken, isAllowedExtensionOrigin } = await import("./core/utils/serverSecurity.js");
     const remote = req.socket.remoteAddress || "";
     const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
-    const isExtensionOrigin = /^chrome-extension:\/\/[a-p]{32}$/i.test(origin);
     const claimsExtensionMode = String(req.headers["x-client-mode"] || "").toLowerCase().includes("chrome");
-    if (!isLoopback || !isExtensionOrigin || !claimsExtensionMode) {
-      sendJSON(res, 403, { error: "Extension token bootstrap is limited to local Chrome extension origins." });
+    if (!isLoopback || !isAllowedExtensionOrigin(String(req.headers.origin || "")) || !claimsExtensionMode) {
+      sendJSON(res, 403, { error: "Extension token bootstrap is limited to allowlisted local Chrome extension origins." });
       return true;
     }
-    const { ensureServerAuthToken } = await import("./core/utils/serverSecurity.js");
     sendJSON(res, 200, { token: ensureServerAuthToken() });
     return true;
   }
@@ -5948,6 +5947,13 @@ export async function handleServerRoute(
     const targetWorkspace = (workspace.startsWith("ssh:") || workspace.startsWith("ssh://") || workspace.startsWith("chain:"))
       ? workspace
       : path.resolve(workspace);
+    if (!targetWorkspace.startsWith("ssh:") && !targetWorkspace.startsWith("chain:")) {
+      const { isFilesystemRootPath } = await import("./core/utils/serverSecurity.js");
+      if (isFilesystemRootPath(targetWorkspace)) {
+        sendJSON(res, 400, { error: "A filesystem root cannot be trusted as a workspace." });
+        return true;
+      }
+    }
     addTrustedDirectory(targetWorkspace);
     await ensureDirectoryTrusted(targetWorkspace);
 
@@ -6232,6 +6238,11 @@ export async function handleServerRoute(
       const { path: dirPath, name } = JSON.parse(bodyStr || "{}");
       if (!dirPath) {
         sendJSON(res, 400, { error: "path is required" });
+        return true;
+      }
+      const { isFilesystemRootPath } = await import("./core/utils/serverSecurity.js");
+      if (isFilesystemRootPath(String(dirPath))) {
+        sendJSON(res, 400, { error: "A filesystem root cannot be trusted as a workspace." });
         return true;
       }
       addTrustedDirectory(dirPath, name);

@@ -1,7 +1,28 @@
+import crypto from "node:crypto";
 import { GatewayInboundMessage, GatewayOutboundMessage, SlackChannelConfig } from "../gatewayTypes.js";
+
+const SIGNATURE_MAX_AGE_MS = 5 * 60 * 1000;
 
 export class SlackAdapter {
   constructor(private config: SlackChannelConfig) {}
+
+  /**
+   * Verifies Slack's `v0` request signature. Fails closed when no signing
+   * secret is configured so an unauthenticated webhook cannot execute prompts.
+   */
+  public verifySignature(rawBody: string, signature?: string, timestamp?: string): boolean {
+    const secret = (this.config.signingSecret || "").trim();
+    if (!secret || !signature || !timestamp) return false;
+    const ts = Number(timestamp);
+    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts * 1000) > SIGNATURE_MAX_AGE_MS) return false;
+    const expected = "v0=" + crypto
+      .createHmac("sha256", secret)
+      .update(`v0:${timestamp}:${rawBody}`)
+      .digest("hex");
+    const a = Buffer.from(signature);
+    const b = Buffer.from(expected);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
 
   public isUserAllowed(userId: string): boolean {
     if (!this.config.allowedUserIds || this.config.allowedUserIds.length === 0) {

@@ -883,6 +883,9 @@ export async function runServer(port: number, silent = false, defaultClientMode:
     process.on("SIGTERM", () => { cleanup(); process.exit(0); });
   }
   const server = http.createServer(async (req, res) => {
+    // A malformed request (e.g. an invalid Host header) must never reject this
+    // async listener: the process-level unhandledRejection handler exits the Core.
+    try {
     const parsedUrl = new URL(req.url || "", `http://${req.headers.host || "localhost"}`);
     const pathname = parsedUrl.pathname;
 
@@ -1058,6 +1061,17 @@ export async function runServer(port: number, silent = false, defaultClientMode:
         }
       })
     );
+    } catch (err: any) {
+      logToSuperAgentServerFile(`[SERVER REQUEST ERROR] ${err?.stack || err?.message || String(err)}`);
+      try {
+        if (!res.headersSent) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Bad Request" }));
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+      } catch {}
+    }
   });
 
   server.on("error", (err: any) => {
@@ -1068,6 +1082,7 @@ export async function runServer(port: number, silent = false, defaultClientMode:
   });
 
     server.on("upgrade", async (req, socket, head) => {
+    try {
     const parsedUrl = new URL(req.url || "", `http://${req.headers.host || "127.0.0.1"}`);
     if (parsedUrl.pathname === "/api/browser/takeover/ws") {
       try {

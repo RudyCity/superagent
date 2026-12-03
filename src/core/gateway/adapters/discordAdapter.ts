@@ -1,7 +1,28 @@
+import crypto from "node:crypto";
 import { GatewayInboundMessage, GatewayOutboundMessage, DiscordChannelConfig } from "../gatewayTypes.js";
+
+const SIGNATURE_MAX_AGE_MS = 5 * 60 * 1000;
 
 export class DiscordAdapter {
   constructor(private config: DiscordChannelConfig) {}
+
+  /**
+   * Verifies Discord's Ed25519 interaction signature. Fails closed when no
+   * public key is configured: an unauthenticated webhook must never reach the
+   * agent runner.
+   */
+  public verifySignature(rawBody: string, signature?: string, timestamp?: string): boolean {
+    const publicKey = (this.config.publicKey || "").trim();
+    if (!publicKey || !signature || !timestamp) return false;
+    const ts = Number(timestamp);
+    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts * 1000) > SIGNATURE_MAX_AGE_MS) return false;
+    try {
+      const key = crypto.createPublicKey({ key: Buffer.from(publicKey, "hex"), format: "der", type: "spki" });
+      return crypto.verify(null, Buffer.from(String(timestamp) + rawBody), key, Buffer.from(signature, "hex"));
+    } catch {
+      return false;
+    }
+  }
 
   public isUserAllowed(userId: string): boolean {
     if (!this.config.allowedUserIds || this.config.allowedUserIds.length === 0) {

@@ -16,6 +16,13 @@ export async function handleGatewayRoutes(
 ): Promise<boolean> {
   const { sendJSON, readBody, executeAgentPrompt } = ctx;
 
+  const headerValue = (value: string | string[] | undefined): string | undefined =>
+    Array.isArray(value) ? value[0] : value;
+  const isLoopbackRequest = (req: http.IncomingMessage): boolean => {
+    const remote = req.socket?.remoteAddress || "";
+    return remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+  };
+
   const defaultRunner = async (inbound: GatewayInboundMessage, session: GatewaySessionMapping): Promise<string> => {
     if (executeAgentPrompt) {
       return await executeAgentPrompt(inbound.text, session.workspace, session.sessionId);
@@ -31,12 +38,20 @@ export async function handleGatewayRoutes(
 
   // Get Config
   if (pathname === "/api/gateway/config" && req.method === "GET") {
+    if (!isLoopbackRequest(req)) {
+      sendJSON(res, 403, { error: "Gateway config is only readable from the local host." });
+      return true;
+    }
     sendJSON(res, 200, { success: true, config: gatewayManager.getConfig() });
     return true;
   }
 
   // Update Config
   if (pathname === "/api/gateway/config" && req.method === "POST") {
+    if (!isLoopbackRequest(req)) {
+      sendJSON(res, 403, { error: "Gateway config is only writable from the local host." });
+      return true;
+    }
     try {
       const rawBody = await readBody(req);
       const updates = JSON.parse(rawBody || "{}");
@@ -98,6 +113,14 @@ export async function handleGatewayRoutes(
     const adapter = gatewayManager.getAdapter("discord");
     try {
       const rawBody = await readBody(req);
+      if (!adapter.verifySignature(
+        rawBody,
+        headerValue(req.headers["x-signature-ed25519"]),
+        headerValue(req.headers["x-signature-timestamp"])
+      )) {
+        sendJSON(res, 401, { error: "Unauthorized: invalid or missing Discord interaction signature" });
+        return true;
+      }
       const body = JSON.parse(rawBody || "{}");
 
       // Handle Discord Ping (Type 1)
@@ -130,6 +153,14 @@ export async function handleGatewayRoutes(
     const adapter = gatewayManager.getAdapter("slack");
     try {
       const rawBody = await readBody(req);
+      if (!adapter.verifySignature(
+        rawBody,
+        headerValue(req.headers["x-slack-signature"]),
+        headerValue(req.headers["x-slack-request-timestamp"])
+      )) {
+        sendJSON(res, 401, { error: "Unauthorized: invalid or missing Slack request signature" });
+        return true;
+      }
       const body = JSON.parse(rawBody || "{}");
 
       // Handle Slack URL verification challenge

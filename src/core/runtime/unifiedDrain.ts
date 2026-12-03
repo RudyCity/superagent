@@ -250,30 +250,52 @@ export async function drainAllServices(options?: {
     tryReadPids(globalServerInfo, ["pid"]);
 
     const { execa } = await import("execa");
-    const stoppedPids: number[] = [];
+    const { findListeningPid, isPortListening, isPidAlive, selectDrainTargets } =
+      await import("./coreListenerProof.js");
+    const recordedPids = [...pidsToKill];
+    const listenerPid = await findListeningPid(corePort);
+    const plan = selectDrainTargets(listenerPid, recordedPids);
+    const killFailures: number[] = [];
 
-    for (const pid of pidsToKill) {
+    for (const pid of plan.kill) {
       try {
         if (process.platform === "win32") {
           await execa("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
         } else {
           process.kill(pid, "SIGKILL");
         }
-        stoppedPids.push(pid);
-      } catch {}
+      } catch {
+        // A failed kill is reported, never counted as stopped.
+        killFailures.push(pid);
+      }
     }
 
-    // Clean up registration files so port is marked quiescent
-    for (const f of [guardianFile, supervisorFile, checkpointFile, serverInfoFile, globalServerInfo]) {
-      try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch {}
+    const portStillListening = await isPortListening(corePort);
+    const survivors = recordedPids.filter((pid) => isPidAlive(pid));
+    const drained = plan.verified && killFailures.length === 0 && !portStillListening && survivors.length === 0;
+
+    // Registration files are only removed once the port and every recorded
+    // owner are proven gone; otherwise a later drain must still see them.
+    if (drained) {
+      for (const f of [guardianFile, supervisorFile, checkpointFile, serverInfoFile, globalServerInfo]) {
+        try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch {}
+      }
     }
 
     steps.push({
       name: "Supervised Core API",
-      ok: true,
-      message: stoppedPids.length > 0
-        ? `Core on port ${corePort} stopped (terminated PID(s): ${stoppedPids.join(", ")}). Port freed.`
-        : `Port ${corePort}: Core was already inactive or stopped.`,
+      ok: drained,
+      message: !plan.verified
+        ? `Refused to signal PID ${listenerPid} on port ${corePort}: ${plan.reason}. Registration files kept.`
+        : killFailures.length > 0
+          ? `Failed to stop PID(s) ${killFailures.join(", ")} on port ${corePort}; registration files kept.`
+          : portStillListening
+            ? `Port ${corePort} is still accepting connections after the drain attempt.`
+            : survivors.length > 0
+              ? `Core on port ${corePort} reported stopped but PID(s) ${survivors.join(", ")} are still alive.`
+              : plan.kill.length > 0
+                ? `Core on port ${corePort} stopped (verified owner PID(s): ${plan.kill.join(", ")}). Port freed.`
+                : `Port ${corePort}: no listener; stale registration files removed.`,
       durationMs: Date.now() - step6Start,
     });
   } catch (error) {

@@ -40,12 +40,15 @@ flow-integrity-tracer). Completed: **6** (one flow tracer retried after a transp
 2. **[BACK-001] Drain kills by PID alone, swallows failures, then reports the port freed** —
    `src/core/runtime/unifiedDrain.ts:255`. Recycled PIDs can kill an unrelated host process; every
    `taskkill`/`SIGKILL` failure is swallowed and registration files are unlinked regardless, while the
-   step returns `ok: true`. **Status: open.**
+   step returns `ok: true`. **Status: FIXED** — the drain proves the port listener via
+   `netstat`/`ss`/`lsof`, signals only a listener that is also a recorded owner, reports failures and
+   survivors, and keeps the files unless the port and every recorded owner are proven gone.
 3. **[BACK-002] Gateway listener is unauthenticated and executes agent prompts** —
    `src/core/gateway/gatewayServer.ts:120` binds every interface with no auth wrapper; Discord and
    Slack branches (`gatewayRoutes.ts:97,128`) verify no signature, `isUserAllowed` returns true on an
    empty allowlist, and the runner auto-approves tools (`gatewayServer.ts:53`). `/api/gateway/config`
-   is also unauthenticated. **Status: open.**
+   is also unauthenticated. **Status: FIXED** — Discord Ed25519 and Slack `v0` HMAC verification
+   (fail-closed when unconfigured), loopback-only config routes, loopback bind by default.
 4. **[QUAL-001] Two conflicting Chrome-recovery messages; one instructs closing all Chrome windows** —
    `src/core/tools/chromeVisionTools.ts:53` vs `chromeCdpTools.ts:133` (the latter forbids killing
    Chrome). A vision failure can make the agent destroy the user's browser session. **Status: open**
@@ -56,13 +59,16 @@ flow-integrity-tracer). Completed: **6** (one flow tracer retried after a transp
    cards, and permission dialogs. **Status: open** (in-flight rewrite).
 6. **[SEC-01] Unauthenticated one-packet Core crash** — `src/server.ts:886` parses `Host` outside the
    route `try`; `server.ts:51` exits on any unhandled rejection. `Host: a b` kills the Core.
-   **Status: open.**
+   **Status: FIXED** — the listener and `upgrade` handler are wrapped; a parse failure answers 400.
 7. **[SEC-02] Any installed Chrome extension can mint the long-lived bearer** —
    `serverRoutes.ts:674-686` accepts any `chrome-extension://[a-p]{32}` + `x-client-mode: chrome`,
-   and `serverSecurity.ts:39-46` then exempts that origin from auth. **Status: open.**
+   and `serverSecurity.ts:39-46` then exempts that origin from auth. **Status: PARTIAL** —
+   `SUPERAGENT_EXTENSION_ALLOWLIST` now gates both paths; an allowlist entry still has to be
+   provisioned by the operator.
 8. **[SEC-03] Trusted workspace roots are API-writable** — `serverRoutes.ts:5952`/`:6238` persist any
    path, and that list is the containment check (`server.ts:250-259`). S-02 + S-03 chains from
-   extension sandbox to arbitrary filesystem read and shell execution. **Status: open.**
+   extension sandbox to arbitrary filesystem read and shell execution. **Status: PARTIAL** —
+   filesystem roots (`C:\`, `/`) are rejected; broader trust policy stays an operator decision.
 9. **[BACK-A02] `send_message(wait:true)` reports the previous report as the new outcome and orphans
    the live worker** — `subagentTools.ts:1241-1256`, `agent.ts:620-627`. **Status: open.**
 10. **[BACK-A03] Parent abort never reaches an inline subagent; missing `timeoutMs` becomes
@@ -142,14 +148,20 @@ flow-integrity-tracer). Completed: **6** (one flow tracer retried after a transp
 | SEC-001 | `boundedCountForShell()` bounds every shell-interpolated count | `tests/sshShellArgumentSafety.test.ts` 4/4 |
 | FLOW-002 | SQL reduced to `message_count = 0 AND last_modified <= ?` | `tests/historyDbAuditFixes.test.ts` (fresh kept, stale purged) |
 | C-02 | `PRAGMA wal_checkpoint(TRUNCATE)` before both backup paths; backup now contains the newest write | `tests/historyDbAuditFixes.test.ts` (marker present in backup bytes) |
+| SEC-01 | Request and upgrade listeners wrapped; malformed `Host` returns 400 instead of exiting | `tsc --noEmit` + targeted review |
+| BACK-001 | Drain proves the port listener and signals only a recorded owner; honest `ok`/files | `tests/coreListenerProof.test.ts` 6/6 |
+| BACK-002 | Discord Ed25519 + Slack HMAC verification, loopback-only config, loopback bind | `tests/gatewayWebhookAuth.test.ts` 8/8 |
+| SEC-02 | `SUPERAGENT_EXTENSION_ALLOWLIST` gates bootstrap and the extension exemption | `tests/extensionOriginAllowlist.test.ts` 6/6 |
+| SEC-03 | Filesystem roots rejected as trusted workspaces | `tests/extensionOriginAllowlist.test.ts` |
 
-Not mended in this pass, deliberately: every P1 in `server.ts`/`serverRoutes.ts`/`gatewayRoutes.ts`
-requires an auth-policy decision (extension allowlist, trusted-root policy, gateway signature mode),
-and the sidepanel P1/P2 sit in the concurrent agent's working set.
+Not mended in this pass, deliberately: QUAL-001 and FRONT-001 live in the concurrent agent's
+working set, and A-02/A-03 (subagent run-promise and abort propagation) need a lifecycle redesign.
 
 ## Summary
 
 - Total findings: **46** (10 P1, 24 P2, 12 P3)
-- Fixed in this pass: **3** (SEC-001, FLOW-002, C-02) plus the 6 fixed in `43b923eb`
+- Fixed: **8** — SEC-001, FLOW-002, C-02, plus the 6 permission/config/subagent fixes in `43b923eb`;
+  this pass adds SEC-01, BACK-001, BACK-002 (full) and SEC-02, SEC-03 (partial)
 - Ashes: 6/6 completed · Evidence coverage: 17/17 spot-checked citations
-- Verification: `tsc --noEmit` exit 0; new suites 6/6; adjacent history/SSH suites 41 passed | 1 skipped
+- Verification: `tsc --noEmit` exit 0; new suites 25/25 across gateway auth, drain proof and
+  extension allowlist; adjacent history/SSH suites 41 passed | 1 skipped; manifest parity 3/3

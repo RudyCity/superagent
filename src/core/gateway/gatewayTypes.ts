@@ -39,6 +39,8 @@ export interface DiscordChannelConfig {
   enabled: boolean;
   botToken?: string;
   webhookUrl?: string;
+  /** Discord application public key (Ed25519) used to verify interaction signatures. */
+  publicKey?: string;
   allowedUserIds?: string[];
   defaultWorkspace?: string;
 }

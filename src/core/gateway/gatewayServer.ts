@@ -7,6 +7,8 @@ export interface GatewayServerOptions {
   port?: number;
   workspace?: string;
   silent?: boolean;
+  /** Interface to bind. Defaults to loopback; expose deliberately, never by accident. */
+  host?: string;
 }
 
 export function sendJSON(res: http.ServerResponse, status: number, data: any): void {
@@ -117,7 +119,8 @@ export async function startGatewayServer(
   });
 
   return new Promise((resolve, reject) => {
-    server.listen(port, () => {
+    const host = options.host || "127.0.0.1";
+    server.listen(port, host, () => {
       if (!options.silent) {
         console.log(`\nOmnichannel Gateway Server listening on port ${port}`);
         console.log(`- Webhook URL : http://localhost:${port}/api/gateway/webhook`);

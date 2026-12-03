@@ -36,13 +36,45 @@ let serverAuthToken = "";
  * This only ever applies to a loopback socket, a chrome-extension:// origin and
  * an explicit extension client mode; everything else still needs the token.
  */
+/**
+ * Optional operator allowlist of Chrome extension IDs. When set, an extension
+ * origin that is not listed can neither bootstrap the bearer token nor use the
+ * extension auth exemption. Unset keeps the historical local behaviour.
+ */
+function extensionAllowlist(): Set<string> {
+  return new Set(
+    String(process.env.SUPERAGENT_EXTENSION_ALLOWLIST || "")
+      .split(/[\s,;]+/)
+      .map((id) => id.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+function extensionIdFromOrigin(origin: string): string | null {
+  const match = /^chrome-extension:\/\/([a-p]{32})$/i.exec(origin);
+  return match ? match[1].toLowerCase() : null;
+}
+
+export function isAllowedExtensionOrigin(origin: string | undefined): boolean {
+  const id = extensionIdFromOrigin(String(origin || ""));
+  if (!id) return false;
+  const allowlist = extensionAllowlist();
+  return allowlist.size === 0 || allowlist.has(id);
+}
+
 export function isLocalExtensionRequest(req: http.IncomingMessage): boolean {
   const remote = req.socket?.remoteAddress || "";
   const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
   if (!isLoopback) return false;
   const origin = String(req.headers.origin || "");
-  if (!/^chrome-extension:\/\/[a-p]{32}$/i.test(origin)) return false;
+  if (!isAllowedExtensionOrigin(origin)) return false;
   return String(req.headers["x-client-mode"] || "").toLowerCase().includes("chrome");
+}
+
+/** True for a filesystem root such as `C:\` or `/`; never a valid trusted workspace. */
+export function isFilesystemRootPath(target: string): boolean {
+  const resolved = path.resolve(target);
+  return path.parse(resolved).root === resolved;
 }
 
 export function ensureServerAuthToken(): string {
