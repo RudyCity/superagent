@@ -10,7 +10,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { getGlobalConfigDir, getRootConfigDir } from "../config/paths.js";
 import { coreCheckpointPath, readCoreCheckpoint, type CoreSupervisorCheckpoint } from "./coreSupervisorCheckpoint.js";
-import { RESOLVED_CHAT_TURN_SQL } from "./chatTurnStateContract.js";
+import { RESOLVED_CHAT_TURN_SQL, isResolvedChatTurnState } from "./chatTurnStateContract.js";
 import { verifyWindowsProcessBirth } from "./mcpProcessBirth.js";
 import { coreGuardianFile, readCoreGuardianLease } from "./coreGuardian.js";
 import { requestCoreSupervisor } from "./coreSupervisor.js";
@@ -82,43 +82,89 @@ function readUnresolvedTurns(): number | null {
     } finally { db.close(); }
   } catch { return null; }
 }
-type ReceiptAudit = { count: number | null; withAcceptedTurn: number | null; reconciled: boolean };
+type ReceiptAudit = {
+  count: number | null;
+  withAcceptedTurn: number | null;
+  unresolvedReferences: number | null;
+  reconciled: boolean;
+};
+const RECEIPT_UNAVAILABLE: ReceiptAudit = {
+  count: null, withAcceptedTurn: null, unresolvedReferences: null, reconciled: false,
+};
+/**
+ * Reads the current state of the turns referenced by receipts, without running
+ * migrations. A receipt whose accepted turn is already terminal is metadata,
+ * not pending work; only a missing or unresolved reference stays ambiguous.
+ */
+function readTurnStates(turnIds: string[]): Map<string, string> | null {
+  const unique = [...new Set(turnIds)];
+  if (unique.length === 0) return new Map();
+  const dbPath = path.join(getGlobalConfigDir(), "history.db");
+  try {
+    const stat = fs.lstatSync(dbPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) return null;
+  } catch { return null; }
+  let db: any;
+  try {
+    try { const { Database } = require("bun:sqlite"); db = new Database(dbPath, { readonly: true }); }
+    catch { const { DatabaseSync } = require("node:sqlite"); db = new DatabaseSync(dbPath, { readOnly: true }); }
+  } catch { return null; }
+  try {
+    const table = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'chat_turns'").get();
+    if (!table) return null;
+    const rows = db.prepare(
+      "SELECT turn_id, state FROM chat_turns WHERE turn_id IN (" + unique.map(() => "?").join(",") + ")",
+    ).all(...unique) as Array<{ turn_id: string; state: string }>;
+    return new Map(rows.map((row) => [row.turn_id, row.state]));
+  } catch { return null; } finally { db.close(); }
+}
 function auditSessionReceipts(): ReceiptAudit {
   const dir = path.join(getRootConfigDir(), "core-session-receipts");
+  const turnIds: string[] = [];
   try {
-    if (!fs.existsSync(dir)) return { count: 0, withAcceptedTurn: 0, reconciled: true };
+    if (!fs.existsSync(dir))
+      return { count: 0, withAcceptedTurn: 0, unresolvedReferences: 0, reconciled: true };
     const stat = fs.lstatSync(dir);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return { count: null, withAcceptedTurn: null, reconciled: false };
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return RECEIPT_UNAVAILABLE;
     let count = 0, withAcceptedTurn = 0;
     for (const bucket of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!bucket.isDirectory() || !/^[a-f0-9]{2}$/.test(bucket.name))
-        return { count: null, withAcceptedTurn: null, reconciled: false };
+        return RECEIPT_UNAVAILABLE;
       const bucketPath = path.join(dir, bucket.name);
       const bucketStat = fs.lstatSync(bucketPath);
       if (!bucketStat.isDirectory() || bucketStat.isSymbolicLink())
-        return { count: null, withAcceptedTurn: null, reconciled: false };
+        return RECEIPT_UNAVAILABLE;
       for (const entry of fs.readdirSync(bucketPath, { withFileTypes: true })) {
         if (!entry.isFile() || !/^[a-f0-9]{64}\.json$/.test(entry.name) || ++count > 20_000)
-          return { count: null, withAcceptedTurn: null, reconciled: false };
+          return RECEIPT_UNAVAILABLE;
         const file = path.join(bucketPath, entry.name);
         const fileStat = fs.lstatSync(file);
         if (!fileStat.isFile() || fileStat.isSymbolicLink() || fileStat.size < 2 || fileStat.size > 8192)
-          return { count: null, withAcceptedTurn: null, reconciled: false };
+          return RECEIPT_UNAVAILABLE;
         const value = JSON.parse(fs.readFileSync(file, "utf8")) as { version?: number; sessionId?: string; lastAcceptedTurnId?: string };
         if (value.version !== 1 || typeof value.sessionId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value.sessionId))
-          return { count: null, withAcceptedTurn: null, reconciled: false };
+          return RECEIPT_UNAVAILABLE;
         const digest = crypto.createHash("sha256").update(value.sessionId).digest("hex");
         if (bucket.name !== digest.slice(0, 2) || entry.name !== digest + ".json")
-          return { count: null, withAcceptedTurn: null, reconciled: false };
+          return RECEIPT_UNAVAILABLE;
         if (value.lastAcceptedTurnId !== undefined) {
           if (!/^[A-Za-z0-9_-]{8,128}$/.test(value.lastAcceptedTurnId))
-            return { count: null, withAcceptedTurn: null, reconciled: false };
+            return RECEIPT_UNAVAILABLE;
           withAcceptedTurn++;
+          turnIds.push(value.lastAcceptedTurnId);
         }
       }
     }
-    return { count, withAcceptedTurn, reconciled: withAcceptedTurn === 0 };
-  } catch { return { count: null, withAcceptedTurn: null, reconciled: false }; }
+    const states = readTurnStates(turnIds);
+    if (states === null)
+      return { count, withAcceptedTurn, unresolvedReferences: null, reconciled: false };
+    let unresolvedReferences = 0;
+    for (const turnId of turnIds) {
+      const state = states.get(turnId);
+      if (state === undefined || !isResolvedChatTurnState(state)) unresolvedReferences++;
+    }
+    return { count, withAcceptedTurn, unresolvedReferences, reconciled: unresolvedReferences === 0 };
+  } catch { return RECEIPT_UNAVAILABLE; }
 }
 async function openLocalTcp(port: number): Promise<boolean> {
   return await new Promise(resolve => {

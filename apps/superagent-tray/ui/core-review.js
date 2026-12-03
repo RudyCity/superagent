@@ -13,6 +13,10 @@
 (() => {
   const DEFAULT_REASON = "operator reviewed in SuperAgent Tray; no automatic replay";
   const CORE_PORT = 7888;
+  // Only these states can be resolved by the CLI. A live `running` turn must be
+  // reclaimed first (proving no owner is alive); an `accepted`/`queued` turn is
+  // not a blocker the operator may close here.
+  const REVIEWABLE_TURN_STATES = new Set(["interrupted", "recoverable"]);
 
   const byId = (id) => document.getElementById(id);
   const invoke = (action, payload = {}) => {
@@ -116,7 +120,7 @@
         note.className = "core-review-note";
         note.textContent = "Belum pernah mulai. Akan ditutup otomatis saat Core dijalankan; tidak ada perintah yang diulang.";
         card.append(note);
-      } else {
+      } else if (REVIEWABLE_TURN_STATES.has(turn.state)) {
         const actions = document.createElement("div");
         actions.className = "core-review-actions";
         const resolveBtn = document.createElement("button");
@@ -126,6 +130,13 @@
         resolveBtn.addEventListener("click", () => void resolveTurn(turn));
         actions.append(resolveBtn);
         card.append(actions);
+      } else {
+        const note = document.createElement("p");
+        note.className = "core-review-note";
+        note.textContent = `State "${turn.state}" belum bisa ditutup dari dialog ini. ` +
+          "Buktikan dulu tidak ada owner yang hidup, lalu jalankan: " +
+          `superagent core reclaim-orphan-turn --turn-id ${turn.turnId} --reason "..." --confirm`;
+        card.append(note);
       }
 
       list.append(card);

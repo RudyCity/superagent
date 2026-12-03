@@ -1166,6 +1166,7 @@ export async function handleCoreCliCommand(argv: string[]): Promise<void> {
     console.log("superagent core boot-audit [--port 7888]  # read-only cold-reboot and unfinished chat-turn assessment");
     console.log("superagent core blockers [--port 7888]  # read-only list of chat turns blocking boot, with review hints");
     console.log("superagent core resolve-turn --turn-id ID --as failed|cancelled --reason TEXT --confirm  # operator review; backs up the row and audits the change");
+    console.log("superagent core reclaim-orphan-turn --turn-id ID --reason TEXT --confirm  # proves no owner is alive, then returns an orphaned running turn to interrupted");
     console.log("superagent core evidence-snapshot [--port 7888]  # offline private backup; does NOT restart or clear state");
     console.log("superagent core reconcile --snapshot PATH  # offline read-only turn/receipt evidence; NEVER authorizes restart");
     console.log("superagent core lifecycle-plan  # inspect service separation without installing OS tasks");
@@ -1381,6 +1382,21 @@ export async function handleCoreCliCommand(argv: string[]): Promise<void> {
     console.log(JSON.stringify(result, null, 2));
     return;
   }
+  if (action === "reclaim-orphan-turn") {
+    const readArg = (name: string) => {
+      const idx = argv.indexOf(name);
+      return idx < 0 ? "" : String(argv[idx + 1] ?? "");
+    };
+    const { reclaimOrphanedRunningTurn } = await import("./coreTurnReview.js");
+    const result = await reclaimOrphanedRunningTurn({
+      turnId: readArg("--turn-id"),
+      port,
+      reason: readArg("--reason"),
+      confirm: argv.includes("--confirm"),
+    });
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
   if (action === "boot") {
     const idx = argv.indexOf("--client-mode");
     const mode = idx < 0 ? undefined : argv[idx + 1];
@@ -1445,6 +1461,6 @@ export async function handleCoreCliCommand(argv: string[]): Promise<void> {
     await runCoreSupervisor(port, mode, action === "recover");
     return;
   }
-  if (action !== "status" && action !== "restart" && action !== "rollback" && action !== "drain") throw new Error("Expected start, recover, recycle-plan, recycle, retire-legacy-retained, boot, boot-audit, blockers, resolve-turn, reconcile, recovery-cases, recovery-canary, ownership-audit, ownership-inventory, rollout-audit, lifecycle-plan, lifecycle-observe, evidence-snapshot, reconnect-check, guard, guard-status, status, restart, rollback, drain or help");
+  if (action !== "status" && action !== "restart" && action !== "rollback" && action !== "drain") throw new Error("Expected start, recover, recycle-plan, recycle, retire-legacy-retained, boot, boot-audit, blockers, resolve-turn, reclaim-orphan-turn, reconcile, recovery-cases, recovery-canary, ownership-audit, ownership-inventory, rollout-audit, lifecycle-plan, lifecycle-observe, evidence-snapshot, reconnect-check, guard, guard-status, status, restart, rollback, drain or help");
   serverRuntimeLog("info", formatCoreSupervisorStatus(await requestCoreSupervisor(action, port)));
 }

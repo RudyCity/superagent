@@ -95,6 +95,35 @@ export interface AutoCureResult {
   failures: Array<{ turnId: string; error: string }>;
   backupRoot: string | null;
 }
+export interface ReclaimOrphanedTurnInput {
+  turnId: string;
+  port: number;
+  reason: string;
+  confirm: boolean;
+}
+export interface ReclaimedTurnReceipt {
+  turnId: string;
+  previousState: "running";
+  newState: "interrupted";
+  backupFile: string;
+  auditLog: string;
+  ownerEvidence: {
+    decision: string;
+    reasons: string[];
+    workers: string;
+    ownerOnline: boolean;
+    foreignListenerDetected: boolean;
+    discoveryStale: boolean;
+    guardianLeaseStale: boolean;
+  };
+}
+interface TurnReviewDecision {
+  newState: string;
+  kind: "core-turn-review" | "core-turn-reclaim";
+  reason: string;
+  reviewedAt: number;
+  ownerEvidence?: Record<string, unknown>;
+}
 
 function historyDbPath(): string {
   // Mirror the cold-boot auditor so listing and policy always read the same DB.
@@ -216,32 +245,32 @@ function evidenceRoot(): string {
   return base;
 }
 
-function writeTurnReviewBackup(
-  row: ChatTurnRow,
-  input: ResolveBlockedTurnInput,
-  reviewedAt: number,
-): string {
-  const folder = path.join(evidenceRoot(), "core-turn-review-" + reviewedAt + "-" + row.turn_id);
+function writeTurnReviewBackup(row: ChatTurnRow, decision: TurnReviewDecision): string {
+  const folder = path.join(
+    evidenceRoot(),
+    decision.kind + "-" + decision.reviewedAt + "-" + row.turn_id,
+  );
   fs.mkdirSync(folder, { recursive: true });
   const file = path.join(folder, "turn.json");
   fs.writeFileSync(
     file,
     JSON.stringify({
       version: 1,
-      kind: "core-turn-review",
+      kind: decision.kind,
       turnId: row.turn_id,
       sessionId: row.session_id,
       workspace: row.workspace,
       clientMode: row.client_mode,
       previousState: row.state,
-      newState: input.as,
-      reason: input.reason,
-      reviewedAt,
+      newState: decision.newState,
+      reason: decision.reason,
+      reviewedAt: decision.reviewedAt,
       messageDigest: row.digest,
       messageBytes: Buffer.byteLength(row.message_json, "utf8"),
       createdAt: row.created_at,
       startedAt: row.started_at,
       finishedAt: row.finished_at,
+      ...(decision.ownerEvidence ? { ownerEvidence: decision.ownerEvidence } : {}),
       note: "The message payload stays in history.db; this backup never copies it.",
     }, null, 2),
     { mode: 0o600 },
@@ -288,7 +317,12 @@ export function resolveBlockedTurn(input: ResolveBlockedTurnInput): ResolvedTurn
       db.exec("ROLLBACK");
       throw new Error("CORE_TURN_REVIEW_STATE_NOT_REVIEWABLE: " + row.state);
     }
-    const backupFile = writeTurnReviewBackup(row, input, reviewedAt);
+    const backupFile = writeTurnReviewBackup(row, {
+      newState: input.as,
+      kind: "core-turn-review",
+      reason,
+      reviewedAt,
+    });
     const changes = Number(
       db
         .prepare(
@@ -320,6 +354,128 @@ export function resolveBlockedTurn(input: ResolveBlockedTurnInput): ResolvedTurn
       backupFile,
       auditLog,
       remainingUnresolvedTurns: listBlockingTurns().length,
+    };
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // The transaction may already be closed; the original error is the signal.
+    }
+    throw error;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Reclaims an orphaned `running` turn, but only once the read-only cold-start
+ * audit proves that no verified owner, supervisor discovery or guardian lease is
+ * alive on that port. The turn becomes `interrupted` — exactly the state the
+ * crash sweep assigns — never a terminal result: the operator still has to
+ * resolve it explicitly. The decision is backed up and audited before the row
+ * changes, and nothing is replayed.
+ */
+export async function reclaimOrphanedRunningTurn(
+  input: ReclaimOrphanedTurnInput,
+): Promise<ReclaimedTurnReceipt> {
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(input.turnId))
+    throw new Error("CORE_TURN_RECLAIM_INVALID_TURN_ID");
+  if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535)
+    throw new Error("CORE_TURN_RECLAIM_INVALID_PORT");
+  const reason = input.reason.trim();
+  if (reason.length < 3 || reason.length > 500)
+    throw new Error("CORE_TURN_RECLAIM_REASON_REQUIRED: 3-500 characters");
+  if (input.confirm !== true)
+    throw new Error("CORE_TURN_RECLAIM_CONFIRM_REQUIRED: pass --confirm after reviewing the owner evidence");
+
+  const evidence = await auditCoreColdStart(input.port);
+  const snapshot = evidence.snapshot;
+  if (snapshot.ownerOnline)
+    throw new Error("CORE_TURN_RECLAIM_OWNER_ONLINE: a verified Core owner is active on port " + input.port);
+  if (snapshot.foreignListenerDetected)
+    throw new Error("CORE_TURN_RECLAIM_UNKNOWN_LISTENER: port " + input.port +
+      " is owned by an unverified process");
+  if (snapshot.discoveryPresent && snapshot.discoveryStale !== true)
+    throw new Error("CORE_TURN_RECLAIM_SUPERVISOR_EVIDENCE_LIVE: supervisor discovery is present and not proven stale");
+  if (snapshot.guardianLeasePresent && snapshot.guardianLeaseStale !== true)
+    throw new Error("CORE_TURN_RECLAIM_GUARDIAN_ACTIVE: a guardian lease is present and not proven stale");
+  if (snapshot.workers === "verified_alive")
+    throw new Error("CORE_TURN_RECLAIM_WORKERS_ALIVE: checkpoint workers are still alive");
+  if (snapshot.workers === "unknown")
+    throw new Error("CORE_TURN_RECLAIM_WORKER_EVIDENCE_UNKNOWN: worker ownership cannot be proven dead");
+
+  const ownerEvidence = {
+    decision: evidence.assessment.decision,
+    reasons: evidence.assessment.reasons,
+    workers: snapshot.workers,
+    ownerOnline: snapshot.ownerOnline,
+    foreignListenerDetected: snapshot.foreignListenerDetected,
+    discoveryStale: snapshot.discoveryStale === true,
+    guardianLeaseStale: snapshot.guardianLeaseStale === true,
+  };
+
+  const db = openConnection(false);
+  if (!db) throw new Error("CORE_TURN_REVIEW_NO_HISTORY_DB");
+  const reviewedAt = Date.now();
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    let row: ChatTurnRow | undefined;
+    try {
+      row = db.prepare("SELECT * FROM chat_turns WHERE turn_id = ?").get(input.turnId) as
+        | ChatTurnRow
+        | undefined;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw new Error("CORE_TURN_REVIEW_NO_LEDGER: " + (error as Error).message);
+    }
+    if (!row) {
+      db.exec("ROLLBACK");
+      throw new Error("CORE_TURN_REVIEW_NOT_FOUND: " + input.turnId);
+    }
+    if (row.state !== "running") {
+      db.exec("ROLLBACK");
+      throw new Error("CORE_TURN_RECLAIM_STATE_NOT_RECLAIMABLE: " + row.state);
+    }
+    const backupFile = writeTurnReviewBackup(row, {
+      newState: "interrupted",
+      kind: "core-turn-reclaim",
+      reason,
+      reviewedAt,
+      ownerEvidence,
+    });
+    const errorNote = ("Orphan reclaimed: no verified owner (" + reason + ")").slice(0, 500);
+    const changes = Number(
+      db
+        .prepare(
+          `UPDATE chat_turns SET state = 'interrupted', error = ?, updated_at = ?,
+             finished_at = COALESCE(finished_at, ?)
+           WHERE turn_id = ? AND state = 'running'`,
+        )
+        .run(errorNote, reviewedAt, reviewedAt, input.turnId).changes ?? 0,
+    );
+    if (changes !== 1) throw new Error("CORE_TURN_REVIEW_RACE: turn state changed while reclaiming");
+    db.exec("COMMIT");
+    const auditLog = appendReviewAudit({
+      action: "reclaim_orphan_turn",
+      turnId: row.turn_id,
+      sessionId: row.session_id,
+      workspace: row.workspace,
+      clientMode: row.client_mode,
+      previousState: "running",
+      newState: "interrupted",
+      reason,
+      reviewedAt,
+      messageDigest: row.digest,
+      operator: "local-operator-cli",
+      ownerEvidence,
+    });
+    return {
+      turnId: row.turn_id,
+      previousState: "running",
+      newState: "interrupted",
+      backupFile,
+      auditLog,
+      ownerEvidence,
     };
   } catch (error) {
     try {

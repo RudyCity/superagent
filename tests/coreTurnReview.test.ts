@@ -9,6 +9,7 @@ import {
   auditCoreBlockers,
   autoResolveNeverStartedTurns,
   listBlockingTurns,
+  reclaimOrphanedRunningTurn,
   resolveBlockedTurn,
 } from "../src/core/runtime/coreTurnReview.js";
 
@@ -255,5 +256,67 @@ describe("Core boot operator review", () => {
     expect(report.turns[0].preview).toBe("ada cdp delgte kah?");
     expect(fs.existsSync(path.join(root, "recovery-evidence"))).toBe(false);
     expect(fs.existsSync(path.join(root, "core-review-audit.jsonl"))).toBe(false);
+  });
+});
+
+describe("Orphaned running turn reclaim", () => {
+  it("requires confirmation and refuses a turn that is not running", async () => {
+    const root = stage();
+    withDb(root, (db) => {
+      seed(db, { id: "turn-running-reclaim1", state: "running", startedAt: Date.now() });
+      seed(db, { id: "turn-interrupted-06", state: "interrupted" });
+    });
+
+    await expect(reclaimOrphanedRunningTurn({
+      turnId: "turn-running-reclaim1", port: 59740, reason: "no owner", confirm: false,
+    })).rejects.toThrow(/CONFIRM_REQUIRED/);
+    await expect(reclaimOrphanedRunningTurn({
+      turnId: "turn-interrupted-06", port: 59740, reason: "already terminal", confirm: true,
+    })).rejects.toThrow(/STATE_NOT_RECLAIMABLE/);
+    await expect(reclaimOrphanedRunningTurn({
+      turnId: "turn-running-reclaim1", port: 0, reason: "bad port", confirm: true,
+    })).rejects.toThrow(/INVALID_PORT/);
+
+    expect(listBlockingTurns().find((turn) => turn.turnId === "turn-running-reclaim1")?.state)
+      .toBe("running");
+  });
+
+  it("returns an orphan to interrupted with owner evidence, then the review path accepts it", async () => {
+    const root = stage();
+    withDb(root, (db) => seed(db, {
+      id: "turn-running-reclaim2", state: "running", startedAt: Date.now(), text: "private payload gamma",
+    }));
+
+    const receipt = await reclaimOrphanedRunningTurn({
+      turnId: "turn-running-reclaim2", port: 59741,
+      reason: "no verified owner: all checkpoint workers dead", confirm: true,
+    });
+    expect(receipt.previousState).toBe("running");
+    expect(receipt.newState).toBe("interrupted");
+    expect(receipt.ownerEvidence.ownerOnline).toBe(false);
+    expect(receipt.ownerEvidence.workers).not.toBe("verified_alive");
+    expect(fs.existsSync(receipt.backupFile)).toBe(true);
+
+    const backup = fs.readFileSync(receipt.backupFile, "utf8");
+    expect(backup).toContain('"kind": "core-turn-reclaim"');
+    expect(backup).toContain('"previousState": "running"');
+    expect(backup).not.toContain("private payload gamma");
+
+    const audit = fs.readFileSync(receipt.auditLog, "utf8");
+    expect(audit).toContain('"action":"reclaim_orphan_turn"');
+    expect(audit).not.toContain("private payload gamma");
+
+    // Reclaim never fabricates a terminal result: it stays ambiguous until reviewed.
+    const blocked = listBlockingTurns().find((turn) => turn.turnId === "turn-running-reclaim2");
+    expect(blocked?.state).toBe("interrupted");
+    await expect(reclaimOrphanedRunningTurn({
+      turnId: "turn-running-reclaim2", port: 59741, reason: "again", confirm: true,
+    })).rejects.toThrow(/STATE_NOT_RECLAIMABLE/);
+
+    const resolved = resolveBlockedTurn({
+      turnId: "turn-running-reclaim2", as: "cancelled", reason: "reviewed after reclaim", confirm: true,
+    });
+    expect(resolved.previousState).toBe("interrupted");
+    expect(resolved.remainingUnresolvedTurns).toBe(0);
   });
 });
