@@ -112,7 +112,7 @@ export async function handleGetConfig(): Promise<McpToolResult> {
     `Effective Model: ${singleModel}`,
     `\nSystem Settings:`,
     `  - Context Window Limit: ${settings.contextWindowLimit || "auto"}`,
-    `  - Max Iterations: ${settings.maxIterations || "auto"}`,
+    `  - Max Iterations: ${settings.maxIterations === 0 ? "unlimited" : (settings.maxIterations || "auto")}`,
     `  - Streaming: ${settings.disableStreaming ? "disabled" : "enabled"}`,
     `  - Max Concurrency: ${settings.concurrencyLimit ?? 4}`,
   ];
@@ -322,7 +322,7 @@ export async function handleGetTokenUsage(): Promise<McpToolResult> {
     `\nContext Window:`,
     `  - Limit: ${windowLimit}`,
     `  - Usage: ${usagePercent}%`,
-    `  - Max Iterations: ${settings.maxIterations || "auto"}`,
+    `  - Max Iterations: ${settings.maxIterations === 0 ? "unlimited" : (settings.maxIterations || "auto")}`,
     `  - Streaming: ${settings.disableStreaming ? "disabled" : "enabled"}`,
   ];
 

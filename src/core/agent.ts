@@ -79,7 +79,8 @@ export function parsePayloadLimitBytes(msg: string): number | null {
 }
 
 
-export const DEFAULT_GOAL_MAX_ITERATIONS = 1000;
+// Unlimited goal-mode iterations; goals end on GOAL_COMPLETE/GOAL_PARTIAL or abort.
+export const DEFAULT_GOAL_MAX_ITERATIONS = Number.POSITIVE_INFINITY;
 
 export class Agent {
   public sessionId: string = "";
@@ -853,7 +854,9 @@ export class Agent {
     // Fail closed: hitting a limit, waiting for plan approval, or stopping without
     // an explicit terminal iteration is not a verified task completion.
     let completion: "completed" | "incomplete" = "incomplete";
-    const defaultMax = getSettings().maxIterations === 0 ? Infinity : (getSettings().maxIterations || 500);
+    const configuredMax = getSettings().maxIterations;
+    // 0 or unset = unlimited; only an explicit positive value caps the loop.
+    const defaultMax = configuredMax && configuredMax > 0 ? configuredMax : Infinity;
     const maxIterations = isGoalMode ? this.goalMaxIterations : defaultMax;
     const maxIterationsStr = maxIterations === Infinity ? "unlimited" : maxIterations.toString();
     let continueCount = 0;

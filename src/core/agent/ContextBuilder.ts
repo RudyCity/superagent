@@ -401,7 +401,9 @@ export class ContextBuilder {
       toolRestrictionNotice = `\n\n⚠️ Terminal/shell execution DISABLED for this request. Do NOT use run_command or similar tools.`;
     }
 
-    const defaultMax = getSettings().maxIterations === 0 ? Infinity : (getSettings().maxIterations || 500);
+    const configuredMax = getSettings().maxIterations;
+    // 0 or unset = unlimited; only an explicit positive value caps the loop.
+    const defaultMax = configuredMax && configuredMax > 0 ? configuredMax : Infinity;
     const maxIterations = agent.goalMode ? agent.goalMaxIterations : defaultMax;
     const maxIterationsStr = maxIterations === Infinity ? "unlimited" : maxIterations.toString();
     const promptContextBudget = Math.max(1_000, getSettings().promptContextBudget ?? 8_000);

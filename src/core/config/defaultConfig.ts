@@ -8,7 +8,8 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     disableStreaming: false,
     contextWindowLimit: 0,
     promptContextBudget: 8000,
-    maxIterations: 500,
+    // 0 = unlimited: the loop runs until the model stops or the task ends.
+    maxIterations: 0,
     simpleTaskFileThreshold: 3,
     simpleTaskKeywords: ['lanjut', 'coba', 'go ahead', 'proceed', 'try', 'run', 'execute', 'ok', 'yes', 'y'],
     maxChecklistVisible: 3,
