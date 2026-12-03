@@ -32,6 +32,12 @@ export const MCP_OAUTH_PAGE_STYLES = String.raw`
       --badge-border: #334155;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
       --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      /* Derived tokens for the access setup page; declared once, never inlined. */
+      --border-strong: var(--secondary-border);
+      --accent-soft: rgba(16, 185, 129, 0.08);
+      --accent-border: rgba(16, 185, 129, 0.35);
+      --danger-soft: rgba(244, 63, 94, 0.10);
+      --danger-text: #fecdd3;
     }
 
     *, *::before, *::after {
@@ -355,8 +361,9 @@ export const MCP_OAUTH_PAGE_STYLES = String.raw`
     }
 
     .btn {
-      height: 44px;
-      min-height: 44px;
+      height: 40px;
+      min-height: 40px;
+      padding: 0 18px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -365,15 +372,18 @@ export const MCP_OAUTH_PAGE_STYLES = String.raw`
       font-family: var(--font-sans);
       font-size: 0.875rem;
       font-weight: 600;
+      line-height: 1;
       cursor: pointer;
       border: 1px solid transparent;
-      transition: all 0.15s ease;
+      transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+                  border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+                  color 180ms cubic-bezier(0.16, 1, 0.3, 1);
       text-decoration: none;
       user-select: none;
     }
 
     .btn:active {
-      transform: translateY(1px);
+      transform: scale(0.975);
     }
 
     .btn-deny {
@@ -384,9 +394,9 @@ export const MCP_OAUTH_PAGE_STYLES = String.raw`
     }
 
     .btn-deny:hover {
-      background: #27354a;
+      background: var(--secondary-hover);
       border-color: var(--danger-border);
-      color: #fecdd3;
+      color: var(--danger-text);
     }
 
     .btn-deny:focus-visible {

@@ -25,6 +25,8 @@ import {
   type AccessSetupApplyInput,
   type McpOAuthAccessSetupProvider,
 } from "../src/core/mcp/mcpOAuthAccessSetup.js";
+import { accessSetupPage } from "../src/core/mcp/mcpOAuthAccessSetupPage.js";
+import { MCP_OAUTH_PAGE_STYLES } from "../src/core/mcp/mcpOAuthPageAssets.js";
 
 const BASE = "https://example.trycloudflare.com";
 const CLIENT_ID = "chatgpt-setup-test";
@@ -275,5 +277,75 @@ describe("MCP OAuth access setup step", () => {
     expect(firstTicket).not.toBe(secondTicket);
     expect(getAccessSetupTicketCount()).toBe(1);
     expect(readAccessSetupTicket(firstTicket as string)).toBeNull();
+  });
+});
+
+describe("access setup page design contract", () => {
+  const projects = [
+    { projectId: "superagent", name: "SuperAgent", type: "local", target: PROJECT_ROOT },
+    { projectId: "t-line", name: "T-Line", type: "local", target: "D:\\dev\\t-line" },
+  ];
+  const render = (extra: Record<string, unknown> = {}) => accessSetupPage({
+    ticket: "setup_deadbeef",
+    clientId: "chatgpt-design",
+    connectionName: "ChatGPT - Laptop",
+    projects,
+    rules: { defaultEffect: "deny", ruleCount: 4, coveredRoots: ["D:\\dev\\t-line"] },
+    ...extra,
+  } as Parameters<typeof accessSetupPage>[0]);
+
+  it("resolves every color to a declared page token", () => {
+    const html = render();
+    const style = html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
+    const declared = new Set([...style.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map(match => match[1]));
+    // `--i` is the per-card stagger index set inline on each card, not a color token.
+    const used = new Set([...style.matchAll(/var\((--[a-z0-9-]+)/gi)].map(match => match[1]).filter(token => token !== "--i"));
+    expect([...used].filter(token => !declared.has(token))).toEqual([]);
+    const sharedHex = (MCP_OAUTH_PAGE_STYLES.match(/#[0-9a-f]{3,8}\b/gi) || []).length;
+    const renderedHex = (style.match(/#[0-9a-f]{3,8}\b/gi) || []).length;
+    expect(renderedHex).toBe(sharedHex);
+  });
+
+  it("renders componentized controls instead of raw native inputs", () => {
+    const html = render();
+    expect(html).not.toContain("<select");
+    expect(html).not.toContain("<input type=\"checkbox\">");
+    expect((html.match(/class="sr-only" type="checkbox"/g) || []).length).toBeGreaterThanOrEqual(9);
+    expect(html).toContain('class="chip"');
+    expect(html).toContain('class="switch"');
+    expect(html).toContain('class="check"');
+  });
+
+  it("keeps all three actions at one optical height and bound to the form", () => {
+    const html = render();
+    const buttons = [...html.matchAll(/<button[^>]*>/g)].map(match => match[0]);
+    expect(buttons).toHaveLength(3);
+    for (const button of buttons) expect(button).toContain('form="setup-form"');
+    expect(html).toMatch(/\.setup-actions \.btn \{[^}]*height: 40px/);
+  });
+
+  it("uses uniform perimeters instead of thick asymmetric left borders", () => {
+    expect(render()).not.toMatch(/border-left:\s*\d*[2-9]px/);
+  });
+
+  it("keeps small text on WCAG AA tokens", () => {
+    // --text-dim measures 3.53:1 on the card surface; every small label must use
+    // --text-muted (6.55:1) or a stronger token instead.
+    const html = render();
+    for (const selector of [".project-path", ".section-head p", ".ribbon-key", ".rule-row"]) {
+      const block = new RegExp(selector.replace(".", "\\.") + " \\{[^}]*\\}");
+      const match = html.match(block);
+      expect(match, `${selector} block missing`).not.toBeNull();
+      expect(match![0]).not.toContain("var(--text-dim)");
+    }
+  });
+
+  it("surfaces the error above the form and keeps selection state visible", () => {
+    const html = render({ error: "Unknown project 'x'." });
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("Unknown project");
+    expect(html.indexOf('class="setup-error"')).toBeLessThan(html.indexOf('class="project-grid"'));
+    expect(html).toContain(":has(input[name=\"project\"]:checked)");
+    expect(html).not.toContain("Lorem ipsum");
   });
 });
