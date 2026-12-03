@@ -843,13 +843,15 @@ export async function runServer(port: number, silent = false, defaultClientMode:
     try {
       const { execa } = await import("execa");
       const { applyProcessIntent } = await import("./core/process/processSpawnPolicy.js");
+      const { resolveVisionPython, visionModelCacheDir } = await import("./core/runtime/visionPythonRuntime.js");
       const scriptPath = path.join(getPackageRootDir(), "scripts", "vision_server.py");
+      const visionPython = resolveVisionPython()?.executable || "python";
       const pythonOpts = applyProcessIntent(
-        { stdio: "ignore" as const, reject: false },
+        { stdio: "ignore" as const, reject: false, env: { ...process.env, HF_HOME: visionModelCacheDir() } },
         "headless",
-        { caller: "server.visionServer", executable: "python" }
+        { caller: "server.visionServer", executable: visionPython }
       );
-      visionServerProcess = execa("python", [scriptPath, "8095"], pythonOpts);
+      visionServerProcess = execa(visionPython, [scriptPath, "8095"], pythonOpts);
       if (!silent) {
         serverRuntimeLog("info", "🚀 Starting Python UI-DETR-1 Vision Server on port 8095...");
       }
@@ -966,15 +968,24 @@ export async function runServer(port: number, silent = false, defaultClientMode:
       (pathname.startsWith("/api/browser/takeover/vendor/") && req.method === "GET")
     );
     // The Chrome sidepanel cannot read the Core's server-info file, so a local
-    // Chrome extension origin may bootstrap the bearer token over loopback. The
-    // route itself re-checks socket, Origin and client mode before answering.
+    // Chrome extension origin may bootstrap the bearer token over loopback.
+    // Accept POST (Chromium omits Origin on CORS-exempt GET requests with host
+    // permissions, whereas POST always sends Origin) as well as GET.
     const extensionTokenBootstrapRoute = takeoverLocal &&
-      pathname === "/api/auth/extension-token" && req.method === "GET" &&
+      pathname === "/api/auth/extension-token" &&
+      (req.method === "POST" || req.method === "GET") &&
       /^chrome-extension:\/\/[a-p]{32}$/i.test(String(req.headers.origin || "")) &&
       String(req.headers["x-client-mode"] || "").toLowerCase().includes("chrome");
     if (isApiRoute && !localInvitationRoute && !extensionTokenBootstrapRoute && !isRequestAuthorized(req, parsedUrl)) {
       sendJSON(res, 401, { error: "Unauthorized" });
       return;
+    }
+
+    // Optional UI-DETR-1 model readiness + explicit download API (extension model panel,
+    // CLI/T-Line operators). No workspace context is required.
+    if (pathname.startsWith("/api/browser/vision-model")) {
+      const { handleVisionModelRoute } = await import("./core/runtime/visionModelApi.js");
+      if (await handleVisionModelRoute(req, res, pathname, sendJSON)) return;
     }
 
     // Resolve a request-local workspace mode; never mutate the process-global mode
@@ -1095,6 +1106,9 @@ export async function runServer(port: number, silent = false, defaultClientMode:
       return;
     }
     socket.destroy();
+    } catch {
+      try { socket.destroy(); } catch {}
+    }
   });
 
   server.listen(port, '127.0.0.1', () => {

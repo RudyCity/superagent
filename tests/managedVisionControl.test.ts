@@ -98,6 +98,9 @@ describe("Vision independent owner lifecycle",()=>{
     // Preflight the ACTUAL script (not only torch/transformers imports). Any
     // Python traceback must surface in CI instead of a 35s opaque PID timeout.
     const python=process.env.SUPERAGENT_VISION_PYTHON||"python";
+    // Pin one interpreter for this lifecycle test: a developer-installed
+    // .superagent-vision-venv must not change which binary the test exercises.
+    process.env.SUPERAGENT_VISION_PYTHON=python;
     const importProbe=spawnSync(python,["-c",
       "import runpy; runpy.run_path('scripts/vision_server.py', run_name='managed_vision_import_probe')"],{
       cwd:process.cwd(),env:process.env,windowsHide:true,

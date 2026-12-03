@@ -77,3 +77,8 @@ native/desktop-live-windows-input/*.sha256
 /tasks.md
 /task_history.md
 /_task_history.md
+
+# Local Vision operator assets (wheels + UI-DETR-1 weights)
+.superagent-vision-venv/
+.hf-cache/
+

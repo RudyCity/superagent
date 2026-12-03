@@ -13,7 +13,10 @@ import { SUBAGENT_SYSTEM_PROMPTS } from "../src/core/prompts.js";
 // prepended as the first block of the primary system prompt.
 // researcher/coder: raised because subagent prompts now open with the same
 // contract block.
-const baselines = { base: 15500, researcher: 6700, coder: 14400 };
+// base: raised for the shared VISION_MODEL_OFFER rule so Chrome and CLI/T-Line
+// clients offer the one-time UI-DETR-1 download instead of failing silently,
+// plus the per-task ENGINE_PER_TASK choice (dom default, ui-detr only for canvas).
+const baselines = { base: 16400, researcher: 6700, coder: 14400 };
 const prompts = {
   base: getSystemPrompt(),
   researcher: SUBAGENT_SYSTEM_PROMPTS.researcher,

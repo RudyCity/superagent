@@ -33,7 +33,11 @@ describe("prompt and command guidance", () => {
   });
 
   it("keeps prompt hardening guidance aligned", () => {
-    const prompts = fs.readFileSync(path.resolve(process.cwd(), "src/core/prompts.ts"), "utf-8");
+    // Rule fragments moved to promptRules.ts; prompts.ts composes them.
+    const prompts = [
+      fs.readFileSync(path.resolve(process.cwd(), "src/core/prompts.ts"), "utf-8"),
+      fs.readFileSync(path.resolve(process.cwd(), "src/core/promptRules.ts"), "utf-8"),
+    ].join("\n");
 
     expect(prompts).toContain("Target PID ONLY");
     expect(prompts).not.toContain("taskkill /F /IM bun.exe");
@@ -75,13 +79,19 @@ describe("prompt and command guidance", () => {
   });
 
   it("requires non-linear-debugging skill to be mandatory when debugging in prompts", () => {
-    const prompts = fs.readFileSync(path.resolve(process.cwd(), "src/core/prompts.ts"), "utf-8");
+    const prompts = [
+      fs.readFileSync(path.resolve(process.cwd(), "src/core/prompts.ts"), "utf-8"),
+      fs.readFileSync(path.resolve(process.cwd(), "src/core/promptRules.ts"), "utf-8"),
+    ].join("\n");
 
     expect(prompts).toContain("Debugging tasks MUST view .agents/skills/non-linear-debugging/SKILL.md first");
   });
 
   it("enforces command logging, truncation, and daemon safety guidance in prompts", () => {
-    const prompts = fs.readFileSync(path.resolve(process.cwd(), "src/core/prompts.ts"), "utf-8");
+    const prompts = [
+      fs.readFileSync(path.resolve(process.cwd(), "src/core/prompts.ts"), "utf-8"),
+      fs.readFileSync(path.resolve(process.cwd(), "src/core/promptRules.ts"), "utf-8"),
+    ].join("\n");
     const base = fs.readFileSync(path.resolve(process.cwd(), "src/core/config/base.ts"), "utf-8");
 
     expect(prompts).toContain("COMMAND_LOGS: Foreground commands");

@@ -30,8 +30,9 @@ import { createHash } from "node:crypto";
 import { delegateCdpTransport } from "../delegate/cdpTransport.js";
 import { delegateTargetId, parseBrowserTargetId } from "../browserTransport/targetIdentity.js";
 import { resolveBrowserTransport } from "../browserTransport/router.js";
-import {resolveVisionPython} from "../runtime/visionPythonRuntime.js";
+import {resolveVisionPython, visionModelCacheDir, visionWeightsPath, visionWeightsReady} from "../runtime/visionPythonRuntime.js";
 import { authorizeDelegateTarget, noteDelegateWriteSuccess, withDelegateTargetLock } from "../browserTransport/sessionCoordinator.js";
+import { collectDomSom, shouldFallbackToUiDetr, annotateDomScreenshot } from "./chromeVisionDom.js";
 
 function cdpHost(): string {
   return process.env.SUPERAGENT_CDP_HOST || "127.0.0.1";
@@ -49,15 +50,30 @@ function visionPort(): number {
   return Number(process.env.SUPERAGENT_VISION_PORT) || 8095;
 }
 
-export const CDP_PORT_CLOSED_MSG =
-  "Chrome is not running with --remote-debugging-port=9222. " +
-  "Close ALL Chrome windows and reopen Chrome from the taskbar shortcut " +
-  "(or run scripts/chrome-debug.bat), then retry. This tool needs no extension.";
+export { CDP_PORT_CLOSED_MSG } from "./chromeCdpMessages.js";
+import { CDP_PORT_CLOSED_MSG } from "./chromeCdpMessages.js";
 
 export const VISION_NOT_RUNNING_MSG =
   "UI-DETR-1 Vision service could not be started automatically. " +
   "Start it manually with: python scripts/vision_server.py 8095 " +
   "(from the superagent repo root).";
+
+/**
+ * Consent-first download offer. The visual fallback needs a one-time ~510 MB
+ * weight download (plus an operator Python venv); the agent must offer it to
+ * the user instead of downloading silently or failing with a bare error.
+ */
+export function buildVisionDownloadOffer(reason?: string): string {
+  return [
+    "VISION_MODEL_OFFER: the UI-DETR-1 visual fallback is not ready" + (reason ? " (" + reason + ")" : "") + ".",
+    "- Needs: operator venv (Python 3.10-3.13) + wheels + racineai/UI-DETR-1 weights (~510 MB, one-time download).",
+    "- The DOM/AX engine (engine 'dom', default) keeps working with no download.",
+    "- Ask the user before downloading. Only after explicit approval run:",
+    "  control_chrome_vision command='setup' download=true   (weights; requires the venv)",
+    "  shell: bun scripts/setup-vision-venv.ts --download-model   (venv + wheels + weights)",
+    "- Never download silently, never retry in a loop, and report 'not available' if the user declines.",
+  ].join("\n");
+}
 
 /** Resolve a real Python executable (not an app alias or launcher PID).
  * A Windows MCP owner often runs without the interactive shell's PATH.
@@ -129,6 +145,7 @@ async function ensureVisionRunning(): Promise<void> {
       stdio: "ignore",
       cwd: dirname(dirname(script)),
       windowsHide: true,
+      env: { ...process.env, HF_HOME: visionModelCacheDir() },
     });
     child.unref();
 
@@ -445,7 +462,36 @@ function formatElements(elements: VisionElement[]): string {
   return lines.join("\n");
 }
 
-async function runPerception(target: CdpTarget, threshold = 0.35, annotate = true): Promise<{ elements: VisionElement[]; annotatedImage?: string; rawScreenshot: string }> {
+type VisionEngine = "auto" | "dom" | "ui-detr";
+
+function normalizeEngine(value: unknown): VisionEngine {
+  const engine = String(value || "auto").toLowerCase();
+  return engine === "dom" || engine === "ui-detr" ? engine : "auto";
+}
+
+async function runPerception(
+  target: CdpTarget,
+  threshold = 0.35,
+  annotate = true,
+  engine: VisionEngine = "auto"
+): Promise<{ elements: VisionElement[]; annotatedImage?: string; rawScreenshot: string; engine: VisionEngine }> {
+  // DOM/AX engine first: deterministic, instant, no model or Python needed.
+  if (engine === "dom" || engine === "auto") {
+    try {
+      const dom = await collectDomSom((method, params) => cdpSend(target.webSocketDebuggerUrl, method, params));
+      const needsFallback = engine === "auto" && shouldFallbackToUiDetr(dom);
+      if (!needsFallback) {
+        const domScreenshot = await captureScreenshot(target);
+        const domAnnotated = annotate ? await annotateDomScreenshot(domScreenshot, dom.elements, dom.viewport) : undefined;
+        rememberVision(target, dom.elements, domScreenshot);
+        return { elements: dom.elements, annotatedImage: domAnnotated || undefined, rawScreenshot: domScreenshot, engine: "dom" };
+      }
+    } catch (error) {
+      if (engine === "dom") throw error;
+      // auto: keep the UI-DETR fallback path alive.
+    }
+  }
+
   await ensureVisionRunning();
   const rawScreenshot = await captureScreenshot(target);
   const res: any = await httpPostJson(visionHost(), visionPort(), annotate ? "/perceive" : "/detect", {
@@ -478,19 +524,32 @@ async function runPerception(target: CdpTarget, threshold = 0.35, annotate = tru
     elements,
     annotatedImage: res.annotated_image,
     rawScreenshot,
+    engine: "ui-detr",
   };
 }
 
 async function cmdPerceivePage(payload: any): Promise<string> {
   const target = await pickTarget(payload?.targetId);
   const threshold = typeof payload?.threshold === "number" ? payload.threshold : 0.35;
-  const { elements, annotatedImage } = await runPerception(target, threshold, true);
+  const engine = normalizeEngine(payload?.engine);
+  let perception: Awaited<ReturnType<typeof runPerception>>;
+  try {
+    perception = await runPerception(target, threshold, true, engine);
+  } catch (error: any) {
+    // A missing venv/weights must surface as an approval offer, not a dead end.
+    if (engine === "dom") throw error;
+    return buildVisionDownloadOffer(error?.message || String(error));
+  }
+  const { elements, annotatedImage, engine: usedEngine } = perception;
 
   const formatted = formatElements(elements);
   const imgPayload = annotatedImage ? `\n${annotatedImage}\n` : "";
+  const engineLine = usedEngine === "dom"
+    ? "engine: dom (live DOM/AX — real selectors, no model)"
+    : "engine: ui-detr (visual model fallback — canvas/visual-only page)";
 
   return (
-    `[Visual Page Perception - Set-of-Mark (SoM)]:${imgPayload}` +
+    `[Visual Page Perception - Set-of-Mark (SoM)] (${engineLine}):${imgPayload}` +
     `\nDetected ${elements.length} Interactive UI Elements:\n` +
     `To interact with any element, use command='click_id' payload='{"id": N}' or command='type_id' payload='{"id": N, "text": "..."}'.\n\n` +
     formatted
@@ -715,23 +774,47 @@ async function cmdTypeLabel(payload: any): Promise<string> {
   return `Clicked UI-DETR element ${el.label}${labelHint} at center (${cx}, ${cy}) and typed ${text.length} char(s).`;
 }
 
-async function cmdSetup(): Promise<string> {
+async function cmdSetup(payload: any = {}): Promise<string> {
   const python = await findPython();
+  const weights = visionWeightsPath();
+  const cacheDir = visionModelCacheDir();
+  const lines = [
+    "UI-DETR-1 visual model setup:",
+    `- Python interpreter: ${python || "not found (install Python 3.10-3.13 or set SUPERAGENT_VISION_PYTHON)"}`,
+    `- Weights: ${weights ? "ready at " + weights : "not downloaded (~510 MB, one-time)"}`,
+    `- Cache: ${cacheDir}`,
+  ];
+  if (weights) {
+    lines.push("- Nothing to download; the daemon loads the model on the first ui-detr request.");
+    return lines.join("\n");
+  }
+  if (payload?.download !== true) {
+    lines.push("", buildVisionDownloadOffer("weights missing"));
+    return lines.join("\n");
+  }
   if (!python) {
-    throw new Error("No Python interpreter found. Install Python 3.10+ first.");
+    throw new Error(
+      "No Python interpreter found for the vision daemon. Install Python 3.10-3.13 " +
+      "or run bun scripts/setup-vision-venv.ts, then retry."
+    );
   }
   const { execFile } = await import("child_process");
   const code = `
 from huggingface_hub import hf_hub_download
-print("Verifying/downloading racineai/UI-DETR-1 model.pth...")
+print("Downloading racineai/UI-DETR-1 model.pth (~510 MB)...")
 path = hf_hub_download(repo_id="racineai/UI-DETR-1", filename="model.pth")
 print(f"UI-DETR-1 model cached at: {path}")
 `;
   return new Promise((resolve, reject) => {
-    execFile(python, ["-c", code], { timeout: 10 * 60 * 1000, windowsHide: true }, (err: any, stdout: string, stderr: string) => {
-      if (err) reject(new Error(`UI-DETR setup failed: ${err.message}\n${stderr}`));
-      else resolve(`UI-DETR-1 weights verified and ready.\n${stdout.trim()}`);
-    });
+    execFile(
+      python,
+      ["-c", code],
+      { timeout: 15 * 60 * 1000, windowsHide: true, env: { ...process.env, HF_HOME: cacheDir } },
+      (err: any, stdout: string, stderr: string) => {
+        if (err) reject(new Error(`UI-DETR setup failed: ${err.message}\n${stderr}`));
+        else resolve(`UI-DETR-1 weights downloaded and ready.\n${stdout.trim()}`);
+      }
+    );
   });
 }
 
@@ -761,6 +844,8 @@ async function cmdStatus(): Promise<string> {
   const lines = [
     "UI-DETR-1 Set-of-Mark (SoM) Vision Status:",
     chromeLine,
+    `- Perception engines: dom (live DOM/AX, always available) + UI-DETR-1 (${serviceUp ? "running" : "stopped (auto-starts on demand)"})`,
+    `- UI-DETR-1 weights: ${visionWeightsReady() ? "cached" : "missing (~510 MB; command='setup' offers the download)"}`,
     `- Vision daemon (port ${visionPort()}): ${serviceUp ? "running" : "stopped (auto-starts on demand)"}`,
     `- Model: racineai/UI-DETR-1 (~535MB RF-DETR Medium)`,
     `- Endpoints: /detect, /perceive (SoM tags), /diff (visual state verification)`,
@@ -782,7 +867,10 @@ export const controlChromeVisionTool: Tool = {
     "4. 'verify_visual_state': Takes post-action screenshot and calculates visual diff ratio to confirm UI transition. " +
     "5. 'audit_layout': Visually audits overlapping elements, tiny touch targets (<24px), and missing labels. " +
     "6. 'click_label' / 'type_label': Fuzzy matching by label text. " +
-    "7. 'status' / 'setup': Daemon health check and weights verification.",
+    "7. 'status' / 'setup': Daemon health check and weight verification. 'setup' reports readiness and offers the one-time ~510 MB weight download; pass download=true only after the user approves. " +
+    "ENGINES: 'dom' (default) reads the live DOM/Accessibility tree - instant, no model, real selectors and labels; " +
+    "'ui-detr' uses the local visual model for canvas/WebGL pages; 'auto' prefers DOM and falls back to UI-DETR " +
+    "when the DOM yields fewer than 2 targets or canvas covers most of the viewport.",
   parameters: {
     type: "object",
     properties: {
@@ -803,7 +891,20 @@ export const controlChromeVisionTool: Tool = {
         description: "Vision command to execute.",
       },
       transport: { type: "string", enum: ["managed", "delegate", "auto"], description: "Vision browser transport. Omitted remains managed." },
+      engine: {
+        type: "string",
+        enum: ["auto", "dom", "ui-detr"],
+        description:
+          "Perception engine. 'auto' (default) prefers the live DOM/AX pass and falls back to UI-DETR for canvas-heavy or DOM-empty pages; " +
+          "'dom' forces the dependency-free DOM engine; 'ui-detr' forces the local vision model.",
+      },
       delegateClientId: { type: "string", description: "Connected Delegate Chrome profile ID." },
+      download: {
+        type: "boolean",
+        description:
+          "For command='setup' only. true approves the one-time ~510 MB UI-DETR-1 weight download; " +
+          "omit it to receive a readiness report plus a user-facing download offer.",
+      },
       delegateTabId: { type: "number", description: "Explicit Delegate Chrome tab ID." },
       connectionId: { type: "string", description: "Optional backend connection ID; Delegate uses clientId." },
       targetId: { type: "string", description: "Managed or backend-qualified Delegate target ID." },
@@ -860,7 +961,7 @@ export const controlChromeVisionTool: Tool = {
       case "status":
         return cmdStatus();
       case "setup":
-        return cmdSetup();
+        return cmdSetup(payload);
       default:
         throw new Error(
           `Unknown vision command '${command}'. Use perceive_page, click_id, type_id, verify_visual_state, audit_layout, click_label, type_label, status, or setup.`

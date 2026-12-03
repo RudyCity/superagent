@@ -1,607 +1,333 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
-  <meta charset="UTF-8">
-  <title>Super Agent R - AI Autonomous your working.</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Superagent</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600&family=Roboto:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="sidepanel.css">
   <link rel="stylesheet" href="ui-refresh.css">
 </head>
-<body class="font-sans antialiased bg-vscode-editor text-vscode-primary h-screen flex flex-col overflow-hidden">
-  <header id="app-header" class="hidden bg-vscode-activitybar border-b border-vscode-dim px-4 py-2 flex items-center justify-between z-10 shrink-0">
-    <div class="logo-container flex items-center">
-      <h1 class="text-[12px] font-semibold tracking-wide text-white">Super Agent R</h1>
-    </div>
-    
-    <!-- Mode, Preset, and Workspace selectors directly in the header -->
-    <div class="header-selectors flex items-center gap-3">
-      <div class="flex items-center gap-1.5 text-[11px]">
-        <span class="info-label text-vscode-muted">Mode:</span>
-        <span id="active-mode-text" class="info-value font-mono text-vscode-bright font-medium uppercase">Single</span>
-      </div>
-      <div class="flex items-center gap-1 text-[11px]">
-        <span class="info-label text-vscode-muted">Preset:</span>
-        <select id="quick-preset-select" data-rui-select class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-1 py-0.5 font-mono text-[10px] outline-none max-w-[100px] hover:border-vscode-bright cursor-pointer" title="Quick Preset Selector"></select>
-      </div>
-      <div class="flex items-center gap-1 text-[11px]">
-        <span class="info-label text-vscode-muted">Workspace:</span>
-        <select id="quick-workspace-select" data-rui-select class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-1.5 py-0.5 font-mono text-[10px] outline-none max-w-[130px] truncate hover:border-vscode-bright cursor-pointer" title="Select Active Workspace">
-          <option value="">(Loading...)</option>
-        </select>
-        <button id="btn-header-add-workspace" class="bg-vscode-inner border border-vscode-dim hover:bg-vscode-hover text-vscode-light rounded-sm px-1.5 py-0.5 text-[11px] leading-none cursor-pointer" title="Add New Workspace">+</button>
-        <span id="active-workspace-text" class="hidden">Not Selected</span>
-      </div>
-    </div>
+<body>
+  <a class="skip-link" href="#chat-input">Skip to composer</a>
 
-    <div class="header-actions flex items-center gap-2 relative">
-      <div id="connection-status" class="status-badge status-offline text-[11px] font-medium px-2 py-0.5 rounded-sm capitalize border transition-all duration-200 bg-red-error-light text-red-error border-[rgba(244,135,113,0.3)]">Offline</div>
-      <button id="btn-toggle-right-panel" class="btn btn-secondary text-[12px] p-0 h-5 w-5 font-sans border rounded-sm cursor-pointer inline-flex items-center justify-center transition-colors duration-150 bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover hover:text-white" title="Toggle Monitor Sidebar">📊</button>
-      <button id="btn-header-settings" class="btn btn-secondary text-[12px] p-0 h-5 w-5 font-sans border rounded-sm cursor-pointer inline-flex items-center justify-center transition-colors duration-150 bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover hover:text-white" title="Settings">⚙️</button>
-    </div>
-  </header>
-
-  <main class="flex-1 relative overflow-hidden">
-    <!-- Connection panel: only visible when the core is unreachable or the token is rejected -->
-    <section id="setup-screen" class="panel active bg-vscode-sidebar w-full p-4 flex flex-col gap-3 overflow-y-auto h-full justify-center">
-      <div class="flex flex-col gap-1">
-        <h2 class="text-[12px] font-semibold uppercase text-vscode-muted tracking-wider">Connecting to Superagent Core</h2>
-        <p id="connection-hint" class="text-[11px] text-vscode-muted leading-snug">Probing localhost:7888. The panel opens straight into chat once the core answers.</p>
+  <div class="shell">
+    <header id="app-header" class="app-header hidden">
+      <div class="brand-block">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Superagent</span>
       </div>
 
-      <div id="token-panel" class="hidden flex flex-col gap-1.5">
-        <label for="api-token" class="text-[11px] font-semibold text-vscode-primary">Engine API Token</label>
-        <input type="password" id="api-token" placeholder="Only needed when the core enforces a token" class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] outline-none h-[30px] focus:border-vscode-bright">
-        <label class="flex items-center gap-2 text-[11px] text-vscode-muted leading-tight">
-          <input type="checkbox" id="remember-token" class="accent-vscode-bright">
-          Remember token on this device
+      <div class="status-block">
+        <span id="connection-status" class="status-pill" data-state="offline" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="connection-status-text">Offline</span>
+        </span>
+        <span id="connection-hint" class="header-hint">Core not reachable</span>
+        <button id="btn-retry-connect" class="btn btn-xs" type="button">Retry</button>
+      </div>
+
+      <div class="header-actions">
+        <button id="btn-toggle-token" class="icon-btn" type="button" aria-label="Connection settings" aria-expanded="false" title="Connection settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14a4 4 0 0 1 0-8h3V4h4v2h1a4 4 0 0 1 0 8H7zm0-2h8a2 2 0 0 0 0-4H7a2 2 0 0 0 0 4z" fill="currentColor"/><path d="M13 8h2v2h-2z" fill="currentColor"/></svg>
+        </button>
+        <button id="btn-header-settings" class="icon-btn" type="button" aria-label="Open settings" title="Settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7zm7.4-2.1.1-1.4-.1-1.4 2-1.5-1.9-3.3-2.3.9a7.6 7.6 0 0 0-2.4-1.4L14.3 3h-4.6l-.5 2.3c-.9.3-1.7.8-2.4 1.4l-2.3-.9L2.6 9.1l2 1.5-.1 1.4.1 1.4-2 1.5 1.9 3.3 2.3-.9c.7.6 1.5 1.1 2.4 1.4l.5 2.3h4.6l.5-2.3c.9-.3 1.7-.8 2.4-1.4l2.3.9 1.9-3.3-2-1.5z" fill="currentColor"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <section id="token-strip" class="token-strip hidden" aria-label="Manual connection token">
+      <div class="token-grid">
+        <label class="field">
+          <span class="field-label">Core URL</span>
+          <input id="base-url" class="input" type="url" autocomplete="off" spellcheck="false" placeholder="http://localhost:7888">
         </label>
-        <button id="btn-init" class="btn btn-primary w-full font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center bg-vscode-blue text-white hover:bg-vscode-blue-hover h-[30px]">CONNECT</button>
+        <label class="field">
+          <span class="field-label">API token</span>
+          <input id="api-token" class="input" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer token">
+        </label>
       </div>
-
-      <button id="btn-retry-connect" class="btn btn-secondary w-full font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[30px]">RETRY CONNECTION</button>
-      <button id="btn-toggle-token" class="hidden bg-transparent border-0 text-[10px] text-vscode-muted hover:text-vscode-light underline cursor-pointer">Enter token manually</button>
-
-      <!-- Hidden compatibility inputs: sessions resume automatically in single mode. -->
-      <input type="checkbox" id="resume-session" checked class="hidden">
-      <input type="radio" name="agent-mode" value="single" checked class="hidden">
+      <div class="token-foot">
+        <label class="check">
+          <input id="remember-token" type="checkbox" checked>
+          <span>Remember on this device</span>
+        </label>
+        <div class="button-row">
+          <button id="btn-init" class="btn btn-sm btn-primary" type="button">Connect</button>
+          <button id="btn-shutdown-server" class="btn btn-sm btn-ghost" type="button">Stop Core</button>
+        </div>
+      </div>
+      <p id="auth-diagnostics" class="mono-note hidden" role="status" aria-live="polite"></p>
     </section>
 
+    <nav class="tab-rail" aria-label="Panel views" role="tablist">
+      <button id="tab-chat" class="tab is-active" type="button" role="tab" aria-selected="true" data-view="chat">Chat</button>
+      <button id="tab-workspace" class="tab" type="button" role="tab" aria-selected="false" data-view="workspace">Files</button>
+      <button id="tab-history" class="tab" type="button" role="tab" aria-selected="false" data-view="history">History</button>
+      <button id="tab-vision" class="tab" type="button" role="tab" aria-selected="false" data-view="vision">Vision</button>
+      <button id="tab-macros" class="tab" type="button" role="tab" aria-selected="false" data-view="macros">Macros</button>
+      <button id="tab-advisor" class="tab" type="button" role="tab" aria-selected="false" data-view="advisor">Context</button>
+      <button id="btn-new-chat" class="btn btn-xs tab-action" type="button">New chat</button>
+    </nav>
 
-    <section id="workspace-screen" class="panel bg-vscode-editor h-full flex-row">
-      <!-- Vertical Activity Bar (Left Menu) -->
-      <aside class="w-12 bg-vscode-activitybar border-r border-vscode-dim flex flex-col justify-between items-center py-3 shrink-0">
-        <div class="flex flex-col gap-4.5 w-full items-center">
-          <!-- History Icon -->
-          <button id="tab-history" class="tab-btn active w-10 h-10 flex items-center justify-center rounded-md cursor-pointer transition-colors text-vscode-muted hover:text-vscode-light relative" title="Chat History">
-            <svg class="w-5 h-5 fill-current" viewBox="0 0 24 24"><path d="M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42C8.27 19.99 10.51 21 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"/></svg>
+    <main class="main">
+      <section id="view-chat" class="view is-active" data-view="chat" role="tabpanel" aria-label="Chat">
+        <div class="chat-toolbar">
+          <button id="btn-switch-workspace" class="workspace-chip" type="button" title="Switch workspace">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+            <span id="active-workspace-text">Not Selected</span>
           </button>
-
-          <!-- Macros Icon -->
-          <button id="tab-macros" class="tab-btn w-10 h-10 flex items-center justify-center rounded-md cursor-pointer transition-colors text-vscode-muted hover:text-vscode-light relative" title="Browser Macros">
-            <svg class="w-5 h-5 fill-current" viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 3c1.93 0 3.5 1.57 3.5 3.5S13.93 13 12 13s-3.5-1.57-3.5-3.5S10.07 6 12 6zm7 13H5v-.23c0-.62.28-1.2.76-1.58C7.47 15.82 9.64 15 12 15s4.53.82 6.24 2.19c.48.38.76.97.76 1.58V19z"/></svg>
-          </button>
-
-          <!-- Vision Tab -->
-          <button id="tab-vision" class="tab-btn w-10 h-10 flex items-center justify-center rounded-md cursor-pointer transition-colors text-vscode-muted hover:text-vscode-light relative" title="Vision Detection">
-            <svg class="w-5 h-5 fill-current" viewBox="0 0 24 24"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
-            <span id="vision-nav-badge" class="hidden absolute top-1 right-1 w-2 h-2 bg-amber-warning rounded-full"></span>
-          </button>
-
-          <!-- Advisor Tab -->
-          <button id="tab-advisor" class="tab-btn w-10 h-10 flex items-center justify-center rounded-md cursor-pointer transition-colors text-vscode-muted hover:text-vscode-light relative" title="Advisor (loop guard)">
-            <svg class="w-5 h-5 fill-current" viewBox="0 0 24 24"><path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/></svg>
-          </button>
-        </div>
-      </aside>
-
-      <!-- Left Sidebar (History / Macros / Vision Panel) -->
-      <aside id="left-sidebar" class="w-56 bg-vscode-sidebar border-r border-vscode-dim flex flex-col overflow-hidden shrink-0">
-        <!-- Panel Header -->
-        <div class="panel-header p-3 border-b border-vscode-dim flex items-center justify-between bg-vscode-activitybar shrink-0">
-          <h3 id="left-sidebar-title" class="text-[11px] font-bold text-vscode-light uppercase tracking-wider">Saved Sessions</h3>
+          <span id="active-mode-text" class="chip-muted">single</span>
+          <div class="toolbar-spacer"></div>
+          <span id="context-meter" class="context-meter" title="Context window usage">
+            <span class="context-bar" aria-hidden="true"><span id="context-fill" class="context-fill"></span></span>
+            <span id="context-label" class="context-label">0%</span>
+          </span>
+          <button id="btn-context-compact" class="btn btn-xs" type="button" title="Compact context">Compact</button>
         </div>
 
-        <!-- Tab Content View: History -->
-        <div id="view-history" class="tab-view flex-1 flex flex-col overflow-hidden hidden">
-          <div class="px-3 py-1.5 bg-vscode-inner border-b border-vscode-dim shrink-0 flex justify-between items-center">
-            <span class="text-[10px] font-bold text-vscode-muted uppercase tracking-wider">Saved Sessions</span>
-            <button id="btn-refresh-history-sidebar" class="btn btn-secondary text-[9px] px-1.5 py-0.5 cursor-pointer">Refresh</button>
+        <div id="workspace-dropdown" class="dropdown hidden" aria-label="Saved workspaces">
+          <p class="dropdown-title">Saved workspaces</p>
+          <ul id="saved-workspaces-list" class="list"></ul>
+          <div class="dropdown-foot">
+            <input id="workspace-path" class="input" type="text" placeholder="Absolute workspace path" spellcheck="false">
+            <button id="btn-browse" class="btn btn-xs" type="button">Browse</button>
+            <button id="btn-new-workspace" class="btn btn-xs btn-primary" type="button">Use path</button>
           </div>
-          <div id="chat-history-list" class="chat-history-list flex-1 overflow-y-auto p-1.5 flex flex-col gap-1.5">
-            <div class="p-3 text-center text-vscode-muted text-[11px]">No previous sessions</div>
+          <ul id="recent-workspaces-list" class="list hidden"></ul>
+          <div id="recent-workspaces-container" class="hidden"></div>
+        </div>
+
+        <div id="chat-messages" class="messages" role="log" aria-live="polite" aria-relevant="additions text"></div>
+
+        <div id="chat-task-stack" class="task-stack">
+          <div id="chat-tasks-container" class="task-card hidden">
+            <p class="task-title">Tasks</p>
+            <ul id="chat-tasks-list" class="list"></ul>
+          </div>
+          <div id="chat-agents-section" class="task-card hidden">
+            <p class="task-title">Subagents</p>
+            <ul id="chat-agents-list" class="list"></ul>
           </div>
         </div>
 
-        <!-- Tab Content View: Macros -->
-        <div id="view-macros" class="tab-view flex-1 flex flex-col overflow-hidden hidden">
-          <div class="px-3 py-1.5 bg-vscode-inner border-b border-vscode-dim shrink-0 flex justify-between items-center">
-            <span class="text-[10px] font-bold text-vscode-muted uppercase tracking-wider">Browser Macros</span>
-            <button id="btn-refresh-macros" class="btn btn-secondary text-[9px] px-1.5 py-0.5 cursor-pointer">Refresh</button>
-          </div>
-          <div id="macros-list" class="flex-1 overflow-y-auto p-1.5 flex flex-col gap-1.5">
-            <div class="p-3 text-center text-vscode-muted text-[11px]">No macros saved yet</div>
-          </div>
+        <div id="processing-indicator" class="processing hidden" role="status" aria-live="polite">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="processing-text">Working…</span>
+          <button id="btn-stop" class="btn btn-xs btn-ghost" type="button">Stop</button>
         </div>
 
-        <!-- Tab Content View: Vision -->
-        <div id="view-vision" class="tab-view flex-1 flex flex-col overflow-hidden hidden">
-          <div class="px-3 py-1.5 bg-vscode-inner border-b border-vscode-dim shrink-0 flex justify-between items-center gap-1">
-            <span class="text-[10px] font-bold text-vscode-muted uppercase tracking-wider">UI Vision</span>
-            <div class="flex items-center gap-1">
-              <button id="btn-vision-detect" class="btn btn-primary text-[9px] px-2 py-0.5 cursor-pointer h-5">Detect</button>
-              <button id="btn-vision-clear" class="btn btn-secondary text-[9px] px-1.5 py-0.5 cursor-pointer h-5">Clear</button>
-            </div>
+        <form id="composer" class="composer" autocomplete="off">
+          <label class="sr-only" for="chat-input">Message</label>
+          <textarea id="chat-input" class="input composer-input" rows="3" placeholder="Ask, plan, or paste a task…" spellcheck="true"></textarea>
+          <div class="composer-foot">
+            <select id="input-preset-select" data-rui-select class="rui-native-select" aria-label="Model preset"></select>
+            <span id="input-mode-hint" class="mono-note">Enter to send · Shift+Enter for newline</span>
+            <div class="toolbar-spacer"></div>
+            <button id="btn-send" class="btn btn-sm btn-primary" type="submit">Send</button>
           </div>
-          <div class="px-2 py-1.5 border-b border-vscode-dim shrink-0 flex items-center gap-2">
-            <span class="text-[9px] text-vscode-muted">Confidence:</span>
-            <input id="vision-threshold" type="range" min="10" max="90" value="35" class="flex-1 h-1 accent-vscode-blue cursor-pointer">
-            <span id="vision-threshold-val" class="text-[9px] font-mono text-vscode-light w-8 text-right">0.35</span>
-          </div>
-          <div id="vision-screenshot-container" class="relative overflow-hidden shrink-0 bg-vscode-inner border-b border-vscode-dim cursor-crosshair" style="min-height:80px;max-height:160px;" title="Click anywhere on canvas to click on target webpage">
-            <div id="vision-screenshot-empty" class="flex items-center justify-center h-[80px] text-[10px] text-vscode-muted select-none">No screenshot yet</div>
-            <canvas id="vision-canvas" class="hidden w-full" style="image-rendering:pixelated;"></canvas>
-          </div>
-          <div id="vision-canvas-hint" class="hidden px-2 py-0.5 text-[8px] text-vscode-muted text-center border-b border-vscode-dim bg-vscode-sidebar select-none">Crosshair: Click canvas to click webpage</div>
-          <div id="vision-filters" class="px-2 py-1 border-b border-vscode-dim shrink-0 flex items-center gap-1 overflow-x-auto text-[9px]">
-            <button class="vision-filter-btn px-1.5 py-0.5 rounded-sm bg-vscode-blue text-white cursor-pointer" data-filter="all">All</button>
-            <button class="vision-filter-btn px-1.5 py-0.5 rounded-sm bg-vscode-inner text-vscode-muted hover:text-white cursor-pointer" data-filter="button">Buttons</button>
-            <button class="vision-filter-btn px-1.5 py-0.5 rounded-sm bg-vscode-inner text-vscode-muted hover:text-white cursor-pointer" data-filter="field">Fields</button>
-            <button class="vision-filter-btn px-1.5 py-0.5 rounded-sm bg-vscode-inner text-vscode-muted hover:text-white cursor-pointer" data-filter="link">Links</button>
-          </div>
-          <div id="vision-elements-list" class="flex-1 overflow-y-auto p-1.5 flex flex-col gap-1">
-            <div id="vision-elements-empty" class="p-3 text-center text-vscode-muted text-[11px]">Run detection to see elements</div>
+        </form>
+      </section>
+
+      <section id="view-workspace" class="view" data-view="workspace" role="tabpanel" aria-label="Files" hidden>
+        <div class="panel-toolbar">
+          <input id="explorer-filter" class="input input-sm" type="search" placeholder="Filter files" aria-label="Filter files">
+          <button id="btn-refresh-explorer" class="btn btn-xs" type="button">Refresh</button>
+          <button id="btn-explorer-git" class="btn btn-xs" type="button">Git changes</button>
+        </div>
+        <div class="split">
+          <ul id="explorer-files" class="list explorer-list" aria-label="Workspace files"></ul>
+          <div class="preview">
+            <div id="explorer-preview-head" class="preview-head">Select a file</div>
+            <pre id="explorer-preview" class="preview-body mono-note"></pre>
           </div>
         </div>
+      </section>
 
-        <!-- Tab Content View: Advisor -->
-        <div id="view-advisor" class="tab-view flex-1 flex flex-col overflow-hidden hidden">
-          <div class="px-3 py-1.5 bg-vscode-inner border-b border-vscode-dim shrink-0 flex justify-between items-center">
-            <span class="text-[10px] font-bold text-vscode-muted uppercase tracking-wider">Advisor</span>
-            <button id="btn-refresh-advisor" class="btn btn-secondary text-[9px] px-1.5 py-0.5 cursor-pointer">Refresh</button>
-          </div>
-          <div id="advisor-panel" class="flex-1 overflow-y-auto p-1.5 flex flex-col gap-1.5">
-            <div class="p-3 text-center text-vscode-muted text-[11px]">Open to load advisor status</div>
-          </div>
+      <section id="view-history" class="view" data-view="history" role="tabpanel" aria-label="History" hidden>
+        <div class="panel-toolbar">
+          <label class="check"><input id="history-mode-single" type="radio" name="history-mode" value="single" checked><span>Single</span></label>
+          <button id="btn-refresh-history-sidebar" class="btn btn-xs" type="button">Refresh</button>
         </div>
-      </aside>
+        <ul id="chat-history-list" class="list" aria-label="Chat sessions"></ul>
+      </section>
 
-      <!-- Drag Resizer handle -->
-      <div id="sidebar-resizer" class="w-1 hover:bg-vscode-blue cursor-col-resize select-none shrink-0 transition-colors duration-150 h-full -ml-[2px] z-10"></div>
-
-      <!-- Right Main Content Panel -->
-      <div class="flex-1 flex flex-col overflow-hidden bg-vscode-editor">
-        <!-- CHAT CONTENT VIEW -->
-        <div id="view-chat" class="flex-1 flex flex-col overflow-hidden">
-          <!-- CLI Mode Banner (status strip version) -->
-          <div id="cli-mode-banner" class="cli-mode-banner hidden p-2 bg-vscode-inner border-b border-vscode-dim flex items-center justify-between shrink-0">
-            <div class="flex items-center gap-1.5">
-              <div class="glow-dot w-1.5 h-1.5 bg-amber-warning rounded-full shadow-[0_0_6px_var(--color-amber-warning)]"></div>
-              <span class="font-mono text-[10px] text-vscode-primary font-bold">CONNECTED TO CLI SESSION</span>
-            </div>
-            <span class="text-[9.5px] text-vscode-muted">Dual Control Active</span>
-          </div>
-
-          <!-- Workspace Empty State Placeholder -->
-          <div id="workspace-empty-state" class="flex-1 flex flex-col items-center justify-center p-6 text-center bg-vscode-editor gap-3.5 select-none">
-            <div class="empty-state-icon text-[32px] text-vscode-muted leading-none">📂</div>
-            <div class="flex flex-col gap-1.5 max-w-[240px]">
-              <h3 class="text-[12px] font-semibold text-vscode-light uppercase tracking-wider">No Workspace Connected</h3>
-              <p class="text-[10.5px] text-vscode-muted leading-relaxed">Please connect or select a workspace folder from the Left Sidebar to start coding and chatting.</p>
-            </div>
-            <button id="btn-empty-state-add" class="btn btn-primary font-sans font-medium text-[11px] px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center bg-vscode-blue text-white hover:bg-vscode-blue-hover h-7">+ Connect Workspace</button>
-          </div>
-
-          <!-- Active Chat Container -->
-          <div id="chat-content-container" class="flex-1 flex flex-col overflow-hidden">
-            <!-- Chat actions: New Chat & Auto Scroll -->
-            <div class="chat-actions flex items-center justify-between px-3.5 py-1.5 border-b border-vscode-dim bg-vscode-sidebar shrink-0 relative">
-              <button id="btn-new-chat" class="btn btn-secondary text-[10px] px-2 py-0.5 h-6 font-sans font-medium border border-vscode-dim rounded-sm cursor-pointer inline-flex items-center justify-center gap-1 bg-vscode-inner text-vscode-primary hover:bg-vscode-hover hover:text-white" title="Clear history and start a new chat">
-                <svg class="w-3 h-3 fill-current" viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
-                <span>New Chat</span>
-              </button>
-              <div class="flex items-center gap-2.5">
-                <label class="checkbox-container flex items-center gap-1.5 text-[10.5px] text-vscode-muted hover:text-vscode-light cursor-pointer select-none" title="Automatically scroll to bottom on new messages">
-                  <input type="checkbox" id="chat-auto-scroll" class="hidden" checked>
-                  <span class="checkmark w-3.5 h-3.5 border border-vscode-dim rounded-sm inline-block relative bg-vscode-inner"></span>
-                  <span>Auto Scroll</span>
-                </label>
-              </div>
-            </div>
-
-            <div class="chat-container flex-1 flex flex-col bg-vscode-editor relative overflow-hidden">
-              <div id="chat-messages" class="chat-messages flex-1 overflow-y-auto p-3.5 flex flex-col gap-3">
-                <!-- Messages stream here -->
-
-                <!-- Typing / Progress Indicator -->
-                <div id="processing-indicator" class="processing-indicator items-center gap-2 p-1">
-                  <div class="spinner w-3 h-3 border-[1.5px] border-vscode-dim border-t-vscode-bright rounded-full animate-spin"></div>
-                  <span id="processing-text" class="text-[11px] text-vscode-muted">Agent is thinking...</span>
-                </div>
-              </div>
-            </div>
-
-            <!-- Action Footer -->
-            <div class="chat-footer bg-vscode-sidebar border-t border-vscode-dim p-3 flex flex-col gap-1.5 shrink-0 relative">
-              <!-- Autocomplete / Suggestions Popover -->
-              <div id="suggestions-popover" class="absolute bottom-[calc(100%-8px)] left-3 right-3 bg-vscode-sidebar border border-vscode-dim rounded-sm shadow-2xl overflow-hidden hidden flex-col z-20 max-h-[160px]">
-                <div id="suggestions-list" class="flex flex-col max-h-[135px] overflow-y-auto">
-                  <!-- Dynamically populated suggestion rows -->
-                </div>
-                <div class="suggestions-footer px-2.5 py-1.5 border-t border-vscode-dim bg-vscode-inner flex items-center justify-between text-[9px] text-vscode-muted font-sans select-none shrink-0">
-                  <span>Use ↑↓ to navigate, Enter to select</span>
-                  <span>Fuzzy search active</span>
-                </div>
-              </div>
-
-              <!-- Persistent Task Checklist Panel (above input box) -->
-              <div id="persistent-tasks-panel" class="persistent-tasks-panel hidden border border-vscode-dim rounded-[3px] bg-vscode-inner p-1.5 mb-1 flex flex-col gap-1 font-sans text-[10px] text-vscode-primary select-none">
-                <div id="persistent-tasks-header" class="flex items-center justify-between border-b border-vscode-dim pb-0.5 mb-0.5 cursor-pointer hover:bg-vscode-hover px-1 rounded-[2px] transition-colors duration-150">
-                  <div class="flex items-center gap-1">
-                    <span id="persistent-tasks-chevron" class="text-[8px] text-vscode-muted font-mono select-none w-2">▼</span>
-                    <span class="font-bold text-vscode-bright uppercase tracking-wider text-[8.5px]">Execution Tasks</span>
-                  </div>
-                  <span id="persistent-tasks-count" class="text-[8px] bg-vscode-blue/20 text-vscode-bright px-1.5 py-0.5 rounded-full font-mono">0/0</span>
-                </div>
-                <div id="persistent-tasks-content" class="flex flex-col gap-1">
-                  <div id="persistent-tasks-list" class="persistent-tasks-list flex flex-col gap-0.5 overflow-y-auto max-h-[50px]"></div>
-                  <div id="persistent-agents-section" class="persistent-agents-section hidden flex flex-col gap-1 border-t border-vscode-dim pt-1 mt-0.5">
-                    <span class="font-bold text-vscode-bright uppercase tracking-wider text-[8.5px]">Active Agents</span>
-                    <div id="persistent-agents-list" class="persistent-agents-list flex flex-wrap gap-1"></div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Attachment Preview Container -->
-              <div id="attachment-preview-container" class="flex flex-wrap gap-1.5 px-3 pt-2 empty:hidden max-h-[70px] overflow-y-auto"></div>
-
-              <!-- Borderless Integrated Input Box Wrapper -->
-              <div class="input-box-wrapper flex flex-col rounded-2xl bg-vscode-inner/50 backdrop-blur-md transition-all duration-200 focus-within:bg-vscode-inner/90 focus-within:shadow-xl shadow-md border-0">
-                <!-- Active Tab Banner (Borderless top integrated) -->
-                <div id="current-tab-info" class="text-[10px] text-vscode-muted px-2 py-0.5 flex items-center justify-between select-none">
-                  <div class="flex items-center gap-1.5 overflow-hidden">
-                    <span class="inline-flex items-center gap-1 font-mono text-[9px] px-1.5 py-0.5 rounded-full bg-vscode-editor/80 border-0 text-vscode-bright shrink-0">
-                      <svg class="w-3 h-3 text-vscode-blue fill-current" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg>
-                      Tab
-                    </span>
-                    <span id="current-tab-title" class="truncate font-medium text-vscode-light text-[10.5px]">None (No active tab)</span>
-                  </div>
-                </div>
-
-                <!-- Tags Container -->
-                <div id="input-tags-container" class="flex flex-wrap gap-1.5 px-2 pt-1.5 empty:hidden max-h-[70px] overflow-y-auto"></div>
-
-                <!-- Textarea (Border-none, Seamless) -->
-                <textarea id="chat-input" placeholder="Ask AI assistant, type / for commands, ! for terminal..." rows="2" class="w-full bg-transparent text-vscode-primary px-2 py-2 font-sans text-[12.5px] leading-relaxed resize-none outline-none border-none min-h-[52px] max-h-[160px] placeholder:text-vscode-muted/50"></textarea>
-
-                <!-- Input Toolbar (Borderless bottom integrated) -->
-                <div class="input-toolbar flex items-center justify-between px-1 pt-1 border-0 bg-transparent">
-                  <div class="toolbar-left flex items-center gap-0.5">
-                    <!-- Attach Image Trigger -->
-                    <button id="btn-attach-image" class="btn btn-secondary p-1.5 h-7 w-7 text-vscode-muted hover:text-vscode-light hover:bg-vscode-hover/60 rounded-lg border-none bg-transparent cursor-pointer inline-flex items-center justify-center transition-colors" title="Attach Image">
-                      <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>
-                    </button>
-                    <input type="file" id="attach-image-input" accept="image/*" class="hidden">
-
-                    <!-- Attach Document Trigger -->
-                    <button id="btn-attach-doc" class="btn btn-secondary p-1.5 h-7 w-7 text-vscode-muted hover:text-vscode-light hover:bg-vscode-hover/60 rounded-lg border-none bg-transparent cursor-pointer inline-flex items-center justify-center transition-colors" title="Attach File/Document">
-                      <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24"><path d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4s-4 1.79-4 4v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z"/></svg>
-                    </button>
-                    <input type="file" id="attach-doc-input" accept=".txt,.md,.js,.ts,.tsx,.json,.html,.css,.py,.go,.rs,.sh,.bat,.ps1,.java,.cpp,.c,.h" class="hidden">
-
-                    <!-- Inspect Element Trigger -->
-                    <button id="btn-inspect-element" class="btn btn-secondary p-1.5 h-7 w-7 text-vscode-muted hover:text-vscode-light hover:bg-vscode-hover/60 rounded-lg border-none bg-transparent cursor-pointer inline-flex items-center justify-center transition-colors" title="Inspect Page Element">
-                      <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-                    </button>
-
-                    <!-- Tag Active Tab Trigger -->
-                    <button id="btn-tag-tab" class="btn btn-secondary p-1.5 h-7 w-7 text-vscode-muted hover:text-vscode-light hover:bg-vscode-hover/60 rounded-lg border-none bg-transparent cursor-pointer inline-flex items-center justify-center transition-colors" title="Tag Active Tab">
-                      <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg>
-                    </button>
-
-                    <!-- Input Help Button -->
-                    <button id="btn-input-help" class="btn btn-secondary p-1.5 h-7 w-7 text-vscode-muted hover:text-vscode-light hover:bg-vscode-hover/60 rounded-lg border-none bg-transparent cursor-pointer inline-flex items-center justify-center transition-colors" title="Help Guide">
-                      <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 16h-2v-2h2v2zm1.07-7.75l-.9.92C12.45 11.9 12 12.5 12 14h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.26c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H7c0-2.76 2.24-5 5-5s5 2.24 5 5c0 1.04-.42 1.99-1.07 2.75z"/></svg>
-                    </button>
-                  </div>
-
-                  <div class="toolbar-right flex items-center gap-2">
-                    <div class="flex items-center gap-1.5 text-[9.5px] font-mono text-vscode-muted select-none">
-                      <select id="input-preset-select" data-rui-select class="bg-vscode-editor/60 border-0 rounded-md px-2 py-0.5 outline-none text-vscode-muted hover:text-vscode-light font-medium cursor-pointer font-mono text-[9px] max-w-[100px] truncate" title="Change active preset"></select>
-                      <button id="context-meter" class="bg-vscode-editor/60 border-0 rounded-md px-1.5 py-0.5 outline-none text-vscode-muted hover:text-vscode-light font-medium cursor-pointer font-mono text-[9px] whitespace-nowrap" title="Prompt tokens used. Click to compact history.">ctx --</button>
-                      <span id="meta-model-name" class="hidden"></span>
-                      <span id="meta-speed-text" class="text-green-success font-semibold px-1.5 py-0.5 rounded-md bg-green-success/10 border-0">0.0 t/s</span>
-                    </div>
-                    <button id="btn-send" class="btn btn-primary w-7 h-7 p-0 rounded-xl font-sans font-medium border-none cursor-pointer inline-flex items-center justify-center transition-all duration-150 bg-vscode-blue text-white hover:bg-vscode-blue-hover active:scale-95 shadow-md shadow-vscode-blue/30 shrink-0" title="Send Message (Enter)">
-                      <svg viewBox="0 0 24 24" class="w-3.5 h-3.5 fill-current"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
+      <section id="view-vision" class="view" data-view="vision" role="tabpanel" aria-label="Vision" hidden>
+        <div class="panel-toolbar">
+          <button id="btn-vision-detect" class="btn btn-xs btn-primary" type="button">Detect UI</button>
+          <button id="btn-vision-clear" class="btn btn-xs" type="button">Clear</button>
+          <span id="vision-meta" class="mono-note">No capture yet</span>
         </div>
+        <div id="vision-model-panel" class="vision-model-panel">
+          <span id="vision-model-status" class="mono-note" role="status" aria-live="polite">Vision model: checking…</span>
+          <button id="btn-vision-model-download" class="btn btn-xs hidden" type="button">Download model</button>
+        </div>
+        <div id="vision-canvas-wrap" class="vision-wrap">
+          <canvas id="vision-canvas" aria-label="Set-of-Mark capture overlay"></canvas>
+        </div>
+        <ul id="vision-elements" class="list" aria-label="Detected elements"></ul>
+      </section>
+
+      <section id="view-macros" class="view" data-view="macros" role="tabpanel" aria-label="Macros" hidden>
+        <div class="panel-toolbar">
+          <button id="btn-refresh-macros" class="btn btn-xs" type="button">Refresh</button>
+          <button id="btn-inject-diagnostics" class="btn btn-xs" type="button">Capture console</button>
+        </div>
+        <ul id="macros-list" class="list" aria-label="Browser macros"></ul>
+        <div id="monitor-panel" class="monitor">
+          <p class="task-title">Activity</p>
+          <ul id="monitor-list" class="list"></ul>
+        </div>
+      </section>
+
+      <section id="view-advisor" class="view" data-view="advisor" role="tabpanel" aria-label="Context" hidden>
+        <div class="panel-toolbar">
+          <button id="btn-refresh-compaction" class="btn btn-xs" type="button">Refresh</button>
+          <span id="advisor-status" class="mono-note">Advisor idle</span>
+        </div>
+        <ul id="compaction-history-list" class="list" aria-label="Context compactions"></ul>
+      </section>
+    </main>
+  </div>
+
+  <div id="settings-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="dialog">
+      <header class="dialog-head">
+        <h2 id="settings-title" class="dialog-title">Settings</h2>
+        <button id="btn-close-settings" class="icon-btn" type="button" aria-label="Close settings">×</button>
+      </header>
+      <div class="dialog-body">
+        <section class="form-section">
+          <h3 class="form-title">Models</h3>
+          <label class="field">
+            <span class="field-label">Preset for this session</span>
+            <select id="model-preset" data-rui-select class="rui-native-select"></select>
+          </label>
+          <label class="field">
+            <span class="field-label">Provider</span>
+            <select id="model-provider-select" data-rui-select class="rui-native-select"></select>
+          </label>
+          <label class="field">
+            <span class="field-label">Model</span>
+            <select id="model-catalog-select" data-rui-select class="rui-native-select"></select>
+          </label>
+          <p id="model-catalog-status" class="mono-note">No provider loaded</p>
+          <div class="button-row">
+            <button id="btn-refresh-models" class="btn btn-xs" type="button">Refresh catalogue</button>
+            <button id="btn-apply-preset" class="btn btn-xs btn-primary" type="button">Apply</button>
+          </div>
+          <div class="inline-form">
+            <input id="new-preset-name" class="input input-sm" type="text" placeholder="New preset name" spellcheck="false">
+            <button id="btn-create-preset" class="btn btn-xs" type="button">Create preset</button>
+          </div>
+        </section>
+
+        <section class="form-section">
+          <h3 class="form-title">Runtime</h3>
+          <div class="field-grid">
+            <label class="field">
+              <span class="field-label">Quick preset</span>
+              <select id="quick-preset-select" data-rui-select class="rui-native-select"></select>
+            </label>
+            <label class="field">
+              <span class="field-label">Quick workspace</span>
+              <select id="quick-workspace-select" data-rui-select class="rui-native-select"></select>
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">Max concurrency</span>
+            <select id="setting-concurrency" data-rui-select class="rui-native-select">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+              <option value="5">5</option>
+            </select>
+          </label>
+          <div class="field-grid">
+            <label class="field">
+              <span class="field-label">Max iterations</span>
+              <input id="setting-max-iterations" class="input input-sm" type="number" min="1" max="500" step="1">
+            </label>
+            <label class="field">
+              <span class="field-label">Rate limit (RPM)</span>
+              <input id="setting-rpm" class="input input-sm" type="number" min="0" max="100000" step="1">
+            </label>
+          </div>
+          <label class="check">
+            <input id="setting-disable-streaming" type="checkbox">
+            <span>Disable streaming responses</span>
+          </label>
+        </section>
       </div>
-
-      <!-- Right Side Panel -->
-      <aside id="right-side-panel" class="w-64 bg-vscode-sidebar border-l border-vscode-dim flex flex-col overflow-hidden shrink-0 hidden">
-        <!-- Panel Header -->
-        <div class="panel-header p-3 border-b border-vscode-dim flex items-center justify-between bg-vscode-activitybar">
-          <h3 class="text-[11px] font-bold text-vscode-light uppercase tracking-wider">Workspace Monitor</h3>
-        </div>
-        
-        <!-- File Changes Section -->
-        <div class="flex-1 flex flex-col overflow-hidden border-b border-vscode-dim">
-          <div class="section-sub-header px-3 py-2 bg-vscode-inner border-b border-vscode-dim flex items-center justify-between">
-            <span class="text-[10px] font-bold text-vscode-muted uppercase tracking-wider">File Changes</span>
-            <span id="changes-count-badge" class="text-[9.5px] bg-vscode-blue/30 text-vscode-bright px-1.5 py-0.5 rounded-full font-mono font-medium hidden">0</span>
-          </div>
-          <div id="file-changes-container" class="flex-1 overflow-y-auto p-2.5 flex flex-col gap-1.5">
-            <div class="p-3 text-center text-vscode-muted text-[11px] italic">No file changes detected</div>
-          </div>
-        </div>
-        
-        <!-- Background Processes Section -->
-        <div class="flex-1 flex flex-col overflow-hidden border-b border-vscode-dim">
-          <div class="section-sub-header px-3 py-2 bg-vscode-inner border-b border-vscode-dim flex items-center justify-between">
-            <span class="text-[10px] font-bold text-vscode-muted uppercase tracking-wider">Background Processes</span>
-            <span id="bg-tasks-count-badge" class="text-[9.5px] bg-vscode-blue/30 text-vscode-bright px-1.5 py-0.5 rounded-full font-mono font-medium hidden">0</span>
-          </div>
-          <div id="bg-tasks-container" class="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2">
-            <div class="p-3 text-center text-vscode-muted text-[11px] italic">No active processes</div>
-          </div>
-        </div>
-
-        <!-- Active Agents/Subagents Section -->
-        <div class="flex-1 flex flex-col overflow-hidden">
-          <div class="section-sub-header px-3 py-2 bg-vscode-inner border-b border-vscode-dim flex items-center justify-between">
-            <span class="text-[10px] font-bold text-vscode-muted uppercase tracking-wider">Active Agents</span>
-            <span id="agents-count-badge" class="text-[9.5px] bg-vscode-blue/30 text-vscode-bright px-1.5 py-0.5 rounded-full font-mono font-medium hidden">0</span>
-          </div>
-          <div id="active-agents-container" class="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2">
-            <div class="p-3 text-center text-vscode-muted text-[11px] italic">No active agents</div>
-          </div>
-        </div>
-
-        <!-- Workspace Files Section -->
-        <div class="flex-1 flex flex-col overflow-hidden border-t border-vscode-dim">
-          <div class="section-sub-header px-3 py-2 bg-vscode-inner border-b border-vscode-dim flex items-center justify-between">
-            <span class="text-[10px] font-bold text-vscode-muted uppercase tracking-wider">Workspace Files</span>
-          </div>
-          <div id="workspace-files-container" class="flex-1 overflow-y-auto p-2.5 flex flex-col gap-1">
-            <div class="p-3 text-center text-vscode-muted text-[11px] italic">Loading workspace files...</div>
-          </div>
-        </div>
-      </aside>
-    </section>
-  </main>
-
-  <!-- Prompt Approvals overlay -->
-  <div id="permission-overlay" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
-    <div class="modal bg-vscode-sidebar border border-vscode-bright rounded-sm shadow-2xl w-full max-w-[320px] flex flex-col">
-      <div class="modal-header p-2.5 border-b border-vscode-dim">
-        <h3 class="text-[11.5px] font-semibold text-vscode-light">⚠️ ACTION APPROVAL REQUIRED</h3>
-      </div>
-      <div class="modal-body p-3 flex flex-col gap-1.5">
-        <p class="modal-label text-[10px] text-vscode-muted uppercase">Tool Invoked:</p>
-        <div id="permission-tool" class="code-box font-mono bg-vscode-editor border border-vscode-dim rounded-sm p-1 px-2 text-[11px] text-red-error">run_command</div>
-        <p class="modal-label text-[10px] text-vscode-muted uppercase">Operation Description:</p>
-        <div id="permission-desc" class="desc-box text-[11.5px] text-vscode-primary leading-normal">Running test script...</div>
-      </div>
-      <div class="modal-footer p-2.5 border-t border-vscode-dim flex flex-col gap-1.5">
-        <button id="btn-approve-once" class="btn btn-primary font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors duration-150 bg-vscode-blue text-white hover:bg-vscode-blue-hover h-[30px]">Approve Once</button>
-        <button id="btn-approve-session" class="btn btn-secondary font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors duration-150 bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[30px]">Allow for Session</button>
-        <button id="btn-deny-permission" class="btn btn-danger font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors duration-150 bg-red-error text-white hover:bg-[#be533f] h-[30px]">Deny</button>
-      </div>
+      <footer class="dialog-foot">
+        <button id="btn-save-settings" class="btn btn-sm btn-primary" type="button">Save</button>
+      </footer>
     </div>
   </div>
 
-  <!-- Plan Approval overlay -->
-  <div id="plan-overlay" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3 select-none">
-    <div class="modal bg-vscode-sidebar border border-vscode-bright rounded-sm shadow-2xl w-full max-w-[480px] flex flex-col max-h-[85vh]">
-      <div class="modal-header p-2.5 border-b border-vscode-dim">
-        <h3 class="text-[11.5px] font-semibold text-vscode-light flex items-center gap-1.5">📋 PLAN APPROVAL REQUIRED</h3>
+  <div id="permission-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="permission-title">
+    <div class="dialog dialog-sm">
+      <header class="dialog-head">
+        <h2 id="permission-title" class="dialog-title">Permission required</h2>
+      </header>
+      <div class="dialog-body">
+        <p id="permission-tool" class="mono-note"></p>
+        <p id="permission-desc" class="dialog-copy"></p>
       </div>
-      <div class="modal-body p-3 flex flex-col gap-2.5 overflow-hidden">
-        <p class="text-[11.5px] text-vscode-primary leading-normal">The agent has written an implementation plan and is waiting for your approval before modifying any files.</p>
-        <div id="plan-details-content" class="markdown-body text-[11px] border border-vscode-dim bg-vscode-editor rounded-sm p-3 overflow-y-auto max-h-[300px] leading-relaxed select-text">
-          Loading implementation plan...
-        </div>
-      </div>
-      <div class="modal-footer p-2.5 border-t border-vscode-dim flex flex-row justify-end gap-2 shrink-0">
-        <button id="btn-reject-plan" class="btn btn-danger font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors duration-150 bg-red-error text-white hover:bg-[#be533f] h-[30px]">Reject Plan</button>
-        <button id="btn-approve-plan" class="btn btn-primary font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors duration-150 bg-vscode-blue text-white hover:bg-vscode-blue-hover h-[30px]">Approve &amp; Proceed</button>
-      </div>
+      <footer class="dialog-foot">
+        <button id="btn-approve-once" class="btn btn-sm btn-primary" type="button">Allow once</button>
+        <button id="btn-approve-session" class="btn btn-sm" type="button">Allow session</button>
+        <button id="btn-deny-permission" class="btn btn-sm btn-ghost" type="button">Deny</button>
+      </footer>
     </div>
   </div>
 
-  <!-- Interactive Questions overlay -->
-  <div id="question-overlay" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
-    <div class="modal bg-vscode-sidebar border border-vscode-bright rounded-sm shadow-2xl w-full max-w-[320px] flex flex-col">
-      <div class="modal-header p-2.5 border-b border-vscode-dim">
-        <h3 class="text-[11.5px] font-semibold text-vscode-light">❓ DECISION POINT</h3>
-      </div>
-      <div class="modal-body p-3 flex flex-col gap-1.5">
-        <p id="question-title" class="text-[11.5px] text-vscode-primary leading-normal">Choose the path to proceed:</p>
-        <div id="question-options-container" class="options-container display flex flex-col gap-1.5 max-h-[140px] overflow-y-auto">
-          <!-- Radio or check buttons -->
-        </div>
-        <div id="question-custom-container" class="custom-input-container hidden flex flex-col gap-1">
-          <label for="question-custom-input" class="text-[10px] text-vscode-muted uppercase">Write-in Response:</label>
-          <input type="text" id="question-custom-input" placeholder="Enter custom response..." class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright">
-        </div>
-      </div>
-      <div class="modal-footer p-2.5 border-t border-vscode-dim flex flex-col gap-1.5">
-        <button id="btn-submit-answer" class="btn btn-primary font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors duration-150 bg-vscode-blue text-white hover:bg-vscode-blue-hover h-[30px]">Submit Answer</button>
-      </div>
-    </div>
-  </div>
-  <!-- Agent Job Summary overlay -->
-  <div id="summary-overlay" data-dismissable="true" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
-    <div class="modal bg-vscode-sidebar border border-vscode-bright rounded-sm shadow-2xl w-full max-w-[320px] flex flex-col">
-      <div class="modal-header p-2.5 border-b border-vscode-dim flex justify-between items-center">
-        <h3 id="summary-title" class="text-[11.5px] font-semibold text-vscode-light uppercase">Agent Job Summary</h3>
-        <button id="btn-close-summary" class="bg-transparent border-0 text-vscode-muted hover:text-vscode-light cursor-pointer text-[14px]">×</button>
-      </div>
-      <div class="modal-body p-3 flex flex-col gap-1.5 max-h-[380px] overflow-y-auto">
-        <p class="modal-label text-[10px] text-vscode-muted uppercase">Role / Name:</p>
-        <div id="summary-role" class="font-mono text-vscode-bright text-[11px] font-semibold">Superagent / Coder</div>
-        <p class="modal-label text-[10px] text-vscode-muted uppercase">Execution Summary:</p>
-        <div id="summary-text" class="code-box bg-vscode-editor border border-vscode-dim rounded-sm p-3 text-[11.5px] text-vscode-primary leading-relaxed select-text">No summary available.</div>
-      </div>
-      <div class="modal-footer p-2.5 border-t border-vscode-dim flex justify-end">
-        <button id="btn-dismiss-summary" class="btn btn-secondary font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors duration-150 bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[30px]">Close</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Settings overlay -->
-  <div id="settings-overlay" data-dismissable="true" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
-    <div class="modal bg-vscode-sidebar border border-vscode-bright rounded-sm shadow-2xl w-full max-w-[320px] flex flex-col">
-      <div class="modal-header p-2.5 border-b border-vscode-dim flex justify-between items-center">
-        <h3 class="text-[11.5px] font-semibold text-vscode-light uppercase">⚙️ Settings & Presets</h3>
-        <button id="btn-close-settings" class="bg-transparent border-0 text-vscode-muted hover:text-vscode-light cursor-pointer text-[14px]">×</button>
-      </div>
-      <div class="modal-body p-3 flex flex-col gap-2.5 max-h-[300px] overflow-y-auto">
-        <div class="form-group flex flex-col gap-1.5">
-          <label for="model-preset" class="text-[11px] font-semibold text-vscode-primary">Active Model Preset</label>
-          <select id="model-preset" data-rui-select class="form-select bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright"></select>
-          <span class="input-hint text-[11px] text-vscode-muted leading-tight">Select the active model configuration preset.</span>
-        </div>
-
-        <div class="form-group flex flex-col gap-1.5 border-t border-vscode-dim pt-2.5">
-          <label class="text-[11px] font-semibold text-vscode-primary">Model Catalogue</label>
-          <select id="model-provider-select" data-rui-select class="form-select bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2 py-1 font-mono text-[11px] outline-none h-[28px] focus:border-vscode-bright" title="Provider profile"></select>
-          <select id="model-catalog-select" data-rui-select class="form-select bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2 py-1 font-mono text-[11px] outline-none h-[28px] focus:border-vscode-bright" title="Available models"></select>
-          <span id="model-catalog-status" class="input-hint text-[11px] text-vscode-muted leading-tight">Open settings to load models.</span>
-          <div class="flex items-center gap-1.5">
-            <button id="btn-refresh-models" class="btn btn-secondary font-sans font-medium text-[11px] px-2 py-1 border rounded-sm cursor-pointer bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[28px]">Refresh</button>
-            <button id="btn-apply-preset" class="btn btn-secondary font-sans font-medium text-[11px] px-2 py-1 border rounded-sm cursor-pointer bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[28px]">Apply Preset</button>
-          </div>
-          <input type="text" id="new-preset-name" placeholder="New preset name" class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] outline-none h-[30px] focus:border-vscode-bright">
-          <button id="btn-create-preset" class="btn btn-primary font-sans font-medium text-[11px] px-2 py-1 border border-transparent rounded-sm cursor-pointer bg-vscode-blue text-white hover:bg-vscode-blue-hover h-[28px]">Save Model as Preset</button>
-        </div>
-
-        <div class="form-group flex flex-col gap-1.5 border-t border-vscode-dim pt-2.5">
-          <label class="text-[11px] font-semibold text-vscode-primary">Context Budget</label>
-          <div class="flex items-center gap-1.5">
-            <button id="btn-context-compact" class="btn btn-secondary font-sans font-medium text-[11px] px-2 py-1 border rounded-sm cursor-pointer bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[28px]">Compact History</button>
-            <button id="btn-refresh-compaction" class="btn btn-secondary font-sans font-medium text-[11px] px-2 py-1 border rounded-sm cursor-pointer bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[28px]">Refresh Log</button>
-          </div>
-          <div id="compaction-history-list" class="flex flex-col gap-1 max-h-[110px] overflow-y-auto"></div>
-          <span class="input-hint text-[11px] text-vscode-muted leading-tight">Compaction summarises older turns when the context window fills up.</span>
-        </div>
-
-        <div class="form-group checkbox-group flex flex-col gap-1.5">
-          <label class="checkbox-container flex items-center gap-1.5 text-[12px] text-vscode-primary cursor-pointer">
-            <input type="checkbox" id="setting-disable-streaming" class="hidden">
-            <span class="checkmark w-3.5 h-3.5 border border-vscode-dim rounded-sm inline-block relative bg-vscode-inner"></span>
-            Disable response streaming
+  <div id="question-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="question-title">
+    <div class="dialog dialog-sm">
+      <header class="dialog-head">
+        <h2 id="question-title" class="dialog-title">Question</h2>
+      </header>
+      <div class="dialog-body">
+        <div id="question-options-container" class="option-list"></div>
+        <div id="question-custom-container" class="hidden">
+          <label class="field">
+            <span class="field-label">Your answer</span>
+            <input id="question-custom-input" class="input" type="text" autocomplete="off">
           </label>
         </div>
-
-        <div class="form-group flex flex-col gap-1.5">
-          <label for="setting-concurrency" class="text-[11px] font-semibold text-vscode-primary">Concurrency Limit</label>
-          <select id="setting-concurrency" data-rui-select class="form-select bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright">
-            <option value="0">Disabled (0) - Run tasks concurrently</option>
-            <option value="1">Enabled (1) - Run tasks sequentially</option>
-          </select>
-          <span class="input-hint text-[11px] text-vscode-muted leading-tight">Enable to run tasks sequentially and avoid concurrent conflicts.</span>
-        </div>
-
-        <div class="form-group flex flex-col gap-1.5">
-          <label for="setting-max-iterations" class="text-[11px] font-semibold text-vscode-primary">Max Iterations</label>
-          <input type="number" id="setting-max-iterations" min="1" max="1000" placeholder="50" class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright">
-          <span class="input-hint text-[11px] text-vscode-muted leading-tight">Maximum thinking steps before automatically halting.</span>
-        </div>
-
-        <div class="form-group flex flex-col gap-1.5">
-          <label for="setting-rpm" class="text-[11px] font-semibold text-vscode-primary">Rate Limit (RPM)</label>
-          <input type="number" id="setting-rpm" min="1" max="10000" placeholder="60" class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright">
-          <span class="input-hint text-[11px] text-vscode-muted leading-tight">Maximum API requests allowed per minute.</span>
-        </div>
-
-        <div class="form-group flex flex-col gap-1.5">
-          <label for="setting-msg-limit" class="text-[11px] font-semibold text-vscode-primary">Chat Message Limit (DOM)</label>
-          <input type="number" id="setting-msg-limit" min="10" max="1000" placeholder="100" class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright">
-          <span class="input-hint text-[11px] text-vscode-muted leading-tight">Limit visible chat messages in DOM for rendering optimization.</span>
-        </div>
-
-        <div class="form-group flex flex-col gap-1.5">
-          <label for="setting-files-limit" class="text-[11px] font-semibold text-vscode-primary">Max Explorer Files</label>
-          <input type="number" id="setting-files-limit" min="50" max="5000" placeholder="500" class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright">
-          <span class="input-hint text-[11px] text-vscode-muted leading-tight">Maximum workspace files rendered in file tree to prevent lag.</span>
-        </div>
-
-        <div class="form-group flex flex-col gap-1.5">
-          <label for="setting-profile-name" class="text-[11px] font-semibold text-vscode-primary">Profile Name</label>
-          <input type="text" id="setting-profile-name" placeholder="Default" class="bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright">
-          <span class="input-hint text-[11px] text-vscode-muted leading-tight">A friendly label for this Chrome instance (e.g. Work, Personal).</span>
-        </div>
       </div>
-      <div class="modal-footer p-2.5 border-t border-vscode-dim flex justify-between items-center gap-2">
-        <button id="btn-shutdown-server" class="btn font-sans font-medium text-xs px-3 py-1.5 border border-[rgba(244,135,113,0.4)] rounded-sm cursor-pointer inline-flex items-center justify-center gap-1 transition-colors duration-150 bg-[rgba(244,135,113,0.15)] text-red-error hover:bg-[rgba(244,135,113,0.3)] h-[30px]" title="Shutdown backend Superagent process">⏹ Stop Server</button>
-        <button id="btn-save-settings" class="btn btn-primary font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors duration-150 bg-vscode-blue text-white hover:bg-vscode-blue-hover h-[30px]">Save & Apply</button>
-      </div>
+      <footer class="dialog-foot">
+        <button id="btn-submit-answer" class="btn btn-sm btn-primary" type="button">Submit</button>
+      </footer>
     </div>
   </div>
 
-  <!-- Add Workspace Modal overlay -->
-  <div id="add-workspace-overlay" data-dismissable="true" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
-    <div class="modal bg-vscode-sidebar border border-vscode-bright rounded-sm shadow-2xl w-full max-w-[320px] flex flex-col">
-      <div class="modal-header p-2.5 border-b border-vscode-dim flex justify-between items-center">
-        <h3 class="text-[11.5px] font-semibold text-vscode-light uppercase">Add Workspace</h3>
-        <button id="btn-close-add-workspace" class="bg-transparent border-0 text-vscode-muted hover:text-vscode-light cursor-pointer text-[14px]">×</button>
+  <div id="plan-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="plan-title">
+    <div class="dialog">
+      <header class="dialog-head">
+        <h2 id="plan-title" class="dialog-title">Plan approval</h2>
+      </header>
+      <div class="dialog-body">
+        <pre id="plan-body" class="preview-body mono-note"></pre>
       </div>
-      <div class="modal-body p-3 flex flex-col gap-2.5 max-h-[300px] overflow-y-auto">
-        <div class="form-group flex flex-col gap-1.5">
-          <label for="workspace-path" class="text-[11px] font-semibold text-vscode-primary">Workspace Directory Path</label>
-          <div class="flex gap-1.5">
-            <input type="text" id="workspace-path" placeholder="e.g. C:\Projects\my-app" class="flex-1 bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-mono text-[12px] transition-all duration-200 outline-none h-[30px] focus:border-vscode-bright">
-            <button id="btn-browse" type="button" class="btn btn-secondary font-sans font-medium text-[11px] px-2.5 py-1 border rounded-sm cursor-pointer inline-flex items-center justify-center bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[30px]">Browse</button>
-          </div>
-        </div>
-      </div>
-      <div class="modal-footer p-2.5 border-t border-vscode-dim flex justify-end gap-2">
-        <button id="btn-cancel-add-workspace" class="btn btn-secondary font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[30px]">Cancel</button>
-        <button id="btn-add-workspace" class="btn btn-primary font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center bg-vscode-blue text-white hover:bg-vscode-blue-hover h-[30px]">Add Workspace</button>
-      </div>
+      <footer class="dialog-foot">
+        <button id="btn-approve-plan" class="btn btn-sm btn-primary" type="button">Approve plan</button>
+        <button id="btn-reject-plan" class="btn btn-sm btn-ghost" type="button">Reject</button>
+      </footer>
     </div>
   </div>
 
-  <!-- Tag Details Edit Modal -->
-  <div id="tag-details-overlay" data-dismissable="true" class="overlay absolute top-0 left-0 w-full h-full bg-black/55 backdrop-blur-[1px] z-[10000] items-center justify-center p-3">
-    <div class="modal bg-vscode-sidebar border border-vscode-bright rounded-sm shadow-2xl w-full max-w-[320px] flex flex-col">
-      <div class="modal-header p-2.5 border-b border-vscode-dim flex justify-between items-center">
-        <h3 id="tag-modal-title" class="text-[11.5px] font-semibold text-vscode-light uppercase">Tag Details</h3>
-        <button id="btn-close-tag-modal" class="bg-transparent border-0 text-vscode-muted hover:text-vscode-light cursor-pointer text-[14px]">×</button>
-      </div>
-      <div class="modal-body p-3 flex flex-col gap-2.5 max-h-[350px] overflow-y-auto">
-        
-        <!-- Editable Description -->
-        <div class="form-group flex flex-col gap-1.5">
-          <label for="tag-modal-desc" class="text-[11px] font-semibold text-vscode-primary">Description (AI context)</label>
-          <textarea id="tag-modal-desc" rows="3" class="w-full bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-primary px-2.5 py-1.5 font-sans text-[12px] resize-none outline-none focus:border-vscode-bright"></textarea>
-        </div>
+  <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
 
-        <!-- Tag Details: HTML or URL -->
-        <div id="tag-modal-details-section" class="form-group flex flex-col gap-1.5">
-          <label id="tag-modal-details-label" class="text-[11px] font-semibold text-vscode-primary">HTML Code</label>
-          <textarea id="tag-modal-details-val" rows="6" readonly class="w-full bg-vscode-inner border border-vscode-dim rounded-sm text-vscode-muted px-2.5 py-1.5 font-mono text-[11px] resize-none outline-none select-all"></textarea>
-        </div>
-
-      </div>
-      <div class="modal-footer p-2.5 border-t border-vscode-dim flex justify-end gap-2">
-        <button id="btn-cancel-tag-modal" class="btn btn-secondary font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center bg-vscode-inner text-vscode-primary border-vscode-dim hover:bg-vscode-hover h-[30px]">Cancel</button>
-        <button id="btn-save-tag-modal" class="btn btn-primary font-sans font-medium text-xs px-3.5 py-1.5 border border-transparent rounded-sm cursor-pointer inline-flex items-center justify-center bg-vscode-blue text-white hover:bg-vscode-blue-hover h-[30px]">Save Changes</button>
-      </div>
-    </div>
-  </div>
-
+  <script src="sidepanel-toolcards.js"></script>
   <script src="sidepanel-ui.js"></script>
   <script src="sidepanel-history.js"></script>
   <script src="sidepanel-sse.js"></script>
+  <script src="sidepanel-wiring.js"></script>
   <script src="sidepanel.js"></script>
   <script src="sidepanel-markdown.js"></script>
   <script src="sidepanel-context.js"></script>

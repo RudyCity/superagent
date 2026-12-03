@@ -3,11 +3,75 @@
  * PATH. Never treat a Windows Store alias or launcher as the server owner PID.
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+// Repo-local operator venv created by scripts/setup-vision-venv.ts. Works from
+// both src/core/runtime (dev) and dist/core/runtime (packaged build).
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+/**
+ * Writable Hugging Face cache for the UI-DETR-1 weights. Default
+ * ~/.cache/huggingface is not writable in every Windows profile, so Core, the
+ * vision daemon and the setup script share one explicit HF_HOME.
+ */
+export function visionModelCacheDir(): string {
+  // Precedence: HF_HOME (operator override) -> SUPERAGENT_VISION_CACHE_DIR
+  // (e.g. %LOCALAPPDATA%\superagent-vision\hf-cache) -> repo-local workspace cache.
+  const configured = process.env.HF_HOME?.trim() || process.env.SUPERAGENT_VISION_CACHE_DIR?.trim();
+  const dir = configured || path.join(PROJECT_ROOT, ".hf-cache");
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    // Read-only profiles surface the real error at download time.
+  }
+  return dir;
+}
+
+/** Absolute path of the cached UI-DETR-1 weights, or null when not downloaded. */
+export function visionWeightsPath(): string | null {
+  const repoDir = path.join(
+    visionModelCacheDir(),
+    "hub",
+    "models--racineai--UI-DETR-1",
+    "snapshots",
+  );
+  try {
+    if (!fs.existsSync(repoDir)) return null;
+    for (const snapshot of fs.readdirSync(repoDir)) {
+      const candidate = path.join(repoDir, snapshot, "model.pth");
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  } catch {
+    // Unreadable cache behaves like a missing model.
+  }
+  return null;
+}
+
+export function visionWeightsReady(): boolean {
+  return visionWeightsPath() !== null;
+}
 
 export type VisionPython = { executable: string; version: string; source: "configured" | "path" | "windows-install" };
 export type VisionPythonCandidate = { command: string; flags: string[]; source: VisionPython["source"] };
+
+const VISION_VENV_PACKAGES = ["torch", "rfdetr", "transformers", "PIL", "numpy"];
+
+/** A half-built venv must never shadow a working interpreter. */
+export function isVisionVenvReady(venvRoot: string, platform: NodeJS.Platform = process.platform): boolean {
+  const pythonPath = platform === "win32"
+    ? path.win32.join(venvRoot, "Scripts", "python.exe")
+    : path.join(venvRoot, "bin", "python");
+  if (!fs.existsSync(pythonPath)) return false;
+  const siteDirs = platform === "win32"
+    ? [path.win32.join(venvRoot, "Lib", "site-packages")]
+    : [10, 11, 12, 13].map((minor) => path.join(venvRoot, "lib", `python3.${minor}`, "site-packages"));
+  return siteDirs.some((siteDir) =>
+    fs.existsSync(siteDir) && VISION_VENV_PACKAGES.every((name) => fs.existsSync(path.join(siteDir, name))));
+}
+
 export function visionPythonCandidates(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
@@ -16,11 +80,21 @@ export function visionPythonCandidates(
   // Explicit configuration must never silently fall back to a different
   // interpreter with different site-packages or a different security identity.
   if(configured)return [{command:configured,flags:[],source:"configured"}];
-  const result: VisionPythonCandidate[] = [
+  const result: VisionPythonCandidate[] = [];
+  if (isVisionVenvReady(path.join(PROJECT_ROOT, ".superagent-vision-venv"), platform)) {
+    result.push({
+      command: platform === "win32"
+        ? path.win32.join(PROJECT_ROOT, ".superagent-vision-venv", "Scripts", "python.exe")
+        : path.join(PROJECT_ROOT, ".superagent-vision-venv", "bin", "python"),
+      flags: [],
+      source: "path",
+    });
+  }
+  result.push(
     {command:"python",flags:[],source:"path"},
     {command:"python3",flags:[],source:"path"},
     {command:"py",flags:["-3"],source:"path"},
-  ];
+  );
   if(platform==="win32"){
     const roots=[
       env.LOCALAPPDATA && path.win32.join(env.LOCALAPPDATA,"Programs","Python"),

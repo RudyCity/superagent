@@ -1,5 +1,5 @@
-// Header-authenticated SSE transport. Native EventSource cannot set Authorization,
-// so it would expose long-lived bearer credentials through a URL query string.
+// Header-authenticated SSE transport. Native EventSource cannot attach an
+// Authorization header, so credentials would leak through the URL query string.
 function createAuthorizedEventStream(url) {
   let closed = false;
   let controller = null;
@@ -7,6 +7,7 @@ function createAuthorizedEventStream(url) {
   let retryDelay = 1000;
   let lastEventId = null;
   let hasConnected = false;
+
   const stream = {
     onmessage: null,
     onerror: null,
@@ -15,7 +16,7 @@ function createAuthorizedEventStream(url) {
       closed = true;
       if (retryTimer) clearTimeout(retryTimer);
       if (controller) controller.abort();
-    },
+    }
   };
 
   async function connect() {
@@ -26,19 +27,18 @@ function createAuthorizedEventStream(url) {
       if (lastEventId !== null) streamUrl.searchParams.set("lastEventId", lastEventId);
       const response = await fetch(streamUrl.toString(), {
         method: "GET",
-        headers: { "Accept": "text/event-stream" },
+        headers: { Accept: "text/event-stream" },
         cache: "no-store",
         referrerPolicy: "no-referrer",
-        signal: controller.signal,
+        signal: controller.signal
       });
       if (!response.ok || !response.body) {
         throw new Error("Event stream unavailable (HTTP " + response.status + ")");
       }
       retryDelay = 1000;
-      if (!closed && typeof stream.onopen === "function") {
-        stream.onopen({ reconnected: hasConnected });
-      }
+      if (!closed && typeof stream.onopen === "function") stream.onopen({ reconnected: hasConnected });
       hasConnected = true;
+
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
@@ -46,7 +46,7 @@ function createAuthorizedEventStream(url) {
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-        // Protect the sidepanel from unbounded frames, including a broken proxy.
+        // Protect the panel from unbounded frames, including a broken proxy.
         if (buffer.length > 4 * 1024 * 1024) throw new Error("SSE frame too large");
         let boundary;
         while ((boundary = buffer.indexOf("\n\n")) !== -1) {
@@ -56,9 +56,9 @@ function createAuthorizedEventStream(url) {
             .filter((line) => line.startsWith("data:"))
             .map((line) => line.slice(5).trimStart())
             .join("\n");
-          const eventId = frame.split("\n").find(line => line.startsWith("id:"));
-          if (eventId) {
-            const nextId = eventId.slice(3).trim();
+          const idLine = frame.split("\n").find((line) => line.startsWith("id:"));
+          if (idLine) {
+            const nextId = idLine.slice(3).trim();
             if (/^\d+$/.test(nextId)) lastEventId = nextId;
           }
           if (data && typeof stream.onmessage === "function") {
@@ -76,6 +76,7 @@ function createAuthorizedEventStream(url) {
       retryTimer = setTimeout(connect, delay);
     }
   }
+
   Promise.resolve().then(connect);
   return stream;
 }

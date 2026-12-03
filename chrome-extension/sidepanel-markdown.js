@@ -1,37 +1,11 @@
-// URL allowlist sanitizer. Rejects javascript:/data:/vbscript:/blob: and
-// any scheme other than http(s)/mailto/validated-file. Returns null on reject
-// so callers can drop the link rather than emit a broken one.
-function sanitizeHref(rawHref) {
-  if (rawHref == null) return null;
-  const href = String(rawHref).trim().replace(/[\u0000-\u001F\u007F]/g, "");
-  if (!href) return null;
+/* Markdown renderer for the Superagent side panel.
+   Model text is escaped before any markup is built, so the renderer can only
+   ever emit the small HTML vocabulary declared below. */
+(function () {
+  "use strict";
 
-  const schemeMatch = href.match(/^([a-zA-Z][a-zA-Z0-9+.\-]*):/);
-  if (schemeMatch) {
-    const scheme = schemeMatch[1].toLowerCase();
-    if (scheme === "http" || scheme === "https" || scheme === "mailto") {
-      try { return new URL(href).toString(); } catch (_) { return null; }
-    }
-    if (scheme === "file") {
-      const body = href.slice("file:".length).replace(/^\/+/, "");
-      const winLike = /^[a-zA-Z]:[\\/]([^\\/:*?"<>|]+([\\/][^\\/:*?"<>|]*)*)$/;
-      const posixLike = /^[^\\/:*?"<>|]+([\\/][^\\/:*?"<>|]*)*$/;
-      if (!winLike.test(body) && !posixLike.test(body)) return null;
-      return "file:///" + body;
-    }
-    return null;
-  }
+  const TOKEN_OPEN = "\u0000";
 
-  if (/[\s<>"'`{}|\\^]/.test(href)) return null;
-  if (href.includes("..")) return null;
-  if (!/^[A-Za-z0-9._\-/]+$/.test(href)) return null;
-  return "file:///" + href.replace(/^\/+/, "");
-}
-
-function formatMarkdown(text) {
-  if (!text) return "";
-
-  // Tool log lines are model output: escape captured values before building HTML.
   const mdEscape = (value) => String(value == null ? "" : value)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -39,120 +13,240 @@ function formatMarkdown(text) {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
-  const lines = text.split("\n");
-  const formattedLines = lines.map(line => {
-    const trimmed = line.trim();
+  const BLOCKQUOTE_LINE = /^&gt;[ \t]?(.*)$/;
+  const HORIZONTAL_RULE = /^(?:-{3,}|\*{3,}|_{3,})$/;
+  const HEADING_LINE = /^(#{1,6})[ \t]+(.+)$/;
+  const ORDERED_ITEM = /^\d{1,9}[.)][ \t]+(.*)$/;
+  const BULLET_ITEM = /^[-*+][ \t]+(.*)$/;
+  const FENCE_TOKEN = /^\u0000FENCE(\d+)\u0000$/;
+  const SAFE_URL = /^(?:https?:\/\/|chrome-extension:\/\/|file:\/\/)[^\s"'<>]*$/i;
 
-    // Skip redundant tool log lines like "web_search >" or "fetch_url >"
-    if (/^[a-z0-9_-]+\s*>\s*$/i.test(trimmed)) {
-      return null;
+  function isSafeUrl(url) {
+    return SAFE_URL.test(String(url == null ? "" : url));
+  }
+
+  function renderCommandHint(rawCommand) {
+    const command = String(rawCommand == null ? "" : rawCommand).replace(/\n+$/, "");
+    return `<div class="mono-note command-hint" data-role="command">${mdEscape(command)}</div>`;
+  }
+
+  function renderFence(language, body) {
+    const lang = String(language == null ? "" : language).trim();
+    const command = String(body == null ? "" : body).replace(/\n+$/, "");
+    if (lang === "run" || lang === "command") return renderCommandHint(command);
+    if (!lang) return `<pre><code>${mdEscape(command)}</code></pre>`;
+    return `<pre><code class="language-${lang}">${mdEscape(command)}</code></pre>`;
+  }
+
+  function renderInline(source) {
+    let out = String(source == null ? "" : source);
+    out = out.replace(/\[([^\]]{0,400})\]\(([^)\s]+)\)/g, (match, label, url) => {
+      if (!isSafeUrl(url)) return match;
+      return `<a href="${url}" target="_blank" rel="noreferrer noopener">${label}</a>`;
+    });
+    out = out.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+    out = out.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    out = out.replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,;:!?])/g, "$1<em>$2</em>");
+    out = out.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    return out;
+  }
+
+  function splitRow(line) {
+    return String(line)
+      .replace(/^\s*\|/, "")
+      .replace(/\|\s*$/, "")
+      .split("|")
+      .map((cell) => cell.trim());
+  }
+
+  function parseTable(lines, startIndex) {
+    const headerLine = lines[startIndex].trim();
+    if (headerLine.indexOf("|") === -1) return null;
+    if (startIndex + 1 >= lines.length) return null;
+    const separatorLine = lines[startIndex + 1].trim();
+    if (separatorLine.indexOf("|") === -1) return null;
+    const header = splitRow(headerLine);
+    const separator = splitRow(separatorLine);
+    if (header.length === 0 || separator.length === 0) return null;
+    for (const cell of separator) {
+      if (!/^:?-{2,}:?$/.test(cell)) return null;
+    }
+    const rows = [];
+    let cursor = startIndex + 2;
+    while (cursor < lines.length) {
+      const rowLine = lines[cursor].trim();
+      if (!rowLine || rowLine.indexOf("|") === -1) break;
+      if (FENCE_TOKEN.test(rowLine)) break;
+      rows.push(splitRow(rowLine));
+      cursor += 1;
+    }
+    const head = "<thead><tr>" + header.map((cell) => "<th>" + renderInline(cell) + "</th>").join("") + "</tr></thead>";
+    let body = "";
+    if (rows.length > 0) {
+      body = "<tbody>" + rows.map((cells) => {
+        const slots = header.map((unused, column) => "<td>" + renderInline(cells[column] == null ? "" : cells[column]) + "</td>");
+        return "<tr>" + slots.join("") + "</tr>";
+      }).join("") + "</tbody>";
+    }
+    return { html: "<table>" + head + body + "</table>", nextIndex: cursor - 1 };
+  }
+
+  function renderBlocks(lines, fences) {
+    const out = [];
+    const paragraph = [];
+    const quote = [];
+    let listTag = "";
+
+    const flushParagraph = () => {
+      if (paragraph.length === 0) return;
+      out.push("<p>" + paragraph.map(renderInline).join("<br>") + "</p>");
+      paragraph.length = 0;
+    };
+    const flushQuote = () => {
+      if (quote.length === 0) return;
+      out.push("<blockquote>" + quote.map(renderInline).join("<br>") + "</blockquote>");
+      quote.length = 0;
+    };
+    const closeList = () => {
+      if (!listTag) return;
+      out.push("</" + listTag + ">");
+      listTag = "";
+    };
+    const openList = (tag) => {
+      if (listTag === tag) return;
+      closeList();
+      out.push("<" + tag + ">");
+      listTag = tag;
+    };
+
+    for (let index = 0; index < lines.length; index += 1) {
+      const trimmed = lines[index].trim();
+      if (!trimmed) {
+        flushParagraph();
+        closeList();
+        flushQuote();
+        continue;
+      }
+
+      const fenceMatch = trimmed.match(FENCE_TOKEN);
+      if (fenceMatch) {
+        flushParagraph();
+        closeList();
+        flushQuote();
+        const fence = fences[Number(fenceMatch[1])];
+        if (fence) out.push(renderFence(fence.lang, fence.body));
+        continue;
+      }
+
+      const quoteMatch = trimmed.match(BLOCKQUOTE_LINE);
+      if (quoteMatch) {
+        flushParagraph();
+        closeList();
+        quote.push(quoteMatch[1]);
+        continue;
+      }
+      flushQuote();
+
+      if (HORIZONTAL_RULE.test(trimmed)) {
+        flushParagraph();
+        closeList();
+        out.push("<hr>");
+        continue;
+      }
+
+      const headingMatch = trimmed.match(HEADING_LINE);
+      if (headingMatch) {
+        flushParagraph();
+        closeList();
+        const level = Math.min(6, headingMatch[1].length + 2);
+        out.push("<h" + level + ">" + renderInline(headingMatch[2].trim()) + "</h" + level + ">");
+        continue;
+      }
+
+      const table = parseTable(lines, index);
+      if (table) {
+        flushParagraph();
+        closeList();
+        out.push(table.html);
+        index = table.nextIndex;
+        continue;
+      }
+
+      const orderedMatch = trimmed.match(ORDERED_ITEM);
+      if (orderedMatch) {
+        flushParagraph();
+        openList("ol");
+        out.push("<li>" + renderInline(orderedMatch[1]) + "</li>");
+        continue;
+      }
+
+      const bulletMatch = trimmed.match(BULLET_ITEM);
+      if (bulletMatch) {
+        flushParagraph();
+        openList("ul");
+        out.push("<li>" + renderInline(bulletMatch[1]) + "</li>");
+        continue;
+      }
+
+      closeList();
+      paragraph.push(trimmed);
     }
 
-    // Pattern A: Edited [type] [file] +[added] -[removed]
-    const editMatch = trimmed.match(/^Edited\s+([^\s]+)\s+`?([a-zA-Z0-9_\-\.\/]+)`?\s+\+(\d+)\s+-(\d+)/i);
-    if (editMatch) {
-      const type = editMatch[1];
-      const file = editMatch[2];
-      const added = editMatch[3];
-      const removed = editMatch[4];
-      return `<div class="log-row log-edit">
-        <span class="log-prefix">Edited</span>
-        <span class="badge badge-filetype badge-${type.toLowerCase().replace(/[^a-z0-9]/g, '')}">${mdEscape(type)}</span>
-        <span class="log-filename">${mdEscape(file)}</span>
-        <span class="log-stat log-stat-added">+${added}</span>
-        <span class="log-stat log-stat-removed">-${removed}</span>
-      </div>`;
-    }
+    flushParagraph();
+    closeList();
+    flushQuote();
+    return out.join("\n");
+  }
 
-    const exploreMatch = trimmed.match(/^Explored\s+(\d+)\s+files?\s*>?/i);
-    if (exploreMatch) {
-      const count = exploreMatch[1];
-      return `<div class="log-row log-explore">
-        <span class="log-explore-text">Explored ${count} file${count > 1 ? 's' : ''}</span>
-        <span class="log-chevron">&gt;</span>
-      </div>`;
-    }
+  function restoreTokens(html, fences, inlineCodes) {
+    let out = String(html).replace(/\u0000IC(\d+)\u0000/g, (match, index) => {
+      const code = inlineCodes[Number(index)];
+      return code == null ? "" : code;
+    });
+    out = out.replace(/\u0000FENCE(\d+)\u0000/g, (match, index) => {
+      const fence = fences[Number(index)];
+      return fence ? renderFence(fence.lang, fence.body) : "";
+    });
+    return out;
+  }
 
-    const runMatch = trimmed.match(/^Ran\s+([^>]+)\s*>?/i);
-    if (runMatch) {
-      const command = runMatch[1].trim();
-      return `<div class="log-row log-run">
-        <span class="log-prefix">Ran</span>
-        <code class="log-command">${mdEscape(command)}</code>
-        <span class="log-chevron">&gt;</span>
-      </div>`;
-    }
-
-    const summaryMatch = trimmed.match(/^(\d+)\s+files?\s+changed\s+\+(\d+)\s*-(\d+)\s*>?/i);
-    if (summaryMatch) {
-      const count = summaryMatch[1];
-      const added = summaryMatch[2];
-      const removed = summaryMatch[3];
-      return `<div class="log-row log-summary">
-        <span class="log-summary-text">${count} file${count > 1 ? 's' : ''} changed</span>
-        <span class="log-stat log-stat-added">+${added}</span>
-        <span class="log-stat log-stat-removed">-${removed}</span>
-        <span class="log-chevron">&gt;</span>
-      </div>`;
-    }
-
-    const workedMatch = trimmed.match(/^Worked\s+for\s+([^\s]+)\s*(?:v|▼)?/i);
-    if (workedMatch) {
-      const duration = workedMatch[1];
-      return `<div class="log-row log-worked">
-        <span class="log-worked-text">Worked for ${mdEscape(duration)}</span>
-        <span class="log-chevron">▼</span>
-      </div>`;
-    }
-
-    const finishedMatch = trimmed.match(/^Run\s+build\s+and\s+tests?\s+finished/i);
-    if (finishedMatch) {
-      return `<div class="log-row log-finished">
-        <span class="log-finished-text">Run build and tests finished</span>
-      </div>`;
-    }
-
-    // Regular markdown formatting for lines that don't match special patterns
-    let escaped = line
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-
-    escaped = escaped.replace(/`([^`]+)`/g, (match, code) => {
-      const isShell = /\b(bash|run_command|execute|shell|terminal|npm|git|build|test)\b/i.test(code);
-      const extraClass = isShell ? " md-code-shell" : "";
-      return `<code class="md-code${extraClass}">${code}</code>`;
+  function render(markdown) {
+    const source = String(markdown == null ? "" : markdown).replace(/\r\n?/g, "\n");
+    const fences = [];
+    const withoutFences = source.replace(/```([A-Za-z0-9_+.-]*)[ \t]*\n([\s\S]*?)(?:```|$)/g, (match, language, body) => {
+      fences.push({ lang: language || "", body: body });
+      return TOKEN_OPEN + "FENCE" + (fences.length - 1) + TOKEN_OPEN;
     });
 
-    escaped = escaped.replace(/\*\*([^*]+)\*\*/g, (match, content) => {
-      const isShellText = /\b(shell|build|terminal|run|execution)\b/i.test(content);
-      const extraClass = isShellText ? " md-bold-shell" : "";
-      return `<strong class="md-bold${extraClass}">${content}</strong>`;
+    const inlineCodes = [];
+    let escaped = mdEscape(withoutFences).replace(/`([^`\n]+)`/g, (match, code) => {
+      inlineCodes.push("<code>" + code + "</code>");
+      return TOKEN_OPEN + "IC" + (inlineCodes.length - 1) + TOKEN_OPEN;
     });
 
-    // Convert raw file paths to clickable links
-    escaped = escaped.replace(/(?<![("'\/=\/\\\[])\b([a-zA-Z0-9_\-\.\/\\]+\.(?:ts|js|tsx|jsx|html|css|json|md|py|go|rs|sh|bat|yml|yaml|txt|log|cpp|c|h))\b/g, (match, p1) => {
-      const safe = sanitizeHref(p1);
-      return safe
-        ? `<a href="${safe}" target="_blank" rel="noopener noreferrer" class="text-vscode-bright hover:underline">${p1}</a>`
-        : p1;
-    });
+    if (!escaped.trim()) return "";
+    const html = renderBlocks(escaped.split("\n"), fences);
+    return restoreTokens(html, fences, inlineCodes);
+  }
 
-    // Support links
-    escaped = escaped.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, label, url) => {
-      const safe = sanitizeHref(url);
-      return safe
-        ? `<a href="${safe}" target="_blank" rel="noopener noreferrer" class="text-vscode-bright hover:underline">${label}</a>`
-        : label;
-    });
+  function plain(markdown) {
+    let text = String(markdown == null ? "" : markdown).replace(/\r\n?/g, "\n");
+    text = text.replace(/```[A-Za-z0-9_+.-]*[ \t]*\n?/g, " ");
+    text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+    text = text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+    text = text.replace(/`([^`]*)`/g, "$1");
+    text = text.replace(/^\s{0,3}#{1,6}\s+/gm, "");
+    text = text.replace(/^\s{0,3}>\s?/gm, "");
+    text = text.replace(/^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s+/gm, "");
+    text = text.replace(/^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/gm, " ");
+    text = text.replace(/^\s*\|?[\s:|-]+\|[\s:|-]*$/gm, " ");
+    text = text.replace(/\|/g, " ");
+    text = text.replace(/(\*\*|__)(.*?)\1/g, "$2");
+    text = text.replace(/\*([^*\n]+)\*/g, "$1");
+    text = text.replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,;:!?])/g, "$1$2");
+    text = text.replace(/\\([\\`*_{}[\]()#+\-.!>|])/g, "$1");
+    return text.replace(/\s+/g, " ").trim();
+  }
 
-    const listMatch = escaped.match(/^\s*-\s+(.+)$/);
-    if (listMatch) {
-      escaped = `<li>${listMatch[1]}</li>`;
-    }
-
-    return escaped;
-  });
-
-  return formattedLines.filter(line => line !== null).join("\n");
-}
+  window.SidepanelMarkdown = { render, plain };
+})();

@@ -1,287 +1,315 @@
-// Monitor module for Superagent Chrome Extension (File Changes, Background Processes, & Subagents)
+/* Activity monitor for the Superagent side panel. Polls the Core while the panel is visible and
+   renders background tasks, git changes, subagents and advisor health into the macros/context
+   panels. Every server-provided string is escaped before it reaches innerHTML. */
 
-// Server- and model-controlled strings are untrusted; never inject them raw.
+const MONITOR_POLL_MS = 5000;
+const MONITOR_MAX_BACKOFF_MS = 30000;
+const MONITOR_MAX_FAILURES = 5;
+const MONITOR_MAX_ROWS = 16;
+const MONITOR_MAX_TASKS = 4;
+const MONITOR_MAX_CHANGES = 5;
+const MONITOR_MAX_SUBAGENTS = 4;
+
 function monitorEscape(value) {
-  return typeof escapeHtml === "function"
-    ? escapeHtml(String(value == null ? "" : value))
-    : String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
-        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-      })[ch]);
+  const helpers = window.SA;
+  if (helpers && typeof helpers.escapeHtml === "function") {
+    return helpers.escapeHtml(String(value == null ? "" : value));
+  }
+  return String(value == null ? "" : value).replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[character]);
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-  const rightPanel = document.getElementById("right-side-panel");
-  const toggleBtn = document.getElementById("btn-toggle-right-panel");
+let monitorModuleInitialized = false;
+let monitorPollTimer = null;
+let monitorPollInFlight = false;
+let monitorFailureCount = 0;
+let monitorRefreshQueued = false;
 
-  if (!rightPanel || !toggleBtn) return;
+/* ------------------------------------ helpers ------------------------------------- */
 
-  // Load sidebar toggle state from chrome storage
-  chrome.storage.local.get(["rightPanelOpen"], (result) => {
-    if (result.rightPanelOpen) {
-      rightPanel.classList.remove("hidden");
-      toggleBtn.classList.add("active");
-      pollMonitorData();
-      if (typeof pollWorkspaceFiles === "function") {
-        pollWorkspaceFiles();
-      }
-    } else {
-      rightPanel.classList.add("hidden");
-      toggleBtn.classList.remove("active");
-    }
-  });
-
-  // Toggle Panel
-  toggleBtn.addEventListener("click", () => {
-    const isHidden = rightPanel.classList.contains("hidden");
-    if (isHidden) {
-      rightPanel.classList.remove("hidden");
-      toggleBtn.classList.add("active");
-      chrome.storage.local.set({ rightPanelOpen: true });
-      pollMonitorData();
-      if (typeof pollWorkspaceFiles === "function") {
-        pollWorkspaceFiles();
-      }
-    } else {
-      rightPanel.classList.add("hidden");
-      toggleBtn.classList.remove("active");
-      chrome.storage.local.set({ rightPanelOpen: false });
-    }
-  });
-
-  // Start Polling
-  setInterval(pollMonitorData, 3000);
-  pollMonitorData();
-});
-
-// Get effective BASE_URL
-function getMonitorBaseUrl() {
-  return typeof BASE_URL !== "undefined" ? BASE_URL : "http://localhost:7888";
+function monitorHelpers() {
+  return window.SA && typeof window.SA === "object" ? window.SA : null;
 }
 
-// Poll monitor data from server
-async function pollMonitorData() {
+function monitorElement(id) {
+  return document.getElementById(id);
+}
+
+function monitorApiFetch(path, options) {
+  const helpers = monitorHelpers();
+  return helpers && typeof helpers.apiFetch === "function" ? helpers.apiFetch(path, options) : null;
+}
+
+function monitorToast(message, kind) {
+  const helpers = monitorHelpers();
+  if (helpers && typeof helpers.toast === "function") helpers.toast(message, kind);
+  else console.warn("[monitor]", message);
+}
+
+async function monitorGetJson(path) {
+  const request = monitorApiFetch(path);
+  if (!request) return null;
+  try {
+    const response = await request;
+    if (!response || !response.ok) return null;
+    return await response.json();
+  } catch (error) {
+    return null;
+  }
+}
+
+function monitorNumber(value) {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : 0;
+}
+
+/* ------------------------------------ polling ------------------------------------ */
+
+function monitorSchedule(delayMs) {
+  if (monitorPollTimer) clearTimeout(monitorPollTimer);
+  monitorPollTimer = setTimeout(() => {
+    monitorPollTimer = null;
+    void monitorPoll();
+  }, Math.max(0, delayMs));
+}
+
+async function monitorPoll() {
   if (document.hidden) return;
-  const rightPanel = document.getElementById("right-side-panel");
-  if (!rightPanel || rightPanel.classList.contains("hidden")) return;
-
-  await Promise.all([
-    updateGitChanges(),
-    updateBackgroundTasks(),
-    updateActiveAgents()
-  ]);
-}
-
-// Fetch and update Git Changes
-async function updateGitChanges() {
-  const container = document.getElementById("file-changes-container");
-  const badge = document.getElementById("changes-count-badge");
-  if (!container) return;
-
+  if (monitorPollInFlight) {
+    monitorSchedule(MONITOR_POLL_MS);
+    return;
+  }
+  monitorPollInFlight = true;
+  let succeeded = false;
   try {
-    const baseUrl = getMonitorBaseUrl();
-    const res = await fetch(`${baseUrl}/api/git/changes`);
-    if (!res.ok) return;
-    const data = await res.json();
-
-    if (data.success && Array.isArray(data.changes)) {
-      const changes = data.changes;
-      if (badge) {
-        if (changes.length > 0) {
-          badge.textContent = changes.length;
-          badge.classList.remove("hidden");
-        } else {
-          badge.classList.add("hidden");
-        }
-      }
-
-      if (changes.length === 0) {
-        container.innerHTML = '<div class="p-3 text-center text-vscode-muted text-[11px] italic">No file changes detected</div>';
-        return;
-      }
-
-      container.innerHTML = "";
-      changes.forEach(c => {
-        const item = document.createElement("div");
-        item.className = "monitor-item flex items-center justify-between p-1.5 rounded-sm bg-vscode-inner border border-vscode-dim text-[11px]";
-
-        // Style the status badge
-        let statusClass = "bg-vscode-muted/20 text-vscode-muted";
-        let statusLabel = c.status;
-        if (c.status === "M") {
-          statusClass = "bg-amber-warning/20 text-amber-warning border border-amber-warning/30";
-          statusLabel = "Mod";
-        } else if (c.status === "A" || c.status === "??") {
-          statusClass = "bg-green-success/20 text-green-success border border-green-success/30";
-          statusLabel = c.status === "??" ? "New" : "Add";
-        } else if (c.status === "D") {
-          statusClass = "bg-red-error/20 text-red-error border border-red-error/30";
-          statusLabel = "Del";
-        }
-
-        const filename = c.filepath.split("/").pop().split("\\").pop();
-
-        item.innerHTML = `
-          <span class="px-1 py-0.5 text-[9px] rounded-[2px] font-mono font-semibold shrink-0 ${statusClass}">${monitorEscape(statusLabel)}</span>
-          <span class="font-mono text-vscode-primary overflow-hidden text-ellipsis whitespace-nowrap flex-1 text-right" title="${monitorEscape(c.filepath)}">${monitorEscape(filename)}</span>
-        `;
-        container.appendChild(item);
-      });
+    const results = await Promise.all([
+      monitorGetJson("/api/background-tasks"),
+      monitorGetJson("/api/git/changes"),
+      monitorGetJson("/api/instances"),
+      monitorGetJson("/api/advisor/status")
+    ]);
+    succeeded = results.some((payload) => payload != null);
+    monitorRenderActivity(results[0], results[1], results[2]);
+    monitorRenderAdvisor(results[3]);
+  } catch (error) {
+    console.warn("[monitor] poll failed", error);
+  } finally {
+    monitorPollInFlight = false;
+    monitorFailureCount = succeeded ? 0 : monitorFailureCount + 1;
+    const delay = monitorFailureCount >= MONITOR_MAX_FAILURES
+      ? MONITOR_MAX_BACKOFF_MS
+      : MONITOR_POLL_MS;
+    if (monitorRefreshQueued) {
+      monitorRefreshQueued = false;
+      monitorSchedule(0);
+    } else if (!document.hidden) {
+      monitorSchedule(delay);
     }
-  } catch (err) {
-    console.error("Failed to update git changes:", err);
   }
 }
 
-// Fetch and update Background Tasks
-async function updateBackgroundTasks() {
-  const container = document.getElementById("bg-tasks-container");
-  const badge = document.getElementById("bg-tasks-count-badge");
-  if (!container) return;
+function monitorRefreshNow() {
+  if (monitorPollInFlight) {
+    monitorRefreshQueued = true;
+    return;
+  }
+  void monitorPoll();
+}
 
-  try {
-    const baseUrl = getMonitorBaseUrl();
-    const res = await fetch(`${baseUrl}/api/background-tasks`);
-    if (!res.ok) return;
-    const data = await res.json();
+/* ----------------------------------- rendering ----------------------------------- */
 
-    if (data.success && Array.isArray(data.tasks)) {
-      const tasks = data.tasks.filter(t => !t.hasExited);
-      if (badge) {
-        if (tasks.length > 0) {
-          badge.textContent = tasks.length;
-          badge.classList.remove("hidden");
-        } else {
-          badge.classList.add("hidden");
-        }
-      }
+function monitorTaskRow(t) {
+  const running = !t.hasExited;
+  const detail = running ? "task" : "exited" + (t.exitCode == null ? "" : " " + t.exitCode);
+  return `
+    <li class="list-item" data-monitor-task="${monitorEscape(t.id)}">
+      <div class="list-item-main"><span class="mono-note">${monitorEscape(t.command)}</span></div>
+      <span class="list-item-meta">${monitorEscape(detail)}</span>
+      ${running ? '<button class="btn btn-xs" type="button" data-kill-task="' + monitorEscape(t.id) + '">Kill</button>' : ""}
+    </li>`;
+}
 
-      if (tasks.length === 0) {
-        container.innerHTML = '<div class="p-3 text-center text-vscode-muted text-[11px] italic">No active processes</div>';
-        return;
-      }
+function monitorChangeRow(change) {
+  const filepath = String(change.filepath == null ? "" : change.filepath);
+  const filename = filepath.split(/[\\/]/).pop() || filepath;
+  return `
+    <li class="list-item">
+      <div class="list-item-main"><span class="mono-note">${monitorEscape(filename)}</span></div>
+      <span class="list-item-meta">${monitorEscape(change.status)}</span>
+    </li>`;
+}
 
-      container.innerHTML = "";
-      tasks.forEach(t => {
-        const item = document.createElement("div");
-        item.className = "monitor-item flex flex-col gap-1 p-2 rounded-sm bg-vscode-inner border border-vscode-dim text-[11px]";
+function monitorSubagentRow(agent) {
+  const label = agent.typeName || agent.role || agent.id || "subagent";
+  const task = agent.currentTask || agent.prompt || "";
+  const shortId = String(agent.id == null ? "" : agent.id).slice(0, 8);
+  return `
+    <li class="list-item">
+      <div class="list-item-main">
+        <span>${monitorEscape(label)}</span>
+        <div class="mono-note">${monitorEscape(shortId)}${task ? " · " + monitorEscape(String(task).slice(0, 90)) : ""}</div>
+      </div>
+      <span class="list-item-meta">${monitorEscape(agent.status)}</span>
+    </li>`;
+}
 
-        const title = t.command.length > 40 ? t.command.slice(0, 37) + "..." : t.command;
+function monitorSectionRow(label, count) {
+  return `
+    <li class="list-item">
+      <div class="list-item-main"><span class="mono-note">${monitorEscape(label + " (" + count + ")")}</span></div>
+    </li>`;
+}
 
-        item.innerHTML = `
-          <div class="flex items-center justify-between gap-2">
-            <span class="font-mono text-vscode-bright font-bold overflow-hidden text-ellipsis whitespace-nowrap flex-1" title="${monitorEscape(t.command)}">${monitorEscape(title)}</span>
-            <button class="btn-kill-task px-1.5 py-0.5 text-[9px] bg-red-error/20 hover:bg-red-error text-red-error hover:text-white rounded-[2px] border border-red-error/30 cursor-pointer transition-colors duration-150" data-id="${monitorEscape(t.id)}">Kill</button>
-          </div>
-          <div class="flex justify-between items-center text-[9px] text-vscode-muted font-mono">
-            <span>PID: ${t.id}</span>
-            <span class="text-green-success font-semibold">Running</span>
-          </div>
-        `;
+function monitorRenderActivity(tasksPayload, changesPayload, instancesPayload) {
+  const list = monitorElement("monitor-list");
+  if (!list) return;
 
-        item.querySelector(".btn-kill-task").addEventListener("click", async (e) => {
-          const btn = e.target;
-          btn.disabled = true;
-          btn.textContent = "Killing...";
-          const success = await killBackgroundTask(t.id);
-          if (success) {
-            updateBackgroundTasks();
-          } else {
-            btn.disabled = false;
-            btn.textContent = "Kill";
-          }
-        });
+  const tasks = tasksPayload && tasksPayload.success && Array.isArray(tasksPayload.tasks) ? tasksPayload.tasks : [];
+  const changes = changesPayload && changesPayload.success && Array.isArray(changesPayload.changes) ? changesPayload.changes : [];
+  const subagents = instancesPayload && Array.isArray(instancesPayload.subagents) ? instancesPayload.subagents : [];
+  const runningTasks = tasks.filter((task) => !task.hasExited);
+  const exitedTasks = tasks.filter((task) => task.hasExited);
+  const runningAgents = subagents.filter((agent) => agent.status === "running");
 
-        container.appendChild(item);
-      });
+  const rows = [];
+  const addRows = (items, limit, render) => {
+    items.slice(0, limit).forEach((item) => rows.push(render(item)));
+    if (items.length > limit) {
+      rows.push(monitorSectionRow("more", items.length - limit));
     }
-  } catch (err) {
-    console.error("Failed to update background tasks:", err);
+  };
+
+  if (runningTasks.length > 0) {
+    rows.push(monitorSectionRow("Background tasks", runningTasks.length));
+    addRows(runningTasks, MONITOR_MAX_TASKS, monitorTaskRow);
+  }
+  if (changes.length > 0) {
+    rows.push(monitorSectionRow("File changes", changes.length));
+    addRows(changes, MONITOR_MAX_CHANGES, monitorChangeRow);
+  }
+  if (runningAgents.length > 0) {
+    rows.push(monitorSectionRow("Subagents", runningAgents.length));
+    addRows(runningAgents, MONITOR_MAX_SUBAGENTS, monitorSubagentRow);
+  }
+  if (rows.length === 0 && exitedTasks.length > 0) {
+    rows.push(monitorSectionRow("Finished tasks", exitedTasks.length));
+    addRows(exitedTasks, MONITOR_MAX_TASKS, monitorTaskRow);
+  }
+  if (rows.length === 0) {
+    rows.push(`
+      <li class="list-item">
+        <div class="list-item-main"><span class="mono-note">No background activity</span></div>
+      </li>`);
+  }
+
+  const visible = rows.slice(0, MONITOR_MAX_ROWS);
+  if (rows.length > MONITOR_MAX_ROWS) {
+    visible.push(monitorSectionRow("more rows", rows.length - MONITOR_MAX_ROWS));
+  }
+  list.innerHTML = visible.join("");
+}
+
+function monitorRenderAdvisor(payload) {
+  const host = monitorElement("advisor-status");
+  if (!host) return;
+  if (!payload || payload.success === false || !payload.config) {
+    host.innerHTML = '<span class="mono-note">Advisor status unavailable</span>';
+    return;
+  }
+  const config = payload.config || {};
+  const metrics = payload.metrics || {};
+  const enabled = config.enabled !== false;
+  const parts = [
+    enabled ? "Advisor on" : "Advisor off",
+    "events " + monitorNumber(metrics.totalEvents),
+    "warnings " + monitorNumber(metrics.totalWarnings),
+    "pauses " + monitorNumber(metrics.totalPauses),
+    "warn at " + monitorNumber(config.warnThreshold),
+    "pause at " + monitorNumber(config.pauseThreshold)
+  ];
+  host.innerHTML = parts
+    .map((part) => '<span class="mono-note">' + monitorEscape(part) + "</span>")
+    .join(" · ");
+}
+
+/* ------------------------------------- actions ----------------------------------- */
+
+async function monitorKillTask(id, button) {
+  if (!id) return;
+  const request = monitorApiFetch("/api/background-tasks/kill", {
+    method: "POST",
+    body: JSON.stringify({ id })
+  });
+  if (!request) {
+    monitorToast("Core connection unavailable", "warning");
+    if (button) button.disabled = false;
+    return;
+  }
+  try {
+    const response = await request;
+    if (!response || !response.ok) throw new Error("HTTP " + (response ? response.status : "unavailable"));
+    monitorToast("Stopped background task", "info");
+    monitorFailureCount = 0;
+    monitorRefreshNow();
+  } catch (error) {
+    monitorToast("Could not stop task: " + (error.message || String(error)), "error");
+    if (button) button.disabled = false;
   }
 }
 
-// Kill background task
-async function killBackgroundTask(id) {
-  try {
-    const baseUrl = getMonitorBaseUrl();
-    const res = await fetch(`${baseUrl}/api/background-tasks/kill`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id })
+/* ------------------------------------ bootstrap ---------------------------------- */
+
+function monitorInit() {
+  if (monitorModuleInitialized) return;
+  monitorModuleInitialized = true;
+
+  const list = monitorElement("monitor-list");
+  if (list) {
+    list.addEventListener("click", (event) => {
+      const target = event.target;
+      const button = target && typeof target.closest === "function" ? target.closest("[data-kill-task]") : null;
+      if (!button) return;
+      event.preventDefault();
+      button.disabled = true;
+      void monitorKillTask(button.getAttribute("data-kill-task"), button);
     });
-    return res.ok;
-  } catch (err) {
-    console.error("Failed to kill task:", err);
-    return false;
   }
-}
 
-// Fetch and update Active Agents
-async function updateActiveAgents() {
-  const container = document.getElementById("active-agents-container");
-  const badge = document.getElementById("agents-count-badge");
-  if (!container) return;
+  for (const id of ["btn-refresh-macros", "btn-refresh-compaction"]) {
+    const button = monitorElement(id);
+    if (button) button.addEventListener("click", () => monitorRefreshNow());
+  }
 
-  try {
-    const baseUrl = getMonitorBaseUrl();
-    const res = await fetch(`${baseUrl}/api/instances`);
-    if (!res.ok) return;
-    const data = await res.json();
-
-    const runningSubagents = (data.subagents || []).filter(s => s.status === "running");
-    const runningSuperagents = (data.superagents || []).filter(s => s.status === "running");
-    const totalRunning = runningSubagents.length + runningSuperagents.length;
-
-    if (badge) {
-      if (totalRunning > 0) {
-        badge.textContent = totalRunning;
-        badge.classList.remove("hidden");
-      } else {
-        badge.classList.add("hidden");
-      }
-    }
-
-    if (totalRunning === 0) {
-      container.innerHTML = '<div class="p-3 text-center text-vscode-muted text-[11px] italic">No active agents</div>';
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (monitorPollTimer) clearTimeout(monitorPollTimer);
+      monitorPollTimer = null;
       return;
     }
+    monitorFailureCount = 0;
+    monitorRefreshNow();
+  });
 
-    container.innerHTML = "";
-
-    // Render Superagents
-    runningSuperagents.forEach(agent => {
-      const item = document.createElement("div");
-      item.className = "monitor-item flex flex-col gap-1 p-2 rounded-sm bg-vscode-inner border border-vscode-dim text-[11px]";
-      item.innerHTML = `
-        <div class="flex items-center justify-between gap-2">
-          <span class="font-bold text-vscode-bright overflow-hidden text-ellipsis whitespace-nowrap" title="${monitorEscape(agent.role)}">${monitorEscape(agent.role)}</span>
-          <span class="px-1.5 py-0.5 text-[9px] bg-vscode-blue/20 text-vscode-blue border border-vscode-blue/30 rounded-[2px] font-mono">Superagent</span>
-        </div>
-        <div class="flex justify-between items-center text-[9px] text-vscode-muted font-mono">
-          <span>ID: ${monitorEscape(agent.id.slice(0, 8))}</span>
-          <span class="text-green-success font-semibold">Running</span>
-        </div>
-      `;
-      container.appendChild(item);
+  const helpers = monitorHelpers();
+  if (helpers && typeof helpers.on === "function") {
+    helpers.on("tab", (view) => {
+      if (view === "macros" || view === "advisor") monitorRefreshNow();
     });
-
-    // Render Subagents
-    runningSubagents.forEach(agent => {
-      const item = document.createElement("div");
-      item.className = "monitor-item flex flex-col gap-1 p-2 rounded-sm bg-vscode-inner border border-vscode-dim text-[11px]";
-      item.innerHTML = `
-        <div class="flex items-center justify-between gap-2">
-          <span class="font-bold text-vscode-bright overflow-hidden text-ellipsis whitespace-nowrap" title="${monitorEscape(agent.typeName)}">${monitorEscape(agent.typeName)}</span>
-          <span class="px-1.5 py-0.5 text-[9px] bg-purple-500/20 text-purple-400 border border-purple-500/30 rounded-[2px] font-mono">Subagent</span>
-        </div>
-        <div class="flex justify-between items-center text-[9px] text-vscode-muted font-mono">
-          <span>ID: ${monitorEscape(agent.id.slice(0, 8))}</span>
-          <span class="text-green-success font-semibold">Running</span>
-        </div>
-      `;
-      container.appendChild(item);
-    });
-
-  } catch (err) {
-    console.error("Failed to update active agents:", err);
+    helpers.on("subagents", () => monitorRefreshNow());
   }
+
+  monitorRefreshNow();
 }
+
+/* ------------------------------------ public API --------------------------------- */
+
+window.SidepanelMonitor = {
+  init: monitorInit,
+  refresh: monitorRefreshNow,
+  escape: monitorEscape
+};

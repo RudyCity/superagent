@@ -1,1146 +1,950 @@
-// UI Helpers and DOM rendering functions for Superagent Chrome Extension
+/* Side panel chat renderer: message bubbles, streaming text, reasoning, tool
+   cards, inline questions and history replay. Loaded before sidepanel.js, so
+   window.SA is only touched from inside functions that run after boot. */
+(function () {
+  "use strict";
 
-// Copy text to the clipboard. The async Clipboard API needs a focused document
-// and a user gesture, so a hidden-textarea fallback keeps copy working in the
-// sidepanel's sandboxed context.
-async function copyToClipboard(text, button) {
-  const value = String(text == null ? "" : text);
-  if (!value) return false;
-  const showCopied = (label) => {
-    if (!button) return;
-    const previous = button.textContent;
-    button.textContent = label || "Copied";
-    setTimeout(() => { button.textContent = previous; }, 1200);
-  };
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(value);
-      showCopied();
-      if (typeof window.showToast === "function") {
-        window.showToast("Copied to clipboard", { kind: "success", timeoutMs: 2000 });
-      }
-      return true;
-    }
-  } catch (_) {
-    // Fall through to the textarea path.
-  }
-  try {
-    const area = document.createElement("textarea");
-    area.value = value;
-    area.setAttribute("readonly", "");
-    area.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none;";
-    document.body.appendChild(area);
-    area.select();
-    const copied = document.execCommand("copy");
-    area.remove();
-    if (copied) showCopied();
-    return copied;
-  } catch (_) {
-    return false;
-  }
-}
+  const RENDER_THROTTLE_MS = 80;
+  const SCROLL_STICK_PX = 60;
+  const PROGRESS_TAIL_CHARS = 600;
+  const MAX_ARGS_CHARS = 4000;
+  const MAX_RESULT_CHARS = 16000;
+  const ROLE_LABELS = { user: "You", agent: "Superagent", system: "System", error: "Error" };
 
-// Escape HTML utility
-function escapeHtml(str) {
-  if (!str) return "";
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
+  const messageText = new WeakMap();
+  const scrollBound = new WeakSet();
+  let currentTurn = null;
+  let activeToolCards = [];
+  let autoScroll = true;
 
-// Format markdown bold/inline-code/links/lists
-function formatMarkdown(text) {
-  if (!text) return "";
-  let html = text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/`([^`]+)`/g, "<code>$1</code>");
+  /* ---------------- environment helpers ---------------- */
 
-  // Convert raw file paths to clickable links
-  html = html.replace(/(?<![("'/=\/\\\[])\b([a-zA-Z0-9_\-\.\/\\\\]+\.(?:ts|js|tsx|jsx|html|css|json|md|py|go|rs|sh|bat|yml|yaml|txt|log|cpp|c|h))\b/g, '<a href="file:///$1" class="text-vscode-bright hover:underline">$1</a>');
-
-  // Support links
-  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" class="text-vscode-bright hover:underline">$1</a>');
-
-  // Support list items
-  html = html.replace(/^\s*-\s+(.+)$/gm, "<li>$1</li>");
-
-  return html;
-}
-
-function parseMarkdownDoc(md) {
-  let html = md
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-
-  // Headers
-  html = html.replace(/^# (.*$)/gim, '<h1>$1</h1>');
-  html = html.replace(/^## (.*$)/gim, '<h2>$1</h2>');
-  html = html.replace(/^### (.*$)/gim, '<h3>$1</h3>');
-
-  // Checkboxes
-  html = html.replace(/^\s*-\s*\[\s*\]\s*(.*$)/gim, '<li class="task-list-item"><input type="checkbox" disabled> $1</li>');
-  html = html.replace(/^\s*-\s*\[x\]\s*(.*$)/gim, '<li class="task-list-item"><input type="checkbox" checked disabled> $1</li>');
-  html = html.replace(/^\s*-\s*\[\/\]\s*(.*$)/gim, '<li class="task-list-item"><input type="checkbox" disabled style="opacity:0.6"> <span style="color:var(--text-vscode-bright)">◌ $1</span></li>');
-
-  // Lists (remaining bullet points)
-  html = html.replace(/^\s*-\s*(?!\[)(.*$)/gim, '<li>$1</li>');
-  html = html.replace(/^\s*\*\s*(.*$)/gim, '<li>$1</li>');
-
-  // Group list items
-  html = html.replace(/(<li>.*<\/li>)/gim, '<ul>$1</ul>');
-  html = html.replace(/<\/ul>\s*<ul>/gim, '');
-
-  // Bold
-  html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-
-  // Inline Code
-  html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-
-  // Code blocks
-  html = html.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)\n```/gm, '<pre><code class="language-$1">$2</code></pre>');
-
-  // Paragraphs
-  const paragraphs = html.split(/\n\n+/);
-  html = paragraphs.map(p => {
-    const trimmed = p.trim();
-    if (trimmed.startsWith('<h') || trimmed.startsWith('<u') || trimmed.startsWith('<li') || trimmed.startsWith('<pre')) {
-      return p;
-    }
-    return `<p>${p.replace(/\n/g, '<br>')}</p>`;
-  }).join('\n');
-
-  return html;
-}
-
-function renderDocument(element, markdown, fallback) {
-  if (!element) return;
-  if (!markdown || markdown.trim() === "") {
-    element.innerHTML = `<p class="text-vscode-muted italic">${fallback}</p>`;
-    return;
-  }
-  element.innerHTML = parseMarkdownDoc(markdown);
-}
-
-// Show/Hide thinking spinner
-function showSpinner(text) {
-  const spinnerEl = document.getElementById("processing-indicator");
-  const spinnerTextEl = document.getElementById("processing-text");
-  if (spinnerEl) spinnerEl.classList.add("active");
-  if (spinnerTextEl) spinnerTextEl.textContent = text;
-  
-  // Disable chat input
-  const inputEl = document.getElementById("chat-input");
-  if (inputEl) {
-    inputEl.disabled = true;
-    inputEl.placeholder = "Agent is executing...";
+  function sa() {
+    return window.SA || null;
   }
 
-  // Change Send button to Stop button
-  const sendBtnEl = document.getElementById("btn-send");
-  if (sendBtnEl) {
-    sendBtnEl.dataset.state = "stop";
-    sendBtnEl.classList.remove("bg-vscode-blue", "hover:bg-vscode-blue-hover");
-    sendBtnEl.classList.add("bg-red-error", "hover:bg-[#be533f]");
-    sendBtnEl.innerHTML = `<svg viewBox="0 0 24 24" class="w-3.5 h-3.5 fill-current"><rect x="5" y="5" width="14" height="14" rx="1"/></svg>`;
-  }
-  
-  scrollToBottom();
-}
-
-function hideSpinner() {
-  const spinnerEl = document.getElementById("processing-indicator");
-  if (spinnerEl) spinnerEl.classList.remove("active");
-  
-  // Enable chat input
-  const inputEl = document.getElementById("chat-input");
-  if (inputEl) {
-    inputEl.disabled = false;
-    inputEl.placeholder = "Type instructions for Superagent...";
+  function chatContainer() {
+    return document.getElementById("chat-messages");
   }
 
-  // Reset Send button to original state
-  const sendBtnEl = document.getElementById("btn-send");
-  if (sendBtnEl) {
-    sendBtnEl.dataset.state = "send";
-    sendBtnEl.classList.remove("bg-red-error", "hover:bg-[#be533f]");
-    sendBtnEl.classList.add("bg-vscode-blue", "hover:bg-vscode-blue-hover");
-    sendBtnEl.innerHTML = `<svg viewBox="0 0 24 24" class="w-3.5 h-3.5 fill-current"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>`;
-  }
-}
-
-function scrollToBottom(force = false) {
-  if (!chatMessages) return;
-
-  // Check auto-scroll toggle status
-  const autoScrollCheckbox = document.getElementById("chat-auto-scroll");
-  const autoScrollEnabled = autoScrollCheckbox ? autoScrollCheckbox.checked : (window.chatAutoScroll !== false);
-  if (!autoScrollEnabled && !force) {
-    return;
+  function escapeHtml(value) {
+    const api = sa();
+    if (api && typeof api.escapeHtml === "function") return api.escapeHtml(value);
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
-  const spinnerEl = document.getElementById("processing-indicator");
-  const isProcessing = spinnerEl && spinnerEl.classList.contains("active");
-  const threshold = isProcessing ? 200 : 60;
-  
-  const isNearBottom = chatMessages.scrollHeight - chatMessages.clientHeight - chatMessages.scrollTop < threshold;
-  if (force || isNearBottom) {
-    chatMessages.scrollTop = chatMessages.scrollHeight;
-  }
-}
-
-function enforceChatMessageLimit() {
-  if (!chatMessages) return;
-  const limit = window.chatMessageLimit || 100;
-  const msgs = Array.from(chatMessages.querySelectorAll(".msg"));
-  if (msgs.length > limit) {
-    const toRemoveCount = msgs.length - limit;
-    for (let i = 0; i < toRemoveCount; i++) {
-      msgs[i].remove();
-    }
-    let notice = document.getElementById("chat-truncation-notice");
-    if (!notice) {
-      notice = document.createElement("div");
-      notice.id = "chat-truncation-notice";
-      notice.className = "p-2 mb-2 text-center text-vscode-muted text-[10px] italic border-b border-vscode-dim bg-vscode-inner/30 rounded-sm select-none";
-      notice.textContent = `Older messages trimmed to optimize performance (limit: ${limit}).`;
-      chatMessages.insertBefore(notice, chatMessages.firstChild);
-    } else {
-      notice.textContent = `Older messages trimmed to optimize performance (limit: ${limit}).`;
-      chatMessages.insertBefore(notice, chatMessages.firstChild);
-    }
-  }
-}
-
-function clearChatMessages() {
-  if (!chatMessages) return;
-  Array.from(chatMessages.childNodes).forEach(node => {
-    if (node !== processingIndicator) {
-      chatMessages.removeChild(node);
-    }
-  });
-  
-  window.lastSerializedTasks = "";
-  window.currentTasksCardElement = null;
-
-  // Clear and hide persistent tasks panel
-  const persistentPanel = document.getElementById("persistent-tasks-panel");
-  if (persistentPanel) {
-    persistentPanel.classList.add("hidden");
-    const listEl = document.getElementById("persistent-tasks-list");
-    if (listEl) listEl.innerHTML = "";
-    const agentsSection = document.getElementById("persistent-agents-section");
-    if (agentsSection) agentsSection.classList.add("hidden");
-    const agentsList = document.getElementById("persistent-agents-list");
-    if (agentsList) agentsList.innerHTML = "";
-    
-    // Reset collapse state
-    const content = document.getElementById("persistent-tasks-content");
-    const chevron = document.getElementById("persistent-tasks-chevron");
-    if (content) content.classList.remove("hidden");
-    if (chevron) chevron.textContent = "▼";
-  }
-}
-
-
-
-// Agent Summary modal
-function showSummaryModal(role, result) {
-  const overlay = document.getElementById("summary-overlay");
-  const roleEl = document.getElementById("summary-role");
-  const textEl = document.getElementById("summary-text");
-  
-  if (overlay && roleEl && textEl) {
-    roleEl.textContent = role;
-    textEl.innerHTML = formatMarkdown(result);
-    overlay.classList.add("active");
-  }
-}
-
-// Mapping raw tool names to clean action verbs
-function getToolLabel(toolCall, fallbackDesc) {
-  if (!toolCall) return "Ran tool";
-  const name = toolCall.name;
-  
-  switch (name) {
-    case "run_command":
-      const cmd = (toolCall.args && toolCall.args.CommandLine) || "";
-      if (cmd.startsWith("git commit")) return "Committed changes";
-      if (cmd.startsWith("git add")) return "Staged files";
-      if (cmd.startsWith("git checkout")) return "Switched branch";
-      if (cmd.startsWith("npm test") || cmd.startsWith("vitest")) return "Ran tests";
-      if (cmd.startsWith("npm run build") || cmd.startsWith("tsc")) return "Built project";
-      return "Ran command";
-    
-    case "replace_file_content":
-    case "multi_replace_file_content":
-      return "Edited file";
-      
-    case "write_to_file":
-      return "Created file";
-      
-    case "view_file":
-      return "Read file";
-      
-    case "list_dir":
-      return "Explored directory";
-      
-    case "grep_search":
-      return "Searched";
-      
-    case "invoke_subagent":
-      return "Spawned subagent";
-      
-    case "ask_question":
-      return "Asked question";
-      
-    default:
-      return name ? name.replace(/_/g, " ") : "Ran tool";
-  }
-}
-
-// Extracting key arguments into inline description (e.g. filename, command)
-function buildToolDetail(toolCall) {
-  if (!toolCall || !toolCall.args) return "";
-  const args = toolCall.args;
-  
-  // Helper to get last 2 segments of a path
-  const formatPath = (p) => {
-    if (!p) return "";
-    const clean = p.replace(/\\/g, "/");
-    const parts = clean.split("/");
-    if (parts.length > 2) {
-      return parts.slice(-2).join("/");
-    }
-    return parts[parts.length - 1];
-  };
-
-  const name = toolCall.name;
-
-  if (name === "run_command") {
-    const cmd = args.CommandLine || "";
-    return cmd.length > 60 ? cmd.slice(0, 57) + "..." : cmd;
-  }
-  
-  if (name === "view_file") {
-    const file = formatPath(args.AbsolutePath);
-    if (args.StartLine !== undefined && args.EndLine !== undefined) {
-      return `${file}:${args.StartLine}-${args.EndLine}`;
-    }
-    return file;
+  function fallbackToEscapedText(text) {
+    return escapeHtml(text).replace(/\n/g, "<br>");
   }
 
-  if (name === "replace_file_content" || name === "multi_replace_file_content") {
-    return formatPath(args.TargetFile);
-  }
-
-  if (name === "write_to_file") {
-    return formatPath(args.TargetFile);
-  }
-
-  if (name === "list_dir") {
-    return formatPath(args.DirectoryPath);
-  }
-
-  if (name === "grep_search") {
-    const query = args.Query || "";
-    const cleanQuery = query.length > 25 ? query.slice(0, 22) + "..." : query;
-    const path = formatPath(args.SearchPath);
-    return `"${cleanQuery}" in ${path}`;
-  }
-
-  if (name === "invoke_subagent") {
-    let details = [];
-    if (args.Subagents && args.Subagents[0]) {
-      const sa = args.Subagents[0];
-      const role = sa.Role || sa.TypeName || "";
-      const prompt = sa.Prompt || "";
-      const cleanPrompt = prompt.length > 25 ? prompt.slice(0, 22) + "..." : prompt;
-      details.push(`${role} ("${cleanPrompt}")`);
-    }
-    return details.join(", ");
-  }
-
-  if (name === "ask_question") {
-    if (args.questions && args.questions[0]) {
-      const q = args.questions[0].question || "";
-      return q.length > 30 ? q.slice(0, 27) + "..." : q;
-    }
-    return "";
-  }
-
-  if (name === "ask_permission") {
-    return `${args.Action || ""}: ${args.Target || ""}`;
-  }
-
-  // Fallback for paths
-  const filePath = args.TargetFile || args.AbsolutePath || args.DirectoryPath || args.SearchPath;
-  if (filePath) {
-    return formatPath(filePath);
-  }
-  
-  if (args.Query) {
-    return `"${args.Query}"`;
-  }
-  
-  return "";
-}
-
-// Build inline suffix for file diff changes or search matches
-function buildResultSuffix(toolCall, toolResult) {
-  if (!toolCall || !toolResult || toolResult.isError) return "";
-  const name = toolCall.name;
-  const res = toolResult.result || "";
-  
-  if (name === "replace_file_content" || name === "multi_replace_file_content") {
-    // Count added/removed lines from replacement content
-    const rep = toolCall.args.ReplacementContent || "";
-    const tar = toolCall.args.TargetContent || "";
-    
-    const added = rep.split("\n").length;
-    const removed = tar.split("\n").length;
-    return `+${added} -${removed}`;
-  }
-  
-  if (name === "grep_search" && res) {
+  function renderMarkdown(text) {
+    if (!window.SidepanelMarkdown) return fallbackToEscapedText(text);
+    const render = window.SidepanelMarkdown.render;
+    if (typeof render !== "function") return fallbackToEscapedText(text);
     try {
-      const parsed = JSON.parse(res);
-      if (Array.isArray(parsed)) {
-        return parsed.length === 1 ? "1 match" : `${parsed.length} matches`;
+      return render(String(text == null ? "" : text));
+    } catch (error) {
+      console.warn("[ui] markdown render failed", error);
+      return fallbackToEscapedText(text);
+    }
+  }
+
+  function formatDuration(ms) {
+    const api = sa();
+    if (api && typeof api.formatDuration === "function") {
+      try {
+        return api.formatDuration(ms);
+      } catch (error) {
+        console.warn("[ui] formatDuration failed", error);
       }
-    } catch (_) {
-      // Fallback matching logic if JSON parsing failed
-      const matchCount = (res.match(/LineNumber/g) || []).length;
-      if (matchCount > 0) {
-        return matchCount === 1 ? "1 match" : `${matchCount} matches`;
+    }
+    const total = Math.max(0, Number(ms) || 0);
+    if (total < 1000) return Math.round(total) + "ms";
+    if (total < 60000) return (total / 1000).toFixed(1) + "s";
+    const minutes = Math.floor(total / 60000);
+    const seconds = Math.round((total % 60000) / 1000);
+    return minutes + "m " + seconds + "s";
+  }
+
+  function truncate(value, max) {
+    const text = String(value == null ? "" : value);
+    if (text.length <= max) return text;
+    return text.slice(0, max) + "\n... (" + (text.length - max) + " more characters)";
+  }
+
+  function contentToText(content) {
+    if (content == null) return "";
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((part) => (part && part.type === "text" ? String(part.text || "") : part && part.type ? "[" + part.type + "]" : ""))
+        .join(" ")
+        .trim();
+    }
+    if (typeof content === "object") {
+      try {
+        return JSON.stringify(content);
+      } catch (error) {
+        return String(content);
       }
     }
-  }
-  
-  return "";
-}
-
-// Append inline question bubble directly into chat
-function appendInlineQuestion(questionId, question, options, isMultiSelect, sessionId, inputType, initialCheckedIndices) {
-  hideSpinner();
-  currentIsMultiSelect = !!isMultiSelect;
-  currentQuestionIsArray = Array.isArray(question);
-
-  const msgDiv = document.createElement("div");
-  msgDiv.className = "msg msg-question";
-  msgDiv.dataset.questionId = questionId;
-  if (sessionId) msgDiv.dataset.sessionId = sessionId;
-
-  const header = document.createElement("div");
-  header.className = "msg-header";
-  header.textContent = "DECISION POINT";
-
-  const body = document.createElement("div");
-  body.className = "msg-content inline-question-body";
-
-  // Title
-  const titleEl = document.createElement("p");
-  titleEl.className = "inline-question-title";
-  titleEl.textContent = currentQuestionIsArray
-    ? "Multiple items requested. Please select options:"
-    : (typeof question === "string" ? question : "Choose an option:");
-  body.appendChild(titleEl);
-
-  // Options container
-  const optsCon = document.createElement("div");
-  optsCon.className = "inline-question-options";
-
-  if (currentQuestionIsArray) {
-    question.forEach((q, idx) => {
-      const qLabel = document.createElement("p");
-      qLabel.className = "inline-question-group-label";
-      qLabel.textContent = q.question;
-      optsCon.appendChild(qLabel);
-
-      const groupDiv = document.createElement("div");
-      groupDiv.className = "inline-question-group";
-      groupDiv.dataset.questionIdx = idx;
-      groupDiv.dataset.isMultiSelect = q.isMultiSelect ? "true" : "false";
-
-      (q.options || []).forEach(opt => {
-        const btn = buildOptionBtn(opt, q.isMultiSelect, groupDiv, null);
-        groupDiv.appendChild(btn);
-      });
-      optsCon.appendChild(groupDiv);
-    });
-  } else if (options && options.length > 0) {
-    options.forEach(opt => {
-      const btn = buildOptionBtn(opt, isMultiSelect, optsCon, null);
-      optsCon.appendChild(btn);
-    });
-  }
-  body.appendChild(optsCon);
-
-  // Custom write-in
-  const customWrap = document.createElement("div");
-  customWrap.className = "inline-question-custom hidden";
-  const customLabel = document.createElement("label");
-  customLabel.textContent = "Write-in response:";
-  customLabel.className = "inline-question-custom-label";
-  const customInput = document.createElement("input");
-  customInput.type = inputType === "password" ? "password" : "text";
-  customInput.className = "inline-question-input";
-  customInput.placeholder = inputType === "password" ? "Enter the secret value..." : "Type your response...";
-  const promptType = inputType === "password" ? "password" : (inputType === "text" ? "text" : "select");
-  msgDiv.dataset.inputType = promptType;
-  if (promptType === "password") {
-    customInput.autocomplete = "off";
-    customLabel.textContent = "Secret value (hidden):";
-  }
-  customWrap.appendChild(customLabel);
-  customWrap.appendChild(customInput);
-  body.appendChild(customWrap);
-
-  // Show custom input for freeform (no options) and for text/password prompts.
-  if (((!options || options.length === 0) && !currentQuestionIsArray) || promptType !== "select") {
-    customWrap.classList.remove("hidden");
+    return String(content);
   }
 
-  // Server-provided defaults (single-question prompts only; per-group indices
-  // for multi-item questions are not part of the wire contract).
-  if (!currentQuestionIsArray && Array.isArray(initialCheckedIndices) && initialCheckedIndices.length > 0) {
-    const optionButtons = Array.from(optsCon.querySelectorAll(".inline-option-btn"));
-    const multi = !!isMultiSelect;
-    const chosen = initialCheckedIndices
-      .map((idx) => optionButtons[idx])
-      .filter((btn) => btn && btn.dataset.value !== "Custom...");
-    chosen.slice(0, multi ? chosen.length : 1).forEach((btn) => {
-      btn.classList.add("selected");
-      const bullet = btn.querySelector(".inline-option-check, .inline-option-radio");
-      if (bullet) bullet.textContent = multi ? "✓" : "●";
-    });
-  }
-
-  // Wire up Custom... option visibility
-  optsCon.querySelectorAll(".inline-option-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const hasCustom = Array.from(optsCon.querySelectorAll(".inline-option-btn.selected"))
-        .some(b => b.dataset.value === "Custom...");
-      customWrap.classList.toggle("hidden", !hasCustom);
-    });
-  });
-
-  // Submit button
-  const submitBtn = document.createElement("button");
-  submitBtn.className = "inline-question-submit";
-  submitBtn.textContent = "Submit";
-  submitBtn.addEventListener("click", () => submitInlineAnswer(msgDiv, questionId, customInput));
-
-  // Enter key on custom input
-  customInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") submitInlineAnswer(msgDiv, questionId, customInput);
-  });
-
-  body.appendChild(submitBtn);
-  msgDiv.appendChild(header);
-  msgDiv.appendChild(body);
-
-  if (processingIndicator && processingIndicator.parentNode === chatMessages) {
-    chatMessages.insertBefore(msgDiv, processingIndicator);
-  } else {
-    chatMessages.appendChild(msgDiv);
-  }
-  scrollToBottom();
-}
-
-function buildOptionBtn(opt, isMulti, container, _unused) {
-  const btn = document.createElement("div");
-  btn.className = "inline-option-btn";
-  btn.dataset.value = opt;
-
-  const bullet = document.createElement("span");
-  bullet.className = isMulti ? "inline-option-check" : "inline-option-radio";
-  const label = document.createElement("span");
-  label.className = "inline-option-text";
-  label.textContent = opt;
-  btn.appendChild(bullet);
-  btn.appendChild(label);
-
-  btn.addEventListener("click", () => {
-    if (isMulti) {
-      btn.classList.toggle("selected");
-      bullet.textContent = btn.classList.contains("selected") ? "✓" : "";
-    } else {
-      container.querySelectorAll(".inline-option-btn").forEach(b => {
-        b.classList.remove("selected");
-        b.querySelector(".inline-option-radio").textContent = "";
-      });
-      btn.classList.add("selected");
-      bullet.textContent = "●";
-    }
-  });
-  return btn;
-}
-
-async function submitInlineAnswer(msgDiv, questionId, customInput) {
-  let answer = "";
-
-  if (currentQuestionIsArray) {
-    const groups = Array.from(msgDiv.querySelectorAll(".inline-question-group"));
-    const list = [];
-    for (const g of groups) {
-      const isMulti = g.dataset.isMultiSelect === "true";
-      const sel = Array.from(g.querySelectorAll(".inline-option-btn.selected"));
-      if (sel.length === 0) { alert("Please answer all questions."); return; }
-      list.push(isMulti
-        ? sel.map(b => b.dataset.value).join(", ")
-        : sel[0].dataset.value);
-    }
-    answer = list;
-  } else {
-    const sel = Array.from(msgDiv.querySelectorAll(".inline-option-btn.selected"));
-    if (sel.length > 0) {
-      const vals = sel.map(b => b.dataset.value);
-      if (vals.includes("Custom...")) {
-        const cv = customInput.value.trim();
-        if (!cv) { alert("Please type a custom response."); return; }
-        answer = [...vals.filter(v => v !== "Custom..."), cv].join(", ");
-      } else {
-        answer = currentIsMultiSelect ? vals.join(", ") : vals[0];
+  async function copyToClipboard(text) {
+    const value = String(text == null ? "" : text);
+    if (!value) return false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(value);
+        if (window.SA && typeof window.SA.toast === "function") window.SA.toast("Copied", "success");
+        return true;
       }
-    } else {
-      answer = customInput.value.trim();
-      if (!answer) { alert("Please type an answer."); return; }
+    } catch (error) {
+      console.warn("[ui] clipboard API unavailable, using fallback", error);
+    }
+    try {
+      const area = document.createElement("textarea");
+      area.value = value;
+      area.setAttribute("readonly", "");
+      area.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none;";
+      document.body.appendChild(area);
+      area.select();
+      const copied = document.execCommand("copy");
+      area.remove();
+      if (copied && window.SA && typeof window.SA.toast === "function") window.SA.toast("Copied", "success");
+      return copied;
+    } catch (error) {
+      console.warn("[ui] copy fallback failed", error);
+      return false;
     }
   }
 
-  try {
-    const res = await fetch(`${BASE_URL}/api/answer`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ questionId, answer, sessionId: msgDiv.dataset.sessionId || window.currentSessionId || null })
-    });
-    if (res.ok) {
-      // Replace question bubble with compact answered state
-      const answerText = Array.isArray(answer) ? answer.join(" / ") : answer;
-      const body = msgDiv.querySelector(".inline-question-body");
-      body.innerHTML = "";
-      const doneEl = document.createElement("span");
-      doneEl.className = "inline-question-answered";
-      doneEl.textContent = `Answered: ${answerText}`;
-      body.appendChild(doneEl);
-      msgDiv.classList.add("msg-question-answered");
-      pendingQuestionId = null;
-      return true;
-    }
-    const failure = await res.json().catch(() => ({}));
-    // A 404/403/409 means the server already moved on; keep the bubble usable
-    // but say so instead of appearing to succeed.
-    appendMessage("system", `Answer not applied (HTTP ${res.status}): ${failure.error || "the question may have expired."}`);
-    return false;
-  } catch (err) {
-    appendMessage("system", "Error submitting answer: " + err.message);
-    return false;
+  /* ---------------- scrolling ---------------- */
+
+  function isNearBottom(element) {
+    return element.scrollHeight - element.clientHeight - element.scrollTop <= SCROLL_STICK_PX;
   }
-}
 
-// Legacy functions kept for API signature compatibility
-function renderQuestion() {}
-async function submitAnswer() {}
+  function bindScroll() {
+    const host = chatContainer();
+    if (!host || scrollBound.has(host)) return;
+    scrollBound.add(host);
+    host.addEventListener("scroll", () => {
+      autoScroll = isNearBottom(host);
+    }, { passive: true });
+  }
 
-// Append user or agent message block
-function appendMessage(role, text) {
-  const msgDiv = document.createElement("div");
-  msgDiv.className = `msg msg-${role}`;
+  function scrollToBottom(force) {
+    const host = chatContainer();
+    if (!host) return;
+    if (!force && !autoScroll) return;
+    try {
+      host.scrollTo({ top: host.scrollHeight, behavior: "instant" });
+    } catch (error) {
+      host.scrollTop = host.scrollHeight;
+    }
+    autoScroll = true;
+  }
 
-  const header = document.createElement("div");
-  header.className = "msg-header";
-  header.textContent = role === "user" ? "USER" : (role === "system" ? "SYSTEM" : "SUPERAGENT");
+  /* ---------------- message scaffolding ---------------- */
 
-  // Copy affordance: clipboard API with a hidden-textarea fallback.
-  if (role !== "user") {
+  function createMessage(role) {
+    const element = document.createElement("div");
+    element.className = "msg msg-" + role;
+
+    const head = document.createElement("div");
+    head.className = "msg-head";
+    const label = document.createElement("span");
+    label.textContent = ROLE_LABELS[role] || ROLE_LABELS.agent;
+    head.appendChild(label);
+
+    const body = document.createElement("div");
+    body.className = "msg-body";
+
+    const tools = document.createElement("div");
+    tools.className = "msg-tools";
     const copyBtn = document.createElement("button");
-    copyBtn.className = "msg-copy-btn";
     copyBtn.type = "button";
+    copyBtn.className = "msg-copy-btn";
     copyBtn.textContent = "Copy";
-    copyBtn.title = "Copy this message";
-    copyBtn.style.cssText = "margin-left:auto;font-size:9px;padding:1px 6px;border:1px solid var(--color-vscode-dim,#3c3c3c);border-radius:2px;background:transparent;color:inherit;cursor:pointer;";
-    copyBtn.addEventListener("click", (evt) => {
-      evt.stopPropagation();
-      const span = msgDiv.querySelector(".msg-content-text");
-      const value = msgDiv.dataset.rawMarkdown || (span ? span.textContent : "");
-      copyToClipboard(value, copyBtn);
+    copyBtn.title = "Copy message text";
+    copyBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const stored = messageText.get(element);
+      const raw = stored && typeof stored.raw === "string" ? stored.raw : "";
+      void copyToClipboard(raw || body.textContent || "");
     });
-    header.style.display = "flex";
-    header.style.alignItems = "center";
-    header.style.gap = "6px";
-    header.appendChild(copyBtn);
+    tools.appendChild(copyBtn);
+
+    element.appendChild(head);
+    element.appendChild(body);
+    element.appendChild(tools);
+    return { element: element, head: head, label: label, body: body, tools: tools, copyBtn: copyBtn };
   }
 
-  const content = document.createElement("div");
-  content.className = "msg-content";
-  
-  if (role === "agent") {
-    const textSpan = document.createElement("span");
-    textSpan.className = "msg-content-text";
-    textSpan.textContent = text;
-    content.appendChild(textSpan);
-  } else {
-    const textSpan = document.createElement("span");
-    textSpan.className = "msg-content-text";
-    textSpan.innerHTML = formatMarkdown(text);
-    content.appendChild(textSpan);
+  function appendMessage(role, text, opts) {
+    const host = chatContainer();
+    if (!host) return null;
+    bindScroll();
+    const normalizedRole = role === "user" || role === "agent" || role === "system" || role === "error" ? role : "system";
+    if (normalizedRole === "user") finishStream({});
+    const value = text == null ? "" : String(text);
+    const options = opts && typeof opts === "object" ? opts : {};
+    const parts = createMessage(normalizedRole);
+    const element = parts.element;
+    if (options.kind !== undefined && options.kind !== null && options.kind !== "") {
+      const kind = String(options.kind);
+      element.dataset.kind = kind;
+      if (kind === "error" && normalizedRole !== "error") {
+        element.classList.add("msg-error");
+        parts.label.textContent = ROLE_LABELS.error;
+      }
+    }
+    messageText.set(element, { raw: value, reasoning: "" });
+    parts.body.innerHTML = renderMarkdown(value);
+    host.appendChild(element);
+    scrollToBottom(false);
+    return element;
   }
 
-  msgDiv.appendChild(header);
-  msgDiv.appendChild(content);
+  /* ---------------- streaming ---------------- */
 
-  if (processingIndicator && processingIndicator.parentNode === chatMessages) {
-    chatMessages.insertBefore(msgDiv, processingIndicator);
-  } else {
-    chatMessages.appendChild(msgDiv);
-  }
-  
-  enforceChatMessageLimit();
-  scrollToBottom();
-  return msgDiv;
-}
-
-// Job finish footer: "Finished in Xm Xs" badge + collapsible summary
-function appendJobFinishFooter(msgEl, startTime) {
-  if (!msgEl) return;
-
-  // Compute elapsed duration
-  const elapsed = startTime ? Math.round((Date.now() - startTime) / 1000) : 0;
-  const mins = Math.floor(elapsed / 60);
-  const secs = elapsed % 60;
-  const durationLabel = mins > 0
-    ? `${mins}m ${secs}s`
-    : `${secs}s`;
-
-  // Grab the content element (the chat bubble)
-  const contentDiv = msgEl.querySelector(".msg-content");
-  if (!contentDiv) return;
-
-  // Find all tool blocks and reasoning blocks within this message content
-  const toolBlocks = Array.from(contentDiv.querySelectorAll(".tool-block"));
-  const reasoningBlocks = Array.from(contentDiv.querySelectorAll(".reasoning-block"));
-  const processElements = [...reasoningBlocks, ...toolBlocks];
-
-  // If there are no process elements, we don't need a collapsible divider,
-  // but we can still prepend a small finished badge row at the top of the message
-  if (processElements.length === 0) {
-    const badgeRow = document.createElement("div");
-    badgeRow.className = "flex items-center gap-1.5 mt-1.5 mb-1.5 text-[10px] text-vscode-muted";
-    badgeRow.innerHTML = `
-      <span class="text-green-success font-bold">✓</span>
-      <span class="font-mono bg-vscode-inner border border-vscode-dim px-1.5 py-0.5 rounded font-semibold text-green-success">Finished in ${durationLabel}</span>
-    `;
-    contentDiv.insertBefore(badgeRow, contentDiv.firstChild);
-    
-    // Scroll smoothly into view
-    setTimeout(() => {
-      msgEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }, 100);
-    return;
+  function ensureStreamMessage() {
+    if (currentTurn && currentTurn.element.isConnected) return currentTurn;
+    const host = chatContainer();
+    if (!host) return null;
+    const parts = createMessage("agent");
+    parts.element.dataset.streaming = "1";
+    const turn = {
+      element: parts.element,
+      body: parts.body,
+      head: parts.head,
+      blocks: [],
+      currentTextBlock: null,
+      textStale: true,
+      reasoningEl: null,
+      reasoningBodyEl: null,
+      groups: [],
+      activeGroup: null,
+      lastRenderAt: 0,
+      timer: null,
+      startedAt: Date.now(),
+      hasContent: false
+    };
+    messageText.set(parts.element, { raw: "", reasoning: "" });
+    activeToolCards = [];
+    host.appendChild(parts.element);
+    currentTurn = turn;
+    return turn;
   }
 
-  // Build the collapsible container wrapper
-  const wrap = document.createElement("div");
-  wrap.className = "process-details-wrap hidden flex flex-col gap-1.5 mt-1.5 mb-2";
+  function createTextBlock(turn) {
+    const element = document.createElement("div");
+    element.className = "msg-text-block";
+    turn.body.appendChild(element);
+    const block = { kind: "text", el: element, raw: "" };
+    turn.blocks.push(block);
+    turn.currentTextBlock = block;
+    turn.textStale = false;
+    return block;
+  }
 
-  // Move all process elements (tool blocks and reasoning blocks) inside the wrapper
-  processElements.forEach(el => {
-    el.classList.remove("hidden");
-    wrap.appendChild(el);
-  });
+  function ensureTextBlock(turn) {
+    // Text that arrives after a tool batch starts a new block below the group,
+    // so prose and tool activity keep their real chronological order.
+    if (turn.currentTextBlock && turn.currentTextBlock.el.isConnected && !turn.textStale) {
+      return turn.currentTextBlock;
+    }
+    return createTextBlock(turn);
+  }
 
-  // Build the interactive divider/toggle button
-  const divider = document.createElement("div");
-  divider.className = "process-divider flex items-center gap-2 py-1 px-1.5 rounded bg-vscode-inner border border-vscode-dim cursor-pointer text-[10px] text-vscode-muted hover:bg-vscode-hover hover:text-vscode-bright select-none transition-all duration-150 mb-2";
-  divider.title = "Click to show/hide process logs";
-  
-  divider.innerHTML = `
-    <span class="process-chevron font-mono transition-transform duration-150 inline-block">›</span>
-    <span class="process-check text-green-success font-bold">✓</span>
-    <span class="font-bold">Finished in ${durationLabel}</span>
-    <span class="process-status-text ml-auto text-[9px] italic opacity-85">Click to show process details</span>
-  `;
+  function ensureReasoningElement(turn) {
+    if (turn.reasoningEl && turn.reasoningEl.isConnected) return turn.reasoningEl;
+    const details = document.createElement("details");
+    details.className = "reasoning";
+    const summary = document.createElement("summary");
+    summary.textContent = "Reasoning";
+    const reasoningBody = document.createElement("div");
+    reasoningBody.className = "reasoning-body";
+    details.appendChild(summary);
+    details.appendChild(reasoningBody);
+    turn.body.insertBefore(details, turn.body.firstChild);
+    turn.reasoningEl = details;
+    turn.reasoningBodyEl = reasoningBody;
+    return details;
+  }
 
-  // Toggle listener
-  divider.addEventListener("click", () => {
-    const isHidden = wrap.classList.contains("hidden");
-    wrap.classList.toggle("hidden", !isHidden);
-    
-    const chevron = divider.querySelector(".process-chevron");
-    const statusText = divider.querySelector(".process-status-text");
-    
-    if (isHidden) {
-      chevron.textContent = "⌄";
-      statusText.textContent = "Click to hide process details";
+  function renderTurn(turn) {
+    if (!turn || currentTurn !== turn) return;
+    const stored = messageText.get(turn.element);
+    if (!stored) return;
+    const stick = autoScroll;
+    for (const block of turn.blocks) {
+      if (block.kind !== "text") continue;
+      // Whitespace-only chunks (a lone newline before a tool call) must not
+      // leave an empty paragraph above the tool group.
+      block.el.innerHTML = block.raw.trim() ? renderMarkdown(block.raw) : "";
+    }
+    if (turn.reasoningBodyEl) turn.reasoningBodyEl.textContent = stored.reasoning;
+    turn.lastRenderAt = Date.now();
+    if (stick) scrollToBottom(true);
+  }
+
+  function scheduleRender(turn) {
+    const elapsed = Date.now() - turn.lastRenderAt;
+    if (elapsed >= RENDER_THROTTLE_MS) {
+      renderTurn(turn);
+      return;
+    }
+    if (turn.timer) return;
+    turn.timer = setTimeout(() => {
+      turn.timer = null;
+      if (currentTurn === turn) renderTurn(turn);
+    }, RENDER_THROTTLE_MS - elapsed);
+  }
+
+  function appendStream(kind, content) {
+    const host = chatContainer();
+    if (!host) return;
+    bindScroll();
+    const chunk = content == null ? "" : String(content);
+    if (!chunk) return;
+    const turn = ensureStreamMessage();
+    if (!turn) return;
+    const stored = messageText.get(turn.element);
+    if (!stored) return;
+    if (kind === "reasoning") {
+      stored.reasoning += chunk;
+      ensureReasoningElement(turn);
     } else {
-      chevron.textContent = "›";
-      statusText.textContent = "Click to show process details";
+      const block = ensureTextBlock(turn);
+      block.raw += chunk;
+      stored.raw = turn.blocks.filter((entry) => entry.kind === "text").map((entry) => entry.raw).join("");
     }
-  });
-
-  // Prepend divider and wrap wrapper at the top of contentDiv
-  contentDiv.insertBefore(wrap, contentDiv.firstChild);
-  contentDiv.insertBefore(divider, wrap);
-
-  // Directly scroll the message into view smoothly
-  setTimeout(() => {
-    msgEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, 100);
-}
-
-function renderSetupRecentWorkspaces(saved) {
-  if (!recentWorkspacesContainer || !recentWorkspacesList) return;
-  
-  if (!saved || saved.length === 0) {
-    recentWorkspacesContainer.classList.add("hidden");
-    return;
+    turn.hasContent = true;
+    scheduleRender(turn);
   }
-  
-  recentWorkspacesList.innerHTML = "";
-  saved.forEach(ws => {
-    const item = document.createElement("div");
-    item.className = "recent-ws-item";
-    item.title = ws;
-    item.innerHTML = `
-      <span class="recent-ws-path">${ws}</span>
-      <span class="recent-ws-arrow">➔</span>
-    `;
-    item.addEventListener("click", () => {
-      workspacePathInput.value = ws;
-    });
-    recentWorkspacesList.appendChild(item);
-  });
-  recentWorkspacesContainer.classList.remove("hidden");
-}
 
-function updateSetupRecentWorkspaces() {
-  renderWorkspaceListOnly();
-}
+  function finishStream(stats) {
+    const turn = currentTurn;
+    if (!turn) return;
+    if (turn.timer) {
+      clearTimeout(turn.timer);
+      turn.timer = null;
+    }
+    renderTurn(turn);
+    collapseToolGroups(turn);
+    currentTurn = null;
+    activeToolCards = [];
+    if (!turn.element.isConnected) return;
+    const stored = messageText.get(turn.element) || { raw: "", reasoning: "" };
+    const hasToolCards = turn.groups.length > 0;
+    if (!stored.raw.trim() && !stored.reasoning.trim() && !hasToolCards) {
+      turn.element.remove();
+      return;
+    }
+    delete turn.element.dataset.streaming;
+    const reported = stats && Number(stats.totalTimeMs);
+    const elapsed = Number.isFinite(reported) && reported > 0 ? reported : Math.max(0, Date.now() - turn.startedAt);
+    if (elapsed > 0) {
+      const note = document.createElement("p");
+      note.className = "mono-note";
+      note.textContent = "Finished in " + formatDuration(elapsed);
+      turn.body.appendChild(note);
+    }
+    scrollToBottom(false);
+  }
 
-// Fetch Server Config
-async function fetchServerConfig(syncWorkspaces = false) {
-  try {
-    const res = await fetch(`${BASE_URL}/api/config`);
-    if (!res.ok) return;
-    const data = await res.json();
-    if (data) {
-      serverPresets = data.presets;
-      serverActivePresetId = data.activePresetId;
+  /* ---------------- tool cards ---------------- */
 
-      // Populate settings fields if they are not active in user focus
-      if (data.settings) {
-        if (document.activeElement !== settingMaxIterations) {
-          settingMaxIterations.value = data.settings.maxIterations ?? 50;
-        }
-        if (document.activeElement !== settingRpm) {
-          settingRpm.value = data.settings.rateLimitRpm ?? 60;
-        }
-        settingDisableStreaming.checked = !!data.settings.disableStreaming;
-        settingConcurrency.value = String(data.settings.concurrencyLimit ?? 0);
+  function formatToolArgs(args) {
+    if (args == null) return "";
+    if (typeof args === "string") return args;
+    try {
+      const json = JSON.stringify(args, null, 2);
+      return typeof json === "string" ? json : String(args);
+    } catch (error) {
+      return String(args);
+    }
+  }
+
+  function formatToolResult(result) {
+    if (result == null) return "";
+    if (typeof result === "string") return result;
+    try {
+      const json = JSON.stringify(result, null, 2);
+      return typeof json === "string" ? json : String(result);
+    } catch (error) {
+      return String(result);
+    }
+  }
+
+  /* ---------------- tool groups ---------------- */
+
+  // Group lifecycle lives in sidepanel-toolcards.js; these wrappers keep the
+  // shell call sites stable and degrade safely if the module is missing.
+  function toolCardModule() {
+    return window.SidepanelToolCards || null;
+  }
+
+  function createToolGroup(turn) {
+    const api = toolCardModule();
+    return api ? api.createGroup(turn) : null;
+  }
+
+  function updateToolGroupSummary(group) { const api = toolCardModule(); if (api && group) api.updateGroup(group); }
+
+  function settleToolGroup(group) { const api = toolCardModule(); if (api && group) api.settleGroup(group); }
+
+  function collapseToolGroups(turn) {
+    const api = toolCardModule();
+    if (api) api.collapseAll(turn);
+  }
+
+  // Row building and result rendering live in sidepanel-toolcards.js; these
+  // wrappers keep the shell call sites stable.
+  function summarizeToolArgs(rawArgs) {
+    const api = toolCardModule();
+    return api ? api.summarizeArgs(rawArgs) : "";
+  }
+
+  function buildToolCard(name, argsText, paramPreview) {
+    const api = toolCardModule();
+    return api ? api.buildRow(name, argsText, paramPreview) : null;
+  }
+
+  function applyToolResult(record, resultText, isError) {
+    const api = toolCardModule();
+    if (api) api.applyResult(record, resultText, isError);
+  }
+
+  function startToolCard(event) {
+    const turn = ensureStreamMessage();
+    if (!turn) return null;
+    const call = event && event.toolCall && typeof event.toolCall === "object" ? event.toolCall : {};
+    const name = call.name ? String(call.name) : "tool";
+    const rawArgs = formatToolArgs(call.args);
+    const paramPreview = summarizeToolArgs(rawArgs);
+    let argsText = rawArgs;
+    if (event && event.description) {
+      const description = String(event.description);
+      argsText = argsText ? argsText + "\n\n" + description : description;
+    }
+    const record = buildToolCard(name, truncate(argsText, MAX_ARGS_CHARS), paramPreview);
+    if (!record) return null;
+    const group = turn.activeGroup && !turn.activeGroup.settled ? turn.activeGroup : createToolGroup(turn);
+    record.group = group;
+    group.cards.push(record);
+    group.body.appendChild(record.card);
+    updateToolGroupSummary(group);
+    turn.textStale = true;
+    turn.hasContent = true;
+    activeToolCards.push(record);
+    return record;
+  }
+
+  function finishToolCard(event) {
+    const result = event && event.toolResult && typeof event.toolResult === "object" ? event.toolResult : {};
+    const name = String(result.name || (event && event.toolCall && event.toolCall.name) || "tool");
+    let record = null;
+    for (let index = 0; index < activeToolCards.length; index += 1) {
+      const candidate = activeToolCards[index];
+      if (candidate.card.dataset.status === "running" && candidate.name === name) {
+        record = candidate;
+        activeToolCards.splice(index, 1);
+        break;
       }
-      
-      // Only sync trusted directories when explicitly requested.
-      // Skipping this during preset changes prevents the workspace list
-      // from re-rendering and visually shuffling on every preset switch.
-      if (syncWorkspaces && data.trustedDirectories && Array.isArray(data.trustedDirectories)) {
-        if (typeof syncTrustedWorkspaces === "function") {
-          await syncTrustedWorkspaces(data.trustedDirectories);
-        }
-      }
-
-      // Update presets dropdown for current selected mode
-      updatePresetsDropdown();
     }
-  } catch (err) {
-    console.error("Failed to fetch server config:", err);
-  }
-}
-
-// Populate standard select helper
-function populateStandardSelect(selectId, presets, activePresetId) {
-  const selectEl = document.getElementById(selectId);
-  if (!selectEl) return;
-  
-  selectEl.innerHTML = "";
-  if (presets.length === 0) {
-    selectEl.innerHTML = '<option value="">No presets</option>';
-    return;
-  }
-  
-  presets.forEach(p => {
-    const opt = document.createElement("option");
-    opt.value = p.id;
-    
-    // Find model name for this preset
-    let modelName = "";
-    if (p.models) {
-      if (p.models.superagent) {
-        modelName = p.models.superagent.model || "";
-      } else if (p.models.master) {
-        modelName = p.models.master.model || "";
-      } else {
-        const keys = Object.keys(p.models);
-        if (keys.length > 0 && p.models[keys[0]]) {
-          modelName = p.models[keys[0]].model || "";
-        }
-      }
-    }
-    const displayModel = modelName ? ` (${modelName})` : "";
-    opt.textContent = `${p.name}${displayModel}`;
-    opt.title = `${p.name}${displayModel} - ${p.description || ""}`;
-    if (p.id === activePresetId) {
-      opt.selected = true;
-    }
-    selectEl.appendChild(opt);
-  });
-}
-
-// Update presets dropdown based on active orchestration mode selection
-function updatePresetsDropdown() {
-  if (!serverPresets) return;
-  const modeRadio = document.querySelector('input[name="agent-mode"]:checked');
-  const mode = modeRadio ? modeRadio.value : "single";
-  const presets = serverPresets[mode] || [];
-  const activePresetId = serverActivePresetId ? serverActivePresetId[mode] : "";
-
-  modelPresetSelect.innerHTML = "";
-  if (presets.length === 0) {
-    modelPresetSelect.innerHTML = '<option value="">No presets available</option>';
-    return;
-  }
-
-  presets.forEach(p => {
-    const opt = document.createElement("option");
-    opt.value = p.id;
-    
-    // Find model name for this preset
-    let modelName = "";
-    if (p.models) {
-      if (p.models.superagent) {
-        modelName = p.models.superagent.model || "";
-      } else if (p.models.master) {
-        modelName = p.models.master.model || "";
-      } else {
-        const keys = Object.keys(p.models);
-        if (keys.length > 0 && p.models[keys[0]]) {
-          modelName = p.models[keys[0]].model || "";
+    if (!record) {
+      for (let index = 0; index < activeToolCards.length; index += 1) {
+        if (activeToolCards[index].card.dataset.status === "running") {
+          record = activeToolCards[index];
+          activeToolCards.splice(index, 1);
+          break;
         }
       }
     }
-    const displayModel = modelName ? ` (${modelName})` : "";
-    opt.textContent = `${p.name}${displayModel}${p.description ? ` - ${p.description}` : ""}`;
-    if (p.id === activePresetId) {
-      opt.selected = true;
+    if (!record) {
+      const fallbackArgs = event && event.toolCall && event.toolCall.args !== undefined ? formatToolArgs(event.toolCall.args) : "";
+      record = buildToolCard(name, truncate(fallbackArgs, MAX_ARGS_CHARS));
+      if (!record) return;
+      const turn = ensureStreamMessage();
+      if (!turn) return;
+      const group = turn.activeGroup && !turn.activeGroup.settled ? turn.activeGroup : createToolGroup(turn);
+      record.group = group;
+      group.cards.push(record);
+      group.body.appendChild(record.card);
+      updateToolGroupSummary(group);
+      turn.hasContent = true;
+      activeToolCards = activeToolCards.filter((entry) => entry !== record);
     }
-    modelPresetSelect.appendChild(opt);
-  });
-
-  // Populate Standard Select dropdowns
-  populateStandardSelect("quick-preset-select", presets, activePresetId);
-  populateStandardSelect("input-preset-select", presets, activePresetId);
-
-  const metaModelName = document.getElementById("meta-model-name");
-  const activePreset = presets.find(p => p.id === activePresetId);
-  if (metaModelName && activePreset) {
-    let modelName = "";
-    if (activePreset.models && activePreset.models.superagent) {
-      modelName = activePreset.models.superagent.model;
-    } else if (activePreset.models && activePreset.models.master) {
-      modelName = activePreset.models.master.model;
-    }
-    metaModelName.textContent = modelName || "Unknown Model";
+    applyToolResult(record, truncate(formatToolResult(result.result), MAX_RESULT_CHARS), result.isError === true);
+    scrollToBottom(false);
   }
-}
 
-async function browseWorkspaceFolder() {
-  btnBrowse.disabled = true;
-  const originalText = btnBrowse.textContent;
-  btnBrowse.textContent = "Browsing...";
-  try {
-    const res = await fetch(`${BASE_URL}/api/browse`);
-    const data = await res.json().catch(() => null);
-    if (res.ok) {
-      if (data && data.success) {
-        if (data.path) {
-          workspacePathInput.value = data.path;
-        }
-      } else {
-        alert("Error opening folder picker: " + (data?.error || "Unknown error"));
+  function appendToolCard(phase, event) {
+    if (!event || typeof event !== "object") return;
+    bindScroll();
+    if (phase === "end") finishToolCard(event);
+    else startToolCard(event);
+    scrollToBottom(false);
+  }
+
+  function updateToolProgress(text) {
+    const chunk = text == null ? "" : String(text);
+    if (!chunk) return;
+    let record = null;
+    for (let index = activeToolCards.length - 1; index >= 0; index -= 1) {
+      if (activeToolCards[index].card.dataset.status === "running") {
+        record = activeToolCards[index];
+        break;
       }
+    }
+    if (!record) return;
+    record.progressRaw = (record.progressRaw + (record.progressRaw ? "\n" : "") + chunk).slice(-PROGRESS_TAIL_CHARS * 4);
+    const tail = record.progressRaw.slice(-PROGRESS_TAIL_CHARS);
+    if (!record.progressEl) {
+      const preview = document.createElement("div");
+      preview.className = "tool-progress mono-note";
+      preview.dataset.role = "tool-progress";
+      (record.body || record.card).appendChild(preview);
+      record.progressEl = preview;
+    }
+    record.progressEl.textContent = tail;
+    if (record.group) {
+      record.group.details.open = true;
+      updateToolGroupSummary(record.group);
+    }
+    scrollToBottom(false);
+  }
+
+  /* ---------------- ask_question, inline ---------------- */
+
+  function normalizePrompt(item) {
+    const source = item && typeof item === "object" ? item : { question: item };
+    const options = Array.isArray(source.options) ? source.options.map((option) => String(option)) : [];
+    const inputType = source.inputType === "password" ? "password" : source.inputType === "text" ? "text" : "";
+    const checked = Array.isArray(source.initialCheckedIndices)
+      ? source.initialCheckedIndices.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value >= 0)
+      : [];
+    return {
+      text: source.question == null ? "" : String(source.question),
+      options: options,
+      multi: Boolean(source.isMultiSelect),
+      inputType: inputType,
+      checked: checked
+    };
+  }
+
+  function normalizeQuestion(event) {
+    const source = event && typeof event === "object" ? event : {};
+    let prompts = [];
+    if (Array.isArray(source.questions) && source.questions.length > 0) {
+      prompts = source.questions.map(normalizePrompt);
+    } else if (Array.isArray(source.question)) {
+      prompts = source.question.map(normalizePrompt);
     } else {
-      const errMsg = data?.error || res.statusText || "Unknown error";
-      alert("Browse error: " + errMsg);
+      prompts = [normalizePrompt({
+        question: source.question,
+        options: source.options,
+        isMultiSelect: source.isMultiSelect,
+        inputType: source.inputType,
+        initialCheckedIndices: source.initialCheckedIndices
+      })];
     }
-  } catch (err) {
-    alert("Failed to connect to browse API. Please make sure the local server is running at " + BASE_URL);
-    console.error("Failed to connect to browse API:", err);
-  } finally {
-    btnBrowse.disabled = false;
-    btnBrowse.textContent = originalText;
-  }
-}
-
-// Render side-by-side diff in result area
-function renderDiffInResultArea(toolCall, resultArea) {
-  if (!toolCall || !resultArea) return;
-  const name = toolCall.name;
-  
-  if (name === "replace_file_content") {
-    const originalText = toolCall.args.TargetContent || "";
-    const modifiedText = toolCall.args.ReplacementContent || "";
-    renderSplitDiff(originalText, modifiedText, resultArea);
-  } else if (name === "multi_replace_file_content") {
-    const chunks = toolCall.args.ReplacementChunks || [];
-    resultArea.innerHTML = "";
-    resultArea.className = "flex flex-col gap-2 w-full";
-    resultArea.classList.remove("hidden");
-    
-    chunks.forEach((chunk, index) => {
-      const title = document.createElement("div");
-      title.className = "text-[9px] text-vscode-muted font-sans font-semibold mt-1";
-      title.textContent = `Chunk #${index + 1} (Lines ${chunk.StartLine}-${chunk.EndLine})`;
-      resultArea.appendChild(title);
-
-      const diffContainer = document.createElement("div");
-      renderSplitDiff(chunk.TargetContent || "", chunk.ReplacementContent || "", diffContainer);
-      resultArea.appendChild(diffContainer);
-    });
-  }
-}
-
-function renderSplitDiff(originalText, modifiedText, container) {
-  container.innerHTML = "";
-  container.className = "split-diff-container flex gap-2 w-full font-mono text-[10px] overflow-x-auto border border-vscode-dim bg-vscode-editor p-2 rounded-sm";
-
-  const originalLines = originalText.split("\n");
-  const modifiedLines = modifiedText.split("\n");
-
-  const leftCol = document.createElement("div");
-  leftCol.className = "flex-1 flex flex-col border-r border-vscode-dim pr-2 overflow-x-auto min-w-0";
-  
-  const rightCol = document.createElement("div");
-  rightCol.className = "flex-1 flex flex-col pl-2 overflow-x-auto min-w-0";
-
-  originalLines.forEach(line => {
-    const row = document.createElement("div");
-    row.className = "diff-line bg-red-error/15 text-red-error border-l-2 border-red-error px-1 truncate select-text";
-    row.textContent = "- " + line;
-    leftCol.appendChild(row);
-
-    const spacer = document.createElement("div");
-    spacer.className = "diff-line text-transparent select-none px-1";
-    spacer.textContent = " ";
-    rightCol.appendChild(spacer);
-  });
-
-  modifiedLines.forEach(line => {
-    const spacer = document.createElement("div");
-    spacer.className = "diff-line text-transparent select-none px-1";
-    spacer.textContent = " ";
-    leftCol.appendChild(spacer);
-
-    const row = document.createElement("div");
-    row.className = "diff-line bg-green-success/15 text-green-success border-l-2 border-green-success px-1 truncate select-text";
-    row.textContent = "+ " + line;
-    rightCol.appendChild(row);
-  });
-
-  container.appendChild(leftCol);
-  container.appendChild(rightCol);
-}
-
-// Helper to manage custom dropdown select elements
-function initCustomSelect(triggerId, optionsId) {
-  const trigger = document.getElementById(triggerId);
-  const options = document.getElementById(optionsId);
-  if (!trigger || !options) return;
-
-  trigger.addEventListener("click", (e) => {
-    e.stopPropagation();
-    // Close other dropdowns
-    document.querySelectorAll(".custom-select-options").forEach(opt => {
-      if (opt !== options) opt.classList.add("hidden");
-    });
-    options.classList.toggle("hidden");
-  });
-
-  // Hide on click outside
-  document.addEventListener("click", () => {
-    options.classList.add("hidden");
-  });
-}
-
-// Populate custom options list
-function populateCustomSelect(optionsId, triggerValId, items, selectedId, onSelectChange) {
-  const options = document.getElementById(optionsId);
-  const triggerVal = document.getElementById(triggerValId);
-  if (!options) return;
-
-  options.innerHTML = "";
-  if (items.length === 0) {
-    options.innerHTML = '<div class="px-2.5 py-1.5 text-[10px] text-vscode-muted italic">No items</div>';
-    if (triggerVal) triggerVal.textContent = "None";
-    return;
+    return {
+      questionId: source.questionId ? String(source.questionId) : "",
+      sessionId: source.sessionId ? String(source.sessionId) : "",
+      initialCheckedIndices: Array.isArray(source.initialCheckedIndices) ? source.initialCheckedIndices : [],
+      prompts: prompts
+    };
   }
 
-  items.forEach(item => {
-    const row = document.createElement("div");
-    row.className = "custom-select-row px-2.5 py-1.5 text-[10px] font-mono text-vscode-primary cursor-pointer hover:bg-vscode-hover hover:text-vscode-light truncate flex items-center justify-between";
-    row.textContent = item.name;
-    
-    if (item.id === selectedId) {
-      row.classList.add("font-semibold", "text-vscode-bright");
-      const check = document.createElement("span");
-      check.className = "text-[8px] text-vscode-blue font-bold ml-2";
-      check.textContent = "✓";
-      row.appendChild(check);
-      if (triggerVal) {
-        triggerVal.textContent = item.name;
-        triggerVal.title = `${item.name} - ${item.description || ""}`;
+  function renderQuestion(event) {
+    const host = chatContainer();
+    if (!host) return null;
+    bindScroll();
+    const normalized = normalizeQuestion(event);
+
+    const wrap = document.createElement("div");
+    wrap.className = "inline-question";
+    wrap.setAttribute("role", "group");
+    wrap.setAttribute("data.initialCheckedIndices", JSON.stringify(normalized.initialCheckedIndices));
+    if (normalized.questionId) wrap.dataset.questionId = normalized.questionId;
+
+    const hint = document.createElement("p");
+    hint.className = "mono-note hidden";
+
+    const groups = [];
+    for (let index = 0; index < normalized.prompts.length; index += 1) {
+      const prompt = normalized.prompts[index];
+      const group = document.createElement("div");
+      if (prompt.text) {
+        const title = document.createElement("p");
+        title.className = "msg-head";
+        title.textContent = prompt.text;
+        group.appendChild(title);
+      }
+      const entry = { prompt: prompt, inputs: [], values: [], customInput: null };
+      const optionHost = prompt.options.length > 0 ? document.createElement("div") : null;
+      if (optionHost) optionHost.className = "option-list";
+      for (let optionIndex = 0; optionIndex < prompt.options.length; optionIndex += 1) {
+        const option = prompt.options[optionIndex];
+        const row = document.createElement("label");
+        row.className = "option-row";
+        const input = document.createElement("input");
+        input.type = prompt.multi ? "checkbox" : "radio";
+        input.name = "sa-question-" + index;
+        input.value = String(optionIndex);
+        if (prompt.checked.indexOf(optionIndex) >= 0) {
+          input.checked = true;
+          row.classList.add("is-selected");
+        }
+        input.addEventListener("change", () => {
+          row.classList.toggle("is-selected", input.checked);
+          if (prompt.multi) return;
+          for (const peer of entry.inputs) {
+            if (peer === input || !peer.checked) continue;
+            peer.checked = false;
+            if (peer.parentElement) peer.parentElement.classList.remove("is-selected");
+          }
+        });
+        const optionLabel = document.createElement("span");
+        optionLabel.textContent = option;
+        row.appendChild(input);
+        row.appendChild(optionLabel);
+        optionHost.appendChild(row);
+        entry.inputs.push(input);
+        entry.values.push(option);
+      }
+      if (optionHost) group.appendChild(optionHost);
+      if (prompt.inputType || prompt.options.length === 0) {
+        const field = document.createElement("label");
+        field.className = "field";
+        const caption = document.createElement("span");
+        caption.className = "field-label";
+        const customInput = document.createElement("input");
+        const inputType = prompt.inputType;
+        customInput.type = inputType === "password" ? "password" : "text";
+        customInput.className = "input input-sm";
+        customInput.autocomplete = "off";
+        customInput.spellcheck = false;
+        if (inputType === "password") {
+          caption.textContent = "Secret value";
+          customInput.placeholder = "Enter the secret value";
+        } else {
+          caption.textContent = "Your answer";
+          customInput.placeholder = "Type your answer";
+        }
+        field.appendChild(caption);
+        field.appendChild(customInput);
+        group.appendChild(field);
+        entry.customInput = customInput;
+      }
+      groups.push(entry);
+      wrap.appendChild(group);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "question-actions";
+    const submit = document.createElement("button");
+    submit.type = "button";
+    submit.className = "btn btn-sm btn-primary";
+    submit.textContent = "Submit";
+    actions.appendChild(submit);
+    wrap.appendChild(actions);
+    wrap.appendChild(hint);
+
+    let submitting = false;
+    const showHint = (message) => {
+      hint.textContent = message;
+      hint.classList.remove("hidden");
+    };
+    const clearHint = () => {
+      hint.textContent = "";
+      hint.classList.add("hidden");
+    };
+    const setDisabled = (disabled) => {
+      for (const entry of groups) {
+        for (const input of entry.inputs) input.disabled = disabled;
+        if (entry.customInput) entry.customInput.disabled = disabled;
+      }
+      submit.disabled = disabled;
+    };
+    const describeAnswer = (answer) => (Array.isArray(answer) ? answer.map((value) => String(value)).join(", ") : String(answer == null ? "" : answer));
+    const collectAnswer = () => {
+      const answers = [];
+      for (const entry of groups) {
+        const chosen = entry.inputs.filter((input) => input.checked).map((input) => entry.values[Number(input.value)]);
+        const custom = entry.customInput ? entry.customInput.value.trim() : "";
+        if (entry.prompt.multi) {
+          const list = chosen.slice();
+          if (custom) list.push(custom);
+          if (list.length === 0) {
+            showHint("Select at least one option or type an answer.");
+            return null;
+          }
+          answers.push(list);
+          continue;
+        }
+        if (custom) {
+          answers.push(custom);
+          continue;
+        }
+        if (chosen.length > 0) {
+          answers.push(chosen[0]);
+          continue;
+        }
+        showHint("Select an option or type an answer.");
+        return null;
+      }
+      return answers.length === 1 ? answers[0] : answers;
+    };
+    const markAnswered = (answer) => {
+      setDisabled(true);
+      submit.textContent = "Answered";
+      wrap.dataset.answered = "true";
+      showHint("Answer submitted: " + describeAnswer(answer));
+      appendMessage("system", "Answer submitted.");
+      scrollToBottom(false);
+    };
+    async function submitAnswers() {
+      if (submitting) return;
+      clearHint();
+      const answer = collectAnswer();
+      if (answer === null) return;
+      const api = sa();
+      if (!api || typeof api.apiFetch !== "function") {
+        showHint("Connection is not ready. Reconnect and try again.");
+        return;
+      }
+      submitting = true;
+      setDisabled(true);
+      const sessionId = normalized.sessionId || (api.state && api.state.sessionId) || api.sessionId || null;
+      try {
+        const response = await window.SA.apiFetch("/api/answer", {
+          method: "POST",
+          body: JSON.stringify({ questionId: normalized.questionId, answer: answer, sessionId: sessionId })
+        });
+        if (response && response.ok) {
+          markAnswered(answer);
+          return;
+        }
+        let detail = "";
+        if (response) {
+          try {
+            const payload = await response.json();
+            detail = payload && payload.error ? String(payload.error) : "";
+          } catch (error) {
+            detail = "";
+          }
+        }
+        submitting = false;
+        setDisabled(false);
+        showHint("The server did not accept this answer.");
+        appendMessage("system", "Answer not applied (HTTP " + (response ? response.status : 0) + ")" + (detail ? ": " + detail : ""), { kind: "error" });
+      } catch (error) {
+        submitting = false;
+        setDisabled(false);
+        showHint("Answer failed. Retry once the connection recovers.");
+        appendMessage("system", "Answer failed: " + (error && error.message ? error.message : String(error)), { kind: "error" });
       }
     }
-
-    row.addEventListener("click", () => {
-      onSelectChange(item.id);
-      options.classList.add("hidden");
+    submit.addEventListener("click", () => {
+      void submitAnswers();
     });
-
-    options.appendChild(row);
-  });
-}
-
-async function changeActivePreset(selectedId) {
-  if (!selectedId) return;
-
-  const modeRadio = document.querySelector('input[name="agent-mode"]:checked');
-  const mode = modeRadio ? modeRadio.value : "single";
-
-  const configUpdate = {
-    activePresetId: {
-      [mode]: selectedId
+    for (const entry of groups) {
+      if (!entry.customInput) continue;
+      entry.customInput.addEventListener("keydown", (keyEvent) => {
+        if (keyEvent.key !== "Enter") return;
+        keyEvent.preventDefault();
+        void submitAnswers();
+      });
     }
+
+    host.appendChild(wrap);
+    scrollToBottom(false);
+    return wrap;
+  }
+
+  /* ---------------- history replay ---------------- */
+
+  function indexToolResults(messages) {
+    const results = new Map();
+    for (const message of messages) {
+      if (!message || !Array.isArray(message.toolResults)) continue;
+      for (const result of message.toolResults) {
+        if (!result || !result.toolCallId) continue;
+        results.set(String(result.toolCallId), result);
+      }
+    }
+    return results;
+  }
+
+  function buildHistoryToolRecord(call, result) {
+    const name = call && call.name ? String(call.name) : result && result.name ? String(result.name) : "tool";
+    const argsText = call && call.args !== undefined ? truncate(formatToolArgs(call.args), MAX_ARGS_CHARS) : "";
+    const record = buildToolCard(
+      name,
+      argsText,
+      summarizeToolArgs(call && call.args !== undefined ? formatToolArgs(call.args) : "")
+    );
+    if (result) {
+      applyToolResult(record, truncate(formatToolResult(result.result), MAX_RESULT_CHARS), result.isError === true);
+    } else {
+      record.card.dataset.status = "done";
+      record.statusEl.textContent = "Done";
+    }
+    return record;
+  }
+
+  // History replays finished batches collapsed: the transcript keeps the tool
+  // activity one line high until the user expands it.
+  function appendHistoryToolGroup(parent, entries) {
+    if (!Array.isArray(entries) || entries.length === 0) return null;
+    const api = toolCardModule();
+    if (!api) return null;
+    const built = api.detachedGroup();
+    for (const entry of entries) {
+      const record = buildHistoryToolRecord(entry && entry.call, entry && entry.result);
+      record.group = built.group;
+      built.group.cards.push(record);
+      built.group.body.appendChild(record.card);
+    }
+    api.updateGroup(built.group);
+    built.details.open = false;
+    built.details.dataset.state = "collapsed";
+    parent.appendChild(built.details);
+    return built.details;
+  }
+
+  function collectHistoryEntries(calls, results, resultsById, renderedCallIds) {
+    const entries = [];
+    for (const call of calls) {
+      if (!call || typeof call !== "object") continue;
+      const callId = call.id ? String(call.id) : "";
+      let match = callId ? results.find((entry) => entry && String(entry.toolCallId || "") === callId) : undefined;
+      if (!match && callId) match = resultsById.get(callId);
+      entries.push({ call: call, result: match || undefined });
+      if (callId) renderedCallIds.add(callId);
+    }
+    return entries;
+  }
+
+  function appendHistoryAgentMessage(host, text, calls, results, resultsById, renderedCallIds) {
+    const entries = collectHistoryEntries(calls, results, resultsById, renderedCallIds);
+    if (!text.trim() && entries.length === 0) return;
+    const parts = createMessage("agent");
+    messageText.set(parts.element, { raw: text, reasoning: "" });
+    if (text.trim()) {
+      const textEl = document.createElement("div");
+      textEl.className = "msg-text-block";
+      textEl.innerHTML = renderMarkdown(text);
+      parts.body.appendChild(textEl);
+    }
+    appendHistoryToolGroup(parts.body, entries);
+    host.appendChild(parts.element);
+  }
+
+  function appendHistoryToolMessage(host, text, results, resultsById, renderedCallIds) {
+    const pending = results.filter((entry) => entry && !renderedCallIds.has(String(entry.toolCallId || "")));
+    const entries = pending.map((result) => {
+      if (result.toolCallId) renderedCallIds.add(String(result.toolCallId));
+      return { call: { name: result.name }, result: result };
+    });
+    if (entries.length === 0) {
+      if (!text.trim()) return;
+      entries.push({ call: { name: "tool" }, result: { name: "tool", result: text, isError: false } });
+    }
+    const parts = createMessage("agent");
+    messageText.set(parts.element, { raw: "", reasoning: "" });
+    appendHistoryToolGroup(parts.body, entries);
+    host.appendChild(parts.element);
+  }
+
+  function replayMessages(messages, host) {
+    const resultsById = indexToolResults(messages);
+    const renderedCallIds = new Set();
+    for (const message of messages) {
+      if (!message || typeof message !== "object") continue;
+      const role = String(message.role || "");
+      const text = contentToText(message.content);
+      const calls = Array.isArray(message.toolCalls) ? message.toolCalls : [];
+      const results = Array.isArray(message.toolResults) ? message.toolResults : [];
+      if (role === "user") {
+        if (text.trim()) appendMessage("user", text);
+        continue;
+      }
+      if (role === "system") {
+        if (text.trim()) appendMessage("system", text);
+        continue;
+      }
+      if (role === "assistant") {
+        appendHistoryAgentMessage(host, text, calls, results, resultsById, renderedCallIds);
+        continue;
+      }
+      if (role === "tool") {
+        appendHistoryToolMessage(host, text, results, resultsById, renderedCallIds);
+      }
+    }
+  }
+
+  function resetStream() {
+    if (currentTurn && currentTurn.timer) clearTimeout(currentTurn.timer);
+    currentTurn = null;
+    activeToolCards = [];
+  }
+
+  async function loadHistory() {
+    const api = sa();
+    const host = chatContainer();
+    if (!host || !api || typeof api.apiFetch !== "function") return;
+    const sessionId = (api.state && api.state.sessionId) || api.sessionId || null;
+    if (!sessionId) return;
+    resetStream();
+    let response = null;
+    try {
+      response = await window.SA.apiFetch("/api/history?sessionId=" + encodeURIComponent(sessionId));
+    } catch (error) {
+      appendMessage("system", "History unavailable: " + (error && error.message ? error.message : String(error)), { kind: "error" });
+      return;
+    }
+    if (response && response.status === 403) {
+      host.replaceChildren();
+      appendMessage("system", "Chat history belongs to a different workspace. Switch workspaces to reopen it.", { kind: "error" });
+      return;
+    }
+    if (!response || !response.ok) {
+      appendMessage("system", "History request failed (HTTP " + (response ? response.status : 0) + ").", { kind: "error" });
+      return;
+    }
+    let payload = null;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      payload = null;
+    }
+    const messages = payload && Array.isArray(payload.messages) ? payload.messages : [];
+    host.replaceChildren();
+    autoScroll = true;
+    replayMessages(messages, host);
+    scrollToBottom(true);
+  }
+
+  window.SidepanelUI = {
+    appendMessage: appendMessage,
+    appendStream: appendStream,
+    finishStream: finishStream,
+    appendToolCard: appendToolCard,
+    updateToolProgress: updateToolProgress,
+    renderQuestion: renderQuestion,
+    loadHistory: loadHistory,
+    copyToClipboard: copyToClipboard
   };
-
-  try {
-    const res = await fetch(`${BASE_URL}/api/config`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(configUpdate)
-    });
-    if (res.ok) {
-      // Do NOT sync workspaces here — preset changes are unrelated to the
-      // workspace list and syncing would cause it to visually shuffle.
-      fetchServerConfig(false);
-    }
-  } catch (err) {
-    console.error("Failed to update preset:", err);
-  }
-}
-
+})();

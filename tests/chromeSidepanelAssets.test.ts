@@ -139,12 +139,14 @@ describe("local extension token bootstrap", () => {
   it("hands the core token to loopback Chrome extension origins only", () => {
     const routes = fs.readFileSync(path.join(process.cwd(), "src", "serverRoutes.ts"), "utf8");
     expect(routes).toContain('pathname === "/api/auth/extension-token"');
+    expect(routes).toContain('req.method === "POST"');
     expect(routes).toContain("isLoopback");
-    expect(routes).toContain("isExtensionOrigin");
+    expect(routes).toContain("isAllowedExtensionOrigin");
     expect(routes).toContain("ensureServerAuthToken()");
 
     const server = fs.readFileSync(path.join(process.cwd(), "src", "server.ts"), "utf8");
     expect(server).toContain("extensionTokenBootstrapRoute");
+    expect(server).toContain('req.method === "POST"');
     expect(server).toContain("!extensionTokenBootstrapRoute");
   });
 
@@ -171,6 +173,7 @@ describe("local extension token bootstrap", () => {
     const source = read("sidepanel.js");
     expect(source).toContain("async function fetchLocalCoreToken()");
     expect(source).toContain("/api/auth/extension-token");
+    expect(source).toContain('requestExtensionToken("POST")');
     expect(source).toContain("async function refreshLocalToken()");
     // Discovery must run on every 401, not only when no token is stored: a new
     // core generation rotates the token.
