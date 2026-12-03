@@ -23,6 +23,7 @@ import {
   isToolCallWithinYoloScope,
 } from "../src/core/permissions.js";
 import { yoloCommand } from "../src/core/commands/coreCommands.js";
+import { getRootConfigDir } from "../src/core/config/paths.js";
 
 describe("Scoped YOLO Mode – Core Scope & Boundary Detection", () => {
   const isWin = process.platform === "win32";
@@ -140,16 +141,21 @@ describe("Scoped YOLO Mode – Tool Call Inspection", () => {
     expect(isToolCallWithinYoloScope(outToolCall, fakeWs)).toBe(false);
   });
 
-  it("strictly blocks any tool call targeting model-config.json", () => {
-    const modelCfgCall = {
-      name: "write_to_file",
-      args: {
-        filePath: path.join(fakeWs, "model-config.json"),
-        content: "{}",
-      },
-    };
-    // Even if path is inside fakeWs, model-config.json is strictly forbidden from YOLO auto-approval
-    expect(isToolCallWithinYoloScope(modelCfgCall, fakeWs)).toBe(false);
+  it("strictly blocks any tool call targeting the protected config state", () => {
+    // Only the config-state root is protected (provider credentials + the YOLO
+    // state file itself); a workspace file that happens to be named
+    // model-config.json is ordinary project content.
+    const configDir = getRootConfigDir();
+    for (const protectedName of ["model-config.json", "yolo-mode.json"]) {
+      const call = {
+        name: "write_to_file",
+        args: {
+          filePath: path.join(configDir, protectedName),
+          content: "{}",
+        },
+      };
+      expect(isToolCallWithinYoloScope(call, fakeWs)).toBe(false);
+    }
   });
 
   it("approves safe shell commands in workspace", () => {

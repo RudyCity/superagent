@@ -7,7 +7,7 @@ import os from "os";
 const tempHome = path.join(process.cwd(), "tests", "temp-home-agent");
 vi.spyOn(os, "homedir").mockReturnValue(tempHome);
 
-import { Agent } from "../src/core/agent.js";
+import { Agent, DEFAULT_GOAL_MAX_ITERATIONS } from "../src/core/agent.js";
 import type { AgentEvent } from "../src/core/agent.js";
 import { savePreset, setActivePresetId, clearModelConfigCache, getConfig, getGlobalConfigDir, clearSessionActivePreset } from "../src/core/config.js";
 import { getModelConfigPath, ensureGlobalConfigDir } from "../src/core/config/paths.js";
@@ -83,10 +83,11 @@ describe("Agent – goal mode properties", () => {
     expect(agent.goalMode).toBeNull();
   });
 
-  it("goalMaxIterations defaults to 1000", () => {
+  it("goalMaxIterations defaults to unlimited", () => {
     const { onEvent, onPermission, onQuestion } = makeHandlers();
     const agent = new Agent(onEvent, onPermission, onQuestion);
-    expect(agent.goalMaxIterations).toBe(1000);
+    expect(agent.goalMaxIterations).toBe(DEFAULT_GOAL_MAX_ITERATIONS);
+    expect(agent.goalMaxIterations).toBe(Number.POSITIVE_INFINITY);
   });
 
   it("goalMode can be set and read back", () => {
@@ -510,7 +511,7 @@ describe("Agent – goal lifecycle", () => {
     const agent = new Agent(event => {
       if (event.type === "goal_done") {
         expect(agent.goalMode).toBeNull();
-        expect(agent.goalMaxIterations).toBe(1000);
+        expect(agent.goalMaxIterations).toBe(DEFAULT_GOAL_MAX_ITERATIONS);
         events.push(event);
       }
     }, onPermission, vi.fn().mockResolvedValue("No, stop"));
@@ -541,7 +542,7 @@ describe("Agent – goal lifecycle", () => {
     const agent = new Agent(event => {
       if (event.type === "goal_done") {
         expect(agent.goalMode).toBeNull();
-        expect(agent.goalMaxIterations).toBe(1000);
+        expect(agent.goalMaxIterations).toBe(DEFAULT_GOAL_MAX_ITERATIONS);
         events.push(event);
       }
     }, onPermission, onQuestion);
@@ -594,7 +595,7 @@ describe("Agent – goal lifecycle", () => {
     const agent = new Agent(event => {
       if (event.type === "goal_done") {
         expect(agent.goalMode).toBeNull();
-        expect(agent.goalMaxIterations).toBe(1000);
+        expect(agent.goalMaxIterations).toBe(DEFAULT_GOAL_MAX_ITERATIONS);
         events.push(event);
       }
     }, onPermission, onQuestion);
@@ -622,7 +623,7 @@ describe("Agent – goal lifecycle", () => {
     const agent = new Agent(event => {
       if (event.type === "goal_done") {
         expect(agent.goalMode).toBeNull();
-        expect(agent.goalMaxIterations).toBe(1000);
+        expect(agent.goalMaxIterations).toBe(DEFAULT_GOAL_MAX_ITERATIONS);
         events.push(event);
       }
     }, onPermission, onQuestion);

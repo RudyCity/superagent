@@ -51,10 +51,10 @@ describe("MCP Client Integration", () => {
 
   beforeEach(() => {
     clearModelConfigCache();
-    const configPath = path.join(tempConfigDir, "model-config.json");
-    if (fs.existsSync(configPath)) {
-      fs.unlinkSync(configPath);
-    }
+    // Start every test from an empty profile: leaving model-config.json.bak in
+    // place lets config recovery resurrect the previous test's MCP servers.
+    fs.rmSync(tempConfigDir, { recursive: true, force: true });
+    fs.mkdirSync(tempConfigDir, { recursive: true });
   });
 
   it("should configure and initialize MCP servers", async () => {

@@ -82,3 +82,6 @@ native/desktop-live-windows-input/*.sha256
 .superagent-vision-venv/
 .hf-cache/
 
+
+# DSH harness scratch directory
+.dsh-tmp/
