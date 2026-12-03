@@ -28,7 +28,7 @@ export const readDocumentTool: Tool = {
   },
   async execute(args, cwd, signal) {
     const rawPath = args.filePath as string;
-    const resolvedPath = resolveFilePathFromArgs(args as Record<string, unknown>, cwd);
+    const resolvedPath = resolveFilePathFromArgs(args as Record<string, unknown>, cwd, { allowRegisteredSkillPaths: true });
 
     if (!resolvedPath) {
       return `Error: Invalid or missing filePath parameter`;

@@ -16,7 +16,9 @@ import { SUBAGENT_SYSTEM_PROMPTS } from "../src/core/prompts.js";
 // base: raised for the shared VISION_MODEL_OFFER rule so Chrome and CLI/T-Line
 // clients offer the one-time UI-DETR-1 download instead of failing silently,
 // plus the per-task ENGINE_PER_TASK choice (dom default, ui-detr only for canvas).
-const baselines = { base: 16400, researcher: 6700, coder: 14400 };
+// researcher/coder: raised because SKILL_CHECK now names the get_skills ->
+// use_skill path and warns that a cross-checkout SKILL.md path is rejected.
+const baselines = { base: 16400, researcher: 6850, coder: 14650 };
 const prompts = {
   base: getSystemPrompt(),
   researcher: SUBAGENT_SYSTEM_PROMPTS.researcher,

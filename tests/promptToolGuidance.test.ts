@@ -84,7 +84,8 @@ describe("prompt and command guidance", () => {
       fs.readFileSync(path.resolve(process.cwd(), "src/core/promptRules.ts"), "utf-8"),
     ].join("\n");
 
-    expect(prompts).toContain("Debugging tasks MUST view .agents/skills/non-linear-debugging/SKILL.md first");
+    expect(prompts).toContain('get_skills("debugging")');
+    expect(prompts).toContain('use_skill("non-linear-debugging")');
   });
 
   it("enforces command logging, truncation, and daemon safety guidance in prompts", () => {

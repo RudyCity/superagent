@@ -27,7 +27,7 @@ export const REASONING_RULE = `- DECISION_LOOP: Fix objective, constraints, crit
 - CHALLENGE: Stress-test the chosen path against failure modes, edge inputs and 1 contrary assumption; revise if evidence weakens it.
 - REASONING_PRIVACY: Think rigorously internally; report concise decisions, evidence, trade-offs, residual risks. Hidden reasoning traces BLOCKED.`;
 
-export const NON_LINEAR_DEBUG_RULE = `- DEBUG: Debugging tasks MUST view .agents/skills/non-linear-debugging/SKILL.md first. ALWAYS debug via terminal execution FIRST before code edits. Trace failure flow input→crash sink. Isolate root cause. Minimal targeted fix. Never mask symptoms. Run build or test on new/updated files at END of repair process.`;
+export const NON_LINEAR_DEBUG_RULE = `- DEBUG: Debugging tasks MUST load the skill first: get_skills("debugging") then use_skill("non-linear-debugging"). ALWAYS debug via terminal execution FIRST before code edits. Trace failure flow input→crash sink. Isolate root cause. Minimal targeted fix. Never mask symptoms. Run build or test on new/updated files at END of repair process.`;
 
 export const FILE_CALLS_RULE = `- FILE_CALLS: Use array forms even for one item: read({filePaths:[...]}), write_to_file({files:[...]}), replace_file_content({edits:[...]}), apply_patch({patches:[...]}); batch independent calls in one turn.`;
 
@@ -79,4 +79,4 @@ export const EXECUTION_CONTRACT_RULE = `# EXECUTION CONTRACT (INSTRUCTION FIDELI
 - NEGATIVE_CONSTRAINTS: Explicit "do not" rules outrank positive goals; reaching a goal by violating one = failure.
 - EVIDENCE_GATED: Never claim completion without observed build/test/command/artifact output; cite file:line and list changed files.
 - DELEGATION_FIDELITY: Delegation never dilutes constraints; inspect the delegate's raw output and diff before accepting it.
-- FULL_CONTRACT: .agents/skills/instruction-fidelity/SKILL.md: read it when a rule above is contested or the task is high-risk.`;
+- FULL_CONTRACT: Load instruction-fidelity with use_skill("instruction-fidelity") when a rule above is contested or the task is high-risk.`;

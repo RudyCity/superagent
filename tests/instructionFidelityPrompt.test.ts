@@ -33,7 +33,7 @@ describe("instruction-fidelity execution contract", () => {
   });
 
   it("references the full contract and keeps the gate scoped to risky or ambiguous work", () => {
-    expect(prompt).toContain(".agents/skills/instruction-fidelity/SKILL.md");
+    expect(prompt).toContain('use_skill("instruction-fidelity")');
     expect(prompt).toContain("Explicit low-risk requests proceed directly");
     // A blanket stop on every turn would deadlock daemon, gateway and T-Line flows.
     expect(prompt).not.toContain("on every prompt");

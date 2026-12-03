@@ -56,7 +56,7 @@ const FILE_EDIT_SAFETY_RULE = `- EDIT_SAFETY: Read target pre-edit. Verify oldSt
 
 const SHARED_MEMORY_RULE = `- SHARED_MEMORY: scope="project" for workspace/arch facts; scope="global" for user prefs.`;
 
-const MANDATORY_HALLMARK_RULE = `- HALLMARK: UI/layout/web tasks MUST view .agents/skills/hallmark/SKILL.md first.`;
+const MANDATORY_HALLMARK_RULE = `- HALLMARK: UI/layout/web tasks MUST load the skill first: get_skills("ui design hallmark") then use_skill("hallmark").`;
 
 const CONTEXT_ANCHOR_RULE = `- CONTEXT_ANCHOR: Verify pre-action primary goal alignment + workspace limits.`;
 
@@ -95,7 +95,7 @@ const CLI_BRIDGE_RULE = `- CLI_BRIDGE: Delegate tasks to external AI CLI assista
 
 // ─── Shared Subagent Blocks ───────────────────────────────────
 
-const SKILL_CHECK_RULE = `- SKILL_CHECK: get_skills(query). If found: use_skill(name).`;
+const SKILL_CHECK_RULE = `- SKILL_CHECK: Before non-trivial work call get_skills("<task + stack keywords>"). If found: use_skill(name) and follow it. Load skills through these tools only; reading another checkout's SKILL.md by absolute path is boundary-rejected.`;
 
 const DECISION_GATE = `# LOGIC GATES
 if unresolved_material_ambiguity_after_available_evidence:
@@ -147,7 +147,7 @@ ${REASONING_RULE}
 ${PROTECT_PROCESS_RULE}
 ${READ_ONLY_GATEWAY_RULES}
 - RESEARCH: Use available read/search/grep/ripgrep and web research tools. Browser control belongs to chrome-agent; report browser verification needs to parent.
-- DEBUG: Read .agents/skills/non-linear-debugging/SKILL.md first for debugging research. Trace existing evidence; ask parent for runtime verification. Do not execute commands, write scratch files, or transfer files.
+- DEBUG: Load the skill first: get_skills("debugging") then use_skill("non-linear-debugging"). Trace existing evidence; ask parent for runtime verification. Do not execute commands, write scratch files, or transfer files.
 - BATCH_OPS: Batch independent reads/searches with supported bulk parameters.
 ${FAST_ANALYSIS_RULE}
 ${SKILL_CHECK_RULE}

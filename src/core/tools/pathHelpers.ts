@@ -1,6 +1,7 @@
 import path from "path";
 import os from "os";
 import { getRootConfigDir } from "../config/paths.js";
+import { getInstalledSkills } from "../config/skills.js";
 import { workspaceMode } from "../ssh/workspaceMode.js";
 import { workspaceChainManager } from "../workspace/WorkspaceChainManager.js";
 
@@ -93,6 +94,26 @@ function tryResolveSshPath(raw: string, cwd: string): string | null {
 }
 
 /**
+ * Read-only tools may opt into the skill registry roots: use_skill reads a
+ * registered SKILL.md without a boundary check, so `read` must resolve the same
+ * files even when the registry points at another checkout. Write tools never
+ * pass this flag, keeping the write boundary unchanged.
+ */
+export interface ResolveFilePathOptions {
+  allowRegisteredSkillPaths?: boolean;
+}
+
+function registeredSkillRoots(): string[] {
+  try {
+    return getInstalledSkills()
+      .map((skill) => path.dirname(skill.path))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Resolve the file path from tool args, accepting common LLM aliases:
  *   filePath, file_path, TargetFile, path (for file-targeting tools)
  * Returns the resolved absolute path, or undefined if no valid path was provided.
@@ -103,7 +124,11 @@ function tryResolveSshPath(raw: string, cwd: string): string | null {
  * the SSH path resolution is performed inline; otherwise, local resolution
  * proceeds normally.
  */
-export function resolveFilePathFromArgs(args: Record<string, unknown>, cwd: string): string | undefined {
+export function resolveFilePathFromArgs(
+  args: Record<string, unknown>,
+  cwd: string,
+  options: ResolveFilePathOptions = {},
+): string | undefined {
   const raw = (args.filePath ?? args.file_path ?? args.path ?? args.TargetFile ?? args.targetFile ?? args.target_file ?? args.file) as string | undefined;
   if (!raw || typeof raw !== "string" || raw.trim() === "") return undefined;
 
@@ -137,6 +162,11 @@ export function resolveFilePathFromArgs(args: Record<string, unknown>, cwd: stri
       }
     }
   } catch {}
+  if (options.allowRegisteredSkillPaths) {
+    for (const skillRoot of registeredSkillRoots()) {
+      allowedRoots.push(clean(normalizePath(path.resolve(skillRoot))));
+    }
+  }
   const isAllowed = allowedRoots.some(root => resolved === root || resolved.startsWith(root + "/")) || resolved.endsWith("_walkthrough.md");
   if (!isAllowed) {
     throw new Error('Path "' + raw + '" violates workspace boundary. Operations must remain within "' + workspaceRoot + '". To read external files, ask for user permission via ask_question or copy the file into the workspace directory.');

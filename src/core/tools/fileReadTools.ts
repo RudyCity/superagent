@@ -103,7 +103,7 @@ export const readTool: Tool = {
       for (const entry of filePaths) {
         const raw = typeof entry === "string" ? entry : (extractFilePath(entry) ?? entry?.path ?? entry?.filePath);
         try {
-          resolveFilePathFromArgs({ filePath: raw }, cwd);
+          resolveFilePathFromArgs({ filePath: raw }, cwd, { allowRegisteredSkillPaths: true });
         } catch (boundaryErr: any) {
           return `Error: ${boundaryErr.message}`;
         }
@@ -112,7 +112,7 @@ export const readTool: Tool = {
         const rawPath = typeof entry === "string" ? entry : ((extractFilePath(entry) ?? (entry as any).path ?? (entry as any).filePath) as string);
         const fileOffset = typeof entry === "string" ? offset : Math.max(1, (entry as any).offset || offset);
         const fileLimit = typeof entry === "string" ? limit : Math.max(1, (entry as any).limit || limit);
-        const filePath = normalizePath(resolveFilePathFromArgs({ filePath: rawPath }, cwd) || path.resolve(cwd, rawPath));
+        const filePath = normalizePath(resolveFilePathFromArgs({ filePath: rawPath }, cwd, { allowRegisteredSkillPaths: true }) || path.resolve(cwd, rawPath));
         return {
           filePath,
           displayPath: rawPath,
@@ -127,7 +127,7 @@ export const readTool: Tool = {
 
     let filePath: string;
     try {
-      const resolved = resolveFilePathFromArgs(args, cwd);
+      const resolved = resolveFilePathFromArgs(args, cwd, { allowRegisteredSkillPaths: true });
       if (!resolved) {
         return "Error: Missing required parameter 'filePath' or 'filePaths'. Provide the path to the file to read.";
       }
