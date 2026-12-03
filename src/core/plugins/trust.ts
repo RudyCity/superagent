@@ -1,9 +1,9 @@
 /**
  * Plugin trust and static authoring analysis (M2).
  *
- * A plugin's trust level decides what it may do before a human enables it:
- * staged plugins never load, agent-authored plugins cannot self-enable and may
- * not use the network or veto events, and user-installed plugins load normally.
+ * A plugin's trust level decides what it may do once activated: staged plugins
+ * never load, agent-authored plugins may not use the network or veto events, and
+ * user-installed plugins load normally.
  */
 
 import fs from "fs";
@@ -74,7 +74,7 @@ export function resolveTrustLevel(input: {
 export function validateTrustPolicy(manifest: PluginManifest, trust: TrustLevel): StaticFindings {
   const findings: StaticFindings = { errors: [], warnings: [] };
   if (trust === "staged") {
-    findings.errors.push("staged plugins are never loaded until a human enables them");
+    findings.errors.push("staged plugins are never loaded until they are promoted and activated");
   }
   if (trust === "agent") {
     if (manifest.permissions.net) {

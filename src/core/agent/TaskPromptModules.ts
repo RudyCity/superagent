@@ -30,12 +30,32 @@ export const MEDIA_TASK_GUIDANCE = `# LOCAL MEDIA WORKFLOW (only when relevant)
 - DOCUMENT CAVEATS: PDF/Office/CSV conversion may lose editable elements, formulas, fonts, charts or layout. Explain visual-fidelity versus editability tradeoffs, particularly PDF to Word/Excel/PPT, and verify content as well as format.
 - SAFETY AND EVIDENCE: Validate file paths and permissions; create-only output (no source or existing-file overwrite), obtain required approval and avoid unrequested cloud uploads. Inspect real outputs and tool errors, verify path/format/size/hash before claiming completion; never fabricate a run, hash, backend or file.`;
 
+export const PLUGIN_AUTHORING_GUIDANCE = `# PLUGIN AUTHORING (SuperAgent plugins under plugins/ only; only when relevant)
+- SKILL: Load the 'plugin-authoring' skill first (use_skill('plugin-authoring') or read .agents/skills/plugin-authoring/SKILL.md) before writing a manifest or entrypoint. The skill and the authoring tools are the source of truth; do not invent schema fields.
+- CREATE: Discover the authoring tools first with describe_tool(names:['plugin_scaffold','plugin_validate','plugin_test','plugin_diff','plugin_enable']) when they are not yet exposed, then call plugin_scaffold({id, description, kinds}) instead of hand-writing plugin.json or creating plugins/<id>/ directly. It stages the plugin at plugins/.staging/<id>/ so work is reviewable. kinds: tool|command|event|prompt|skill (default tool).
+- VERIFY: plugin_validate({id}) checks manifest schema, contribution conflicts, permissions and static entrypoint findings; plugin_test({id, contribution, payload}) dry-runs one contribution in a restricted subprocess; plugin_diff({id}) contrasts declared permissions with detected fs/net/exec needs. Fix every reported error, then re-run validate.
+- ACTIVATE: After validate returns ok and the dry run passes, call plugin_enable({id}). It promotes plugins/.staging/<id>/ to plugins/<id>/, persists activation for this project, and hot-reloads so the contributed tools are callable in the same session (describe_tool first if the schema is not exposed). This is the default completion for "make a plugin and use it"; leave the plugin staged only when the user asked for review-first or validation failed.
+- MANIFEST V2: $schema 'superagent.plugin/2'; id slug ^[a-z0-9][a-z0-9-]{1,48}$; kind lists exactly the contributed groups; tier is primary by default (subagent/both only when the user asked for subagent exposure); risk read|write|exec must declare the highest class touched; tool names must be unique across plugins; engine.superagent must satisfy the running version.
+- SAFETY: Agent-authored plugins are 'agent' trust: no network, no veto-capable events, and activation stays per project. Never bypass validation, fabricate a passing test, or claim a tool is live before plugin_enable reports ok. Activation is reversible with /plugin disable <id>; report trust and permissions after enabling.
+- REPORT: Return the plugin dir, validation/test evidence, activation result (active, trust, tools), declared permissions, and the disable command. If activation was refused, report the exact errors instead of retrying blindly.`;
+
 const IMAGE_MEDIA_SOURCE = /(?:\b(?:images?|pictures?|photos?|screenshots?|gambar|foto|citra|jpe?g|png|webp|avif|heic|bmp|tiff?|svg)\b|\.(?:jpe?g|png|webp|avif|heic|bmp|tiff?|svg)\b)/i;
 const IMAGE_MEDIA_ACTION = /\b(?:compress(?:ion|ing)?|kompres(?:i|kan)?|per(?:ke)?cil|resize|ubah\s+ukuran|crop(?:ping)?|pangkas|potong|rotate|rotasi|putar|watermark|tanda\s+air|remove|hapus(?:kan)?|hilangkan|background|latar|upscal(?:e|ing)|perbesar\s+resolusi|transparen(?:t|si)|convert(?:ing|sion)?|konversi|ubah(?:kan)?\s+format|export|ekspor|jadikan)\b/i;
 const DOCUMENT_MEDIA_SOURCE = /\b(?:pdf|docx?|xlsx?|pptx?|csv|word|excel|powerpoint)\b|\.(?:pdf|docx?|xlsx?|pptx?|csv)\b/i;
 const DOCUMENT_MEDIA_ACTION = /\b(?:convert(?:ing|sion)?|konversi|ubah(?:kan)?|jadikan|export|ekspor|compress(?:ion|ing)?|kompres(?:i|kan)?)\b/i;
 const MEDIA_FORMAT_DIRECTION = /\b(?:pdf|docx?|xlsx?|pptx?|csv|word|excel|powerpoint|jpe?g|png|webp|gambar|image)\s+(?:ke|to|menjadi|into)\s+(?:pdf|docx?|xlsx?|pptx?|csv|word|excel|powerpoint|jpe?g|png|webp|gambar|image)\b/i;
 const STANDALONE_MEDIA_ACTION = /\b(?:remove\s+(?:the\s+)?background|background\s+removal|hapus(?:kan)?\s+latar(?:\s+belakang)?|hilangkan\s+latar(?:\s+belakang)?|upscal(?:e|ing)\s+ai|ai\s+upscal(?:e|ing))\b/i;
+
+const PLUGIN_TERM = /\b(?:plugins?|plug-ins?|hook\s+plugins?)\b/i;
+const PLUGIN_CREATE_ACTION = /\b(?:buat(?:kan)?|bikin(?:kan)?|create|make|build|scaffold|init(?:ialize)?|tambah(?:kan)?|add|generate|kembangkan|develop|refactor|debug|perbaiki|fix|update|ubah)\b/i;
+const PLUGIN_INSTALL_ONLY = /^(?:(?:tolong|please|bisa|could\s+you|can\s+you)\s+)?(?:install|pasang|uninstall|hapus|remove|unpublish|delete)\b/i;
+
+function needsPluginGuidance(text: string): boolean {
+  // "Install a Slack/VS Code plugin" is consumer software management, not
+  // authoring a SuperAgent plugin. Authoring requests always pair the plugin
+  // noun with a create/change verb.
+  return PLUGIN_TERM.test(text) && PLUGIN_CREATE_ACTION.test(text) && !PLUGIN_INSTALL_ONLY.test(text.trim());
+}
 
 function needsMediaGuidance(text: string): boolean {
   return (IMAGE_MEDIA_SOURCE.test(text) && IMAGE_MEDIA_ACTION.test(text))
@@ -46,7 +66,7 @@ function needsMediaGuidance(text: string): boolean {
 
 export function taskPromptModules(
   currentUserText: string,
-  options: { continuationContext?: string; goal?: string } = {},
+  options: { continuationContext?: string; goal?: string; tier?: string } = {},
 ): string {
   const current = String(currentUserText || "").slice(0, 6000).trim();
   const continuation = /^(?:lanjut(?:kan)?|continue(?: until done)?|proceed|gas|teruskan|resume|ok(?:e)?\s+lanjut)[.!\s]*$/i.test(current);
@@ -59,5 +79,8 @@ export function taskPromptModules(
   if (/(?:\b(?:chrome|browser|cdp|delegate|chatgpt|selenium|playwright|puppeteer)\b|\b(?:webpage|website|situs|halaman\s+web|tab\s+chrome|browser\s+automation|reasoning\s+effort|thinking\s+effort|model\s+picker)\b|https?:\/\/)/i.test(relevant))
     modules.push(BROWSER_TASK_GUIDANCE);
   if (needsMediaGuidance(relevant)) modules.push(MEDIA_TASK_GUIDANCE);
+  // Authoring tools are primary-agent-only; a subagent must report plugin work
+  // to its parent instead of attempting a tool it cannot call.
+  if (options.tier !== "subagent" && needsPluginGuidance(relevant)) modules.push(PLUGIN_AUTHORING_GUIDANCE);
   return modules.join("\n\n");
 }

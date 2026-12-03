@@ -606,6 +606,7 @@ Baseline prompt snapshot: capture from the current build **before** M0 (store un
 | M2 hygiene | `dispose()` + stable reload stats, v2 env scrubbing via `extendEnv:false` and `permissions.env.read`, `options.restrictEnv` | env-scrub and reload-stability cases |
 | M3 migration | `src/core/plugins/migrate.ts` + `/plugin migrate <id\|--all>` with `hook.json.bak`; reference `wp` plugin migrated and still exposes `wp` | `tests/plugins/migrate.test.ts` (4), live probe |
 | M3 docs/release | `docs/guides/plugins.md`, wiki §14 + `wiki:sync` + `wiki:validate`, `CHANGELOG` 1.15.0, version bump | wiki validate: 33 links, 100% healthy |
+| M2 amendment (2026-12-03) | `plugin_enable` authoring tool: validation-gated promote + per-project activation + hot reload, so the agent can activate a plugin it just authored (the previous human-only gate is relaxed by operator request). `PluginManifest.author` is normalized so `author:"agent"` trust survives promotion; agent trust still forbids network and veto events. | `tests/plugins/authoring.test.ts` (9), live scaffold→enable→tool-call probe |
 
 **Known limits (unchanged by design):** in-process handlers stay deferred to ≥1.17; plugin
 secrets remain non-secret config until M2+ keystore work; there is no marketplace.

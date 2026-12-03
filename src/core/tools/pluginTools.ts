@@ -1,9 +1,9 @@
 /**
  * Plugin authoring tools (M1).
  *
- * These tools let the primary agent scaffold, lint, dry-run and diff a plugin
- * without enabling it. Nothing here activates a contribution: a scaffolded
- * plugin stays in `plugins/.staging/` until a human enables it.
+ * Scaffold, lint, dry-run and diff a plugin without activating it; `plugin_enable`
+ * is the only tool that promotes and activates, and it enforces the validation
+ * gate first. Every scaffold still starts staged under `plugins/.staging/`.
  */
 
 import fs from "fs";
@@ -11,7 +11,15 @@ import os from "os";
 import path from "path";
 import type { Tool } from "./types.js";
 import { executeHookCommand } from "../plugins/runtime.js";
-import { analyzePluginEntry, readPluginEntry } from "../plugins/trust.js";
+import { pluginHost } from "../plugins/host.js";
+import { promoteStagedPlugin, setPluginActive } from "../plugins/lifecycle.js";
+import {
+  analyzePluginEntry,
+  readPluginEntry,
+  resolveTrustLevel,
+  summarizePermissions,
+  validateTrustPolicy,
+} from "../plugins/trust.js";
 import {
   PLUGIN_SCHEMA_V2,
   readPluginManifest,
@@ -128,7 +136,7 @@ process.stdin.on("end", () => {
   const files: Record<string, string> = {
     "plugin.json": `${JSON.stringify(manifest, null, 2)}\n`,
     "index.js": indexJs,
-    "README.md": `# ${id}\n\n${description}\n\n## Usage\n\n- Validate: \`/plugin validate ${id}\`\n- Dry run: \`/plugin test ${id}\`\n- Enable after review: \`/plugin enable ${id}\`\n`,
+    "README.md": `# ${id}\n\n${description}\n\n## Usage\n\n- Validate: \`plugin_validate({id:'${id}'})\`\n- Dry run: \`plugin_test({id:'${id}'})\`\n- Activate: \`plugin_enable({id:'${id}'})\`\n- Manual toggle: \`/plugin enable ${id}\` / \`/plugin disable ${id}\`\n`,
     "CHANGELOG.md": `# Changelog\n\n## [0.1.0] - ${new Date().toISOString().split("T")[0]}\n\n### Added\n- Initial scaffold.\n`,
     "test/fixtures/default.json": `${JSON.stringify({ args: {} }, null, 2)}\n`,
   };
@@ -188,7 +196,7 @@ function scaffoldTool(): Tool {
           dir: path.relative(process.cwd(), dir).replace(/\\/g, "/"),
           staged: true,
           files: Object.keys(files),
-          next: [`plugin_validate({id:'${id}'})`, `plugin_test({id:'${id}'})`, "plugin_enable requires human approval"],
+          next: [`plugin_validate({id:'${id}'})`, `plugin_test({id:'${id}'})`, `plugin_enable({id:'${id}'})`],
         },
         null,
         2,
@@ -370,14 +378,112 @@ function diffTool(): Tool {
   };
 }
 
+function enableTool(): Tool {
+  return {
+    name: "plugin_enable",
+    description:
+      "Validate, promote and activate a staged plugin for this project, then hot-reload the runtime so its tools become callable in this session. Refuses plugins with validation errors.",
+    parameters: {
+      type: "object",
+      properties: { id: { type: "string", description: "Plugin id (folder name)." } },
+      required: ["id"],
+    },
+    async execute(args: Record<string, unknown>) {
+      const resolved = resolvePlugin(String(args.id || ""));
+      if (!resolved) return JSON.stringify({ ok: false, error: "plugin not found" });
+
+      const { manifest, issues } = resolved;
+      const staticFindings = analyzePluginEntry(manifest);
+      const expectedTrust = resolveTrustLevel({ staged: false, scope: "project", manifest });
+      const errors = [
+        ...issues.filter((issue) => issue.severity === "error").map((issue) => `${issue.code}: ${issue.message}`),
+        ...staticFindings.errors,
+        ...validateTrustPolicy(manifest, expectedTrust).errors,
+      ];
+      if (errors.length > 0) {
+        return JSON.stringify(
+          {
+            ok: false,
+            error: "plugin has validation errors; fix them before activation",
+            id: manifest.id,
+            errors,
+          },
+          null,
+          2,
+        );
+      }
+
+      const alreadyActive = !resolved.staged
+        && pluginHost.getStatuses().some((status) => (status.id === manifest.id || status.dirName === manifest.id) && status.active);
+
+      let promotedDir = path.relative(process.cwd(), resolved.dir).replace(/\\/g, "/");
+      if (resolved.staged) {
+        const promoted = promoteStagedPlugin(manifest.id);
+        if (!promoted.ok) return JSON.stringify({ ok: false, error: promoted.error || "promotion failed" }, null, 2);
+        promotedDir = promoted.dir || `plugins/${manifest.id}`;
+      }
+
+      const activation = alreadyActive
+        ? { active: [manifest.id], changed: false }
+        : setPluginActive(process.cwd(), manifest.id, true);
+
+      let reloaded = true;
+      let reloadError: string | undefined;
+      try {
+        const { refreshDynamicHooks } = await import("./index.js");
+        refreshDynamicHooks();
+      } catch (error: any) {
+        reloaded = false;
+        reloadError = error?.message || String(error);
+      }
+
+      const status = pluginHost
+        .getStatuses()
+        .find((entry) => entry.id === manifest.id || entry.dirName === manifest.id);
+      const tools = pluginHost
+        .getToolEntries()
+        .filter((entry) => entry.pluginId === manifest.id)
+        .map((entry) => entry.tool.name);
+
+      return JSON.stringify(
+        {
+          ok: reloaded,
+          id: manifest.id,
+          dir: promotedDir,
+          promoted: resolved.staged,
+          alreadyActive,
+          active: status?.active ?? activation.active.includes(manifest.id),
+          trust: status?.trust ?? expectedTrust,
+          permissions: summarizePermissions(manifest),
+          tools,
+          reloaded,
+          reloadError,
+          next: tools.length
+            ? [
+                `describe_tool(names:${JSON.stringify(tools)}) if the schema is not exposed yet`,
+                `call ${tools[0]}`,
+                `/plugin logs ${manifest.id} for first-run output`,
+              ]
+            : ["/plugin info " + manifest.id],
+          note: "Activation is per project and reversible with /plugin disable <id>.",
+        },
+        null,
+        2,
+      );
+    },
+  };
+}
+
 export const pluginScaffoldTool = scaffoldTool();
 export const pluginValidateTool = validateTool();
 export const pluginTestTool = testTool();
 export const pluginDiffTool = diffTool();
+export const pluginEnableTool = enableTool();
 
 export const pluginAuthoringTools: Tool[] = [
   pluginScaffoldTool,
   pluginValidateTool,
   pluginTestTool,
   pluginDiffTool,
+  pluginEnableTool,
 ];

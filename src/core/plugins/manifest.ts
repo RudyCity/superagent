@@ -97,6 +97,8 @@ export interface PluginManifest {
   name: string;
   version: string;
   description: string;
+  /** Provenance used by trust resolution: "agent" marks agent-authored code. */
+  author?: string;
   schema: string;
   legacy: boolean;
   dirName: string;
@@ -334,6 +336,7 @@ function parseV2(
     name: asString(raw.name, asString(raw.id)).trim(),
     version: asString(raw.version, "0.0.0").trim(),
     description: asString(raw.description).trim(),
+    author: asString(raw.author) || undefined,
     schema: PLUGIN_SCHEMA_V2,
     legacy: false,
     dirName,

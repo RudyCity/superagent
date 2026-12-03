@@ -9,7 +9,7 @@ prompt-slot guidance and packaged skills. `internal-hooks/` was the prototype;
 | Root | Scope | Notes |
 |---|---|---|
 | `<project>/plugins/<id>/` | project | canonical; created by `/plugin init` or `plugin_scaffold` |
-| `<project>/plugins/.staging/<id>/` | project | staged by `plugin_scaffold`; **never loaded** until `/plugin enable` promotes it |
+| `<project>/plugins/.staging/<id>/` | project | staged by `plugin_scaffold`; **never loaded** until `plugin_enable` (or `/plugin enable`) promotes it |
 | `<project>/internal-hooks/<id>/` | project | legacy root, still read; migrate with `/plugin migrate` |
 | `~/.superagent-r/plugins/<id>/` | user-global | loaded for every project |
 
@@ -26,6 +26,22 @@ plugins/<id>/
 ├── README.md · CHANGELOG.md
 └── .git/
 ```
+
+## Agent authoring flow
+
+The primary agent creates plugins through tools; `/plugin init` remains the human path.
+
+| Tool | Purpose |
+|---|---|
+| `plugin_scaffold` | Stage `plugins/.staging/<id>/` with manifest v2, entrypoint, fixtures and docs |
+| `plugin_validate` | Manifest schema, contribution conflicts, permissions, static entrypoint checks |
+| `plugin_test` | Restricted-subprocess dry run of one contribution |
+| `plugin_diff` | Declared permissions vs detected `fs`/`net`/`exec` needs |
+| `plugin_enable` | Validate, promote to `plugins/<id>/`, activate for the project, hot-reload |
+
+`plugin_enable` runs the validation gate first and refuses plugins with errors. Activation
+is persisted per project and hot-reloads the runtime, so the contributed tools become
+callable in the same session. `/plugin disable <id>` reverses it.
 
 ## Manifest v2
 
@@ -124,12 +140,14 @@ is byte-identical to a plugin-free run.
 |---|---|---|
 | `bundled` | shipped in the package | auto-loads |
 | `user` | human install | loads when active |
-| `agent` | scaffolded by an agent (`author: "agent"`) | cannot request network, cannot register veto events (quarantined if it tries) |
-| `staged` | `plugins/.staging/` | never loads; `/plugin enable` promotes it |
+| `agent` | scaffolded by an agent (`author: "agent"`) | may activate on explicit user request; cannot request network or register veto events (quarantined if it tries) |
+| `staged` | `plugins/.staging/` | never loads; `plugin_enable` or `/plugin enable` promotes it |
 | `quarantined` | validation, engine or collision failure | never loads |
 
-Executable plugin code runs with the user's OS privileges. There is no sandbox. Review a
-plugin before enabling it; agent-authored plugins exist to be reviewed, not trusted blindly.
+Executable plugin code runs with the user's OS privileges. There is no sandbox, so
+validation is mandatory before activation. Agent-authored plugins are validated by
+`plugin_enable`, which refuses on manifest, static or trust-policy errors; activation is
+per project and reversible with `/plugin disable <id>`.
 
 For v2 manifests the child process receives a restricted environment: a small OS baseline
 plus only the variables declared in `permissions.env.read` (exact names or `PREFIX_*`).
@@ -158,16 +176,9 @@ specific tool names.
 
 ## Authoring from the agent
 
-The primary agent has four tools (never exposed to subagents):
-
-| Tool | What it does |
-|---|---|
-| `plugin_scaffold({id, description, kinds})` | creates `plugins/.staging/<id>/` with a v2 manifest, entrypoint, fixtures and docs |
-| `plugin_validate({id})` | manifest schema, contribution conflicts, trust policy, static checks (eval, child_process, network, fs writes) |
-| `plugin_test({id, payload})` | dry-runs a contribution in a restricted subprocess (sanitized env, 10 s timeout) |
-| `plugin_diff({id})` | declared permissions versus detected needs and prompt slots |
-
-Nothing here enables a plugin. A human runs `/plugin enable <id>` to promote it.
+The primary agent has five tools (never exposed to subagents). See
+[Agent authoring flow](#agent-authoring-flow) for the order; `plugin_enable` promotes and
+activates only after the validation gate passes.
 
 ## Troubleshooting
 

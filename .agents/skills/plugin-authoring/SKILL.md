@@ -111,6 +111,24 @@ One legacy manifest contributes exactly one tool plus its command/event arrays.
 - Environment: `SUPERAGENT_HOOK_DIR` (plugin folder), `SUPERAGENT_CWD`,
   `SUPERAGENT_WORKSPACE`, and `SUPERAGENT_EVENT` for event hooks.
 
+## Authoring tools (primary agent)
+
+Create plugins through the authoring tools, never by hand-writing a folder into
+`plugins/<id>/`:
+
+| Tool | Purpose |
+|---|---|
+| `plugin_scaffold` | Stage a plugin at `plugins/.staging/<id>/` with manifest v2, entrypoint, fixtures and docs |
+| `plugin_validate` | Manifest schema, contribution conflicts, permission declarations, static entrypoint checks |
+| `plugin_test` | Dry-run one contribution in a restricted subprocess (sanitized env, 10s cap) |
+| `plugin_diff` | Declared permissions vs detected `fs`/`net`/`exec` needs and prompt slots |
+| `plugin_enable` | Validate, promote staging to `plugins/<id>/`, activate for this project and hot-reload so the new tools are callable |
+
+Order: `plugin_scaffold` → `plugin_validate` → `plugin_test` → `plugin_diff` →
+`plugin_enable` → use the contributed tool (discover its schema first). Activation is
+reversible with `/plugin disable <id>`; when validation fails, fix the plugin instead of
+retrying activation.
+
 ## Commands
 
 | Command | Purpose |
@@ -138,4 +156,6 @@ is active. `/plugin enable|disable` updates that list and hot-reloads the runtim
   read them from the environment at runtime.
 - A plugin that fails validation is quarantined, not silently skipped. Check
   `/plugin list` and `/plugin info <id>`.
-- An agent-authored plugin must be reviewed by the user before it is enabled.
+- Agent-authored plugins (`author: "agent"`) still cannot request network access or
+  veto-capable events after activation. Activation is per project and reversible with
+  `/plugin disable <id>`.

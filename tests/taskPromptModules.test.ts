@@ -9,7 +9,7 @@ import {
   SUBAGENT_SYSTEM_PROMPTS,
 } from "../src/core/prompts.js";
 import {
-  BROWSER_TRANSPORT_RULE, BROWSER_TASK_GUIDANCE, PDF_TASK_GUIDANCE, taskPromptModules,
+  BROWSER_TRANSPORT_RULE, BROWSER_TASK_GUIDANCE, PDF_TASK_GUIDANCE, PLUGIN_AUTHORING_GUIDANCE, taskPromptModules,
 } from "../src/core/agent/TaskPromptModules.js";
 
 describe("context-sensitive SuperAgent prompt optimization", () => {
@@ -65,6 +65,35 @@ describe("context-sensitive SuperAgent prompt optimization", () => {
       continuationContext: "Cek PDF sebelumnya",
     })).toBe("");
     expect(taskPromptModules("lanjut", { goal: "Audit Chrome CDP" })).toContain(BROWSER_TASK_GUIDANCE);
+  });
+
+  it("loads plugin authoring guidance only for plugin creation requests", () => {
+    // Indonesian and English creation requests both route to the authoring module.
+    expect(taskPromptModules("tolong buatkan plugin buat deploy wp-cli")).toContain(PLUGIN_AUTHORING_GUIDANCE);
+    expect(taskPromptModules("buat plugin baru dengan command /sync")).toContain(PLUGIN_AUTHORING_GUIDANCE);
+    expect(taskPromptModules("create a SuperAgent plugin that adds a lint tool")).toContain(PLUGIN_AUTHORING_GUIDANCE);
+    expect(taskPromptModules("make a new plugin with prompt guidance")).toContain(PLUGIN_AUTHORING_GUIDANCE);
+    expect(taskPromptModules("lanjut", { continuationContext: "bikin plugin notifikasi" }))
+      .toContain(PLUGIN_AUTHORING_GUIDANCE);
+    // Authoring tools are primary-only; subagents must not be told to call them.
+    expect(taskPromptModules("buatkan plugin", { tier: "subagent" })).not.toContain(PLUGIN_AUTHORING_GUIDANCE);
+
+    // The guidance must push the staged authoring flow, then direct activation.
+    expect(PLUGIN_AUTHORING_GUIDANCE).toContain("plugin_scaffold");
+    expect(PLUGIN_AUTHORING_GUIDANCE).toContain("plugins/.staging/");
+    expect(PLUGIN_AUTHORING_GUIDANCE).toContain("plugin_validate");
+    expect(PLUGIN_AUTHORING_GUIDANCE).toContain("plugin_test");
+    expect(PLUGIN_AUTHORING_GUIDANCE).toContain("plugin_diff");
+    expect(PLUGIN_AUTHORING_GUIDANCE).toContain("plugin_enable");
+    expect(PLUGIN_AUTHORING_GUIDANCE).toContain("same session");
+    expect(PLUGIN_AUTHORING_GUIDANCE).toContain("/plugin disable");
+    expect(PLUGIN_AUTHORING_GUIDANCE).toContain("superagent.plugin/2");
+
+    // Consumer installs, generic plugin chatter, and unrelated tasks stay clean.
+    expect(taskPromptModules("install plugin Slack di Chrome")).not.toContain(PLUGIN_AUTHORING_GUIDANCE);
+    expect(taskPromptModules("pasang plugin VS Code")).not.toContain(PLUGIN_AUTHORING_GUIDANCE);
+    expect(taskPromptModules("tolong jelaskan arsitektur plugin Slack")).not.toContain(PLUGIN_AUTHORING_GUIDANCE);
+    expect(taskPromptModules("bantu perbaiki TypeScript")).toBe("");
   });
 
   it("preserves permission, scope, and destructive-change guards", () => {

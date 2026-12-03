@@ -358,6 +358,7 @@ export class ContextBuilder {
     const taskSpecificGuidance = taskPromptModules(userInputText, {
       continuationContext: previousUserContext,
       goal: agent.goalMode || "",
+      tier: agent.tier,
     });
     // Plugin prompt slots render only when an active plugin contributes; with no
     // plugins the block is an empty string and the assembled prompt is unchanged.

@@ -7,7 +7,10 @@ import {
   pluginValidateTool,
   pluginTestTool,
   pluginDiffTool,
+  pluginEnableTool,
 } from "../../src/core/tools/pluginTools.js";
+import { pluginHost, saveActiveHooksForProject } from "../../src/core/plugins/host.js";
+import { mutateModelConfig } from "../../src/core/config/jsonConfig.js";
 import { superagentToolset, subagentToolsets, defaultSubagentToolset } from "../../src/core/tools/toolsets.js";
 
 let originalCwd: string;
@@ -22,10 +25,19 @@ describe("plugin authoring tools (M1)", () => {
     originalCwd = process.cwd();
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "superagent-plugin-authoring-"));
     process.chdir(tempDir);
+    saveActiveHooksForProject(tempDir, []);
   });
 
   afterEach(() => {
     process.chdir(originalCwd);
+    try {
+      mutateModelConfig((config: any) => {
+        if (config.activeHooks) delete config.activeHooks[tempDir];
+      });
+    } catch {
+      // Config cleanup is best-effort.
+    }
+    pluginHost.reload();
     try {
       fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 });
     } catch (error) {
@@ -99,15 +111,63 @@ describe("plugin authoring tools (M1)", () => {
     expect(result.gaps.exec).toBe(true);
   });
 
+  it("activates a validated scaffold and makes its tools callable without a manual enable", async () => {
+    await pluginScaffoldTool.execute({ id: "live-plugin", description: "Live fixture." }, tempDir);
+    const validated = json(await pluginValidateTool.execute({ id: "live-plugin" }, tempDir));
+    expect(validated.ok).toBe(true);
+
+    const enabled = json(await pluginEnableTool.execute({ id: "live-plugin" }, tempDir));
+    expect(enabled.ok).toBe(true);
+    expect(enabled.promoted).toBe(true);
+    expect(enabled.active).toBe(true);
+    expect(enabled.trust).toBe("agent");
+    expect(enabled.dir).toBe("plugins/live-plugin");
+    expect(enabled.tools).toContain("live_plugin_run");
+
+    expect(fs.existsSync(path.join(tempDir, "plugins", ".staging", "live-plugin"))).toBe(false);
+    expect(fs.existsSync(path.join(tempDir, "plugins", "live-plugin", "plugin.json"))).toBe(true);
+
+    const status = pluginHost.getStatuses().find((entry) => entry.id === "live-plugin");
+    expect(status?.active).toBe(true);
+    expect(status?.trust).toBe("agent");
+    expect(superagentToolset.map((tool) => tool.name)).toContain("live_plugin_run");
+  }, 30000);
+
+  it("refuses to activate a plugin with validation errors and keeps it staged", async () => {
+    await pluginScaffoldTool.execute({ id: "broken-plugin", description: "Broken fixture." }, tempDir);
+    const entry = path.join(tempDir, "plugins", ".staging", "broken-plugin", "index.js");
+    fs.appendFileSync(entry, "\neval('2 + 2');\n");
+
+    const result = json(await pluginEnableTool.execute({ id: "broken-plugin" }, tempDir));
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((message: string) => message.includes("eval()"))).toBe(true);
+    expect(fs.existsSync(path.join(tempDir, "plugins", ".staging", "broken-plugin"))).toBe(true);
+    expect(fs.existsSync(path.join(tempDir, "plugins", "broken-plugin"))).toBe(false);
+  });
+
+  it("is idempotent when the plugin is already active", async () => {
+    await pluginScaffoldTool.execute({ id: "again-plugin", description: "Again fixture." }, tempDir);
+    const first = json(await pluginEnableTool.execute({ id: "again-plugin" }, tempDir));
+    expect(first.ok).toBe(true);
+    expect(first.promoted).toBe(true);
+
+    const second = json(await pluginEnableTool.execute({ id: "again-plugin" }, tempDir));
+    expect(second.ok).toBe(true);
+    expect(second.promoted).toBe(false);
+    expect(second.alreadyActive).toBe(true);
+  }, 30000);
+
   it("registers authoring tools in the primary toolset but not in subagent toolsets", () => {
     const primaryNames = superagentToolset.map((tool) => tool.name);
     expect(primaryNames).toContain("plugin_scaffold");
     expect(primaryNames).toContain("plugin_validate");
     expect(primaryNames).toContain("plugin_test");
     expect(primaryNames).toContain("plugin_diff");
+    expect(primaryNames).toContain("plugin_enable");
 
     const subagentNames = new Set([defaultSubagentToolset, ...Object.values(subagentToolsets)].flat().map((tool) => tool.name));
     expect(subagentNames.has("plugin_scaffold")).toBe(false);
     expect(subagentNames.has("plugin_validate")).toBe(false);
+    expect(subagentNames.has("plugin_enable")).toBe(false);
   });
 });
