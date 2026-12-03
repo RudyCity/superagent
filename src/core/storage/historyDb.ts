@@ -711,7 +711,7 @@ export function purgeEmptySessionsFromDb(maxAgeMs: number = 24 * 3600 * 1000): {
   const cutoffTime = Date.now() - maxAgeMs;
   const stmt = db.prepare(`
     SELECT id, file_path as filePath FROM sessions
-    WHERE message_count = 0 OR (message_count = 0 AND last_modified <= ?)
+    WHERE message_count = 0 AND last_modified <= ?
   `);
   const candidates = (stmt.all(cutoffTime) || []) as { id: string; filePath: string }[];
   const purgedFilePaths: string[] = [];
@@ -1005,12 +1005,26 @@ export function exportSessionToJson(sessionId: string): string | null {
   return JSON.stringify(exportData, null, 2);
 }
 
+/**
+ * Committed pages can live in the -wal file until a checkpoint. Copying only the
+ * main .db therefore yields a backup that can lag by arbitrary transactions, so
+ * flush the WAL into the main file before any raw copy.
+ */
+function checkpointWalForBackup(): void {
+  try {
+    getHistoryDb().exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  } catch {
+    // A failed checkpoint must not block the backup attempt itself.
+  }
+}
+
 export function backupDatabase(targetPath?: string): string {
   const dbPath = getHistoryDbPath();
   if (!fs.existsSync(dbPath)) {
     throw new Error("No SQLite history database exists yet to backup.");
   }
 
+  checkpointWalForBackup();
   const backupPath = targetPath || path.join(path.dirname(dbPath), `history_backup_${Date.now()}.db`);
   fs.copyFileSync(dbPath, backupPath);
   return backupPath;
@@ -1241,6 +1255,7 @@ export function performRollingBackup(maxBackups: number = 7): string | null {
   const backupPath = path.join(backupDir, `history_backup_${timestamp}.db`);
 
   try {
+    checkpointWalForBackup();
     fs.copyFileSync(dbPath, backupPath);
 
     // Prune old backups keeping maxBackups newest

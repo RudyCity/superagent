@@ -3,6 +3,17 @@ import { sshLogger } from "./sshLogger.js";
 import { mapConcurrentOrdered } from "../concurrency.js";
 
 /**
+ * Coerces a caller-supplied count to a bounded integer. These values are
+ * interpolated into remote shell commands (tail/head/grep/sed), so a string
+ * argument must never reach the command line verbatim.
+ */
+export function boundedCountForShell(value: unknown, fallback: number, min: number, max: number): number {
+  const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(parsed)));
+}
+
+/**
  * Log SSH tool use entry — called when a tool detects SSH mode and routes
  * to the remote execution path. Uses the dedicated TOOL_USE log level so
  * SSH tool invocations are easy to filter in ssh-workspace.log.
@@ -271,7 +282,7 @@ export async function sshManageBackgroundProcessExecute(
     }
   }
   if (action === "tail") {
-    const n = options?.lines || options?.limit || 50;
+    const n = boundedCountForShell(options?.lines ?? options?.limit, 50, 1, 5000);
     try {
       const res = await sshProxy.exec(`tail -n ${n} .superagent-bg.log 2>/dev/null || true`);
       return res.stdout || "(empty log)";
@@ -280,7 +291,7 @@ export async function sshManageBackgroundProcessExecute(
     }
   }
   if (action === "head") {
-    const n = options?.lines || options?.limit || 50;
+    const n = boundedCountForShell(options?.lines ?? options?.limit, 50, 1, 5000);
     try {
       const res = await sshProxy.exec(`head -n ${n} .superagent-bg.log 2>/dev/null || true`);
       return res.stdout || "(empty log)";
@@ -291,7 +302,7 @@ export async function sshManageBackgroundProcessExecute(
   if (action === "grep" || action === "search") {
     const q = options?.query || "";
     if (!q) return "Error: query is required for grep/search.";
-    const ctx = options?.contextLines ?? 2;
+    const ctx = boundedCountForShell(options?.contextLines, 2, 0, 50);
     try {
       const res = await sshProxy.exec(`grep -n -C ${ctx} -i ${sshProxy.escapeShellArg(q)} .superagent-bg.log 2>/dev/null || echo "No matches found."`);
       return res.stdout || "No matches found.";
@@ -300,8 +311,8 @@ export async function sshManageBackgroundProcessExecute(
     }
   }
   if (action === "read" || action === "slice") {
-    const off = options?.offset || 1;
-    const lim = options?.limit || 100;
+    const off = boundedCountForShell(options?.offset, 1, 1, 1_000_000);
+    const lim = boundedCountForShell(options?.limit, 100, 1, 5000);
     try {
       const res = await sshProxy.exec(`sed -n '${off},${off + lim - 1}p' .superagent-bg.log 2>/dev/null || true`);
       return res.stdout || "(empty)";
