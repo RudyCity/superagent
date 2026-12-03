@@ -775,6 +775,17 @@
 
   /* ---------------- history replay ---------------- */
 
+  function isInjectedContextText(text) {
+    const noise = window.SidepanelNoise;
+    if (!noise || typeof noise.isInjectedContextText !== "function") return false;
+    try {
+      return noise.isInjectedContextText(text) === true;
+    } catch (error) {
+      console.warn("[ui] injected-context check failed", error);
+      return false;
+    }
+  }
+
   function indexToolResults(messages) {
     const results = new Map();
     for (const message of messages) {
@@ -878,11 +889,11 @@
       const calls = Array.isArray(message.toolCalls) ? message.toolCalls : [];
       const results = Array.isArray(message.toolResults) ? message.toolResults : [];
       if (role === "user") {
-        if (text.trim()) appendMessage("user", text);
+        if (text.trim() && !isInjectedContextText(text)) appendMessage("user", text);
         continue;
       }
       if (role === "system") {
-        if (text.trim()) appendMessage("system", text);
+        if (text.trim() && !isInjectedContextText(text)) appendMessage("system", text);
         continue;
       }
       if (role === "assistant") {

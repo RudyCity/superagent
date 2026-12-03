@@ -296,6 +296,17 @@
     host.appendChild(message);
   }
 
+  function isInjectedContextText(text) {
+    const noise = window.SidepanelNoise;
+    if (!noise || typeof noise.isInjectedContextText !== "function") return false;
+    try {
+      return noise.isInjectedContextText(text) === true;
+    } catch (error) {
+      console.warn("[history] injected-context check failed", error);
+      return false;
+    }
+  }
+
   function renderMessagesFallback(messages) {
     const host = byId("chat-messages");
     if (!host) return;
@@ -308,6 +319,7 @@
       if (!role) continue;
       const text = extractText(message);
       if (!text) continue;
+      if ((role === "user" || role === "system") && isInjectedContextText(text)) continue;
       appendBubble(host, role, text);
       rendered += 1;
       if (rendered >= MAX_FALLBACK_MESSAGES) break;
