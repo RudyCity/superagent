@@ -316,7 +316,12 @@ export function App({
     // the CLI cannot guarantee it will close cleanly on every exit path.
     const load = () => {
       try {
-        setPersistedTranscripts(listPersistedSubagentTranscripts(50));
+        // Transcripts are scoped to the chat session: disk history from earlier
+        // sessions must not leak into a fresh one (`/new` included).
+        const activeSessionId = sessionId || agentRef.current?.sessionId || "";
+        setPersistedTranscripts(
+          activeSessionId ? listPersistedSubagentTranscripts(50, activeSessionId) : []
+        );
       } catch {
         /* board stays empty if the directory is unreadable */
       }
@@ -324,7 +329,7 @@ export function App({
     load();
     const timer = setInterval(load, 5000);
     return () => clearInterval(timer);
-  }, []);
+  }, [sessionId]);
   
   const [goalMode, setGoalMode] = useState<{ goal: string; startedAt: number } | null>(null);
   const rmemoryStatus = useRmemoryStatus();

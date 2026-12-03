@@ -74,6 +74,8 @@ export interface SubagentInstance {
   cancelledAt?: number;
   tokenUsage?: { prompt: number; completion: number };
   parentId?: string;
+  /** Chat session id of the primary agent that spawned this worker; scopes disk transcripts to that session. */
+  parentSessionId?: string;
   historyFilePath?: string;
   speed?: number;
   violations?: ViolationRecord[];

@@ -80,6 +80,25 @@ describe("subagent transcript file", () => {
     expect(entry?.meta?.typeName).toBe("coder");
   });
 
+  it("scopes transcripts to the chat session that spawned them", () => {
+    persistSubagentTranscript(makeInstance({ id: "meta1", parentSessionId: "sess_a" }));
+    persistSubagentTranscript(makeInstance({ id: "old1", parentSessionId: "sess_b" }));
+
+    expect(readPersistedTranscriptMeta("meta1")?.sessionId).toBe("sess_a");
+    expect(listPersistedSubagentTranscripts(50, "sess_a").map((item) => item.id)).toEqual(["meta1"]);
+    expect(listPersistedSubagentTranscripts(50, "sess_b").map((item) => item.id)).toEqual(["old1"]);
+    expect(listPersistedSubagentTranscripts(50, "sess_unknown")).toHaveLength(0);
+  });
+
+  it("keeps legacy transcripts without a session id out of every session list", () => {
+    const file = subagentTranscriptPath("legacy1");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "PROCESS\n│ legacy output\n", "utf-8");
+
+    expect(listPersistedSubagentTranscripts(50, "sess_a")).toHaveLength(0);
+    expect(listPersistedSubagentTranscripts(50).map((item) => item.id)).toContain("legacy1");
+  });
+
   it("prunes by file count but never deletes JSON reports", () => {
     persistSubagentTranscript(makeInstance({ id: "old1" }));
     persistSubagentTranscript(makeInstance({ id: "old2" }));

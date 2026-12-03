@@ -26,6 +26,8 @@ export interface TranscriptMeta {
   role?: string;
   status?: string;
   at?: number;
+  /** Chat session that spawned the worker; older transcripts have no value and stay hidden from session lists. */
+  sessionId?: string;
 }
 
 export interface PersistedTranscript {
@@ -59,8 +61,27 @@ export function serializeTranscriptMeta(inst: any): string {
     role: typeof inst?.role === "string" ? inst.role : undefined,
     status: typeof inst?.status === "string" ? inst.status : undefined,
     at: Date.now(),
+    sessionId: resolveInstanceSessionId(inst),
   };
   return `${META_PREFIX}${JSON.stringify(meta)}`;
+}
+
+/** Session id of the worker that owns the transcript, or undefined when unknown. */
+function resolveInstanceSessionId(inst: any): string | undefined {
+  const captured = typeof inst?.parentSessionId === "string" ? inst.parentSessionId.trim() : "";
+  if (captured) return captured;
+  try {
+    const fromParent =
+      typeof inst?.parentAgent?.sessionId === "string" ? inst.parentAgent.sessionId.trim() : "";
+    if (fromParent) return fromParent;
+    if (typeof inst?.parentAgent?.getSessionId === "function") {
+      const resolved = inst.parentAgent.getSessionId();
+      if (typeof resolved === "string" && resolved.trim()) return resolved.trim();
+    }
+  } catch {
+    /* best-effort identity only */
+  }
+  return undefined;
 }
 
 export function parseTranscriptMeta(line: string | undefined): TranscriptMeta | undefined {
@@ -127,9 +148,11 @@ export function readPersistedTranscriptMeta(subagentId: string): TranscriptMeta 
 
 /**
  * List transcripts on disk, newest first. Used to keep finished workers visible
- * in the subagent list after the CLI process that owned them exited.
+ * in the subagent list after the CLI process that owned them exited. Pass a
+ * `sessionId` to keep only transcripts written by that chat session; legacy
+ * transcripts without a session id never match.
  */
-export function listPersistedSubagentTranscripts(limit = 50): PersistedTranscript[] {
+export function listPersistedSubagentTranscripts(limit = 50, sessionId?: string): PersistedTranscript[] {
   try {
     const dir = subagentTranscriptDir();
     if (!fs.existsSync(dir)) return [];
@@ -140,11 +163,9 @@ export function listPersistedSubagentTranscripts(limit = 50): PersistedTranscrip
       if (!id) continue;
       try {
         const file = path.join(dir, name);
-        entries.push({
-          id,
-          mtimeMs: fs.statSync(file).mtimeMs,
-          meta: parseTranscriptMeta(fs.readFileSync(file, "utf-8").split(/\r?\n/, 1)[0]),
-        });
+        const meta = parseTranscriptMeta(fs.readFileSync(file, "utf-8").split(/\r?\n/, 1)[0]);
+        if (sessionId !== undefined && meta?.sessionId !== sessionId) continue;
+        entries.push({ id, mtimeMs: fs.statSync(file).mtimeMs, meta });
       } catch {
         /* skip unreadable entry */
       }

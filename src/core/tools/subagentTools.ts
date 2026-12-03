@@ -32,6 +32,21 @@ function subagentReportPath(subagentId: string): string {
   return path.join(SUBAGENT_REPORTS_DIR, `${subagentId}_report.json`);
 }
 
+/**
+ * Session id captured at spawn time. A transcript persisted after the parent
+ * starts a new session must still belong to the session that spawned it.
+ */
+function resolveParentSessionId(parentAgent: any): string | undefined {
+  const fromField = typeof parentAgent?.sessionId === "string" ? parentAgent.sessionId.trim() : "";
+  if (fromField) return fromField;
+  try {
+    const resolved = typeof parentAgent?.getSessionId === "function" ? parentAgent.getSessionId() : "";
+    return typeof resolved === "string" && resolved.trim() ? resolved.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const SUBAGENT_REPORT_INSTRUCTION = (subagentId: string): string => `
 # MANDATORY SUBAGENT REPORTING
 When complete or blocked:
@@ -796,6 +811,7 @@ export const invokeSubagentTool: Tool = {
       status: "running",
       logs,
       parentId,
+      parentSessionId: resolveParentSessionId(parentAgent),
       historyFilePath: agentInstance.getCurrentHistoryFilePath(),
       fileScope: fileScopeList,
     };
