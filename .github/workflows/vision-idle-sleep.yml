@@ -1,0 +1,77 @@
+name: Vision idle sleep
+
+# The load -> unload -> reload proof needs the real ~510 MB UI-DETR-1 weights and
+# a Python venv with torch/rfdetr. It is kept out of the bounded regression job
+# so a cache-miss download cannot delay unrelated PRs; this job owns its own
+# warm cache and runs when the sleep path (or the model wiring) changes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/vision_server.py"
+      - "scripts/setup-vision-venv.ts"
+      - "src/core/runtime/visionPythonRuntime.ts"
+      - "src/core/runtime/visionDaemonWake.ts"
+      - "tests/visionIdleModelUnload.test.ts"
+      - "tests/visionTestPython.ts"
+      - ".github/workflows/vision-idle-sleep.yml"
+  pull_request:
+    paths:
+      - "scripts/vision_server.py"
+      - "scripts/setup-vision-venv.ts"
+      - "src/core/runtime/visionPythonRuntime.ts"
+      - "src/core/runtime/visionDaemonWake.ts"
+      - "tests/visionIdleModelUnload.test.ts"
+      - "tests/visionTestPython.ts"
+      - ".github/workflows/vision-idle-sleep.yml"
+  schedule:
+    # Nightly keeps the model cache warm so a release run never pays the
+    # download and cannot silently fall back to the skip guard.
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: vision-idle-sleep-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  model-unload:
+    name: Real load -> unload -> reload
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # The daemon, the test helper and setup-vision-venv.ts share this cache.
+      HF_HOME: ${{ github.workspace }}/.hf-cache
+      UV_CACHE_DIR: ${{ github.workspace }}/.uv-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # setup-vision-venv.ts prefers uv; without it pip stalls on the torch wheel.
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Cache UI-DETR-1 weights
+        uses: actions/cache@v4
+        with:
+          path: .hf-cache/hub/models--racineai--UI-DETR-1
+          key: ui-detr-1-${{ runner.os }}-model-pth-v1
+      - run: bun install --frozen-lockfile
+      - name: Provision the vision venv and model cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun scripts/setup-vision-venv.ts --download-model
+          bun scripts/setup-vision-venv.ts --check
+      - name: Assert the weights are really warm
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$(find .hf-cache/hub/models--racineai--UI-DETR-1 -name model.pth -size +400M -print -quit)"
+          test -x .superagent-vision-venv/bin/python
+      - name: Run the real load/unload/reload proof
+        run: bun --bun x vitest run tests/visionIdleModelUnload.test.ts --maxWorkers=1 --reporter=dot
