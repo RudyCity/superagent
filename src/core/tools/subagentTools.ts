@@ -134,6 +134,8 @@ function extractSubagentReport(agentInstance: any, subagentId?: string): string 
  */
 export const SUBAGENT_TIMEOUT_MIN_MS = 30_000;
 export const SUBAGENT_TIMEOUT_MAX_MS = 24 * 60 * 60 * 1000;
+/** A wait:true invocation without an explicit timeout still needs a ceiling. */
+export const SUBAGENT_WAIT_DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 
 export function resolveSubagentTimeoutMs(raw: unknown): number | undefined {
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
@@ -805,20 +807,19 @@ export const invokeSubagentTool: Tool = {
     const timeoutMs = resolveSubagentTimeoutMs(args.timeoutMs);
     if (wait) {
       try {
-        if (timeoutMs !== undefined) {
+        const waitTimeoutMs = timeoutMs ?? SUBAGENT_WAIT_DEFAULT_TIMEOUT_MS;
+        {
           const timeoutPromise = new Promise<never>((_, reject) => {
             const timer = setTimeout(() => {
               (agentInstance as any).abortController?.abort();
-              reject(new Error(`Subagent timed out after ${timeoutMs}ms`));
-            }, timeoutMs);
+              reject(new Error(`Subagent timed out after ${waitTimeoutMs}ms`));
+            }, waitTimeoutMs);
             timer.unref?.();
           });
           await Promise.race([
-            agentInstance.sendMessage(prompt),
+            agentInstance.sendMessage(prompt, signal),
             timeoutPromise
           ]);
-        } else {
-          await agentInstance.sendMessage(prompt);
         }
         if (instance.cancelledAt) {
           // A human cancelled this worker; the board claim is already released
@@ -994,6 +995,7 @@ export const sendMessageTool: Tool = {
     }
 
     const isPaused = instance.status === "paused";
+    const wasRunning = instance.status === "running";
     let agentInstance = instance.agent;
 
     if (isPaused) {
@@ -1236,9 +1238,18 @@ export const sendMessageTool: Tool = {
       notifySubagentsChanged();
     }
 
+    if (wait && wasRunning) {
+      // A running agent only enqueues the message and resolves immediately, so
+      // awaiting it would report the previous turn as this outcome and drop the
+      // live worker from the registry. Queue, then let the caller poll status.
+      agentInstance.sendMessage(message, signal).catch(() => {});
+      return `Subagent "${recipientId}" is still running; the message was queued for its next turn. ` +
+        `Check manage_subagents(action:"status", conversationIds:["${recipientId}"]) before expecting a report.`;
+    }
+
     if (wait) {
       try {
-        await agentInstance.sendMessage(message);
+        await agentInstance.sendMessage(message, signal);
         let result = instance.result;
         if (agentInstance && typeof agentInstance.getHistory === "function") {
           const msgs = agentInstance.getHistory().getMessages();

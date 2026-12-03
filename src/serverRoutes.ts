@@ -4256,7 +4256,12 @@ export async function handleServerRoute(
           preview: title,
           workingDirectory: workspacePath,
           firstChat: firstUserContent || title,
-          lastChat: lastUserContent || title
+          lastChat: lastUserContent || title,
+          // A metadata save must not erase plan/preset/token state the caller
+          // did not send; the upsert writes these columns unconditionally.
+          planState: session.planState ?? existing.session?.planState,
+          activePreset: session.activePreset ?? existing.session?.activePreset,
+          extraData: session.extraData ?? existing.session?.extraData
         },
         msgsToSave
       );

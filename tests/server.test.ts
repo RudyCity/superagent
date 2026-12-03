@@ -973,3 +973,26 @@ describe("Duplicate server prevention", () => {
     expect(secondServer).toBeNull();
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// POST /api/history/session — metadata merge
+// ═══════════════════════════════════════════════════════════════════════════════
+describe("POST /api/history/session — metadata merge", () => {
+  it("preserves plan state when a title-only metadata save follows", async () => {
+    const sessionId = `audit-metadata-${Date.now()}`;
+    const first = await postJSON(port, "/api/history/session", {
+      session: { id: sessionId, title: "Original title", planState: "EXECUTING" },
+    });
+    expect(first.status).toBe(200);
+
+    const second = await postJSON(port, "/api/history/session", {
+      session: { id: sessionId, title: "Renamed title" },
+    });
+    expect(second.status).toBe(200);
+
+    const { loadSessionFromDb } = await import("../src/core/storage/historyDb.js");
+    const stored = loadSessionFromDb(sessionId).session;
+    expect(stored?.displayName).toBe("Renamed title");
+    expect(stored?.planState).toBe("EXECUTING");
+  });
+});

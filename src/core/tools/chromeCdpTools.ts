@@ -130,12 +130,8 @@ function cdpTimeoutMs(): number {
 }
 
 /** Exact user-facing message when the Chrome debug port is not reachable. */
-export const CDP_PORT_CLOSED_MSG =
-  "Chrome is not running with --remote-debugging-port=9222. " +
-  "Launch Chrome via launch_chrome_profile(remoteDebuggingPort: 9222) " +
-  "or run scripts/chrome-debug.bat, then retry. " +
-  "Note: launch_chrome_profile uses an isolated debug profile so it starts immediately without needing to close or kill running Chrome instances. " +
-  "FORBIDDEN: Do NOT attempt to kill the user's running Chrome processes with taskkill or shell commands.";
+export { CDP_PORT_CLOSED_MSG } from "./chromeCdpMessages.js";
+import { CDP_PORT_CLOSED_MSG } from "./chromeCdpMessages.js";
 
 function truncate(s: string, n: number): string {
   return s.length > n ? s.slice(0, n) + `… [truncated, ${s.length} chars total]` : s;
