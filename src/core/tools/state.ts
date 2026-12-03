@@ -588,7 +588,7 @@ export function cleanupStaleInstances(opts?: { now?: number; ttlMs?: number }): 
   const ttlMs = opts?.ttlMs ?? INSTANCE_TTL_MS;
   for (const [id, inst] of subagentInstances.entries()) {
     if (inst.status === "completed" && inst.completedAt) {
-      if (now - inst.completedAt > INSTANCE_TTL_MS) {
+      if (now - inst.completedAt > ttlMs) {
         subagentInstances.delete(id);
       }
     }
@@ -596,7 +596,7 @@ export function cleanupStaleInstances(opts?: { now?: number; ttlMs?: number }): 
   let tasksChanged = false;
   for (const [id, task] of backgroundTasks.entries()) {
     if (task.hasExited && task.completedAt) {
-      if (now - task.completedAt > INSTANCE_TTL_MS) {
+      if (now - task.completedAt > ttlMs) {
         backgroundTasks.delete(id);
         tasksChanged = true;
       }

@@ -338,6 +338,21 @@ export function normalizeAndCheckSubpath(childPath: string, parentPath: string):
 }
 
 /**
+ * Config-state files that must never be auto-approved: the model config holds
+ * provider credentials, and the YOLO state file decides every later approval.
+ * Allowing a write to the latter would let a single tool call persist a silent
+ * escalation to Full YOLO.
+ */
+const PROTECTED_CONFIG_STATE_FILES = ["model-config.json", "yolo-mode.json"] as const;
+
+export function isProtectedConfigStatePath(resolvedPath: string): boolean {
+  const rootConfig = resolveNormalizedPath(getRootConfigDir());
+  return PROTECTED_CONFIG_STATE_FILES.some((name) =>
+    normalizeAndCheckSubpath(resolvedPath, path.join(rootConfig, name))
+  );
+}
+
+/**
  * Checks whether a file path is inside the given worktree directory.
  */
 export function isPathInWorktree(filePath: string, worktreePath: string): boolean {
@@ -482,8 +497,7 @@ export function isToolCallOutOfBounds(
     const resolvedLocal = path.isAbsolute(fp) || (process.platform === "win32" && /^\/[a-zA-Z]\//.test(fp))
       ? resolveNormalizedPath(fp)
       : resolveNormalizedPath(fp, process.env.SUPERAGENT_SESSION_PATH ? path.dirname(process.env.SUPERAGENT_SESSION_PATH) : process.cwd());
-    const isModelConfigLocal = normalizeAndCheckSubpath(resolvedLocal, path.join(rootConfig, "model-config.json"));
-    if (normalizeAndCheckSubpath(resolvedLocal, rootConfig) && !isModelConfigLocal) {
+    if (normalizeAndCheckSubpath(resolvedLocal, rootConfig) && !isProtectedConfigStatePath(resolvedLocal)) {
       continue;
     }
 
@@ -506,14 +520,14 @@ export function isToolCallOutOfBounds(
       : resolveNormalizedPath(fp, effectiveWorkspacePath);
 
     // If it's inside ~/.superagent-r/ or any workspace chain node path, it's allowed without permission prompt
-    // BUT model-config.json is strictly protected and requires permission confirmation
-    const isModelConfig = normalizeAndCheckSubpath(resolved, path.join(rootConfig, "model-config.json"));
+    // BUT config state (model credentials, YOLO mode) is strictly protected and requires confirmation
+    const isProtectedConfig = isProtectedConfigStatePath(resolved);
     const inAnyWorkspace = allowedWorkspaces.some((wsPath) => {
       const resolvedWs = resolveNormalizedPath(wsPath);
       return normalizeAndCheckSubpath(resolved, resolvedWs);
     });
 
-    if ((normalizeAndCheckSubpath(resolved, rootConfig) && !isModelConfig) || inAnyWorkspace) {
+    if ((normalizeAndCheckSubpath(resolved, rootConfig) && !isProtectedConfig) || inAnyWorkspace) {
       continue;
     }
     return true;
@@ -539,9 +553,9 @@ export function isToolCallOutOfBounds(
         }
       }
 
-      // Check absolute paths in command (support quoted paths and paths with spaces)
+      // Check absolute paths in command (support quoted paths, forward slashes and UNC shares)
       if (!isSsh) {
-        const winAbsPathRegex = /"[a-zA-Z]:\\[^"]+"|'[a-zA-Z]:\\[^']+'|(?:[a-zA-Z]:\\[^\r\n;&|]+)/g;
+        const winAbsPathRegex = /"[a-zA-Z]:[\\/][^"]+"|'[a-zA-Z]:[\\/][^']+'|(?:[a-zA-Z]:[\\/][^\r\n;&|]+)|(?:\\\\[^\s"'`;&|]+)/g;
         let match;
         while ((match = winAbsPathRegex.exec(command)) !== null) {
           let p = match[0].trim();
@@ -549,10 +563,10 @@ export function isToolCallOutOfBounds(
             p = p.slice(1, -1);
           }
           const resolved = resolveNormalizedPath(p);
-          const isModelConfig = normalizeAndCheckSubpath(resolved, path.join(rootConfig, "model-config.json"));
+          const isProtectedConfig = isProtectedConfigStatePath(resolved);
           const inRootConfig = normalizeAndCheckSubpath(resolved, rootConfig);
           const inAnyWorkspace = allowedWorkspaces.some((wsPath) => normalizeAndCheckSubpath(resolved, resolveNormalizedPath(wsPath)));
-          if ((!inRootConfig || isModelConfig) && !inAnyWorkspace) {
+          if ((!inRootConfig || isProtectedConfig) && !inAnyWorkspace) {
             return true;
           }
         }
@@ -568,7 +582,7 @@ export function isToolCallOutOfBounds(
         const p = match[1];
         // Sensitive config files must be checked BEFORE generic temporary
         // directory exceptions. Linux CI uses temp config roots under /tmp.
-        if (normalizeAndCheckSubpath(resolveNormalizedPath(p), path.join(rootConfig, "model-config.json"))) {
+        if (isProtectedConfigStatePath(resolveNormalizedPath(p))) {
           return true;
         }
         if (p.startsWith("/dev/") || p === "/dev/null" || p.startsWith("/bin/") || p.startsWith("/usr/bin/") || p.startsWith("/tmp/")) {
@@ -745,8 +759,6 @@ export function isModelConfigAccess(
   workspacePath: string
 ): boolean {
   const args = toolCall.args || {};
-  const rootConfig = resolveNormalizedPath(getRootConfigDir());
-  const modelConfigPath = path.join(rootConfig, "model-config.json");
 
   const candidatePaths = extractCandidateFilePaths(args);
   const extraSingle = [args.cwd, args.DirectoryPath, args.SearchPath].filter((v): v is string => typeof v === "string" && v.trim().length > 0);
@@ -759,7 +771,7 @@ export function isModelConfigAccess(
     const resolved = isAbs
       ? resolveNormalizedPath(fp)
       : resolveNormalizedPath(fp, workspacePath);
-    if (normalizeAndCheckSubpath(resolved, modelConfigPath)) return true;
+    if (isProtectedConfigStatePath(resolved)) return true;
   }
 
   // Also check shell command arguments, including direct MCP command tools.
@@ -767,7 +779,7 @@ export function isModelConfigAccess(
   if (shellTools.includes(toolCall.name)) {
     const command = (args.command ?? args.cmd) as string | undefined;
     if (command && typeof command === "string") {
-      if (command.toLowerCase().includes("model-config.json")) return true;
+      if (/model-config\.json|yolo-mode\.json/i.test(command)) return true;
     }
   }
 
@@ -1002,10 +1014,7 @@ function checkToolCallWithinRoots(
   allowedRoots: string[],
   primaryWs: string,
 ): boolean {
-  // model-config.json is strictly protected, never within YOLO auto-approve
-  const rootConfig = resolveNormalizedPath(getRootConfigDir());
-  const modelConfigPath = path.join(rootConfig, "model-config.json");
-
+  // model-config.json and yolo-mode.json are strictly protected: never YOLO-auto-approved
   const args = toolCall.args || {};
   const candidatePaths = extractCandidateFilePaths(args);
   const extraSingle = [
@@ -1023,11 +1032,8 @@ function checkToolCallWithinRoots(
       ? resolveNormalizedPath(fp)
       : resolveNormalizedPath(fp, (args.cwd as string) || (args.workspace as string) || primaryWs);
 
-    if (
-      path.basename(resolved).toLowerCase() === "model-config.json" ||
-      normalizeAndCheckSubpath(resolved, modelConfigPath)
-    ) {
-      return false; // model-config.json always requires human prompt
+    if (isProtectedConfigStatePath(resolved)) {
+      return false; // model config and YOLO state always require human prompt
     }
 
     const inAnyYoloRoot = allowedRoots.some((root) => normalizeAndCheckSubpath(resolved, root));
@@ -1054,16 +1060,16 @@ function checkToolCallWithinRoots(
       if (isSystemDestructiveCommand(command)) {
         return false;
       }
-      if (command.toLowerCase().includes("model-config.json")) {
+      if (/model-config\.json|yolo-mode\.json/i.test(command)) {
         return false;
       }
 
-      // Check home directory references (~, $HOME, %USERPROFILE%)
+      // Check home directory references (~, $HOME, %USERPROFILE%, $env:USERPROFILE)
       const homeDir = resolveNormalizedPath(os.homedir());
       const homeInRoots = allowedRoots.some((root) => normalizeAndCheckSubpath(homeDir, root));
       if (!homeInRoots) {
         if (
-          /(?:^|[\s"'`=])(~[/\\][^\s"'`;&|]*|~|\$HOME[/\\][^\s"'`;&|]*|\$HOME|%USERPROFILE%[/\\][^\s"'`;&|]*|%USERPROFILE%)(?=[\s"'`;&|]|$)/i.test(command)
+          /(?:^|[\s"'`=])(~[/\\][^\s"'`;&|]*|~|\$HOME[/\\][^\s"'`;&|]*|\$HOME|\$(?:env:)?\{?USERPROFILE\}?[/\\][^\s"'`;&|]*|\$(?:env:)?\{?USERPROFILE\}?|%USERPROFILE%[/\\][^\s"'`;&|]*|%USERPROFILE%)(?=[\s"'`;&|]|$)/i.test(command)
         ) {
           return false;
         }
@@ -1083,8 +1089,8 @@ function checkToolCallWithinRoots(
         }
       }
 
-      // Check absolute Windows paths in command
-      const winAbsPathRegex = /"[a-zA-Z]:\\[^"]+"|'[a-zA-Z]:\\[^']+'|(?:[a-zA-Z]:\\[^\r\n;&|]+)/g;
+      // Check absolute Windows paths in command (forward slashes and UNC included)
+      const winAbsPathRegex = /"[a-zA-Z]:[\\/][^"]+"|'[a-zA-Z]:[\\/][^']+'|(?:[a-zA-Z]:[\\/][^\r\n;&|]+)|(?:\\\\[^\s"'`;&|]+)/g;
       let match;
       while ((match = winAbsPathRegex.exec(command)) !== null) {
         let p = match[0].trim();

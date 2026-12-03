@@ -20,7 +20,11 @@ function isRuntimeNotice(content: string): boolean {
   return (
     /^advisor[\s:]/i.test(trimmed) ||
     trimmed.startsWith("[SYS]") ||
-    trimmed.startsWith("[SYSTEM AUTO-CORRECTION SKILL]")
+    trimmed.startsWith("[SYSTEM AUTO-CORRECTION SKILL]") ||
+    // Background-subagent outcomes and illegal-operation escalations are runtime
+    // notices too; dropping them hid worker completion from the parent model.
+    trimmed.startsWith("[SUBAGENT_") ||
+    trimmed.startsWith("[ILLEGAL_OPERATION")
   );
 }
 

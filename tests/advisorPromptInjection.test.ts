@@ -156,4 +156,23 @@ describe("runtime notices reach the model", () => {
     expect(notice).toBeDefined();
     expect(textOf(notice!)).toContain("ADVISOR WARNING");
   });
+
+  it("delivers background-subagent completion and illegal-operation notices", () => {
+    const completed =
+      "[SUBAGENT_COMPLETED]\nSubagent \"researcher\" (Role: researcher, ID: sub-1) reported outcome: success.\nReport:\nDone.";
+    const escalated =
+      "[ILLEGAL_OPERATION — AUTO-ESCALATION]\nTool call violated the workspace boundary.";
+    const messages = buildFrom([
+      { role: "user", content: "run the research" },
+      { role: "assistant", content: "Researching." },
+      { role: "system", content: completed },
+      { role: "system", content: escalated },
+      { role: "user", content: "continue" },
+    ]);
+
+    const joined = rendered(messages);
+    expect(joined).toContain("[SUBAGENT_COMPLETED]");
+    expect(joined).toContain("[ILLEGAL_OPERATION");
+    expect(joined).toContain("[SYSTEM NOTICE]");
+  });
 });

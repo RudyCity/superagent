@@ -492,11 +492,8 @@ function recoverConfigFromBackups(configPath: string): GlobalModelConfig | null 
     if (!dir || !fs.existsSync(dir)) return null;
     const candidates = fs
       .readdirSync(dir)
-      .filter((f) => f.startsWith(base + ".corrupt-"))
-      .map((f) => {
-        const full = dir + "/" + f;
-        return { full, mtime: safeMtimeMs(full) };
-      })
+      .filter((f) => f.startsWith(base + ".corrupt-") || f === base + ".bak")
+      .map((f) => ({ full: dir + "/" + f, mtime: safeMtimeMs(dir + "/" + f) }))
       .sort((a, b) => b.mtime - a.mtime);
     for (const c of candidates) {
       try {
