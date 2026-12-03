@@ -87,9 +87,15 @@ graph TD
 ## 🔄 Real-time Codebase Sync Status
 
 <!-- RECENT_SYNC_LOG_START -->
-### 🕒 Last Sync Event: 2026-12-01 22:19:47 UTC (Multi-Workspace: superagent, t-line)
+### 🕒 Last Sync Event: 2026-12-03 22:24:03 UTC (Multi-Workspace: superagent, t-line)
 | Modified Source File | Impacted Wiki Section | Change Trigger |
 |:---|:---|:---|
-| `src/core/agent/FastPath.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/agent/GuidelineLoader.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
+| `apps/superagent-tray/src-tauri/Cargo.toml` | [01-architecture-overview.md](./01-architecture-overview.md) | Module manifest or dependency graph modified |
+| `package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |
+| `src/core/mcp/mcpHttpTransport.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
+| `src/core/mcp/mcpOAuthAudit.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
+| `src/core/mcp/mcpOAuthRoutes.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
+| `src/core/mcp/mcpOAuthAccessSetup.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
+| `src/core/mcp/mcpOAuthAccessSetupPage.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
+| `src/core/mcp/mcpOAuthPageAssets.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
 <!-- RECENT_SYNC_LOG_END -->

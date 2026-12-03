@@ -19,6 +19,10 @@ An installable Python 3.11+ client and local stdio bridge lives at [`integration
 
 Both `superagent mcp tunnel start` and `/mcp tunnel start`, plus their `tunnel status` views, display the Python MCP package GitHub source URL and one-shot Git installation command separately from the live MCP endpoint URL, PowerShell OAuth login and stdio bridge instructions. The GitHub installation URL resolves the canonical `main` branch package in `integrations/python-mcp-client/` via a Git subdirectory selector, while the separate login command resolves the local packaged client when the SuperAgent checkout includes it. A private OpenAI tunnel ID is never treated as an HTTPS MCP endpoint; fallback URLs are loopback-only. Bootstrap and Bearer secrets are not embedded in the generated one-shot command.
 
+## MCP OAuth Access Setup
+
+`GET /oauth/authorize` renders the owner-consent page, and the form it posts carries `setup=1`. A valid one-time bootstrap code therefore moves the flow to `POST /oauth/authorize/setup` instead of redirecting immediately: that step grants project capabilities to the OAuth principal (`oauth:<client_id>`, resolved from the pending authorization request, never from a form field) through the existing project-access broker, and can queue pending active-rule requests for the selected project roots. It cannot write the native registry — `desktop-access-registry.json` stays native-Tray-only and still requires its attended dialog — so queued roots wait for one operator approval. Finishing the step approves the authorization, consumes the bootstrap code, and redirects to the client with `code` and `state`; denying it grants nothing. Omitting `setup` keeps the immediate redirect for other OAuth clients.
+
 ## 1. CLI Commands & Arguments
 
 ### Terminal Launch Flags

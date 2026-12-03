@@ -21,6 +21,7 @@ export type McpOAuthAuditStage =
   | "oauth.client_registration"
   | "oauth.authorization_request"
   | "oauth.authorization_decision"
+  | "oauth.access_setup"
   | "oauth.token_request"
   | "mcp.endpoint_probe"
   | "mcp.initialize"
@@ -46,6 +47,7 @@ const ALLOWED_STAGES = new Set<McpOAuthAuditStage>([
   "oauth.client_registration",
   "oauth.authorization_request",
   "oauth.authorization_decision",
+  "oauth.access_setup",
   "oauth.token_request",
   "mcp.endpoint_probe",
   "mcp.initialize",

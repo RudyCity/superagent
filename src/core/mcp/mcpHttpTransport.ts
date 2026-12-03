@@ -33,6 +33,10 @@ import {
   type McpOAuthRoutesConfig,
 } from "./mcpOAuthRoutes.js";
 import {
+  createDefaultAccessSetupProvider,
+  type McpOAuthAccessSetupProvider,
+} from "./mcpOAuthAccessSetup.js";
+import {
   extractBearerToken,
   verifyStaticBearer,
   buildBearerChallenge,
@@ -317,6 +321,8 @@ export interface McpOAuthServerConfig {
   bootstrapCodeHash: string;
   getBootstrapCodeHash?: () => string;
   consumeBootstrapCode?: (usedHash: string) => void;
+  /** Optional post-consent project access setup; defaults to the local registry provider. */
+  accessSetup?: McpOAuthAccessSetupProvider;
 }
 
 export interface McpHttpServerOptions {
@@ -406,6 +412,7 @@ export async function startMcpHttpServer(opts: McpHttpServerOptions): Promise<Mc
       bootstrapCodeHash: opts.oauth.bootstrapCodeHash,
       getBootstrapCodeHash: opts.oauth.getBootstrapCodeHash,
       consumeBootstrapCode: opts.oauth.consumeBootstrapCode,
+      accessSetup: opts.oauth.accessSetup ?? createDefaultAccessSetupProvider(),
     };
   } else {
     if (opts.oauthStore) throw new Error("OAuth store supplied to non-OAuth listener");

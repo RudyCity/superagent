@@ -183,10 +183,10 @@ Discovered **7 module(s)** across 4 stack(s) and **0 internal dependency edge(s)
 
 | Module | Stack | Version | Path | Runtime Deps | Dev Deps |
 |:---|:---|:---|:---|:---|:---|
-| `superagent (root)` | node | 1.15.12 | `.` | 0 | 0 |
+| `superagent (root)` | node | 1.15.45 | `.` | 0 | 0 |
 | `superagent-lan-windows` | rust | 0.2.2 | `apps/superagent-lan-windows/src-tauri` | 0 | 0 |
-| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.15.12 | `apps/superagent-tray/src-tauri` | 0 | 0 |
-| `Super Agent R - AI Autonomous your working.` | browser-extension | 1.0.1 | `chrome-extension` | 0 | 0 |
+| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.15.45 | `apps/superagent-tray/src-tauri` | 0 | 0 |
+| `Super Agent R - AI Autonomous your working.` | browser-extension | 2.0.2 | `chrome-extension` | 0 | 0 |
 | `SuperAgent Delegate` | browser-extension | 1.10.2 | `chrome-extension-delegate` | 0 | 0 |
 | `superagent-mcp-client` | python | 0.1.0 | `integrations/python-mcp-client` | 0 | 0 |
 | `wp-hook` | node | 1.0.0 | `plugins/wp` | 0 | 0 |
@@ -197,14 +197,14 @@ Code mass is measured by footprint, not by intent: a large number is a hint that
 
 | Directory | Files | Code Files | Size (MB) | Code Files per 100 Files |
 |:---|:---|:---|:---|:---|
-| `tests/` | 1252 | 1215 | 12.07 | 97 |
-| `integrations/` | 2024 | 1173 | 44.65 | 58 |
-| `src/` | 1056 | 1040 | 13.14 | 98 |
-| `scripts/` | 180 | 157 | 1.02 | 87 |
-| `apps/` | 323 | 105 | 174.47 | 33 |
-| `chrome-extension/` | 21 | 14 | 0.48 | 67 |
+| `tests/` | 1288 | 1254 | 12.66 | 97 |
+| `integrations/` | 1672 | 1173 | 39.65 | 70 |
+| `src/` | 1072 | 1056 | 13.29 | 99 |
+| `scripts/` | 174 | 158 | 0.89 | 91 |
+| `apps/` | 325 | 106 | 174.54 | 33 |
+| `chrome-extension/` | 30 | 22 | 0.46 | 73 |
 | `scratch/` | 130 | 14 | 12.23 | 11 |
-| `native/` | 23 | 11 | 0.60 | 48 |
+| `native/` | 21 | 11 | 0.57 | 52 |
 | `chrome-extension-delegate/` | 10 | 6 | 0.16 | 60 |
 | `bridge/` | 5 | 3 | 0.01 | 60 |
 | `muse-bridge-kit/` | 8 | 2 | 0.03 | 25 |
@@ -212,7 +212,7 @@ Code mass is measured by footprint, not by intent: a large number is a hint that
 | `models/` | 60 | 1 | 1110.89 | 2 |
 | `tools/` | 1 | 1 | 0.01 | 100 |
 | `assets/` | 1 | 0 | 0.15 | 0 |
-| `docs/` | 417 | 0 | 4.13 | 0 |
+| `docs/` | 425 | 0 | 4.21 | 0 |
 | `patches/` | 3 | 0 | 0.00 | 0 |
 
 <!-- MODULE_GRAPH_END -->

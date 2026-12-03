@@ -21,6 +21,14 @@ import { randomToken, type McpOAuthStoreContract } from "./mcpOAuthStore.js";
 import { sha256Hex, constantTimeEqual } from "./mcpAuth.js";
 import { isAllowedOAuthRedirectUri } from "./mcpOAuthRedirect.js";
 import { recordMcpOAuthAudit, type McpOAuthAuditStage } from "./mcpOAuthAudit.js";
+import { MCP_OAUTH_PAGE_STYLES } from "./mcpOAuthPageAssets.js";
+import { accessSetupPage } from "./mcpOAuthAccessSetupPage.js";
+import {
+  createAccessSetupTicket,
+  readAccessSetupTicket,
+  consumeAccessSetupTicket,
+  type McpOAuthAccessSetupProvider,
+} from "./mcpOAuthAccessSetup.js";
 
 export const OAUTH_SCOPES = ["mcp:tools", "mcp:tools:write", "mcp:tools:admin"];
 
@@ -37,6 +45,9 @@ export interface McpOAuthRoutesConfig {
   /** If true (default), unknown clients are auto-registered on first authorize.
    *  Owner approval via the bootstrap code remains mandatory. */
   autoRegisterClients?: boolean;
+  /** Optional post-consent access setup. When present, a verified owner is offered
+   *  the project access + active rule step before the client is redirected. */
+  accessSetup?: McpOAuthAccessSetupProvider;
 }
 
 export interface McpOAuthRouteResult {
@@ -97,6 +108,31 @@ function parseForm(body: string): Record<string, string> {
   return out;
 }
 
+/** Multi-value form parser: the access setup page posts repeated field names. */
+function parseFormAll(body: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const part of body.split("&")) {
+    const idx = part.indexOf("=");
+    if (idx < 0) continue;
+    const key = decodeURIComponent(part.slice(0, idx).replace(/\+/g, " "));
+    const value = decodeURIComponent(part.slice(idx + 1).replace(/\+/g, " "));
+    (out[key] ||= []).push(value);
+  }
+  return out;
+}
+
+/** Display-only connection label; the authorization store validates it again. */
+function cleanConnectionName(value: string | undefined): string | undefined {
+  const trimmed = (value || "").trim();
+  if (!trimmed || trimmed.length > 64) return undefined;
+  if (/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function firstValue(values: string[] | undefined): string {
+  return Array.isArray(values) && values.length > 0 ? values[0] : "";
+}
+
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
 }
@@ -118,7 +154,7 @@ function renderScopeChips(scopes: string[]): string {
     .join("");
 }
 
-function consentPage(req: PendingSummary): string {
+function consentPage(req: PendingSummary, includeAccessSetup = false): string {
   const isPrivileged = req.scope.includes("mcp:tools:admin");
   return `<!doctype html>
 <html lang="en">
@@ -127,446 +163,7 @@ function consentPage(req: PendingSummary): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Approve MCP access // SuperAgent</title>
   <style>
-    :root {
-      --bg: #080c14;
-      --card-bg: #0f172a;
-      --card-surface: #131d33;
-      --border: #1e293b;
-      --border-focus: #38bdf8;
-      --text: #f8fafc;
-      --text-muted: #94a3b8;
-      --text-dim: #64748b;
-      --primary: #10b981;
-      --primary-hover: #059669;
-      --primary-active: #047857;
-      --primary-text: #022c22;
-      --secondary-bg: #1e293b;
-      --secondary-border: #334155;
-      --secondary-hover: #29384d;
-      --danger-hover: #e11d48;
-      --danger-border: #9f1239;
-      --warn-border: #d97706;
-      --warn-bg: rgba(245, 158, 11, 0.08);
-      --warn-title: #fbbf24;
-      --warn-text: #fef3c7;
-      --badge-bg: #1e293b;
-      --badge-border: #334155;
-      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    }
-
-    *, *::before, *::after {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
-    body {
-      background-color: var(--bg);
-      background-image: radial-gradient(ellipse 70% 50% at 50% 0%, rgba(56, 189, 248, 0.06), transparent);
-      color: var(--text);
-      font-family: var(--font-sans);
-      min-height: 100dvh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 1.5rem 1rem;
-      line-height: 1.5;
-      overflow-x: clip;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    .card {
-      width: 100%;
-      max-width: 520px;
-      background: var(--card-bg);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      box-shadow: 0 20px 40px -15px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.04);
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-    }
-
-    .card-header {
-      padding: 1.75rem 1.75rem 1.25rem;
-      border-bottom: 1px solid var(--border);
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.02) 0%, transparent 100%);
-    }
-
-    .brand-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 0.875rem;
-    }
-
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.5rem;
-      font-size: 0.75rem;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: #94a3b8;
-    }
-
-    .brand svg {
-      width: 16px;
-      height: 16px;
-      color: #38bdf8;
-    }
-
-    .status-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.375rem;
-      font-family: var(--font-mono);
-      font-size: 0.6875rem;
-      font-weight: 500;
-      padding: 0.2rem 0.55rem;
-      border-radius: 9999px;
-      background: rgba(16, 185, 129, 0.12);
-      border: 1px solid rgba(16, 185, 129, 0.3);
-      color: #34d399;
-    }
-
-    .status-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: #10b981;
-      box-shadow: 0 0 6px #10b981;
-    }
-
-    h1 {
-      font-size: 1.375rem;
-      font-weight: 700;
-      line-height: 1.3;
-      color: var(--text);
-      letter-spacing: -0.02em;
-      margin-bottom: 0.35rem;
-    }
-
-    .subtitle {
-      font-size: 0.875rem;
-      color: var(--text-muted);
-      line-height: 1.45;
-    }
-
-    .card-body {
-      padding: 1.5rem 1.75rem;
-      display: flex;
-      flex-direction: column;
-      gap: 1.25rem;
-    }
-
-    .meta-card {
-      background: var(--card-surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 0.875rem 1rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.875rem;
-    }
-
-    .meta-row {
-      display: flex;
-      flex-direction: column;
-      gap: 0.25rem;
-    }
-
-    .meta-label {
-      font-size: 0.6875rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--text-dim);
-    }
-
-    .meta-val {
-      font-size: 0.875rem;
-      color: var(--text);
-      word-break: break-all;
-    }
-
-    .meta-val.mono {
-      font-family: var(--font-mono);
-      font-size: 0.8125rem;
-      color: #e2e8f0;
-    }
-
-    .meta-val code {
-      font-family: var(--font-mono);
-      font-size: 0.8125rem;
-      color: #7dd3fc;
-      background: rgba(14, 165, 233, 0.08);
-      padding: 0.15rem 0.35rem;
-      border-radius: 4px;
-    }
-
-    .scopes-container {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.4rem;
-      margin-top: 0.15rem;
-    }
-
-    .scope-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.35rem;
-      font-family: var(--font-mono);
-      font-size: 0.75rem;
-      padding: 0.25rem 0.55rem;
-      border-radius: 6px;
-      background: var(--badge-bg);
-      border: 1px solid var(--badge-border);
-      color: #93c5fd;
-    }
-
-    .scope-chip small {
-      font-family: var(--font-sans);
-      font-size: 0.6875rem;
-      color: var(--text-muted);
-      opacity: 0.9;
-    }
-
-    .scope-chip.admin {
-      background: rgba(245, 158, 11, 0.12);
-      border-color: rgba(245, 158, 11, 0.35);
-      color: #fbbf24;
-    }
-
-    .scope-chip.admin small {
-      color: #fde68a;
-    }
-
-    .scope-chip.write {
-      background: rgba(56, 189, 248, 0.1);
-      border-color: rgba(56, 189, 248, 0.3);
-      color: #38bdf8;
-    }
-
-    .scope-chip.read {
-      background: rgba(16, 185, 129, 0.1);
-      border-color: rgba(16, 185, 129, 0.25);
-      color: #34d399;
-    }
-
-    .alert-privileged {
-      background: var(--warn-bg);
-      border: 1px solid var(--warn-border);
-      border-radius: 10px;
-      padding: 0.875rem 1rem;
-      display: flex;
-      gap: 0.75rem;
-      align-items: flex-start;
-    }
-
-    .alert-icon {
-      flex-shrink: 0;
-      margin-top: 1px;
-      color: var(--warn-title);
-    }
-
-    .alert-icon svg {
-      width: 18px;
-      height: 18px;
-    }
-
-    .alert-body {
-      font-size: 0.8125rem;
-      line-height: 1.45;
-      color: var(--warn-text);
-    }
-
-    .alert-body strong {
-      color: var(--warn-title);
-      font-weight: 600;
-    }
-
-    form {
-      display: flex;
-      flex-direction: column;
-      gap: 1.25rem;
-    }
-
-    .form-group {
-      display: flex;
-      flex-direction: column;
-      gap: 0.45rem;
-    }
-
-    .form-label {
-      font-size: 0.8125rem;
-      font-weight: 500;
-      color: var(--text-muted);
-    }
-
-    .input-wrapper {
-      position: relative;
-      display: flex;
-      align-items: center;
-    }
-
-    input[type="password"],
-    input[type="text"] {
-      width: 100%;
-      height: 44px;
-      padding: 0 2.5rem 0 0.875rem;
-      background: #090e18;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      color: var(--text);
-      font-family: var(--font-mono);
-      font-size: 0.875rem;
-      letter-spacing: 0.05em;
-      transition: border-color 0.15s ease, box-shadow 0.15s ease;
-    }
-
-    input:focus {
-      outline: none;
-      border-color: var(--border-focus);
-      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2);
-    }
-
-    .toggle-btn {
-      position: absolute;
-      right: 0.5rem;
-      background: transparent;
-      border: none;
-      color: var(--text-dim);
-      padding: 0.35rem;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 4px;
-      transition: color 0.15s ease;
-    }
-
-    .toggle-btn:hover {
-      color: var(--text);
-    }
-
-    .toggle-btn:focus-visible {
-      outline: 2px solid var(--border-focus);
-      outline-offset: 1px;
-    }
-
-    .toggle-btn svg {
-      width: 16px;
-      height: 16px;
-    }
-
-    .form-hint {
-      font-size: 0.75rem;
-      color: var(--text-dim);
-    }
-
-    .actions {
-      display: grid;
-      grid-template-columns: 1fr 1.4fr;
-      gap: 0.75rem;
-      margin-top: 0.25rem;
-    }
-
-    .btn {
-      height: 44px;
-      min-height: 44px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 0.5rem;
-      border-radius: 8px;
-      font-family: var(--font-sans);
-      font-size: 0.875rem;
-      font-weight: 600;
-      cursor: pointer;
-      border: 1px solid transparent;
-      transition: all 0.15s ease;
-      text-decoration: none;
-      user-select: none;
-    }
-
-    .btn:active {
-      transform: translateY(1px);
-    }
-
-    .btn-deny {
-      order: 1;
-      background: var(--secondary-bg);
-      border-color: var(--secondary-border);
-      color: var(--text);
-    }
-
-    .btn-deny:hover {
-      background: #27354a;
-      border-color: var(--danger-border);
-      color: #fecdd3;
-    }
-
-    .btn-deny:focus-visible {
-      outline: 2px solid #f43f5e;
-      outline-offset: 2px;
-    }
-
-    .btn-approve {
-      order: 2;
-      background: var(--primary);
-      color: var(--primary-text);
-      box-shadow: 0 2px 8px rgba(16, 185, 129, 0.25);
-    }
-
-    .btn-approve:hover {
-      background: var(--primary-hover);
-      box-shadow: 0 4px 12px rgba(16, 185, 129, 0.35);
-    }
-
-    .btn-approve:focus-visible {
-      outline: 2px solid #34d399;
-      outline-offset: 2px;
-    }
-
-    .card-footer {
-      padding: 0.875rem 1.75rem;
-      background: rgba(0, 0, 0, 0.2);
-      border-top: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 0.5rem;
-      font-size: 0.75rem;
-      color: var(--text-dim);
-    }
-
-    .card-footer svg {
-      width: 14px;
-      height: 14px;
-      color: #10b981;
-    }
-
-    @media (max-width: 480px) {
-      .card-header {
-        padding: 1.25rem 1.25rem 1rem;
-      }
-      .card-body {
-        padding: 1.25rem;
-      }
-      .actions {
-        grid-template-columns: 1fr;
-      }
-      .btn-deny {
-        order: 2;
-      }
-      .btn-approve {
-        order: 1;
-      }
-    }
+${MCP_OAUTH_PAGE_STYLES}
   </style>
 </head>
 <body>
@@ -637,6 +234,7 @@ function consentPage(req: PendingSummary): string {
           <span class="form-hint">Security key generated at tunnel startup and printed to your terminal.</span>
         </div>
 
+        ${includeAccessSetup ? '<input type="hidden" name="setup" value="1">' : ""}
         <div class="actions">
           <button type="submit" name="decision" value="approve" class="btn btn-approve">Approve</button>
           <button type="submit" name="decision" value="deny" formnovalidate class="btn btn-deny">Deny</button>
@@ -675,6 +273,42 @@ type PendingSummary = {
   redirectUri: string;
   scope: string[];
 };
+
+/**
+ * Renders the post-consent access setup step. The bootstrap code is verified
+ * but deliberately NOT consumed: the operator may still deny or abandon the
+ * flow, and the pending authorization request stays valid until they finish.
+ */
+function renderAccessSetup(
+  provider: McpOAuthAccessSetupProvider,
+  pending: { requestId: string; clientId: string },
+  bootstrapHash: string,
+  connectionName: string | undefined,
+  error?: string,
+): McpOAuthRouteResult {
+  try {
+    const projects = provider.listProjects();
+    const setup = createAccessSetupTicket({
+      requestId: pending.requestId,
+      clientId: pending.clientId,
+      bootstrapHash,
+      connectionName: cleanConnectionName(connectionName),
+    });
+    return html(error ? 400 : 200, accessSetupPage({
+      ticket: setup.ticket,
+      clientId: pending.clientId,
+      connectionName: setup.connectionName,
+      projects,
+      rules: provider.describeActiveRules(projects.map(project => project.target)),
+      ...(error ? { error } : {}),
+    }));
+  } catch {
+    return json(500, {
+      error: "server_error",
+      error_description: "Access setup is unavailable. The bootstrap code was not consumed; retry the authorization link.",
+    });
+  }
+}
 
 async function handleOAuthRouteInternal(
   req: http.IncomingMessage,
@@ -827,7 +461,7 @@ async function handleOAuthRouteInternal(
         clientId: pending.clientId,
         redirectUri: pending.redirectUri,
         scope: pending.scope,
-      }));
+      }, Boolean(config.accessSetup)));
     } catch (e: any) {
       return json(400, { error: "invalid_request", error_description: e.message || "invalid authorization request" });
     }
@@ -857,6 +491,14 @@ async function handleOAuthRouteInternal(
       config.getBootstrapCodeHash?.() ?? config.bootstrapCodeHash)) {
       return json(403, { error: "access_denied", error_description: "invalid bootstrap approval code" });
     }
+    if (form["setup"] === "1" && config.accessSetup) {
+      return renderAccessSetup(
+        config.accessSetup,
+        pending,
+        providedBootstrapHash,
+        form["connection_name"],
+      );
+    }
     const approved = decision === "approve" || Boolean(form["bootstrap_code"]);
     // This human-supplied label becomes authoritative display metadata ONLY
     // after the bootstrap code is verified. It never changes OAuth scopes.
@@ -867,6 +509,84 @@ async function handleOAuthRouteInternal(
       return json(400, { error: "access_denied", error_description: result.error });
     }
     config.consumeBootstrapCode?.(providedBootstrapHash);
+    const redirect = new URL(pending.redirectUri);
+    redirect.searchParams.set("code", result.code);
+    if (pending.state) redirect.searchParams.set("state", pending.state);
+    return { handled: true, statusCode: 302, headers: { Location: redirect.toString() }, body: "" };
+  }
+
+  // ---- Access setup: grant project access, queue rules, then authorize ----
+  if (req.method === "POST" && pathname === "/oauth/authorize/setup") {
+    let all: Record<string, string[]>;
+    try {
+      all = parseFormAll(await readBody(req));
+    } catch {
+      return json(400, { error: "invalid_request", error_description: "unreadable form body" });
+    }
+    const setup = readAccessSetupTicket(firstValue(all["ticket"]));
+    if (!setup) {
+      return json(400, { error: "invalid_request", error_description: "unknown or expired access setup ticket" });
+    }
+    const pending = config.store.getAuthorizationRequest(setup.requestId);
+    if (!pending) {
+      consumeAccessSetupTicket(setup.ticket);
+      return json(400, { error: "invalid_request", error_description: "the authorization request expired before access setup completed" });
+    }
+    const provider = config.accessSetup;
+    if (!provider) {
+      return json(503, { error: "temporarily_unavailable", error_description: "access setup is not available" });
+    }
+    const decision = firstValue(all["decision"]).toLowerCase();
+    if (decision === "deny") {
+      consumeAccessSetupTicket(setup.ticket);
+      config.consumeBootstrapCode?.(setup.bootstrapHash);
+      config.store.approveAuthorizationRequest(pending.requestId, false);
+      return json(400, { error: "access_denied", error_description: "owner denied the authorization request" });
+    }
+
+    if (decision !== "apply" && decision !== "skip") {
+      return json(400, { error: "invalid_request", error_description: "decision must be apply, skip, or deny" });
+    }
+
+    const projects = provider.listProjects();
+    const byId = new Map(projects.map(project => [project.projectId, project]));
+    const selectedProjects = [...new Set(all["project"] || [])];
+    const selectedRuleProjects = [...new Set(all["rule"] || [])];
+    const grants: Array<{ projectId: string; capabilities: string[] }> = [];
+    const ruleRoots: string[] = [];
+    try {
+      if (selectedProjects.length > 16) throw new Error("Too many projects selected at once.");
+      for (const projectId of selectedProjects) {
+        const project = byId.get(projectId);
+        if (!project) throw new Error(`Unknown project '${projectId}'.`);
+        const capabilities = [...new Set(all[`cap:${projectId}`] || [])];
+        if (capabilities.length === 0) throw new Error(`Select at least one capability for '${project.name}'.`);
+        grants.push({ projectId: project.projectId, capabilities });
+      }
+      for (const projectId of selectedRuleProjects) {
+        const project = byId.get(projectId);
+        if (!project) throw new Error(`Unknown project '${projectId}'.`);
+        ruleRoots.push(project.target);
+      }
+      if (decision === "apply" && (grants.length > 0 || ruleRoots.length > 0)) {
+        provider.apply({ clientId: pending.clientId, grants, ruleRoots });
+      }
+    } catch (error) {
+      return renderAccessSetup(
+        provider,
+        pending,
+        setup.bootstrapHash,
+        setup.connectionName,
+        error instanceof Error ? error.message : "Access setup failed.",
+      );
+    }
+
+    const result = config.store.approveAuthorizationRequest(pending.requestId, true, setup.connectionName);
+    if (!result.ok) {
+      return json(400, { error: "access_denied", error_description: result.error });
+    }
+    consumeAccessSetupTicket(setup.ticket);
+    config.consumeBootstrapCode?.(setup.bootstrapHash);
     const redirect = new URL(pending.redirectUri);
     redirect.searchParams.set("code", result.code);
     if (pending.state) redirect.searchParams.set("state", pending.state);
@@ -967,6 +687,7 @@ function auditStageForRequest(req: http.IncomingMessage): McpOAuthAuditStage | n
   if (req.method === "POST" && pathname === "/oauth/register") return "oauth.client_registration";
   if (req.method === "GET" && pathname === "/oauth/authorize") return "oauth.authorization_request";
   if (req.method === "POST" && pathname === "/oauth/authorize") return "oauth.authorization_decision";
+  if (req.method === "POST" && pathname === "/oauth/authorize/setup") return "oauth.access_setup";
   if (req.method === "POST" && pathname === "/oauth/token") return "oauth.token_request";
   return null;
 }
