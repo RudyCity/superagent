@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Super Agent R - AI Autonomous your working.",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Clean, Chrome-styled side panel for coding powered by the local Superagent engine.",
   "minimum_chrome_version": "116",
   "permissions": [

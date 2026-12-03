@@ -162,7 +162,10 @@
           <span id="vision-meta" class="mono-note">No capture yet</span>
         </div>
         <div id="vision-model-panel" class="vision-model-panel">
-          <span id="vision-model-status" class="mono-note" role="status" aria-live="polite">Vision model: checking…</span>
+          <div class="vision-model-copy">
+            <span id="vision-model-status" class="mono-note" role="status" aria-live="polite">Vision model: checking…</span>
+            <span id="vision-idle-policy" class="mono-note vision-idle-note" role="status" aria-live="polite" hidden></span>
+          </div>
           <button id="btn-vision-model-download" class="btn btn-xs hidden" type="button">Download model</button>
         </div>
         <div id="vision-canvas-wrap" class="vision-wrap">
@@ -340,6 +343,7 @@
   <script src="sidepanel-monitor.js"></script>
   <script src="sidepanel-input.js"></script>
   <script src="sidepanel-explorer.js"></script>
+  <script src="sidepanel-vision-idle.js"></script>
   <script src="sidepanel-vision.js"></script>
 </body>
 </html>

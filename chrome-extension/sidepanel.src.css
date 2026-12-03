@@ -1333,6 +1333,23 @@ svg {
   min-width: 0;
 }
 
+.vision-model-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.vision-idle-note {
+  color: var(--ui-ink-muted);
+  line-height: 1.35;
+}
+
+.vision-model-panel[data-state="asleep"] #vision-model-status {
+  color: var(--ui-ink-muted);
+}
+
 .vision-model-panel[data-state="ready"] #vision-model-status {
   color: var(--ui-success);
 }

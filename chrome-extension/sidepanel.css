@@ -1908,6 +1908,10 @@
     project: superagent;
   }
 
+  .\[rmemory-query\:72d3557727397f1b6668\] {
+    rmemory-query: 72d3557727397f1b6668;
+  }
+
   .\[seconds\:2\.\.259200\] {
     seconds: 2..2592;
   }
@@ -3527,6 +3531,23 @@ svg {
 .vision-model-panel .mono-note {
   flex: auto;
   min-width: 0;
+}
+
+.vision-model-copy {
+  flex-direction: column;
+  flex: auto;
+  gap: 2px;
+  min-width: 0;
+  display: flex;
+}
+
+.vision-idle-note {
+  color: var(--ui-ink-muted);
+  line-height: 1.35;
+}
+
+.vision-model-panel[data-state="asleep"] #vision-model-status {
+  color: var(--ui-ink-muted);
 }
 
 .vision-model-panel[data-state="ready"] #vision-model-status {

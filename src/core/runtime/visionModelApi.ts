@@ -7,13 +7,13 @@
  */
 import { execFile } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
 import {
   resolveVisionPython,
   visionModelCacheDir,
   visionWeightsPath,
   visionWeightsReady,
 } from "./visionPythonRuntime.js";
+import { probeVisionDaemon } from "./visionDaemonWake.js";
 
 export interface VisionModelStatus {
   python: string | null;
@@ -26,6 +26,15 @@ export interface VisionModelStatus {
   downloading: boolean;
   lastError: string | null;
   daemonHealthy: boolean;
+  /** The daemon released the model after being idle; the next detection reloads it. */
+  daemonAsleep: boolean;
+  /** Seconds since the last inference request, as reported by the daemon. */
+  idleSeconds: number | null;
+  /** Idle window before the model is unloaded (0 = never). */
+  idleUnloadSeconds: number | null;
+  /** Idle window before an unowned daemon exits (0 = never). */
+  idleExitSeconds: number | null;
+  daemonManaged: boolean;
   domEngineAvailable: boolean;
 }
 
@@ -34,28 +43,8 @@ type DownloadOutcome = { ok: boolean; path?: string; error?: string };
 let downloadInFlight: Promise<DownloadOutcome> | null = null;
 let lastDownloadError: string | null = null;
 
-function visionHost(): string {
-  return process.env.SUPERAGENT_VISION_HOST || "127.0.0.1";
-}
 function visionPort(): number {
   return Number(process.env.SUPERAGENT_VISION_PORT) || 8095;
-}
-
-function probeDaemon(): Promise<boolean> {
-  return new Promise((resolve) => {
-    const request = http.get(
-      { host: visionHost(), port: visionPort(), path: "/health", timeout: 1200 },
-      (response) => {
-        response.resume();
-        resolve(response.statusCode === 200);
-      }
-    );
-    request.on("timeout", () => {
-      request.destroy();
-      resolve(false);
-    });
-    request.on("error", () => resolve(false));
-  });
 }
 
 export function isVisionModelDownloadRunning(): boolean {
@@ -73,7 +62,7 @@ export async function getVisionModelStatus(): Promise<VisionModelStatus> {
       sizeMb = 510;
     }
   }
-  const daemonHealthy = await probeDaemon();
+  const daemon = await probeVisionDaemon(visionPort());
   return {
     python: python?.executable ?? null,
     pythonVersion: python?.version ?? null,
@@ -84,7 +73,12 @@ export async function getVisionModelStatus(): Promise<VisionModelStatus> {
     sizeMb,
     downloading: downloadInFlight !== null,
     lastError: lastDownloadError,
-    daemonHealthy,
+    daemonHealthy: daemon.healthy,
+    daemonAsleep: daemon.asleep,
+    idleSeconds: daemon.idleSeconds,
+    idleUnloadSeconds: daemon.idleUnloadSeconds,
+    idleExitSeconds: daemon.idleExitSeconds,
+    daemonManaged: daemon.managed,
     domEngineAvailable: true,
   };
 }

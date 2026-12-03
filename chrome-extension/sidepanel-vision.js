@@ -518,8 +518,17 @@
   function renderModelStatus(payload) {
     const panel = byId("vision-model-panel");
     const label = byId("vision-model-status");
+    const idleNote = byId("vision-idle-policy");
     const button = byId("btn-vision-model-download");
     if (!label) return;
+
+    const idleCopy = window.SidepanelVisionIdle;
+    const policy = idleCopy && typeof idleCopy.policyText === "function" ? idleCopy.policyText(payload) : "";
+    if (idleNote) {
+      idleNote.textContent = policy;
+      idleNote.hidden = !policy;
+    }
+
     const sizeText = payload && payload.sizeMb ? payload.sizeMb + " MB" : "~510 MB";
     if (payload && payload.downloading) {
       if (panel) panel.dataset.state = "downloading";
@@ -532,9 +541,11 @@
       return;
     }
     if (payload && payload.weightsReady) {
-      if (panel) panel.dataset.state = "ready";
-      label.textContent = "Vision model: cached (" + sizeText + ")" +
-        (payload.daemonHealthy ? " · daemon ready" : " · daemon starts on demand");
+      if (panel) panel.dataset.state = payload.daemonAsleep === true ? "asleep" : "ready";
+      const daemon = payload.daemonHealthy
+        ? (payload.daemonAsleep === true ? "daemon asleep (wakes on next detection)" : "daemon ready")
+        : "daemon starts on demand";
+      label.textContent = "Vision model: cached (" + sizeText + ") · " + daemon;
       if (button) {
         button.disabled = false;
         button.classList.add("hidden");

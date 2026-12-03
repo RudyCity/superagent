@@ -1,35 +1,10 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
-import { resolveVisionPython, visionModelCacheDir } from "../src/core/runtime/visionPythonRuntime.js";
+import { visionModelCacheDir } from "../src/core/runtime/visionPythonRuntime.js";
+import { freeLoopbackPort, resolveVisionTestPython, waitForVisionHealth } from "./visionTestPython.js";
 
 const scriptPath = path.join(process.cwd(), "scripts", "vision_server.py");
-
-function resolvesPythonWithVisionDeps(): string | null {
-  const candidates: string[] = [];
-  const resolved = resolveVisionPython();
-  if (resolved?.executable) candidates.push(resolved.executable);
-  const venvPython =
-    process.platform === "win32"
-      ? path.join(process.cwd(), ".superagent-vision-venv", "Scripts", "python.exe")
-      : path.join(process.cwd(), ".superagent-vision-venv", "bin", "python");
-  if (fs.existsSync(venvPython)) candidates.push(venvPython);
-  candidates.push("python", "py", "python3");
-  for (const candidate of candidates) {
-    try {
-      execFileSync(candidate, ["-c", "import torch, rfdetr, transformers, numpy, PIL"], {
-        stdio: "ignore",
-        timeout: 120_000,
-      });
-      return candidate;
-    } catch {
-      continue;
-    }
-  }
-  return null;
-}
 
 function decideIdleActions(python: string, cases: unknown[][]): string[] {
   const code = [
@@ -46,27 +21,7 @@ function decideIdleActions(python: string, cases: unknown[][]): string[] {
   return JSON.parse(lastLine) as string[];
 }
 
-async function freePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as net.AddressInfo).port;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
-
-async function waitForHealth(port: number, timeoutMs: number): Promise<any | null> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/health`);
-      if (response.ok) return await response.json();
-    } catch {}
-  }
-  return null;
-}
-
-const python = resolvesPythonWithVisionDeps();
+const python = resolveVisionTestPython();
 const children: ReturnType<typeof spawn>[] = [];
 
 afterAll(() => {
@@ -111,7 +66,7 @@ describe("Vision idle sleep", () => {
   runOrSkip(
     "unloads the idle daemon by exiting, and reports the policy on /health",
     async () => {
-      const port = await freePort();
+      const port = await freeLoopbackPort();
       const child = spawn(python!, [scriptPath, String(port)], {
         env: {
           ...process.env,
@@ -124,7 +79,7 @@ describe("Vision idle sleep", () => {
       });
       children.push(child);
 
-      const health = await waitForHealth(port, 90_000);
+      const health = await waitForVisionHealth(port, 90_000);
       expect(health).not.toBeNull();
       expect(health).toMatchObject({
         status: "healthy",
