@@ -8,6 +8,7 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
 import type http from "node:http";
 import { Readable } from "node:stream";
 import { McpOAuthStore, randomToken } from "../src/core/mcp/mcpOAuthStore.js";
@@ -18,8 +19,6 @@ import {
 import { sha256Hex } from "../src/core/mcp/mcpAuth.js";
 import {
   ACCESS_SETUP_TTL_MS,
-  ACCESS_SETUP_MAX_GRANTS,
-  ACCESS_SETUP_MAX_RULE_ROOTS,
   createAccessSetupTicket,
   getAccessSetupTicketCount,
   readAccessSetupTicket,
@@ -326,33 +325,23 @@ describe("access setup selection limits", () => {
     expect(applied[0].grants).toHaveLength(18);
   });
 
-  it("still bounds one authorization and says how many were selected", async () => {
-    const store = new McpOAuthStore();
-    store.registerClient(CLIENT_ID, [REDIRECT_URI]);
-    const { provider } = bulkProvider(ACCESS_SETUP_MAX_GRANTS + 1);
-    const { config } = makeConfig(store, { provider });
-    const { ticket } = await openSetupStep(config);
-    const parts = [`ticket=${ticket}`, "decision=apply"];
-    for (let index = 0; index <= ACCESS_SETUP_MAX_GRANTS; index += 1) {
-      parts.push(`project=p${index}`, `cap:p${index}=read`);
+  it("grants an entire large registry without any cap", async () => {
+    const { finish, applied } = await submitAll(300);
+    expect(finish.statusCode).toBe(302);
+    expect(applied[0].grants).toHaveLength(300);
+  });
+
+  it("keeps no arbitrary project or rule-root limit in the setup path", () => {
+
+    const read = (relative: string) => readFileSync(relative, "utf8");
+    const providerSource = read("src/core/mcp/mcpOAuthAccessSetup.ts");
+    const routeSource = read("src/core/mcp/mcpOAuthRoutes.ts");
+    for (const source of [providerSource, routeSource]) {
+      expect(source).not.toMatch(/ACCESS_SETUP_MAX_GRANTS|ACCESS_SETUP_MAX_RULE_ROOTS/);
+      expect(source).not.toContain("Too many projects selected");
     }
-    const finish = await handleOAuthRoute(postReq("/oauth/authorize/setup", parts.join("&")), config);
-    expect(finish.statusCode).toBe(400);
-    expect(finish.body).toContain(`You selected ${ACCESS_SETUP_MAX_GRANTS + 1} projects`);
-    expect(finish.body).toContain(`at most ${ACCESS_SETUP_MAX_GRANTS}`);
-  });
-
-  it("keeps the limit above a realistic registry so Select all never dead-ends", () => {
-    expect(ACCESS_SETUP_MAX_GRANTS).toBeGreaterThanOrEqual(64);
-    expect(ACCESS_SETUP_MAX_RULE_ROOTS).toBeGreaterThanOrEqual(64);
-  });
-
-  it("rejects an over-limit rule queue instead of silently truncating it", async () => {
-    const { createDefaultAccessSetupProvider } = await import("../src/core/mcp/mcpOAuthAccessSetup.js");
-    const provider = createDefaultAccessSetupProvider();
-    const roots = Array.from({ length: ACCESS_SETUP_MAX_RULE_ROOTS + 1 }, (_, index) => `D:\\dev\\p${index}`);
-    expect(() => provider.apply({ clientId: "client", grants: [], ruleRoots: roots }))
-      .toThrow(/at most \d+ are supported/);
+    // Queueing roots must never be silently truncated.
+    expect(providerSource).not.toMatch(/ruleRoots[\s\S]{0,80}slice\(0,/);
   });
 });
 
@@ -462,5 +451,17 @@ describe("access setup page design contract", () => {
     expect(html).not.toContain("Lorem ipsum");
   });
 
-
+  it("contains .sr-only inputs inside relative labels so lower clicks never scroll the outer page", () => {
+    const html = render();
+    expect(html).toContain("background-repeat: no-repeat;");
+    for (const selector of [".setup-scroll", ".project-head", ".chip", ".rule-row"]) {
+      const match = html.match(new RegExp("(?:^|\\n)\\s*" + selector.replace(".", "\\.") + " \\{[^}]*\\}"));
+      expect(match, `${selector} block missing`).not.toBeNull();
+      expect(match![0]).toContain("position: relative;");
+    }
+    const srOnly = html.match(/\.sr-only \{[^}]*\}/);
+    expect(srOnly).not.toBeNull();
+    expect(srOnly![0]).toContain("top: 0;");
+    expect(srOnly![0]).toContain("left: 0;");
+  });
 });

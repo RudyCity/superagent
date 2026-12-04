@@ -1,3 +1,9 @@
+## [1.15.53] - 2026-12-04
+### The access setup step no longer caps how many projects one authorization may grant
+- **Every arbitrary limit is gone**: `ACCESS_SETUP_MAX_GRANTS` and `ACCESS_SETUP_MAX_RULE_ROOTS` are deleted from `mcpOAuthAccessSetup.ts`, the route no longer refuses a large selection, and queued rule roots are neither capped nor sliced. "Select all" now grants the whole registry — 300 projects in one authorization is covered by a test — instead of failing at an invented number.
+- **The form limit moved with it**: the setup POST read up to a 512 KiB body instead of the default 64 KiB, so a large registry cannot be rejected as an unreadable form before validation even runs.
+- **What still bounds the work, by design**: the operator must present the one-time bootstrap code, selections are limited to enabled registry entries, capabilities are still validated against `PROJECT_ACCESS_CAPABILITIES`, and the grant is still bound to the pending `client_id`.
+- **Verification**: `tests/mcpOAuthAccessSetup.test.ts` 23/23, including an 18-project and a 300-project "Select all" both returning `302` with every grant applied, plus a source guard that the setup path carries no cap constant and never truncates `ruleRoots`; parity 4/4; `bun --bun x tsc` exits 0.
 ## [1.15.52] - 2026-12-04
 ### "Select all" no longer trips a 16-project cap that the registry already exceeded
 - **The cap was below a real registry**: the access setup step refused any selection above 16 projects with `Too many projects selected at once.` The registry on this machine already held 18 enabled projects, so "Select all" could never be saved — the operator did nothing wrong. `ACCESS_SETUP_MAX_GRANTS` and `ACCESS_SETUP_MAX_RULE_ROOTS` are now exported at 256, comfortably above any realistic registry, and both the route and the provider read that one constant instead of a magic `16`.

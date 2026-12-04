@@ -36,15 +36,6 @@ import { readPermanentAccessRegistry } from "../desktopUi/permanentRegistryStore
 
 export const ACCESS_SETUP_TTL_MS = 10 * 60 * 1000;
 export const ACCESS_SETUP_MAX_PENDING = 32;
-/**
- * Bound on how many projects one authorization may touch.
- *
- * The registry is not capped (an operator can register dozens), so this must
- * stay comfortably above a realistic registry: "Select all" on a machine with
- * more projects than this limit used to fail with "Too many projects selected".
- */
-export const ACCESS_SETUP_MAX_GRANTS = 256;
-export const ACCESS_SETUP_MAX_RULE_ROOTS = 256;
 
 /** Operator grant provenance recorded in the project access audit history. */
 const ACCESS_SETUP_DECIDED_BY = "mcp-oauth-consent";
@@ -235,16 +226,12 @@ export function createDefaultAccessSetupProvider(): McpOAuthAccessSetupProvider 
       if (!input || typeof input.clientId !== "string" || !input.clientId.trim()) {
         throw new Error("Access setup requires the authenticated OAuth client id.");
       }
-      if (!Array.isArray(input.grants) || input.grants.length > ACCESS_SETUP_MAX_GRANTS) {
-        const count = Array.isArray(input.grants) ? input.grants.length : 0;
-        throw new Error(`You selected ${count} projects; at most ${ACCESS_SETUP_MAX_GRANTS} can be granted in one authorization.`);
+      if (!Array.isArray(input.grants)) {
+        throw new Error("Access setup requires a grants array.");
       }
       // Validate every selection before writing anything, so a bad project,
       // capability or queued root cannot leave a half-applied authorization.
       const requestedRoots = Array.isArray(input.ruleRoots) ? input.ruleRoots : [];
-      if (requestedRoots.length > ACCESS_SETUP_MAX_RULE_ROOTS) {
-        throw new Error(`You queued ${requestedRoots.length} rule roots; at most ${ACCESS_SETUP_MAX_RULE_ROOTS} are supported per authorization.`);
-      }
       const prepared = input.grants.map(grant => {
         const project = getProject(grant.projectId);
         if (!project || !project.enabled) {

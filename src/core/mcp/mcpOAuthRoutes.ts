@@ -27,7 +27,6 @@ import {
   createAccessSetupTicket,
   readAccessSetupTicket,
   consumeAccessSetupTicket,
-  ACCESS_SETUP_MAX_GRANTS,
   type McpOAuthAccessSetupProvider,
 } from "./mcpOAuthAccessSetup.js";
 
@@ -520,7 +519,7 @@ async function handleOAuthRouteInternal(
   if (req.method === "POST" && pathname === "/oauth/authorize/setup") {
     let all: Record<string, string[]>;
     try {
-      all = parseFormAll(await readBody(req));
+      all = parseFormAll(await readBody(req, 512 * 1024));
     } catch {
       return json(400, { error: "invalid_request", error_description: "unreadable form body" });
     }
@@ -556,9 +555,7 @@ async function handleOAuthRouteInternal(
     const grants: Array<{ projectId: string; capabilities: string[] }> = [];
     const ruleRoots: string[] = [];
     try {
-      if (selectedProjects.length > ACCESS_SETUP_MAX_GRANTS) {
-        throw new Error(`You selected ${selectedProjects.length} projects; at most ${ACCESS_SETUP_MAX_GRANTS} can be granted in one authorization.`);
-      }
+
       for (const projectId of selectedProjects) {
         const project = byId.get(projectId);
         if (!project) throw new Error(`Unknown project '${projectId}'.`);
