@@ -6,14 +6,14 @@ describe("R3 ingress owner hard boundary",()=>{
    const ok=[["GET","/.well-known/oauth-authorization-server"],
      ["GET","/.well-known/oauth-protected-resource/mcp"],
      ["POST","/oauth/register"],["POST","/oauth/token"],
-     ["GET","/oauth/authorize"],["POST","/oauth/authorize"],
+     ["GET","/oauth/authorize"],["POST","/oauth/authorize"],["POST","/oauth/authorize/setup"],
      ["POST","/mcp"],["DELETE","/mcp"]];
    for(const [method,path] of ok)
       expect(isPermittedMcpIngressPath(method,path),method+" "+path).toBe(true);
    const bad=[["GET","/_internal/owner/status"],["POST","/_internal/owner/drain"],
      ["GET","/api/status"],["POST","/api/chat"],
      ["POST","/.well-known/oauth-authorization-server"],
-     ["GET","/oauth/token"],["GET","/mcp/../_internal/owner/status"],
+     ["GET","/oauth/token"],["GET","/oauth/authorize/setup"],["POST","/oauth/authorize/setup/extra"],["GET","/mcp/../_internal/owner/status"],
      ["POST","/mcp%2f../_internal/owner/drain"]];
    for(const [method,path] of bad)
       expect(isPermittedMcpIngressPath(method,path),method+" "+path).toBe(false);

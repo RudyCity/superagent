@@ -19,6 +19,7 @@ import { generateBootstrapCode } from "../mcp/mcpOAuthRoutes.js";
 import {
   sanitizedMcpIngressHeaders, isPermittedMcpIngressPath,
 } from "./mcpIngressStage.js";
+import { isMcpOAuthPairingPath } from "../mcp/mcpOAuthEndpoints.js";
 import {
   DISABLED_BOOTSTRAP_HASH,
   type ReloadableBackendOptions, type BackendWorkerReply,
@@ -880,7 +881,7 @@ export async function startReloadableMcpTunnelOwner(
     const sessionId = typeof sid === "string" ? sid : "";
     // OAuth pairing never goes to a retired generation, even when the
     // request presents an MCP session ID from that old generation.
-    const oauthPairingRoute = pathname === "/oauth/authorize";
+    const oauthPairingRoute = isMcpOAuthPairingPath(pathname);
     const mappedSession = !oauthPairingRoute && sessionId ? sessions.get(sessionId) : undefined;
     if (mappedSession && mappedSession !== current && !mappedSession.alive) {
       if (forgetSession(sessionId, mappedSession)) staleAffinityReclaimed++;

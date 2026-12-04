@@ -7,6 +7,7 @@
 import http from "node:http";
 import {readListenerOwners} from "./coreMcpOwnershipAudit.js";
 import {assertManagedMcpPort} from "./mcpOwnerStagingLease.js";
+import {isMcpOAuthEndpoint} from "../mcp/mcpOAuthEndpoints.js";
 
 export function isPermittedMcpIngressPath(method:string,path:string):boolean{
   // Encoded separators inside the actual PATH remain prohibited. OAuth
@@ -17,8 +18,9 @@ export function isPermittedMcpIngressPath(method:string,path:string):boolean{
   let pathname:string;
   try{pathname=new URL(path,"http://127.0.0.1").pathname}catch{return false}
   if(pathname==="/mcp")return ["GET","POST","DELETE"].includes(method);
-  if(pathname==="/oauth/authorize")return ["GET","POST"].includes(method);
-  if(pathname==="/oauth/token"||pathname==="/oauth/register")return method==="POST";
+  // OAuth endpoints come from the shared table so a new route cannot work
+  // in-process yet 404 behind the tunnel.
+  if(pathname.startsWith("/oauth/"))return isMcpOAuthEndpoint(method,pathname);
   if(pathname.startsWith("/.well-known/"))return method==="GET" &&
     ["/.well-known/oauth-protected-resource",
      "/.well-known/oauth-protected-resource/mcp",
