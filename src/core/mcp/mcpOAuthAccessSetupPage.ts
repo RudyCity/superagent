@@ -174,14 +174,19 @@ const SETUP_STYLES = `
     .bulk-bar {
       display: flex;
       align-items: center;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       gap: 6px;
       margin-bottom: 12px;
       padding: 6px;
       border: 1px solid var(--border);
       border-radius: 8px;
       background: var(--card-bg);
+      overflow-x: auto;
+      scrollbar-width: none;
+      -webkit-mask-image: linear-gradient(to right, transparent, black 10px, black calc(100% - 10px), transparent);
+      mask-image: linear-gradient(to right, transparent, black 10px, black calc(100% - 10px), transparent);
     }
+    .bulk-bar::-webkit-scrollbar { display: none; }
     .bulk-bar[hidden] { display: none; }
     .bulk-divider {
       width: 1px;
@@ -193,14 +198,8 @@ const SETUP_STYLES = `
     .bulk-caps {
       display: flex;
       gap: 6px;
-      overflow-x: auto;
-      scrollbar-width: none;
-      flex: 1 1 auto;
-      min-width: 0;
-      -webkit-mask-image: linear-gradient(to right, transparent, black 12px, black calc(100% - 12px), transparent);
-      mask-image: linear-gradient(to right, transparent, black 12px, black calc(100% - 12px), transparent);
+      flex: none;
     }
-    .bulk-caps::-webkit-scrollbar { display: none; }
     .bulk-btn {
       height: 26px;
       padding: 0 10px;
@@ -634,6 +633,9 @@ export function accessSetupPage(request: AccessSetupPageRequest): string {
             <button type="button" class="bulk-btn" data-bulk="all">Select all</button>
             <button type="button" class="bulk-btn" data-bulk="none">Clear</button>
             <span class="bulk-divider" aria-hidden="true"></span>
+            <button type="button" class="bulk-btn" data-bulk="preset:read" aria-pressed="false" title="Read and planning only">Read only</button>
+            <button type="button" class="bulk-btn" data-bulk="preset:full" aria-pressed="false" title="Every project capability">Full</button>
+            <span class="bulk-divider" aria-hidden="true"></span>
             <div class="bulk-caps" role="group" aria-label="Toggle a capability for every selected project">
 ${renderBulkCapabilities()}
             </div>
@@ -698,6 +700,16 @@ ${renderBulkCapabilities()}
           });
           button.setAttribute('aria-pressed', on ? 'true' : 'false');
         });
+        all('button[data-bulk^="preset:"]').forEach(function (button) {
+          var name = (button.getAttribute('data-bulk') || '').slice(7);
+          var preset = (PRESETS[name] || []).slice().sort();
+          var matches = ids.length > 0 && ids.every(function (id) {
+            var checked = checkedCaps(id);
+            return checked.length === preset.length &&
+              checked.every(function (value, index) { return value === preset[index]; });
+          });
+          button.setAttribute('aria-pressed', matches ? 'true' : 'false');
+        });
       }
       function setProjects(checked) {
         projectInputs().forEach(function (input) { input.checked = checked; });
@@ -715,6 +727,23 @@ ${renderBulkCapabilities()}
         });
         sync();
       }
+      var PRESETS = {
+        read: ['read', 'planning'],
+        full: ['read', 'write', 'execute', 'git', 'worktree', 'planning', 'chain']
+      };
+      function checkedCaps(projectId) {
+        return capInputs(projectId).filter(function (input) { return input.checked; })
+          .map(function (input) { return input.value; }).sort();
+      }
+      function applyPreset(name) {
+        var preset = (PRESETS[name] || []).slice().sort();
+        targetIds().forEach(function (id) {
+          capInputs(id).forEach(function (input) {
+            input.checked = preset.indexOf(input.value) !== -1;
+          });
+        });
+        sync();
+      }
 
       bar.addEventListener('click', function (event) {
         var button = event.target && event.target.closest ? event.target.closest('button[data-bulk]') : null;
@@ -723,6 +752,7 @@ ${renderBulkCapabilities()}
         if (action === 'all') setProjects(true);
         else if (action === 'none') setProjects(false);
         else if (action.indexOf('cap:') === 0) toggleCapability(action.slice(4));
+        else if (action.indexOf('preset:') === 0) applyPreset(action.slice(7));
       });
 
       all('input[name="project"]').forEach(function (input) { input.addEventListener('change', sync); });

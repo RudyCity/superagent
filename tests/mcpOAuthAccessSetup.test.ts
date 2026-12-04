@@ -341,9 +341,19 @@ describe("access setup page design contract", () => {
     expect(html).toContain('id="bulk-bar" hidden');
     expect((html.match(/class="bulk-btn bulk-cap"/g) || []).length).toBe(7);
     const bulkButtons = [...html.matchAll(/<button[^>]*data-bulk="[^"]*"[^>]*>/g)].map(match => match[0]);
-    expect(bulkButtons.length).toBe(9);
+    expect(bulkButtons.length).toBe(11);
     for (const button of bulkButtons) expect(button).toContain('type="button"');
     expect(html).toContain('aria-live="polite"');
+  });
+
+  it("offers read-only and full capability presets", () => {
+    const html = render();
+    expect(html).toContain('data-bulk="preset:read"');
+    expect(html).toContain('data-bulk="preset:full"');
+    expect(html).toMatch(/read: \['read', 'planning'\]/);
+    expect(html).toMatch(/full: \['read', 'write', 'execute', 'git', 'worktree', 'planning', 'chain'\]/);
+    // A preset must never widen access silently: it only rewrites checkbox state.
+    expect(html).not.toMatch(/preset:[\s\S]{0,400}fetch\(/);
   });
 
   it("keeps the form usable when the page script never runs", () => {
