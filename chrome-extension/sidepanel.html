@@ -122,6 +122,20 @@
 
         <form id="composer" class="composer" autocomplete="off">
           <label class="sr-only" for="chat-input">Message</label>
+          <div id="composer-attachments" class="composer-attachments">
+            <div class="composer-tools" role="group" aria-label="Attach context">
+              <button id="btn-attach-image" class="icon-btn" type="button" aria-label="Attach image" title="Attach image">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="9" cy="10" r="1.6" fill="currentColor"/><path d="M5 17l4.6-4.6 3 3L16 12l3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>
+              </button>
+              <button id="btn-attach-doc" class="icon-btn" type="button" aria-label="Attach file" title="Attach file">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.2 12.6l5.9-5.9a2.9 2.9 0 0 1 4.1 4.1l-7.1 7.1a4.4 4.4 0 0 1-6.2-6.2l7.3-7.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              </button>
+              <button id="btn-attach-tab" class="icon-btn" type="button" aria-label="Reference the current tab" title="Reference the current tab">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4 9h16" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="6.6" cy="7" r="0.8" fill="currentColor"/><circle cx="9" cy="7" r="0.8" fill="currentColor"/></svg>
+              </button>
+            </div>
+            <div id="composer-chips" class="composer-chips hidden" aria-live="polite" aria-label="Attached context"></div>
+          </div>
           <textarea id="chat-input" class="input composer-input" rows="3" placeholder="Ask, plan, or paste a task…" spellcheck="true"></textarea>
           <div class="composer-foot">
             <select id="input-preset-select" data-rui-select class="rui-native-select" aria-label="Model preset"></select>

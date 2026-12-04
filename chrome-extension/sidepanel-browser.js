@@ -161,6 +161,15 @@ async function browserActiveTab() {
   }
   return null;
 }
+async function browserReadActiveTabReference() {
+  const tab = await browserActiveTab();
+  if (!tab) return null;
+  return {
+    tabId: tab.id == null ? null : tab.id,
+    title: tab.title || "",
+    url: tab.url || ""
+  };
+}
 function browserParseTabId(target) {
   if (target == null || target === "") return null;
   const value = Number.parseInt(String(target), 10);
@@ -994,6 +1003,7 @@ window.SidepanelBrowser = {
   handleControl,
   executeBrowserControl,
   isLocalBrowserControl,
+  readActiveTabReference: browserReadActiveTabReference,
   localControlId: LOCAL_CONTROL_ID
 };
 // Vision and other panel widgets call this global directly.

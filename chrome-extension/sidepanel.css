@@ -3402,6 +3402,100 @@ svg {
   line-height: 1.5;
 }
 
+.composer-attachments {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 0 6px;
+  display: flex;
+}
+
+.composer-tools {
+  flex: none;
+  align-items: center;
+  gap: 1px;
+  display: inline-flex;
+}
+
+.composer-chips {
+  flex-wrap: wrap;
+  flex: auto;
+  gap: 4px;
+  min-width: 0;
+  display: flex;
+}
+
+.composer-attachments .icon-btn {
+  border-radius: 6px;
+  width: 24px;
+  height: 24px;
+}
+
+.composer-attachments .icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.attachment-chip {
+  border: 1px solid var(--ui-line);
+  background: var(--ui-surface);
+  max-width: 100%;
+  height: 22px;
+  color: var(--ui-ink-muted);
+  white-space: nowrap;
+  border-radius: 999px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 3px 0 8px;
+  font-size: 10.5px;
+  display: inline-flex;
+}
+
+.attachment-chip[data-kind="image"] {
+  border-color: rgba(var(--ui-accent-rgb), .35);
+  background: rgba(var(--ui-accent-rgb), .07);
+}
+
+.attachment-chip[data-kind="tab"] {
+  border-color: var(--ui-line-strong);
+}
+
+.attachment-chip-kind {
+  font-family: var(--ui-font-mono);
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--ui-ink-faint);
+  font-size: 8.5px;
+}
+
+.attachment-chip-name {
+  text-overflow: ellipsis;
+  max-width: 180px;
+  display: block;
+  overflow: hidden;
+}
+
+.attachment-chip-remove {
+  width: 16px;
+  height: 16px;
+  color: var(--ui-ink-faint);
+  cursor: pointer;
+  background: none;
+  border: 0;
+  border-radius: 999px;
+  justify-content: center;
+  align-items: center;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+}
+
+.attachment-chip-remove:hover {
+  background: var(--ui-surface-raised);
+  color: var(--ui-ink);
+}
+
 .composer-foot {
   align-items: center;
   gap: 6px;

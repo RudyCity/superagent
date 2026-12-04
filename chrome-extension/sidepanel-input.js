@@ -7,6 +7,13 @@
   "use strict";
 
   const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+  const MAX_ATTACHMENTS = 4;
+  const MAX_TOTAL_IMAGE_BYTES = 12 * 1024 * 1024;
+  const MAX_TEXT_CHARS = 120000;
+  const MAX_TOTAL_TEXT_CHARS = 240000;
+  const IMAGE_MAX_EDGE = 1600;
+  const IMAGE_DOWNSCALE_AFTER_BYTES = 1.5 * 1024 * 1024;
+  const IMAGE_REENCODE_QUALITY = 0.86;
   const DRAFT_PREFIX = "composerDraft:";
   const PRESET_KEY = "composerPresetId";
   const DRAFT_DEBOUNCE_MS = 400;
@@ -18,6 +25,11 @@
   const DEFAULT_HINT = "Enter to send · Shift+Enter for newline";
   const SLASH_HINT = "Commands: /goal /loop /resume /clear";
   const IMAGE_EXTENSION = /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i;
+  const TEXT_DOCUMENT_EXTENSIONS = new Set([
+    "txt", "md", "markdown", "json", "json5", "js", "mjs", "cjs", "jsx", "ts", "tsx", "css", "scss",
+    "html", "htm", "xml", "yaml", "yml", "csv", "tsv", "log", "py", "sh", "rs", "go", "java", "kt",
+    "c", "h", "cpp", "hpp", "cs", "rb", "php", "sql", "ini", "toml", "env", "gitignore", "dockerfile"
+  ]);
 
   const MIME_BY_EXTENSION = {
     txt: "text/plain",
@@ -307,6 +319,17 @@
       defaultHintText = hint.textContent.trim();
     }
     input.addEventListener("input", onComposerInput);
+    input.addEventListener("paste", (event) => {
+      const clipboard = event.clipboardData;
+      const items = clipboard && clipboard.items ? Array.from(clipboard.items) : [];
+      const files = items
+        .filter((item) => item && item.kind === "file" && /^image\//i.test(item.type || ""))
+        .map((item) => item.getAsFile())
+        .filter(Boolean);
+      if (files.length === 0) return;
+      event.preventDefault();
+      for (const file of files) void addAttachment(file);
+    });
     input.addEventListener("keydown", (event) => {
       // Listen only: submit remains the shell's job, so Enter is never dispatched.
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) scheduleDraftClear();
@@ -379,45 +402,145 @@
     return MIME_BY_EXTENSION[extension] || "application/octet-stream";
   }
 
-  function createAttachment(file) {
+  function bytesLabel(bytes) {
+    const value = Number(bytes) || 0;
+    if (value >= 1024 * 1024) return (value / (1024 * 1024)).toFixed(1) + " MB";
+    if (value >= 1024) return Math.round(value / 1024) + " KB";
+    return value + " B";
+  }
+
+  function attachmentId() {
+    return "att-" + Math.random().toString(36).slice(2, 10);
+  }
+
+  function readFileAsDataUrl(file) {
     return new Promise((resolve, reject) => {
-      try {
-        if (!file) {
-          reject(new Error("No file selected"));
-          return;
-        }
-        const name = String(file.name || "attachment");
-        const declaredSize = Number(file.size);
-        if (Number.isFinite(declaredSize) && declaredSize > MAX_ATTACHMENT_BYTES) {
-          reject(new Error(name + " is larger than the 8 MB limit"));
-          return;
-        }
-        if (typeof FileReader !== "function") {
-          reject(new Error("FileReader is unavailable in this context"));
-          return;
-        }
-        const mimeType = typeof file.type === "string" && file.type ? file.type : guessMimeType(name);
-        const isImage = /^image\//i.test(mimeType) || IMAGE_EXTENSION.test(name);
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error("Could not read " + name));
-        reader.onload = () => {
-          const data = typeof reader.result === "string" ? reader.result : "";
-          if (!data || data.indexOf("data:") !== 0) {
-            reject(new Error("Could not encode " + name));
-            return;
-          }
-          resolve({
-            type: isImage ? "image" : "text",
-            data: data,
-            mimeType: mimeType,
-            name: name
-          });
-        };
-        reader.readAsDataURL(file);
-      } catch (error) {
-        reject(error instanceof Error ? error : new Error(String(error)));
+      if (typeof FileReader !== "function") {
+        reject(new Error("FileReader is unavailable in this context"));
+        return;
       }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Could not read " + (file.name || "file")));
+      reader.onload = () => {
+        const data = typeof reader.result === "string" ? reader.result : "";
+        if (!data || data.indexOf("data:") !== 0) {
+          reject(new Error("Could not encode " + (file.name || "file")));
+          return;
+        }
+        resolve(data);
+      };
+      reader.readAsDataURL(file);
     });
+  }
+
+  function readFileAsText(file) {
+    if (typeof file.text === "function") {
+      return file.text().then((value) => (typeof value === "string" ? value : ""));
+    }
+    return new Promise((resolve, reject) => {
+      if (typeof FileReader !== "function") {
+        reject(new Error("FileReader is unavailable in this context"));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Could not read " + (file.name || "file")));
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+      reader.readAsText(file);
+    });
+  }
+
+  function loadImageElement(dataUrl) {
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Could not decode the selected image"));
+      image.src = dataUrl;
+    });
+  }
+
+  async function shrinkImage(dataUrl, mimeType) {
+    const image = await loadImageElement(dataUrl);
+    const width = Number(image.naturalWidth) || Number(image.width) || 0;
+    const height = Number(image.naturalHeight) || Number(image.height) || 0;
+    if (!width || !height) return "";
+    const longestEdge = Math.max(width, height);
+    const scale = longestEdge > IMAGE_MAX_EDGE ? IMAGE_MAX_EDGE / longestEdge : 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) return "";
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const encoded = mimeType === "image/png"
+      ? canvas.toDataURL("image/png")
+      : canvas.toDataURL("image/jpeg", IMAGE_REENCODE_QUALITY);
+    return typeof encoded === "string" && encoded.indexOf("data:image/") === 0 ? encoded : "";
+  }
+
+  async function encodeImage(file, name) {
+    const raw = await readFileAsDataUrl(file);
+    const mimeType = typeof file.type === "string" && file.type ? file.type : guessMimeType(name);
+    if (raw.length <= IMAGE_DOWNSCALE_AFTER_BYTES) return { dataUrl: raw, mimeType: mimeType };
+    const shrunk = await shrinkImage(raw, mimeType);
+    if (shrunk) {
+      return {
+        dataUrl: shrunk,
+        mimeType: shrunk.indexOf("data:image/png") === 0 ? "image/png" : "image/jpeg"
+      };
+    }
+    if (raw.length > MAX_ATTACHMENT_BYTES) {
+      throw new Error(name + " is larger than the " + bytesLabel(MAX_ATTACHMENT_BYTES) + " limit and could not be resized");
+    }
+    return { dataUrl: raw, mimeType: mimeType };
+  }
+
+  async function encodeDocument(file, name) {
+    const extension = (/\.([A-Za-z0-9]+)$/.exec(name) || [])[1] || "";
+    const lower = extension.toLowerCase();
+    if (!TEXT_DOCUMENT_EXTENSIONS.has(lower)) {
+      throw new Error(name + " is not a text file; only text-based documents and images can be attached");
+    }
+    const text = await readFileAsText(file);
+    if (text.indexOf("\u0000") !== -1) {
+      throw new Error(name + " looks like a binary file and cannot be attached");
+    }
+    const truncated = text.length > MAX_TEXT_CHARS;
+    const clipped = truncated
+      ? text.slice(0, MAX_TEXT_CHARS) + "\n\n[truncated: only the first " + MAX_TEXT_CHARS + " characters were attached]"
+      : text;
+    return { text: clipped, mimeType: guessMimeType(name), chars: clipped.length, truncated: truncated };
+  }
+
+  async function createAttachment(file) {
+    if (!file) throw new Error("No file selected");
+    const name = String(file.name || "attachment");
+    const declaredSize = Number(file.size);
+    if (Number.isFinite(declaredSize) && declaredSize > MAX_ATTACHMENT_BYTES) {
+      throw new Error(name + " is larger than the " + bytesLabel(MAX_ATTACHMENT_BYTES) + " limit");
+    }
+    const mimeType = typeof file.type === "string" && file.type ? file.type : guessMimeType(name);
+    if (/^image\//i.test(mimeType) || IMAGE_EXTENSION.test(name)) {
+      const encoded = await encodeImage(file, name);
+      return {
+        type: "image",
+        kind: "image",
+        name: name,
+        mimeType: encoded.mimeType,
+        dataUrl: encoded.dataUrl,
+        size: encoded.dataUrl.length
+      };
+    }
+    const document = await encodeDocument(file, name);
+    return {
+      type: "text",
+      kind: "text",
+      name: name,
+      mimeType: document.mimeType,
+      text: document.text,
+      chars: document.chars,
+      truncated: document.truncated,
+      size: Number.isFinite(declaredSize) ? declaredSize : document.chars
+    };
   }
 
   function ensurePicker(kind) {
@@ -430,7 +553,7 @@
     picker.hidden = true;
     picker.accept = kind === "image"
       ? "image/*"
-      : ".txt,.md,.json,.js,.mjs,.ts,.tsx,.css,.html,.xml,.yaml,.yml,.csv,.log,.pdf";
+      : ".txt,.md,.markdown,.json,.json5,.js,.mjs,.cjs,.jsx,.ts,.tsx,.css,.scss,.html,.htm,.xml,.yaml,.yml,.csv,.tsv,.log,.py,.sh,.rs,.go,.java,.kt,.c,.h,.cpp,.hpp,.cs,.rb,.php,.sql,.ini,.toml";
     document.body.appendChild(picker);
     picker.addEventListener("change", () => {
       const file = picker.files && picker.files[0];
@@ -444,14 +567,146 @@
     return picker;
   }
 
+  function imageBudgetUsed() {
+    return attachments.reduce((total, entry) => total + (entry.kind === "image" ? entry.size || 0 : 0), 0);
+  }
+
+  function textBudgetUsed() {
+    return attachments.reduce((total, entry) => total + (entry.kind === "text" ? entry.chars || 0 : 0), 0);
+  }
+
+  function attachmentLabel(attachment) {
+    if (attachment.kind === "image") return "Image";
+    if (attachment.kind === "tab") return "Tab";
+    return "File";
+  }
+
+  function renderAttachments() {
+    const host = byId("composer-chips");
+    if (!host) return;
+    while (host.firstChild) host.removeChild(host.firstChild);
+    if (attachments.length === 0) {
+      host.classList.add("hidden");
+      return;
+    }
+    host.classList.remove("hidden");
+    for (const attachment of attachments) {
+      const chip = document.createElement("span");
+      chip.className = "attachment-chip";
+      chip.dataset.kind = attachment.kind;
+      const kind = document.createElement("span");
+      kind.className = "attachment-chip-kind";
+      kind.textContent = attachmentLabel(attachment);
+      const name = document.createElement("span");
+      name.className = "attachment-chip-name";
+      name.textContent = attachment.name || "attachment";
+      name.title = attachment.kind === "tab" ? String(attachment.url || "") : String(attachment.name || "");
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "attachment-chip-remove";
+      remove.dataset.id = attachment.id || "";
+      remove.setAttribute("aria-label", "Remove " + (attachment.name || "attachment"));
+      remove.textContent = "\u00d7";
+      chip.appendChild(kind);
+      chip.appendChild(name);
+      chip.appendChild(remove);
+      host.appendChild(chip);
+    }
+  }
+
+  function removeAttachment(id) {
+    attachments = attachments.filter((entry) => entry.id !== id);
+    renderAttachments();
+  }
+
   async function addAttachment(file) {
+    if (attachments.length >= MAX_ATTACHMENTS) {
+      notify("Attach at most " + MAX_ATTACHMENTS + " items per message", "warning");
+      return;
+    }
     try {
       const attachment = await createAttachment(file);
+      if (attachment.kind === "image" && imageBudgetUsed() + attachment.size > MAX_TOTAL_IMAGE_BYTES) {
+        notify("Image attachments exceed the " + bytesLabel(MAX_TOTAL_IMAGE_BYTES) + " per-message budget", "error");
+        return;
+      }
+      if (attachment.kind === "text" && textBudgetUsed() + attachment.chars > MAX_TOTAL_TEXT_CHARS) {
+        notify("Text attachments exceed the " + MAX_TOTAL_TEXT_CHARS + " character per-message budget", "error");
+        return;
+      }
+      attachment.id = attachmentId();
       attachments.push(attachment);
+      renderAttachments();
       notify("Attached " + attachment.name, "success");
     } catch (error) {
       notify("Attachment failed: " + errorMessage(error), "error");
     }
+  }
+
+  async function addTabReference() {
+    const browser = window.SidepanelBrowser;
+    let tab = null;
+    if (browser && typeof browser.readActiveTabReference === "function") {
+      try {
+        tab = await browser.readActiveTabReference();
+      } catch (error) {
+        tab = null;
+      }
+    }
+    if (!tab || !tab.url) {
+      notify("No active tab to attach", "warning");
+      return;
+    }
+    if (attachments.some((entry) => entry.kind === "tab" && entry.url === tab.url)) {
+      notify("The current tab is already attached", "info");
+      return;
+    }
+    attachments = attachments.filter((entry) => entry.kind !== "tab");
+    attachments.push({
+      id: attachmentId(),
+      type: "tab",
+      kind: "tab",
+      name: tab.title || tab.url,
+      title: tab.title || "",
+      url: tab.url,
+      tabId: tab.tabId == null ? null : tab.tabId,
+      size: 0
+    });
+    renderAttachments();
+    notify("Referenced the current tab", "success");
+  }
+
+  function buildMessageParts() {
+    const text = getComposerValue().trim();
+    const blocks = [];
+    const images = [];
+    for (const attachment of attachments) {
+      if (attachment.kind === "image") {
+        images.push({ type: "image", image: attachment.dataUrl, mimeType: attachment.mimeType });
+        blocks.push("### Attached image: " + attachment.name);
+      } else if (attachment.kind === "text") {
+        blocks.push("### Attached file: " + attachment.name + "\n````\n" + attachment.text + "\n````");
+      } else if (attachment.kind === "tab") {
+        blocks.push([
+          "### Current tab",
+          "- Title: " + (attachment.title || "(untitled)"),
+          "- URL: " + attachment.url,
+          "- Tab id: " + (attachment.tabId == null ? "unavailable" : attachment.tabId),
+          "",
+          "Read this tab with the chrome browser-control tools when you need its page content; the page itself is not in this message."
+        ].join("\n"));
+      }
+    }
+    const composed = [text].concat(blocks).filter((part) => typeof part === "string" && part.trim()).join("\n\n");
+    if (!composed && images.length === 0) return { message: "", displayText: "" };
+    const labels = attachments.map((attachment) => attachmentLabel(attachment).toLowerCase() + ": " + (attachment.name || "attachment"));
+    const displayText = [text, labels.length ? "[Attached \u00b7 " + labels.join(" \u00b7 ") + "]" : ""]
+      .filter((part) => typeof part === "string" && part.trim())
+      .join("\n\n");
+    if (images.length === 0) return { message: composed, displayText: displayText };
+    const parts = [{ type: "text", text: composed }];
+    for (const image of images) parts.push(image);
+    return { message: parts, displayText: displayText };
   }
 
   function wireAttachments() {
@@ -469,6 +724,21 @@
         if (picker) picker.click();
       });
     }
+    const tabButton = byId("btn-attach-tab");
+    if (tabButton) {
+      tabButton.addEventListener("click", () => {
+        void addTabReference();
+      });
+    }
+    const chips = byId("composer-chips");
+    if (chips) {
+      chips.addEventListener("click", (event) => {
+        const target = event.target;
+        const button = target && typeof target.closest === "function" ? target.closest(".attachment-chip-remove") : null;
+        if (!button) return;
+        removeAttachment(button.dataset.id || "");
+      });
+    }
   }
 
   /* ---------- lifecycle ---------- */
@@ -480,6 +750,7 @@
       trackedSessionId = currentSessionId();
       wireComposer();
       wireAttachments();
+      renderAttachments();
       void initPreset();
       void restoreDraft();
 
@@ -506,11 +777,14 @@
   window.SidepanelInput = {
     init: init,
     createAttachment: createAttachment,
+    addTabReference: addTabReference,
+    buildMessageParts: buildMessageParts,
     getComposerValue: getComposerValue,
     setComposerValue: setComposerValue,
     getAttachments: () => attachments.slice(),
     clearAttachments: () => {
       attachments = [];
+      renderAttachments();
     }
   };
 })();

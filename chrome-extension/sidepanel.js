@@ -678,8 +678,17 @@ function setProcessing(active, label) {
 
 async function submitChat() {
   const input = byId("chat-input");
-  const message = input ? input.value.trim() : "";
-  if (!message) return;
+  const composer = window.SidepanelInput;
+  const text = input ? input.value.trim() : "";
+  const composed = composer && typeof composer.buildMessageParts === "function"
+    ? composer.buildMessageParts()
+    : null;
+  const message = composed ? composed.message : text;
+  const displayText = composed && composed.displayText ? composed.displayText : text;
+  const empty = typeof message === "string"
+    ? !message.trim()
+    : !Array.isArray(message) || message.length === 0;
+  if (empty) return;
   if (!state.sessionId) {
     toast("No active session — reconnect first", "warning");
     return;
@@ -702,7 +711,8 @@ async function submitChat() {
       input.value = "";
       input.style.height = "";
     }
-    if (ui()?.appendMessage) ui().appendMessage("user", message);
+    if (composer && typeof composer.clearAttachments === "function") composer.clearAttachments();
+    if (ui()?.appendMessage) ui().appendMessage("user", displayText);
     setProcessing(true, data.duplicate ? "Duplicate turn ignored" : "Working…");
   } catch (error) {
     toast("Chat failed: " + (error.message || error), "error");
