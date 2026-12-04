@@ -183,10 +183,10 @@ Discovered **7 module(s)** across 4 stack(s) and **0 internal dependency edge(s)
 
 | Module | Stack | Version | Path | Runtime Deps | Dev Deps |
 |:---|:---|:---|:---|:---|:---|
-| `superagent (root)` | node | 1.15.46 | `.` | 0 | 0 |
+| `superagent (root)` | node | 1.15.48 | `.` | 0 | 0 |
 | `superagent-lan-windows` | rust | 0.2.2 | `apps/superagent-lan-windows/src-tauri` | 0 | 0 |
-| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.15.46 | `apps/superagent-tray/src-tauri` | 0 | 0 |
-| `Super Agent R - AI Autonomous your working.` | browser-extension | 2.0.2 | `chrome-extension` | 0 | 0 |
+| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.15.48 | `apps/superagent-tray/src-tauri` | 0 | 0 |
+| `Super Agent R - AI Autonomous your working.` | browser-extension | 2.1.0 | `chrome-extension` | 0 | 0 |
 | `SuperAgent Delegate` | browser-extension | 1.10.2 | `chrome-extension-delegate` | 0 | 0 |
 | `superagent-mcp-client` | python | 0.1.0 | `integrations/python-mcp-client` | 0 | 0 |
 | `wp-hook` | node | 1.0.0 | `plugins/wp` | 0 | 0 |
@@ -197,12 +197,12 @@ Code mass is measured by footprint, not by intent: a large number is a hint that
 
 | Directory | Files | Code Files | Size (MB) | Code Files per 100 Files |
 |:---|:---|:---|:---|:---|
-| `tests/` | 1288 | 1254 | 12.66 | 97 |
+| `tests/` | 1289 | 1255 | 12.63 | 97 |
 | `integrations/` | 1672 | 1173 | 39.65 | 70 |
 | `src/` | 1072 | 1056 | 13.30 | 99 |
 | `scripts/` | 174 | 158 | 0.89 | 91 |
-| `apps/` | 325 | 106 | 174.54 | 33 |
-| `chrome-extension/` | 30 | 22 | 0.46 | 73 |
+| `apps/` | 325 | 106 | 174.55 | 33 |
+| `chrome-extension/` | 30 | 22 | 0.47 | 73 |
 | `scratch/` | 130 | 14 | 12.23 | 11 |
 | `native/` | 21 | 11 | 0.57 | 52 |
 | `chrome-extension-delegate/` | 10 | 6 | 0.16 | 60 |

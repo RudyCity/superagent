@@ -37,7 +37,7 @@
       "updatedAt": "2026-08-15T02:09:42.094Z"
     }
   },
-  "lastSync": "2026-12-03T23:49:05.354Z",
+  "lastSync": "2026-12-04T04:57:59.438Z",
   "workspaces": [
     {
       "name": "superagent",
@@ -55,7 +55,6 @@
     "[superagent] apps/superagent-tray/src-tauri/tauri.conf.json",
     "[superagent] package.json",
     "[superagent] src/core/mcp/mcpOAuthAccessSetupPage.ts",
-    "[superagent] src/core/mcp/mcpOAuthPageAssets.ts",
     "[superagent] tests/mcpOAuthAccessSetup.test.ts"
   ],
   "impactSummary": {

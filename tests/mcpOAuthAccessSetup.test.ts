@@ -318,7 +318,9 @@ describe("access setup page design contract", () => {
 
   it("keeps all three actions at one optical height and bound to the form", () => {
     const html = render();
-    const buttons = [...html.matchAll(/<button[^>]*>/g)].map(match => match[0]);
+    // The bulk toolbar adds buttons too, so scope the assertion to the action bar.
+    const footer = html.slice(html.indexOf('<footer class="setup-actions">'));
+    const buttons = [...footer.matchAll(/<button[^>]*>/g)].map(match => match[0]);
     expect(buttons).toHaveLength(3);
     for (const button of buttons) expect(button).toContain('form="setup-form"');
     expect(html).toMatch(/\.setup-actions \.btn \{[^}]*height: 40px/);
@@ -326,6 +328,31 @@ describe("access setup page design contract", () => {
 
   it("uses uniform perimeters instead of thick asymmetric left borders", () => {
     expect(render()).not.toMatch(/border-left:\s*\d*[2-9]px/);
+  });
+
+  it("fills an odd trailing card instead of leaving an empty grid cell", () => {
+    const html = render();
+    expect(html).toMatch(/\.project-grid > \.project-card:last-child:nth-child\(odd\) \{[\s\S]*?grid-column: 1 \/ -1/);
+    expect(html).toMatch(/grid-auto-rows: 1fr/);
+  });
+
+  it("ships an opt-in bulk selector that never submits the form", () => {
+    const html = render();
+    expect(html).toContain('id="bulk-bar" hidden');
+    expect((html.match(/class="bulk-btn bulk-cap"/g) || []).length).toBe(7);
+    const bulkButtons = [...html.matchAll(/<button[^>]*data-bulk="[^"]*"[^>]*>/g)].map(match => match[0]);
+    expect(bulkButtons.length).toBe(9);
+    for (const button of bulkButtons) expect(button).toContain('type="button"');
+    expect(html).toContain('aria-live="polite"');
+  });
+
+  it("keeps the form usable when the page script never runs", () => {
+    const html = render();
+    // The bar is hidden by the attribute and the page CSS must not resurrect it.
+    expect(html).toMatch(/\.bulk-bar\[hidden\] \{ display: none; \}/);
+    // Revealing it is the script's only chance; the form itself carries no JS dependency.
+    expect(html).toContain("bar.hidden = false;");
+    expect(html).toContain('action="/oauth/authorize/setup"');
   });
 
   it("keeps small text on WCAG AA tokens", () => {

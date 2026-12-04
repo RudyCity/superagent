@@ -51,7 +51,7 @@ const SETUP_STYLES = `
       padding: 0;
     }
     .setup-header {
-      padding: 20px 24px 16px;
+      padding: 16px 24px 12px;
     }
     .setup-header h1 {
       font-size: 20px;
@@ -69,7 +69,7 @@ const SETUP_STYLES = `
       display: flex;
       align-items: center;
       gap: 8px;
-      margin-top: 14px;
+      margin-top: 12px;
       padding: 8px 12px;
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -100,7 +100,7 @@ const SETUP_STYLES = `
       background: var(--card-surface);
     }
     .ribbon-item {
-      padding: 10px 24px;
+      padding: 8px 24px;
       display: flex;
       align-items: baseline;
       gap: 8px;
@@ -135,14 +135,14 @@ const SETUP_STYLES = `
       border-radius: 999px;
     }
 
-    .setup-section { padding: 20px 24px; }
+    .setup-section { padding: 16px 24px; }
     .setup-section + .setup-section { border-top: 1px solid var(--border); }
     .section-head {
       display: flex;
       align-items: baseline;
       justify-content: space-between;
       gap: 16px;
-      margin-bottom: 12px;
+      margin-bottom: 8px;
     }
     .section-head h2 {
       font-size: 12px;
@@ -170,10 +170,105 @@ const SETUP_STYLES = `
       line-height: 1.5;
     }
 
+    /* Bulk selection toolbar; revealed by the page script, so the form stays usable without JS. */
+    .bulk-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+      padding: 6px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--card-bg);
+    }
+    .bulk-bar[hidden] { display: none; }
+    .bulk-divider {
+      width: 1px;
+      height: 16px;
+      background: var(--border);
+      flex: none;
+      margin: 0 2px;
+    }
+    .bulk-caps {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      flex: 1 1 auto;
+      min-width: 0;
+      -webkit-mask-image: linear-gradient(to right, transparent, black 12px, black calc(100% - 12px), transparent);
+      mask-image: linear-gradient(to right, transparent, black 12px, black calc(100% - 12px), transparent);
+    }
+    .bulk-caps::-webkit-scrollbar { display: none; }
+    .bulk-btn {
+      height: 26px;
+      padding: 0 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      border: 1px solid var(--secondary-border);
+      border-radius: 999px;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      line-height: 1;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+                  background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+                  color 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .bulk-btn:hover { border-color: var(--border-strong); color: var(--text); }
+    .bulk-btn:active { transform: scale(0.975); }
+    .bulk-btn:focus-visible {
+      outline: 2px solid var(--border-focus);
+      outline-offset: 2px;
+    }
+    .bulk-btn[aria-pressed="true"] {
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+      color: var(--text);
+    }
+    .bulk-count {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
     .project-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-      gap: 12px;
+      grid-auto-rows: 1fr;
+      gap: 8px;
+    }
+    /* An odd last card fills the row instead of leaving a large empty cell. */
+    .project-grid > .project-card:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+    @media (min-width: 700px) {
+      /* A full-row card uses its width: identity on the left, capabilities right. */
+      .project-grid > .project-card:last-child:nth-child(odd) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: "head caps" "rule rule";
+        align-items: start;
+        gap: 0;
+        row-gap: 12px;
+        column-gap: 16px;
+      }
+      .project-grid > .project-card:last-child:nth-child(odd) .project-head { grid-area: head; }
+      .project-grid > .project-card:last-child:nth-child(odd) .cap-row {
+        grid-area: caps;
+        justify-content: flex-end;
+        align-self: center;
+      }
+      .project-grid > .project-card:last-child:nth-child(odd) .rule-row { grid-area: rule; }
     }
     .project-card {
       border: 1px solid var(--border);
@@ -182,7 +277,7 @@ const SETUP_STYLES = `
       padding: 12px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 8px;
       transition: border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
                   background-color 180ms cubic-bezier(0.16, 1, 0.3, 1);
       animation: setup-in 240ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
@@ -265,7 +360,7 @@ const SETUP_STYLES = `
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      height: 26px;
+      height: 24px;
       padding: 0 10px;
       border: 1px solid var(--secondary-border);
       border-radius: 999px;
@@ -300,7 +395,7 @@ const SETUP_STYLES = `
       display: flex;
       align-items: flex-start;
       gap: 8px;
-      padding-top: 12px;
+      padding-top: 8px;
       border-top: 1px solid var(--border);
       cursor: pointer;
       font-size: 11.5px;
@@ -345,8 +440,8 @@ const SETUP_STYLES = `
 
     .setup-notice {
       display: flex;
-      gap: 10px;
-      padding: 12px;
+      gap: 8px;
+      padding: 8px 12px;
       border: 1px solid var(--warn-border);
       border-radius: 8px;
       background: var(--warn-bg);
@@ -370,7 +465,7 @@ const SETUP_STYLES = `
       display: grid;
       grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr);
       gap: 8px;
-      padding: 16px 24px;
+      padding: 12px 24px;
       border-top: 1px solid var(--border);
       background: var(--card-bg);
     }
@@ -439,6 +534,10 @@ function renderCapabilities(projectId: string): string {
               <span>${escapeHtml(CAPABILITY_LABELS[capability] || capability)}</span>
             </label>`;
   }).join("\n              ");
+}
+
+function renderBulkCapabilities(): string {
+  return PROJECT_ACCESS_CAPABILITIES.map(capability => `<button type="button" class="bulk-btn bulk-cap" data-bulk="cap:${capability}" aria-pressed="false">${escapeHtml(CAPABILITY_LABELS[capability] || capability)}</button>`).join("\n");
 }
 
 function renderProject(project: AccessSetupProject, index: number, covered: boolean): string {
@@ -531,6 +630,15 @@ export function accessSetupPage(request: AccessSetupPageRequest): string {
               <p>Select a project and the capabilities this connection may use. Unselected projects grant nothing.</p>
             </div>
           </div>
+          <div class="bulk-bar" id="bulk-bar" hidden>
+            <button type="button" class="bulk-btn" data-bulk="all">Select all</button>
+            <button type="button" class="bulk-btn" data-bulk="none">Clear</button>
+            <span class="bulk-divider" aria-hidden="true"></span>
+            <div class="bulk-caps" role="group" aria-label="Toggle a capability for every selected project">
+${renderBulkCapabilities()}
+            </div>
+            <span class="bulk-count" id="bulk-count" role="status" aria-live="polite"></span>
+          </div>
           <div class="project-grid">
           ${projectCards}
           </div>
@@ -545,10 +653,7 @@ export function accessSetupPage(request: AccessSetupPageRequest): string {
           </div>
           <div class="setup-notice">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.5 14.5 13H1.5L8 1.5Z"/><path d="M8 6v3.5M8 11.5v.5"/></svg>
-            <div>
-              <strong>Native approval is still mandatory.</strong>
-              Nothing is allowed until an operator approves the pending rule in the Tray dialog. Files outside these roots remain denied.
-            </div>
+            <div><strong>Tray approval still required.</strong> Nothing is allowed until an operator approves the queued rule in the native dialog.</div>
           </div>
         </section>
       </form>
@@ -560,6 +665,71 @@ export function accessSetupPage(request: AccessSetupPageRequest): string {
       <button type="submit" form="setup-form" name="decision" value="deny" formnovalidate class="btn btn-deny">Deny</button>
     </footer>
   </div>
+  <script>
+    (function () {
+      var bar = document.getElementById('bulk-bar');
+      if (!bar) return;
+      bar.hidden = false;
+
+      function all(selector) {
+        return Array.prototype.slice.call(document.querySelectorAll(selector));
+      }
+      function projectInputs() { return all('input[name="project"]'); }
+      function capInputs(projectId) {
+        return all('input[name="cap:' + projectId + '"]');
+      }
+      function selectedIds() {
+        return projectInputs().filter(function (i) { return i.checked; }).map(function (i) { return i.value; });
+      }
+      function targetIds() {
+        var selected = selectedIds();
+        return selected.length ? selected : projectInputs().map(function (i) { return i.value; });
+      }
+      function sync() {
+        var ids = targetIds();
+        var count = selectedIds().length;
+        var total = projectInputs().length;
+        var countEl = document.getElementById('bulk-count');
+        if (countEl) countEl.textContent = count + ' of ' + total + ' selected';
+        all('.bulk-cap').forEach(function (button) {
+          var cap = (button.getAttribute('data-bulk') || '').replace('cap:', '');
+          var on = ids.length > 0 && ids.every(function (id) {
+            return capInputs(id).some(function (input) { return input.value === cap && input.checked; });
+          });
+          button.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+      }
+      function setProjects(checked) {
+        projectInputs().forEach(function (input) { input.checked = checked; });
+        sync();
+      }
+      function toggleCapability(cap) {
+        var ids = targetIds();
+        var anyOff = ids.some(function (id) {
+          return !capInputs(id).some(function (input) { return input.value === cap && input.checked; });
+        });
+        ids.forEach(function (id) {
+          capInputs(id).forEach(function (input) {
+            if (input.value === cap) input.checked = anyOff;
+          });
+        });
+        sync();
+      }
+
+      bar.addEventListener('click', function (event) {
+        var button = event.target && event.target.closest ? event.target.closest('button[data-bulk]') : null;
+        if (!button) return;
+        var action = button.getAttribute('data-bulk') || '';
+        if (action === 'all') setProjects(true);
+        else if (action === 'none') setProjects(false);
+        else if (action.indexOf('cap:') === 0) toggleCapability(action.slice(4));
+      });
+
+      all('input[name="project"]').forEach(function (input) { input.addEventListener('change', sync); });
+      all('input[name^="cap:"]').forEach(function (input) { input.addEventListener('change', sync); });
+      sync();
+    })();
+  </script>
 </body>
 </html>`;
 }
