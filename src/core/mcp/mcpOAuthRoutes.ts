@@ -27,6 +27,7 @@ import {
   createAccessSetupTicket,
   readAccessSetupTicket,
   consumeAccessSetupTicket,
+  ACCESS_SETUP_MAX_GRANTS,
   type McpOAuthAccessSetupProvider,
 } from "./mcpOAuthAccessSetup.js";
 
@@ -555,7 +556,9 @@ async function handleOAuthRouteInternal(
     const grants: Array<{ projectId: string; capabilities: string[] }> = [];
     const ruleRoots: string[] = [];
     try {
-      if (selectedProjects.length > 16) throw new Error("Too many projects selected at once.");
+      if (selectedProjects.length > ACCESS_SETUP_MAX_GRANTS) {
+        throw new Error(`You selected ${selectedProjects.length} projects; at most ${ACCESS_SETUP_MAX_GRANTS} can be granted in one authorization.`);
+      }
       for (const projectId of selectedProjects) {
         const project = byId.get(projectId);
         if (!project) throw new Error(`Unknown project '${projectId}'.`);

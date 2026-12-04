@@ -36,8 +36,15 @@ import { readPermanentAccessRegistry } from "../desktopUi/permanentRegistryStore
 
 export const ACCESS_SETUP_TTL_MS = 10 * 60 * 1000;
 export const ACCESS_SETUP_MAX_PENDING = 32;
-export const ACCESS_SETUP_MAX_RULE_ROOTS = 16;
-const ACCESS_SETUP_MAX_GRANTS = 16;
+/**
+ * Bound on how many projects one authorization may touch.
+ *
+ * The registry is not capped (an operator can register dozens), so this must
+ * stay comfortably above a realistic registry: "Select all" on a machine with
+ * more projects than this limit used to fail with "Too many projects selected".
+ */
+export const ACCESS_SETUP_MAX_GRANTS = 256;
+export const ACCESS_SETUP_MAX_RULE_ROOTS = 256;
 
 /** Operator grant provenance recorded in the project access audit history. */
 const ACCESS_SETUP_DECIDED_BY = "mcp-oauth-consent";
@@ -229,10 +236,15 @@ export function createDefaultAccessSetupProvider(): McpOAuthAccessSetupProvider 
         throw new Error("Access setup requires the authenticated OAuth client id.");
       }
       if (!Array.isArray(input.grants) || input.grants.length > ACCESS_SETUP_MAX_GRANTS) {
-        throw new Error(`At most ${ACCESS_SETUP_MAX_GRANTS} project grants may be applied at once.`);
+        const count = Array.isArray(input.grants) ? input.grants.length : 0;
+        throw new Error(`You selected ${count} projects; at most ${ACCESS_SETUP_MAX_GRANTS} can be granted in one authorization.`);
       }
-      // Validate every selection before writing anything, so a bad project or
-      // capability cannot leave a half-applied authorization.
+      // Validate every selection before writing anything, so a bad project,
+      // capability or queued root cannot leave a half-applied authorization.
+      const requestedRoots = Array.isArray(input.ruleRoots) ? input.ruleRoots : [];
+      if (requestedRoots.length > ACCESS_SETUP_MAX_RULE_ROOTS) {
+        throw new Error(`You queued ${requestedRoots.length} rule roots; at most ${ACCESS_SETUP_MAX_RULE_ROOTS} are supported per authorization.`);
+      }
       const prepared = input.grants.map(grant => {
         const project = getProject(grant.projectId);
         if (!project || !project.enabled) {
@@ -258,8 +270,7 @@ export function createDefaultAccessSetupProvider(): McpOAuthAccessSetupProvider 
       }
 
       let ruleRequests = 0;
-      const roots = Array.isArray(input.ruleRoots) ? input.ruleRoots.slice(0, ACCESS_SETUP_MAX_RULE_ROOTS) : [];
-      for (const root of roots) {
+      for (const root of requestedRoots) {
         const filePath = normalizeRuleRoot(root);
         if (!filePath) continue;
         try {

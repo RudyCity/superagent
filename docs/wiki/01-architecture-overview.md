@@ -183,9 +183,9 @@ Discovered **7 module(s)** across 4 stack(s) and **0 internal dependency edge(s)
 
 | Module | Stack | Version | Path | Runtime Deps | Dev Deps |
 |:---|:---|:---|:---|:---|:---|
-| `superagent (root)` | node | 1.15.51 | `.` | 0 | 0 |
+| `superagent (root)` | node | 1.15.52 | `.` | 0 | 0 |
 | `superagent-lan-windows` | rust | 0.2.2 | `apps/superagent-lan-windows/src-tauri` | 0 | 0 |
-| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.15.51 | `apps/superagent-tray/src-tauri` | 0 | 0 |
+| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.15.52 | `apps/superagent-tray/src-tauri` | 0 | 0 |
 | `Super Agent R - AI Autonomous your working.` | browser-extension | 2.1.0 | `chrome-extension` | 0 | 0 |
 | `SuperAgent Delegate` | browser-extension | 1.10.2 | `chrome-extension-delegate` | 0 | 0 |
 | `superagent-mcp-client` | python | 0.1.0 | `integrations/python-mcp-client` | 0 | 0 |

@@ -1,3 +1,10 @@
+## [1.15.52] - 2026-12-04
+### "Select all" no longer trips a 16-project cap that the registry already exceeded
+- **The cap was below a real registry**: the access setup step refused any selection above 16 projects with `Too many projects selected at once.` The registry on this machine already held 18 enabled projects, so "Select all" could never be saved — the operator did nothing wrong. `ACCESS_SETUP_MAX_GRANTS` and `ACCESS_SETUP_MAX_RULE_ROOTS` are now exported at 256, comfortably above any realistic registry, and both the route and the provider read that one constant instead of a magic `16`.
+- **The message carries the numbers**: an over-limit selection now reports `You selected N projects; at most 256 can be granted in one authorization.` rather than a bare refusal.
+- **No silent truncation**: queued rule roots used to be `slice(0, limit)`-ed, dropping roots without telling anyone. An over-limit queue is now rejected outright.
+- **Validation happens before any write**: the rule-root check moved ahead of the grant loop, so a rejected selection can no longer leave a half-applied authorization behind.
+- **Verification**: `tests/mcpOAuthAccessSetup.test.ts` 24/24, including an 18-project "Select all" that now returns `302` with 18 grants, the over-limit message with counts, and the over-limit rule queue refusing instead of truncating; parity suite 4/4; `bun --bun x tsc` exits 0.
 ## [1.15.51] - 2026-12-04
 ### The access setup step is no longer 404 behind the MCP tunnel
 - **Root cause was the ingress allowlist, not the route**: `isPermittedMcpIngressPath` (`src/core/runtime/mcpIngressStage.ts`) permitted the OAuth flow by exact path (`/oauth/authorize`, `/oauth/token`, `/oauth/register`). `POST /oauth/authorize/setup` therefore rendered and submitted fine against the handler in-process but was refused with an empty 404 before the backend, which is what a browser shows as "This page can't be found". The same function gates the staging canary, the reloadable owner and the tunnel anchor, so all three failed together.

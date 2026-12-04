@@ -18,6 +18,8 @@ import {
 import { sha256Hex } from "../src/core/mcp/mcpAuth.js";
 import {
   ACCESS_SETUP_TTL_MS,
+  ACCESS_SETUP_MAX_GRANTS,
+  ACCESS_SETUP_MAX_RULE_ROOTS,
   createAccessSetupTicket,
   getAccessSetupTicketCount,
   readAccessSetupTicket,
@@ -280,6 +282,80 @@ describe("MCP OAuth access setup step", () => {
   });
 });
 
+describe("access setup selection limits", () => {
+  function bulkProvider(count: number) {
+    const applied: AccessSetupApplyInput[] = [];
+    return {
+      applied,
+      provider: {
+        listProjects: () => Array.from({ length: count }, (_, index) => ({
+          projectId: `p${index}`,
+          name: `Project ${index}`,
+          type: "local",
+          target: `D:\\dev\\p${index}`,
+        })),
+        describeActiveRules: () => ({ defaultEffect: "deny" as const, ruleCount: 0, coveredRoots: [] }),
+        apply: (input: AccessSetupApplyInput) => {
+          applied.push(input);
+          return { grants: input.grants, ruleRequests: input.ruleRoots.length };
+        },
+      } satisfies McpOAuthAccessSetupProvider,
+    };
+  }
+
+  async function submitAll(count: number) {
+    const store = new McpOAuthStore();
+    store.registerClient(CLIENT_ID, [REDIRECT_URI]);
+    const { provider, applied } = bulkProvider(count);
+    const { config } = makeConfig(store, { provider });
+    const { ticket } = await openSetupStep(config);
+    const parts = [`ticket=${ticket}`, "decision=apply"];
+    for (let index = 0; index < count; index += 1) {
+      parts.push(`project=p${index}`, `cap:p${index}=read`);
+    }
+    const finish = await handleOAuthRoute(postReq("/oauth/authorize/setup", parts.join("&")), config);
+    return { finish, applied };
+  }
+
+  it("grants every project when the registry holds more than sixteen", async () => {
+    // Regression: an 18-project registry made "Select all" fail with
+    // "Too many projects selected at once." because the cap was 16.
+    const { finish, applied } = await submitAll(18);
+    expect(finish.statusCode).toBe(302);
+    expect(applied).toHaveLength(1);
+    expect(applied[0].grants).toHaveLength(18);
+  });
+
+  it("still bounds one authorization and says how many were selected", async () => {
+    const store = new McpOAuthStore();
+    store.registerClient(CLIENT_ID, [REDIRECT_URI]);
+    const { provider } = bulkProvider(ACCESS_SETUP_MAX_GRANTS + 1);
+    const { config } = makeConfig(store, { provider });
+    const { ticket } = await openSetupStep(config);
+    const parts = [`ticket=${ticket}`, "decision=apply"];
+    for (let index = 0; index <= ACCESS_SETUP_MAX_GRANTS; index += 1) {
+      parts.push(`project=p${index}`, `cap:p${index}=read`);
+    }
+    const finish = await handleOAuthRoute(postReq("/oauth/authorize/setup", parts.join("&")), config);
+    expect(finish.statusCode).toBe(400);
+    expect(finish.body).toContain(`You selected ${ACCESS_SETUP_MAX_GRANTS + 1} projects`);
+    expect(finish.body).toContain(`at most ${ACCESS_SETUP_MAX_GRANTS}`);
+  });
+
+  it("keeps the limit above a realistic registry so Select all never dead-ends", () => {
+    expect(ACCESS_SETUP_MAX_GRANTS).toBeGreaterThanOrEqual(64);
+    expect(ACCESS_SETUP_MAX_RULE_ROOTS).toBeGreaterThanOrEqual(64);
+  });
+
+  it("rejects an over-limit rule queue instead of silently truncating it", async () => {
+    const { createDefaultAccessSetupProvider } = await import("../src/core/mcp/mcpOAuthAccessSetup.js");
+    const provider = createDefaultAccessSetupProvider();
+    const roots = Array.from({ length: ACCESS_SETUP_MAX_RULE_ROOTS + 1 }, (_, index) => `D:\\dev\\p${index}`);
+    expect(() => provider.apply({ clientId: "client", grants: [], ruleRoots: roots }))
+      .toThrow(/at most \d+ are supported/);
+  });
+});
+
 describe("access setup page design contract", () => {
   const projects = [
     { projectId: "superagent", name: "SuperAgent", type: "local", target: PROJECT_ROOT },
@@ -385,4 +461,6 @@ describe("access setup page design contract", () => {
     expect(html).toContain(":has(input[name=\"project\"]:checked)");
     expect(html).not.toContain("Lorem ipsum");
   });
+
+
 });
