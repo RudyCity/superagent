@@ -1,3 +1,8 @@
+## [1.15.50] - 2026-12-04
+### Release build of the MCP OAuth access setup step
+- **No behavioural change**: this release only advances the version surfaces so the packaged Core, Tray and MCP launchers carry everything merged since `1.15.46` — the post-consent access setup step (`c977d120`), its r-ui rebuild (`82e7f32b`), and the odd-card grid fix with bulk selection and presets (`6a19ee16`, `3fa0fdf7`).
+- **Version surfaces**: `package.json`, `tauri.conf.json`, `Cargo.toml` and the single `superagent-tray` record in `Cargo.lock` move to `1.15.50` together; the rebuilt Core manifest records the new source digest.
+- **Verification**: `bun --bun x tsc` exits 0, `bun run build` exits 0, and `releaseManifestParity` passes against the four manifests; the OAuth page suite stays green at 19/19.
 ## [1.15.49] - 2026-12-04
 ### Read-only and Full presets land in the bulk rail without costing page height
 - **Two one-click presets** (`#bulk-bar`): `Read only` sets exactly `read` + `planning`, `Full` sets all seven capabilities, both applied to the same targets as the per-capability pills (the selected projects, or every project when nothing is selected). Each preset reports `aria-pressed`, and the indicator clears by itself as soon as the resulting selection no longer matches the preset exactly.

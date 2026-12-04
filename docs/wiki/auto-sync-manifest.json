@@ -37,7 +37,7 @@
       "updatedAt": "2026-08-15T02:09:42.094Z"
     }
   },
-  "lastSync": "2026-12-04T05:10:01.372Z",
+  "lastSync": "2026-12-04T05:16:12.937Z",
   "workspaces": [
     {
       "name": "superagent",
@@ -53,14 +53,12 @@
     "[superagent] apps/superagent-tray/src-tauri/Cargo.lock",
     "[superagent] apps/superagent-tray/src-tauri/Cargo.toml",
     "[superagent] apps/superagent-tray/src-tauri/tauri.conf.json",
-    "[superagent] package.json",
-    "[superagent] src/core/mcp/mcpOAuthAccessSetupPage.ts",
-    "[superagent] tests/mcpOAuthAccessSetup.test.ts"
+    "[superagent] package.json"
   ],
   "impactSummary": {
     "architecture": true,
     "domainData": false,
-    "apiContracts": true,
+    "apiContracts": false,
     "features": false,
     "devops": false,
     "onboarding": false,
