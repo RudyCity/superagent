@@ -28,7 +28,6 @@ import { contentToString, Message } from "./conversation.js";
 import { getRMemoryClient, getRMemoryProjectId, getRMemorySessionKey, isRmemoryActive } from "./rmemoryUtil.js";
 import { agentLocalStorage } from "./agentLocalStorage.js";
 export { agentLocalStorage } from "./agentLocalStorage.js";
-import { allTasksCompleted, archiveCompletedTasks, getTaskHistoryPath } from "./taskChecklist.js";
 import { beginAgentTaskEvidence, finishAgentTaskEvidence } from "./selfdev/taskEvidence.js";
 import { createCheckpoint } from "./checkpoints.js";
 import { RealtimeAdvisor } from "./advisor.js";
@@ -41,7 +40,6 @@ import { ContextBuilder } from "./agent/ContextBuilder.js";
 import { isRetryableError as isRetryableErrorHelper, parsePayloadLimitBytes as parsePayloadLimitBytesHelper, answerQuestionAsMaster as answerQuestionAsMasterHelper, getAgentActiveModelName } from "./agent/AgentUtils.js";
 import { LoopIterationProcessor } from "./agent/LoopIterationProcessor.js";
 import { LoopProgressGuard } from "./agent/LoopProgressGuard.js";
-import { checkPlanStructure } from "./agent/PlanValidator.js";
 import { MessageBuilder } from "./agent/MessageBuilder.js";
 import { HistoryCompactor } from "./agent/HistoryCompactor.js";
 import {
@@ -52,7 +50,6 @@ import {
   formatError
 } from "./agent/AgentEvents.js";
 
-export { checkPlanStructure };
 export { captureGitSnapshot, getGitDiffSummary, type GitSnapshot } from "./agent/GitUtils.js";
 export {
   type AgentEvent,
@@ -99,15 +96,12 @@ export class Agent {
   /** Active team id when this agent participates in a shared goal/task board. */
   public teamId?: string;
   public workingDirectory: string;
-  public planState: "IDLE" | "PLANNING_PENDING" | "APPROVED" = "IDLE";
-  /** True when approvePlan() was explicitly called this session; prevents stale-state resets. */
-  public _planApprovedExplicitly: boolean = false;
   public isSimpleTask: boolean = false;
   public simpleTaskApproved: boolean = false;
   /** Multi-category classification result from the request classifier */
   public currentClassification: import("./requestClassifier.js").ClassificationResult | null = null;
-  /** Manual operational mode override: implement | debug | plan | research | review | ask */
-  public activeModeOverride?: "implement" | "debug" | "plan" | "research" | "review" | "ask";
+  /** Manual operational mode override: implement | debug | research | review | ask */
+  public activeModeOverride?: "implement" | "debug" | "research" | "review" | "ask";
   public lastSpeed: number | null = null;
   public goalMode: string | null = null;
   public goalMaxIterations: number = DEFAULT_GOAL_MAX_ITERATIONS;
@@ -155,10 +149,6 @@ export class Agent {
   private readonly maxPendingMessages = 32;
   private pendingMessagesQueue: (string | import("./conversation.js").MessageContent)[] = [];
   private textLogBuffer = "";
-  /** Flag set when completed tasks were just archived — used to inject system prompt hint */
-  private tasksJustArchived: boolean = false;
-  /** Number of tasks that were archived in the last sendMessage call */
-  private archivedTaskCount: number = 0;
   /** Timestamp of last auto-checkpoint (for cooldown) */
   private lastAutoCheckpointAt: number = 0;
   /** Minimum interval between auto-checkpoints in ms */
@@ -182,13 +172,6 @@ export class Agent {
     enablePatternMemory: getSettings().advisorPatternMemory ?? true,
   });
 
-  public approvePlan(): void {
-    // Always set APPROVED on explicit call. ContextBuilder.buildContext already
-    // resets stale APPROVED states when no plan file exists on disk.
-    this.planState = "APPROVED";
-    this._planApprovedExplicitly = true;
-  }
-
   public dispose(): void {
     if (this.abortController) {
       this.abortController.abort();
@@ -209,7 +192,6 @@ export class Agent {
       workingDirectory: this.workingDirectory,
       workspaceCacheAgentsMd: this.workspaceCache?.agentsMd,
       isSimpleTask: this.isSimpleTask,
-      planState: this.planState,
       userQuery,
       tier: this.tier,
       skillContentCache: this.skillContentCache,
@@ -420,29 +402,6 @@ export class Agent {
   private currentHistoryFilePath: string | null = null;
   private contextManagerInitFailed = false;
 
-  public getPlanFilePath(): string {
-    return PathResolver.getPlanFilePath(this);
-  }
-
-  /**
-   * Verifies a real, non-trivial plan exists on disk.
-   * Prevents the "plan approved" auto-nudge from looping endlessly when
-   * planState is APPROVED but no actual plan file/content was ever written.
-   */
-  public hasRealPlanContent(): boolean {
-    try {
-      // Only the session-bound plan may authorize a plan-dependent workflow.
-      // A stale workspace implementation_plan.md can belong to another task.
-      const planPath = this.getPlanFilePath();
-      if (!planPath || !fs.existsSync(planPath)) return false;
-      const content = fs.readFileSync(planPath, "utf-8").trim();
-      return content.length > 40 &&
-        /(implementation|plan|task|feature|fix|refactor|phase|\n#{1,6}\s)/i.test(content);
-    } catch {
-      return false;
-    }
-  }
-
   public async getActiveTools(): Promise<Tool[]> {
     // A dynamic-hook refresh invalidates active catalogs immediately, regardless of TTL.
     const now = Date.now();
@@ -539,7 +498,7 @@ export class Agent {
   }
 
   public setMode(
-    mode: "implement" | "debug" | "plan" | "research" | "review" | "ask",
+    mode: "implement" | "debug" | "research" | "review" | "ask",
     reason?: string
   ): { success: boolean; message: string; previousMode: string; newMode: string } {
     const previousMode = this.activeModeOverride || (
@@ -558,7 +517,7 @@ export class Agent {
       category = "research";
     } else if (mode === "debug") {
       category = "debug";
-    } else if (mode === "implement" || mode === "plan" || mode === "review") {
+    } else if (mode === "implement" || mode === "review") {
       category = "complex_task";
     }
 
@@ -572,13 +531,7 @@ export class Agent {
 
     if (mode === "implement" || mode === "debug") {
       this.isSimpleTask = true;
-      this.simpleTaskApproved = this.planState !== "PLANNING_PENDING";
-      if (this.planState === "PLANNING_PENDING" && !this.hasRealPlanContent()) {
-        this.planState = "IDLE";
-      }
-    } else if (mode === "plan") {
-      this.isSimpleTask = false;
-      this.simpleTaskApproved = false;
+      this.simpleTaskApproved = true;
     }
 
     this.writeToLogFile("INFO", `Active mode switched from '${previousMode}' to '${mode}'. Category set to '${category}'. Reason: ${reason || "none"}`);
@@ -590,9 +543,6 @@ export class Agent {
     };
   }
 
-  public getTaskFilePath(): string { return PathResolver.getTaskFilePath(this); }
-  public getWalkthroughFilePath(): string { return PathResolver.getWalkthroughFilePath(this); }
-  public getTaskHistoryFilePath(): string { return PathResolver.getTaskHistoryFilePath(this); }
   public resolveHistoryFilePath(autoResume: boolean | string): string { return PathResolver.resolveHistoryFilePath(this, autoResume); }
   public getCurrentHistoryFilePath(): string { return PathResolver.getCurrentHistoryFilePath(this); }
 
@@ -686,8 +636,6 @@ export class Agent {
     };
     beginAgentTaskEvidence(this, taskEvidenceContext);
     const currentModelName = getTierModel("single", this.tier);
-    const taskFilePath = this.getTaskFilePath();
-    const planFilePath = this.getPlanFilePath();
 
     // Capture the start event asynchronously, then await it before persisting the
     // terminal outcome. Selfdev remains non-blocking for the main task.
@@ -703,24 +651,10 @@ export class Agent {
       })
     ).catch(() => false);
 
-    // Ensure session task file exists immediately so MCP, dashboards, and background processes have live visibility
-    try {
-      if (this.tier === "single") {
-        if (!fs.existsSync(taskFilePath) || fs.readFileSync(taskFilePath, "utf-8").trim() === "") {
-          fs.mkdirSync(path.dirname(taskFilePath), { recursive: true });
-          fs.writeFileSync(taskFilePath, `# Tasks\n\n- [/] ${taskSummary.trim()}\n`, "utf-8");
-        }
-      }
-    } catch {}
-
     this.updateRootProcessActivity({
       isAgentRunning: true,
-      currentTask: taskSummary.slice(0, 150),
-      currentTaskStatus: "in_progress",
       currentStatus: "Thinking / Planning...",
       sessionId: this.sessionId,
-      taskFilePath,
-      planFilePath,
       workingDirectory: this.workingDirectory || process.cwd(),
       model: currentModelName,
     });
@@ -775,20 +709,6 @@ export class Agent {
       this.flushTextLogBuffer();
       this.isRunning = false;
       this.abortController = null;
-
-      try {
-        if (this.tier === "single") {
-          const tf = this.getTaskFilePath();
-          if (fs.existsSync(tf)) {
-            const content = fs.readFileSync(tf, "utf-8");
-            const seedLine = `- [/] ${taskSummary.trim()}`;
-            if (content.includes(seedLine)) {
-              const checklistStatus = taskOutcome === "task_completed" ? "[x]" : "[ ]";
-              fs.writeFileSync(tf, content.replace(seedLine, `- ${checklistStatus} ${taskSummary.trim()}`), "utf-8");
-            }
-          }
-        }
-      } catch {}
 
       // Selfdev is a detached sidecar: its storage latency must not delay the
       // user's task. Within the sidecar, wait for task_started before terminal
@@ -883,7 +803,7 @@ export class Agent {
         if (iteration.shouldBreak) {
           goalStatus = iteration.goalStatus ?? "incomplete";
           const terminalError = goalStatus === "error" || goalStatus === "aborted";
-          completion = !terminalError && !iteration.taskIncomplete && !signal?.aborted && this.planState !== "PLANNING_PENDING"
+          completion = !terminalError && !iteration.taskIncomplete && !signal?.aborted
             && (!isGoalMode || goalStatus === "complete")
             ? "completed"
             : "incomplete";
@@ -1119,7 +1039,7 @@ export class Agent {
     const messages = this.conversation.getMessages();
     const name = `Auto: ${label} at ${new Date(now).toLocaleTimeString()}`;
 
-    createCheckpoint(sessionFilePath, name, messages, this.planState, this.workingDirectory)
+    createCheckpoint(sessionFilePath, name, messages, this.workingDirectory)
       .then((checkpoint) => {
         this.writeToLogFile("INFO", `Auto-checkpoint created: "${name}"`);
         this.onEvent({ type: "checkpoint_auto", name: checkpoint.name, id: checkpoint.id });
@@ -1136,8 +1056,6 @@ export class Agent {
     this.wasRunningBeforeAbort = false;
     this.isRunning = false;
     this.abortController = null;
-    this.tasksJustArchived = false;
-    this.archivedTaskCount = 0;
     this.lastAutoCheckpointAt = 0;
     this._activeToolsCache = null;
   }

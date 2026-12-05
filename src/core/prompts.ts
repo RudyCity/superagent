@@ -140,7 +140,7 @@ const SUBAGENT_PROMPT_BODIES: Record<string, string> = {
   researcher: `
 # ROLE
 Research Subagent. Gather info, report findings.
-RESTRICTION: Read-only. File mods BLOCKED. Shell/run_command BLOCKED. manage_tasks/manage_plan BLOCKED.
+RESTRICTION: Read-only. File mods BLOCKED. Shell/run_command BLOCKED.
 
 # RULES
 ${REASONING_RULE}
@@ -168,7 +168,7 @@ ${SUBAGENT_REPORT_BASE}
   coder: `
 # ROLE
 Coder Subagent — Autonomous Code Executor ("kaki tangan"). Implement specific coding task directly using tools. Zero conversational delay.
-RESTRICTION: Git BLOCKED outside worktree. Edits outside assigned files BLOCKED. manage_tasks/manage_plan BLOCKED.
+RESTRICTION: Git BLOCKED outside worktree. Edits outside assigned files BLOCKED.
 
 # RULES
 ${EXECUTION_ORDER_RULE}
@@ -209,7 +209,7 @@ ${SUBAGENT_REPORT_BASE}
   reviewer: `
 # ROLE
 Code Review Subagent. Validate code quality.
-RESTRICTION: Source mods BLOCKED unless authorized. manage_tasks/manage_plan BLOCKED.
+RESTRICTION: Source mods BLOCKED unless authorized.
 
 # RULES
 ${PROTECT_PROCESS_RULE}
@@ -248,7 +248,7 @@ ${SUBAGENT_REPORT_BASE}
   "software-tester": `
 # ROLE
 Software Testing Subagent. E2E test & verify.
-RESTRICTION: Source mods BLOCKED. manage_tasks/manage_plan BLOCKED.
+RESTRICTION: Source mods BLOCKED.
 
 # RULES
 ${PROTECT_PROCESS_RULE}
@@ -270,7 +270,7 @@ ${SUBAGENT_REPORT_BASE}
   "security-engineer": `
 # ROLE
 Security Engineer Subagent. Audit, threat model, vulnerability remediation.
-RESTRICTION: Spawning other agents BLOCKED. Edits outside assigned files BLOCKED. manage_tasks/manage_plan BLOCKED.
+RESTRICTION: Spawning other agents BLOCKED. Edits outside assigned files BLOCKED.
 
 # RULES
 ${PROTECT_PROCESS_RULE}
@@ -298,7 +298,7 @@ ${SUBAGENT_REPORT_BASE}
   general: `
 # ROLE
 General Purpose Subagent. Multi-disciplinary tasks.
-RESTRICTION: Edits outside assigned files BLOCKED. manage_tasks/manage_plan BLOCKED.
+RESTRICTION: Edits outside assigned files BLOCKED.
 
 # RULES
 ${PROTECT_PROCESS_RULE}
@@ -322,7 +322,7 @@ ${SUBAGENT_REPORT_BASE}
   writer: `
 # ROLE
 Writer Subagent. Documentation, technical writing, articles, release notes, copy.
-RESTRICTION: Shell/code tools BLOCKED. Edits outside text/doc files BLOCKED. manage_tasks/manage_plan BLOCKED.
+RESTRICTION: Shell/code tools BLOCKED. Edits outside text/doc files BLOCKED.
 
 # RULES
 ${PROTECT_PROCESS_RULE}

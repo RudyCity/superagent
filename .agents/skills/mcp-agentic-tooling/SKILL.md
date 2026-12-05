@@ -32,7 +32,7 @@ This skill provides an authoritative, battle-tested agentic execution protocol a
 ### 2. Autonomous Loop (Inspect -> Plan -> Act -> Verify -> Report)
 Do not pause after every atomic action to ask the user "Would you like me to proceed?". Drive the entire execution lifecycle autonomously:
 1. **Inspect**: Read relevant source files, configs, and directory trees using `superagent_read_file`, `superagent_list_files`, or `superagent_grep_search`.
-2. **Plan**: Formulate the minimal required modifications and record tasks via `superagent_manage_tasks` or `superagent_get_plan_and_tasks`.
+2. **Scope**: Formulate the minimal required modification set before touching any file; no separate task board is required.
 3. **Act**: Apply targeted edits using `superagent_replace_file_content` or create files with `superagent_write_file`.
 4. **Verify**: Immediately run the test suite or build verification command with `superagent_exec_command`.
 5. **Report**: Deliver a concise summary of results, changes made, and verification outputs once all steps are completed.
@@ -67,7 +67,6 @@ When connected to Superagent's MCP server, use the following tool mapping:
 | Concurrency File Locks | `superagent_unlock_file` | — |
 | Command / Test Execution | `superagent_exec_command` | `superagent_git_action` |
 | Git Status / Diff / Commit | `superagent_git_action` | `superagent_exec_command` |
-| Task Checklist & Plan | `superagent_manage_tasks` | `superagent_get_plan_and_tasks` |
 | Multi-Agent Feature Spawning | `superagent_invoke` | `superagent_manage` |
 | Multi-Agent Branch Merging | `superagent_merge` | `superagent_manage_worktrees` |
 | Browser & CDP Automation | `superagent_chrome_cdp` | `superagent_chrome_vision` |

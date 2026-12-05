@@ -406,7 +406,7 @@ export const describeToolTool: Tool = {
     properties: {
       tool: {
         type: "string",
-        description: "Single tool name to describe and unlock, e.g. 'run_command' or 'manage_plan'.",
+        description: "Single tool name to describe and unlock, e.g. 'run_command' or 'git_worktree'.",
       },
       names: {
         type: "array",

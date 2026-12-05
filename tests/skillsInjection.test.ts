@@ -90,49 +90,6 @@ describe("Skills Injection into Agent System Prompts", () => {
     const occurrences = (capturedSystemPrompt.match(/INSTALLED AGENT SKILLS:/g) || []).length;
   });
 
-  it("should dynamically load and inject the planning and task management guidelines into systemPrompt", async () => {
-    const onEvent = vi.fn();
-    const onPermission = vi.fn().mockResolvedValue(true);
-    const onQuestion = vi.fn();
-
-    const agent = new Agent(onEvent, onPermission, onQuestion);
-    agent.tier = "superagent";
-    agent.planState = "PLANNING_PENDING";
-
-    let capturedSystemPrompt = "";
-
-    vi.mocked(streamText).mockImplementation((options) => {
-      capturedSystemPrompt = options.system || "";
-      return {
-        fullStream: (async function* () {
-          yield { type: "text-delta", textDelta: "Payload limit handled?" };
-        })(),
-        usage: Promise.resolve({ promptTokens: 10, completionTokens: 10 }),
-      } as any;
-    });
-
-    // Mock fs exists and read to simulate finding one of the new skills
-    const existsSpy = vi.spyOn(fs, "existsSync").mockImplementation((p: any) => {
-      if (typeof p === "string" && p.includes("superagent-planning")) {
-        return true;
-      }
-      return false;
-    });
-
-    const readSpy = vi.spyOn(fs, "readFileSync").mockImplementation((p: any) => {
-      if (typeof p === "string" && p.includes("superagent-planning")) {
-        return "MOCK_PLANNING_SKILL_CONTENT";
-      }
-      return "";
-    });
-
-    await agent.sendMessage("implement a TypeScript feature");
-
-    expect(capturedSystemPrompt).toContain("PLANNING AND TASK GUIDELINES (superagent-planning):");
-    expect(capturedSystemPrompt).toContain("MOCK_PLANNING_SKILL_CONTENT");
-
-  });
-
   it("should never inject master-agent-orchestration guidelines after the 3-tier retirement", async () => {
     const onEvent = vi.fn();
     const onPermission = vi.fn().mockResolvedValue(true);
@@ -212,10 +169,6 @@ describe("Skill Preloading Enhancements", () => {
 
     const mandatoryKeys = [
       "karpathy-guidelines",
-      "superagent-planning",
-      "writing-plans",
-      "executing-plans",
-      "track-management",
       "systematic-debugging",
       "verification-before-completion",
       "subagent-driven-development",
@@ -232,8 +185,7 @@ describe("Skill Preloading Enhancements", () => {
       return key ? `MOCK_CONTENT_FOR_${key.toUpperCase().replace(/-/g, "_")}` : "";
     });
 
-    // 1. PLANNING_PENDING state: should load planning skills
-    masterAgent.planState = "PLANNING_PENDING";
+    // 1. Implementation query: should load behavioral coding guidelines, never planning guidelines
     let capturedSystemPrompt = "";
     vi.mocked(streamText).mockImplementation((options) => {
       capturedSystemPrompt = options.system || "";
@@ -246,10 +198,9 @@ describe("Skill Preloading Enhancements", () => {
     await masterAgent.sendMessage("implement a TypeScript feature");
 
     expect(capturedSystemPrompt).toContain("BEHAVIORAL CODING GUIDELINES (karpathy-guidelines):");
-    expect(capturedSystemPrompt).toContain("PLANNING AND TASK GUIDELINES (superagent-planning):");
+    expect(capturedSystemPrompt).not.toContain("PLANNING AND TASK GUIDELINES (superagent-planning):");
 
-    // 2. APPROVED state with a debug query: should load execution skills + debugging guidelines
-    masterAgent.planState = "APPROVED";
+    // 2. Debug query: should load execution skills + debugging guidelines
     (masterAgent as any).skillContentCache.clear();
     await masterAgent.sendMessage("please debug this error");
 

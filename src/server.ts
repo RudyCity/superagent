@@ -7,7 +7,6 @@ import path from "path";
 import { Agent } from "./core/agent.js";
 import type { AgentEvent } from "./core/agent.js";
 import { getConfig, getSettings, getConfiguredProviders, addTrustedDirectory, ensureDirectoryTrusted, getPresets, getActivePresetId, setActivePresetId, updateSettings, listHistorySessions, getTrustedDirectories, closeHistoryDb, generateSessionId, purgeEmptySessions, getPackageRootDir, getInstalledSkills, getSuperAgentVersion, getRootConfigDir } from "./core/config.js";
-import { readChecklistTasks, ReadChecklistResult } from "./core/taskChecklist.js";
 import { subagentInstances, backgroundTasks, scheduledJobs, subscribeToActiveOutput, subscribeToSubagents, registerQuestionHandler } from "./core/tools/state.js";
 import { evaluateCoreDrain } from "./core/runtime/coreDrainInspection.js";
 import { setBrowserControlHandler } from "./core/tools/otherTools.js";
@@ -394,7 +393,7 @@ function broadcastEvent(event: any) {
 
   const sensitiveTypes = new Set([
     "agent_event", "permission_required", "question_required",
-    "plan_approval_required", "tool_progress", "browser_control_required",
+    "tool_progress", "browser_control_required",
     "tline_bridge_sync", "error", "subagents_update", "superagents_update",
     "chat_turn_status", "chat_replay_gap",
   ]);
@@ -526,10 +525,6 @@ const onEvent = (event: AgentEvent, agentRef?: Agent) => {
     }
   }
   broadcastEvent({ type: "agent_event", event, ...metadata });
-  // When agent finishes a turn and is waiting for plan approval, notify extension clients
-  if (event.type === "done" && agentRef && agentRef.planState === "PLANNING_PENDING") {
-    broadcastEvent({ type: "plan_approval_required", planState: "PLANNING_PENDING", ...metadata });
-  }
 };
 
 // Subscribe to active tool output streaming and broadcast it to SSE clients

@@ -88,7 +88,7 @@ async function getSortedChainOptions(currentWorkspace: string): Promise<{ option
 
 export interface WizardSubmitContext {
   activeWizard: {
-    type: "login" | "model" | "plan_approve" | "permission" | "question" | "resume" | "goal" | "checkpoint" | "skills" | "exit_confirm" | "workspace";
+    type: "login" | "model" | "permission" | "question" | "resume" | "goal" | "checkpoint" | "skills" | "exit_confirm" | "workspace";
     step: number;
     data: Record<string, string>;
     isMultiSelect?: boolean;
@@ -109,7 +109,6 @@ export interface WizardSubmitContext {
   setIsProcessing: React.Dispatch<React.SetStateAction<boolean>>;
   setContextLimit: React.Dispatch<React.SetStateAction<number>>;
   setActiveModel: React.Dispatch<React.SetStateAction<string>>;
-  setPlanState: React.Dispatch<React.SetStateAction<any>>;
   setGoalMode: React.Dispatch<React.SetStateAction<any>>;
   agentRef: React.MutableRefObject<Agent | null>;
   pendingPermission: {
@@ -127,7 +126,6 @@ export interface WizardSubmitContext {
   setPendingQuestion: React.Dispatch<React.SetStateAction<any>>;
   wizardIsLoadingModels: boolean;
   setWizardIsLoadingModels: React.Dispatch<React.SetStateAction<boolean>>;
-  planState: string;
   streamBufferRef: React.MutableRefObject<string>;
   setStreamDisplay: React.Dispatch<React.SetStateAction<string>>;
   exit?: () => void;
@@ -147,11 +145,9 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
     addLine,
     setInput,
     setIsProcessing,
-    setPlanState,
     agentRef,
     pendingQuestion,
     setPendingQuestion,
-    planState,
     streamBufferRef,
     setStreamDisplay,
     exit,
@@ -234,92 +230,6 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
       return;
     }
 
-    if (activeWizard.type === "plan_approve") {
-      // Step 2: custom feedback — send feedback to agent for revision
-      if (activeWizard.step === 2) {
-        const feedback = (typeof value === "string" ? value : "").trim();
-        if (!feedback) return;
-        if (agentRef.current) {
-          agentRef.current.planState = "IDLE";
-          setPlanState("IDLE");
-          setIsProcessing(true);
-          streamBufferRef.current = "";
-          setStreamDisplay("");
-          agentRef.current.sendMessage(`Plan revision feedback: ${feedback}`).catch((err: any) => {
-            setIsProcessing(false);
-            addLine({ type: "error", content: `Plan feedback error: ${err.message}`, timestamp: Date.now() });
-          });
-        }
-        addLine({
-          type: "system",
-          content: `💬 Plan feedback sent: "${feedback.slice(0, 100)}${feedback.length > 100 ? "..." : ""}"`,
-          timestamp: now,
-        });
-        setActiveWizard(null);
-        setWizardOptions([]);
-        setWizardSelectedIndex(0);
-        return;
-      }
-
-      // Step 1: approve / reject
-      const approved = value === "approve";
-      if (approved && planState === "APPROVED") return;
-      if (approved) {
-
-        if (agentRef.current) {
-          agentRef.current.approvePlan();
-          setPlanState("APPROVED");
-          setIsProcessing(true);
-          streamBufferRef.current = "";
-          setStreamDisplay("");
-          agentRef.current.sendMessage("Implementation plan approved via interactive approval wizard. Continue with the approved plan now.").catch((err: any) => {
-            setIsProcessing(false);
-            addLine({ type: "error", content: `Plan approval resume error: ${err.message}`, timestamp: Date.now() });
-          });
-        }
-        addLine({
-          type: "system",
-          content: "✅ Implementation plan approved! Continuing with the approved plan now.",
-          timestamp: now,
-        });
-        // Surface the approved plan content in the chat sheet so the user
-        // can see what was approved. The plan markdown body is rendered as
-        // a single system line wrapped with visual dividers.
-        try {
-          const planPath = agentRef.current?.getPlanFilePath?.();
-          if (planPath && fs.existsSync(planPath)) {
-            const planBody = fs.readFileSync(planPath, "utf-8").trim();
-            if (planBody.length > 0) {
-              addLine({
-                type: "system",
-                content: `─── Approved Plan ─────────────────────────────────\n${planBody}\n─── End of Plan ──────────────────────────────────`,
-                timestamp: now,
-              });
-            }
-          }
-        } catch (e) {
-          // Non-fatal — plan file could not be read; the approval message
-          // above is enough to convey the action to the user.
-        }
-      } else {
-        // Reject — stop the agent process
-        if (agentRef.current) {
-          agentRef.current.planState = "IDLE";
-          setPlanState("IDLE");
-          agentRef.current.abort();
-        }
-        setIsProcessing(false);
-        addLine({
-          type: "system",
-          content: "❌ Implementation plan rejected. Agent process stopped.",
-          timestamp: now,
-        });
-      }
-      setActiveWizard(null);
-      setWizardOptions([]);
-      setWizardSelectedIndex(0);
-      return;
-    }
 
     if (activeWizard.type === "workspace") {
       if (activeWizard.step === 1) {
@@ -546,10 +456,8 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
           if (agentRef.current) {
             agentRef.current.resetInternalState();
             await agentRef.current.clearHistory();
-            agentRef.current.planState = "IDLE";
             agentRef.current.goalMode = null;
           }
-          if (setPlanState) setPlanState("IDLE");
           if (clearLines) clearLines();
 
           let chainNotice = "";
@@ -733,10 +641,8 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
                 timestamp: now,
               });
             }
-            agentRef.current.planState = "IDLE";
             agentRef.current.goalMode = null;
           }
-          if (setPlanState) setPlanState("IDLE");
           if (clearLines) clearLines();
 
           const displayName = wsName || pendingPath;
@@ -1702,10 +1608,8 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
             if (agentRef.current) {
               agentRef.current.resetInternalState();
               await agentRef.current.clearHistory();
-              agentRef.current.planState = "IDLE";
               agentRef.current.goalMode = null;
             }
-            if (setPlanState) setPlanState("IDLE");
             if (clearLines) clearLines();
 
             addLine({
@@ -1838,9 +1742,7 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
     handleLoginWizard,
     handleModelWizard,
     handleGoalWizard,
-    planState,
     agentRef,
-    setPlanState,
     setIsProcessing,
     streamBufferRef,
     setStreamDisplay,

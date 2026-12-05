@@ -1,6 +1,6 @@
 import { registeredFileToolGate, isPathAllowedByPermanentRegistry } from "../../tools/registeredFileToolGate.js";
 /**
- * workspaceTools.ts — Workspace switching, worktree operations, command execution, file tools, search, and checklist tools for MCP.
+ * workspaceTools.ts — Workspace switching, worktree operations, command execution, file tools, and search for MCP.
  */
 
 import fs from "fs";
@@ -17,7 +17,6 @@ import { McpToolResult } from "../types.js";
 
 import { getMcpWorkspacePath } from "./workspaceContext.js";
 import { resolveProjectTarget, assertPathWithinProject } from "../../project/projectRouter.js";
-import { handleGetCurrentTask } from "./workspaceStatusTools.js";
 import { addTrustedDirectory, ensureDirectoryTrusted } from "../../config.js";
 import {
   isSystemDestructiveCommand,
@@ -521,7 +520,7 @@ export async function handleListFiles(args: any): Promise<McpToolResult> {
   try {
     const entries = fs.readdirSync(resolved, { withFileTypes: true })
       .filter((entry) => isPathAllowedByPermanentRegistry(path.join(resolved, entry.name), "read"));
-    const formatted = entries.map((e) => `${e.isDirectory() ? "📁 [DIR] " : "📄 [FILE]"} ${e.name}`).join("\n");
+    const formatted = entries.map((e) => `${e.isDirectory() ? "ðŸ“ [DIR] " : "ðŸ“„ [FILE]"} ${e.name}`).join("\n");
     return {
       content: [{ type: "text", text: `Contents of selected directory (${entries.length} authorized items):\n\n${formatted || "(empty or no authorized children)"}` }],
     };
@@ -631,72 +630,6 @@ export async function handleFindFiles(args: any): Promise<McpToolResult> {
   };
   visit(searchPath,0);
   return { content:[{type:"text",text:results.length?results.join("\n"):"No authorized files found."}] };
-}
-
-
-
-export async function handleUpdateTasks(args: any): Promise<McpToolResult> {
-  let ws = args.workspace ? path.resolve(String(args.workspace)) : "";
-
-  if (!ws && (args.superagentId || args.id || args.instanceId)) {
-    const targetId = String(args.superagentId || args.id || args.instanceId);
-    return {
-      content: [{ type: "text", text:
-        `Error: Active agent instance '${targetId}' was not found. Pass 'workspace' explicitly to target a directory.` }],
-      isError: true,
-    };
-  }
-  if (!ws) ws = getMcpWorkspacePath();
-
-  const action = String(args.action || "get_status");
-  if (action === "get_current_task" || action === "current_task") {
-    return await handleGetCurrentTask({ ...args, workspace: ws });
-  }
-
-  const { manageTasksTool } = await import("../../tools/otherTools.js");
-  if (action === "get_status") {
-    const result = await manageTasksTool.execute({ action: "list" }, ws);
-    return { content: [{ type: "text", text: String(result) }] };
-  }
-  if (action === "add_task") {
-    const taskText = String(args.taskText || args.task || args.text || "").trim();
-    if (!taskText) return {
-      content: [{ type: "text", text: "Error: taskText is required for add_task." }], isError: true,
-    };
-    const result = await manageTasksTool.execute({ action: "add", text: taskText }, ws);
-    try { (await import("../../tools/state.js")).notifyTasksChanged(); } catch {}
-    return { content: [{ type: "text", text: String(result) }] };
-  }
-  if (action === "mark_completed" || action === "mark_in_progress") {
-    const taskText = String(args.taskText || args.task || args.text || "").trim();
-    if (!taskText) return {
-      content: [{ type: "text", text: "Error: taskText is required for task status updates." }], isError: true,
-    };
-    const { readChecklistTasks } = await import("../../taskChecklist.js");
-    const taskPath = path.resolve(ws, "task.md");
-    const { tasks } = await readChecklistTasks(taskPath);
-    const normalized = taskText.toLocaleLowerCase();
-    let index = tasks.findIndex(t => t.text.toLocaleLowerCase() === normalized);
-    if (index < 0) {
-      const matches = tasks.map((t, i) => ({t,i}))
-        .filter(({t}) => t.text.toLocaleLowerCase().includes(normalized));
-      if (matches.length === 1) index = matches[0]!.i;
-    }
-    if (index < 0) return {
-      content: [{ type: "text", text: `Error: Task not found uniquely: "${taskText}".` }], isError: true,
-    };
-    const result = await manageTasksTool.execute({
-      action: "update", index: index + 1, status: action === "mark_completed" ? "x" : "/",
-    }, ws);
-    try { (await import("../../tools/state.js")).notifyTasksChanged(); } catch {}
-    return { content: [{ type: "text", text: String(result) }] };
-  }
-
-  return {
-    content: [{ type: "text", text:
-      'Error: Unknown action. Use mark_completed, mark_in_progress, add_task, get_status, or get_current_task.' }],
-    isError: true,
-  };
 }
 
 export const UNLOCK_FILE_MCP_TOOL_DEF = {

@@ -108,7 +108,7 @@ describe("compaction reliability regressions", () => {
     manager.dispose();
   });
 
-  it("rotates the automatic active-user pin without losing explicit plans", () => {
+  it("rotates the automatic active-user pin while preserving the initial request", () => {
     const manager = new ContextManager({ model: "test", contextWindowLimit: 10000 });
     const messages = [
       user("Original goal", 1),
@@ -122,7 +122,7 @@ describe("compaction reliability regressions", () => {
     manager.autoPinKeyMessages([...messages, user("Fix feature B", 4)]);
     expect(manager.getPinnedMessages().has(activeKey)).toBe(false);
     expect(manager.getPinnedMessages().has("user:4:Fix feature B")).toBe(true);
-    expect(manager.getPinnedMessages().has("user:2:# Tasks")).toBe(true);
+    expect(manager.getPinnedMessages().has("user:2:# Tasks")).toBe(false);
     manager.dispose();
   });
 

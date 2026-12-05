@@ -1,7 +1,6 @@
 import React, { memo } from "react";
 import { Box, Text } from "ink";
 import { WizardDialog } from "./wizard-dialog.js";
-import { PlanApprovalDialog } from "./plan-approval-dialog.js";
 import { filterSuggestions } from "../utils/text.js";
 import { getInstalledSkills } from "../core/config.js";
 import type { Checkpoint } from "../core/checkpoints.js";
@@ -10,7 +9,7 @@ import type { QuestionItem } from "../core/agent.js";
 
 export interface WizardPanelsProps {
   activeWizard: {
-    type: "login" | "model" | "plan_approve" | "permission" | "question" | "resume" | "goal" | "checkpoint" | "skills" | "exit_confirm" | "workspace";
+    type: "login" | "model" | "permission" | "question" | "resume" | "goal" | "checkpoint" | "skills" | "exit_confirm" | "workspace";
     step: number;
     data: Record<string, string>;
     isMultiSelect?: boolean;
@@ -32,17 +31,11 @@ export interface WizardPanelsProps {
     resolve: (value: any) => void;
     inputType?: "select" | "text" | "password";
   } | null;
-  planState: string;
-  planUrl: string;
-  planFilePath: string;
   input: string;
   wizardIsLoadingModels: boolean;
   checkpointsList: Checkpoint[];
   goalMode: { goal: string; startedAt: number } | null;
   suggestions: string[];
-  focus?: "plan" | "actions";
-  scrollOffset?: number;
-  onScrollChange?: (val: number) => void;
 }
 
 function getTruncatedLabel(text: string): string {
@@ -62,9 +55,6 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
     wizardSelectedSet,
     pendingPermission,
     pendingQuestion,
-    planState,
-    planUrl,
-    planFilePath,
     input,
     wizardIsLoadingModels,
     checkpointsList,
@@ -86,32 +76,6 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
       )}
 
       <Box flexDirection="column" marginTop={1}>
-        {planState === "PLANNING_PENDING" && activeWizard?.type !== "plan_approve" && (
-          <Box marginBottom={1} flexDirection="column" borderStyle="round" borderColor="yellow" paddingX={1}>
-            <Box flexDirection="row">
-              <Text bold color="yellow">╔══[ </Text>
-              <Text bold color="yellow">⚡ PLAN</Text>
-              <Text bold color="magenta"> APPROVAL</Text>
-              <Text bold color="red"> REQUIRED</Text>
-              <Text bold color="yellow"> ]══╗</Text>
-            </Box>
-            <Text color="gray">  File: <Text bold color="cyan">{planUrl}</Text></Text>
-            <Text color="gray" dimColor>  Send any message to display the plan approval dialog again.</Text>
-          </Box>
-        )}
-
-        {activeWizard && activeWizard.type === "plan_approve" && (
-          <PlanApprovalDialog
-            planFilePath={planFilePath}
-            selectedIndex={wizardSelectedIndex}
-            step={activeWizard.step}
-            borderColor="yellow"
-            focus={props.focus}
-            scrollOffset={props.scrollOffset}
-            onScrollChange={props.onScrollChange}
-          />
-        )}
-
         {activeWizard && activeWizard.type === "question" && pendingQuestion && (
           <Box flexDirection="column">
             {activeWizard.questions && activeWizard.currentQuestionIndex !== undefined && (

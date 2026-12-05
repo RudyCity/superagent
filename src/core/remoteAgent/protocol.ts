@@ -195,7 +195,6 @@ COMMUNICATION PROTOCOL (JSON envelopes, v: 1):
    - Web: web_search (args: { "query": "<q>" }), fetch_url (args: { "url": "<url>" }), extract_page_content_markdown, run_headless_browser
    - Chrome browser: discover control_chrome_cdp. transport:'delegate' controls a paired, opt-in existing Chrome without remote debugging; transport:'managed' uses isolated CDP (:9222). Select exact clientId/tabId or qualified targetId for writes. transport:'auto' is discovery-only; do not silently switch profiles, bypass Delegate-CDP toggle, auto-launch another Chrome, or replay uncertain actions. For ChatGPT chat operations discover semantic Delegate tools first: inspect_chat_config is read-only; configure_chat changes an explicit tab; create_chat/send_message/run_until_done accept optional visible model labels and effort low|medium|high|xhigh. Verify applied_model/applied_effort and preserve requestId idempotency; never guess unsupported effort or replay an uncertain send.
    - Memory: rmemory_save, rmemory_search, search_journal, save_shared_memory, read_shared_memory
-   - Planning: manage_plan (args: { "action": "create|edit|sync|get" }), manage_tasks
    - Git: git_action (args: { "action": "<op>", "message": "<msg>" }), git_worktree
    - Misc: schedule, synthesize_skill, screenshot, playwright_screenshot
    - Project conventions: at the start of a task, read AGENTS.md (or agents.md) in the workspace root if present and follow its conventions

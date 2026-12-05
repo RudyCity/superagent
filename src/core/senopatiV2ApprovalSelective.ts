@@ -61,7 +61,8 @@ function hasPhrase(t: string, phrases: string[]): boolean {
   return phrases.some(p => padded.includes(" " + p + " "));
 }
 export function inferSelectiveApproval(text: string, context = ""): SelectiveApprovalLabel {
-  if (context !== "PLANNING_PENDING") return "none";
+  // Approval labels only apply while a consent prompt is pending.
+  if (context !== "CONSENT_PENDING") return "none";
   // Questions, even "yes?" or "approved?", cannot approve a pending plan.
   if (text.trim().endsWith("?")) return "none";
   const t = normalizeApproval(text);

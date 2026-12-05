@@ -10,7 +10,7 @@ import {
  *
  * Exposes full AI process inspection, live interruption/control, subagent delegation,
  * CLI bridge, workspace switching, file tools, search, command execution, presets,
- * task checklists, persistent memory, token analytics, session export, context compaction,
+ * persistent memory, token analytics, session export, context compaction,
  * remote browser control, and standard MCP Resources & Prompts.
  */
 
@@ -70,7 +70,6 @@ import {
   handleListFiles,
   handleGrepSearch,
   handleFindFiles,
-  handleUpdateTasks,
   handleUnlockFile,
   UNLOCK_FILE_MCP_TOOL_DEF,
 } from "./tools/workspaceTools.js";
@@ -79,8 +78,7 @@ import {
   handlePatchFile,
 } from "./tools/largeFilePatchTool.js";
 import { handleManageWorktrees } from "./tools/worktreeTools.js";
-import { handleGetWorkspace, handleGetCurrentTask } from "./tools/workspaceStatusTools.js";
-import { handleGetPlanAndTasks } from "./tools/taskChecklistMcpTools.js";
+import { handleGetWorkspace } from "./tools/workspaceStatusTools.js";
 import {
   handleGetConfig,
   handleSwitchPreset,
@@ -320,10 +318,6 @@ export const MCP_TOOL_DEFINITIONS = [
           args: { type: "array", items: { type: "string" }, description: "CLI flags; AGY permission flags are controlled by permissionMode." },
           skills: { type: "array", items: { type: "string" } },
           skillAutoDetect: { type: "boolean" },
-          injectArtifacts: { type: "boolean" },
-          taskPath: { type: "string" },
-          planPath: { type: "string" },
-          walkthroughPath: { type: "string" },
           expectedArtifacts: { type: "array", items: { type: "string" }, description: "1â€“12 relative workspace artifact paths checked by SHA-256 on completion." },
           timeoutMs: { type: "number", minimum: MIN_DELEGATE_TIMEOUT_MS, maximum: MAX_DELEGATE_TIMEOUT_MS },
           wait: { type: "boolean", description: "For delegate only: false starts a pollable job; true waits for CLI exit." },
@@ -446,48 +440,6 @@ export const MCP_TOOL_DEFINITIONS = [
       name: "superagent_manage_worktrees",
       description: "List, inspect, and remove Git feature worktrees.",
       inputSchema: { type: "object", properties: { action: { type: "string", enum: ["list", "remove"] }, id: { type: "string" }, workspace: { type: "string" }, projectId: { type: "string" } }, required: ["action"] },
-    },
-    {
-      name: "superagent_get_current_task",
-      description: "Get the current active task, in-progress checklist step, and progress for a Superagent instance, Subagent, or running process.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          instanceId: { type: "string", description: "Optional instance ID (Superagent ID, Subagent ID, or process PID). If omitted, resolves the current active instance." },
-          superagentId: { type: "string", description: "Optional alias for instanceId." },
-          workspace: { type: "string", description: "Optional workspace or worktree path." },
-          projectId: { type: "string", description: "Registered project ID for this lookup." },
-          currentOnly: { type: "boolean", description: "If true, returns only the current task description string." },
-        },
-      },
-    },
-    {
-      name: "superagent_get_plan_and_tasks",
-      description: "Read the current implementation plan objective and task checklist for the workspace or a specific Superagent instance.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          workspace: { type: "string", description: "Optional workspace or worktree path to inspect." },
-          projectId: { type: "string", description: "Registered project ID for this lookup." },
-          superagentId: { type: "string", description: "Optional Superagent instance ID to automatically inspect its worktree." },
-          currentOnly: { type: "boolean", description: "Optional: if true, returns only the current active task and progress." },
-        },
-      },
-    },
-    {
-      name: "superagent_update_tasks",
-      description: "Update, check, or add items to the task checklist for the workspace or a specific Superagent instance.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          action: { type: "string", enum: ["mark_completed", "mark_in_progress", "add_task", "get_status", "get_current_task"] },
-          taskText: { type: "string", description: "Task description text to mark or add." },
-          workspace: { type: "string", description: "Optional workspace or worktree path." },
-          projectId: { type: "string", description: "Registered project ID for this update." },
-          superagentId: { type: "string", description: "Optional Superagent instance ID to update its isolated worktree checklist." },
-        },
-        required: ["action"],
-      },
     },
     {
       name: "superagent_get_config",
@@ -1020,13 +972,6 @@ export function createSuperagentMcpServer(options: McpServerOptions = {}): Serve
           return await handleFindFiles(args);
         case "superagent_manage_worktrees":
           return await handleManageWorktrees(args);
-        case "superagent_get_current_task":
-        case "superagent_get_instance_task":
-          return await handleGetCurrentTask(args);
-        case "superagent_get_plan_and_tasks":
-          return await handleGetPlanAndTasks(args);
-        case "superagent_update_tasks":
-          return await handleUpdateTasks(args);
         case "superagent_get_config":
           return await handleGetConfig();
         case "superagent_switch_preset":

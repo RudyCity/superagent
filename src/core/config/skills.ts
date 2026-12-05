@@ -387,7 +387,7 @@ export function loadAgentSkills(subagentType?: string, tier?: string, userQuery?
   void subagentType;
   void tier;
   void userQuery;
-  const preloadedExamples = "(e.g. karpathy-guidelines, systematic-debugging, superagent-planning, writing-plans, executing-plans, track-management, single-agent-cognitive-scaleup, verification-before-completion)";
+  const preloadedExamples = "(e.g. karpathy-guidelines, systematic-debugging, writing-plans, executing-plans, track-management, single-agent-cognitive-scaleup, verification-before-completion)";
 
   return `
 

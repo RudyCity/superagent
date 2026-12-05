@@ -62,7 +62,6 @@ export interface ToolResult {
 export class Conversation {
   private messages: Message[] = [];
   private maxHistory = 200;
-  public loadedPlanState?: "IDLE" | "PLANNING_PENDING" | "APPROVED";
   private contextManager: ContextManager | null = null;
   private contextConfig: ContextManagerConfig | null = null;
   private compactLocked = false;
@@ -122,10 +121,10 @@ export class Conversation {
 
   /**
    * Save session to SQLite (single source of truth).
-   * NOTE: JSON file is NOT used for data storage. filePath is only used as session key/identifier
-   * and for deriving plan/task/walkthrough file paths. SQLite is the sole transcript storage.
+   * NOTE: JSON file is NOT used for data storage. filePath is only used as session key/identifier.
+   * SQLite is the sole transcript storage.
    */
-  async saveToFile(filePath: string, planState?: "IDLE" | "PLANNING_PENDING" | "APPROVED", workingDirectory?: string): Promise<void> {
+  async saveToFile(filePath: string, workingDirectory?: string): Promise<void> {
     this.sessionHistoryFilePath = filePath;
     try {
       await fs.mkdir(path.dirname(filePath), { recursive: true });
@@ -212,7 +211,6 @@ export class Conversation {
         lastModified: Date.now(),
         preview,
         workingDirectory,
-        planState,
         activePreset: activePreset ? JSON.stringify(activePreset) : undefined,
         extraData: JSON.stringify(extraData),
       },
@@ -232,10 +230,10 @@ export class Conversation {
 
   /**
    * Save session to SQLite (single source of truth).
-   * NOTE: JSON file is NOT used for data storage. filePath is only used as session key/identifier
-   * and for deriving plan/task/walkthrough file paths. SQLite is the sole transcript storage.
+   * NOTE: JSON file is NOT used for data storage. filePath is only used as session key/identifier.
+   * SQLite is the sole transcript storage.
    */
-  saveToFileSync(filePath: string, planState?: "IDLE" | "PLANNING_PENDING" | "APPROVED", workingDirectory?: string): void {
+  saveToFileSync(filePath: string, workingDirectory?: string): void {
     this.sessionHistoryFilePath = filePath;
     try {
       fsSync.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -327,7 +325,6 @@ export class Conversation {
         lastModified: Date.now(),
         preview,
         workingDirectory,
-        planState,
         activePreset: activePreset ? JSON.stringify(activePreset) : undefined,
         extraData: JSON.stringify(extraData),
       },
@@ -375,7 +372,6 @@ export class Conversation {
             timestamp: m.timestamp,
           };
         });
-        this.loadedPlanState = dbResult.session.planState as any;
         if (dbResult.pinnedMessagesJson) {
           try {
             const pinned = JSON.parse(dbResult.pinnedMessagesJson);

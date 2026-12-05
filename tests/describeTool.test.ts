@@ -137,7 +137,6 @@ describe("getToolByName resilience", () => {
 
   it("resolves tool with hyphens instead of underscores", () => {
     expect(getToolByName("run-background-process")?.name).toBe("run_background_process");
-    expect(getToolByName("manage-tasks")?.name).toBe("manage_tasks");
   });
 
   it("resolves common tool aliases", () => {

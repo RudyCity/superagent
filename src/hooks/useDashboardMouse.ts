@@ -30,11 +30,8 @@ export interface DashboardMouseContext {
   focusArea: string;
   setFocusArea: React.Dispatch<React.SetStateAction<any>>;
   setLogScrollOffset: React.Dispatch<React.SetStateAction<number>>;
-  setChecklistScrollOffset: React.Dispatch<React.SetStateAction<number>>;
   setAgentsScrollOffset: React.Dispatch<React.SetStateAction<number>>;
   setProcsScrollOffset: React.Dispatch<React.SetStateAction<number>>;
-  checklistTasksCount: number;
-  maxChecklistVisible: number;
   agentsCount: number;
   maxAgentsVisible: number;
   procsCount: number;
@@ -89,11 +86,8 @@ export function useDashboardMouse(ctx: DashboardMouseContext) {
         focusArea,
         setFocusArea,
         setLogScrollOffset,
-        setChecklistScrollOffset,
         setAgentsScrollOffset,
         setProcsScrollOffset,
-        checklistTasksCount,
-        maxChecklistVisible = 3,
         agentsCount,
         maxAgentsVisible = 3,
         procsCount,
@@ -163,9 +157,7 @@ export function useDashboardMouse(ctx: DashboardMouseContext) {
               const hasBelow = end < effectiveOptions.length;
 
               let wizardDescription = "";
-              if (activeWizard.type === "plan_approve") {
-                wizardDescription = `AI model has designed a plan in file: file:///${agent ? path.resolve(agent.getPlanFilePath()).replace(/\\/g, "/") : ""}`;
-              } else if (activeWizard.type === "question") {
+              if (activeWizard.type === "question") {
                 wizardDescription = pendingQuestion?.question || "";
               } else if (activeWizard.type === "login" && activeWizard.step === 10) {
                 wizardDescription = "Choose a template catalog stack or let AI dynamically design your project details:";
@@ -212,8 +204,6 @@ export function useDashboardMouse(ctx: DashboardMouseContext) {
 
             if (y >= workspaceStartRow && y < workspaceStartRow + leftTopHeight) {
               hoverArea = "list";
-            } else if (y >= workspaceStartRow + leftTopHeight && y < workspaceStartRow + workspaceHeight) {
-              hoverArea = "checklist";
             } else if (activeWizard && y >= y_wizard_start && y < y_agents_start) {
               hoverArea = "wizard";
             } else if (runningSubagentsCount > 0 && y >= y_agents_start && y < y_agents_start + agentsHeight) {
@@ -226,21 +216,12 @@ export function useDashboardMouse(ctx: DashboardMouseContext) {
           // Fallback to active focus area / active wizard if hover region not detected
           const targetArea = hoverArea || (activeWizard ? "wizard" : focusArea);
 
-          if (targetArea === "wizard" && activeWizard?.type === "plan_approve") {
+          if (targetArea === "wizard" && activeWizard?.type === "question") {
             setActiveWizard((curr: any) => {
               if (!curr) return null;
               const currentOffset = parseInt(curr.data?.scrollOffset || "0", 10);
               const nextOffset = isUp ? Math.max(0, currentOffset - 1) : currentOffset + 1;
               return { ...curr, data: { ...curr.data, scrollOffset: String(nextOffset) } };
-            });
-          } else if (targetArea === "checklist") {
-            setChecklistScrollOffset((prev) => {
-              if (isUp) {
-                return Math.max(0, prev - 1);
-              } else {
-                const maxScroll = Math.max(0, checklistTasksCount - maxChecklistVisible);
-                return Math.min(prev + 1, maxScroll);
-              }
             });
           } else if (targetArea === "agents") {
             setAgentsScrollOffset((prev) => {
@@ -306,9 +287,7 @@ export function useDashboardMouse(ctx: DashboardMouseContext) {
               const visibleCount = Math.min(total, maxVisible);
 
               let description = undefined;
-              if (activeWizard.type === "plan_approve") {
-                description = `AI model has designed a plan in file: file:///${path.resolve(agent.getPlanFilePath()).replace(/\\/g, "/")}`;
-              } else if (activeWizard.type === "question") {
+              if (activeWizard.type === "question") {
                 description = pendingQuestion?.question || "";
               } else if (activeWizard.type === "login" && activeWizard.step === 10) {
                 description = "Choose a template catalog stack or let AI dynamically design your project details:";
@@ -338,14 +317,6 @@ export function useDashboardMouse(ctx: DashboardMouseContext) {
 
               const optStartRow = y_options_start;
               const optEndRow = optStartRow + visibleCount - 1;
-
-              if (activeWizard.type === "plan_approve") {
-                if (y >= 8 + workspaceHeight && y < optStartRow - 1) {
-                  setActiveWizard((curr: any) => curr ? { ...curr, data: { ...curr.data, focus: "plan" } } : null);
-                } else if (y >= optStartRow - 1 && y <= optEndRow + 1) {
-                  setActiveWizard((curr: any) => curr ? { ...curr, data: { ...curr.data, focus: "actions" } } : null);
-                }
-              }
 
               if (y >= optStartRow && y <= optEndRow) {
                 setFocusArea("input");
@@ -398,11 +369,7 @@ export function useDashboardMouse(ctx: DashboardMouseContext) {
             ctx.onInputClick?.(x, y);
           } else if (y >= workspaceStartRow && y < workspaceStartRow + workspaceHeight) {
             if (x <= leftLimit) {
-              if (y < workspaceStartRow + leftTopHeight) {
-                setFocusArea("list");
-              } else {
-                setFocusArea("checklist");
-              }
+              setFocusArea("list");
             } else if (x >= rightStart) {
               // Clicked in the logs/inspector area
               setFocusArea("logs");
@@ -445,9 +412,7 @@ export function useDashboardMouse(ctx: DashboardMouseContext) {
               const hasBelow = end < effectiveOptions.length;
 
               let wizardDescription = "";
-              if (activeWizard.type === "plan_approve") {
-                wizardDescription = `AI model has designed a plan in file: file:///${agent ? path.resolve(agent.getPlanFilePath()).replace(/\\/g, "/") : ""}`;
-              } else if (activeWizard.type === "question") {
+              if (activeWizard.type === "question") {
                 wizardDescription = pendingQuestion?.question || "";
               } else if (activeWizard.type === "login" && activeWizard.step === 10) {
                 wizardDescription = "Choose a template catalog stack or let AI dynamically design your project details:";

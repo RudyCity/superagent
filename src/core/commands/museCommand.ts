@@ -760,7 +760,6 @@ export const museCommand: SlashCommand = {
             if (histPath) {
               await ctx.agent.getHistory().saveToFile(
                 histPath,
-                ctx.agent.planState,
                 ctx.agent.workingDirectory
               );
             }

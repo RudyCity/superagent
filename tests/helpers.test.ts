@@ -1,7 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { suggestClosest, formatUnknownActionError } from "../src/core/tools/helpers.js";
 import { grepTool } from "../src/core/tools/fileReadTools.js";
-import { manageTasksTool } from "../src/core/tools/otherTools.js";
 import path from "path";
 
 import { getSubagentActionStreams } from "../src/utils/uiHelpers.js";
@@ -45,12 +44,5 @@ describe("Tool Helpers Safeguards", () => {
     const result = await grepTool.execute({ pattern: "superagent", path: testFilePath }, process.cwd(), undefined as any);
     expect(result).not.toContain("ENOTDIR");
     expect(typeof result).toBe("string");
-  });
-
-  test("manageTasksTool auto-infers missing action parameter", async () => {
-    const result = await manageTasksTool.execute({ index: 999, status: "/" } as any, process.cwd(), undefined as any);
-    // Action should be auto-inferred as 'update' and return out-of-bounds error or task file error instead of unknown action error
-    expect(result).not.toContain("Action parameter is required");
-    expect(result).not.toContain("Unknown action");
   });
 });

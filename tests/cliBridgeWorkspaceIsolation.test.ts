@@ -53,18 +53,12 @@ describe("Hermes Phase 4 CLI Bridge interactive project isolation", () => {
     expect(String(await cliBridgeTool.execute({ action: "session.kill", sessionId: id }, rootA))).toMatch(/killed/i);
   }, 20_000);
 
-  it("prevents session creation in another project and rejects cross-project artifact overrides", async () => {
+  it("prevents session creation in another project", async () => {
     const badCwd = await cliBridgeTool.execute({
       action: "session.create", cli: "custom", binary: process.execPath,
       args: ["-e", repl], cwd: rootB, injectArtifacts: false,
     }, rootA);
     expect(String(badCwd)).toMatch(/outside the authorized workspace/i);
-    const crossArtifact = await cliBridgeTool.execute({
-      action: "delegate", cli: "custom", binary: process.execPath,
-      args: ["-e", 'console.log("should not spawn")'], prompt: "Task",
-      planPath: path.join(rootB, "plan.md"), injectArtifacts: true,
-    }, rootA);
-    expect(String(crossArtifact)).toMatch(/artifact path is outside the authorized workspace/i);
   });
 
   it("does not inject session artifacts outside workspace, including symlinked files", async () => {

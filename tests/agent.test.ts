@@ -113,38 +113,6 @@ describe("Agent – goal mode properties", () => {
   });
 });
 
-// ─── Goal Mode: planState independence ────────────────────────────────────────
-
-describe("Agent – goalMode is independent of planState", () => {
-  it("setting goalMode does not affect planState", () => {
-    const { onEvent, onPermission, onQuestion } = makeHandlers();
-    const agent = new Agent(onEvent, onPermission, onQuestion);
-    agent.goalMode = "fix all tests";
-    expect(agent.planState).toBe("IDLE");
-  });
-
-  it("approvePlan does not clear goalMode", () => {
-    const { onEvent, onPermission, onQuestion } = makeHandlers();
-    const agent = new Agent(onEvent, onPermission, onQuestion);
-    agent.goalMode = "deploy to production";
-    agent.approvePlan();
-    expect(agent.goalMode).toBe("deploy to production");
-    expect(agent.planState).toBe("APPROVED");
-  });
-
-  it("planState stays APPROVED and does not revert to PLANNING_PENDING via approvePlan", () => {
-    const { onEvent, onPermission, onQuestion } = makeHandlers();
-    const agent = new Agent(onEvent, onPermission, onQuestion);
-    agent.planState = "PLANNING_PENDING";
-    expect(agent.planState).toBe("PLANNING_PENDING");
-    agent.approvePlan();
-    expect(agent.planState).toBe("APPROVED");
-    // Calling approvePlan again should keep it APPROVED
-    agent.approvePlan();
-    expect(agent.planState).toBe("APPROVED");
-  });
-});
-
 // ─── Goal Mode: AgentEvent type ───────────────────────────────────────────────
 
 describe("AgentEvent type – goal_done", () => {
@@ -477,16 +445,14 @@ describe("Goal completion response recognition", () => {
 
 describe("Agent loop task outcome classification", () => {
   it.each([
-    { name: "ordinary final answer", planState: "IDLE" as const, iteration: { shouldBreak: true, goalStatus: "incomplete" as const }, expected: "completed" },
-    { name: "pending plan approval", planState: "PLANNING_PENDING" as const, iteration: { shouldBreak: true, goalStatus: "incomplete" as const }, expected: "incomplete" },
-    { name: "stalled checklist", planState: "IDLE" as const, iteration: { shouldBreak: true, goalStatus: "incomplete" as const, taskIncomplete: true }, expected: "incomplete" },
-    { name: "advisor terminal error", planState: "IDLE" as const, iteration: { shouldBreak: true, goalStatus: "error" as const }, expected: "incomplete" },
-  ])("classifies $name as $expected", async ({ planState, iteration, expected }) => {
+    { name: "ordinary final answer", iteration: { shouldBreak: true, goalStatus: "incomplete" as const }, expected: "completed" },
+    { name: "stalled checklist", iteration: { shouldBreak: true, goalStatus: "incomplete" as const, taskIncomplete: true }, expected: "incomplete" },
+    { name: "advisor terminal error", iteration: { shouldBreak: true, goalStatus: "error" as const }, expected: "incomplete" },
+  ])("classifies $name as $expected", async ({ iteration, expected }) => {
     const { LoopIterationProcessor } = await import("../src/core/agent/LoopIterationProcessor.js");
     const processIteration = vi.spyOn(LoopIterationProcessor, "processIteration").mockResolvedValue(iteration);
     const { onEvent, onPermission, onQuestion } = makeHandlers();
     const agent = new Agent(onEvent, onPermission, onQuestion);
-    agent.planState = planState;
     const loop = agent as unknown as { runAgentLoop(): Promise<"completed" | "incomplete"> };
     try {
       await expect(loop.runAgentLoop()).resolves.toBe(expected);

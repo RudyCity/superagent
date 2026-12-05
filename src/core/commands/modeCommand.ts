@@ -1,14 +1,13 @@
 import { registry } from "./registry.js";
 import { SlashCommand } from "./types.js";
 
-const VALID_MODES = ["implement", "debug", "plan", "research", "review", "ask"] as const;
+const VALID_MODES = ["implement", "debug", "research", "review", "ask"] as const;
 type OperationalMode = typeof VALID_MODES[number];
 
 const MODE_DESCRIPTIONS: Record<OperationalMode, string> = {
   implement: "Full toolset (file editing, shell execution, testing, build). Recommended for code writing and modifications.",
   ask: "Q&A mode with read/search tools. No file writes or mutating commands.",
   debug: "Bug investigation and repair mode. Terminal debugging and file repair enabled.",
-  plan: "Architectural planning mode via manage_plan. Source edits require plan approval.",
   research: "Read-only exploration and code investigation.",
   review: "Code quality and security review mode.",
 };

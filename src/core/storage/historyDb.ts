@@ -15,7 +15,6 @@ export interface SessionRecord {
   lastModified: number;
   preview: string;
   workingDirectory?: string;
-  planState?: string;
   activePreset?: string;
   extraData?: string;
   tags?: string;
@@ -490,8 +489,8 @@ export function saveSessionToDb(session: SessionRecord, messages: MessageRecord[
 
     const upsertSessionStmt = db.prepare(`
       INSERT INTO sessions (
-        id, file_path, display_name, message_count, last_modified, preview, working_directory, plan_state, active_preset, extra_data, workspace_id, first_chat, last_chat, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, file_path, display_name, message_count, last_modified, preview, working_directory, active_preset, extra_data, workspace_id, first_chat, last_chat, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         file_path = excluded.file_path,
         display_name = excluded.display_name,
@@ -499,7 +498,6 @@ export function saveSessionToDb(session: SessionRecord, messages: MessageRecord[
         last_modified = excluded.last_modified,
         preview = excluded.preview,
         working_directory = excluded.working_directory,
-        plan_state = excluded.plan_state,
         active_preset = excluded.active_preset,
         extra_data = excluded.extra_data,
         workspace_id = excluded.workspace_id,
@@ -521,7 +519,6 @@ export function saveSessionToDb(session: SessionRecord, messages: MessageRecord[
       session.lastModified,
       session.preview,
       session.workingDirectory || null,
-      session.planState || null,
       session.activePreset || null,
       session.extraData || null,
       workspaceId,
@@ -608,7 +605,7 @@ export function loadSessionFromDb(sessionId: string): {
    const getSessionStmt = db.prepare(`
     SELECT id, file_path as filePath, display_name as displayName, message_count as messageCount,
            last_modified as lastModified, preview, working_directory as workingDirectory,
-           plan_state as planState, active_preset as activePreset, extra_data as extraData,
+           active_preset as activePreset, extra_data as extraData,
            workspace_id as workspaceId,
            COALESCE(
              NULLIF(NULLIF(first_chat, ''), 'New Chat'),
@@ -654,7 +651,7 @@ export function listSessionsFromDb(limit: number = 100): SessionRecord[] {
   const stmt = db.prepare(`
     SELECT s.id, s.file_path as filePath, s.display_name as displayName, s.message_count as messageCount,
            s.last_modified as lastModified, s.preview, s.working_directory as workingDirectory,
-           s.plan_state as planState, s.active_preset as activePreset, s.workspace_id as workspaceId,
+           s.active_preset as activePreset, s.workspace_id as workspaceId,
            COALESCE(
              NULLIF(NULLIF(s.first_chat, ''), 'New Chat'),
              (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.content != '' ORDER BY m.sequence_order ASC LIMIT 1)
@@ -901,7 +898,6 @@ export function migrateLegacyJsonToDb(): number {
               lastModified: fs.statSync(filePath).mtimeMs,
               preview,
               workingDirectory: parsed.workingDirectory,
-              planState: parsed.planState,
               activePreset: parsed.activePreset ? JSON.stringify(parsed.activePreset) : undefined,
               extraData: JSON.stringify({
                 superagents: parsed.superagents || [],
@@ -988,7 +984,6 @@ export function exportSessionToJson(sessionId: string): string | null {
     id: loaded.session.id,
     workingDirectory: loaded.session.workingDirectory,
     displayName: loaded.session.displayName,
-    planState: loaded.session.planState,
     activePreset: activePresetObj,
     messages: loaded.messages.map(m => ({
       role: m.role,
@@ -1037,11 +1032,6 @@ export interface DbCheckpointRecord {
   sessionFilePath: string;
   timestamp: number;
   messagesJson: string;
-  planState: string;
-  planFileContent?: string;
-  taskFileContent?: string;
-  taskHistoryFileContent?: string;
-  walkthroughFileContent?: string;
   gitSha?: string;
 }
 
@@ -1059,20 +1049,14 @@ export function saveCheckpointToDb(cp: DbCheckpointRecord): void {
 
   const stmt = db.prepare(`
     INSERT INTO checkpoints (
-      id, name, session_id, session_file_path, timestamp, messages_json, plan_state,
-      plan_file_content, task_file_content, task_history_file_content, walkthrough_file_content, git_sha
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      id, name, session_id, session_file_path, timestamp, messages_json, git_sha
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
       session_id = excluded.session_id,
       session_file_path = excluded.session_file_path,
       timestamp = excluded.timestamp,
       messages_json = excluded.messages_json,
-      plan_state = excluded.plan_state,
-      plan_file_content = excluded.plan_file_content,
-      task_file_content = excluded.task_file_content,
-      task_history_file_content = excluded.task_history_file_content,
-      walkthrough_file_content = excluded.walkthrough_file_content,
       git_sha = excluded.git_sha
   `);
   stmt.run(
@@ -1082,11 +1066,6 @@ export function saveCheckpointToDb(cp: DbCheckpointRecord): void {
     cp.sessionFilePath,
     cp.timestamp,
     cp.messagesJson,
-    cp.planState || "IDLE",
-    cp.planFileContent || null,
-    cp.taskFileContent || null,
-    cp.taskHistoryFileContent || null,
-    cp.walkthroughFileContent || null,
     cp.gitSha || null
   );
 
@@ -1105,9 +1084,7 @@ export function loadCheckpointFromDb(id: string): DbCheckpointRecord | null {
   const db = getHistoryDb();
   const stmt = db.prepare(`
     SELECT id, name, session_id as sessionId, session_file_path as sessionFilePath,
-           timestamp, messages_json as messagesJson, plan_state as planState,
-           plan_file_content as planFileContent, task_file_content as taskFileContent,
-           task_history_file_content as taskHistoryFileContent, walkthrough_file_content as walkthroughFileContent,
+           timestamp, messages_json as messagesJson,
            git_sha as gitSha
     FROM checkpoints WHERE id = ?
   `);
@@ -1119,9 +1096,7 @@ export function listCheckpointsFromDb(sessionId: string, limit: number = 50): Db
   const db = getHistoryDb();
   const stmt = db.prepare(`
     SELECT id, name, session_id as sessionId, session_file_path as sessionFilePath,
-           timestamp, messages_json as messagesJson, plan_state as planState,
-           plan_file_content as planFileContent, task_file_content as taskFileContent,
-           task_history_file_content as taskHistoryFileContent, walkthrough_file_content as walkthroughFileContent,
+           timestamp, messages_json as messagesJson,
            git_sha as gitSha
     FROM checkpoints WHERE session_id = ? ORDER BY timestamp DESC LIMIT ?
   `);
@@ -1176,11 +1151,6 @@ export function migrateLegacyCheckpointsToDb(): number {
                 sessionFilePath: parsed.sessionFilePath || path.join(modeDir, d, `${d}.json`),
                 timestamp: parsed.timestamp || Date.now(),
                 messagesJson: JSON.stringify(parsed.messages || []),
-                planState: parsed.planState || "IDLE",
-                planFileContent: parsed.planFileContent,
-                taskFileContent: parsed.taskFileContent,
-                taskHistoryFileContent: parsed.taskHistoryFileContent,
-                walkthroughFileContent: parsed.walkthroughFileContent,
                 gitSha: parsed.gitSha,
               });
               importedCount++;
@@ -1348,7 +1318,7 @@ export function getSessionsByTagFromDb(tag: string): SessionRecord[] {
     const stmt = db.prepare(`
       SELECT id, file_path as filePath, display_name as displayName, message_count as messageCount,
              last_modified as lastModified, preview, working_directory as workingDirectory,
-             plan_state as planState, active_preset as activePreset, tags, workspace_id as workspaceId
+             active_preset as activePreset, tags, workspace_id as workspaceId
       FROM sessions WHERE tags LIKE ? ORDER BY last_modified DESC
     `);
     return (stmt.all(`%${tag}%`) || []) as SessionRecord[];

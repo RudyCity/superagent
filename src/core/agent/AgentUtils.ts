@@ -447,14 +447,6 @@ export async function answerQuestionAsMaster(
 ): Promise<string> {
   if (options.length === 0) return "";
 
-  let planContext = "";
-  try {
-    const planPath = agent.getPlanFilePath();
-    if (fs.existsSync(planPath)) {
-      planContext = fs.readFileSync(planPath, "utf-8");
-    }
-  } catch {}
-
   let recentHistory = "";
   try {
     const msgs = agent.conversation.getMessages();
@@ -473,14 +465,14 @@ export async function answerQuestionAsMaster(
   const prompt = `# ROLE
 Master Agent Orchestrator.
 A ${sourceLabel} reached a decision gate and asked a question during execution.
-Select the optimal option aligning with plan, architectural goals, and engineering best practices.
+Select the optimal option aligning with the architectural goals and engineering best practices.
 
 # QUESTION
 ${question}
 
 # OPTIONS
 ${optionsList}
-${planContext ? `\n# IMPLEMENTATION PLAN\n${planContext.slice(0, 4000)}\n` : ""}${recentHistory ? `\n# MASTER CONTEXT\n${recentHistory.slice(0, 3000)}\n` : ""}
+${recentHistory ? `\n# MASTER CONTEXT\n${recentHistory.slice(0, 3000)}\n` : ""}
 # OUTPUT REQUIREMENT
 Reply with ONLY the exact text of the chosen option (no numbering, no explanation, no markdown).`;
 

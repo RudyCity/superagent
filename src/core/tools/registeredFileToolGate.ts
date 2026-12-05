@@ -201,44 +201,6 @@ function projectHealthEffects(workspace:string):ExplicitFileEffect[]|null {
       raw:path.join(workspace,raw),operations:["read"] as FileOperation[],
     }));
 }
-const FIXED_PLANNING_TOOLS = new Set([
-  "superagent_get_current_task","superagent_get_plan_and_tasks",
-  "superagent_manage_plan","superagent_manage_tasks","superagent_update_tasks",
-]);
-function fixedPlanningEffects(name:string,args:Args|undefined,workspace:string):ExplicitFileEffect[]|null {
-  if(!FIXED_PLANNING_TOOLS.has(name)||!path.isAbsolute(workspace)||
-     !args||typeof args!=="object"||Array.isArray(args))return null;
-  if(["superagent_get_current_task","superagent_get_plan_and_tasks","superagent_update_tasks"].includes(name) &&
-     ["superagentId","instanceId","id"].some(key=>args[key]!==undefined))return null;
-  if((name==="superagent_manage_plan"||name==="superagent_manage_tasks") &&
-     typeof args.sessionId==="string"&&args.sessionId.trim())return [];
-  const effect=(file:string,operations:FileOperation[]):ExplicitFileEffect=>({
-    raw:path.join(workspace,file),operations,
-  });
-  if(name==="superagent_get_current_task")
-    return ["_task.md","task.md","tasks.md"].map(file=>effect(file,["read"]));
-  if(name==="superagent_get_plan_and_tasks")
-    return ["_task.md","task.md","tasks.md","_plan.md","plan.md",
-      "_implementation_plan.md","implementation_plan.md"].map(file=>effect(file,["read"]));
-  if(name==="superagent_manage_plan"){
-    const action=String(args.action??"");
-    if(!["create","edit","sync","get"].includes(action))return null;
-    const ops:FileOperation[]=action==="get"?["read"]:["read","write"];
-    return [effect("implementation_plan.md",ops),effect("task.md",ops)];
-  }
-  if(name==="superagent_manage_tasks"){
-    const action=String(args.action??"");
-    if(!["list","add","add_bulk","update","remove","update_bulk","remove_bulk"].includes(action))return null;
-    return [effect("task.md",action==="list"?["read"]:["read","write"])];
-  }
-  if(name==="superagent_update_tasks"){
-    const action=String(args.action??"");
-    if(!["mark_completed","mark_in_progress","add_task","get_status","get_current_task"].includes(action))return null;
-    return [effect("task.md",["read",...(action.startsWith("get_")?[]:["write"])] as FileOperation[])];
-  }
-  return null;
-}
-
 const EXPLICIT_EFFECT_TOOLS = new Set([
   "superagent_media_convert","superagent_media_transform","superagent_media_batch",
   "superagent_pdf_edit","superagent_pdf_edit_vector_exact","superagent_pdf_ocr_searchable",
@@ -1026,8 +988,6 @@ export function describePermanentFileToolReadiness(name:string):string {
     return "Recognized Office CLI document commands are parsed into explicit read/write file effects; unknown commands remain blocked.";
   if(MIXED_ACTION_TOOLS.has(name))
     return "Only non-file sub-actions are certified; shell/file/content-capable actions remain independently blocked.";
-  if(FIXED_PLANNING_TOOLS.has(name))
-    return "Current-workspace task/plan actions are mediated against fixed plan/task filenames; cross-instance targets remain blocked.";
   if(name==="superagent_check_project_health")
     return "Local project health reads only bounded root metadata, .git marker and common manifest names; SSH health remains separately restricted.";
   const readiness=getPermanentFileToolReadiness(name);
@@ -1059,7 +1019,7 @@ export function getPermanentFileToolReadiness(name: string): PermanentFileToolRe
       CERTIFIED_LAN_INVENTORY.has(name) || CERTIFIED_PAIR_STATUS.has(name) ||
       CERTIFIED_CORE_LIFECYCLE_MUTATIONS.has(name) || name === "superagent_desktop_ui" ||
       name==="superagent_use_skill" || name==="superagent_manage_worktrees" ||
-      FIXED_PLANNING_TOOLS.has(name) || MIXED_ACTION_TOOLS.has(name) ||
+      MIXED_ACTION_TOOLS.has(name) ||
       name==="superagent_check_project_health" || name==="superagent_launch_chrome" ||
       name==="superagent_list_files" || name==="superagent_find_files" ||
       name==="superagent_office_cli")
@@ -1188,11 +1148,8 @@ export function registeredFileToolGate(
     return "Recursive grep is not certified: requires an authorized project workspace with active permanent read access rules, and no overlapping deny rules.";
   }
   const officeEffects=call.name==="superagent_office_cli"?officeCliEffects(call.args):null;
-  const planningEffects=FIXED_PLANNING_TOOLS.has(call.name)
-    ?fixedPlanningEffects(call.name,call.args,workspace)
-    :call.name==="superagent_check_project_health"?projectHealthEffects(workspace)
+  const precomputedEffects=call.name==="superagent_check_project_health"?projectHealthEffects(workspace)
     :officeEffects;
-  if(FIXED_PLANNING_TOOLS.has(call.name)&&planningEffects?.length===0)return null;
   if (call.name === "superagent_delegate_sync_history" && certifiedDelegateHistorySync(call.args))
     return null; // App-owned index only; never a general file write exemption.
   // No blanket Chrome exemption: only side-effect-free, non-file inventory
@@ -1242,8 +1199,8 @@ export function registeredFileToolGate(
     return "Document/media reader requires exactly one explicit input path and certified argument keys.";
   const explicitEffects=EXPLICIT_EFFECT_TOOLS.has(call.name)
     ? explicitFileEffects(call.name,call.args)
-    : planningEffects;
-  if((EXPLICIT_EFFECT_TOOLS.has(call.name)||FIXED_PLANNING_TOOLS.has(call.name)||
+    : precomputedEffects;
+  if((EXPLICIT_EFFECT_TOOLS.has(call.name)||
       call.name==="superagent_check_project_health"||call.name==="superagent_office_cli") && !explicitEffects)
     return "Tool requires explicit certified file effects for the selected action.";
   const mediaPlanPaths=call.name==="superagent_media_plan"

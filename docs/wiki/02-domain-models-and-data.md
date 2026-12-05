@@ -43,7 +43,7 @@ erDiagram
         string id PK "Artifact UUID"
         string session_id FK "References SESSIONS.id"
         string file_path "Absolute path to artifact markdown"
-        string artifact_type "plan | task | walkthrough | scratch"
+        string artifact_type "scratch | evidence | document"
         string content "Markdown body content"
         timestamp updated_at "Last modified timestamp"
     }
@@ -120,7 +120,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 ```
 
 ### `artifacts` Table
-Stores structured design documents, implementation plans, and walkthrough reports.
+Stores structured session documents and verified output artifacts.
 
 ```sql
 CREATE TABLE IF NOT EXISTS artifacts (

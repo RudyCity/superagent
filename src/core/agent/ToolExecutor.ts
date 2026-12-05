@@ -1,4 +1,3 @@
-import fs from "fs";
 import { blockedYoloToolCall } from "../yoloBlocklist.js";
 import path from "path";
 import {
@@ -452,41 +451,12 @@ export class ToolExecutor {
           continue;
         }
         const effectiveWsForMod = agent.worktreePath || agent.workingDirectory;
-        const resolveTarget = (target: string): string => path.resolve(effectiveWsForMod, target);
-        const canonicalTarget = (target: string): string => {
-          const resolved = resolveTarget(target);
-          return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-        };
-        const uniqueTargets = Array.from(new Map(rawTargets.map((target) => [canonicalTarget(target), target])).values());
-        const planFilePath = agent.getPlanFilePath();
-        const taskFilePath = agent.getTaskFilePath();
-        const walkthroughFilePath = agent.getWalkthroughFilePath();
-        const isSpecialPath = (target: string): boolean => {
-          const resolved = canonicalTarget(target);
-          return [planFilePath, taskFilePath, walkthroughFilePath].some((special) => canonicalTarget(special) === resolved);
-        };
-        if (uniqueTargets.length > 1 && uniqueTargets.some(isSpecialPath)) {
-          const blocked: ToolResult = {
-            toolCallId: tc.id,
-            name: tc.name,
-            result: "Error: Plan/task/walkthrough files must be modified in a separate tool call. A mixed batch could bypass planning and source-code write restrictions.",
-            isError: true,
-          };
-          toolResults.push(blocked);
-          agent.onEvent({ type: "tool_end", toolResult: blocked, description });
-          continue;
-        }
         const filePath = rawTargets[0] || String(tc.args.outputPath ?? tc.args.outputPrefix ?? tc.args.filePath ?? tc.args.file_path ?? tc.args.TargetFile ?? "");
-        const resolvedFilePath = filePath ? resolveTarget(filePath) : "";
-        const batchFile = writeBatch.find((entry) => rawPathOf(entry) && canonicalTarget(rawPathOf(entry)) === canonicalTarget(filePath));
-        const isPlanFile = !!resolvedFilePath && canonicalTarget(resolvedFilePath) === canonicalTarget(planFilePath);
-        const isTaskFile = !!resolvedFilePath && canonicalTarget(resolvedFilePath) === canonicalTarget(taskFilePath);
-        const isWalkthroughFile = !!resolvedFilePath && canonicalTarget(resolvedFilePath) === canonicalTarget(walkthroughFilePath);
         if (isAgentYoloMode(agent) && (isAgentFullYoloMode(agent) || isToolCallWithinYoloScope(tc, effectiveWsForMod))) {
           agent.simpleTaskApproved = true;
         }
 
-        if (agent.isSimpleTask && !agent.simpleTaskApproved && !isPlanFile && !isTaskFile && !isWalkthroughFile) {
+        if (agent.isSimpleTask && !agent.simpleTaskApproved) {
           const filename = path.basename(filePath);
           try {
             const selected = await (agent as any).onQuestion(
@@ -519,143 +489,11 @@ export class ToolExecutor {
           }
         }
 
-        if (isPlanFile && tc.name === "apply_patch") {
-          const blocked: ToolResult = {
-            toolCallId: tc.id,
-            name: tc.name,
-            result: "Error: apply_patch is not permitted for implementation plans. Use write_to_file(files:[...]) or replace_file_content(edits:[...]) so plan validation can inspect the resulting content.",
-            isError: true,
-          };
-          toolResults.push(blocked);
-          agent.onEvent({ type: "tool_end", toolResult: blocked, description });
-          continue;
-        }
-
-        if (isPlanFile) {
-          let planContent = "";
-          if (tc.name === "write" || tc.name === "write_to_file" || tc.name === "write_file") {
-            planContent = String(
-              batchFile?.content ?? (batchFile as any)?.CodeContent ?? (batchFile as any)?.codeContent ??
-              (batchFile as any)?.text ?? tc.args.content ?? tc.args.codeContent ?? tc.args.CodeContent ?? "",
-            ).trim();
-          } else if (tc.name === "replace_file_content") {
-            const existing = fs.existsSync(planFilePath) ? fs.readFileSync(planFilePath, "utf8") : "";
-            const edits = Array.isArray(tc.args.edits) ? tc.args.edits as Array<Record<string, any>> : [];
-            planContent = edits.reduce((current, edit) => {
-              const editPath = String(edit?.filePath ?? edit?.TargetFile ?? edit?.targetFile ?? edit?.target_file ?? edit?.path ?? edit?.file ?? "");
-              if (canonicalTarget(editPath) !== canonicalTarget(planFilePath)) return current;
-              const target = String(edit?.targetContent ?? edit?.TargetContent ?? edit?.oldString ?? edit?.old_string ?? edit?.search ?? edit?.target ?? "");
-              const replacement = String(edit?.replacementContent ?? edit?.ReplacementContent ?? edit?.newString ?? edit?.new_string ?? edit?.replacement ?? edit?.replace ?? "");
-              return target ? current.replace(target, replacement) : current;
-            }, existing);
-          } else if (tc.name === "multi_replace_file_content") {
-            let existing = fs.existsSync(planFilePath) ? fs.readFileSync(planFilePath, "utf8") : "";
-            let chunks: any[] = [];
-            if (Array.isArray(tc.args.files)) {
-              for (const file of tc.args.files) {
-                const fc = file?.chunks || file?.ReplacementChunks || file?.replacementChunks || file?.replacements || [];
-                if (Array.isArray(fc)) chunks.push(...fc);
-              }
-            } else {
-              const chunksVal = tc.args.ReplacementChunks ?? tc.args.chunks ?? tc.args.replacementChunks ?? tc.args.replacements;
-              chunks = Array.isArray(chunksVal)
-                ? chunksVal
-                : (chunksVal !== undefined && chunksVal !== null ? [chunksVal] : []);
-            }
-            for (const chunk of chunks) {
-              const target = (chunk.TargetContent ?? chunk.targetContent ?? chunk.oldContent) as string || "";
-              const replacement = (chunk.ReplacementContent ?? chunk.replacementContent ?? chunk.newContent) as string || "";
-              if (target) existing = existing.replace(target, replacement);
-            }
-            planContent = existing;
-          } else {
-            planContent = (tc.args.content as string || tc.args.codeContent as string || tc.args.CodeContent as string || "").trim();
-          }
-
-          if (agent.goalMode || isAgentFullYoloMode(agent)) {
-            agent.planState = "APPROVED";
-            agent.onEvent({ type: "text", content: "\n[SYS] Auto-approving implementation plan for autonomous execution (Goal / YOLO Full mode active).\n" });
-          } else if (agent.planState !== "APPROVED") {
-            agent.planState = "PLANNING_PENDING";
-          }
-        }
-
-        if (isTaskFile) {
-          let taskContent = "";
-          if (tc.name === "write" || tc.name === "write_to_file") {
-            taskContent = (batchFile?.content as string || tc.args.content as string || tc.args.codeContent as string || tc.args.CodeContent as string || "").trim();
-          } else if (tc.name === "replace_file_content") {
-            const target = tc.args.TargetContent as string || "";
-            const replacement = tc.args.ReplacementContent as string || "";
-            const existing = fs.existsSync(taskFilePath) ? fs.readFileSync(taskFilePath, "utf8") : "";
-            taskContent = existing.replace(target, replacement);
-          } else if (tc.name === "multi_replace_file_content") {
-            let existing = fs.existsSync(taskFilePath) ? fs.readFileSync(taskFilePath, "utf8") : "";
-            let chunks: any[] = [];
-            if (Array.isArray(tc.args.files)) {
-              for (const file of tc.args.files) {
-                const fc = file?.chunks || file?.ReplacementChunks || file?.replacementChunks || file?.replacements || [];
-                if (Array.isArray(fc)) chunks.push(...fc);
-              }
-            } else {
-              const chunksVal = tc.args.ReplacementChunks ?? tc.args.chunks ?? tc.args.replacementChunks ?? tc.args.replacements;
-              chunks = Array.isArray(chunksVal)
-                ? chunksVal
-                : (chunksVal !== undefined && chunksVal !== null ? [chunksVal] : []);
-            }
-            for (const chunk of chunks) {
-              const target = (chunk.TargetContent ?? chunk.targetContent ?? chunk.oldContent) as string || "";
-              const replacement = (chunk.ReplacementContent ?? chunk.replacementContent ?? chunk.newContent) as string || "";
-              if (target) existing = existing.replace(target, replacement);
-            }
-            taskContent = existing;
-          } else {
-            taskContent = (tc.args.content as string || tc.args.codeContent as string || tc.args.CodeContent as string || "").trim();
-          }
-        }
-
-        if (!isPlanFile && agent.planState === "PLANNING_PENDING" && !isAgentFullYoloMode(agent)) {
-          const blocked: ToolResult = {
-            toolCallId: tc.id,
-            name: tc.name,
-            result: "Error: File modification blocked. A plan is pending approval. You must wait for the user to approve the plan using the interactive approval wizard before modifying any codebase files.",
-            isError: true,
-          };
-          try {
-            const { appendToolsErrorLog } = await import("../tools/state.js");
-            appendToolsErrorLog(agent.tier, agent.delegationDepth, tc.name, blocked.result, { filePath, reason: "planning_pending" });
-          } catch {}
-          (agent as any).emitViolation("planning_pending", tc.name, "File modification blocked while plan is pending approval.", "warning", { filePath });
-          toolResults.push(blocked);
-          agent.onEvent({ type: "tool_end", toolResult: blocked, description });
-          continue;
-        }
       }
 
       if (
         tc.name === "bash" || tc.name === "run_command" || tc.name === "run_background_process"
       ) {
-        if (agent.planState === "PLANNING_PENDING" && !isAgentFullYoloMode(agent)) {
-          const cmd = (tc.args.command as string || "").trim();
-          const isModifyingCommand = /([>\u226B\u00BB]|\b(rm|rmdir|mkdir|cp|mv|touch|git\s+(checkout|apply|reset|clean|merge|rebase|commit|add|push|pull)|npm\s+(install|i|uninstall|update|add)|yarn\s+(add|remove|upgrade|install)|pnpm\s+(add|remove|update|install|i))\b)/i.test(cmd);
-          if (isModifyingCommand) {
-            const blocked: ToolResult = {
-              toolCallId: tc.id,
-              name: tc.name,
-              result: `Error: Terminal command blocked. A plan is pending approval. You must wait for the user to approve the plan using the interactive approval wizard before running commands that modify the codebase or repository state. Command blocked: "${cmd}"`,
-              isError: true,
-            };
-            try {
-              const { appendToolsErrorLog } = await import("../tools/state.js");
-              appendToolsErrorLog(agent.tier, agent.delegationDepth, tc.name, blocked.result, { command: cmd, reason: "planning_pending_command" });
-            } catch {}
-            (agent as any).emitViolation("planning_pending_command", tc.name, `Modifying terminal command blocked while plan is pending approval: "${cmd}"`, "warning", { command: cmd });
-            toolResults.push(blocked);
-            agent.onEvent({ type: "tool_end", toolResult: blocked, description });
-            continue;
-          }
-        }
-
         const effectiveWorkspace = agent.worktreePath || agent.workingDirectory;
         const isModelCfgForCmd = isModelConfigAccess(tc, effectiveWorkspace);
         const withinYoloForCommand = isAgentFullYoloMode(agent) || (isAgentYoloMode(agent) && isToolCallWithinYoloScope(tc, effectiveWorkspace) && !isModelCfgForCmd);

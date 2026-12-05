@@ -52,7 +52,6 @@ describe("prompt optimization", () => {
     }
     expect(prompts.coder).toContain("Git BLOCKED outside worktree");
     expect(prompts.coder).toContain("Edits outside assigned files BLOCKED");
-    expect(prompts.coder).toContain("manage_tasks/manage_plan BLOCKED");
   });
 
   it("retains subagent report fields", () => {

@@ -6,7 +6,6 @@ import { subagentInstances, backgroundTasks, isTaskInWorkspace } from "../core/t
 import { getConfiguredProviders, getProviders } from "../core/config.js";
 import { listCheckpointsForSession } from "../core/checkpoints.js";
 import type { Agent } from "../core/agent.js";
-import { PLAN_APPROVAL_OPTIONS } from "../components/plan-approval-dialog.js";
 import { PROVIDER_TEMPLATE_LABELS } from "../core/loginWizardLogic.js";
 
 export interface DashboardKeyboardContext {
@@ -23,8 +22,8 @@ export interface DashboardKeyboardContext {
   handleQuerySubmit: (val: string) => void;
   activeWizard: any;
   setActiveWizard: React.Dispatch<React.SetStateAction<any>>;
-  focusArea: "list" | "logs" | "input" | "checklist" | "agents" | "procs";
-  setFocusArea: React.Dispatch<React.SetStateAction<"list" | "logs" | "input" | "checklist" | "agents" | "procs">>;
+  focusArea: "list" | "logs" | "input" | "agents" | "procs";
+  setFocusArea: React.Dispatch<React.SetStateAction<"list" | "logs" | "input" | "agents" | "procs">>;
   setLogScrollOffset: React.Dispatch<React.SetStateAction<number>>;
   history: string[];
   historyIndex: number;
@@ -43,10 +42,6 @@ export interface DashboardKeyboardContext {
   pendingQuestion: any;
   setPendingQuestion: React.Dispatch<React.SetStateAction<any>>;
   suggestions: string[];
-  planState: string;
-  checklistTasks: any[];
-  completedHistory?: any[];
-  isChecklistAutoHidden?: boolean;
   runningSubagentsCount: number;
   runningTasksCount: number;
   setSelectedIndex: React.Dispatch<React.SetStateAction<number>>;
@@ -54,8 +49,6 @@ export interface DashboardKeyboardContext {
   selectedIndex: number;
   wrappedLines: React.ReactNode[];
   logsCount: number;
-  setChecklistScrollOffset: React.Dispatch<React.SetStateAction<number>>;
-  maxChecklistVisible: number;
   setAgentsScrollOffset: React.Dispatch<React.SetStateAction<number>>;
   maxAgentsVisible: number;
   procsScrollOffset: number;
@@ -112,10 +105,6 @@ export function useDashboardKeyboard(ctx: DashboardKeyboardContext) {
     pendingQuestion,
     setPendingQuestion,
     suggestions,
-    planState,
-    checklistTasks,
-    completedHistory = [],
-    isChecklistAutoHidden = false,
     runningSubagentsCount,
     runningTasksCount,
     setSelectedIndex,
@@ -123,8 +112,6 @@ export function useDashboardKeyboard(ctx: DashboardKeyboardContext) {
     selectedIndex,
     wrappedLines,
     logsCount,
-    setChecklistScrollOffset,
-    maxChecklistVisible,
     setAgentsScrollOffset,
     maxAgentsVisible,
     procsScrollOffset,
@@ -158,7 +145,7 @@ export function useDashboardKeyboard(ctx: DashboardKeyboardContext) {
 
     if (isCtrlC) {
       if (activeWizard) {
-        const needsAbort = activeWizard.type === "question" || activeWizard.type === "plan_approve" || activeWizard.type === "permission";
+        const needsAbort = activeWizard.type === "question" || activeWizard.type === "permission";
         setActiveWizard(null);
         setWizardOptions([]);
         setWizardSelectedIndex(0);
@@ -174,9 +161,6 @@ export function useDashboardKeyboard(ctx: DashboardKeyboardContext) {
           setMasterLogs((prev) => [...prev, "[SYSTEM] Wizard cancelled."].slice(-500));
         }
         if (needsAbort) {
-          if (agent && activeWizard.type === "plan_approve") {
-            agent.planState = "IDLE";
-          }
           stopAllRunningAgents();
           setIsProcessing(false);
           setCurrentTask("Idle - Interrupted");
@@ -367,22 +351,8 @@ export function useDashboardKeyboard(ctx: DashboardKeyboardContext) {
     }
 
     if (activeWizard) {
-      if (activeWizard.type === "plan_approve") {
-        if (key.leftArrow) {
-          setActiveWizard((curr: any) => curr ? { ...curr, data: { ...curr.data, focus: "plan" } } : null);
-          return;
-        }
-        if (key.rightArrow) {
-          setActiveWizard((curr: any) => curr ? { ...curr, data: { ...curr.data, focus: "actions" } } : null);
-          return;
-        }
-      }
-
-      const currentFocus = activeWizard.data?.focus || "actions";
       if (key.upArrow) {
-        if (activeWizard.type === "plan_approve" && currentFocus === "plan") {
-          // Do not intercept, let it pass to PlanApprovalDialog local listener
-        } else {
+        {
           if (activeWizard.type === "model" && (activeWizard.step === 3 || activeWizard.step === 4 || activeWizard.step === 15 || activeWizard.step === 24 || activeWizard.step === 25 || activeWizard.step === 30 || activeWizard.step === 34 || activeWizard.step === 35 || activeWizard.step === 40)) {
             const lc = query.trim();
             const len = lc
@@ -414,9 +384,7 @@ export function useDashboardKeyboard(ctx: DashboardKeyboardContext) {
         }
       }
       if (key.downArrow) {
-        if (activeWizard.type === "plan_approve" && currentFocus === "plan") {
-          // Do not intercept
-        } else {
+        {
           if (activeWizard.type === "model" && (activeWizard.step === 3 || activeWizard.step === 4 || activeWizard.step === 15 || activeWizard.step === 24 || activeWizard.step === 25 || activeWizard.step === 30 || activeWizard.step === 34 || activeWizard.step === 35 || activeWizard.step === 40)) {
             const lc = query.trim();
             const len = lc
@@ -533,13 +501,6 @@ export function useDashboardKeyboard(ctx: DashboardKeyboardContext) {
           return;
         }
 
-        // plan_approve step 2: Escape goes back to step 1
-        if (activeWizard && activeWizard.type === "plan_approve" && activeWizard.step === 2) {
-          setWizardOptions([...PLAN_APPROVAL_OPTIONS]);
-          setActiveWizard({ ...activeWizard, step: 1 });
-          setQuery("");
-          return;
-        }
         if (activeWizard && activeWizard.type === "model" && activeWizard.step !== 1) {
           if (activeWizard.step === 50) {
             handleQuerySubmit("back");
@@ -654,7 +615,7 @@ export function useDashboardKeyboard(ctx: DashboardKeyboardContext) {
           }
         }
 
-        const needsAbort = activeWizard.type === "question" || activeWizard.type === "plan_approve" || activeWizard.type === "permission";
+        const needsAbort = activeWizard.type === "question" || activeWizard.type === "permission";
         setActiveWizard(null);
         setWizardOptions([]);
         setWizardSelectedIndex(0);
@@ -667,9 +628,6 @@ export function useDashboardKeyboard(ctx: DashboardKeyboardContext) {
           setPendingQuestion(null);
         }
         if (needsAbort) {
-          if (agent && activeWizard.type === "plan_approve") {
-            agent.planState = "IDLE";
-          }
           stopAllRunningAgents();
           setIsProcessing(false);
           setCurrentTask("Idle - Interrupted");
@@ -706,16 +664,6 @@ export function useDashboardKeyboard(ctx: DashboardKeyboardContext) {
       if (focusArea === "input") {
         setFocusArea("list");
       } else if (focusArea === "list") {
-        if (planState !== "PLANNING_PENDING" && !isChecklistAutoHidden && (checklistTasks.length > 0 || completedHistory.length > 0)) {
-          setFocusArea("checklist");
-        } else if (runningSubagentsCount > 0) {
-          setFocusArea("agents");
-        } else if (runningTasksCount > 0) {
-          setFocusArea("procs");
-        } else {
-          setFocusArea("logs");
-        }
-      } else if (focusArea === "checklist") {
         if (runningSubagentsCount > 0) {
           setFocusArea("agents");
         } else if (runningTasksCount > 0) {
@@ -762,17 +710,6 @@ export function useDashboardKeyboard(ctx: DashboardKeyboardContext) {
         setLogScrollOffset((prev) => Math.max(0, prev - 1));
       } else if (isEscape || key.return) {
         setLogScrollOffset(0);
-        setFocusArea("input");
-      }
-    } else if (focusArea === "checklist") {
-      if (key.upArrow) {
-        setChecklistScrollOffset((prev) => Math.max(0, prev - 1));
-      } else if (key.downArrow) {
-        setChecklistScrollOffset((prev) => {
-          const maxScroll = Math.max(0, checklistTasks.length - maxChecklistVisible);
-          return Math.min(prev + 1, maxScroll);
-        });
-      } else if (isEscape || key.return) {
         setFocusArea("input");
       }
     } else if (focusArea === "agents") {

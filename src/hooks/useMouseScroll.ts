@@ -1,6 +1,5 @@
 import { useEffect, type MutableRefObject } from "react";
 import { useStdin } from "ink";
-import { planApprovalChromeHeight } from "../components/plan-approval-dialog.js";
 import fs from "fs";
 import path from "path";
 import os from "os";
@@ -64,15 +63,12 @@ export interface SingleAgentMouseContext {
   // Section scroll offsets
   setSubagentsScrollOffset: (val: number | ((prev: number) => number)) => void;
   setProcsScrollOffset: (val: number | ((prev: number) => number)) => void;
-  setChecklistScrollOffset: (val: number | ((prev: number) => number)) => void;
 
   // Counts and limits
   runningSubagentsCount: number;
   runningTasksCount: number;
-  checklistTasksCount: number;
   maxSubagentsVisible: number;
   maxProcsVisible: number;
-  maxChecklistVisible: number;
 
   // Collapsible
   toggleCollapse: (section: string) => void;
@@ -90,7 +86,6 @@ export interface SingleAgentMouseContext {
   wizardOptions?: string[];
   wizardSelectedIndex?: number;
   setWizardSelectedIndex?: (val: number | ((prev: number) => number)) => void;
-  planPath?: string;
   handleWizardSubmit?: (val: string) => void;
   wizardHeaderRows?: number;
 
@@ -190,30 +185,15 @@ export function useMouseScroll(
             } else {
               ctx.scrollChat(isUp ? "up" : "down", 3);
             }
-          } else if (sectionName === "wizard" && ctx.activeWizard?.type === "plan_approve") {
-            ctx.setActiveWizard?.((curr: any) => {
-              if (!curr) return null;
-              const currentOffset = parseInt(curr.data?.scrollOffset || "0", 10);
-              const nextOffset = isUp ? Math.max(0, currentOffset - 1) : currentOffset + 1;
-              return { ...curr, data: { ...curr.data, scrollOffset: String(nextOffset) } };
-            });
           } else if (
             sectionName === "subagents" ||
             sectionName === "procs" ||
-            sectionName === "checklist" ||
             sectionName === "history"
           ) {
             scrollSection(ctx, sectionName, isUp ? "up" : "down");
           } else {
             // Fallback scroll behavior if no section matches or hover detection isn't active
-            if (ctx.activeWizard?.type === "plan_approve") {
-              ctx.setActiveWizard?.((curr: any) => {
-                if (!curr) return null;
-                const currentOffset = parseInt(curr.data?.scrollOffset || "0", 10);
-                const nextOffset = isUp ? Math.max(0, currentOffset - 1) : currentOffset + 1;
-                return { ...curr, data: { ...curr.data, scrollOffset: String(nextOffset) } };
-              });
-            } else if (ctx.focusedResponseIndex !== null) {
+            if (ctx.focusedResponseIndex !== null) {
               ctx.setFocusedResponseOffset((prev: number) => {
                 if (isUp) return Math.max(0, prev - 10);
                 const maxOffset = Math.max(0, ctx.responseLinesCount - ctx.focusWindowHeight);
@@ -222,7 +202,6 @@ export function useMouseScroll(
             } else if (
               ctx.focusMode === "subagents" ||
               ctx.focusMode === "procs" ||
-              ctx.focusMode === "checklist" ||
               ctx.focusMode === "history"
             ) {
               scrollSection(ctx, ctx.focusMode, isUp ? "up" : "down");
@@ -349,9 +328,6 @@ export function useMouseScroll(
             case "procs":
               ctx.setFocusMode("procs");
               break;
-            case "checklist":
-              ctx.setFocusMode("checklist");
-              break;
             case "history": {
               ctx.setFocusMode("history");
               const historyList = ctx.history || [];
@@ -390,24 +366,7 @@ export function useMouseScroll(
               ctx.onInputClick?.(x, y);
               break;
             case "wizard":
-              if (ctx.activeWizard?.type === "plan_approve") {
-                if (ctx.activeWizard.step === 2) {
-                  ctx.setFocusMode("input");
-                  break;
-                }
-                // In PlanApprovalDialog step 1, OPTIONS.length is 3.
-                // The footer hint takes 1 line at the bottom.
-                const optEndRow = clickedSection.endRow - 1;
-                const optStartRow = optEndRow - 3 + 1; // 3 options
-
-                if (y < optStartRow) {
-                  ctx.setActiveWizard?.((curr: any) => curr ? { ...curr, data: { ...curr.data, focus: "plan" } } : null);
-                } else if (y >= optStartRow && y <= optEndRow) {
-                  ctx.setActiveWizard?.((curr: any) => curr ? { ...curr, data: { ...curr.data, focus: "actions" } } : null);
-                  const idx = y - optStartRow;
-                  ctx.setWizardSelectedIndex?.(idx);
-                }
-              } else if (ctx.activeWizard) {
+              if (ctx.activeWizard) {
                 // Clicking on options for any other WizardDialog
                 const options = ctx.wizardOptions || [];
                 const total = options.length;
@@ -496,13 +455,6 @@ function scrollSection(
       ctx.setProcsScrollOffset((prev: number) => {
         if (direction === "up") return Math.max(0, prev - 1);
         const maxScroll = Math.max(0, ctx.runningTasksCount - ctx.maxProcsVisible);
-        return Math.min(prev + 1, maxScroll);
-      });
-      break;
-    case "checklist":
-      ctx.setChecklistScrollOffset((prev: number) => {
-        if (direction === "up") return Math.max(0, prev - 1);
-        const maxScroll = Math.max(0, ctx.checklistTasksCount - ctx.maxChecklistVisible);
         return Math.min(prev + 1, maxScroll);
       });
       break;

@@ -133,42 +133,25 @@ describe("New Path Features (Checkpoint, Resume History, and Background Tasks)",
       expect(remainingCheckpoints.length).toBe(0);
     });
 
-    it("should restore plan/task/walkthrough files relative to the session parent directory", async () => {
+    it("should restore checkpoint messages relative to the session directory", async () => {
       const mode = "single";
       const sessionId = "session_test_restore";
       const sessionDir = path.join(getGlobalConfigDir(), "history", mode, sessionId);
       fs.mkdirSync(sessionDir, { recursive: true });
       const sessionFilePath = path.join(sessionDir, `${sessionId}.json`);
 
-      // Write mock implementation plan, task and walkthrough
-      const planPath = sessionFilePath.replace(/\.json$/, "_implementation_plan.md");
-      const taskPath = sessionFilePath.replace(/\.json$/, "_task.md");
-      const walkthroughPath = sessionFilePath.replace(/\.json$/, "_walkthrough.md");
-
-      await fsPromises.writeFile(planPath, "# Initial Plan", "utf-8");
-      await fsPromises.writeFile(taskPath, "- [ ] Initial Task", "utf-8");
-      await fsPromises.writeFile(walkthroughPath, "# Initial Walkthrough", "utf-8");
-
       // Create checkpoint
       const checkpoint = await createCheckpoint(
         sessionFilePath,
         "Checkpoint Restore Test",
         [],
-        "APPROVED"
+        process.cwd()
       );
 
-      // Modify the plan and task files on disk
-      await fsPromises.writeFile(planPath, "# Modified Plan", "utf-8");
-      await fsPromises.writeFile(taskPath, "- [x] Modified Task", "utf-8");
-      await fsPromises.writeFile(walkthroughPath, "# Modified Walkthrough", "utf-8");
-
       // Restore the checkpoint
-      await restoreCheckpoint(checkpoint.id, sessionFilePath);
-
-      // Verify they are rolled back to checkpoint content
-      expect(await fsPromises.readFile(planPath, "utf-8")).toBe("# Initial Plan");
-      expect(await fsPromises.readFile(taskPath, "utf-8")).toBe("- [ ] Initial Task");
-      expect(await fsPromises.readFile(walkthroughPath, "utf-8")).toBe("# Initial Walkthrough");
+      const restored = await restoreCheckpoint(checkpoint.id, sessionFilePath);
+      expect(restored.id).toBe(checkpoint.id);
+      expect(restored.name).toBe("Checkpoint Restore Test");
     });
   });
 

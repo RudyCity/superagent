@@ -1,5 +1,4 @@
 import fs from "fs/promises";
-import fsSync from "fs";
 import path from "path";
 import { execSync } from "child_process";
 import { execa } from "execa";
@@ -24,11 +23,6 @@ export interface Checkpoint {
   timestamp: number;
   sessionFilePath: string;
   messages: Message[];
-  planState: "IDLE" | "PLANNING_PENDING" | "APPROVED";
-  planFileContent?: string;
-  taskFileContent?: string;
-  taskHistoryFileContent?: string;
-  walkthroughFileContent?: string;
   gitSha?: string;
 }
 
@@ -54,24 +48,9 @@ export async function createCheckpoint(
   sessionFilePath: string,
   name: string,
   messages: Message[],
-  planState: "IDLE" | "PLANNING_PENDING" | "APPROVED",
   workingDirectory?: string
 ): Promise<Checkpoint> {
   const sessionId = path.basename(sessionFilePath, ".json");
-  const planPath = sessionFilePath.replace(/\.json$/, "_implementation_plan.md");
-  const taskPath = sessionFilePath.replace(/\.json$/, "_task.md");
-  const taskHistoryPath = sessionFilePath.replace(/\.json$/, "_task_history.md");
-  const walkthroughPath = sessionFilePath.replace(/\.json$/, "_walkthrough.md");
-
-  let planFileContent: string | undefined;
-  let taskFileContent: string | undefined;
-  let taskHistoryFileContent: string | undefined;
-  let walkthroughFileContent: string | undefined;
-
-  try { planFileContent = await fs.readFile(planPath, "utf-8"); } catch {}
-  try { taskFileContent = await fs.readFile(taskPath, "utf-8"); } catch {}
-  try { taskHistoryFileContent = await fs.readFile(taskHistoryPath, "utf-8"); } catch {}
-  try { walkthroughFileContent = await fs.readFile(walkthroughPath, "utf-8"); } catch {}
 
   const gitSha = await getGitSha(workingDirectory);
   const timestamp = Date.now();
@@ -83,11 +62,6 @@ export async function createCheckpoint(
     timestamp,
     sessionFilePath,
     messages: [...messages],
-    planState,
-    planFileContent,
-    taskFileContent,
-    taskHistoryFileContent,
-    walkthroughFileContent,
     gitSha,
   };
 
@@ -98,11 +72,6 @@ export async function createCheckpoint(
     sessionFilePath,
     timestamp,
     messagesJson: JSON.stringify(messages),
-    planState,
-    planFileContent,
-    taskFileContent,
-    taskHistoryFileContent,
-    walkthroughFileContent,
     gitSha,
   });
 
@@ -127,18 +96,13 @@ export async function listCheckpointsForSession(
       timestamp: r.timestamp,
       sessionFilePath: r.sessionFilePath,
       messages: msgs,
-      planState: (r.planState as any) || "IDLE",
-      planFileContent: r.planFileContent,
-      taskFileContent: r.taskFileContent,
-      taskHistoryFileContent: r.taskHistoryFileContent,
-      walkthroughFileContent: r.walkthroughFileContent,
       gitSha: r.gitSha,
     };
   });
 }
 
 /**
- * Restores a checkpoint to the main session and updates planning/task files.
+ * Restores a checkpoint to the main session.
  */
 export async function restoreCheckpoint(
   checkpointId: string,
@@ -189,49 +153,18 @@ export async function restoreCheckpoint(
       lastModified: Date.now(),
       preview,
       workingDirectory: current.session?.workingDirectory,
-      planState: cpRecord.planState,
       activePreset: current.session?.activePreset,
       extraData: current.session?.extraData,
     },
     msgs
   );
 
-  // Ensure session directory exists for plan/task/walkthrough files
+  // Ensure session directory exists
   try {
     await fs.mkdir(path.dirname(sessionFilePath), { recursive: true });
   } catch {}
 
   clearHistoryCache();
-
-  // Re-sync plan, task, task history, and walkthrough markdown files
-  const planPath = sessionFilePath.replace(/\.json$/, "_implementation_plan.md");
-  const taskPath = sessionFilePath.replace(/\.json$/, "_task.md");
-  const taskHistoryPath = sessionFilePath.replace(/\.json$/, "_task_history.md");
-  const walkthroughPath = sessionFilePath.replace(/\.json$/, "_walkthrough.md");
-
-  if (cpRecord.planFileContent !== undefined && cpRecord.planFileContent !== null) {
-    await fs.writeFile(planPath, cpRecord.planFileContent, "utf-8");
-  } else {
-    try { await fs.unlink(planPath); } catch {}
-  }
-
-  if (cpRecord.taskFileContent !== undefined && cpRecord.taskFileContent !== null) {
-    await fs.writeFile(taskPath, cpRecord.taskFileContent, "utf-8");
-  } else {
-    try { await fs.unlink(taskPath); } catch {}
-  }
-
-  if (cpRecord.taskHistoryFileContent !== undefined && cpRecord.taskHistoryFileContent !== null) {
-    await fs.writeFile(taskHistoryPath, cpRecord.taskHistoryFileContent, "utf-8");
-  } else {
-    try { await fs.unlink(taskHistoryPath); } catch {}
-  }
-
-  if (cpRecord.walkthroughFileContent !== undefined && cpRecord.walkthroughFileContent !== null) {
-    await fs.writeFile(walkthroughPath, cpRecord.walkthroughFileContent, "utf-8");
-  } else {
-    try { await fs.unlink(walkthroughPath); } catch {}
-  }
 
   return {
     id: cpRecord.id,
@@ -239,11 +172,6 @@ export async function restoreCheckpoint(
     timestamp: cpRecord.timestamp,
     sessionFilePath: cpRecord.sessionFilePath,
     messages: checkpointMessages,
-    planState: (cpRecord.planState as any) || "IDLE",
-    planFileContent: cpRecord.planFileContent,
-    taskFileContent: cpRecord.taskFileContent,
-    taskHistoryFileContent: cpRecord.taskHistoryFileContent,
-    walkthroughFileContent: cpRecord.walkthroughFileContent,
     gitSha: cpRecord.gitSha,
   };
 }

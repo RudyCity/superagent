@@ -1,8 +1,8 @@
 ---
 name: Superagent MCP Instance Tracking
-description: Guide for inspecting, reading, and managing Superagent instances, feature worktrees, current tasks, plan files, and execution logs via Model Context Protocol (MCP).
-when_to_use: when interacting with Superagent via MCP tools or resources to inspect running instances, read task checklists, check implementation plans, view live logs, or manage worktrees.
-version: 1.0.0
+description: Guide for inspecting, reading, and managing Superagent instances, feature worktrees, live execution logs, and completion reports via Model Context Protocol (MCP).
+when_to_use: when interacting with Superagent via MCP tools or resources to inspect running instances, view live logs, read arbitrary files in an instance worktree, or manage worktrees.
+version: 1.1.0
 ---
 
 # Superagent MCP Instance Tracking
@@ -11,15 +11,15 @@ version: 1.0.0
 
 Superagent provides a complete 3-pillar (Tools, Resources, Prompts) Model Context Protocol (MCP) server that enables external clients (such as Antigravity, Claude Code, t-line desktop client, or custom automation scripts) to inspect, monitor, and interact with the 3-tier multi-agent hierarchy (Master Agent -> Superagent -> Subagent).
 
-Each feature-level Superagent operates within an isolated Git feature worktree (located under .worktrees/<branch> or registered in ~/.superagent-r/worktree-registry.json). Each instance maintains its own implementation plan document and task checklist.
+Each feature-level Superagent operates within an isolated Git feature worktree (located under .worktrees/<branch> or registered in ~/.superagent-r/worktree-registry.json).
 
-This skill outlines how MCP clients can discover instances, resolve worktrees, read active plan and task files, view live execution logs, and monitor completion reports.
+This skill outlines how MCP clients can discover instances, resolve worktrees, view live execution logs, read files inside a worktree, and monitor completion reports.
 
 ---
 
 ## 1. Instance Discovery
 
-Before reading an instance's specific plan or task checklist, an MCP client can discover active instances and their worktree locations using either tools or resources.
+Before inspecting an instance's worktree, logs, or reports, an MCP client can discover active instances and their worktree locations using either tools or resources.
 
 ### MCP Tools for Discovery
 
@@ -57,105 +57,7 @@ Before reading an instance's specific plan or task checklist, an MCP client can 
 
 ---
 
-## 2. Reading Plan and Task Files per Instance
-
-Each Superagent worktree stores:
-- Plan file: _plan.md, plan.md, or implementation_plan.md
-- Task checklist: _task.md, task.md, or tasks.md
-
-Checklist items are formatted using Markdown task syntax:
-- [ ] Pending task
-- [/] Task in progress
-- [x] Completed task
-
-### Tool: superagent_get_plan_and_tasks
-
-This tool automatically detects and parses the plan file and checklist items.
-
-#### Option A: Direct Resolution via superagentId (Recommended)
-Pass the instance ID directly. The MCP server automatically resolves the instance's worktree path from the active instance registry:
-```json
-{
-  "superagentId": "abc1234"
-}
-```
-
-#### Option B: Resolution via workspace Path
-Pass the absolute or relative path to the instance's worktree:
-```json
-{
-  "workspace": "D:/projects/my-app/.worktrees/feature-auth"
-}
-```
-If neither parameter is passed, the tool defaults to reading plan and task files from the root workspace.
-
-#### Tool Output Structure
-The output returns:
-- Implementation Plan content (first 1500 characters of the plan document)
-- Task Checklist with parsed statuses:
-  ```text
-  === Implementation Plan ===
-  # Feature Implementation Plan
-  ...
-
-  === Task Checklist ===
-    - [x] Set up database schema
-    - [/] Implement API endpoints
-    - [ ] Write integration tests
-  ```
-
----
-
-### Tool: superagent_get_current_task
-
-Retrieves the currently active task or in-progress checklist step (`[/]` in progress or next pending `[ ]`), task status, and completion progress for a Superagent instance, Subagent, or running process.
-
-#### Parameters:
-- `instanceId` or `superagentId`: Optional ID of the instance to inspect. If omitted, automatically resolves the current active running instance or process.
-- `workspace`: Optional workspace or worktree path.
-- `currentOnly`: If `true`, returns only the concise active task description string. If `false` or omitted, returns structured details including role, objective, active task, checklist step, progress percentage, and worktree path.
-
-Example call:
-```json
-{
-  "instanceId": "abc1234"
-}
-```
-
-Example concise call:
-```json
-{
-  "instanceId": "abc1234",
-  "currentOnly": true
-}
-```
-
----
-
-## 3. Modifying Task Checklists via MCP
-
-### Tool: superagent_update_tasks
-
-Allows clients to update, check off, or add tasks to the checklist in the root workspace or an isolated Superagent instance worktree:
-- action: "mark_completed" with taskText: "<task text>"
-- action: "mark_in_progress" with taskText: "<task text>"
-- action: "add_task" with taskText: "<task description>"
-- action: "get_status" to inspect task status
-- superagentId: optional Superagent instance ID to target its isolated worktree checklist
-- workspace: optional worktree directory path to target
-
-Example updating an instance's checklist:
-```json
-{
-  "superagentId": "abc1234",
-  "action": "mark_completed",
-  "taskText": "Set up database schema"
-}
-```
-
----
-
-## 4. Reading Status, Execution Logs, and Reports
+## 2. Reading Status, Execution Logs, and Reports
 
 ### Tool: superagent_get_status
 Retrieves detailed instance progress, status, prompt, and completion report:
@@ -185,10 +87,10 @@ Provides lifecycle management actions:
 
 ---
 
-## 5. Reading Arbitrary Files inside Instance Worktrees
+## 3. Reading Arbitrary Files inside Instance Worktrees
 
 ### Tool: superagent_read_file
-To inspect files other than standard plan or task files (such as generated code, diffs, or custom artifacts) within an instance's isolated worktree, pass the worktree path in the cwd parameter:
+To inspect files inside an instance's isolated worktree (such as generated code, diffs, or custom artifacts), pass the worktree path in the cwd parameter:
 ```json
 {
   "filePath": "src/services/auth.ts",
@@ -200,7 +102,7 @@ To inspect files other than standard plan or task files (such as generated code,
 
 ---
 
-## 6. End-to-End Client Workflow Recipes
+## 4. End-to-End Client Workflow Recipes
 
 ### Recipe 1: Monitoring a Spawned Superagent
 1. Spawn the Superagent using superagent_invoke:
@@ -212,10 +114,10 @@ To inspect files other than standard plan or task files (such as generated code,
    }
    ```
 2. Note the returned superagentId or inspect active instances via superagent_list_active.
-3. Periodically inspect progress by calling superagent_get_plan_and_tasks:
+3. Periodically inspect progress by calling superagent_get_status:
    ```json
    {
-     "superagentId": "<id>"
+     "superagentIds": ["<id>"]
    }
    ```
 4. Check real-time command output or thinking by calling superagent_get_logs:

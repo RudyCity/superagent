@@ -280,7 +280,6 @@ export const checkpointCommand: SlashCommand = {
 
     const sessionFilePath = ctx.agent.getCurrentHistoryFilePath();
     const messages = ctx.agent.getHistory().getMessages();
-    const planState = ctx.agent.planState;
 
     const parts = args.split(/\s+/);
     const subCommand = parts[0] ? parts[0].toLowerCase() : "";
@@ -309,7 +308,6 @@ export const checkpointCommand: SlashCommand = {
         if (ctx.resumeFromPath) {
           await ctx.resumeFromPath(sessionFilePath);
         }
-        ctx.setPlanState?.(checkpoint.planState);
 
         ctx.addLine({
           type: "system",
@@ -377,7 +375,7 @@ export const checkpointCommand: SlashCommand = {
       const checkpointName = args || `Manual: Checkpoint at ${new Date(now).toLocaleTimeString()}`;
       ctx.addLine({ type: "system", content: `Creating checkpoint "${checkpointName}"...`, timestamp: now });
       try {
-        const c = await createCheckpoint(sessionFilePath, checkpointName, messages, planState, ctx.agent?.workingDirectory);
+        const c = await createCheckpoint(sessionFilePath, checkpointName, messages, ctx.agent?.workingDirectory);
         const gitInfo = c.gitSha ? ` (Git: ${c.gitSha})` : "";
         ctx.addLine({
           type: "system",

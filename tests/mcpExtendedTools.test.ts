@@ -93,17 +93,6 @@ describe("Superagent Extended MCP Tools Execution Suite", () => {
     expect(fs.readFileSync(targetFile, "utf-8")).toContain("first line");
   });
 
-  it("reads plan and manages tasks via MCP", async () => {
-    const planRes = await callMcpTool("superagent_manage_plan", { action: "get" });
-    expect(planRes).toBeDefined();
-    expect(planRes.content[0].type).toBe("text");
-    expect(planRes.content[0].text).toContain("Implementation Plan Status");
-
-    const taskRes = await callMcpTool("superagent_manage_tasks", { action: "list" });
-    expect(taskRes).toBeDefined();
-    expect(taskRes.content[0].type).toBe("text");
-  });
-
   it("handles Chrome process queries and CDP commands gracefully without throwing", async () => {
     // 1. list Chrome profiles
     const profRes = await callMcpTool("superagent_list_chrome_profiles");

@@ -43,13 +43,6 @@ export class HistoryManager {
     }
     await agent.conversation.loadFromFile(resolved);
     await agent.conversation.rebindContextManagerForSession(resolved);
-    if (agent.conversation.loadedPlanState) {
-      agent.planState = agent.conversation.loadedPlanState;
-      // Reset stale APPROVED state if plan file no longer exists on disk (deleted between sessions).
-      if (agent.planState === "APPROVED" && typeof (agent as any).hasRealPlanContent === "function" && !(agent as any).hasRealPlanContent()) {
-        agent.planState = "IDLE";
-      }
-    }
   }
 
   public static async loadHistoryFromPath(agent: Agent, filePath: string): Promise<void> {
@@ -67,9 +60,6 @@ export class HistoryManager {
     }
     await agent.conversation.loadFromFile(filePath);
     await agent.conversation.rebindContextManagerForSession(filePath);
-    if (agent.conversation.loadedPlanState) {
-      agent.planState = agent.conversation.loadedPlanState;
-    }
   }
 
   public static async saveHistory(agent: Agent): Promise<void> {
@@ -93,7 +83,7 @@ export class HistoryManager {
     }
 
     const wsIdentifier = getCurrentWorkspaceIdentifier(agent.workingDirectory);
-    await agent.conversation.saveToFile(historyPath, agent.planState, wsIdentifier);
+    await agent.conversation.saveToFile(historyPath, wsIdentifier);
     clearHistoryCache();
   }
 
@@ -112,7 +102,7 @@ export class HistoryManager {
     bindBrainToSession(agent);
 
     const wsIdentifier = getCurrentWorkspaceIdentifier(agent.workingDirectory);
-    agent.conversation.saveToFileSync(historyPath, agent.planState, wsIdentifier);
+    agent.conversation.saveToFileSync(historyPath, wsIdentifier);
     clearHistoryCache();
   }
 

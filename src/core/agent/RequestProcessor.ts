@@ -1,11 +1,10 @@
 import { generateText } from "ai";
 import { getSettings, getModelInstanceForTier } from "../config.js";
-import { allTasksCompleted, archiveCompletedTasks } from "../taskChecklist.js";
 import { captureGitSnapshot } from "./GitUtils.js";
 import { contentToString } from "../conversation.js";
 import { isTransientContinuationNudge } from "./ChecklistContinuationGuard.js";
 import type { Agent } from "../agent.js";
-import { isExplicitPlanApproval, isExactContinuation } from "./ApprovalIntent.js";
+import { isExactContinuation } from "./ApprovalIntent.js";
 
 import { analyzePromptIntent, translationBadgeEmitter } from "../promptClarification.js";
 
@@ -53,18 +52,16 @@ export class RequestProcessor {
 
       const modeSwitchMatch = lowerInput.match(/^(?:ganti\s+mode|ubah\s+mode|switch\s+mode|change\s+mode|pindah\s+mode)(?:\s+(?:ke\s+|to\s+)?([a-z_]+))?$/i);
       if (modeSwitchMatch) {
-        let targetMode: "implement" | "debug" | "plan" | "research" | "review" | "ask" = "implement";
+        let targetMode: "implement" | "debug" | "research" | "review" | "ask" = "implement";
         const rawTarget = (modeSwitchMatch[1] || "").toLowerCase();
         if (rawTarget === "debug" || rawTarget === "fix") targetMode = "debug";
-        else if (rawTarget === "plan") targetMode = "plan";
         else if (rawTarget === "research" || rawTarget === "explore") targetMode = "research";
         else if (rawTarget === "review") targetMode = "review";
         else if (rawTarget === "ask" || rawTarget === "qna" || rawTarget === "tanya") targetMode = "ask";
         else targetMode = "implement";
 
         agent.setMode(targetMode, `User requested mode switch via message: "${textInput}"`);
-        // Changing the mode never constitutes approval of a pending plan.
-      } else if (hasToolCalls && isContinuation && agent.planState === "APPROVED") {
+      } else if (hasToolCalls && isContinuation) {
         const classification = {
           category: "complex_task" as const,
           confidence: "high" as const,
@@ -74,9 +71,8 @@ export class RequestProcessor {
         };
         agent.currentClassification = classification;
         agent.writeToLogFile("INFO", `Request classified (continuation): category=${classification.category}, confidence=${classification.confidence}, reason=${classification.reason}`);
-        
+
         agent.isSimpleTask = true;
-        // A leftover plan file must not be promoted to approved by 'continue'.
         agent.simpleTaskApproved = true;
       } else {
         try {
@@ -86,7 +82,6 @@ export class RequestProcessor {
             const classification = await classifyRequest(userInput, classifierModel, {
               confidenceThreshold: settings.classifierConfidenceThreshold ?? "high",
               customKeywords: settings.classifierKeywords as any,
-              skipLLM: agent.planState !== "IDLE",
               onProgress: (event: any) => agent.onEvent(event),
             });
             agent.currentClassification = classification;
@@ -99,52 +94,33 @@ export class RequestProcessor {
               } catch {}
             }
 
-            if (agent.planState === "IDLE") {
-              if (classification.isDestructive) {
-                agent.isSimpleTask = false;
-                agent.simpleTaskApproved = false;
-                // Only retain PLANNING_PENDING if real plan content actually exists on disk.
-                // Do not prematurely set PLANNING_PENDING before any plan file exists,
-                // as that triggers the plan approval wizard with a non-existent plan file.
-                agent.planState = agent.hasRealPlanContent() ? "PLANNING_PENDING" : "IDLE";
-                agent.writeToLogFile("WARN", `Destructive action flagged by Senopati Guardrail: "${classification.reason}". Requiring plan creation.`);
-              } else {
-                const skipPlanningCategories = ["conversation", "question", "research"];
-                if (skipPlanningCategories.includes(classification.category)) {
-                  agent.isSimpleTask = true;
-                  agent.planState = "IDLE";
-                  agent.simpleTaskApproved = true;
-                } else if (classification.category === "complex_task") {
-                  const userInputText = typeof userInput === "string" ? userInput : (userInput as any[]).map((p: any) => p.type === "text" ? p.text : "").join(" ");
-                  const lowerInput = userInputText.toLowerCase();
-                  const isPlanRequest = /plan|design|architecture/i.test(lowerInput);
-                  if (isPlanRequest) {
+            if (classification.isDestructive) {
+              agent.isSimpleTask = false;
+              agent.simpleTaskApproved = false;
+              agent.writeToLogFile("WARN", `Destructive action flagged by Senopati Guardrail: "${classification.reason}". Requiring explicit confirmation before execution.`);
+            } else {
+              const skipPlanningCategories = ["conversation", "question", "research"];
+              if (skipPlanningCategories.includes(classification.category)) {
+                agent.isSimpleTask = true;
+                agent.simpleTaskApproved = true;
+              } else if (classification.category === "complex_task") {
+                const userInputText = typeof userInput === "string" ? userInput : (userInput as any[]).map((p: any) => p.type === "text" ? p.text : "").join(" ");
+                const lowerInput = userInputText.toLowerCase();
+                const isPlanRequest = /plan|design|architecture/i.test(lowerInput);
+                if (isPlanRequest) {
+                  agent.isSimpleTask = false;
+                } else {
+                  const isComplex = /refactor|rewrite|architecture|design|feature|migration|oauth|database|schema|multi-file/i.test(lowerInput) || lowerInput.split(/\s+/).length > 25;
+                  if (isComplex) {
                     agent.isSimpleTask = false;
                   } else {
-                    const isComplex = /refactor|rewrite|architecture|design|feature|migration|oauth|database|schema|multi-file/i.test(lowerInput) || lowerInput.split(/\s+/).length > 25;
-                    if (isComplex) {
-                      agent.isSimpleTask = false;
-                    } else {
-                      agent.isSimpleTask = true;
-                      agent.planState = "IDLE";
-                      agent.simpleTaskApproved = true;
-                    }
+                    agent.isSimpleTask = true;
+                    agent.simpleTaskApproved = true;
                   }
-                } else if (classification.category === "simple_edit" || classification.category === "command" || classification.category === "debug") {
-                  agent.isSimpleTask = true;
-                  agent.planState = "IDLE";
-                  agent.simpleTaskApproved = true;
                 }
-              }
-            } else if (agent.planState === "PLANNING_PENDING") {
-              const userInputText = typeof userInput === "string" ? userInput : (userInput as any[]).map((p: any) => p.type === "text" ? p.text : "").join(" ");
-              const lowerInput = userInputText.toLowerCase().trim();
-              const isConfirmation = agent.hasRealPlanContent() && isExplicitPlanApproval(userInputText);
-              if (isConfirmation) {
-                agent.setMode("implement", `User confirmed pending plan / authorized execution: "${userInputText}"`);
-                agent.planState = agent.hasRealPlanContent() ? "APPROVED" : "IDLE";
+              } else if (classification.category === "simple_edit" || classification.category === "command" || classification.category === "debug") {
+                agent.isSimpleTask = true;
                 agent.simpleTaskApproved = true;
-                agent.writeToLogFile("INFO", `Plan state transitioned from PLANNING_PENDING to APPROVED via user confirmation: "${userInputText}"`);
               }
             }
           } else {
@@ -153,15 +129,13 @@ export class RequestProcessor {
               agent.writeToLogFile("INFO", `Heuristic fallback detected conversation: ${heuristicResult.reason}`);
             }
 
-            if (agent.planState === "IDLE") {
-              if (agent.currentClassification?.category === "conversation") {
-                agent.isSimpleTask = true;
-                agent.planState = "APPROVED";
-                agent.simpleTaskApproved = true;
-              } else {
-                const model = agent.getModel();
-                const threshold = settings.simpleTaskFileThreshold ?? 3;
-                const classificationPrompt = `# ROLE
+            if (agent.currentClassification?.category === "conversation") {
+              agent.isSimpleTask = true;
+              agent.simpleTaskApproved = true;
+            } else {
+              const model = agent.getModel();
+              const threshold = settings.simpleTaskFileThreshold ?? 3;
+              const classificationPrompt = `# ROLE
 Request Classifier. Classify user request into: "chat", "yes", or "no".
 
 # LOGIC GATES
@@ -178,50 +152,47 @@ if request is complex (multiple files, extensive refactor, planning needed):
 # OUTPUT REQUIREMENT
 Reply with EXACTLY "chat", "yes", or "no" ONLY.`;
 
-                try {
-                  const { logPrompt } = await import("./PromptLogger.js");
-                  logPrompt("RequestProcessor:classifyRequest", model?.modelId, undefined, classificationPrompt, agent);
-                } catch {}
+              try {
+                const { logPrompt } = await import("./PromptLogger.js");
+                logPrompt("RequestProcessor:classifyRequest", model?.modelId, undefined, classificationPrompt, agent);
+              } catch {}
 
-                const response = await generateText({
-                  model,
-                  prompt: classificationPrompt,
-                });
+              const response = await generateText({
+                model,
+                prompt: classificationPrompt,
+              });
 
-                try {
-                  const { addMasterTokens } = await import("../tools/state.js");
-                  addMasterTokens(response.usage?.promptTokens || 0, response.usage?.completionTokens || 0);
-                } catch {}
+              try {
+                const { addMasterTokens } = await import("../tools/state.js");
+                addMasterTokens(response.usage?.promptTokens || 0, response.usage?.completionTokens || 0);
+              } catch {}
 
-                const classification = response.text.trim().toLowerCase();
-                if (classification === "chat" || classification.includes("chat")) {
-                  agent.currentClassification = {
-                    category: "conversation",
-                    confidence: "medium",
-                    reason: "Legacy fallback classified as chat/conversation",
-                    heuristicOnly: false,
-                    classificationTokens: (response.usage?.promptTokens || 0) + (response.usage?.completionTokens || 0),
-                  };
-                  agent.isSimpleTask = true;
-                  agent.planState = "APPROVED";
-                  agent.simpleTaskApproved = true;
-                } else if (classification === "yes" || classification.includes("yes")) {
-                  agent.isSimpleTask = true;
-                  agent.planState = "APPROVED";
+              const classification = response.text.trim().toLowerCase();
+              if (classification === "chat" || classification.includes("chat")) {
+                agent.currentClassification = {
+                  category: "conversation",
+                  confidence: "medium",
+                  reason: "Legacy fallback classified as chat/conversation",
+                  heuristicOnly: false,
+                  classificationTokens: (response.usage?.promptTokens || 0) + (response.usage?.completionTokens || 0),
+                };
+                agent.isSimpleTask = true;
+                agent.simpleTaskApproved = true;
+              } else if (classification === "yes" || classification.includes("yes")) {
+                agent.isSimpleTask = true;
 
-                  const userInputText = typeof userInput === "string" ? userInput : (userInput as any[]).map((p: any) => p.type === "text" ? p.text : "").join(" ");
-                  const lowerInput = userInputText.toLowerCase();
-                  const words = lowerInput.split(/[^a-zA-Z0-9'']+/).filter(Boolean);
-                  const preApprovalWords = settings.simpleTaskKeywords || ['lanjut', 'coba', 'go ahead', 'proceed', 'try', 'run', 'execute', 'ok', 'yes', 'y'];
-                  const hasPreApproval = preApprovalWords.some(word => {
-                    if (word.includes(' ')) {
-                      return lowerInput.includes(word);
-                    }
-                    return words.some(w => w === word || (word.length >= 4 && w.startsWith(word)));
-                  });
-                  if (hasPreApproval) {
-                    agent.simpleTaskApproved = true;
+                const userInputText = typeof userInput === "string" ? userInput : (userInput as any[]).map((p: any) => p.type === "text" ? p.text : "").join(" ");
+                const lowerInput = userInputText.toLowerCase();
+                const words = lowerInput.split(/[^a-zA-Z0-9'']+/).filter(Boolean);
+                const preApprovalWords = settings.simpleTaskKeywords || ['lanjut', 'coba', 'go ahead', 'proceed', 'try', 'run', 'execute', 'ok', 'yes', 'y'];
+                const hasPreApproval = preApprovalWords.some(word => {
+                  if (word.includes(' ')) {
+                    return lowerInput.includes(word);
                   }
+                  return words.some(w => w === word || (word.length >= 4 && w.startsWith(word)));
+                });
+                if (hasPreApproval) {
+                  agent.simpleTaskApproved = true;
                 }
               }
             }
@@ -231,19 +202,15 @@ Reply with EXACTLY "chat", "yes", or "no" ONLY.`;
           // No user-facing warning — heuristic result is good enough to continue.
           agent.writeToLogFile("WARN", `Classifier failed, using heuristic fallback (category=${heuristicResult.category}, confidence=${heuristicResult.confidence}): ${err.message}`);
           agent.currentClassification = { ...heuristicResult, heuristicOnly: true };
-          if (agent.planState === "IDLE") {
-            const skipPlanningCategories = ["conversation", "question", "research"];
-            if (skipPlanningCategories.includes(heuristicResult.category)) {
-              agent.isSimpleTask = true;
-              agent.planState = "APPROVED";
-              agent.simpleTaskApproved = true;
-            } else if (heuristicResult.category === "simple_edit" || heuristicResult.category === "command" || heuristicResult.category === "debug") {
-              agent.isSimpleTask = true;
-              agent.planState = "APPROVED";
-              agent.simpleTaskApproved = true;
-            }
-            // complex_task with low heuristic confidence → leave planState IDLE, main loop handles planning
+          const skipPlanningCategories = ["conversation", "question", "research"];
+          if (skipPlanningCategories.includes(heuristicResult.category)) {
+            agent.isSimpleTask = true;
+            agent.simpleTaskApproved = true;
+          } else if (heuristicResult.category === "simple_edit" || heuristicResult.category === "command" || heuristicResult.category === "debug") {
+            agent.isSimpleTask = true;
+            agent.simpleTaskApproved = true;
           }
+          // complex_task with low heuristic confidence → left to the main loop
         }
       }
     }
@@ -256,7 +223,7 @@ Reply with EXACTLY "chat", "yes", or "no" ONLY.`;
         const userText = typeof userInput === "string" ? userInput : "";
         const cleanLower = userText.toLowerCase().replace(/^[!?.,\s()'""-]+|[!?.,\s()'""-]+$/g, "").trim();
         const isModeCmd = /^(?:ganti|ubah|switch|change|pindah)\s+mode(?:\s+(?:ke\s+|to\s+)?[a-z_]+)?$/i.test(cleanLower);
-        const isContinuation = (isModeCmd && agent.planState !== "PLANNING_PENDING") || (hasToolCalls && isExactContinuation(userText) && agent.planState === "APPROVED");
+        const isContinuation = isModeCmd || (hasToolCalls && isExactContinuation(userText));
 
         if (isContinuation) {
           // Promote continuation command ("lanjut", "continue", "iya", mode change, etc.) to command/task category so full toolset is available
@@ -268,8 +235,8 @@ Reply with EXACTLY "chat", "yes", or "no" ONLY.`;
             classificationTokens: 0,
           };
           agent.isSimpleTask = true;
-          agent.simpleTaskApproved = agent.planState === "APPROVED";
-        } else if (!hasToolCalls && isHighConfidenceConversation(agent.currentClassification, agent.tier, agent.planState, messages.length > 0, userText)) {
+          agent.simpleTaskApproved = true;
+        } else if (!hasToolCalls && isHighConfidenceConversation(agent.currentClassification, agent.tier, messages.length > 0, userText)) {
           agent.writeToLogFile("INFO", `Conversation fast-path activated (category=conversation, confidence=high)`);
           const { FastPath } = await import("./FastPath.js");
           await FastPath.runConversationFastPath(agent, userInput);
@@ -278,10 +245,6 @@ Reply with EXACTLY "chat", "yes", or "no" ONLY.`;
       } catch (err: any) {
         agent.writeToLogFile("WARN", `Conversation fast-path check failed, falling through to agent loop: ${err.message}`);
       }
-    }
-
-    if (agent.tier === "subagent") {
-      agent.planState = "APPROVED";
     }
 
     agent.writeToLogFile("INFO", `Agent execution started (tier: ${agent.tier}, depth: ${agent.delegationDepth}, workingDirectory: ${agent.workingDirectory}, worktreePath: ${agent.worktreePath})`);
@@ -295,26 +258,6 @@ Reply with EXACTLY "chat", "yes", or "no" ONLY.`;
     await agent.saveHistory();
 
     agent.autoCheckpoint("User message");
-
-    (agent as any).tasksJustArchived = false;
-    (agent as any).archivedTaskCount = 0;
-    if (agent.planState === "APPROVED" && agent.tier !== "subagent") {
-      try {
-        const taskPath = agent.getTaskFilePath();
-        const allDone = await allTasksCompleted(taskPath);
-        if (allDone) {
-          const archived = await archiveCompletedTasks(taskPath);
-          if (archived.length > 0) {
-            (agent as any).tasksJustArchived = true;
-            (agent as any).archivedTaskCount = archived.length;
-            agent.writeToLogFile("INFO", `Auto-archived ${archived.length} completed tasks to history. Ready for new task creation.`);
-          }
-          agent.planState = "IDLE";
-        }
-      } catch (err: any) {
-        agent.writeToLogFile("WARN", `Failed to auto-archive completed tasks: ${err.message}`);
-      }
-    }
 
     return true;
   }

@@ -2,7 +2,6 @@
  * executionTools.ts — Task execution and subagent delegation handlers for MCP.
  */
 
-import path from "path";
 import { McpToolResult } from "../types.js";
 import { callServerApi } from "./processTools.js";
 import { resolveMcpWorkspace, isServerRejection, getMcpWorkspacePath } from "./workspaceContext.js";
@@ -146,41 +145,45 @@ export async function handleGetStatus(args: any): Promise<McpToolResult> {
   const rawIds = args.superagentIds ?? args.superagent_ids ?? args.id ?? args.superagentId;
   const ids = Array.isArray(rawIds) ? (rawIds as string[]) : rawIds ? [String(rawIds)] : [];
 
-  const { resolveInstanceCurrentTask } = await import("./taskResolver.js");
+  const { loadActiveProcesses } = await import("../processJournal.js");
+  const { subagentInstances } = await import("../../tools/state.js");
+  const processes = loadActiveProcesses();
 
   if (ids.length > 0) {
     const lines: string[] = [];
     for (const id of ids) {
-      const res = await resolveInstanceCurrentTask({ id });
-      if (res.found) {
-        let block = `Status for ${res.type.toUpperCase()} [${id}]:\n  Role: ${res.role || res.typeName || "Agent"}\n  Status: ${res.status}`;
-        if (res.branch) block += `\n  Branch: ${res.branch}`;
-        if (res.goal) block += `\n  Objective: ${res.goal}`;
-        block += `\n  Current Task: ${res.currentTask} (${res.currentTaskStatus.toUpperCase()})`;
-        if (res.totalTasks > 0) {
-          block += `\n  Checklist Step: ${res.currentTaskIndex} of ${res.totalTasks} | Progress: ${res.progress}`;
-        }
-        if (res.worktreePath) block += `\n  Worktree: ${res.worktreePath}`;
-        if (res.activeTool) block += `\n  Active Tool: ${res.activeTool}`;
-        lines.push(block);
-      } else {
-        const serverRes = await callServerApi("/api/instances", "GET");
-        if (serverRes.success && serverRes.data?.superagents) {
-          const matched = serverRes.data.superagents.find((s: any) => s.id === id);
-          if (matched) {
-            lines.push(
-              `Superagent ${matched.id} (${matched.role}):\n  Status: ${matched.status}\n  Task: ${matched.prompt || "(none)"}\n  Result: ${matched.result || "(no result yet)"}`
-            );
-            continue;
-          }
-        }
-        lines.push(`Error: No active Superagent, Subagent, or process found with ID "${id}".`);
+      const sub = subagentInstances.get(id);
+      if (sub) {
+        lines.push(
+          `Status for SUBAGENT [${id}]:\n  Type: ${sub.typeName}\n  Role: ${sub.role}\n  Status: ${sub.status}\n  Task / Prompt: ${sub.prompt || "(none)"}`
+        );
+        continue;
       }
+      const proc = processes.find((p) => p.sessionId === id || String(p.pid) === id);
+      if (proc) {
+        let block = `Status for PROCESS [${id}]:\n  Working Directory: ${proc.workingDirectory}\n  Status: ${proc.isAgentRunning ? "running" : "idle"}`;
+        if (proc.currentStatus) block += ` (${proc.currentStatus})`;
+        if (proc.currentTask) block += `\n  Current Task: ${proc.currentTask} (${(proc.currentTaskStatus || "pending").toUpperCase()})`;
+        if (proc.currentTool) block += `\n  Active Tool: ${proc.currentTool}`;
+        if (proc.model) block += `\n  Model: ${proc.model}`;
+        lines.push(block);
+        continue;
+      }
+      const serverRes = await callServerApi("/api/instances", "GET");
+      if (serverRes.success && serverRes.data?.superagents) {
+        const matched = serverRes.data.superagents.find((s: any) => s.id === id);
+        if (matched) {
+          lines.push(
+            `Superagent ${matched.id} (${matched.role}):\n  Status: ${matched.status}\n  Task: ${matched.prompt || "(none)"}\n  Result: ${matched.result || "(no result yet)"}`
+          );
+          continue;
+        }
+      }
+      lines.push(`Error: No active Superagent, Subagent, or process found with ID "${id}".`);
     }
     return { content: [{ type: "text", text: lines.join("\n\n") }] };
   }
 
-  const { subagentInstances } = await import("../../tools/state.js");
   const lines: string[] = ["=== Subagent Instance Statuses ==="];
 
   if (subagentInstances.size === 0) {

@@ -150,12 +150,11 @@ describe("Auto-checkpoint: createCheckpoint preserves git SHA", () => {
   });
 
   it("should create checkpoint with correct structure", async () => {
-    const cp = await createCheckpoint(TEST_SESSION_FILE, "struct-test", sampleMessages, "APPROVED");
+    const cp = await createCheckpoint(TEST_SESSION_FILE, "struct-test", sampleMessages, process.cwd());
 
     expect(cp.id).toMatch(/^chk_/);
     expect(cp.name).toBe("struct-test");
     expect(cp.messages.length).toBe(2);
-    expect(cp.planState).toBe("APPROVED");
     expect(cp.sessionFilePath).toBe(TEST_SESSION_FILE);
     expect(typeof cp.timestamp).toBe("number");
   });

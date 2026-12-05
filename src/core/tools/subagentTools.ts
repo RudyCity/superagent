@@ -453,21 +453,14 @@ export const invokeSubagentTool: Tool = {
       const snippetParts: string[] = [];
       snippetParts.push(`Working directory: ${cwd}`);
 
-      // Include task progress if a task file exists
+      // Include live workspace state (branch, subagents) for the parent workspace
       try {
-        const taskFilePath = parentAgent.getPlanFilePath
-          ? parentAgent.getPlanFilePath().replace("implementation_plan.md", "task.md")
-          : "";
-        if (taskFilePath) {
-          const { buildWorkspaceStateBlock } = await import("../context/WorkspaceStateTracker.js");
-          const block = buildWorkspaceStateBlock({
-            taskFilePath,
-            planFilePath: parentAgent.getPlanFilePath ? parentAgent.getPlanFilePath() : undefined,
-            cwd,
-            tier: "single",
-          });
-          if (block.text) snippetParts.push(block.text.trim());
-        }
+        const { buildWorkspaceStateBlock } = await import("../context/WorkspaceStateTracker.js");
+        const block = buildWorkspaceStateBlock({
+          cwd,
+          tier: "single",
+        });
+        if (block.text) snippetParts.push(block.text.trim());
       } catch {
         // Non-critical — skip context injection if it fails
       }
@@ -795,8 +788,6 @@ export const invokeSubagentTool: Tool = {
     agentInstance.delegationDepth = parentDepth + 1;
     agentInstance.tier = "subagent";
     agentInstance.subagentType = typeName;
-    // Inherit approved plan state so subagent's internal blocking gates don't falsely activate
-    agentInstance.planState = "APPROVED";
     // Board identity: the conversation id is stable and unique per worker.
     agentInstance.agentId = subagentId;
     agentInstance.teamId = activeTeamId;
@@ -1243,7 +1234,6 @@ export const sendMessageTool: Tool = {
       if (historyFilePath) {
         await agentInstance.loadHistoryFromPath(historyFilePath);
       }
-      agentInstance.planState = "APPROVED";
 
       instance.agent = agentInstance;
       instance.status = "running";

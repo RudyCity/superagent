@@ -402,7 +402,7 @@ const COMMAND_KW = splitKeywords([
   "medium", "tab", "tabs", "chrome", "browser",
   // Mode switching commands
   "ganti mode", "ubah mode", "switch mode", "change mode", "pindah mode",
-  "mode implement", "mode debug", "mode plan", "mode code", "mode ask",
+  "mode implement", "mode debug", "mode code", "mode ask",
 ]);
 
 // ─── Precompiled RegExp Patterns ────────────────────────────────────────────
@@ -1436,7 +1436,7 @@ const CATEGORY_TOOLS: Record<RequestCategory, string[] | null> = {
   conversation: ["switch_mode"],
   question: [
     "switch_mode", "list_tools", "describe_tool",
-    "manage_plan", "manage_tasks", "manage_subagents", "git_worktree",
+    "manage_subagents", "git_worktree",
     "read", "glob", "grep", "ripgrep_search", "web_search", "get_skills", "use_skill",
     "fetch_url", "search_history", "load_pinned_session", "search_pinned_knowledge",
     "rmemory_search", "rmemory_conversation_search", "rmemory_read_cos", "ask_question",
@@ -1451,7 +1451,7 @@ const CATEGORY_TOOLS: Record<RequestCategory, string[] | null> = {
   ],
   research: [
     "switch_mode", "list_tools", "describe_tool",
-    "manage_plan", "manage_tasks", "manage_subagents", "git_worktree",
+    "manage_subagents", "git_worktree",
     "read", "glob", "grep", "ripgrep_search", "web_search", "fetch_url",
     "get_skills", "use_skill", "search_history", "load_pinned_session", "search_pinned_knowledge",
     "rmemory_search", "rmemory_conversation_search", "rmemory_read_cos", "ask_question",
@@ -1500,13 +1500,6 @@ export function getToolsetForCategory(
  */
 export function shouldSkipWorkspaceDiscovery(category: RequestCategory): boolean {
   return category === "conversation";
-}
-
-/**
- * Whether to skip plan state injection for this category.
- */
-export function shouldSkipPlanInjection(category: RequestCategory): boolean {
-  return category === "conversation" || category === "question";
 }
 
 /**
@@ -1613,7 +1606,7 @@ export const CONTINUATION_COMMANDS: ReadonlySet<string> = new Set([
   "setuju", "boleh", "deal", "acc", "approve", "approved", "confirm", "konfirmasi", "lgtm", "sure", "mantap",
   "oke lanjut", "lanjut aja", "silakan lanjut", "bisa lanjut", "oke siap", "siap bos", "siap boss",
   "ganti mode", "ubah mode", "switch mode", "change mode", "pindah mode",
-  "mode implement", "mode debug", "mode plan", "mode code", "mode ask",
+  "mode implement", "mode debug", "mode code", "mode ask",
 ]);
 
 const ACTION_INQUIRY_RE = /\b(audit|review|periksa|analisa|analisis|inspect|evaluate|evaluasi|refactor|refaktor|implement|implementasi|migrate|migrasi|cari|cek|check|lihat|baca|scan|explore|find|search|list|tampilkan|show|telusuri|temukan|fix|perbaiki|benerin|betulkan|debug)\b/i;
@@ -1628,13 +1621,9 @@ const ACTION_INQUIRY_RE = /\b(audit|review|periksa|analisa|analisis|inspect|eval
 export function isHighConfidenceConversation(
   classification: ClassificationResult,
   tier: string,
-  planState?: string,
   hasPriorMessages: boolean = false,
   userInput?: string
 ): boolean {
-  if (planState && planState !== "IDLE") {
-    return false;
-  }
   if (userInput) {
     const text = typeof userInput === "string" ? userInput : "";
     const cleanLower = text.toLowerCase().replace(PUNCTUATION_STRIP_RE, "").trim();

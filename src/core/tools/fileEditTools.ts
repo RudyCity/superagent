@@ -320,14 +320,6 @@ export const writeTool: Tool = {
     const release = await fileLockManager.acquire(filePath);
     try {
       await fs.mkdir(path.dirname(filePath), { recursive: true });
-      if (filePath.endsWith("_walkthrough.md") && fsSync.existsSync(filePath)) {
-        const current = await fs.readFile(filePath, "utf-8");
-        if (!current.includes(content.trim())) {
-          await fs.writeFile(filePath, current.trim() + "\n\n" + content.trim(), "utf-8");
-          return `File appended: ${filePath}`;
-        }
-        return `File content already present: ${filePath}`;
-      }
       await fs.writeFile(filePath, content, "utf-8");
       return `File written: ${filePath}`;
     } catch (err: unknown) {
@@ -833,17 +825,16 @@ export const writeToFileTool: Tool = {
 
         const fileResults = await mapConcurrentOrdered(sortedFiles, 6, async (file): Promise<string> => {
           try {
-            // Session orchestration artifacts (plans/tasks/walkthroughs) are routinely
-            // revised across Agent turns. Match the single-write path's default while
-            // honoring an explicit overwrite=false supplied by the caller.
-            const isOrchestrationArtifact = isLocalConfigOrSessionPath(file.filePath) ||
-              /^(_?task|_?plan|_?walkthrough)\.md$/i.test(path.basename(file.resolvedPath));
+            // Local session/config paths are routinely revised across Agent turns.
+            // Match the single-write path's default while honoring an explicit
+            // overwrite=false supplied by the caller.
+            const isSessionArtifact = isLocalConfigOrSessionPath(file.filePath);
             const overwrite = !!(
               file.overwrite ??
               (file as any).Overwrite ??
               args.overwrite ??
               (args as any).Overwrite ??
-              isOrchestrationArtifact
+              isSessionArtifact
             );
             const nextContent = (file.content ?? (file as any).CodeContent ?? (file as any).codeContent ?? (file as any).text ?? (file as any).fileContent);
             if (nextContent === undefined || nextContent === null) {
@@ -901,9 +892,8 @@ export const writeToFileTool: Tool = {
     if (!filePath) {
       return "Error: Missing required parameter 'filePath' or 'files'. Provide the path to the file to write to.";
     }
-    const isOrchestrationArtifact = isLocalConfigOrSessionPath(filePath) ||
-      /^(_?task|_?plan|_?walkthrough)\.md$/i.test(path.basename(filePath));
-    const overwrite = !!(args.overwrite ?? (args as any).Overwrite ?? isOrchestrationArtifact);
+    const isSessionArtifact = isLocalConfigOrSessionPath(filePath);
+    const overwrite = !!(args.overwrite ?? (args as any).Overwrite ?? isSessionArtifact);
     const nextContent = (args.content ?? (args as any).CodeContent ?? (args as any).codeContent ?? (args as any).text ?? (args as any).fileContent) as string | undefined;
     if (nextContent === undefined || nextContent === null) {
       return "Error: Missing required parameter 'content'. Provide the content to write to the file.";

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import path from "path";
 import os from "os";
-import { Agent, checkPlanStructure } from "../src/core/agent.js";
+import { Agent } from "../src/core/agent.js";
 import { generateText } from "ai";
 import { useWizardSubmit } from "../src/hooks/useWizardSubmit.js";
 import { runBackgroundProcessTool } from "../src/core/tools/shellTools.js";
@@ -180,84 +180,6 @@ describe("Superagent Proposed Enhancements Tests", () => {
       const settings = configModule.getSettings();
       expect(settings.simpleTaskFileThreshold).toBe(3);
       expect(settings.simpleTaskKeywords).toContain("lanjut");
-    });
-  });
-
-  describe("2. Flexible Plan Templates", () => {
-    it("should validate plans matching full template", () => {
-      const plan = `# User Request\nImplement feature X\n\n## Proposed Changes\n### Component\n- File changes\n\n## Verification Plan\nRun tests`;
-      expect(checkPlanStructure(plan)).toBe(true);
-    });
-
-    it("should validate plans matching quick template", () => {
-      const plan = `# Implementation Plan\n\n## Summary\nQuick fix\n\n## Changes\n- Modify file.ts`;
-      expect(checkPlanStructure(plan)).toBe(true);
-    });
-
-    it("should validate plans matching refactor template", () => {
-      const plan = `# Refactor Plan\n\n## Target\nRefactor module Y\n\n## Proposed Changes\n- Move code`;
-      expect(checkPlanStructure(plan)).toBe(true);
-    });
-
-    it("should validate plans with relaxed variations of headings", () => {
-      const plan = `# Goal\nAdd tests\n\n## Proposed Changes\n- test.ts\n\n## Verification Plan\n- bun test`;
-      expect(checkPlanStructure(plan)).toBe(true);
-    });
-
-    it("should reject plans that match no templates", () => {
-      const plan = `Just a plain string with no structured sections at all.`;
-      expect(checkPlanStructure(plan)).toBe(false);
-    });
-
-    it("should approve the plan directly without validating structure", () => {
-      const addLine = vi.fn();
-      const setActiveWizard = vi.fn();
-      const setWizardOptions = vi.fn();
-      const setWizardSelectedIndex = vi.fn();
-
-      const approvePlan = vi.fn();
-      const sendMessage = vi.fn().mockResolvedValue(true);
-
-      const agent = new Agent(
-        vi.fn(),
-        vi.fn().mockResolvedValue(true),
-        vi.fn()
-      );
-      agent.tier = "superagent";
-      agent.approvePlan = approvePlan;
-      agent.sendMessage = sendMessage;
-      agent.planFileContent = "invalid plan without headers";
-
-      let planState = "PLANNING_PENDING";
-      const setPlanState = (val: string) => { planState = val; };
-      const setIsProcessing = vi.fn();
-
-      const context: any = {
-        activeWizard: { type: "plan_approve", step: 1, data: {} },
-        setActiveWizard,
-        setWizardOptions,
-        setWizardSelectedIndex,
-        wizardOptions: [],
-        wizardSelectedIndex: 0,
-        addLine,
-        agentRef: { current: agent },
-        planState,
-        setPlanState,
-        setIsProcessing,
-        streamBufferRef: { current: "" },
-        setStreamDisplay: vi.fn(),
-      };
-
-      const handleSubmit = useWizardSubmit(context);
-      handleSubmit("approve");
-
-      expect(approvePlan).toHaveBeenCalled();
-      expect(sendMessage).toHaveBeenCalledWith(expect.stringContaining("approved"));
-      expect(planState).toBe("APPROVED");
-      expect(addLine).toHaveBeenCalledWith(expect.objectContaining({
-        type: "system",
-        content: expect.stringContaining("approved! Continuing with the approved plan now."),
-      }));
     });
   });
 

@@ -1,5 +1,4 @@
 import fsCb from "fs";
-import path from "path";
 import { execa } from "execa";
 import { registry } from "./registry.js";
 import { SlashCommand } from "./types.js";
@@ -371,51 +370,6 @@ export const processesCommand: SlashCommand = {
       lines.push("│  No active background processes.");
     }
     lines.push("├──────────────────────────────────────────────");
-    lines.push("│ ");
-    const taskPath = ctx.agent ? ctx.agent.getTaskFilePath() : path.resolve(process.cwd(), "task.md");
-    const taskBasename = path.basename(taskPath);
-    lines.push(`│ [ 📋 CHECKLIST FROM ${taskBasename} ]`);
-
-    try {
-      const fsPromises = await import("fs/promises");
-      const taskContent = await fsPromises.readFile(taskPath, "utf-8");
-      const taskLines = taskContent.split(/\r?\n/);
-      let totalTasks = 0;
-      let completedTasks = 0;
-      let parsedTasks: string[] = [];
-
-      for (const line of taskLines) {
-        const match = line.match(/^\s*-\s*`\[([xX/ ])\]`?\s*(.*)$/) || line.match(/^\s*-\s*\[([xX/ ])\]\s*(.*)$/);
-        if (match) {
-          totalTasks++;
-          const status = match[1];
-          const text = match[2].trim();
-          if (status.toLowerCase() === "x") {
-            completedTasks++;
-            parsedTasks.push(`│   [✓] ${text}`);
-          } else if (status === "/") {
-            parsedTasks.push(`│   [/] ${text} (in progress)`);
-          } else {
-            parsedTasks.push(`│   [ ] ${text}`);
-          }
-        }
-      }
-
-      if (totalTasks > 0) {
-        const pct = Math.round((completedTasks / totalTasks) * 100);
-        const barLength = 20;
-        const filled = Math.round((pct / 100) * barLength);
-        const bar = "#".repeat(filled) + "-".repeat(barLength - filled);
-        lines.push(`│   Progress: [${bar}] ${pct}% (${completedTasks}/${totalTasks} completed)`);
-        lines.push("│ ");
-        lines.push(...parsedTasks);
-      } else {
-        lines.push(`│   No checklist items found in ${taskBasename}.`);
-      }
-    } catch {
-      lines.push(`│   ${taskBasename} not found or unreadable in history dir.`);
-    }
-
     lines.push("└──────────────────────────────────────────────");
     ctx.addLine({
       type: "system",
