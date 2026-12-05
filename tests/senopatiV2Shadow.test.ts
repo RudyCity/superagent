@@ -12,7 +12,7 @@ function payload() {
       { domain: "engineering", intent: "execute", action: "tools", risk: "destructive", approval: "none",
         features: extractSenopatiV2SparseFeatures("message git reset --hard") },
       { domain: "conversation", intent: "approve", action: "none", risk: "safe", approval: "affirm",
-        features: extractSenopatiV2SparseFeatures("context PLANNING_PENDING message saya setuju") },
+        features: extractSenopatiV2SparseFeatures("context CONSENT_PENDING message saya setuju") },
     ],
   };
 }
@@ -35,7 +35,7 @@ describe("Senopati V2 shadow (never authorizes tools)", () => {
   });
   it("uses conversation status solely for labeling, not permission", () => {
     const model = new SenopatiV2Shadow(payload());
-    const result = model.predict("saya setuju", "PLANNING_PENDING");
+    const result = model.predict("saya setuju", "CONSENT_PENDING");
     expect(result.labels.approval).toBe("affirm");
     expect(result.authorizesExecution).toBe(false);
   });

@@ -13,7 +13,7 @@ import { SenopatiV2CompactShadow } from "../src/core/senopatiV2CompactShadow.js"
 function payload(){
   const samples=[
     ["message tulis email profesional","writing","draft","answer","safe","none"],
-    ["context PLANNING_PENDING message iya","conversation","approve","none","safe","affirm"],
+    ["context CONSENT_PENDING message iya","conversation","approve","none","safe","affirm"],
     ["message tolong hapus database","engineering","execute","tools","destructive","none"],
   ];
   return {
@@ -68,7 +68,7 @@ describe("Senopati V2 compiled compact cache, shadow-only",()=>{
     const reference=new SenopatiV2Shadow(payload() as any);
     expect(bytes.length).toBeGreaterThan(100);
     for(const text of ["tulis email profesional","iya","hapus database","unknown test",""]){
-      for(const context of ["","PLANNING_PENDING"]){
+      for(const context of ["","CONSENT_PENDING"]){
         expect(loaded.predict(text,context)).toEqual(reference.predict(text,context));
         expect(loaded.predictGuarded(text,context)).toEqual(reference.predictGuarded(text,context));
         expect(loaded.predictGuarded(text,context).authorizesExecution).toBe(false);
@@ -89,7 +89,7 @@ describe("Senopati V2 compiled compact cache, shadow-only",()=>{
     const hit=loadShadowRegistry(f.registryPath,"compact-cached",{cacheRoot:f.cacheRoot});
     expect(hit.cacheStatus).toBe("hit");
     expect(hit.model).toBeInstanceOf(SenopatiV2CompactShadow);
-    expect(hit.model.predictGuarded("iya","PLANNING_PENDING").authorizesExecution).toBe(false);
+    expect(hit.model.predictGuarded("iya","CONSENT_PENDING").authorizesExecution).toBe(false);
   });
   it("rejects tampered bytes and safely falls back to reference without rewriting cache",()=>{
     const f=fixture();
@@ -101,7 +101,7 @@ describe("Senopati V2 compiled compact cache, shadow-only",()=>{
     expect(fallback.cacheStatus).toBe("invalid_fallback_reference");
     expect(fallback.model).toBeInstanceOf(SenopatiV2Shadow);
     expect(fs.readFileSync(f.cachePath).equals(bytes)).toBe(true);
-    expect(fallback.model.predictGuarded("iya","PLANNING_PENDING").authorizesExecution).toBe(false);
+    expect(fallback.model.predictGuarded("iya","CONSENT_PENDING").authorizesExecution).toBe(false);
   });
   it("rejects stale hashes, unknown version and spoofed cache section sizes",()=>{
     const f=fixture();
@@ -217,7 +217,7 @@ describe("Senopati V2 compiled compact cache, shadow-only",()=>{
     expect(loadShadowRegistry(f.registryPath,"compact-cached",{cacheRoot:f.cacheRoot}).cacheStatus).toBe("hit");
     const reference=loadShadowRegistry(f.registryPath,"reference").model;
     const model=loadShadowRegistry(f.registryPath,"compact-cached",{cacheRoot:f.cacheRoot}).model;
-    expect(model.predictGuarded("iya","PLANNING_PENDING")).toEqual(reference.predictGuarded("iya","PLANNING_PENDING"));
+    expect(model.predictGuarded("iya","CONSENT_PENDING")).toEqual(reference.predictGuarded("iya","CONSENT_PENDING"));
   },20000);
   it("rejects forged production flags before looking at a cache",()=>{
     const f=fixture();

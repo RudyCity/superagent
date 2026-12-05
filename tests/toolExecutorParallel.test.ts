@@ -61,9 +61,6 @@ function makeAgent(isMultiAgent: boolean) {
     allowSessionDangerous: false,
     isSimpleTask: false,
     simpleTaskApproved: false,
-    getPlanFilePath: vi.fn(() => "plan.md"),
-    getTaskFilePath: vi.fn(() => "task.md"),
-    getWalkthroughFilePath: vi.fn(() => "walkthrough.md"),
     emitViolation: vi.fn(),
   };
 }

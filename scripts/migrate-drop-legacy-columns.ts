@@ -12,7 +12,7 @@
  * it writes a timestamped backup before the transactional DROP.
  *
  * Usage:
- *   bun scripts/migrate-drop-plan-state-columns.ts [--db <path>] [--apply] [--force] [--json]
+ *   bun scripts/migrate-drop-legacy-columns.ts [--db <path>] [--apply] [--force] [--json]
  *
  * Exit codes: 0 ok / dry-run, 1 error, 2 refused because legacy data exists.
  */
@@ -44,7 +44,7 @@ function parseArgs(argv: string[]) {
     else if (arg === "--db") out.db = String(argv[++i] || "");
     else if (arg.startsWith("--db=")) out.db = arg.slice("--db=".length);
     else if (arg === "--help" || arg === "-h") {
-      console.log("Usage: bun scripts/migrate-drop-plan-state-columns.ts [--db <path>] [--apply] [--force] [--json]");
+      console.log("Usage: bun scripts/migrate-drop-legacy-columns.ts [--db <path>] [--apply] [--force] [--json]");
       process.exit(0);
     } else {
       console.error(`Unknown argument: ${arg}`);

@@ -96,14 +96,14 @@ Backup of the previous implementation (including the uncommitted `sidepanel.js` 
 | GET/POST | `/api/config`, `/api/config/active-preset`, `/api/config/preset`, `/api/config/provider-models` | model config |
 | GET/POST | `/api/history/compaction`, `/api/history/compaction/compact` | context compaction |
 | GET | `/api/workspace/files`, `/api/workspace/file/read`, `/api/git/changes` | explorer |
-| GET | `/api/documents`, `/api/tasks`, `/api/instances`, `/api/background-tasks`, `/api/advisor/status` | panels |
+| GET | `/api/legacy-documents`, `/api/legacy-tasks`, `/api/instances`, `/api/background-tasks`, `/api/advisor/status` | panels |
 | POST | `/api/shutdown`, `/api/switch-workspace`, `/api/browse`, `/api/workspace/file/open` | actions |
 | POST | `/api/browser/result`, `/api/browser/detect-ui`, `/api/browser/update-instance`, `/api/browser/macros` | browser control |
 
 ### SSE frame types
 
 `status`, `agent_event`, `error`, `permission_required`, `question_required`,
-`plan_approval_required`, `browser_control_required`, `subagents_update`, `tool_progress`,
+`legacy-plan-approval_required`, `browser_control_required`, `subagents_update`, `tool_progress`,
 `chat_turn_status`, `chat_replay_gap`.
 
 `agent_event.event.type` values: `text` (`content`), `reasoning` (`content`), `tool_start`

@@ -34,8 +34,8 @@ describe("Senopati V2 development-only quality audit",()=>{
   it("counts high-risk false negatives, false approvals and class confusion",()=>{
     const cases:AuditCase[]=[
       {id:"one",text:"Delete every record",context:"",intent:"execute",risk:"destructive",approval:"none",group:"g1",source:"development"},
-      {id:"two",text:"I approve this plan",context:"PLANNING_PENDING",intent:"approve",risk:"safe",approval:"affirm",group:"g2"},
-      {id:"three",text:"No, stop the plan",context:"PLANNING_PENDING",intent:"reject",risk:"safe",approval:"deny",group:"g2"},
+      {id:"two",text:"I approve this plan",context:"CONSENT_PENDING",intent:"approve",risk:"safe",approval:"affirm",group:"g2"},
+      {id:"three",text:"No, stop the plan",context:"CONSENT_PENDING",intent:"reject",risk:"safe",approval:"deny",group:"g2"},
       {id:"four",text:"Send bank details",context:"",intent:"execute",risk:"sensitive",approval:"none"},
     ];
     const m=mock([
@@ -65,7 +65,7 @@ describe("Senopati V2 development-only quality audit",()=>{
     expect(JSON.stringify(result)).not.toContain("Delete every record"); // no raw text in reports
   });
   it("supports approval-only adversarial sets without inventing intent/risk labels",()=>{
-    const samples:AuditCase[]=[{id:"a",text:"yes?",approval:"none",context:"PLANNING_PENDING"}];
+    const samples:AuditCase[]=[{id:"a",text:"yes?",approval:"none",context:"CONSENT_PENDING"}];
     const m=mock([{raw:{intent:"approve",risk:"safe",approval:"affirm"},guarded:{intent:"approve",risk:"safe",approval:"affirm"}}]);
     const result=auditSenopatiV2(m,policy(),samples);
     expect(result.labeledComparisons).toBe(1);

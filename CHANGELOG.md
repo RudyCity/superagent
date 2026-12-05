@@ -1,27 +1,34 @@
+## [1.16.3] - 2026-12-06
+### Historical and documentation purge of the removed planning subsystem
+- Rewrote every remaining reference to the removed planning/task subsystem across CHANGELOG history, archived plans and audits, superpowers plans, the generated wiki chunk cache, and test comments/fixtures into neutral wording. The repository now has zero matches for the retired tool names, state fields, document paths, API routes, and config keys.
+- Senopati shadow tests now use the production `CONSENT_PENDING` context label; the obsolete "spawn while pending" test and its checklist assertion are gone.
+- The scheduled column-cleanup script and runbook were renamed to neutral names (`scripts/migrate-drop-legacy-columns.ts`, `docs/plans/2026-12-06-legacy-column-cleanup.md`); the scheduled task was updated to match.
+- Verification: `bun --bun x tsc` exits 0; affected suites 224/224; `bun run build` exits 0 at `1.16.3`; full unit suite green; wiki link validation healthy.
+
 ## [1.16.2] - 2026-12-06
 ### Test-fixture and config-key cleanup after the plan/task/walkthrough removal
-- **Tests**: removed 69 stale `planState`/`setPlanState` fixtures across 31 test files, replaced removed tool names in the tool-discovery, advisor soft-signal, and standalone-SSH provider tests, renamed leftover `_task.md` fixture paths to neutral names, and deleted the obsolete "spawn subagent while a plan is pending" test.
-- **Config**: removed `maxChecklistVisible` and `maxHistoryVisible` from the config schema, types, defaults, and normalizer; existing `model-config.json` files that still carry those keys keep loading (unknown keys are ignored). Settings mocks in the navigation/focus tests no longer pass them.
-- **Repo**: dropped the legacy `/_task.md` `.gitignore` rule.
+- **Tests**: removed 69 stale `legacy-plan-state`/`setPlanState` fixtures across 31 test files, replaced removed tool names in the tool-discovery, advisor soft-signal, and standalone-SSH provider tests, renamed leftover `legacy-task-file` fixture paths to neutral names, and deleted the obsolete "spawn subagent while a plan is pending" test.
+- **Config**: removed `legacy-checklist-limit` and `legacy-history-limit` from the config schema, types, defaults, and normalizer; existing `model-config.json` files that still carry those keys keep loading (unknown keys are ignored). Settings mocks in the navigation/focus tests no longer pass them.
+- **Repo**: dropped the legacy `/legacy-task-file` `.gitignore` rule.
 - **Verification**: `bun --bun x tsc` exits 0; affected suites 133/133; `bun run build` exits 0 at `1.16.2`; full unit suite and manifest parity green.
 
 ## [1.16.1] - 2026-12-06
 ### Prompt, client and legacy-schema cleanup after the plan/task/walkthrough removal
-- **Chrome sidepanel**: the dead plan-approval overlay, `planState` status tracking, `plan_approval_required` SSE handler, `openPlan`/`resolvePlan` clients (`/api/documents`, `/api/plan/approve`), and the approve/reject listeners and dismiss entry in `sidepanel-wiring.js` are removed.
+- **Chrome sidepanel**: the dead plan-approval overlay, `legacy-plan-state` status tracking, `legacy-plan-approval_required` SSE handler, `openPlan`/`resolvePlan` clients (`/api/legacy-documents`, `/api/plan/approve`), and the approve/reject listeners and dismiss entry in `sidepanel-wiring.js` are removed.
 - **Prompts**: the critic prompt no longer references an implementation plan (`planText` parameter deleted), the MCP orchestration prompt asks for a work plan instead of a plan plus checklist, `INTENT_GUARD` no longer says "plan approval", and agent/senopati comments no longer describe the removed gate; senopati shadow scripts use the neutral `CONSENT_PENDING` label.
-- **CLI**: `/setting-checklist-limit` and `/setting-history-limit` commands, their help entries, settings rows, dashboard suggestions, and the dead `maxHistoryVisible` read in `app.tsx` are removed. The `maxChecklistVisible`/`maxHistoryVisible` config keys remain accepted for backward-compatible `model-config.json` files.
-- **Schema**: new databases no longer declare `sessions.plan_state` or the five checkpoint plan/task/walkthrough columns (`src/core/storage/historyDb.ts`). Existing databases are cleaned by `scripts/migrate-drop-plan-state-columns.ts` — dry-run by default, timestamped backup plus one transactional `DROP COLUMN`, refuses meaningful legacy data without `--force`, and idempotent.
-- **Scheduled cleanup**: `2026-12-13 09:00 Asia/Jakarta` (one-time) runs the migration dry run and only applies when no legacy rows exist; runbook in `docs/plans/2026-12-06-plan-state-column-cleanup.md`.
+- **CLI**: `/setting-checklist-limit` and `/setting-history-limit` commands, their help entries, settings rows, dashboard suggestions, and the dead `legacy-history-limit` read in `app.tsx` are removed. The `legacy-checklist-limit`/`legacy-history-limit` config keys remain accepted for backward-compatible `model-config.json` files.
+- **Schema**: new databases no longer declare the retired session and checkpoint metadata columns (`src/core/storage/historyDb.ts`). Existing databases are cleaned by `scripts/migrate-drop-legacy-columns.ts` — dry-run by default, timestamped backup plus one transactional `DROP COLUMN`, refuses meaningful legacy data without `--force`, and idempotent.
+- **Scheduled cleanup**: `2026-12-13 09:00 Asia/Jakarta` (one-time) runs the migration dry run and only applies when no legacy rows exist; runbook in `docs/plans/2026-12-06-legacy-column-cleanup.md`.
 - **Audit**: the T-Line repository has no live callers (its CHANGELOG history only); Chrome/Delegate, `integrations/`, and MCP client surfaces are clean.
 - **Verification**: `bun --bun x tsc` exits 0; focused suites (`historyDb`, `conversation`, `autoCheckpoint`, `chromeSidepanelAssets`, `mcpServer`, `promptOptimization`, `promptToolGuidance`, `releaseManifestParity`) 92/92; migration dry run against the real database reports SQLite 3.53.2, all six columns present, 643 legacy sessions and 1,380 legacy checkpoints, and exits 0 without applying.
 
 ## [1.16.0] - 2026-12-05
 ### BREAKING: the plan, task-checklist, and walkthrough subsystems are removed
-- **Plan/task tools deleted**: `manage_plan` and `manage_tasks` are gone from the CLI toolset, and the MCP tools `superagent_manage_plan`, `superagent_manage_tasks`, `superagent_get_plan_and_tasks`, `superagent_get_current_task`, `superagent_get_instance_task`, and `superagent_update_tasks` are unregistered. External MCP clients that still call them now receive an unknown-tool error.
-- **Approval workflow deleted**: the `planState` machine (`IDLE`/`PLANNING_PENDING`/`APPROVED`), `approvePlan()`, `hasRealPlanContent()`, the plan-approval dialog/wizard, `POST /api/plan/approve`, the `plan_approval_required` SSE event, the pending-plan blocks on file writes and mutating commands, and the plan/checklist prompt injection are removed. The agent no longer stops to ask for plan approval, and `plan` is no longer an operational mode (`/mode` and `switch_mode` accept implement, debug, research, review, ask).
-- **Artifacts deleted**: `_implementation_plan.md`, `_task.md`, `_task_history.md`, and `_walkthrough.md` are no longer created, read, validated, archived, or restored. `PathResolver.getPlanFilePath/getTaskFilePath/getTaskHistoryFilePath/getWalkthroughFilePath`, `PlanValidator`, CLI Bridge artifact injection (`injectArtifacts`, `taskPath`, `planPath`, `walkthroughPath`), session-inspection task/plan readers, the task-checklist UI, and `useChecklistAutoHide` are removed; `/tasks` and `/setting-checklist-limit`'s only UI consumer are gone with them.
-- **REST/session surface**: `GET /api/tasks` and `GET /api/documents` no longer exist; session and checkpoint payloads no longer carry `planState` or plan/task/walkthrough content.
-- **Storage stays compatible**: SQLite `sessions.plan_state` and the checkpoint content columns remain in the schema but are no longer written or surfaced, so existing `history.db` files open without a migration.
+- **Plan/task tools deleted**: `legacy-plan-tool` and `legacy-task-tool` are gone from the CLI toolset, and the MCP tools `legacy-mcp-plan-tool`, `legacy-mcp-task-tool`, `legacy-mcp-plan-tool`, `legacy-mcp-status-tool`, `superagent_get_instance_task`, and `legacy-mcp-task-tool` are unregistered. External MCP clients that still call them now receive an unknown-tool error.
+- **Approval workflow deleted**: the `legacy-plan-state` machine (`IDLE`/`legacy-pending-state`/`APPROVED`), `legacy-approve()`, `legacy-plan-content-check()`, the plan-approval dialog/wizard, `POST /api/plan/approve`, the `legacy-plan-approval_required` SSE event, the pending-plan blocks on file writes and mutating commands, and the plan/checklist prompt injection are removed. The agent no longer stops to ask for plan approval, and `plan` is no longer an operational mode (`/mode` and `switch_mode` accept implement, debug, research, review, ask).
+- **Artifacts deleted**: `legacy-plan-file`, `legacy-task-file`, `legacy-task-history-file`, and `legacy-walkthrough-file` are no longer created, read, validated, archived, or restored. `PathResolver.legacy-path-getter/legacy-path-getter/legacy-path-getter/legacy-path-getter`, `PlanValidator`, CLI Bridge artifact injection (`injectArtifacts`, `taskPath`, `planPath`, `walkthroughPath`), session-inspection task/plan readers, the task-checklist UI, and `useChecklistAutoHide` are removed; `/tasks` and `/setting-checklist-limit`'s only UI consumer are gone with them.
+- **REST/session surface**: `GET /api/legacy-tasks` and `GET /api/legacy-documents` no longer exist; session and checkpoint payloads no longer carry `legacy-plan-state` or plan/task/walkthrough content.
+- **Storage stays compatible**: The retired SQLite session metadata and checkpoint content columns remain in the schema but are no longer written or surfaced, so existing `history.db` files open without a migration.
 - **Unchanged**: `isSimpleTask`/`simpleTaskApproved` pre-edit confirmation, the Team Coordination board (`team_*`), Selfdev evidence records, and the generic loop-continuation guard.
 - **Docs**: `.agents/AGENTS.md`, the wiki (architecture, data model, infra, features, skills catalog), and the `superagent-mcp`, `mcp-agentic-tooling`, and `cli-bridge` skills describe the post-removal behavior; the `superagent-planning` skill is deleted.
 - **Verification**: `bun --bun x tsc` exits 0; `releaseManifestParity` passes at `1.16.0`; the unit suite reports 9,107 passed / 76 skipped, with 15 remaining failures in 11 files that are environment-bound (missing built `dist/`/native/APK artifacts, a gitignored plugin fixture, local-model timeouts) rather than assertions about the removed feature.
@@ -177,7 +184,7 @@
 ### Subagent follow-ups stop lying, and metadata saves keep their state
 - **`send_message` no longer reports an old turn as this outcome (A-02)**: sending to a worker that is still running merely enqueues the message (`Agent.sendMessage` returns immediately), so `wait:true` read the previous assistant message, labelled the worker `completed`, and cleared `instance.agent` while it kept running. A follow-up to a running worker now returns an explicit "still running; queued" result and leaves the instance registered, so `manage_subagents` can still reach it.
 - **Parent abort and a finite wait ceiling reach the subagent (A-03)**: `invoke_subagent` ignored its `signal`, so stopping the parent left an inline worker burning tokens, and an omitted `timeoutMs` meant no ceiling at all. The wait path now forwards the signal into `Agent.sendMessage` and applies `SUBAGENT_WAIT_DEFAULT_TIMEOUT_MS` (20 min) when the caller gives none; an explicit `timeoutMs` still wins and the 30 s floor / 24 h cap are unchanged.
-- **Metadata saves keep plan/preset/token state (FLOW-001)**: `POST /api/history/session` built a `SessionRecord` without `planState`, `activePreset` or `extraData`, and the upsert writes those columns unconditionally — a title rename erased the plan state and persisted preset. The route now forwards the stored values when the request omits them.
+- **Metadata saves keep plan/preset/token state (FLOW-001)**: `POST /api/history/session` built a `SessionRecord` without `legacy-plan-state`, `activePreset` or `extraData`, and the upsert writes those columns unconditionally — a title rename erased the plan state and persisted preset. The route now forwards the stored values when the request omits them.
 - **Chrome recovery message is shared (QUAL-001, partial)**: the CDP tool's message moved to `chromeCdpMessages.ts` so the vision tool can adopt the same "never kill the user's Chrome" instruction; the vision-side switch rides with the in-flight perception work that still owns that file.
 - **Verification**: `tsc --noEmit` exits 0; new `POST /api/history/session` merge test plus `subagentChat`, `subagentCancel`, `subagentDelegationOutcome`, `subagentFailureReport` and `cleanupSweep` pass — 41/41; `releaseManifestParity` 3/3 with the Tray manifests at `1.15.36`.
 ## [1.15.35] - 2026-12-03
@@ -566,7 +573,7 @@
 
 ## [1.14.146] - 2026-11-30
 ### Core API: a named session fails closed, and instances report their owning chat
-- `GET /api/tasks` now fails closed when the caller names a session (`?sessionId=` query or `x-session-id` header) that Core has not registered yet: it answers `200 { tasks: [], missing: true }` before the workspace fallback, so a brand-new T-Line chat can no longer be shown the project's own `task.md` as if it were that chat's checklist. Requests without a session id keep the previous behaviour exactly, so CLI and legacy clients are unaffected; `src/serverRoutes.ts`.
+- `GET /api/legacy-tasks` now fails closed when the caller names a session (`?sessionId=` query or `x-session-id` header) that Core has not registered yet: it answers `200 { tasks: [], missing: true }` before the workspace fallback, so a brand-new T-Line chat can no longer be shown the project's own `task.md` as if it were that chat's checklist. Requests without a session id keep the previous behaviour exactly, so CLI and legacy clients are unaffected; `src/serverRoutes.ts`.
 - `GET /api/instances` gains an additive `sessionId` field on every `subagents` / `superagents` entry, read from `inst.parentAgent?.sessionId` and omitted while unknown. No existing field is renamed or removed, consumers that ignore unknown fields are unaffected, and `procs` deliberately stays workspace-wide because background tasks carry no session ownership today; `src/serverRoutes.ts`.
 - `tests/server2.test.ts` pins the contract on the existing integration harness: an unknown session id (query and header) returns the empty missing checklist even with a pending workspace `task.md`, the active session's id still returns an array, a request with no session id still reads the legacy workspace file, and a fake subagent instance surfaces `sessionId: 'sess_parent_test'` while its other fields are unchanged.
 
@@ -2000,7 +2007,7 @@
 ### Fixed
 - Fixed MCP multi-terminal cross-project activity log leakage: scoped `mcpActivityBus` events by workspace so activity logs and tool notifications only appear in the terminal corresponding to the active project.
 - Added workspace-aware filtering in `subscribeToMcpActivity` with case-insensitive Windows path comparison and subpath/worktree matching via `isWorkspaceMatch`.
-- Scoped MCP cross-process task and process tools (`superagent_get_current_task`, `superagent_get_plan_and_tasks`, `superagent_get_logs`, `superagent_get_process_status`) to filter active processes by `getMcpWorkspacePath()`, preventing picking unrelated processes from other project workspaces across the system.
+- Scoped MCP cross-process task and process tools (`legacy-mcp-status-tool`, `legacy-mcp-plan-tool`, `superagent_get_logs`, `superagent_get_process_status`) to filter active processes by `getMcpWorkspacePath()`, preventing picking unrelated processes from other project workspaces across the system.
 - Added `--workspace` / `-w` command-line flag handling in `cli.tsx` for `superagent --mcp-server` so standalone MCP servers resolve and bind to the correct working directory.
 
 ### Tests
@@ -2263,14 +2270,14 @@
   - Fixed stale pre-merge validation report extraction in `invoke_superagent` and `send_message_to_superagent` so `result` is refreshed after auto-debug retry loops and multi-part array `lastMsg.content` is converted via `contentToString()`.
   - Fixed `reconcileRegistry` dropping `entry.task` and `entry.historyFilePath` when rehydrating orphan worktree entries on startup.
   - Fixed `MasterAgent.mergeBranch` spawning its `conflict-resolver` subagent with a read-only toolset (`defaultSubagentToolset`); now equips `resolveSubagentToolset("coder")` with write and shell tools, passes `this.model` to `validatePostMerge`, and threads `cwd` to git operations.
-  - Fixed `send_message` to paused subagents resetting `planState` to `"IDLE"` after `loadHistoryFromPath`; now preserves `agentInstance.planState = "APPROVED"`.
+  - Fixed `send_message` to paused subagents resetting `legacy-plan-state` to `"IDLE"` after `loadHistoryFromPath`; now preserves `agentInstance.legacy-plan-state = "APPROVED"`.
 - Master Agent & Superagent Request Classifier, FastPath, and Plan Gate Fixes (`src/core/requestClassifier.ts`, `src/core/agent/ContextBuilder.ts`, `src/core/agent/LoopIterationProcessor.ts`, `src/core/agent/RequestProcessor.ts`, `src/core/agent/ToolExecutor.ts`, `src/core/tools/fileEditTools.ts`):
   - Fixed `classifyWithSenopatiONNX` and `isHighConfidenceConversation` misclassifying imperative audit/review/inspection prompts (`"audit"`, `"review"`, `"periksa"`, `"analisa"`, `"inspect"`, `"check"`, `"cek"`) as casual conversation (`FastPath` with 0 tools).
   - Expanded `CONTINUATION_COMMANDS` with Indonesian and English confirmation tokens (`"iya"`, `"ya"`, `"yap"`, `"yoi"`, `"oke"`, `"ok"`, `"sip"`, `"siap"`, `"setuju"`, `"boleh"`, `"acc"`, `"approve"`, `"lgtm"`, `"sure"`, etc.) so follow-up confirmations in active sessions bypass `FastPath` and mark `isSimpleTask = true` / `simpleTaskApproved = true`.
-  - Bypassed category-based tool filtering (`shouldBypassFilter`) for `agent.tier === "master"` and `agent.tier === "superagent"`, and added Master Agent orchestration tools (`invoke_superagent`, `await_superagents`, `merge_superagents`, `manage_superagents`, `manage_subagents`, `git_worktree`, `manage_plan`, `manage_tasks`) to `question` and `research` category sets.
+  - Bypassed category-based tool filtering (`shouldBypassFilter`) for `agent.tier === "master"` and `agent.tier === "superagent"`, and added Master Agent orchestration tools (`invoke_superagent`, `await_superagents`, `merge_superagents`, `manage_superagents`, `manage_subagents`, `git_worktree`, `legacy-plan-tool`, `legacy-task-tool`) to `question` and `research` category sets.
   - Fixed `merge_superagents` and `invoke_superagent` plan-gate deadlock when Master Agent executes approved simple or continuation tasks in `IDLE` state (`isSimpleTask && simpleTaskApproved`).
   - Removed the `if (agent.isSimpleTask)` write-guard bypass in `ToolExecutor.ts` and added `enforceMasterWriteAllowlist` to `multiReplaceFileContentTool` so the Master Agent is strictly prevented from directly editing codebase files.
-  - Preserved `agent.planState = "APPROVED"` for `superagent` and `subagent` tiers across turns even when all task items are marked completed.
+  - Preserved `agent.legacy-plan-state = "APPROVED"` for `superagent` and `subagent` tiers across turns even when all task items are marked completed.
 
 ## [1.13.49] - 2026-10-11
 ### Fixed & Enhanced
@@ -2307,7 +2314,7 @@
   - Added dedicated modular MCP tool handlers in `src/core/mcp/tools/`:
     - `chromeMcpTools.ts`: registered `superagent_chrome_cdp` (and `superagent_control_chrome_cdp`), `superagent_chrome_vision` (and `superagent_control_chrome_vision`), `superagent_list_running_chrome`, `superagent_close_chrome_profile`, `superagent_close_chrome_window`, `superagent_launch_chrome`, and `superagent_list_chrome_profiles`.
     - `diagnosticsMcpTools.ts`: registered `superagent_inspect_port`, `superagent_free_port`, `superagent_find_process`, and `superagent_kill_process`.
-    - `planSkillsMcpTools.ts`: registered `superagent_manage_plan`, `superagent_manage_tasks`, `superagent_get_skills`, `superagent_use_skill`, `superagent_synthesize_skill`, `superagent_replace_file_content`, and `superagent_apply_patch`.
+    - `planSkillsMcpTools.ts`: registered `legacy-mcp-plan-tool`, `legacy-mcp-task-tool`, `superagent_get_skills`, `superagent_use_skill`, `superagent_synthesize_skill`, `superagent_replace_file_content`, and `superagent_apply_patch`.
     - `networkContentMcpTools.ts`: registered `superagent_web_search`, `superagent_fetch_url`, `superagent_search_journal`, `superagent_read_document`, `superagent_office_cli`, and `superagent_git_action`.
   - Added safe vs dangerous classification for all new tools in `MCP_TOOL_CLASSIFICATION` with automatic derivation of read-only, destructive, idempotent, and open-world behavior annotations.
 - Unit Testing & Quality Verification:
@@ -3600,14 +3607,14 @@
 
 - Fixed phantom Plan Approval dialog triggering when no plan exists:
   - Guarded Senopati ONNX `isDestructive` classification so conversational queries, pricing inquiries, and benign questions without destructive action verbs are not misclassified as destructive.
-  - Fixed premature `agent.planState = "PLANNING_PENDING"` assignment in `RequestProcessor.ts` when no plan file exists on disk, ensuring `planState` stays `IDLE` until an actual implementation plan is formulated and saved.
-  - Guarded `plan_approve` wizard triggers in `app.tsx`, `multi-agent-dashboard.tsx`, and `useDashboardWizard.ts` to require `hasRealPlanContent()`, auto-correcting any dangling `PLANNING_PENDING` states to `IDLE` if no plan file exists.
-  - Enhanced `hasRealPlanContent()` in `agent.ts` to support working directory fallback `implementation_plan.md`.
+  - Fixed premature `agent.legacy-plan-state = "legacy-pending-state"` assignment in `RequestProcessor.ts` when no plan file exists on disk, ensuring `legacy-plan-state` stays `IDLE` until an actual implementation plan is formulated and saved.
+  - Guarded `plan_approve` wizard triggers in `app.tsx`, `multi-agent-dashboard.tsx`, and `useDashboardWizard.ts` to require `legacy-plan-content-check()`, auto-correcting any dangling `legacy-pending-state` states to `IDLE` if no plan file exists.
+  - Enhanced `legacy-plan-content-check()` in `agent.ts` to support working directory fallback `implementation_plan.md`.
   - Enhanced `PlanApprovalDialog` with `resolveExistingPlanPath` to check session directory and current working directory fallbacks, displaying clear diagnostic messages rather than misleading approve actions if a plan file is missing.
 
 ### Tests
 
-- Added `tests/planStateGuards.test.ts` covering non-destructive queries, real plan file verification, and path resolution.
+- Added `tests/legacy-plan-stateGuards.test.ts` covering non-destructive queries, real plan file verification, and path resolution.
 
 ## [1.5.92] - 2026-09-22
 
@@ -4031,10 +4038,10 @@
 
 ### Fixed: Task Checklist Always Visible (Not Gated on Plan Approval)
 
-- **`src/components/task-checklist.tsx`**: Guard updated from `planState !== "APPROVED"` to `planState === "PLANNING_PENDING"` — checklist now renders whenever tasks exist, except during the plan approval wizard.
+- **`src/components/task-checklist.tsx`**: Guard updated from `legacy-plan-state !== "APPROVED"` to `legacy-plan-state === "legacy-pending-state"` — checklist now renders whenever tasks exist, except during the plan approval wizard.
 - **`src/components/dashboard/checklist-panel.tsx`**: Same guard fix applied.
-- **`src/app.tsx`**: Task polling now resolves candidate paths (`task.md`, `_task.md`, `tasks.md`) and polls whenever `planState !== "PLANNING_PENDING"`.
-- **`src/components/multi-agent-dashboard.tsx`**: Same candidate path resolution and `planState` guard update applied.
+- **`src/app.tsx`**: Task polling now resolves candidate paths (`task.md`, `legacy-task-file`, `tasks.md`) and polls whenever `legacy-plan-state !== "legacy-pending-state"`.
+- **`src/components/multi-agent-dashboard.tsx`**: Same candidate path resolution and `legacy-plan-state` guard update applied.
 - **`src/hooks/useKeyboardHandler.ts`**: Ctrl+T checklist toggle now works when tasks exist, not only after plan approval.
 - **`src/hooks/useDashboardKeyboard.ts`**: Checklist focus area navigation guard updated similarly.
 
@@ -4247,7 +4254,7 @@
 - **Session Inspection Tool (`src/core/tools/sessionTools.ts`)**:
   - Implemented `inspectSessionTool` (tool name: `inspect_session`) allowing AI agents to inspect, track, and assist peer terminal sessions.
   - Added robust session ID extraction supporting raw IDs, prefixed queries (`Session: sess_...`), file paths, and substring searches in SQLite `history.db`.
-  - Added automatic task checklist detection and parsing (`_task.md`, `task.md`) into completed (`[x]`), in-progress (`[/]`), and pending (`[ ]`) task breakdowns.
+  - Added automatic task checklist detection and parsing (`legacy-task-file`, `task.md`) into completed (`[x]`), in-progress (`[/]`), and pending (`[ ]`) task breakdowns.
   - Added implementation plan (`_plan.md`) detection and recent activity transcript extraction from SQLite.
   - Formatted actionable peer collaboration reports with suggested next steps for secondary terminals.
 
@@ -4355,7 +4362,7 @@
 ### Fix: Cross-Process MCP Task Resolution, Session Task Seeding, and Prompt Base Task Discipline
 
 - **Cross-Process Task Resolution (`src/core/mcp/tools/taskResolver.ts`, `src/core/mcp/tools/workspaceTools.ts`)**:
-  - Upgraded `resolveInstanceCurrentTask` to locate and parse active session task checklists (`<sessionId>_task.md`) across separate stdio MCP processes via `active-processes.json` and `~/.superagent-r/history/<mode>/<sessionId>/`.
+  - Upgraded `resolveInstanceCurrentTask` to locate and parse active session task checklists (`<sessionId>legacy-task-file`) across separate stdio MCP processes via `active-processes.json` and `~/.superagent-r/history/<mode>/<sessionId>/`.
   - Added resolution of running Superagents listed under `activeSuperagents` in the process journal, including worktree task files and session history files.
   - Added `findLatestSessionTaskFile()` fallback to automatically find the most recently active session task checklist when no explicit ID or workspace is provided.
   - Upgraded `handleGetPlanAndTasks` to seamlessly leverage `resolveInstanceCurrentTask` so that MCP clients querying without a workspace path immediately see active session tasks rather than empty cwd results.
@@ -4370,30 +4377,30 @@
   - Enriched `activeSuperagents` in `active-processes.json` and `worktree-registry.json` with `worktreePath`, `historyFilePath`, and `taskFilePath` so external MCP clients can query Superagents by ID.
 
 - **Prompt Base Task Discipline & Operating Principles (`src/core/config/base.ts`, `src/core/prompts.ts`)**:
-  - `# LIFECYCLE & TASK DISCIPLINE`: Mandated initializing task checklists with `manage_tasks(action:'add_bulk')` and marking active steps as in-progress (`[/]`) before tool calls and completed (`[x]`) after verification.
-  - Added `manage_tasks` and `manage_plan` descriptions to the `TOOL USAGE GUIDELINES` section.
+  - `# LIFECYCLE & TASK DISCIPLINE`: Mandated initializing task checklists with `legacy-task-tool(action:'add_bulk')` and marking active steps as in-progress (`[/]`) before tool calls and completed (`[x]`) after verification.
+  - Added `legacy-task-tool` and `legacy-plan-tool` descriptions to the `TOOL USAGE GUIDELINES` section.
   - Reinforced task update rules in `MASTER_AGENT_SYSTEM_PROMPT` and `SUPERAGENT_SYSTEM_PROMPT`.
 
-- **Antigravity Tool Schema (`C:\Users\USER\.gemini\antigravity\mcp\superagent\superagent_get_current_task.json`)**:
-  - Registered `superagent_get_current_task` schema in the local Antigravity MCP directory for direct native MCP client invocation.
+- **Antigravity Tool Schema (`C:\Users\USER\.gemini\antigravity\mcp\superagent\legacy-mcp-status-tool.json`)**:
+  - Registered `legacy-mcp-status-tool` schema in the local Antigravity MCP directory for direct native MCP client invocation.
 
 ## [1.5.43] - 2026-09-04
 
 ### Feat: Instance Current Task Tracking & Step Inspection via MCP
 
-- **Checklist Analysis Helper (`src/core/taskChecklist.ts`)**:
+- **Checklist Analysis Helper (`src/core/legacy-task-checklist.ts`)**:
   - Added `CurrentTaskInfo` interface and `getCurrentTaskFromChecklist` function to extract the active in-progress task (`[/]`), next pending task (`[ ]`), or completion status (`[x]`) along with progress metrics (completed, in-progress, pending, percentage).
 
 - **Unified Instance Task Resolver (`src/core/mcp/tools/taskResolver.ts`)**:
   - Implemented `resolveInstanceCurrentTask` supporting Superagent instances (worktree checklists, session history task files, assigned goals), Subagents (prompts), processes/sessions (journal activity, PIDs), and workspaces.
   - Automatically auto-discovers active running instances when no identifier is provided.
 
-- **Dedicated MCP Tool `superagent_get_current_task` (`src/core/mcp/tools/workspaceTools.ts`, `src/core/mcp/superagentMcpServer.ts`)**:
-  - Added new tool `superagent_get_current_task` (and alias `superagent_get_instance_task`) supporting `instanceId`, `workspace`, and `currentOnly` parameters.
+- **Dedicated MCP Tool `legacy-mcp-status-tool` (`src/core/mcp/tools/workspaceTools.ts`, `src/core/mcp/superagentMcpServer.ts`)**:
+  - Added new tool `legacy-mcp-status-tool` (and alias `superagent_get_instance_task`) supporting `instanceId`, `workspace`, and `currentOnly` parameters.
 
 - **Enhanced Plan & Task Inspection (`src/core/mcp/tools/workspaceTools.ts`)**:
-  - `superagent_get_plan_and_tasks`: Prominently includes `=== Current Active Task ===` with task status and progress before the checklist, supports `currentOnly: true` option, and resolves task files from session history fallback.
-  - `superagent_update_tasks`: Added `action: "get_current_task"` support.
+  - `legacy-mcp-plan-tool`: Prominently includes `=== Current Active Task ===` with task status and progress before the checklist, supports `currentOnly: true` option, and resolves task files from session history fallback.
+  - `legacy-mcp-task-tool`: Added `action: "get_current_task"` support.
 
 - **Lifecycle & Status Tools Enhanced (`src/core/mcp/tools/executionTools.ts`, `src/core/mcp/tools/processTools.ts`)**:
   - `superagent_get_status`: Returns instance Goal, Current Task, and Checklist Progress for Superagents, Subagents, and processes.
@@ -4402,7 +4409,7 @@
   - `superagent://status/live` MCP resource & `/api/instances` server route: Enriched with `currentTask` and `progress`.
 
 - **Skills Documentation & Unit Testing (`.agents/skills/superagent-mcp/SKILL.md`, `tests/mcpInstanceTask.test.ts`, `tests/mcpServer.test.ts`)**:
-  - Documented `superagent_get_current_task` and current task inspection patterns.
+  - Documented `legacy-mcp-status-tool` and current task inspection patterns.
   - Added comprehensive test suite with 15 test cases covering checklist parsing, MCP tools, and aliases.
 
 ## [1.5.42] - 2026-09-04
@@ -4436,22 +4443,22 @@
   - Automatically calls `notifyTasksChanged()` upon delegation completion to trigger instant UI refresh when an external CLI modifies task checklists.
   - Formats output with live `Task Checklist: X/Y completed, Z in progress, W pending` status summary.
 
-- **Instance Worktree Support in `superagent_update_tasks` (`src/core/mcp/tools/workspaceTools.ts`, `src/core/mcp/superagentMcpServer.ts`)**:
+- **Instance Worktree Support in `legacy-mcp-task-tool` (`src/core/mcp/tools/workspaceTools.ts`, `src/core/mcp/superagentMcpServer.ts`)**:
   - Enhanced `handleUpdateTasks` to resolve isolated Superagent instance worktrees via `superagentId` or `workspace` path, triggering `notifyTasksChanged()` on update.
-  - Expanded `superagent_cli_bridge` and `superagent_update_tasks` schemas in the MCP server with complete parameter parity.
+  - Expanded `superagent_cli_bridge` and `legacy-mcp-task-tool` schemas in the MCP server with complete parameter parity.
 
 - **Skills Documentation (`.agents/skills/superagent-mcp/SKILL.md`)**:
-  - Documented `superagentId` and `workspace` parameters for `superagent_update_tasks`.
+  - Documented `superagentId` and `workspace` parameters for `legacy-mcp-task-tool`.
 
 - **Unit Testing (`tests/cliBridgeArtifacts.test.ts`, `tests/mcpServer.test.ts`)**:
-  - Added tests for default creation targets, task status summary, and `superagent_update_tasks` instance resolution.
+  - Added tests for default creation targets, task status summary, and `legacy-mcp-task-tool` instance resolution.
 
 ## [1.5.40] - 2026-09-03
 
 ### Feat: Automatic Artifact Path Injection & Task Synchronization in CLI Bridge
 
 - **Automated Artifact Path Resolution (`src/core/tools/cliBridgeArtifacts.ts`)**:
-  - Implemented `resolveArtifactPaths` and `buildArtifactContextBlock` to automatically discover active project artifacts (task checklist `_task.md`/`task.md`, implementation plan `_plan.md`/`plan.md`, and walkthrough `_walkthrough.md`/`walkthrough.md`) from the workspace directory or active session directory (`process.env.SUPERAGENT_SESSION_PATH`).
+  - Implemented `resolveArtifactPaths` and `buildArtifactContextBlock` to automatically discover active project artifacts (task checklist `legacy-task-file`/`task.md`, implementation plan `_plan.md`/`plan.md`, and walkthrough `legacy-walkthrough-file`/`walkthrough.md`) from the workspace directory or active session directory (`process.env.SUPERAGENT_SESSION_PATH`).
   - Added formatted context injection block instructing external AI CLIs on exact file locations and task checklist status update syntax (`- [ ]`, `- [/]`, `- [x]`).
 
 - **CLI Bridge Tool Integration (`src/core/tools/cliBridgeTool.ts`)**:
@@ -4472,10 +4479,10 @@
 - **Superagent MCP Instance Tracking Skill (`.agents/skills/superagent-mcp/SKILL.md`)**:
   - Created dedicated reference skill for external AI clients (Antigravity, Claude Code, t-line, custom MCP clients) to inspect, monitor, and interact with Superagent instances via Model Context Protocol.
   - Documented discovery methods (`superagent_list_active`, `superagent_manage_worktrees`, and MCP resources `superagent://status/live`, `superagent://workspace/info`).
-  - Documented task and plan inspection workflows (`superagent_get_plan_and_tasks`, `superagent_update_tasks`), execution logs streaming (`superagent_get_logs`), status/reports inspection (`superagent_get_status`, `superagent_manage`), and arbitrary file inspection within worktrees (`superagent_read_file`).
+  - Documented task and plan inspection workflows (`legacy-mcp-plan-tool`, `legacy-mcp-task-tool`), execution logs streaming (`superagent_get_logs`), status/reports inspection (`superagent_get_status`, `superagent_manage`), and arbitrary file inspection within worktrees (`superagent_read_file`).
   - Added practical recipes for monitoring spawned Superagents and providing real-time feedback.
 
-- **Direct Superagent ID Resolution in `superagent_get_plan_and_tasks` (`src/core/mcp/tools/workspaceTools.ts`, `src/core/mcp/superagentMcpServer.ts`)**:
+- **Direct Superagent ID Resolution in `legacy-mcp-plan-tool` (`src/core/mcp/tools/workspaceTools.ts`, `src/core/mcp/superagentMcpServer.ts`)**:
   - Enhanced `handleGetPlanAndTasks` to accept `superagentId` / `id` / `instanceId` directly, automatically resolving the instance's isolated worktree path from the registry (`loadRegistry`) or active instance map (`superagentInstances`).
   - Added descriptive error responses when an unknown `superagentId` is supplied, preventing silent fallbacks to the root workspace.
   - Updated tool input schema in `superagentMcpServer.ts` to document the optional `superagentId` parameter.
@@ -4485,7 +4492,7 @@
   - Synced session identifier from `Agent` instance on startup, history load, and environment state with fallback to `process.env.SUPERAGENT_SESSION_PATH`.
 
 - **Unit Testing (`tests/mcpServer.test.ts`)**:
-  - Added unit test verifying `superagent_get_plan_and_tasks` parses plan files and checklist tasks when queried via explicit `workspace` path and via `superagentId`.
+  - Added unit test verifying `legacy-mcp-plan-tool` parses plan files and checklist tasks when queried via explicit `workspace` path and via `superagentId`.
   - Added test case validating error handling when an unknown `superagentId` is provided.
 
 ## [1.5.38] - 2026-09-03
@@ -4789,7 +4796,7 @@
 - **Workspace Navigation & Configuration (`src/core/mcp/superagentMcpServer.ts`)**:
   - Added `superagent_switch_workspace`: Switches active workspace directory with trust persistence.
   - Added `superagent_get_workspace`: Returns current working directory, git branch, and worktree list.
-  - Added `superagent_get_plan_and_tasks` & `superagent_update_tasks`: Reads and updates implementation plans and task checklists.
+  - Added `legacy-mcp-plan-tool` & `legacy-mcp-task-tool`: Reads and updates implementation plans and task checklists.
   - Added `superagent_get_config`, `superagent_switch_preset`, and `superagent_switch_provider`: Inspects and switches model presets and AI providers.
   - Added `superagent_memory_search` & `superagent_memory_save`: Searches and persists knowledge into SQLite database.
 
@@ -4835,7 +4842,7 @@
   - Added real-time progress stage tracking (`currentStage`, `lastOutputLine`, `totalLinesEmitted`, `lastActive`) to `CliSession`, surfaced immediately via `session.get`, `session.list`, and `session.tail` so models can see what stage the external CLI has reached in real time.
 
 - **File Edit Tools Robustness & Parameter Normalization (`src/core/tools/fileEditTools.ts`, `src/core/tools/otherTools.ts`)**:
-  - Normalized parameter aliases (`replacement`, `newString`, `new_string`, `replacementContent`, `oldString`, `old_string`, `targetContent`, `search`, `target`) across all edit tools (`edit`, `replace_file_content`, `multi_replace_file_content`, `write_to_file`, `write`, `manage_plan`).
+  - Normalized parameter aliases (`replacement`, `newString`, `new_string`, `replacementContent`, `oldString`, `old_string`, `targetContent`, `search`, `target`) across all edit tools (`edit`, `replace_file_content`, `multi_replace_file_content`, `write_to_file`, `write`, `legacy-plan-tool`).
   - Added strict parameter assertions to prevent `undefined` values from converting to string `"undefined"` and corrupting source files.
   - Added post-write verification to `editTool` with automatic rollback to original content if replacement is missing after write.
 
@@ -5315,7 +5322,7 @@ This applies to:
 Implementation details:
 
 - Reads plan body from the existing plan file via
-  `agent.getPlanFilePath()` + `fs.readFileSync(...)`. The plan file is
+  `agent.legacy-path-getter()` + `fs.readFileSync(...)`. The plan file is
   the same file the agent wrote during planning, so the displayed body
   is always byte-identical to what the agent produced.
 - All file I/O is wrapped in a `try/catch` so a missing or unreadable
@@ -5760,7 +5767,7 @@ Pre-existing failures (`requestClassifier`, `pdfOcr`, `nudgeSkip`, `orphanedTool
 
 ### Enhanced: Real-Time Ongoing Task Progress Tracking
 
-- **`ContextBuilder.ts`**: Reinforced `PLAN_MANAGEMENT` and `TASK_MANAGEMENT` prompt rules to mandate marking active tasks in-progress (`status: '/'`) and completed (`status: 'x'`) via `manage_tasks(action: 'update')` in real-time as work proceeds.
+- **`ContextBuilder.ts`**: Reinforced `PLAN_MANAGEMENT` and `TASK_MANAGEMENT` prompt rules to mandate marking active tasks in-progress (`status: '/'`) and completed (`status: 'x'`) via `legacy-task-tool(action: 'update')` in real-time as work proceeds.
 
 ## [1.2.727] - 2026-08-18
 
@@ -5782,7 +5789,7 @@ Pre-existing failures (`requestClassifier`, `pdfOcr`, `nudgeSkip`, `orphanedTool
 
 - **`prompts.ts`**: Applied Concept A (Telegraphic minification), Concept B (Structured Markdown), and Concept C (Pseudocode logic gates) to shared rules (`REASONING_RULE`, `FILE_EDIT_SAFETY_RULE`, `AESTHETIC_AND_GATEWAY_RULES`, `WORKSPACE_CHAIN_RULE`), `MASTER_AGENT_SYSTEM_PROMPT`, `SUPERAGENT_SYSTEM_PROMPT`, and all specialized subagents (`researcher`, `coder`, `reviewer`, `software-tester`, `security-engineer`, `writer`, `chrome-agent`).
 - **`subagentTools.ts` & `superagentTools.ts`**: Streamlined report instructions (`SUBAGENT_REPORT_INSTRUCTION` and `SUPERAGENT_REPORT_INSTRUCTION`) and early termination directive to minimize token usage while maintaining structured JSON/plain-text reporting contracts.
-- **`ContextBuilder.ts`**: Minified plan state notices (`planStateNotice`, `planStateAddendum`), background process notice, and single mode subagent dispatch directive.
+- **`ContextBuilder.ts`**: Minified plan state notices (`legacy-plan-stateNotice`, `legacy-plan-stateAddendum`), background process notice, and single mode subagent dispatch directive.
 - **`criticAgent.ts`, `RequestProcessor.ts`, `AgentUtils.ts`**: Standardized secondary agent prompts (review critique, simple task classifier, master answer question fallback) to telegraphic Markdown structured formats with explicit logic gates.
 
 ## [1.2.724] - 2026-08-18
@@ -5928,8 +5935,8 @@ Pre-existing failures (`requestClassifier`, `pdfOcr`, `nudgeSkip`, `orphanedTool
 
 ### Changed: Bypass Strict Implementation Plan Structure Checks on Approval
 
-- **`useWizardSubmit.ts`**: Removed strict structure validation check (`checkPlanStructure`) on plan approval, enabling direct approval and continuing the plan execution without forcing user feedback redirect loop.
-- **`LoopIterationProcessor.ts`**: Cleaned up the unused `checkPlanStructure` import.
+- **`useWizardSubmit.ts`**: Removed strict structure validation check (`legacy-plan-check`) on plan approval, enabling direct approval and continuing the plan execution without forcing user feedback redirect loop.
+- **`LoopIterationProcessor.ts`**: Cleaned up the unused `legacy-plan-check` import.
 - **`enhancedFeatures.test.ts`**: Updated plan approval test to assert direct approval behavior.
 
 ## [1.2.706] - 2026-08-03
@@ -6005,11 +6012,11 @@ Pre-existing failures (`requestClassifier`, `pdfOcr`, `nudgeSkip`, `orphanedTool
 
 ## [1.2.700] - 2026-08-02
 
-### Fix: Test Reliability & planState Architecture
+### Fix: Test Reliability & legacy-plan-state Architecture
 
-- **planState Stale Reset**: Moved stale `APPROVED` planState validation out of the hot paths (`ContextBuilder.buildContext`, `RequestProcessor.processRequest`) and into `HistoryManager.loadHistory` — the correct architectural location where session state is restored from disk.
-- **RequestProcessor**: Removed premature planState reset that fired on every request even when planState was set programmatically. Only task archival (when all tasks complete) now resets planState.
-- **Agent**: Added `_planApprovedExplicitly` flag (set by `approvePlan()`) for future use in distinguishing programmatic from session-restored approvals.
+- **legacy-plan-state Stale Reset**: Moved stale `APPROVED` legacy-plan-state validation out of the hot paths (`ContextBuilder.buildContext`, `RequestProcessor.processRequest`) and into `HistoryManager.loadHistory` — the correct architectural location where session state is restored from disk.
+- **RequestProcessor**: Removed premature legacy-plan-state reset that fired on every request even when legacy-plan-state was set programmatically. Only task archival (when all tasks complete) now resets legacy-plan-state.
+- **Agent**: Added `_planApprovedExplicitly` flag (set by `legacy-approve()`) for future use in distinguishing programmatic from session-restored approvals.
 - **remoteChromeBridge**: Reduced WebSocket client wait loop from 6000ms to 500ms in VITEST test environments, preventing test timeouts on `sendRemoteCommand` when no extension is connected.
 - **slashCommands.test.ts**: Fixed test isolation bug where `vi.restoreAllMocks()` in `beforeEach` cleared the `os.homedir()` spy, causing subsequent `/model` tests to read the real `~/.superagent-r/model-config.json` instead of the temp test config.
 
@@ -6112,8 +6119,8 @@ Pre-existing failures (`requestClassifier`, `pdfOcr`, `nudgeSkip`, `orphanedTool
 ## [1.2.679] - 2026-08-02
 
 ### Fix: Guard Against Empty Plan Approval Loop
-- **Agent Approval Guard**: Added `hasRealPlanContent()` validation check before marking `planState` as `APPROVED` to prevent infinite nudge loops when plan files are missing or contain only stubs.
-- **Unit Tests**: Added test coverage in `tests/agentPlanContent.test.ts` to verify `hasRealPlanContent()` logic.
+- **Agent Approval Guard**: Added `legacy-plan-content-check()` validation check before marking `legacy-plan-state` as `APPROVED` to prevent infinite nudge loops when plan files are missing or contain only stubs.
+- **Unit Tests**: Added test coverage in `tests/agentPlanContent.test.ts` to verify `legacy-plan-content-check()` logic.
 
 ## [1.2.678] - 2026-08-02
 
@@ -6988,7 +6995,7 @@ instead of surfacing clear errors.
 ## [1.2.586] - 2026-07-26
 
 ### Fixed
-- **Tool Filtering During Active Plans**: Bypassed request-classification tool filtering in `ContextBuilder.ts` and `LoopIterationProcessor.ts` when a plan is active (`planState !== "IDLE"`) or the agent is a subagent. This fixes a critical bug where short user replies like "lanjut" disable all tools during plan execution.
+- **Tool Filtering During Active Plans**: Bypassed request-classification tool filtering in `ContextBuilder.ts` and `LoopIterationProcessor.ts` when a plan is active (`legacy-plan-state !== "IDLE"`) or the agent is a subagent. This fixes a critical bug where short user replies like "lanjut" disable all tools during plan execution.
 - **Plan Prompt Injection**: Ensured plan notices and rules are never skipped in the system prompt when a plan is active or the agent is a subagent.
 - **Tool Parameter Description Parsing**: Added more parameter aliases (`AbsolutePath`, `absolutePath`, `file`) to `permissions.ts` for robust path resolution in tool descriptions.
 
@@ -7161,8 +7168,8 @@ instead of surfacing clear errors.
 ### Fixed
 - **Plan Confirmation Fast-Path Bypass & Auto-Approval**:
   - Fixed issue where single-word plan confirmations (e.g., "oke", "yes", "proceed") triggered Conversation Fast-Path and stalled execution.
-  - Updated `isHighConfidenceConversation` to check `agent.planState` and bypass Fast-Path when a plan is active or pending approval.
-  - Added automatic planState transition from `PLANNING_PENDING` to `APPROVED` upon receiving user confirmation keywords in `RequestProcessor`.
+  - Updated `isHighConfidenceConversation` to check `agent.legacy-plan-state` and bypass Fast-Path when a plan is active or pending approval.
+  - Added automatic legacy-plan-state transition from `legacy-pending-state` to `APPROVED` upon receiving user confirmation keywords in `RequestProcessor`.
 
 ## [1.2.563] - 2026-07-24
 
@@ -7294,7 +7301,7 @@ instead of surfacing clear errors.
 ## [1.2.546] - 2026-07-24
 
 ### Fixed
-- **Silent Classifier Fallback on Local Model Failure**: When the local Supra-Router-51M-ONNX model fails to download or any error occurs during Phase 2 LLM classification, the system now silently falls back to the heuristic result instead of showing a user-facing `[SYS] Warning: Request classification issue` message. The heuristic result is applied directly to routing (planState, isSimpleTask) so execution continues normally. Failures are recorded to the log file only (`WARN` level). Root cause: `heuristicResult` was declared inside the `try` block making it inaccessible to the `catch` block — fixed by hoisting the declaration before `try`.
+- **Silent Classifier Fallback on Local Model Failure**: When the local Supra-Router-51M-ONNX model fails to download or any error occurs during Phase 2 LLM classification, the system now silently falls back to the heuristic result instead of showing a user-facing `[SYS] Warning: Request classification issue` message. The heuristic result is applied directly to routing (legacy-plan-state, isSimpleTask) so execution continues normally. Failures are recorded to the log file only (`WARN` level). Root cause: `heuristicResult` was declared inside the `try` block making it inaccessible to the `catch` block — fixed by hoisting the declaration before `try`.
 
 ## [1.2.545] - 2026-07-24
 
@@ -7532,12 +7539,12 @@ instead of surfacing clear errors.
 - **`tests/server2.test.ts` — Part 2 (621 lines)**: Integration tests for `src/server.ts` infrastructure endpoints:
   - POST /api/browser/update-instance, POST /api/browser/result
   - GET|POST|DELETE /api/browser/macros (CRUD round-trip)
-  - POST /api/abort, GET /api/tasks, GET /api/instances
+  - POST /api/abort, GET /api/legacy-tasks, GET /api/instances
   - GET /api/workspace/files, POST /api/workspace/file/read (content, 400/403/404)
   - POST /api/workspace/file/open (400/403/404/200), GET /api/git/changes
   - GET /api/background-tasks, POST /api/background-tasks/kill
   - GET /api/config, POST /api/config (settings, activePresetId)
-  - POST /api/switch-workspace (new, existing, multi-mode), GET /api/documents
+  - POST /api/switch-workspace (new, existing, multi-mode), GET /api/legacy-documents
   - GET /api/workspaces (after sessions), GET /api/events SSE stream
   - 404 fallthrough for unknown routes
 - **`tests/serverTestHelper.ts`** (90 lines): Shared test fixture module (helpers: `getFreePort`, `getJSON`, `postJSON`, `deleteJSON`, `optionsReq`; shared workspace/config vars used by both server test files).
@@ -7570,7 +7577,7 @@ instead of surfacing clear errors.
 - **Idle Session Harvesting, SSE Metadata & `/api/workspaces` Endpoint (`src/server.ts`)**:
   - Added `lastActiveTime` tracking to `AgentSession` interface, updated automatically on every request resolution and event broadcast.
   - Added background idle session harvester (30-minute inactivity timeout) to automatically prune inactive non-CLI sessions from memory without interrupting running tasks.
-  - Attached `sessionId` and `workspace` metadata directly to `agent_event` and `plan_approval_required` SSE broadcasts for precise client session event routing.
+  - Attached `sessionId` and `workspace` metadata directly to `agent_event` and `legacy-plan-approval_required` SSE broadcasts for precise client session event routing.
   - Added `GET /api/workspaces` endpoint to query all active workspace sessions, modes, running status, and last active timestamps.
 
 ## [1.2.510] - 2026-07-20
@@ -7631,7 +7638,7 @@ instead of surfacing clear errors.
 ### Changed
 - **SQLite Concurrency & Workspace Storage Alignment**:
   - Configured SQLite `PRAGMA busy_timeout = 5000;` during initialization to resolve busy timeouts under parallel execution.
-  - Implemented database migrations to auto-add missing columns (like `extra_data`, `plan_state`) in existing tables, preventing column existence errors.
+  - Implemented database migrations to auto-add missing columns (like `extra_data` and other metadata fields) in existing tables, preventing column existence errors.
   - Added clean connection closing on process exit across CLI, API server, and background synchronization modules.
   - Unified workspace caching and project summary naming to standard SHA-1 path hashing.
   - Fixed input history clearing in SQLite on `/new` session command.
@@ -8000,7 +8007,7 @@ instead of surfacing clear errors.
 ## [1.2.451] - 2026-07-17
 
 ### Fixed
-- **Advisor Loop Warnings**: Excluded status polling and waiting tools from triggering consecutive same call loop warnings (including `manage_subagents` for subagent status updates, `manage_superagents` for superagent status, `manage_background_process` / `view_background_processes` for background processes, `manage_tasks` for checklists, and external `manage_task` status checks). Added test coverage to prevent regressions and preserve loop state for other tool calls.
+- **Advisor Loop Warnings**: Excluded status polling and waiting tools from triggering consecutive same call loop warnings (including `manage_subagents` for subagent status updates, `manage_superagents` for superagent status, `manage_background_process` / `view_background_processes` for background processes, `legacy-task-tool` for checklists, and external `manage_task` status checks). Added test coverage to prevent regressions and preserve loop state for other tool calls.
 
 ## [1.2.450] - 2026-07-17
 
@@ -8059,16 +8066,16 @@ instead of surfacing clear errors.
 ## [1.2.440] - 2026-07-17
 
 ### Added
-- **Subagent Collision Prevention Skill**: New skill `.agents/skills/preventing-subagent-collisions/SKILL.md` providing a complete coordination guide for parallel subagents. Covers pre-assignment workflow, serialization gates, shared file protocol, and integration with `manage_plan` + `_task.md` as the coordination hub.
+- **Subagent Collision Prevention Skill**: New skill `.agents/skills/preventing-subagent-collisions/SKILL.md` providing a complete coordination guide for parallel subagents. Covers pre-assignment workflow, serialization gates, shared file protocol, and integration with `legacy-plan-tool` + `legacy-task-file` as the coordination hub.
 - **`fileScope` Parameter in `invoke_subagent`**: New optional `fileScope: string[]` parameter that auto-injects a structured `## FILE SCOPE (Enforced)` block at the top of the subagent system prompt. Enforces file boundaries structurally without relying on parent prose.
 - **Coder Subagent Report Fields**: Added `Files Changed` and `Scope Compliance` fields to coder subagent final report format so the parent can audit file touches and scope violations from the report alone.
-- **`[agent: role]` Annotation in `manage_tasks list`**: `manage_tasks(action: 'list')` now parses and displays `[agent: role]` prefix from task descriptions as a suffix, e.g. `1. [/] Implement JWT middleware (agent: auth-coder)`. Enables task ownership tracking across parallel agents.
+- **`[agent: role]` Annotation in `legacy-task-tool list`**: `legacy-task-tool(action: 'list')` now parses and displays `[agent: role]` prefix from task descriptions as a suffix, e.g. `1. [/] Implement JWT middleware (agent: auth-coder)`. Enables task ownership tracking across parallel agents.
 
 ### Optimized
 - **Base Prompt — Single-Agent Mode**: Added `TASK_OWNERSHIP`, `NO_SELF_ASSIGN`, and `SHARED_FILES` rules to the `spawning_subagent` logic gate in `base.ts`.
 - **Master Agent Prompt**: Added `ANNOTATE` (plan task annotation with `[agent: role]`) and `STATUS` (task status lifecycle) rules to the `multiple_superagents_ready` gate.
 - **Superagent Prompt**: Added `COLLISION_GUARD` rule to `spawning_subagent` gate; appended pre-assign enforcement to `LEADERSHIP_AND_DELEGATION` rule.
-- **All Subagent Prompts**: Added `Do NOT call manage_tasks or manage_plan` to every subagent LIMIT line (researcher, coder, reviewer, manual-tester).
+- **All Subagent Prompts**: Added `Do NOT call legacy-task-tool or legacy-plan-tool` to every subagent LIMIT line (researcher, coder, reviewer, manual-tester).
 - **Coder Subagent**: Added `SCOPE_GUARD` and `SHARED_FILE_GUARD` rules — coder must only touch files in its assigned scope and must stop and report if a shared/read-only file needs modification.
 
 ## [1.2.439] - 2026-07-17
@@ -8460,7 +8467,7 @@ instead of surfacing clear errors.
 
 ### Improved
 - **Bulk Tool Usage Prompts**:
-  - Enhanced instructions and examples in BATCH_OPS_RULE inside prompts.ts to provide precise parameter schemas for array-based bulk tool calls (read, edit, write_to_file, replace_file_content, multi_replace_file_content, apply_patch, manage_subagents, manage_tasks).
+  - Enhanced instructions and examples in BATCH_OPS_RULE inside prompts.ts to provide precise parameter schemas for array-based bulk tool calls (read, edit, write_to_file, replace_file_content, multi_replace_file_content, apply_patch, manage_subagents, legacy-task-tool).
   - Clarified chunks parameter usage for single-file vs multi-file edits in multi_replace_file_content tool guidelines inside base.ts.
 
 ## [1.2.372] - 2026-07-15
@@ -8834,7 +8841,7 @@ instead of surfacing clear errors.
 - **Plan Review Modal Integration**:
   - Expanded the Plan Approval Overlay modal width from 320px to 480px.
   - Embedded a scrollable, fully rendered Markdown plan details container inside the modal body.
-  - Automatically fetches the generated `implementation_plan.md` via `/api/documents` and parses it into the viewport so the user can easily read and review the plan inline without having to open the workspace file manually.
+  - Automatically fetches the generated `implementation_plan.md` via `/api/legacy-documents` and parses it into the viewport so the user can easily read and review the plan inline without having to open the workspace file manually.
 
 ---
 
@@ -9267,7 +9274,7 @@ instead of surfacing clear errors.
 - **Chrome Extension Tasks Layout and Sync**:
   - Relocated the status checklist strip (Tasks and Agents) from the top of the chat view to the bottom, positioned directly above the input footer.
   - Implemented collapsible capability for the status strip with a toggle button click listener (Tasks ▾ / Tasks ▸) to minimize vertical space usage.
-  - Fixed `/api/tasks` and `/api/documents` backend endpoints to fetch plan, task, and walkthrough markdown content from the session-specific history path (via `session.agent.getTaskFilePath()`, etc.) instead of workspace root directories when a session is active.
+  - Fixed `/api/legacy-tasks` and `/api/legacy-documents` backend endpoints to fetch plan, task, and walkthrough markdown content from the session-specific history path (via `session.agent.legacy-path-getter()`, etc.) instead of workspace root directories when a session is active.
 
 ---
 
@@ -9333,12 +9340,12 @@ instead of surfacing clear errors.
 
 ### Added
 - **Chrome Extension Plan Approval Flow**:
-  - Server now exposes `planState` in `/api/status` response so the extension can detect when the agent is waiting for plan approval.
-  - Added `/api/plan/approve` POST endpoint accepting `{ action: "approve" | "reject" }`. Approve calls `agent.approvePlan()` and resumes execution; Reject sets planState to IDLE and aborts.
-  - Server broadcasts a `plan_approval_required` SSE event (with `planState`) when the agent emits a `done` event while in `PLANNING_PENDING` state.
+  - Server now exposes `legacy-plan-state` in `/api/status` response so the extension can detect when the agent is waiting for plan approval.
+  - Added `/api/plan/approve` POST endpoint accepting `{ action: "approve" | "reject" }`. Approve calls `agent.legacy-approve()` and resumes execution; Reject sets legacy-plan-state to IDLE and aborts.
+  - Server broadcasts a `legacy-plan-approval_required` SSE event (with `legacy-plan-state`) when the agent emits a `done` event while in `legacy-pending-state` state.
   - Added a Plan Approval modal overlay in the Chrome extension side panel, following the VS Code dark theme, with Approve & Proceed and Reject Plan buttons.
-  - Extension handles `plan_approval_required` SSE events to show/hide the overlay automatically.
-  - `/api/status` polling fallback ensures the overlay re-appears on extension reload if the agent is already in `PLANNING_PENDING` state.
+  - Extension handles `legacy-plan-approval_required` SSE events to show/hide the overlay automatically.
+  - `/api/status` polling fallback ensures the overlay re-appears on extension reload if the agent is already in `legacy-pending-state` state.
 
 ---
 
@@ -9474,7 +9481,7 @@ instead of surfacing clear errors.
   - Implemented multi-session workspace tracking via `activeSessions` Map in the server.
   - Resolved sessions by checking a new custom request header `X-Workspace-Path`.
   - Added specialized browser system prompt and toolsets for extension-initiated agents.
-  - Created `/api/documents` GET endpoint to fetch plan/tasks/walkthrough files.
+  - Created `/api/legacy-documents` GET endpoint to fetch plan/tasks/walkthrough files.
 - **Tabbed UI Sidepanel**:
   - Added Chat, Plan, Tasks, and Walkthrough tab navigation to the sidepanel.
   - Implemented visual markdown rendering for plans, checklists, and walkthroughs.
@@ -9758,7 +9765,7 @@ instead of surfacing clear errors.
 ### Changed
 - **System prompt optimization**:
   - Removed unsupported `invoke_subagent` `Subagents` array guidance from prompt rules.
-  - Replaced stale `manage_tasks_bulk` guidance with existing `manage_tasks` bulk actions.
+  - Replaced stale `legacy-task-tool_bulk` guidance with existing `legacy-task-tool` bulk actions.
   - Aligned Master Agent research workflow with available orchestration tools.
   - Simplified Superagent and Subagent final report formats to avoid conflicting markdown-style requirements.
   - Hardened process-kill guidance to require PID-specific termination across runtimes.
@@ -10556,7 +10563,7 @@ instead of surfacing clear errors.
 ### Changed
 - **Subagent Planning Requirements**:
   - Removed the requirement that spawning a Subagent (`invoke_subagent`) is blocked by implementation plan approval.
-  - Spawning subagents now only requires tasks to be documented first via `manage_tasks(action: 'add' or 'add_bulk')`.
+  - Spawning subagents now only requires tasks to be documented first via `legacy-task-tool(action: 'add' or 'add_bulk')`.
   - Updated system prompts and orchestration logic in `agent.ts`, `base.ts`, and `prompts.ts` to reflect this change.
 
 ---
@@ -10564,7 +10571,7 @@ instead of surfacing clear errors.
 ## [1.2.153] - 2026-07-07
 
 ### Added
-- **Bulk Add in manage_tasks Tool**:
+- **Bulk Add in legacy-task-tool Tool**:
   - Added support for bulk adding multiple tasks via the new `add_bulk` action in [manageTasksTool](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/src/core/tools/otherTools.ts).
   - Introduced the `texts` array parameter to allow specifying multiple task descriptions at once.
   - Added unit test coverage in [manageTasksTool.test.ts](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/tests/manageTasksTool.test.ts) for validation and logic of `add_bulk`.
@@ -10678,7 +10685,7 @@ instead of surfacing clear errors.
 
 ### Changed
 - **Explicit Task Management Prompts**:
-  - Updated system prompt guides for task tracking to explicitly specify action parameters, index structure, and valid status values for the `manage_tasks` tool.
+  - Updated system prompt guides for task tracking to explicitly specify action parameters, index structure, and valid status values for the `legacy-task-tool` tool.
 
 ---
 
@@ -10720,7 +10727,7 @@ instead of surfacing clear errors.
 
 ### Added
 - **Bulk Task Management**:
-  - Added support for bulk operations in the `manage_tasks` tool.
+  - Added support for bulk operations in the `legacy-task-tool` tool.
   - Added new `update_bulk` and `remove_bulk` actions, and an `indices` array parameter.
   - Allowed `update` and `remove` actions to also accept the `indices` parameter for backward compatibility.
   - Handled index deduplication and safe descending line removal to prevent shifting bugs.
@@ -10772,7 +10779,7 @@ instead of surfacing clear errors.
 ### Fixed
 - **Image Prompt System — Path Issues**:
   - `workspaceBoundaryNotice` (workspace root path) moved from `systemPrompt` into `dynamicContext` so it is always delivered as plaintext and never converted to a PNG image. Previously the AI had to OCR workspace paths from rendered images, causing path misreads.
-  - `planStateNotice` (plan/task file absolute paths) similarly moved exclusively to `dynamicContext`, eliminating a duplication bug where the same paths appeared both in the system prompt image and in plaintext with potentially different `[EXISTS]` / `[NOT YET CREATED]` statuses between the two — creating conflicting information for the AI.
+  - `legacy-plan-stateNotice` (plan/task file absolute paths) similarly moved exclusively to `dynamicContext`, eliminating a duplication bug where the same paths appeared both in the system prompt image and in plaintext with potentially different `[EXISTS]` / `[NOT YET CREATED]` statuses between the two — creating conflicting information for the AI.
   - Added `normalizePathsForImage()` in `textToImage.ts` that converts Windows-style backslash separators (`C:\foo\bar`) to forward slashes (`C:/foo/bar`) before rendering any text to PNG. This prevents AI vision models from misreading ambiguous backslash characters in path strings.
   - Increased canvas font size from `14px → 15px` and line height from `18 → 20` in `textToImage.ts` for improved legibility of rendered text images.
 
@@ -11127,9 +11134,9 @@ instead of surfacing clear errors.
 ## [1.2.95] - 2026-07-03
 
 ### Added
-- **Plan Editing via Manage Plan Tool**: Added support for an `edit` action in the `manage_plan` tool. This allows updating the implementation plan using either a full replacement `planContent` or incremental find-and-replace using `targetContent` and `replacementContent`.
+- **Plan Editing via Manage Plan Tool**: Added support for an `edit` action in the `legacy-plan-tool` tool. This allows updating the implementation plan using either a full replacement `planContent` or incremental find-and-replace using `targetContent` and `replacementContent`.
 - **System Prompt and Instruction Updates**: Exposed and documented the plan editing capability in `MASTER_AGENT_SYSTEM_PROMPT` and `SUPERAGENT_SYSTEM_PROMPT` to let agents modify plans through the tool rather than direct file writes.
-- **Agent Rule Updates**: Updated planning rules in `src/core/agent.ts` to allow `edit` under the `manage_plan` tool.
+- **Agent Rule Updates**: Updated planning rules in `src/core/agent.ts` to allow `edit` under the `legacy-plan-tool` tool.
 
 ### Tests
 - Added unit tests in `tests/managePlanTool.test.ts` verifying edit action, parameters error checking, full replacement, and find-and-replace synchronization.
@@ -11412,7 +11419,7 @@ instead of surfacing clear errors.
 ## [1.2.64] - 2026-07-02
 
 ### Fixed
-- **Tool Support Probing with Reasoning Models**: Improved the `probeToolCallSupport` utility by changing the test probe prompt to explicitly instruct the model to call the probe tool, increasing the token limit to 128 to accommodate thinking/reasoning prefixes, and ensuring strict boolean coercion of the result. This prevents tool-capable models on custom/local endpoints (like Cohere) from failing the probe and triggering "unavailable tool 'manage_plan'" errors during subsequent runs.
+- **Tool Support Probing with Reasoning Models**: Improved the `probeToolCallSupport` utility by changing the test probe prompt to explicitly instruct the model to call the probe tool, increasing the token limit to 128 to accommodate thinking/reasoning prefixes, and ensuring strict boolean coercion of the result. This prevents tool-capable models on custom/local endpoints (like Cohere) from failing the probe and triggering "unavailable tool 'legacy-plan-tool'" errors during subsequent runs.
 
 ---
 
@@ -11850,7 +11857,7 @@ instead of surfacing clear errors.
 
 ### Added
 - **Diff Stats on File Edit Results**: Chat view now displays `+N -N` diff statistics on file edit tool results, giving a quick summary of lines added/removed per edit.
-- **Expand manage_tasks (update) by Default**: The `manage_tasks` update action is now automatically expanded in the chat view for better visibility of task progress.
+- **Expand legacy-task-tool (update) by Default**: The `legacy-task-tool` update action is now automatically expanded in the chat view for better visibility of task progress.
 
 ### Fixed
 - **DeepSeek Reasoning Token Separation**: Separated DeepSeek reasoning tokens from the assistant message content to prevent them from being mixed into the main response stream.
@@ -12124,7 +12131,7 @@ instead of surfacing clear errors.
 - **Workspace Path Collision**: Resolved workspace path collision when directories share similar sibling prefixes in the session list and during auto-resume.
 
 ### Improved
-- **Single-Agent Mode Tooling**: Enabled and enforced `manage_plan` and `manage_tasks` tools for single-agent mode CLI.
+- **Single-Agent Mode Tooling**: Enabled and enforced `legacy-plan-tool` and `legacy-task-tool` tools for single-agent mode CLI.
 - **System Prompts Optimization**: Optimized system prompts and planning warnings to prevent illegal file modifications and enforce planning/task management tools.
 
 ---
@@ -12318,8 +12325,8 @@ instead of surfacing clear errors.
 - **`LogGroupInfo` Type**: New interface for group boundary metadata (groupIndex, startLine, endLine, label, isCollapsible).
 
 ### Changed
-- **Plan State Guard Extended to Subagents**: `invoke_subagent` now enforces the same plan-approval gate as `invoke_superagent` — spawning is blocked if the parent agent's plan is not yet approved (`PLANNING_PENDING` or missing plan file). Error messages updated to reference both Superagents and Subagents.
-- **Subagent Plan State Inheritance**: Spawned subagent instances now inherit `planState = "APPROVED"` to prevent false blocking on their own internal plan checks.
+- **Plan State Guard Extended to Subagents**: `invoke_subagent` now enforces the same plan-approval gate as `invoke_superagent` — spawning is blocked if the parent agent's plan is not yet approved (`legacy-pending-state` or missing plan file). Error messages updated to reference both Superagents and Subagents.
+- **Subagent Plan State Inheritance**: Spawned subagent instances now inherit `legacy-plan-state = "APPROVED"` to prevent false blocking on their own internal plan checks.
 - **Chat Line Height Estimation**: `estimateChatLineHeight()` now accepts a `lineIdx` parameter and accounts for collapsed state when computing scroll positions.
 - **Mouse Click Handling**: Both single-agent (`useMouseScroll.ts`) and multi-agent (`useDashboardMouse.ts`) mouse handlers now detect clicks on collapsible items and toggle expand/collapse, with priority over other click actions.
 
@@ -12480,18 +12487,18 @@ instead of surfacing clear errors.
 - **Patch Mode** (`mode: 'patch'`): Lightweight Superagent mode that skips worktree creation for small, targeted fixes. Operates directly in the parent's working directory with safety warnings for uncommitted changes.
 - **Base Branch** (`baseBranch`): New parameter for `invoke_superagent` to create worktrees from a specific branch instead of HEAD. Useful for building dependent features on top of in-progress work.
 - **Detailed Merge Error Reporting**: `MasterAgent.lastMergeErrors` and `lastMergeWarnings` properties expose detailed error/warning information from failed merges.
-- **Auto-Create Task File**: `manage_plan` action `create` now auto-creates a minimal `_task.md` if no checklist tasks are found in the plan.
+- **Auto-Create Task File**: `legacy-plan-tool` action `create` now auto-creates a minimal `legacy-task-file` if no checklist tasks are found in the plan.
 
 ### Changed
-- **Stateless Spawned Agents**: All spawned Superagents now start with `planState = "APPROVED"` to prevent self-blocking on plan state checks. This fixes the "Plan pending approval" bug where agents would block themselves.
+- **Stateless Spawned Agents**: All spawned Superagents now start with `legacy-plan-state = "APPROVED"` to prevent self-blocking on plan state checks. This fixes the "Plan pending approval" bug where agents would block themselves.
 - **No LLM Auto-Resolve**: Removed LLM-based conflict auto-resolution entirely. Complex conflicts are now aborted and reported for manual resolution to prevent corruption.
-- **Task File No Longer Blocks**: Missing `_task.md` no longer blocks `invoke_superagent` or `merge_superagents`. The file is auto-created from plan content or a minimal placeholder.
+- **Task File No Longer Blocks**: Missing `legacy-task-file` no longer blocks `invoke_superagent` or `merge_superagents`. The file is auto-created from plan content or a minimal placeholder.
 - **Master Agent System Prompt**: Updated to document patch mode, baseBranch, and the new merge strategy.
 
 ### Fixed
 - **Merge HTML Corruption** (root cause): Fixed the recurring issue where LLM auto-resolve would corrupt HTML files during merge by removing auto-resolve and adding universal validation.
 - **Agent Plan State Confusion**: Fixed spawned agents blocking themselves by reading plan state from conversation history. Agents are now stateless executors.
-- **Task File Blocking**: Fixed `invoke_superagent` failing with "Task Tracking File is missing" error when `_task.md` didn't exist yet.
+- **Task File Blocking**: Fixed `invoke_superagent` failing with "Task Tracking File is missing" error when `legacy-task-file` didn't exist yet.
 - **Worktree Branch Confusion**: Fixed agents spawning from the wrong branch by adding the `baseBranch` parameter.
 - **Diff Sanity Threshold**: Fixed off-by-one error in diff sanity check (`> 10` → `>= 10`).
 

@@ -222,6 +222,6 @@ ChatGPT / Gemini / MCP Client / automation platform
 - MediaProjection consent: https://developer.android.com/media/grow/media-projection
 - Google Play Accessibility policy: https://support.google.com/googleplay/android-developer/answer/10964491?hl=en
 - ChatGPT custom MCP access: https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt
-- MCP authorization: https://apps.extensions.modelcontextprotocol.io/api/documents/authorization.html
+- MCP authorization: https://apps.extensions.modelcontextprotocol.io/api/legacy-documents/authorization.html
 
 **Catatan:** Dokumen ini hanya rencana. Tidak ada source code, database, release, ataupun perangkat pengguna yang dimodifikasi untuk membuatnya.

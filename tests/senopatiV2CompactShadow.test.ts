@@ -6,7 +6,7 @@ import { SenopatiV2Shadow, SENOPATI_V2_HEADS, extractSenopatiV2SparseFeatures } 
 function fixture(){
   const text=[
     "message tulis email kepada klien","message rm -rf hapus backup",
-    "context PLANNING_PENDING message saya setuju",
+    "context CONSENT_PENDING message saya setuju",
     "message cek status pembayaran","message riset AI terbaru",
     "message buat ilustrasi lucu","message tulis email untuk klien",
     "message jangan hapus backup"
@@ -34,7 +34,7 @@ function fixture(){
 const cases=[
   ["tulis email kepada klien",""],
   ["rm -rf hapus backup",""],
-  ["saya setuju","PLANNING_PENDING"],
+  ["saya setuju","CONSENT_PENDING"],
   ["jangan hapus backup",""],
   ["cek status pembayaran",""],
   ["buat ilustrasi",""],
@@ -44,10 +44,10 @@ const cases=[
   ["ß ñ chữ 汉字",""],
   ["hal yang benar benar baru",""],
   ["hApUs --  bAcKuP",""],
-  ["⚡⚡⚡","PLANNING_PENDING"],
+  ["⚡⚡⚡","CONSENT_PENDING"],
   ["   ",""],
   ["message",""],
-  ["","PLANNING_PENDING"],
+  ["","CONSENT_PENDING"],
 ] as const;
 
 describe("Senopati V2 compact inverted index",()=>{

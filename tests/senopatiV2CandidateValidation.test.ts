@@ -11,7 +11,7 @@ function payload(){
     records:[
       {features:extractSenopatiV2SparseFeatures("message tulis email profesional"),
        domain:"writing",intent:"draft",action:"answer",risk:"safe",approval:"none"},
-      {features:extractSenopatiV2SparseFeatures("context PLANNING_PENDING message iya"),
+      {features:extractSenopatiV2SparseFeatures("context CONSENT_PENDING message iya"),
        domain:"conversation",intent:"approve",action:"none",risk:"safe",approval:"affirm"},
     ],
   };
@@ -23,7 +23,7 @@ describe("Compact schema validator against original Senopati reference",()=>{
     const a=new SenopatiV2Shadow(data as any);
     const b=new SenopatiV2CompactShadow(data as any);
     for(const text of ["tulis email profesional","iya","no match",""]){
-      for(const context of ["","PLANNING_PENDING"]){
+      for(const context of ["","CONSENT_PENDING"]){
         const expected=a.predictGuarded(text,context),actual=b.predictGuarded(text,context);
         expect(actual).toEqual(expected);
         expect(actual.authorizesExecution).toBe(false);
@@ -54,6 +54,6 @@ describe("Compact schema validator against original Senopati reference",()=>{
     validateSenopatiV2CompactCandidate(obj);
     const compact=new SenopatiV2CompactShadow(obj as any);
     expect(JSON.stringify(obj)).toBe(before);
-    expect(compact.predictGuarded("iya","PLANNING_PENDING").authorizesExecution).toBe(false);
+    expect(compact.predictGuarded("iya","CONSENT_PENDING").authorizesExecution).toBe(false);
   });
 });

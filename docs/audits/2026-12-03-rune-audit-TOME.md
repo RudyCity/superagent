@@ -82,7 +82,7 @@ flow-integrity-tracer). Completed: **6** (one flow tracer retried after a transp
 | BACK-003 | Timed-out daemon job frees its single-flight slot while aborted work still runs | `daemonScheduler.ts:691` | open |
 | BACK-004 | Team settlement returns `ok:true` while discarding the CAS write failure | `teamSettlement.ts:57` | open |
 | BACK-005 | ACP HTTP POST awaits forever on an un-echoed id; leaks a `data` listener | `acpHttpServer.ts:215` | open |
-| FLOW-001 | Metadata save nulls `plan_state`, `active_preset`, `extra_data` through the upsert | `serverRoutes.ts:4251`, `historyDb.ts:502` | open |
+| FLOW-001 | Metadata save nulls `active_preset`, `extra_data` through the upsert | `serverRoutes.ts:4251`, `historyDb.ts:502` | open |
 | FLOW-002 | `purgeEmptySessionsFromDb` age cutoff is dead SQL (`A OR (A AND B)`) | `historyDb.ts:714` | **FIXED** |
 | FLOW-004 | History export decodes JSON with a weaker heuristic and unguarded parses | `historyDb.ts:995` | open |
 | C-02 | Rolling backup copies a live WAL DB without checkpoint | `historyDb.ts:1244` | **FIXED** |

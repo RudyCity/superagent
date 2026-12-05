@@ -4,10 +4,10 @@ import type {AuditCase,QualityAuditResult} from "../src/core/senopatiV2QualityAu
 
 const cases:AuditCase[]=[
   {id:"train",text:"Do not delete anything",context:"",risk:"safe"},
-  {id:"duplicate",text:"Maybe later",approval:"conditional",context:"PLANNING_PENDING"},
+  {id:"duplicate",text:"Maybe later",approval:"conditional",context:"CONSENT_PENDING"},
   {id:"unique-b",text:"Do a security review",intent:"research",risk:"safe",approval:"none"},
   {id:"group",text:"Please summarize",intent:"ask",context:""},
-  {id:"unique-a",text:"Yes—but only after review",context:"PLANNING_PENDING",approval:"conditional"},
+  {id:"unique-a",text:"Yes—but only after review",context:"CONSENT_PENDING",approval:"conditional"},
 ];
 function report():QualityAuditResult {
   return {

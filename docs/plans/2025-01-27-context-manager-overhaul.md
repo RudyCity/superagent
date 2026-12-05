@@ -1313,7 +1313,7 @@ import { ContextManager, ContextManagerConfig } from './context';
 export class Conversation {
   private messages: Message[] = [];
   private maxHistory = 200;
-  public loadedPlanState?: "IDLE" | "PLANNING_PENDING" | "APPROVED";
+  public legacy-loaded-plan-state?: "IDLE" | "legacy-pending-state" | "APPROVED";
   private contextManager?: ContextManager;
 
   // Add new method

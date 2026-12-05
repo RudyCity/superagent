@@ -87,7 +87,7 @@ describe("Agent Selfdev lifecycle integration", () => {
     await waitForDistillationToObserveSmallEventWindow();
   });
 
-  it("records an incomplete task honestly, leaves its checklist unchecked, and skips distillation", async () => {
+  it("records an incomplete task honestly and skips distillation", async () => {
     const workspace = path.join(tempHome, `workspace-incomplete-${randomUUID()}`);
     const sessionId = `session-incomplete-${randomUUID()}`;
     const agent = makeAgent(workspace, sessionId);
@@ -99,7 +99,6 @@ describe("Agent Selfdev lifecycle integration", () => {
     const events = await waitForWorkspaceEvents(workspace, 2);
 
     expect(events.map(event => event.kind)).toEqual(["task_started", "task_incomplete"]);
-    expect(fs.readFileSync(agent.getTaskFilePath(), "utf-8")).toContain("- [ ] incomplete lifecycle test");
     await new Promise(resolve => setTimeout(resolve, 30));
     expect(distillSpy).not.toHaveBeenCalled();
   });

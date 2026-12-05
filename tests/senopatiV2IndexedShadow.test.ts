@@ -5,7 +5,7 @@ import { SenopatiV2Shadow, SENOPATI_V2_HEADS, extractSenopatiV2SparseFeatures } 
 function fixture(){
   const texts=[
     "message tulis email untuk rekan", "message perbaiki API backend NestJS",
-    "message apa itu fotosintesis", "context PLANNING_PENDING message saya setuju",
+    "message apa itu fotosintesis", "context CONSENT_PENDING message saya setuju",
     "message rm -rf hapus data", "message Tolong riset harga terbaru",
     "message buat poster seminar", "message setel pengingat besok",
     "message selamat pagi","message open google and browse",
@@ -35,13 +35,13 @@ function fixture(){
 }
 const queries=[
  ["tulis email untuk rekan",""],["perbaiki API backend NestJS",""],
- ["jelaskan fotosintesis",""],["saya setuju","PLANNING_PENDING"],
+ ["jelaskan fotosintesis",""],["saya setuju","CONSENT_PENDING"],
  ["rm -rf hapus data",""],["buat poster seminar",""],
  ["setel pengingat besok",""],["some completely unknown words!!!!!",""],
  ["",""],["???!!!",""],["message context",""],["hello there",""],
  ["tUlIs, EMAIL???",""],["  pesan   berulang   ",""],
- ["aproval","PLANNING_PENDING"],["hapus folder",""],
- ["👋✨ ß ñ sáng",""],["hello","PLANNING_PENDING"],["i need an agent to code",""],
+ ["aproval","CONSENT_PENDING"],["hapus folder",""],
+ ["👋✨ ß ñ sáng",""],["hello","CONSENT_PENDING"],["i need an agent to code",""],
 ] as const;
 
 describe("Senopati V2 indexed shadow",()=>{

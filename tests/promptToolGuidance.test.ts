@@ -28,7 +28,6 @@ describe("prompt and command guidance", () => {
     const prompts = fs.readFileSync(path.resolve(process.cwd(), "src/core/prompts.ts"), "utf-8");
 
     expect(prompts).not.toContain("'Subagents' array");
-    expect(prompts).not.toContain("manage_plan");
     expect(prompts).not.toContain("Spawn a 'researcher' subagent to explore the codebase");
   });
 

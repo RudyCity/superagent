@@ -44,7 +44,7 @@ Membuat Superagent aman dipakai dari MCP untuk beberapa project sekaligus. Ada t
 |---|---|---|---|
 | T1 | run_task, invoke, dan spawn_subagent dari MCP tidak mengirim workspace target. callServerApi hanya mengirim body, tanpa header x-workspace-path dan tanpa sessionId. | src/core/mcp/tools/processTools.ts (40-107); executionTools.ts (14, 24-33) | Tinggi |
 | T2 | Tanpa header, server memilih session CLI pertama atau lastActiveWorkspace. Invoke HTTP membuat worktree di workspace hasil resolusi itu. | src/server.ts resolveSession (180-217), resolveWorkspacePath (239-257); src/serverRoutes.ts /api/superagents/invoke (1082-1104) | Tinggi |
-| T3 | Gerbang plan di invoke bergantung pada agentLocalStorage. Route HTTP tidak punya store itu, sehingga pengecekan planState terlewat. | src/core/tools/superagentTools.ts (377-396) | Sedang, perlu diuji |
+| T3 | Gerbang plan di invoke bergantung pada agentLocalStorage. Route HTTP tidak punya store itu, sehingga pengecekan legacy-plan-state terlewat. | src/core/tools/superagentTools.ts (377-396) | Sedang, perlu diuji |
 | T4 | /api/abort tanpa session menghentikan semua session dan menandai semua superagent sebagai terminated, lintas project. | src/serverRoutes.ts (949-974) | Tinggi |
 | T5 | workspaceMode (local/ssh) diubah secara global di setiap request. Request paralel dari workspace berbeda bisa saling menimpa. | src/server.ts (751-774) | Tinggi |
 | T6 | process.cwd() dan process.chdir() masih dipakai di jalur MCP. | workspaceTools.ts (45); executionTools.ts (105, 156); src/core/workspaceIsolation.ts (47, 57, 65) | Tinggi |

@@ -4,11 +4,11 @@
  * Integration tests for src/server.ts covering:
  *   POST /api/browser/update-instance, POST /api/browser/result,
  *   GET|POST|DELETE /api/browser/macros, POST /api/abort,
- *   GET /api/tasks, GET /api/instances, GET /api/workspace/files,
+ *   GET /api/instances, GET /api/workspace/files,
  *   POST /api/workspace/file/read, POST /api/workspace/file/open,
  *   GET /api/git/changes, GET /api/background-tasks,
  *   POST /api/background-tasks/kill, GET|POST /api/config,
- *   POST /api/switch-workspace, GET /api/documents,
+ *   POST /api/switch-workspace,
  *   GET /api/workspaces (after sessions), GET /api/events (SSE),
  *   404 fallthrough
  *

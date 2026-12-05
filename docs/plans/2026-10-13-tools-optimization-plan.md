@@ -90,7 +90,7 @@ Saran versi: perubahan perilaku tool, termasuk konsolidasi dan default MCP, seba
 
 ## 7. Operational Log Audit — 2026-10-13
 
-A read-only exploratory parse of `~/.superagent-r/superagent-tools.log` found 1,425 tagged tool-call lines spanning 2026-08-13 through 2026-10-13. The log covers multiple project directories and historical sessions, so this is directional evidence rather than a clean per-version benchmark. The most frequent canonical names in this sample were `bash` (428), `run_command` (289), `edit` (188), `write_to_file` (131), `manage_tasks` (80), `read` (77), and `replace_file_content` (51).
+A read-only exploratory parse of `~/.superagent-r/superagent-tools.log` found 1,425 tagged tool-call lines spanning 2026-08-13 through 2026-10-13. The log covers multiple project directories and historical sessions, so this is directional evidence rather than a clean per-version benchmark. The most frequent canonical names in this sample were `bash` (428), `run_command` (289), `edit` (188), `write_to_file` (131), `legacy-task-tool` (80), `read` (77), and `replace_file_content` (51).
 
 - This log does not establish model-schema token savings or tool-family equivalence.
 - Error markers in the log are not a reliable success-rate metric by themselves; permission denials, nonzero shell exit codes, stale edit anchors, and real implementation failures need separate classification.

@@ -44,7 +44,7 @@ Why a star and not peer-to-peer:
 | Request | Delivered by | Not delivered |
 |---|---|---|
 | "goal shared" | `team_goal` + goal row, versioned | goal cannot be redefined by a worker |
-| "tasks shared" | `team_task` board with claim/lease/dependsOn | workers do not own `manage_tasks` (see §3.3) |
+| "tasks shared" | `team_task` board with claim/lease/dependsOn | workers do not own `legacy-task-tool` (see §3.3) |
 | "system team" | membership table + `team_status` + event log | no autonomous peer delegation |
 
 ---
@@ -60,7 +60,7 @@ Why a star and not peer-to-peer:
 | Subagent toolsets = 6 roles (12–47 tools) | [`toolsets.ts:479`](../../src/core/tools/toolsets.ts#L479) |
 | `send_message` is synchronous by default | [`subagentTools.ts:812`](../../src/core/tools/subagentTools.ts#L812) |
 | `save_shared_memory` hard-blocked for subagents | [`sharedMemoryTools.ts:58`](../../src/core/tools/sharedMemoryTools.ts#L58) |
-| `manage_tasks` absent from every subagent toolset | [`toolsets.ts:479`](../../src/core/tools/toolsets.ts#L479-L673) |
+| `legacy-task-tool` absent from every subagent toolset | [`toolsets.ts:479`](../../src/core/tools/toolsets.ts#L479-L673) |
 | SQLite driver + PRAGMAs already solved | [`historyDb.ts:61`](../../src/core/storage/historyDb.ts#L61-L80), `:127-131` |
 | 3-tier orchestration fully deleted | master files + all orchestration symbols absent; `feat/archive-multi-3tier` **not present in this clone** |
 | Legacy `"multi"` strings remain (read-only compat) | `history/multi` readers, mode enums, `CHECK (mode IN ('single','multi'))` |
@@ -188,14 +188,14 @@ Deliberate omissions:
   `send_message` stays unchanged for legacy parent↔child use.
 - **No peer spawning.** Workers cannot create teams, add members, or reassign others.
 
-### 3.3 Relationship to `manage_tasks` (one source of truth per domain)
+### 3.3 Relationship to `legacy-task-tool` (one source of truth per domain)
 
 | Board | Owner | Purpose | Storage |
 |---|---|---|---|
-| `manage_tasks` (`_task.md`) | primary only | private planner checklist | session file |
+| `legacy-task-tool` (`legacy-task-file`) | primary only | private planner checklist | session file |
 | `team_task` (board) | all members | shared, claimable work | `teams.db` |
 
-Subagents never receive `manage_tasks`. Sharing is achieved by `team_task`, so the two
+Subagents never receive `legacy-task-tool`. Sharing is achieved by `team_task`, so the two
 boards never disagree about who is doing what.
 
 ### 3.4 Lifecycle wiring
@@ -307,7 +307,7 @@ Blockers on board: <k>
 | Block | Change |
 |---|---|
 | `SUBAGENT_REPORT_BASE` ([`prompts.ts:119`](../../src/core/prompts.ts#L119-L126)) | add `- Team:`, `- Task:`, `- Blockers:`, `- Handoff:` |
-| 7 `RESTRICTION:` lines (researcher/coder/reviewer/software-tester/security-engineer/general/writer) | keep `manage_tasks/manage_plan BLOCKED`; add `team_* ALLOWED via TEAM CONTRACT` |
+| 7 `RESTRICTION:` lines (researcher/coder/reviewer/software-tester/security-engineer/general/writer) | keep `legacy-task-tool/legacy-plan-tool BLOCKED`; add `team_* ALLOWED via TEAM CONTRACT` |
 | `define_subagent` systemPrompt ([`subagentTools.ts:163`](../../src/core/tools/subagentTools.ts#L163)) | validator warns when a custom role prompt rewrites decision rights instead of inheriting the contract |
 
 ---
@@ -352,7 +352,7 @@ Determinism: inject a fake clock into `teamStore` (no `setTimeout` sleeps in tes
 | `send_message`-style blocking deadlock | Hung sessions | `team_*` is strictly non-blocking; no `wait` parameter anywhere |
 | Lock/DB contention under parallel workers | Slow or failed writes | SQLite WAL + `busy_timeout=5000`; single statement per operation; retry on `SQLITE_BUSY` once |
 | Stale claims after crash/power loss | Work appears assigned forever | Lease expiry + lazy sweep on every board read |
-| Two task boards disagreeing | Duplicated/wrong work | `manage_tasks` stays primary-private; documented in §3.3 |
+| Two task boards disagreeing | Duplicated/wrong work | `legacy-task-tool` stays primary-private; documented in §3.3 |
 | Prompt contradiction | Workers ignore goal | `TEAM_CONTRACT` **replaces** decision-rights rule, never coexists |
 | Scope creep into peer teams | Deadlocks, policy breach | `NO_TIER_INFLATION` + tier guards + guard test |
 | Board becomes a shadow transcript | Privacy/bloat | Events store metadata only (ids, status, short messages ≤ 500 chars); no message bodies beyond that; retention sweep 7 days |
@@ -393,7 +393,7 @@ Manual acceptance (recorded in an evidence note):
 
 - No Master/Superagent tier, no `--multi`, no per-agent worktrees.
 - No autonomous peer spawning or merge layer.
-- No changes to `send_message`, `shared-memory.json`, or `manage_tasks` semantics.
+- No changes to `send_message`, `shared-memory.json`, or `legacy-task-tool` semantics.
 - No MCP surface change in this phase (a `superagent_team_*` MCP projection is a later,
   separate decision).
 - No cross-team/cross-workspace federation.

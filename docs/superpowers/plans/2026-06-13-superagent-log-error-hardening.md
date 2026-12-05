@@ -22,13 +22,13 @@
   - Make `run_command` report non-zero exit codes like `bash` already does.
 - Create `tests/toolErrorStatus.test.ts`
   - Verify missing file reads, invalid grep regexes, and non-zero commands are `isError`.
-- Create `src/core/taskChecklist.ts`
+- Create `src/core/legacy-task-checklist.ts`
   - Centralize task checklist parsing and missing-file handling.
 - Modify `src/app.tsx`
   - Replace duplicate checklist parsing and stop logging task-file `ENOENT` as repeated `[ERROR]`.
 - Modify `src/components/multi-agent-dashboard.tsx`
   - Apply the same checklist handling in the multi-agent dashboard.
-- Create `tests/taskChecklist.test.ts`
+- Create `tests/legacy-task-checklist.test.ts`
   - Verify checklist parsing and missing-file handling.
 - Modify `src/core/agent.ts`
   - Block Superagent spawn/merge when plan is approved but task tracking file is missing.
@@ -304,21 +304,21 @@ Expected: PASS.
 ### Task 3: Checklist Parser and No-Spam Polling
 
 **Files:**
-- Create: `src/core/taskChecklist.ts`
-- Create: `tests/taskChecklist.test.ts`
+- Create: `src/core/legacy-task-checklist.ts`
+- Create: `tests/legacy-task-checklist.test.ts`
 - Modify: `src/app.tsx`
 - Modify: `src/components/multi-agent-dashboard.tsx`
 
 - [ ] **Step 1: Write checklist helper tests**
 
-Create `tests/taskChecklist.test.ts`:
+Create `tests/legacy-task-checklist.test.ts`:
 
 ```ts
 import { describe, expect, it } from "vitest";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { parseChecklistTasks, readChecklistTasks } from "../src/core/taskChecklist.js";
+import { parseChecklistTasks, readChecklistTasks } from "../src/core/legacy-task-checklist.js";
 
 describe("task checklist helpers", () => {
   it("parses checked, active, and pending task lines", () => {
@@ -369,14 +369,14 @@ describe("task checklist helpers", () => {
 Run:
 
 ```bash
-clov npm test -- tests/taskChecklist.test.ts
+clov npm test -- tests/legacy-task-checklist.test.ts
 ```
 
-Expected before implementation: FAIL because `src/core/taskChecklist.ts` does not exist.
+Expected before implementation: FAIL because `src/core/legacy-task-checklist.ts` does not exist.
 
 - [ ] **Step 3: Create checklist helper**
 
-Create `src/core/taskChecklist.ts`:
+Create `src/core/legacy-task-checklist.ts`:
 
 ```ts
 import fs from "fs/promises";
@@ -428,14 +428,14 @@ export async function readChecklistTasks(taskPath: string): Promise<ReadChecklis
 Import the helper:
 
 ```ts
-import { readChecklistTasks } from "./core/taskChecklist.js";
+import { readChecklistTasks } from "./core/legacy-task-checklist.js";
 ```
 
 Replace the body of the checklist `check` function with:
 
 ```ts
 const check = async () => {
-  const taskPath = agentRef.current ? agentRef.current.getTaskFilePath() : null;
+  const taskPath = agentRef.current ? agentRef.current.legacy-path-getter() : null;
   if (!taskPath) return;
   try {
     const result = await readChecklistTasks(taskPath);
@@ -457,14 +457,14 @@ const check = async () => {
 Import the helper:
 
 ```ts
-import { readChecklistTasks } from "../core/taskChecklist.js";
+import { readChecklistTasks } from "../core/legacy-task-checklist.js";
 ```
 
 Replace the body of the dashboard checklist `check` function with:
 
 ```ts
 const check = async () => {
-  const taskPath = agent ? agent.getTaskFilePath() : null;
+  const taskPath = agent ? agent.legacy-path-getter() : null;
   if (!taskPath) return;
   try {
     const result = await readChecklistTasks(taskPath);
@@ -486,7 +486,7 @@ const check = async () => {
 Run:
 
 ```bash
-clov npm test -- tests/taskChecklist.test.ts
+clov npm test -- tests/legacy-task-checklist.test.ts
 ```
 
 Expected: PASS.
@@ -510,11 +510,11 @@ it("should block Superagent execution when the task tracking file is missing", a
   const onQuestion = vi.fn();
   const agent = new Agent(onEvent, onPermission, onQuestion);
   agent.tier = "master";
-  agent.planState = "APPROVED";
+  agent.legacy-plan-state = "APPROVED";
   agent.getCurrentHistoryFilePath();
 
   vi.spyOn(fs, "existsSync").mockImplementation((filePath) => {
-    return String(filePath).endsWith("_implementation_plan.md");
+    return String(filePath).endsWith("legacy-plan-file");
   });
 
   let callCount = 0;
@@ -593,14 +593,14 @@ Run:
 clov npm test -- tests/masterAgentWorkflow.test.ts
 ```
 
-Expected before implementation: FAIL because `invoke_superagent` is not blocked by missing `_task.md`.
+Expected before implementation: FAIL because `invoke_superagent` is not blocked by missing `legacy-task-file`.
 
 - [ ] **Step 3: Add the guard in `src/core/agent.ts`**
 
-Inside the `if (tc.name === "invoke_superagent" || tc.name === "merge_superagents")` block, after the existing `planState !== "APPROVED"` check and before execution reaches `executeToolCall`, add:
+Inside the `if (tc.name === "invoke_superagent" || tc.name === "merge_superagents")` block, after the existing `legacy-plan-state !== "APPROVED"` check and before execution reaches `executeToolCall`, add:
 
 ```ts
-const taskFilePath = this.getTaskFilePath();
+const taskFilePath = this.legacy-path-getter();
 if (!fs.existsSync(taskFilePath)) {
   const blocked: ToolResult = {
     toolCallId: tc.id,

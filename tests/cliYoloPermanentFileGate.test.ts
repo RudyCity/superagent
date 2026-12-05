@@ -29,9 +29,6 @@ describe("Superagent CLI YOLO bypasses desktop Access Manager / permanent file p
       allowSessionDangerous: false,
       isSimpleTask: false,
       simpleTaskApproved: false,
-      getPlanFilePath: vi.fn(() => path.join(isolated, "plan.md")),
-      getTaskFilePath: vi.fn(() => path.join(isolated, "task.md")),
-      getWalkthroughFilePath: vi.fn(() => path.join(isolated, "walkthrough.md")),
       emitViolation: vi.fn(),
     } as any;
   }
