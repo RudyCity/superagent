@@ -1,12 +1,10 @@
 /**
- * planSkillsMcpTools.ts — Plan management, checklist synchronization, skill engine, and surgical file mutation tools for MCP.
+ * planSkillsMcpTools.ts — Skill engine and surgical file mutation tools for MCP.
  */
 
 import path from "path";
 import { McpToolResult } from "../types.js";
 import {
-  managePlanTool,
-  manageTasksTool,
   getSkillsTool,
   useSkillTool,
 } from "../../tools/otherTools.js";
@@ -30,30 +28,6 @@ function toResult(res: unknown): McpToolResult {
     content: [{ type: "text", text }],
     ...(isError ? { isError: true } : {}),
   };
-}
-
-export async function handleManagePlan(args: any): Promise<McpToolResult> {
-  try {
-    const res = await managePlanTool.execute(args || {}, getMcpWorkspacePath());
-    return toResult(res);
-  } catch (err: any) {
-    return {
-      content: [{ type: "text", text: `manage_plan error: ${err?.message || String(err)}` }],
-      isError: true,
-    };
-  }
-}
-
-export async function handleManageTasks(args: any): Promise<McpToolResult> {
-  try {
-    const res = await manageTasksTool.execute(args || {}, getMcpWorkspacePath());
-    return toResult(res);
-  } catch (err: any) {
-    return {
-      content: [{ type: "text", text: `manage_tasks error: ${err?.message || String(err)}` }],
-      isError: true,
-    };
-  }
 }
 
 export async function handleGetSkills(args: any): Promise<McpToolResult> {
@@ -185,8 +159,6 @@ export async function handleApplyPatch(args: any): Promise<McpToolResult> {
 }
 
 export const PLAN_SKILLS_MCP_TOOL_CLASSIFICATIONS: Record<string, "safe" | "dangerous"> = {
-  superagent_manage_plan: "dangerous",
-  superagent_manage_tasks: "dangerous",
   superagent_get_skills: "safe",
   superagent_use_skill: "safe",
   superagent_synthesize_skill: "dangerous",
@@ -195,52 +167,6 @@ export const PLAN_SKILLS_MCP_TOOL_CLASSIFICATIONS: Record<string, "safe" | "dang
 };
 
 export const PLAN_SKILLS_MCP_TOOL_DEFS = [
-  {
-    name: "superagent_manage_plan",
-    description:
-      "Create, edit, sync, or retrieve the implementation plan (_implementation_plan.md) and automatically connect and synchronize it with the task checklist (_task.md).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: ["create", "edit", "sync", "get"],
-          description: "Action to perform: 'create' (create plan & sync tasks), 'edit' (modify plan), 'sync' (sync plan to task.md), 'get' (retrieve plan and task status).",
-        },
-        planContent: { type: "string", description: "Markdown content of implementation plan." },
-        targetContent: { type: "string", description: "Exact text in existing plan to replace (for 'edit')." },
-        replacementContent: { type: "string", description: "Replacement text (for 'edit')." },
-        sessionId: { type: "string", description: "Optional session ID for multi-agent mode." },
-        workspace: { type: "string", description: "Optional workspace path within an enabled registered project." },
-        projectId: { type: "string", description: "Stable ID of a registered project." },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "superagent_manage_tasks",
-    description:
-      "Manage tasks in the active task list (_task.md). Actions: 'list', 'add', 'add_bulk', 'update', 'remove', 'update_bulk', 'remove_bulk'.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: ["list", "add", "add_bulk", "update", "remove", "update_bulk", "remove_bulk"],
-          description: "Action to perform on task list.",
-        },
-        text: { type: "string", description: "Task description for 'add'." },
-        texts: { type: "array", items: { type: "string" }, description: "Task descriptions for 'add_bulk'." },
-        index: { type: "number", description: "1-based task index for 'update' or 'remove'." },
-        indices: { type: "array", items: { type: "number" }, description: "1-based task indices for bulk updates/removals." },
-        status: { type: "string", enum: [" ", "/", "x"], description: "New task status: ' ' (pending), '/' (in progress), 'x' (completed)." },
-        sessionId: { type: "string", description: "Optional session ID for multi-agent mode." },
-        workspace: { type: "string", description: "Optional workspace path within an enabled registered project." },
-        projectId: { type: "string", description: "Stable ID of a registered project." },
-      },
-      required: ["action"],
-    },
-  },
   {
     name: "superagent_get_skills",
     description:
@@ -331,10 +257,6 @@ export const PLAN_SKILLS_MCP_TOOL_DEFS = [
 
 export async function dispatchPlanSkillsMcpTool(name: string, args: any): Promise<McpToolResult | null> {
   switch (name) {
-    case "superagent_manage_plan":
-      return await handleManagePlan(args);
-    case "superagent_manage_tasks":
-      return await handleManageTasks(args);
     case "superagent_get_skills":
       return await handleGetSkills(args);
     case "superagent_use_skill":

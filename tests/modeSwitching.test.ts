@@ -55,13 +55,6 @@ describe("Operational Mode Switching Feature", () => {
       expect(mockAgent.currentClassification?.category).toBe("question");
     });
 
-    it("should clear empty PLANNING_PENDING state when switching to implement", () => {
-      mockAgent.planState = "PLANNING_PENDING";
-      vi.spyOn(mockAgent, "hasRealPlanContent").mockReturnValue(false);
-
-      mockAgent.setMode("implement", "Bypassing empty pending state");
-      expect(mockAgent.planState).toBe("IDLE");
-    });
   });
 
   describe("switchModeTool", () => {
@@ -139,15 +132,6 @@ describe("Operational Mode Switching Feature", () => {
       expect(mockAgent.activeModeOverride).toBe("debug");
     });
 
-    it("does not treat generic editing permission as approval of a pending plan", async () => {
-      mockAgent.planState = "PLANNING_PENDING";
-      vi.spyOn(mockAgent, "hasRealPlanContent").mockReturnValue(true);
-
-      await RequestProcessor.processRequest(mockAgent, "aku izinkan untuk edit");
-      expect(mockAgent.planState).toBe("PLANNING_PENDING");
-      expect(mockAgent.simpleTaskApproved).not.toBe(true);
-      // This utterance does not match the explicit plan-approval grammar.
-    });
   });
 
   describe("Slash Command /mode", () => {

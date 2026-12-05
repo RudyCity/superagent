@@ -290,8 +290,6 @@ export function isPollingOrStatusCall(name: string, args: any): boolean {
     case "inspect_background_log":
     case "view_background_processes":
       return true;
-    case "manage_tasks":
-      return args?.action === "list";
     case "manage_task": {
       const action = args?.action;
       return action === "status" || action === "list";

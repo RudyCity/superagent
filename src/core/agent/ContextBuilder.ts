@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { type CoreMessage } from "ai";
 import { getSettings, getContextWindowLimit, getModelConnectionDetailsForTier, loadAgentSkills, getConfig } from "../config.js";
-import { getCurrentSkillQuery, getModeGuidance, getToolDiscoveryGuidance, getExecutionGuidance, shouldIncludePlanningContext } from "./SystemPromptPolicy.js";
+import { getCurrentSkillQuery, getModeGuidance, getToolDiscoveryGuidance, getExecutionGuidance } from "./SystemPromptPolicy.js";
 // NOTE: `backgroundTasks` and `isTaskInWorkspace` are imported
 // DYNAMICALLY inside `buildContext` to break the circular dependency cycle:
 //   tools/index.ts → subagentTools.ts → agent.ts → ContextBuilder.ts → tools.js
@@ -143,7 +143,7 @@ export class ContextBuilder {
     if (agent.currentClassification) {
       try {
         const isUnlockedMode = agent.activeModeOverride === "implement" || agent.activeModeOverride === "debug";
-        const shouldBypassFilter = isUnlockedMode || agent.planState !== "IDLE" || agent.tier === "subagent";
+        const shouldBypassFilter = isUnlockedMode || agent.tier === "subagent";
         if (!shouldBypassFilter) {
           const { getToolsetForCategory } = await import("../requestClassifier.js");
           const filteredTools = getToolsetForCategory(agent.currentClassification.category, toolsToUse);
@@ -166,32 +166,6 @@ export class ContextBuilder {
           }
         }
       } catch {}
-    }
-
-    const fileStatus = (filePath: string): string =>
-      fs.existsSync(filePath) ? "[EXISTS]" : "[NOT YET CREATED]";
-
-    let planStateNotice = "";
-    if (agent.tier === "single") {
-      const planPath = agent.getPlanFilePath();
-      const taskPath = agent.getTaskFilePath();
-      const taskHistoryPath = agent.getTaskHistoryFilePath();
-      const walkthroughPath = agent.getWalkthroughFilePath();
-      const planToolRule = `- PLAN_MANAGEMENT: Use manage_plan (create|edit|sync) for Implementation Plan; manage_tasks for checklist. ALWAYS mark active tasks in-progress ('/') and completed ('x') via manage_tasks(action:'update') in real-time as work proceeds.`;
-      planStateNotice = `\n\n# PLANNING & VERIFICATION FILES\n- Plan: ${planPath} ${fileStatus(planPath)}\n- Tasks: ${taskPath} ${fileStatus(taskPath)}\n- History: ${taskHistoryPath} ${fileStatus(taskHistoryPath)}\n- Walkthrough: ${walkthroughPath} ${fileStatus(walkthroughPath)}\n\n# RULES\n${planToolRule}\n- Direct file write edits to Plan/Task files BLOCKED.\n- Walkthrough: use write_to_file.\n- Always use absolute paths.`;
-    }
-
-    let planStateAddendum = "";
-    if (agent.planState === "PLANNING_PENDING") {
-      planStateAddendum = `\n\n# PLAN STATE: PENDING_APPROVAL\nPlan written to '${agent.getPlanFilePath()}'. Status: READ-ONLY.\n- Code/file modifications BLOCKED.\n- Mutating terminal commands BLOCKED.\n- Explain proposed plan and await user approval.`;
-    } else if (agent.planState === "APPROVED" && typeof (agent as any).hasRealPlanContent === "function" && (agent as any).hasRealPlanContent()) {
-      planStateAddendum = `\n\n# PLAN STATE: APPROVED\nPlan APPROVED by user. File modification and command execution AUTHORIZED.`;
-    }
-
-    let followUpTaskAddendum = "";
-    if ((agent as any).tasksJustArchived) {
-      followUpTaskAddendum = `\n\n# TASK RESET: ${(agent as any).archivedTaskCount} tasks archived. Use 'manage_tasks' (add/add_bulk) or 'manage_plan' (create) for new tasks.`;
-      (agent as any).tasksJustArchived = false;
     }
 
     const workspacePath = agent.workingDirectory || process.cwd();
@@ -495,8 +469,6 @@ export class ContextBuilder {
           status: inst.status,
         }));
         const wsBlock = buildWorkspaceStateBlock({
-          taskFilePath: agent.getTaskFilePath(),
-          planFilePath: agent.getPlanFilePath(),
           cwd: agent.workingDirectory,
           tier: agent.tier,
           subagentSummary,
@@ -505,35 +477,23 @@ export class ContextBuilder {
       } catch {}
     }
 
-    let classifierSkipPlan = false;
     let classifierPromptAddendum = "";
     if (agent.currentClassification) {
       try {
-        const { shouldSkipPlanInjection, getClassificationPromptAddendum, getCategoryPromptAddendum } = await import("../requestClassifier.js");
+        const { getClassificationPromptAddendum, getCategoryPromptAddendum } = await import("../requestClassifier.js");
         const category = agent.currentClassification.category;
-        const isDestructive = !!agent.currentClassification.isDestructive;
-        const shouldBypassFilter = agent.planState !== "IDLE" || agent.tier === "subagent";
-        // Never skip plan injection if destructive safety guardrail is active
-        classifierSkipPlan = !isDestructive && shouldSkipPlanInjection(category) && !shouldBypassFilter;
         classifierPromptAddendum = typeof getClassificationPromptAddendum === "function"
           ? getClassificationPromptAddendum(agent.currentClassification)
           : getCategoryPromptAddendum(category);
       } catch {}
     }
 
-    const hasPlanningContext = shouldIncludePlanningContext(category, agent.planState, !!agent.currentClassification?.isDestructive, isGoalMode);
-    const effectivePlanStateNotice = classifierSkipPlan || !hasPlanningContext ? "" : planStateNotice;
-    const effectivePlanStateAddendum = classifierSkipPlan || !hasPlanningContext ? "" : planStateAddendum;
-
     const budgetedDynamicContext = buildBudgetedPromptContext([
       { id: "workspace-boundary", content: workspaceBoundaryNotice, maxTokens: 250 },
-      { id: "plan-state", content: effectivePlanStateAddendum, maxTokens: 900 },
-      { id: "plan-files", content: effectivePlanStateNotice, maxTokens: 500 },
       { id: "workspace-state", content: workspaceStateText, maxTokens: 500 },
       { id: "classifier", content: `${stepNotice}${classifierPromptAddendum}`, maxTokens: 250 },
       { id: "scratchpad", content: scratchpadText ? `SCRATCHPAD:\n${scratchpadText}` : "", maxTokens: 300 },
       { id: "brain-artifact-resume", content: brainResumeNotice, maxTokens: 230 },
-      { id: "task-reset", content: followUpTaskAddendum, maxTokens: 100 },
     ], Math.max(0, dynamicContextBudget - 20));
     const dynamicContext = budgetedDynamicContext.text
       ? `

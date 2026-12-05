@@ -13,7 +13,8 @@ export function normalizeSenopatiV2(text: string): string {
   return text.toLowerCase().replace(/[,\.!]/g, " ").trim().replace(/\s+/g, " ");
 }
 export function inferSenopatiV2Approval(text: string, context: string): SenopatiV2ShadowLabels["approval"] {
-  if (context !== "PLANNING_PENDING") return "none";
+  // Approval labels only apply while a consent prompt is pending.
+  if (context !== "CONSENT_PENDING") return "none";
   const s = normalizeSenopatiV2(text);
   const words = s.split(" ");
   const denial = words.some(t => DENY.has(t));

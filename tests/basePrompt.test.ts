@@ -23,7 +23,7 @@ describe("base system prompt", () => {
     const prompt = getSystemPrompt();
     expect(prompt).toContain("PROJECT_COMPLETION_SUMMARY");
     expect(prompt).toContain("Outcome & goal");
-    expect(prompt).toContain("4. CONCLUSION: project completion conclusion");
+    expect(prompt).toContain("3. CONCLUSION: project completion conclusion");
   });
 });
 

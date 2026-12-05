@@ -1118,7 +1118,6 @@ export class MuseWatcher {
         if (histPath) {
           await this.options.agent.getHistory().saveToFile(
             histPath,
-            this.options.agent.planState,
             this.options.agent.workingDirectory
           );
         }

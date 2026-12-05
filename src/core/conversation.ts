@@ -1,4 +1,4 @@
-import fs from "fs/promises";
+﻿import fs from "fs/promises";
 import fsSync from "fs";
 import path from "path";
 import {
@@ -70,7 +70,6 @@ export interface ToolResult {
 export class Conversation {
   private messages: Message[] = [];
   private maxHistory = 200;
-  public loadedPlanState?: "IDLE" | "PLANNING_PENDING" | "APPROVED";
   private contextManager: ContextManager | null = null;
   private contextConfig: ContextManagerConfig | null = null;
   private compactLocked = false;
@@ -139,10 +138,10 @@ export class Conversation {
 
   /**
    * Save session to SQLite (single source of truth).
-   * NOTE: JSON file is NOT used for data storage. filePath is only used as session key/identifier
-   * and for deriving plan/task/walkthrough file paths. SQLite is the sole transcript storage.
+   * NOTE: JSON file is NOT used for data storage. filePath is only used as session key/identifier.
+   * SQLite is the sole transcript storage.
    */
-  async saveToFile(filePath: string, planState?: "IDLE" | "PLANNING_PENDING" | "APPROVED", workingDirectory?: string): Promise<void> {
+  async saveToFile(filePath: string, workingDirectory?: string): Promise<void> {
     this.sessionHistoryFilePath = filePath;
     try {
       await fs.mkdir(path.dirname(filePath), { recursive: true });
@@ -162,7 +161,7 @@ export class Conversation {
     const firstUserText = firstUser ? contentToString(firstUser.content).trim() : "";
     const lastUserText = lastUser ? contentToString(lastUser.content).trim() : "";
     const preview = lastUser
-      ? lastUserText.slice(0, 60).replace(/\n/g, " ") + (lastUserText.length > 60 ? "…" : "")
+      ? lastUserText.slice(0, 60).replace(/\n/g, " ") + (lastUserText.length > 60 ? "â€¦" : "")
       : "(no user messages)";
 
     let folderPathName = sid;
@@ -181,14 +180,14 @@ export class Conversation {
         .replace(/^(\/[a-zA-Z0-9_-]+\s*)+/g, '')
         .replace(/\n/g, " ")
         .trim();
-      return clean.length > maxLen ? clean.slice(0, maxLen).trim() + "…" : clean;
+      return clean.length > maxLen ? clean.slice(0, maxLen).trim() + "â€¦" : clean;
     };
 
     let displayName: string;
     const cleanFirstSnippet = formatSnippet(firstUserText, 25);
     const cleanLastSnippet = formatSnippet(lastUserText, 25);
     if (cleanFirstSnippet && cleanLastSnippet && cleanFirstSnippet.toLowerCase() !== cleanLastSnippet.toLowerCase()) {
-      displayName = `${cleanFirstSnippet} → ${cleanLastSnippet}`;
+      displayName = `${cleanFirstSnippet} â†’ ${cleanLastSnippet}`;
     } else if (cleanFirstSnippet) {
       displayName = formatSnippet(firstUserText, 45);
     } else if (cleanLastSnippet) {
@@ -238,7 +237,6 @@ export class Conversation {
         lastModified: Date.now(),
         preview,
         workingDirectory,
-        planState,
         activePreset: activePreset ? JSON.stringify(activePreset) : undefined,
         extraData: JSON.stringify(extraData),
       },
@@ -258,10 +256,10 @@ export class Conversation {
 
   /**
    * Save session to SQLite (single source of truth).
-   * NOTE: JSON file is NOT used for data storage. filePath is only used as session key/identifier
-   * and for deriving plan/task/walkthrough file paths. SQLite is the sole transcript storage.
+   * NOTE: JSON file is NOT used for data storage. filePath is only used as session key/identifier.
+   * SQLite is the sole transcript storage.
    */
-  saveToFileSync(filePath: string, planState?: "IDLE" | "PLANNING_PENDING" | "APPROVED", workingDirectory?: string): void {
+  saveToFileSync(filePath: string, workingDirectory?: string): void {
     this.sessionHistoryFilePath = filePath;
     try {
       fsSync.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -276,7 +274,7 @@ export class Conversation {
         !text.startsWith(EVICTION_SUMMARY_PREFIX) &&
         !text.startsWith("[SYS]") &&
         !text.startsWith("ADVISOR") &&
-        !text.startsWith("⚠️ [Advisor")
+        !text.startsWith("âš ï¸ [Advisor")
       );
     });
     const firstUser = userMessages[0];
@@ -284,7 +282,7 @@ export class Conversation {
     const firstUserText = firstUser ? contentToString(firstUser.content).trim() : "";
     const lastUserText = lastUser ? contentToString(lastUser.content).trim() : "";
     const preview = lastUser
-      ? lastUserText.slice(0, 60).replace(/\n/g, " ") + (lastUserText.length > 60 ? "…" : "")
+      ? lastUserText.slice(0, 60).replace(/\n/g, " ") + (lastUserText.length > 60 ? "â€¦" : "")
       : "(no user messages)";
 
     let folderPathName = sid;
@@ -303,14 +301,14 @@ export class Conversation {
         .replace(/^(\/[a-zA-Z0-9_-]+\s*)+/g, '')
         .replace(/\n/g, " ")
         .trim();
-      return clean.length > maxLen ? clean.slice(0, maxLen).trim() + "…" : clean;
+      return clean.length > maxLen ? clean.slice(0, maxLen).trim() + "â€¦" : clean;
     };
 
     let displayName: string;
     const cleanFirstSnippet = formatSnippet(firstUserText, 25);
     const cleanLastSnippet = formatSnippet(lastUserText, 25);
     if (cleanFirstSnippet && cleanLastSnippet && cleanFirstSnippet.toLowerCase() !== cleanLastSnippet.toLowerCase()) {
-      displayName = `${cleanFirstSnippet} → ${cleanLastSnippet}`;
+      displayName = `${cleanFirstSnippet} â†’ ${cleanLastSnippet}`;
     } else if (cleanFirstSnippet) {
       displayName = formatSnippet(firstUserText, 45);
     } else if (cleanLastSnippet) {
@@ -360,7 +358,6 @@ export class Conversation {
         lastModified: Date.now(),
         preview,
         workingDirectory,
-        planState,
         activePreset: activePreset ? JSON.stringify(activePreset) : undefined,
         extraData: JSON.stringify(extraData),
       },
@@ -411,7 +408,6 @@ export class Conversation {
         // A freshly loaded transcript has brand-new indices: never inherit the
         // previous session's summary pointer.
         this.evictionSummaryIndex = -1;
-        this.loadedPlanState = dbResult.session.planState as any;
         if (dbResult.pinnedMessagesJson) {
           try {
             const pinned = JSON.parse(dbResult.pinnedMessagesJson);
@@ -485,7 +481,7 @@ export class Conversation {
    * agent.ts buildMessages() converts large tool results to PNG images
    * on-the-fly before sending to the API. In this mode we keep results
    * intact for VISION_KEEP_CYCLES rounds so the AI can always read full
-   * outputs through vision — no preview truncation until results are truly
+   * outputs through vision â€” no preview truncation until results are truly
    * ancient. The storage overhead is acceptable because images are generated
    * dynamically (never stored in history), and ContextManager handles
    * compaction for very long sessions.
@@ -495,7 +491,7 @@ export class Conversation {
     const ERROR_CHARS = 300;
 
     const truncateResult = (tr: ToolResult): ToolResult => {
-      if (tr.result.includes("[truncated —") || tr.result.includes("[Error truncated]")) {
+      if (tr.result.includes("[truncated â€”") || tr.result.includes("[Error truncated]")) {
         return tr;
       }
       if (tr.result.length <= (tr.isError ? ERROR_CHARS : 800)) return tr;
@@ -609,7 +605,7 @@ export class Conversation {
     const MAX_ITEMS = 8;
     const clip = (s: string, n: number): string => {
       const flat = s.replace(/\s+/g, " ").trim();
-      return flat.length > n ? `${flat.slice(0, n).trimEnd()}…` : flat;
+      return flat.length > n ? `${flat.slice(0, n).trimEnd()}â€¦` : flat;
     };
 
     const requests: string[] = [];
@@ -664,7 +660,7 @@ export class Conversation {
     lines.push(`(${evicted.length} older message(s) folded into this summary to stay within the ${this.maxHistory}-message history cap.)`);
 
     const out = lines.join("\n");
-    return out.length > MAX_CHARS ? `${out.slice(0, MAX_CHARS).trimEnd()}…` : out;
+    return out.length > MAX_CHARS ? `${out.slice(0, MAX_CHARS).trimEnd()}â€¦` : out;
   }
 
   addMessage(msg: Message): void {

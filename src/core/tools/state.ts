@@ -446,8 +446,6 @@ export interface ProcessActivity {
   currentTool?: string;
   currentStatus?: string;
   sessionId?: string;
-  taskFilePath?: string;
-  planFilePath?: string;
   workingDirectory?: string;
   model?: string;
   promptTokens?: number;

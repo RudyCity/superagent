@@ -884,56 +884,6 @@ describe("POST /api/approve", () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// POST /api/plan/approve
-// ═══════════════════════════════════════════════════════════════════════════════
-describe("POST /api/plan/approve", () => {
-  it("returns 400 when no session exists", async () => {
-    const unknownWs = path.join(os.tmpdir(), "no-session-ws-plan");
-    const { status, body } = await postJSON(
-      port,
-      "/api/plan/approve",
-      { action: "approve" },
-      { "x-workspace-path": unknownWs }
-    );
-    expect([400, 403]).toContain(status);
-    expect(body.error).toBeDefined();
-  });
-
-  it("returns 400 for invalid action", async () => {
-    const { status, body } = await postJSON(
-      port,
-      "/api/plan/approve",
-      { action: "invalid-action" },
-      { "x-workspace-path": testWorkspace }
-    );
-    expect(status).toBe(400);
-    expect(body.error).toContain("Invalid action");
-  });
-
-  it("returns 200 for action:reject", async () => {
-    const { status, body } = await postJSON(
-      port,
-      "/api/plan/approve",
-      { action: "reject" },
-      { "x-workspace-path": testWorkspace }
-    );
-    expect(status).toBe(200);
-    expect(body.success).toBe(true);
-  });
-
-  it("returns 200 for action:approve", async () => {
-    const { status, body } = await postJSON(
-      port,
-      "/api/plan/approve",
-      { action: "approve" },
-      { "x-workspace-path": testWorkspace }
-    );
-    expect(status).toBe(200);
-    expect(body.success).toBe(true);
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════════════════════
 // POST /api/answer
 // ═══════════════════════════════════════════════════════════════════════════════
 describe("POST /api/answer", () => {
@@ -978,10 +928,10 @@ describe("Duplicate server prevention", () => {
 // POST /api/history/session — metadata merge
 // ═══════════════════════════════════════════════════════════════════════════════
 describe("POST /api/history/session — metadata merge", () => {
-  it("preserves plan state when a title-only metadata save follows", async () => {
+  it("preserves caller state when a title-only metadata save follows", async () => {
     const sessionId = `audit-metadata-${Date.now()}`;
     const first = await postJSON(port, "/api/history/session", {
-      session: { id: sessionId, title: "Original title", planState: "EXECUTING" },
+      session: { id: sessionId, title: "Original title", activePreset: "audit" },
     });
     expect(first.status).toBe(200);
 
@@ -993,6 +943,6 @@ describe("POST /api/history/session — metadata merge", () => {
     const { loadSessionFromDb } = await import("../src/core/storage/historyDb.js");
     const stored = loadSessionFromDb(sessionId).session;
     expect(stored?.displayName).toBe("Renamed title");
-    expect(stored?.planState).toBe("EXECUTING");
+    expect(stored?.activePreset).toBe("audit");
   });
 });

@@ -3,7 +3,6 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { streamText, generateText, jsonSchema, type CoreMessage } from "ai";
 import path from "path";
 import { captureGitSnapshot, getGitDiffSummary } from "./GitUtils.js";
-import fs from "fs";
 import { getConfig, getSettings, getActiveProviderName } from "../config.js";
 import { rateLimiter, concurrencyLimiter } from "../rateLimiter.js";
 import type { ToolCall, ToolResult } from "../conversation.js";
@@ -27,7 +26,7 @@ import {
   discardInterruptedAttemptOutput,
   describeDiscardedOutput,
 } from "./attemptOutputGuard.js";
-import { isInformationalRequest, isAutoSeededSingleTask, MAX_TEXT_ONLY_CONTINUATIONS, MAX_AUTONOMOUS_CONTINUATIONS, isNeedsInputOrLimitation, isRepetitiveNarration } from "./ChecklistContinuationGuard.js";
+import { isInformationalRequest, MAX_TEXT_ONLY_CONTINUATIONS, MAX_AUTONOMOUS_CONTINUATIONS, isNeedsInputOrLimitation, isRepetitiveNarration } from "./ChecklistContinuationGuard.js";
 import { MAX_OVERLOADED_RETRIES, describeOverloadedRetry, planOverloadedRetry, type OverloadedRetryPlan } from "./RetryPolicy.js";
 
 async function handleUnavailableTool(
@@ -186,7 +185,7 @@ export class LoopIterationProcessor {
         for (const t of activeTools) {
           const category = agent.currentClassification?.category;
           const isUnlockedMode = agent.activeModeOverride === "implement" || agent.activeModeOverride === "debug";
-          const shouldBypassFilter = isUnlockedMode || agent.planState !== "IDLE" || agent.tier === "subagent";
+          const shouldBypassFilter = isUnlockedMode || agent.tier === "subagent";
           if (category && !shouldBypassFilter) {
             const { getToolsetForCategory } = await import("../requestClassifier.js");
             const filtered = getToolsetForCategory(category, activeTools);
@@ -956,46 +955,6 @@ export class LoopIterationProcessor {
           return { shouldBreak: false };
         }
 
-        // Checklist task enforcement: Check if there are unfinished checklist tasks before exiting
-        try {
-          const taskPath = typeof (agent as any).getTaskFilePath === "function" ? (agent as any).getTaskFilePath() : "";
-          if (taskPath && fs.existsSync(taskPath)) {
-            const { parseChecklistTasks } = await import("../taskChecklist.js");
-            const taskContent = fs.readFileSync(taskPath, "utf-8");
-            const tasks = parseChecklistTasks(taskContent);
-            const pendingItems = tasks.filter((t) => t.status === " " || t.status === "/");
-            const isUserQuestion = isInformational || isAutoSeededSingleTask(taskContent, latestUserText);
-
-            if (pendingItems.length > 0 && !isUserQuestion && !needsInputOrBlocked && !(isAutonomous && goalComplete)) {
-              if (isRepetitive || agent.textOnlyContinuationNudges >= allowedTextOnlyNudges || i >= maxIterations - 1) {
-                agent.writeToLogFile("WARN", `Stopping checklist auto-continuation after ${agent.textOnlyContinuationNudges} text-only nudges at iteration ${i}; checklist is still unfinished.`);
-                agent.onEvent({ type: "text", content: `\n\n⚠️ Auto-continuation stopped because the checklist is unfinished and no progress was detected. Please review pending tasks or continue manually.\n` });
-                agent.conversation.addAssistantMessage(textContent, undefined, undefined, reasoningContent);
-                await agent.saveHistory();
-                return { shouldBreak: true, goalStatus: "incomplete", taskIncomplete: true };
-              }
-              agent.textOnlyContinuationNudges++;
-              agent.writeToLogFile(
-                "INFO",
-                `Text-only response on iteration ${i} with ${pendingItems.length} unfinished task(s) on checklist. Auto-continuing with task checklist nudge.`
-              );
-              agent.conversation.addAssistantMessage(textContent, undefined, undefined, reasoningContent);
-              agent.conversation.addMessage({
-                role: "system",
-                content: `[SYS] You have ${pendingItems.length} unfinished task(s) remaining on the checklist:
-${pendingItems.map((t, idx) => `${idx + 1}. [ ] ${t.text}`).join("\n")}
-
-Do NOT stop, give up, or return conversational greetings. Immediately execute the next pending task using the available tools.`,
-                timestamp: Date.now(),
-              });
-              await agent.saveHistory();
-              return { shouldBreak: false };
-            }
-          }
-        } catch (checklistErr: any) {
-          agent.writeToLogFile("WARN", `Checklist enforcement check failed: ${checklistErr.message}`);
-        }
-
         // Autonomous loop execution: If agent is in autonomous/goal mode and goal is NOT complete,
         // do not break on text-only response unless the agent explicitly needs input, is blocked, is repeating itself,
         // or has exceeded the max autonomous continuation nudges.
@@ -1177,10 +1136,6 @@ Do NOT stop, give up, or return conversational greetings. Immediately execute th
           await agent.compactHistoryIfNeeded(signal);
         }
       }
-    }
-
-    if (agent.planState === "PLANNING_PENDING") {
-      return { shouldBreak: true, goalStatus: "incomplete" };
     }
 
     return { shouldBreak: false };

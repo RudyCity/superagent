@@ -206,86 +206,6 @@ describe("POST /api/abort", () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// GET /api/tasks
-// ═══════════════════════════════════════════════════════════════════════════════
-describe("GET /api/tasks", () => {
-  it("returns tasks response when no task.md exists (missing:true)", async () => {
-    const { status, body } = await getJSON(port, "/api/tasks", {
-      "x-workspace-path": server2TestWorkspace,
-    });
-    expect(status).toBe(200);
-    expect(body).toBeDefined();
-  });
-
-  it("returns tasks array (shape) for the active session brain path", async () => {
-    const { status, body } = await getJSON(port, "/api/tasks", {
-      "x-workspace-path": server2TestWorkspace,
-    });
-    expect(status).toBe(200);
-    expect(Array.isArray(body.tasks)).toBe(true);
-  });
-
-  it("fails closed for an unknown ?sessionId even when the workspace task.md has pending items", async () => {
-    const workspaceTaskFile = path.join(server2TestWorkspace, "task.md");
-    fs.writeFileSync(workspaceTaskFile, "# Tasks\n- [ ] pending workspace item\n", "utf-8");
-    try {
-      const { status, body } = await getJSON(
-        port,
-        `/api/tasks?sessionId=sess_not_registered_${Date.now()}`,
-        { "x-workspace-path": server2TestWorkspace }
-      );
-      expect(status).toBe(200);
-      expect(body).toEqual({ tasks: [], missing: true });
-    } finally {
-      try { fs.rmSync(workspaceTaskFile, { force: true }); } catch {}
-    }
-  });
-
-  it("fails closed for an unknown x-session-id header", async () => {
-    const workspaceTaskFile = path.join(server2TestWorkspace, "task.md");
-    fs.writeFileSync(workspaceTaskFile, "# Tasks\n- [ ] pending workspace item\n", "utf-8");
-    try {
-      const { status, body } = await getJSON(port, "/api/tasks", {
-        "x-workspace-path": server2TestWorkspace,
-        "x-session-id": "sess_not_registered_header",
-      });
-      expect(status).toBe(200);
-      expect(body).toEqual({ tasks: [], missing: true });
-    } finally {
-      try { fs.rmSync(workspaceTaskFile, { force: true }); } catch {}
-    }
-  });
-
-  it("returns the active session checklist when its sessionId is supplied", async () => {
-    expect(activeSessionId).not.toBe("");
-    const { status, body } = await getJSON(
-      port,
-      `/api/tasks?sessionId=${encodeURIComponent(activeSessionId)}`,
-      { "x-workspace-path": server2TestWorkspace }
-    );
-    expect(status).toBe(200);
-    expect(Array.isArray(body.tasks)).toBe(true);
-    expect(typeof body.missing).toBe("boolean");
-  });
-
-  it("keeps the workspace task.md fallback for requests without a session id", async () => {
-    const legacyWorkspace = path.join(server2TestWorkspace, `legacy-${Date.now()}`);
-    fs.mkdirSync(legacyWorkspace, { recursive: true });
-    fs.writeFileSync(path.join(legacyWorkspace, "task.md"), "# Tasks\n- [ ] legacy workspace item\n", "utf-8");
-    try {
-      const { status, body } = await getJSON(port, "/api/tasks", {
-        "x-workspace-path": legacyWorkspace,
-      });
-      expect(status).toBe(200);
-      expect(body.missing).toBe(false);
-      expect(body.tasks).toEqual([{ status: " ", text: "legacy workspace item" }]);
-    } finally {
-      try { fs.rmSync(legacyWorkspace, { recursive: true, force: true }); } catch {}
-    }
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════════════════════
 // GET /api/instances
 // ═══════════════════════════════════════════════════════════════════════════════
 describe("GET /api/instances", () => {
@@ -606,43 +526,6 @@ describe("POST /api/switch-workspace", () => {
     } finally {
       try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
     }
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// GET /api/documents
-// ═══════════════════════════════════════════════════════════════════════════════
-describe("GET /api/documents", () => {
-  it("returns plan/tasks/walkthrough as strings (empty when no brain files)", async () => {
-    const { status, body } = await getJSON(port, "/api/documents", {
-      "x-workspace-path": server2TestWorkspace,
-    });
-    expect(status).toBe(200);
-    expect(typeof body.plan).toBe("string");
-    expect(typeof body.tasks).toBe("string");
-    expect(typeof body.walkthrough).toBe("string");
-  });
-
-  it("response shape is consistent after init", async () => {
-    const initRes = await postJSON(port, "/api/init", {
-      workspace: server2TestWorkspace,
-      mode: "single",
-    });
-    expect(initRes.body.sessionId).toBeDefined();
-
-    const { status, body } = await getJSON(port, "/api/documents", {
-      "x-workspace-path": server2TestWorkspace,
-    });
-    expect(status).toBe(200);
-    expect(typeof body.plan).toBe("string");
-    expect(typeof body.tasks).toBe("string");
-    expect(typeof body.walkthrough).toBe("string");
-  });
-
-  it("falls back to lastActiveWorkspace when no session or header", async () => {
-    const { status, body } = await getJSON(port, "/api/documents");
-    expect(status).toBe(200);
-    expect(typeof body.plan).toBe("string");
   });
 });
 

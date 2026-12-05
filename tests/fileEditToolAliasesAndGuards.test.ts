@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { editTool, replaceFileContentTool, writeToFileTool, writeTool } from "../src/core/tools/fileEditTools.js";
-import { managePlanTool } from "../src/core/tools/otherTools.js";
 import fs from "fs/promises";
 import path from "path";
 import os from "os";
@@ -136,46 +135,6 @@ describe("File Edit Tools Aliases, Undefined Guards, and Safety", () => {
       expect(result).toContain("File written successfully");
       const content = await fs.readFile(testFile, "utf-8");
       expect(content).toBe("completely new file content");
-    });
-  });
-
-  describe("managePlanTool aliases", () => {
-    it("should accept 'content' alias for create action", async () => {
-      const planFile = path.join(tempDir, "implementation_plan.md");
-      const result = await managePlanTool.execute(
-        {
-          action: "create",
-          content: "# Goal Description\n\n## Proposed Changes\n- change 1\n\n## Verification Plan\n### Automated Tests\n- test\n### Manual Verification\n- verify\n\n- [ ] Task 1",
-        } as any,
-        tempDir
-      );
-
-      expect(result).toContain("Successfully created implementation plan");
-      const planContent = await fs.readFile(planFile, "utf-8");
-      expect(planContent).toContain("# Goal Description");
-    });
-
-    it("should accept 'oldString' and 'newString' for edit action", async () => {
-      const planFile = path.join(tempDir, "implementation_plan.md");
-      await fs.writeFile(
-        planFile,
-        "# Goal Description\n\n## Proposed Changes\n- old section\n\n## Verification Plan\n### Automated Tests\n- test\n### Manual Verification\n- verify\n\n- [ ] Task 1",
-        "utf-8"
-      );
-
-      const result = await managePlanTool.execute(
-        {
-          action: "edit",
-          oldString: "- old section",
-          newString: "- updated section",
-        } as any,
-        tempDir
-      );
-
-      expect(result).toContain("Successfully synchronized");
-      const planContent = await fs.readFile(planFile, "utf-8");
-      expect(planContent).toContain("- updated section");
-      expect(planContent).not.toContain("- old section");
     });
   });
 });

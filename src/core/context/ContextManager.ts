@@ -245,21 +245,14 @@ export class ContextManager {
       const msg = messages[i];
       const content = contentToString(msg.content);
 
-      // Pin the initial user request, task checklists, and implementation plans
+      // Pin the initial user request and the active user request
       // (Do NOT pin conversation summaries, tool results, or casual references)
       const isInitialUserMsg = msg.role === "user" && i === 0 && !isCompactionSummaryText(content);
-      const isPlanOrTaskDoc =
-        (msg.role === "user" || msg.role === "system") &&
-        (content.startsWith("# Implementation Plan") ||
-          content.startsWith("# Plan") ||
-          content.startsWith("# Tasks") ||
-          content.includes("\n# Implementation Plan") ||
-          content.includes("\n# Tasks"));
 
-      if (isInitialUserMsg || isPlanOrTaskDoc || i === activeUserIndex) {
+      if (isInitialUserMsg || i === activeUserIndex) {
         const contentPrefix = content.slice(0, 64);
         const stableId = `${msg.role}:${msg.timestamp}:${contentPrefix}`;
-        
+
         // Add to pinned messages if not already pinned
         if (!this.pinnedMessages.has(stableId)) {
           this.addPinnedMessage(stableId, {
@@ -268,7 +261,7 @@ export class ContextManager {
             timestamp: msg.timestamp,
             pinnedAt: Date.now(),
             originalIndex: i,
-            tag: i === activeUserIndex && !isInitialUserMsg && !isPlanOrTaskDoc ? "auto-current" : "auto-plan"
+            tag: i === activeUserIndex && !isInitialUserMsg ? "auto-current" : "auto-goal"
           });
         }
       }

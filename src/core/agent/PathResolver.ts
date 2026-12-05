@@ -2,30 +2,10 @@ import path from "path";
 import fs from "fs";
 import { ensureGlobalConfigDir, getGlobalConfigDir, generateSessionId, getCurrentWorkspaceIdentifier, listHistorySessions } from "../config.js";
 import { normalizeAndCheckSubpath } from "../permissions.js";
-import { getTaskHistoryPath } from "../taskChecklist.js";
 import type { Agent } from "../agent.js";
 
 
 export class PathResolver {
-  public static getPlanFilePath(agent: Agent): string {
-    const historyPath = agent.getCurrentHistoryFilePath();
-    return historyPath.replace(/\.json$/, "_implementation_plan.md");
-  }
-
-  public static getTaskFilePath(agent: Agent): string {
-    const historyPath = agent.getCurrentHistoryFilePath();
-    return historyPath.replace(/\.json$/, "_task.md");
-  }
-
-  public static getWalkthroughFilePath(agent: Agent): string {
-    const historyPath = agent.getCurrentHistoryFilePath();
-    return historyPath.replace(/\.json$/, "_walkthrough.md");
-  }
-
-  public static getTaskHistoryFilePath(agent: Agent): string {
-    return getTaskHistoryPath(this.getTaskFilePath(agent));
-  }
-
   public static resolveHistoryFilePath(agent: Agent, autoResume: boolean | string): string {
     ensureGlobalConfigDir();
     const wsId = getCurrentWorkspaceIdentifier(agent.workingDirectory || undefined);

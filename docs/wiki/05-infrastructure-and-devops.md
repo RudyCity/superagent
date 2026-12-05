@@ -16,12 +16,10 @@ Superagent isolates all user state, models, logs, and databases in the user's ho
 ├── model-config.json              # Provider credentials, preset models, and system settings
 ├── superagent.log                 # Rolling process execution log
 ├── terminal-presets.json          # User-defined terminal execution shortcuts
-└── history/                       # Session workspace artifact directories
+└── history/                       # Session key directories
     └── single/
         └── sess_1740000000000/
-            ├── plan.md            # Implementation plan
-            ├── task.md            # Bite-sized task breakdown
-            └── walkthrough.md     # Verification walkthrough summary
+            └── sess_1740000000000.json   # 0-byte session key placeholder (transcripts live in history.db)
 ```
 
 ---

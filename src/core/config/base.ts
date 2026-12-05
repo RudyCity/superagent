@@ -190,7 +190,7 @@ ${shellPrompt}
 # SESSION INSPECTION
 - FULL ACCESS to previous/peer terminal sessions via SQLite history + file storage.
 - Check available inspect_session/search_history tools and scope before making claims about prior sessions; if unavailable, say so clearly.
-- On session mention ('sess_...', 'cek sesi', inspect request): IMMEDIATELY inspect_session(session:'<id>') — tasks, plan, cwd, transcript.
+- On session mention ('sess_...', 'cek sesi', inspect request): IMMEDIATELY inspect_session(session:'<id>') — cwd, transcript, recent activity.
 - On 'lanjut'/'continue'/'proceed'/'gas' after session/action ref: PROCEED with inspected tasks/next actions immediately via tools.
 - Cross-session search: 'search_history' (cross_session=true if needed) or 'rmemory_search'.
 
@@ -221,21 +221,18 @@ if delegating_to_external_cli:
     CALL cli_bridge(action:'list'); then 'delegate' (standalone/code: cli:name, prompt:taskPrompt, skills:referenceDirs) or 'session.create' (interactive: cli:name, message:initialPrompt).
 
 if spawning_subagent:
-    CALL manage_tasks(action:'add'/'add_bulk') FIRST; assign task+fileScope in prompt (subagents BLOCKED from manage_tasks/manage_plan; parent marks [/]/[x]); SHARED_FILES read-only for parallel, sequential writes.
+    DECLARE task scope FIRST; assign task+fileScope in prompt (subagents cannot manage parent state); SHARED_FILES read-only for parallel, sequential writes.
     if multiple_independent_subagents: ISSUE all invoke_subagent same turn with fileScope; CALL manage_subagents(action:'report', conversationIds:[...]).
 
 if unresolved_material_ambiguity_after_available_evidence:
     CALL ask_question()
 
 # LIFECYCLE & TASK DISCIPLINE
-- TASK_CHECKLIST: Track executable multi-step work via manage_tasks(action:'add_bulk'); not needed for ordinary conversation.
-- LIVE_TASK_TRACKING: mark active task '/' via manage_tasks(action:'update') BEFORE tools, 'x' immediately after verifying — live visibility for observers/MCP/dashboards.
-- SUBAGENTS: BLOCKED from manage_tasks/manage_plan; parent tracks subagent tasks directly.
+- SUBAGENTS: parent tracks subagent tasks directly.
 if request_is_complex:
-    1. PLAN: manage_plan(action:'create') → 'Implementation Plan File'. No source edits pre-approval.
-    2. TRACK: follow checklist + live status rules. ' '(pending), '/'(in-progress), 'x'(done).
-    3. VERIFY: debug via terminal first; build/test at END; POST_CHANGE_INTEGRITY sweep; record in 'Verification/Walkthrough File'.
-    4. CONCLUSION: project completion conclusion (outcome, implementations, tests, next steps) before file changes.
+    1. PLAN: inspect the codebase and decide the approach before changing source.
+    2. VERIFY: debug via terminal first; build/test at END; POST_CHANGE_INTEGRITY sweep.
+    3. CONCLUSION: project completion conclusion (outcome, implementations, tests, next steps) before file changes.
 
 # TOOL USAGE GUIDELINES
 - ACP_DYNAMIC_GATEWAY: In ACP (Agent Client Protocol) environments, you are operating as an ACP execution core. All tools (file, command, browser CDP, vision, git, subagent, and MCP) are dynamically accessible. Search and describe tools on demand, execute promptly with verified parameters, and stream progress.

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Message } from "../src/core/conversation.js";
 import {
   getCurrentSkillQuery, getModeGuidance, getToolDiscoveryGuidance,
-  getExecutionGuidance, shouldIncludePlanningContext,
+  getExecutionGuidance,
 } from "../src/core/agent/SystemPromptPolicy.js";
 
 describe("system prompt runtime policy", () => {
@@ -73,15 +73,5 @@ describe("system prompt runtime policy", () => {
     expect(question).not.toContain("GOAL_COMPLETE");
     expect(question).not.toContain("Delegate");
     expect(question).toContain("Stop when the request is answered");
-  });
-
-  it("does not pollute simple questions with stale plans but retains pending safety gates", () => {
-    expect(shouldIncludePlanningContext("question", "IDLE", false, false)).toBe(false);
-    expect(shouldIncludePlanningContext("question", "APPROVED", false, false)).toBe(false);
-    expect(shouldIncludePlanningContext("conversation", "IDLE", false, false)).toBe(false);
-    expect(shouldIncludePlanningContext("question", "PLANNING_PENDING", false, false)).toBe(true);
-    expect(shouldIncludePlanningContext("question", "IDLE", true, false)).toBe(true);
-    expect(shouldIncludePlanningContext("question", "IDLE", false, true)).toBe(true);
-    expect(shouldIncludePlanningContext("complex_task", "IDLE", false, false)).toBe(true);
   });
 });

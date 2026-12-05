@@ -26,7 +26,6 @@ import { cancelAllSubagents } from "./core/tools/subagentCancel.js";
 import { ProcessingIndicator } from "./components/common/LoadingIndicators.js";
 import { ActiveAgentsList } from "./components/active-agents-list.js";
 import { SubagentChatView } from "./components/subagent-chat-view.js";
-import { TaskChecklist } from "./components/task-checklist.js";
 import { HistoryPanel } from "./components/history-panel.js";
 import { execa } from "execa";
 import { resolveCarriageReturns, formatArgs, formatCompactNumber, filterSuggestions, getInsertion, getPasteSplit, stripSgrMouseSequences, updatePasteState, getActiveCommandContext, isRetryStatusBanner, stripTrailingRetryStatusLines, applyRetryCountdownTick } from "./utils/text.js";
@@ -38,7 +37,6 @@ import { tryStatSync } from "./core/tools/helpers.js";
 import { getTruncatedAssistantIndexes } from "./utils/responseScroll.js";
 import { wrapTextForDisplay } from "./utils/responseScroll.js";
 import type { ChatLine } from "./core/slash-commands.js";
-import { getActiveSessionTaskPath, readChecklistTasks, readTaskHistory } from "./core/taskChecklist.js";
 import { getActiveChainId, getWorkspaceChain } from "./core/workspace/WorkspaceChainConfig.js";
 import { lockEventEmitter, getLockStats } from "./core/storage/sharedMemory.js";
 import { PROVIDER_TEMPLATE_LABELS } from "./core/loginWizardLogic.js";
@@ -51,7 +49,6 @@ import { logCli, logInput, logDispatch, logHang } from "./core/utils/unifiedLogg
 // Hook & Component Baru
 import { StatusBar } from "./components/status-bar.js";
 import { WizardPanels } from "./components/wizard-panels.js";
-import { PLAN_APPROVAL_OPTIONS, planApprovalChromeHeight } from "./components/plan-approval-dialog.js";
 import { MessageSubmitDialog, type MessageSubmitChoice } from "./components/message-submit-dialog.js";
 import { TunnelMenuDialog, type TunnelMenuChoice } from "./components/tunnel-menu-dialog.js";
 import { ChatArea, computeWrappedLines } from "./components/chat-area.js";
@@ -61,7 +58,6 @@ import { useKeyboardHandler } from "./hooks/useKeyboardHandler.js";
 import { useMouseScroll, type SectionBoundary, type ChatLinePosition } from "./hooks/useMouseScroll.js";
 import { useRmemoryStatus } from "./hooks/useRmemoryStatus.js";
 import { useVisionStatus } from "./hooks/useVisionStatus.js";
-import { useChecklistAutoHide } from "./hooks/useChecklistAutoHide.js";
 
 export { stripSgrMouseSequences } from "./utils/text.js";
 
@@ -136,7 +132,6 @@ function getWizardBorderColor(activeWizard: any): "yellow" | "cyan" | "blue" | "
   if (!activeWizard) return "cyan";
   switch (activeWizard.type) {
     case "permission":
-    case "plan_approve":
     case "goal":
       return "yellow";
     case "question":
@@ -339,7 +334,7 @@ export function App({
   const [timeLeft, setTimeLeft] = useState<number | null>(null);
 
   const [activeWizard, setActiveWizard] = useState<{
-    type: "login" | "model" | "plan_approve" | "permission" | "question" | "resume" | "goal" | "checkpoint" | "skills" | "exit_confirm" | "workspace";
+    type: "login" | "model" | "permission" | "question" | "resume" | "goal" | "checkpoint" | "skills" | "exit_confirm" | "workspace";
     step: number;
     data: Record<string, string>;
     isMultiSelect?: boolean;
@@ -369,7 +364,6 @@ export function App({
     return [];
   });
   const [wizardIsLoadingModels, setWizardIsLoadingModels] = useState(false);
-  const [planState, setPlanState] = useState<"IDLE" | "PLANNING_PENDING" | "APPROVED">("IDLE");
   const [activeModel, setActiveModel] = useState(() => getEffectiveMasterModel("single") || getDefaultModel());
   const [activePresetName, setActivePresetName] = useState(() => {
     try { return getActivePreset<any>("single")?.name || ""; } catch { return ""; }
@@ -393,10 +387,6 @@ export function App({
       setContextLimit(256000);
     }
   }, [activeModel]);
-  const [checklistTasks, setChecklistTasks] = useState<{ status: string; text: string }[]>([]);
-  const [completedHistory, setCompletedHistory] = useState<{ status: string; text: string; remainingSeconds?: number }[]>([]);
-  const [rawCompletedHistory, setRawCompletedHistory] = useState<{ status: string; text: string }[]>([]);
-  const historyTimestampsRef = useRef<Map<string, number>>(new Map());
   const [classifierStatus, setClassifierStatus] = useState<"offline" | "loading" | "online">(() => {
     try {
       return getSettings().classifierEnabled !== false ? "online" : "offline";
@@ -411,7 +401,7 @@ export function App({
       return "offline";
     }
   });
-  const [focusMode, setFocusMode] = useState<"input" | "history" | "checklist" | "subagents" | "procs" | "chat">("input");
+  const [focusMode, setFocusMode] = useState<"input" | "history" | "subagents" | "procs" | "chat">("input");
 
   const chatTextInputRef = useRef<ChatTextInputRef>(null);
 
@@ -463,7 +453,6 @@ export function App({
 
   const [historySelectedIndex, setHistorySelectedIndex] = useState<number>(0);
 
-  const [checklistScrollOffset, setChecklistScrollOffset] = useState(0);
   const [subagentsScrollOffset, setSubagentsScrollOffset] = useState(0);
   /** Cursor over the subagent rows above the input (Enter opens the selected one). */
   const [subagentsSelectedIndex, setSubagentsSelectedIndex] = useState(0);
@@ -482,7 +471,6 @@ export function App({
   const [collapsedSections, setCollapsedSections] = useState({
     subagents: false,
     procs: false,
-    checklist: false,
   });
 
   // Visible line positions for mouse click detection
@@ -513,13 +501,8 @@ export function App({
             const child = line.children[c];
             if (child.type === "tool_start") {
               if (child.mergedResult) {
-                // manage_tasks (update) — keep expanded by default so checklist progress is always visible
-                if (child.content && child.content.includes("Managing tasks (update)")) {
-                  childSet.add(c);
-                } else {
-                  // Tool completed — auto-collapse to merged single row
-                  childSet.delete(c);
-                }
+                // Tool completed — auto-collapse to merged single row
+                childSet.delete(c);
               } else if (isExecutingTool) {
                 // Tool still running — keep expanded so user sees live progress
                 childSet.add(c);
@@ -577,7 +560,7 @@ export function App({
 
   // Settings lookup may synchronously stat model-config.json; never do it
   // for every chat keystroke or active streaming repaint.
-  const settings = useMemo(() => getSettings(), [activeWizard, workspacePath, lines.length]);  const maxChecklistVisible = settings.maxChecklistVisible ?? 3;
+  const settings = useMemo(() => getSettings(), [activeWizard, workspacePath, lines.length]);
   const maxHistoryVisible = settings.maxHistoryVisible ?? 3;
   const maxSubagentsVisible = Math.min(Math.max(settings.maxSubagentsVisible ?? 3, 1), 10);
   /** Rows = live workers + transcripts on disk that are no longer in memory. */
@@ -716,10 +699,6 @@ export function App({
 
   // Toggle collapsible section
   const toggleCollapse = useCallback((section: string) => {
-    // The "checklist" section is always expanded — collapse/hide is
-    // intentionally disabled so users always see plan progress. Treat
-    // any toggle on it as a no-op.
-    if (section === "checklist") return;
     setCollapsedSections((prev) => ({
       ...prev,
       [section]: !prev[section as keyof typeof prev],
@@ -847,7 +826,6 @@ export function App({
     setIsProcessing,
     setContextLimit,
     setActiveModel,
-    setPlanState,
     setGoalMode,
     agentRef,
     pendingPermission,
@@ -856,7 +834,6 @@ export function App({
     setPendingQuestion,
     wizardIsLoadingModels,
     setWizardIsLoadingModels,
-    planState,
     streamBufferRef,
     setStreamDisplay,
     exit,
@@ -985,23 +962,7 @@ export function App({
           return;
         }
 
-        if (activeWizard.type === "plan_approve") {
-          if (activeWizard.step === 2) {
-            // Step 2: custom feedback input — send the typed text
-            if (trimmed) handleWizardSubmit(trimmed);
-          } else if (wizardOptions.length > 0) {
-            // Step 1: option selection
-            if (wizardSelectedIndex === 0) {
-              handleWizardSubmit("approve");
-            } else if (wizardSelectedIndex === 1) {
-              handleWizardSubmit("reject");
-            } else {
-              // Index 2: Custom Feedback — transition to step 2
-              setWizardOptions([]);
-              setActiveWizard({ ...activeWizard, step: 2 });
-            }
-          }
-        } else if (activeWizard.type === "login" && activeWizard.step === 8) {
+        if (activeWizard.type === "login" && activeWizard.step === 8) {
           // Step 8: search-select model
           const currentInput = (typeof value === "string") ? value.trim() : "";
           const filteredModels = currentInput ? filterSuggestions(wizardOptions, currentInput) : wizardOptions;
@@ -1139,7 +1100,6 @@ export function App({
           setIsProcessing,
           setLines,
           setHistory,
-          setPlanState,
           setContextLimit,
           setActiveModel,
           setInputHistory: setHistory,
@@ -1194,7 +1154,6 @@ export function App({
           setIsProcessing,
           setLines,
           setHistory,
-          setPlanState,
           setContextLimit,
           setActiveModel,
           setInputHistory: setHistory,
@@ -1297,7 +1256,6 @@ export function App({
           setIsProcessing,
           setLines,
           setHistory,
-          setPlanState,
           setContextLimit,
           setActiveModel,
           setInputHistory: setHistory,
@@ -1341,7 +1299,7 @@ export function App({
         const msgs = agentRef.current.getHistory().getMessages();
         if (msgs.length > 0) {
           const preview = trimmed.slice(0, 40) + (trimmed.length > 40 ? "…" : "");
-          createCheckpoint(sessionPath, `Auto: ${preview}`, msgs, agentRef.current.planState, agentRef.current.workingDirectory).catch(() => {});
+          createCheckpoint(sessionPath, `Auto: ${preview}`, msgs, agentRef.current.workingDirectory).catch(() => {});
         }
       }
 
@@ -1370,27 +1328,6 @@ export function App({
       setAttachments([]);
 
       await agentRef.current?.sendMessage(messageContent);
-      if (agentRef.current) {
-        const nextState = agentRef.current.planState;
-        const hasPlan = agentRef.current.hasRealPlanContent();
-        const effectivePlanState = (nextState === "PLANNING_PENDING" && !hasPlan) ? "IDLE" : nextState;
-        if (nextState === "PLANNING_PENDING" && !hasPlan) {
-          agentRef.current.planState = "IDLE";
-        }
-        setPlanState(effectivePlanState);
-        if (effectivePlanState === "PLANNING_PENDING" && hasPlan) {
-          setActiveWizard((curr) => {
-            if (curr && curr.type === "plan_approve") return curr;
-            setWizardOptions([...PLAN_APPROVAL_OPTIONS]);
-            setWizardSelectedIndex(0);
-            return {
-              type: "plan_approve",
-              step: 1,
-              data: {},
-            };
-          });
-        }
-      }
     },
     [isProcessing, activeWizard, handleWizardSubmit, addLine, exit, wizardSelectedIndex, wizardOptions, attachments]
   );
@@ -2050,23 +1987,6 @@ export function App({
 
   const suggestions = (activeWizard && activeWizard.type !== "question" && activeWizard.type !== "model") ? [] : getSuggestions(lastTabPrefix || input);
 
-  // Active task checklist auto-hide countdown when all tasks are completed
-  const {
-    isAutoHidden: isChecklistAutoHidden,
-    remainingSeconds: checklistRemainingSeconds,
-  } = useChecklistAutoHide({
-    checklistTasks,
-    planState,
-    delaySeconds: 5,
-  });
-
-  // Revert focus to input if checklist auto-hides while focused
-  useEffect(() => {
-    if (isChecklistAutoHidden && focusMode === "checklist") {
-      setFocusMode("input");
-    }
-  }, [isChecklistAutoHidden, focusMode]);
-
   // Bind Keyboard Handler Hook
   useKeyboardHandler({
     input,
@@ -2100,14 +2020,10 @@ export function App({
     setFocusedResponseIndex,
     focusedResponseOffset,
     setFocusedResponseOffset,
-    planState,
-    setPlanState,
     focusMode,
     setFocusMode,
     historySelectedIndex,
     setHistorySelectedIndex,
-    checklistScrollOffset,
-    setChecklistScrollOffset,
     subagentsScrollOffset,
     setSubagentsScrollOffset,
     subagentsSelectedIndex,
@@ -2123,9 +2039,6 @@ export function App({
     setProcsSelectedIndex,
     terminalHeight,
     terminalWidth,
-    checklistTasks,
-    completedHistory,
-    isChecklistAutoHidden,
     agentRef,
     pendingPermission,
     setPendingPermission,
@@ -2157,7 +2070,7 @@ export function App({
     onSessionPath,
   });
 
-  // Handle active outputs and task checklist updates
+  // Handle active outputs
   const [activeToolOutput, setActiveToolOutput] = useState("");
   useEffect(() => {
     return subscribeToActiveOutput((out) => {
@@ -2176,114 +2089,6 @@ export function App({
     }, 1000);
     return () => clearInterval(interval);
   }, [isExecutingTool, toolTimeout, toolStartTime]);
-
-  useEffect(() => {
-    let active = true;
-    let intervalId: NodeJS.Timeout | null = null;
-
-    const check = async () => {
-      const foundPath = getActiveSessionTaskPath(agentRef.current);
-      if (!foundPath) {
-        if (active) {
-          setChecklistTasks([]);
-          setRawCompletedHistory([]);
-        }
-        return;
-      }
-
-      try {
-        const result = await readChecklistTasks(foundPath);
-        if (!active) return;
-        setChecklistTasks(result.tasks);
-
-        // Also poll the task history file for completed tasks archive
-        try {
-          const history = await readTaskHistory(foundPath);
-          if (!active) return;
-          setRawCompletedHistory(history);
-        } catch {
-          if (active) setRawCompletedHistory([]);
-        }
-      } catch (err: any) {
-        if (active) {
-          setChecklistTasks([]);
-          setRawCompletedHistory([]);
-        }
-      }
-    };
-
-    if (planState !== "PLANNING_PENDING") {
-      check();
-      intervalId = setInterval(check, 2000);
-    } else {
-      setChecklistTasks([]);
-      setRawCompletedHistory([]);
-    }
-
-    return () => {
-      active = false;
-      if (intervalId) clearInterval(intervalId);
-    };
-  }, [planState]);
-
-  // Synchronize rawCompletedHistory with completedHistory using a 15-second auto-hide decay
-  useEffect(() => {
-    if (planState === "PLANNING_PENDING" || rawCompletedHistory.length === 0) {
-      historyTimestampsRef.current.clear();
-      setCompletedHistory([]);
-      return;
-    }
-
-    const now = Date.now();
-    // 1. Record timestamps for new items in rawCompletedHistory
-    const currentTexts = new Set(rawCompletedHistory.map(t => t.text));
-    for (const task of rawCompletedHistory) {
-      if (!historyTimestampsRef.current.has(task.text)) {
-        historyTimestampsRef.current.set(task.text, now);
-      }
-    }
-
-    // 2. Clean up timestamps for tasks no longer in rawCompletedHistory
-    for (const text of historyTimestampsRef.current.keys()) {
-      if (!currentTexts.has(text)) {
-        historyTimestampsRef.current.delete(text);
-      }
-    }
-
-    // 3. Define a function to compute filtered history
-    const updateFilteredHistory = () => {
-      const currentTime = Date.now();
-      const filtered = rawCompletedHistory
-        .map(task => {
-          const firstSeen = historyTimestampsRef.current.get(task.text);
-          if (!firstSeen) return null;
-          const elapsed = currentTime - firstSeen;
-          const remainingSeconds = Math.max(0, Math.ceil((15000 - elapsed) / 1000));
-          return { ...task, remainingSeconds };
-        })
-        .filter((task): task is { status: string; text: string; remainingSeconds: number } => {
-          return task !== null && task.remainingSeconds > 0;
-        });
-
-      // Update state if the content or remainingSeconds changed
-      setCompletedHistory(prev => {
-        const hasChanged = prev.length !== filtered.length ||
-          prev.some((t, i) => t.text !== filtered[i].text || t.remainingSeconds !== filtered[i].remainingSeconds);
-        if (hasChanged) {
-          return filtered;
-        }
-        return prev;
-      });
-    };
-
-    // Run immediately
-    updateFilteredHistory();
-
-    // 4. Set up an interval to tick every 1 second and filter out expired items
-    const interval = setInterval(updateFilteredHistory, 1000);
-
-    return () => clearInterval(interval);
-  }, [rawCompletedHistory, planState]);
 
   // Handle events and inits
   const handleEvent = useCallback(
@@ -2675,31 +2480,6 @@ export function App({
           break;
         }
       }
-      // Always sync planState for UI indicators (e.g. PENDING_PLAN banner),
-      // but only open the approval wizard on "done" — after flushBuffer() has
-      // committed all streamed text to chat lines. Opening on every event
-      // caused the wizard to appear before the response finished printing.
-      if (agentRef.current) {
-        const nextState = agentRef.current.planState;
-        const hasPlan = agentRef.current.hasRealPlanContent();
-        const effectivePlanState = (nextState === "PLANNING_PENDING" && !hasPlan) ? "IDLE" : nextState;
-        if (nextState === "PLANNING_PENDING" && !hasPlan) {
-          agentRef.current.planState = "IDLE";
-        }
-        setPlanState(effectivePlanState);
-        if (event.type === "done" && effectivePlanState === "PLANNING_PENDING" && hasPlan) {
-          setActiveWizard((curr) => {
-            if (curr && curr.type === "plan_approve") return curr;
-            setWizardOptions([...PLAN_APPROVAL_OPTIONS]);
-            setWizardSelectedIndex(0);
-            return {
-              type: "plan_approve",
-              step: 1,
-              data: {},
-            };
-          });
-        }
-      }
     },
     [flushBuffer, addLine, addToolChild]
   );
@@ -2890,7 +2670,6 @@ export function App({
               setIsProcessing,
               setLines,
               setHistory,
-              setPlanState,
               setContextLimit,
               setActiveModel,
               setInputHistory: setHistory,
@@ -2919,25 +2698,7 @@ export function App({
         setStreamDisplay("");
         setReasoningDisplay("");
         agent.sendMessage(prompt).then(() => {
-          const nextState = agent.planState;
-          const hasPlan = agent.hasRealPlanContent();
-          const effectivePlanState = (nextState === "PLANNING_PENDING" && !hasPlan) ? "IDLE" : nextState;
-          if (nextState === "PLANNING_PENDING" && !hasPlan) {
-            agent.planState = "IDLE";
-          }
-          setPlanState(effectivePlanState);
-          if (effectivePlanState === "PLANNING_PENDING" && hasPlan) {
-            setActiveWizard((curr) => {
-              if (curr && curr.type === "plan_approve") return curr;
-              setWizardOptions([...PLAN_APPROVAL_OPTIONS]);
-              setWizardSelectedIndex(0);
-              return {
-                type: "plan_approve",
-                step: 1,
-                data: {},
-              };
-            });
-          }
+          // Turn complete; per-event UI state is already updated by handleEvent.
         });
       }
     });
@@ -3081,12 +2842,6 @@ export function App({
 
   // Sync scroll offsets on list length change
   useEffect(() => {
-    if (checklistScrollOffset >= checklistTasks.length && checklistTasks.length > 0) {
-      setChecklistScrollOffset(Math.max(0, checklistTasks.length - maxChecklistVisible));
-    }
-  }, [checklistTasks.length, checklistScrollOffset]);
-
-  useEffect(() => {
     const count = [...subagentInstances.values()].filter((s) => s.status === "running").length;
     if (subagentsScrollOffset >= count && count > 0) {
       setSubagentsScrollOffset(Math.max(0, count - maxSubagentsVisible));
@@ -3126,11 +2881,7 @@ export function App({
               content: `❯ [SYSTEM TRIGGER] ${msg}`,
               timestamp: Date.now()
             });
-            agentRef.current.sendMessage(msg).then(() => {
-              if (agentRef.current) {
-                setPlanState(agentRef.current.planState);
-              }
-            });
+            agentRef.current.sendMessage(msg).catch(() => {});
           }
 
           // Clean up completed headless tasks from the Map to prevent memory leaks
@@ -3167,11 +2918,7 @@ export function App({
               content: `❯ [SYSTEM TRIGGER] ${msg}`,
               timestamp: Date.now()
             });
-            agentRef.current.sendMessage(msg).then(() => {
-              if (agentRef.current) {
-                setPlanState(agentRef.current.planState);
-              }
-            });
+            agentRef.current.sendMessage(msg).catch(() => {});
           }
         }
       });
@@ -3192,11 +2939,7 @@ export function App({
           content: `❯ [SYSTEM TRIGGER] ${msg}`,
           timestamp: Date.now()
         });
-        agentRef.current.sendMessage(msg).then(() => {
-          if (agentRef.current) {
-            setPlanState(agentRef.current.planState);
-          }
-        });
+        agentRef.current.sendMessage(msg).catch(() => {});
       }
     });
 
@@ -3265,9 +3008,6 @@ export function App({
   const effectiveContextLimit = contextCapActive ? contextThreshold : contextLimit;
   const contextPercentage = parseFloat(effectiveContextLimit > 0 ? ((activeContextUsage / effectiveContextLimit) * 100).toFixed(2) : "0.00");
 
-  const planPath = agentRef.current ? agentRef.current.getPlanFilePath() : path.join(process.cwd(), "implementation_plan.md");
-  const planUrl = `file:///${path.resolve(planPath).replace(/\\/g, "/")}`;
-
   const estimateMarkdownLines = (text: string, width: number): number => {
     let count = 0;
     const rawLines = text.split("\n");
@@ -3281,7 +3021,6 @@ export function App({
   const isSelectionOnlyStep = (() => {
     if (!activeWizard) return false;
     if (activeWizard.type === "permission") return true;
-    if (activeWizard.type === "plan_approve") return activeWizard.step !== 2;
     if (activeWizard.type === "resume") return true;
     if (activeWizard.type === "checkpoint") return true;
     if (activeWizard.type === "skills") return activeWizard.step !== 1;
@@ -3345,38 +3084,20 @@ export function App({
   const activeToolLinesCount = isExecutingTool ? 13 : 0;
   const showBanner = messageCount === 0;
 
-  // Checklist height — the ACTIVE TASK CHECKLIST is always expanded, so
-  // we no longer honor collapsedSections.checklist when computing height.
-  // When all tasks are completed and auto-hidden, height becomes 0.
-  let checklistSectionHeight = 0;
-  if (planState !== "PLANNING_PENDING" && checklistTasks.length > 0 && !isChecklistAutoHidden) {
-    checklistSectionHeight = 1 + Math.min(checklistTasks.length, maxChecklistVisible);
-  }
-  // Account for completed history section height (hidden when active checklist is auto-hidden)
-  if (planState !== "PLANNING_PENDING" && completedHistory.length > 0 && !isChecklistAutoHidden) {
-    const historyVisible = Math.min(completedHistory.length, 3);
-    checklistSectionHeight += 1 + historyVisible + (completedHistory.length > 3 ? 1 : 0);
-  }
-
   // Wizard/suggestions height
   let wizardSectionHeight = 0;
   if (activeWizard) {
-    if (activeWizard.type === "plan_approve") {
-      const planPath = agentRef.current?.getPlanFilePath() || "";
-      wizardSectionHeight = planApprovalChromeHeight(planPath, activeWizard.step);
-    } else {
-      wizardSectionHeight += 3;
-      if (activeWizard.type === "login") {
-        if (activeWizard.step === 1 || activeWizard.step === 2) wizardSectionHeight += 8;
-        else if (activeWizard.step === 10) wizardSectionHeight += 8 + Math.min(6, wizardOptions.length);
-        else if ([3,4,6,11,12,13].includes(activeWizard.step)) wizardSectionHeight += 6;
-      } else if (activeWizard.type === "model") {
-        wizardSectionHeight += wizardOptions.length > 0 ? 13 : 6;
-      } else if (activeWizard.type === "permission") {
-        wizardSectionHeight += 9;
-      } else if (activeWizard.type === "question") {
-        wizardSectionHeight += 8 + Math.min(6, wizardOptions.length);
-      }
+    wizardSectionHeight += 3;
+    if (activeWizard.type === "login") {
+      if (activeWizard.step === 1 || activeWizard.step === 2) wizardSectionHeight += 8;
+      else if (activeWizard.step === 10) wizardSectionHeight += 8 + Math.min(6, wizardOptions.length);
+      else if ([3,4,6,11,12,13].includes(activeWizard.step)) wizardSectionHeight += 6;
+    } else if (activeWizard.type === "model") {
+      wizardSectionHeight += wizardOptions.length > 0 ? 13 : 6;
+    } else if (activeWizard.type === "permission") {
+      wizardSectionHeight += 9;
+    } else if (activeWizard.type === "question") {
+      wizardSectionHeight += 8 + Math.min(6, wizardOptions.length);
     }
   } else if ((input.startsWith("/") || input.startsWith("!")) && suggestions.length > 0) {
     wizardSectionHeight += 2;
@@ -3396,8 +3117,8 @@ export function App({
   const bannerHeight = showBanner ? (gitBranch ? 6 : 8) : 0;
   const chatContentStartRow = bannerHeight + 1 /* header */ + 1 /* first content row */;
 
-  // Bottom chrome: marginTop(1) + agents + checklist + history + wizard + input + live terminal box
-  const bottomChromeContentHeight = totalAgentsHeight + checklistSectionHeight + historySectionHeight + wizardSectionHeight + inputSectionHeight + activeToolLinesCount;
+  // Bottom chrome: marginTop(1) + agents + history + wizard + input + live terminal box
+  const bottomChromeContentHeight = totalAgentsHeight + historySectionHeight + wizardSectionHeight + inputSectionHeight + activeToolLinesCount;
   const bottomChromeTotalHeight = 1 + bottomChromeContentHeight; // +1 for marginTop of the chrome box
 
   // Chat area height on screen
@@ -3426,13 +3147,6 @@ export function App({
     sectionBounds.push({ name: "procs_header", startRow: row, endRow: row, isHeader: true });
     sectionBounds.push({ name: "procs", startRow: row, endRow: row + procSectionHeight - 1 });
     row += procSectionHeight;
-  }
-
-  // Checklist
-  if (checklistSectionHeight > 0) {
-    sectionBounds.push({ name: "checklist_header", startRow: row, endRow: row, isHeader: true });
-    sectionBounds.push({ name: "checklist", startRow: row, endRow: row + checklistSectionHeight - 1 });
-    row += checklistSectionHeight;
   }
 
   // Input History Panel
@@ -3564,7 +3278,6 @@ export function App({
     wizardOptions,
     wizardSelectedIndex,
     setWizardSelectedIndex,
-    planPath,
     focusedResponseIndex,
     setFocusedResponseIndex,
     setFocusedResponseOffset,
@@ -3583,13 +3296,10 @@ export function App({
       setFocusMode("input");
     },
     setProcsScrollOffset,
-    setChecklistScrollOffset,
     runningSubagentsCount,
     runningTasksCount,
-    checklistTasksCount: checklistTasks.length,
     maxSubagentsVisible,
     maxProcsVisible,
-    maxChecklistVisible,
     toggleCollapse,
     toggleChildExpand,
     openResponseAtIndex,
@@ -3686,7 +3396,7 @@ export function App({
             activeToolDesc={activeToolDesc}
           />}
 
-          {/* Active Agents, Tasks checklists & Wizard dialogs */}
+          {/* Active Agents & Wizard dialogs */}
           <Box flexDirection="column" paddingX={1} marginTop={1} flexShrink={0}>
             <ActiveAgentsList
               focusMode={focusMode}
@@ -3701,19 +3411,6 @@ export function App({
               collapsedSections={collapsedSections}
               workspace={workspacePath}
               procsSelectedIndex={procsSelectedIndex}
-            />
-
-            <TaskChecklist
-              planState={planState}
-              checklistTasks={checklistTasks}
-              checklistScrollOffset={checklistScrollOffset}
-              maxChecklistVisible={maxChecklistVisible}
-              focusMode={focusMode}
-              completedHistory={completedHistory}
-              maxHistoryVisible={maxHistoryVisible}
-              collapsedSections={collapsedSections}
-              isAutoHidden={isChecklistAutoHidden}
-              autoHideRemainingSeconds={checklistRemainingSeconds}
             />
 
             {/* Input History Panel — shown when Ctrl+H is pressed */}
@@ -3731,17 +3428,11 @@ export function App({
                 wizardSelectedSet={wizardSelectedSet}
                 pendingPermission={pendingPermission}
                 pendingQuestion={pendingQuestion}
-                planState={planState}
-                planUrl={planUrl}
-                planFilePath={planPath}
                 input={input}
                 wizardIsLoadingModels={wizardIsLoadingModels}
                 checkpointsList={checkpointsList}
                 goalMode={goalMode}
                 suggestions={suggestions}
-                focus={(activeWizard?.data?.focus as "plan" | "actions") || "actions"}
-                scrollOffset={parseInt(activeWizard?.data?.scrollOffset || "0", 10)}
-                onScrollChange={(offset) => setActiveWizard((curr: any) => curr ? { ...curr, data: { ...curr.data, scrollOffset: String(offset) } } : null)}
               />
             </WizardHeaderRowsContext.Provider>
 

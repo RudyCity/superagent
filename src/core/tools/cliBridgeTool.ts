@@ -78,16 +78,10 @@ import {
   GlobalSkillRegistry,
 } from "./cliBridgeSkills.js";
 import { formatUnknownActionError } from "./helpers.js";
-import {
-  resolveArtifactPaths,
-  buildArtifactContextBlock,
-  summarizeTaskChecklist,
-  ArtifactPaths,
-} from "./cliBridgeArtifacts.js";
 import fs from "fs";
 import { readCliLogPage } from "./cliBridgeObservability.js";
 import path from "path";
-import { canonicalCliWorkspace, resolveAuthorizedDelegateCwd, delegateJobVisibleToWorkspace, cliSessionVisibleToWorkspace, cliArtifactPathVisibleToWorkspace } from "./cliBridgeWorkspaceScope.js";
+import { canonicalCliWorkspace, resolveAuthorizedDelegateCwd, delegateJobVisibleToWorkspace, cliSessionVisibleToWorkspace } from "./cliBridgeWorkspaceScope.js";
 import { normalizePublicAcceptanceContract, AcceptanceContractValidationError } from "./cliBridgeAcceptanceContract.js";
 import {
   startDelegateJob,
@@ -286,25 +280,6 @@ export const cliBridgeTool: Tool = {
           "defaultPromptTemplate (default: '{system}\\n\\n{prompt}'). " +
           "Use to set role, constraints, or output format for the external CLI " +
           "(e.g. 'You are a senior reviewer. Reply in JSON only.').",
-      },
-      // ─── v1.5.40 ─────────────────────────────────────────────
-      injectArtifacts: {
-        type: "boolean",
-        description:
-          "v1.5.40: If true (default), automatically resolves and injects paths to active task checklist, " +
-          "implementation plan, and walkthrough files into the prompt so the external AI CLI can inspect and update them.",
-      },
-      taskPath: {
-        type: "string",
-        description: "Optional explicit file path to the task checklist (e.g. task.md or _task.md) to override auto-detection.",
-      },
-      planPath: {
-        type: "string",
-        description: "Optional explicit file path to the implementation plan (e.g. plan.md or _plan.md) to override auto-detection.",
-      },
-      walkthroughPath: {
-        type: "string",
-        description: "Optional explicit file path to the walkthrough document (e.g. walkthrough.md or _walkthrough.md) to override auto-detection.",
       },
       // ─── v1.5.17 ─────────────────────────────────────────────
       idleTimeoutMs: {
@@ -898,32 +873,6 @@ function serializeDescriptor(d: CliDescriptor): Record<string, unknown> {
   };
 }
 
-function resolveScopedCliArtifacts(
-  callerWorkspace: string,
-  selectedCwd: string,
-  args: Record<string, unknown>,
-): ArtifactPaths {
-  const paths = resolveArtifactPaths(selectedCwd, {
-    taskPath: args.taskPath ? String(args.taskPath) : undefined,
-    planPath: args.planPath ? String(args.planPath) : undefined,
-    walkthroughPath: args.walkthroughPath ? String(args.walkthroughPath) : undefined,
-    provideDefaultTargets: Boolean(args.provideDefaultTargets ?? (args.taskPath || args.planPath || args.walkthroughPath)),
-  });
-  for (const [pathKey, existsKey] of [
-    ["taskPath", "taskExists"], ["planPath", "planExists"], ["walkthroughPath", "walkthroughExists"],
-  ] as const) {
-    const candidate = paths[pathKey];
-    if (!candidate || cliArtifactPathVisibleToWorkspace(candidate, callerWorkspace)) continue;
-    if (args[pathKey] !== undefined) {
-      throw new Error("CLI Bridge artifact path is outside the authorized workspace.");
-    }
-    // Session-file fallbacks from another project are never injected into prompts.
-    delete paths[pathKey];
-    delete paths[existsKey];
-  }
-  return paths;
-}
-
 async function handleDelegate(
   args: Record<string, unknown>,
   cwd: string,
@@ -1009,26 +958,11 @@ async function handleDelegate(
     }
   }
 
-  // v1.5.40: Resolve and inject active artifact paths (task, plan, walkthrough)
-  const injectArtifacts = args.injectArtifacts !== false;
-  let artifactContext = "";
-  let activeArtifacts: ArtifactPaths | undefined;
-  if (injectArtifacts) {
-    activeArtifacts = resolveScopedCliArtifacts(cwd, delegateCwd, args);
-    const block = buildArtifactContextBlock(activeArtifacts);
-    if (block) {
-      artifactContext = block;
-    }
-  }
-
   // v1.5.16: Apply the profile's prompt template with system (if any).
   const roleProf = typeof args.role === "string" ? getRoleProfile(args.role.trim()) : undefined;
   const roleSystem = roleProf?.systemInstructions;
   const rawSystemPrompt = args.system ? String(args.system) : undefined;
-  const combinedSystemPrompt = [rawSystemPrompt, roleSystem].filter(Boolean).join("\n\n") || undefined;
-  const fullSystemPrompt = artifactContext
-    ? (combinedSystemPrompt ? `${combinedSystemPrompt}\n\n${artifactContext}` : artifactContext)
-    : combinedSystemPrompt;
+  const fullSystemPrompt = [rawSystemPrompt, roleSystem].filter(Boolean).join("\n\n") || undefined;
   const tpl = profile?.defaultPromptTemplate ?? "{system}\n\n{prompt}";
   const composedPrompt = applyPromptTemplate(tpl, { system: fullSystemPrompt ?? "", prompt });
 
@@ -1130,16 +1064,13 @@ async function handleDelegate(
     notifyTasksChanged();
   } catch {}
 
-  const taskSummary = activeArtifacts?.taskPath ? summarizeTaskChecklist(activeArtifacts.taskPath) : null;
-
-  return formatDelegateResult(result, composedPrompt, combinedArgs, taskSummary?.formatted);
+  return formatDelegateResult(result, composedPrompt, combinedArgs);
 }
 
 function formatDelegateResult(
   result: DelegateResult,
   prompt: string,
-  extraArgs: string[],
-  taskSummary?: string
+  extraArgs: string[]
 ): string {
   const lines: string[] = [];
   const permission = result.cliAlias === "agy" ? inspectAgyBridgeOutput((result.output || "") + "\n" + (result.stderr || "")) : {};
@@ -1150,9 +1081,6 @@ function formatDelegateResult(
     lines.push(`Extra args: ${JSON.stringify(extraArgs)}`);
   }
   lines.push(`Prompt (${prompt.length} chars): ${prompt.slice(0, 200)}${prompt.length > 200 ? "…" : ""}`);
-  if (taskSummary) {
-    lines.push(`Status: ${taskSummary}`);
-  }
   lines.push("");
   lines.push("Output:");
   lines.push(result.output || "(no stdout)");
@@ -1389,21 +1317,8 @@ async function handleSessionCreate(
         cwd: sessionCwd,
       });
 
-  // v1.5.40: Resolve and inject active artifact paths (task, plan, walkthrough)
-  const injectArtifacts = args.injectArtifacts !== false;
-  let artifactContext = "";
-  if (injectArtifacts) {
-    const artifacts = resolveScopedCliArtifacts(cwd, sessionCwd, args);
-    const block = buildArtifactContextBlock(artifacts);
-    if (block) {
-      artifactContext = block;
-    }
-  }
-
   const rawSystemPrompt = args.system ? String(args.system) : undefined;
-  const systemPrompt = artifactContext
-    ? (rawSystemPrompt ? `${rawSystemPrompt}\n\n${artifactContext}` : artifactContext)
-    : rawSystemPrompt;
+  const systemPrompt = rawSystemPrompt;
 
   // v1.5.16: optional initial prompt (the first message to send after the
   // session is ready).

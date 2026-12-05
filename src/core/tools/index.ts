@@ -1,4 +1,4 @@
-import fs from "fs";
+﻿import fs from "fs";
 import path from "path";
 import { Tool } from "./types.js";
 import {
@@ -28,7 +28,7 @@ import { pluginAuthoringTools } from "./pluginTools.js";
 import { pluginHost } from "../plugins/host.js";
 import { bumpToolRegistryVersion } from "./toolRegistryVersion.js";
 
-// ─── H2+H8 (audit fix) ─────────────────────────────────────────────────
+// â”€â”€â”€ H2+H8 (audit fix) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 //
 // We must NOT statically import `../prompts.js` here. The prompts
 // module depends on the tools registry (or on toolsets.js, which in
@@ -117,9 +117,7 @@ import {
   searchHistoryTool,
   loadPinnedSessionTool,
   searchPinnedKnowledgeTool,
-  manageTasksTool,
   gitWorktreeTool,
-  managePlanTool,
   getSkillsTool,
   useSkillTool,
   controlBrowserTabTool,
@@ -317,8 +315,6 @@ export const allTools: Tool[] = [
   searchHistoryTool,
   loadPinnedSessionTool,
   searchPinnedKnowledgeTool,
-  manageTasksTool,
-  managePlanTool,
   getSkillsTool,
   useSkillTool,
   controlBrowserTabTool,
@@ -417,7 +413,7 @@ export * from "./state.js";
 export * from "./toolsets.js";
 export { killProcessTree } from "./shellTools.js";
 
-// Register default subagent types — performed lazily to break the
+// Register default subagent types â€” performed lazily to break the
 // static `../prompts.js` import cycle (audit fix H2+H8). The CLI
 // entry point awaits `bootstrapSubagentTypes()` before any subagent
 // is invoked.

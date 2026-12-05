@@ -21,7 +21,7 @@ Superagent  (Primary Agent: session loop, planning, implementation, verification
 
 | Agent | Primary Role | Isolation Scope | Toolset (`src/core/tools/toolsets.ts`) |
 |---|---|---|---|
-| **Superagent (primary)** | Session loop, implementation plan, file edits, command execution, verification, browser automation, and subagent dispatching. | Session working directory | `superagentToolset`: shell, file read/write/patch, search, `git_worktree`, `list_tools`/`describe_tool`, MCP/browser tools, and `define_subagent` / `invoke_subagent` / `send_message` / `manage_subagents` |
+| **Superagent (primary)** | Session loop, file edits, command execution, verification, browser automation, and subagent dispatching. | Session working directory | `superagentToolset`: shell, file read/write/patch, search, `git_worktree`, `list_tools`/`describe_tool`, MCP/browser tools, and `define_subagent` / `invoke_subagent` / `send_message` / `manage_subagents` |
 | **Subagent** | Ephemeral, specialized atomic tasks (researching the codebase, writing targeted patches, code review, test verification, security review, browser automation). | Session working directory (ephemeral; no git worktree is provisioned) | Role-scoped toolsets from `subagentToolsets`, keyed by subagent type (`researcher`, `coder`, `reviewer`, `software-tester`, `security-engineer`, `chrome-agent`) |
 
 The retired 3-tier hierarchy (Master Agent → Superagent → Subagent) and its per-Superagent worktree lifecycle are recorded in [the 2026-11-30 retirement record](../archive/2026-11-30-multi-3tier-retirement.md) and ADR-007.

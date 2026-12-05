@@ -1293,8 +1293,6 @@ export function getToolDescription(
       return `Loading pinned session: ${s(args.sessionId)}`;
     case "search_pinned_knowledge":
       return `Searching pinned knowledge: ${s(args.query)}`;
-    case "manage_tasks":
-      return `Managing tasks (${s(args.action)})`;
     case "team_create":
       return `Creating team with goal: ${s(args.objective)}`;
     case "team_goal":
@@ -1311,8 +1309,6 @@ export function getToolDescription(
       return `Leaving team and releasing held tasks`;
     case "team_close":
       return `Closing team (${s(args.outcome ?? "completed")})`;
-    case "manage_plan":
-      return `Managing plan (${s(args.action)})`;
     case "cross_workspace_exec": {
       const op = s(args.operation);
       const nodeId = s(args.nodeId);

@@ -15,11 +15,9 @@ export class GuidelineLoader {
   private static readonly FASTPATH_SKILL_KEYS = [
     "instruction-fidelity",
     "karpathy-guidelines",
-    "superagent-planning",
   ];
   private static readonly MANDATORY_SKILLS: Array<{ key: string; label: string }> = [
     { key: "karpathy-guidelines",           label: "BEHAVIORAL CODING GUIDELINES (karpathy-guidelines)" },
-    { key: "superagent-planning",            label: "PLANNING AND TASK GUIDELINES (superagent-planning)" },
   ];
 
   public static compressTelegraphic(text: string): string {
@@ -224,7 +222,6 @@ export class GuidelineLoader {
     workingDirectory: string;
     workspaceCacheAgentsMd?: string;
     isSimpleTask: boolean;
-    planState: string;
     userQuery?: string;
     tier: string;
     skillContentCache: Map<string, string>;
@@ -298,11 +295,6 @@ export class GuidelineLoader {
     const engineering = opts.tier === "subagent" || (domain === null && isEngineeringIntent(query));
     const karpathy = this.MANDATORY_SKILLS.find(s => s.key === "karpathy-guidelines");
     if (engineering && karpathy) targetSkills.push(karpathy);
-
-    if (!opts.isSimpleTask && engineering) {
-      const planning = this.MANDATORY_SKILLS.find(s => s.key === "superagent-planning");
-      if (planning) targetSkills.push(planning);
-    }
 
     opts.preloadedSkillKeys.clear();
 

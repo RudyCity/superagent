@@ -17,7 +17,6 @@ export function getModeGuidance(mode: string, canSwitchMode: boolean): string {
     ask: "Answer directly. Inspect files/search only when evidence is needed. Do not edit or execute mutating commands.",
     assist: "Complete the requested general-purpose task with appropriate skills and authorized tools. Do not start a software engineering workflow unless code is explicitly involved.",
     research: "Explore with read/search tools, cite evidence, and avoid mutations.",
-    plan: "Prepare the requested plan with manage_plan; do not edit until approval.",
     implement: "Implement authorized changes; validate affected code and report evidence and remaining issues.",
     debug: "Investigate root cause, apply the smallest safe fix, test impacted paths, and report findings.",
     review: "Review with severity and file:line evidence; edit only if the user requests changes.",
@@ -50,9 +49,4 @@ export function getExecutionGuidance(maxIterations: string, canDelegate: boolean
   if (canDelegate) text += "\n- Delegate independent substantial work when useful; verify subagent results before completion.";
   if (goalMode) text += "\n- GOAL MODE: Verify success and emit GOAL_COMPLETE; when blocked or safety-limited, emit GOAL_PARTIAL with evidence. Never override loop guards.";
   return text;
-}
-
-export function shouldIncludePlanningContext(category: string, planState: string, destructive: boolean, goalMode: boolean): boolean {
-  if (destructive || goalMode || planState === "PLANNING_PENDING") return true;
-  return !["question", "conversation"].includes(category);
 }

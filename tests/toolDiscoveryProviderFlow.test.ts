@@ -277,33 +277,6 @@ describe("discovery lifecycle across Agent tasks", () => {
     }
   });
 
-  it("stops checklist nudges on genuine unfinished subtasks instead of looping to max iterations", async () => {
-    const { agent, schemaCalls } = await configureAgent(() => "explicit work");
-    const fs = await import("node:fs");
-    const os = await import("node:os");
-    const path = await import("node:path");
-    const fixturePath = path.join(os.tmpdir(), "superagent-checklist-nudge-" + process.pid + ".md");
-    fs.writeFileSync(fixturePath, [
-      "# Tasks",
-      "",
-      "- [/] implement motion feature",
-      "- [ ] run tests",
-      "",
-    ].join(String.fromCharCode(10)));
-    vi.spyOn(agent, "getTaskFilePath").mockReturnValue(fixturePath);
-
-    try {
-      await agent.sendMessage("implement motion feature");
-      expect(schemaCalls).toHaveLength(2);
-      expect(agent.textOnlyContinuationNudges).toBe(1);
-      const messages = agent.getConversationMessages();
-      expect(messages.filter((message) => message.role === "system" &&
-        String(message.content).includes("unfinished task"))).toHaveLength(1);
-    } finally {
-      agent.dispose();
-      fs.rmSync(fixturePath, { force: true });
-    }
-  });
 });
 
 describe("discovery does not bypass dangerous-command approval", () => {

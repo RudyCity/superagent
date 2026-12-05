@@ -4,9 +4,6 @@ import path from "path";
 import os from "os";
 import {
   extractSessionId,
-  parseTaskChecklist,
-  findTaskFile,
-  findPlanFile,
   inspectSession,
   inspectSessionTool,
   clearSessionInspectionCache,
@@ -49,85 +46,12 @@ describe("Session Inspection and Peer Terminal Collaboration", () => {
     });
   });
 
-  describe("parseTaskChecklist", () => {
-    it("should accurately parse completed, in-progress, and pending tasks", () => {
-      const sampleChecklist = `
-# Task List
-- [x] Task 1: Initialize database schema
-- [x] Task 2: Configure authentication
-- [/] Task 3: Implement user profile endpoint
-- [ ] Task 4: Add unit tests
-- [ ] Task 5: Integration testing
-      `.trim();
-
-      const parsed = parseTaskChecklist(sampleChecklist);
-      expect(parsed.total).toBe(5);
-      expect(parsed.completed.length).toBe(2);
-      expect(parsed.inProgress.length).toBe(1);
-      expect(parsed.pending.length).toBe(2);
-
-      expect(parsed.completed[0].text).toBe("Task 1: Initialize database schema");
-      expect(parsed.inProgress[0].text).toBe("Task 3: Implement user profile endpoint");
-      expect(parsed.pending[0].text).toBe("Task 4: Add unit tests");
-    });
-
-    it("should return empty summary for text without checklist items", () => {
-      const noTasks = "Just some notes and paragraphs without checkboxes.";
-      const parsed = parseTaskChecklist(noTasks);
-      expect(parsed.total).toBe(0);
-      expect(parsed.completed).toEqual([]);
-      expect(parsed.inProgress).toEqual([]);
-      expect(parsed.pending).toEqual([]);
-    });
-  });
-
-  describe("findTaskFile and findPlanFile", () => {
-    const testDir = path.join(os.tmpdir(), "superagent-inspect-test-" + Date.now());
-
-    beforeEach(() => {
-      fs.mkdirSync(testDir, { recursive: true });
-    });
-
-    afterEach(() => {
-      try {
-        fs.rmSync(testDir, { recursive: true, force: true });
-      } catch {}
-    });
-
-    it("should find task file in working directory", () => {
-      const taskPath = path.join(testDir, "_task.md");
-      fs.writeFileSync(taskPath, "- [ ] A task");
-      const found = findTaskFile("dummy_session", testDir);
-      expect(found).toBe(taskPath);
-    });
-
-    it("should find plan file in working directory", () => {
-      const planPath = path.join(testDir, "plan.md");
-      fs.writeFileSync(planPath, "# Feature Plan");
-      const found = findPlanFile("dummy_session", testDir);
-      expect(found).toBe(planPath);
-    });
-  });
-
   describe("inspectSession and inspectSessionTool", () => {
     const testSessionId = `sess_${Date.now()}_testinspect`;
     const testHistoryDir = path.join(getRootConfigDir(), "history", "single", testSessionId);
-    const testTaskPath = path.join(testHistoryDir, `${testSessionId}_task.md`);
-    const testPlanPath = path.join(testHistoryDir, `${testSessionId}_plan.md`);
 
     beforeEach(() => {
       fs.mkdirSync(testHistoryDir, { recursive: true });
-      fs.writeFileSync(
-        testTaskPath,
-        [
-          "- [x] Completed task 1",
-          "- [x] Completed task 2",
-          "- [/] In-progress task 3",
-          "- [ ] Pending task 4",
-          "- [ ] Pending task 5",
-        ].join("\n")
-      );
-      fs.writeFileSync(testPlanPath, "# Feature Implementation Plan\n\n## Proposed Changes\nTest changes.");
 
       // Insert test session into SQLite
       saveSessionToDb({
@@ -150,20 +74,12 @@ describe("Session Inspection and Peer Terminal Collaboration", () => {
       } catch {}
     });
 
-    it("should successfully inspect session by ID and report task breakdown", async () => {
+    it("should successfully inspect session by ID", async () => {
       const result = await inspectSession(testSessionId);
       expect(result.found).toBe(true);
       expect(result.sessionId).toBe(testSessionId);
       expect(result.sessionRecord?.displayName).toBe("Test Peer Session");
-      expect(result.tasks.total).toBe(5);
-      expect(result.tasks.completed.length).toBe(2);
-      expect(result.tasks.inProgress.length).toBe(1);
-      expect(result.tasks.pending.length).toBe(2);
-      expect(result.formattedReport).toContain("Total Tasks: 5");
-      expect(result.formattedReport).toContain("Completed [x]: 2");
-      expect(result.formattedReport).toContain("In Progress [/]: 1");
-      expect(result.formattedReport).toContain("Pending [ ]: 2");
-      expect(result.formattedReport).toContain("In-progress task 3");
+      expect(result.formattedReport).toContain("Total Messages in Session: 3");
     });
 
     it("should successfully inspect when query is formatted as 'Session: sess_...'", async () => {
@@ -180,7 +96,7 @@ describe("Session Inspection and Peer Terminal Collaboration", () => {
       );
       expect(report).toContain("=== Peer Terminal Session Inspection ===");
       expect(report).toContain(testSessionId);
-      expect(report).toContain("Total Tasks: 5");
+      expect(report).toContain("Total Messages in Session: 3");
     });
 
     it("should return clean error message if session argument is missing", async () => {
@@ -252,14 +168,14 @@ describe("Session Inspection and Peer Terminal Collaboration", () => {
       };
 
       // In active conversation (hasPriorMessages = true), "lanjut" must NOT trigger fast-path
-      const isFast = isHighConfidenceConversation(convClass, "single", "IDLE", true, "lanjut");
+      const isFast = isHighConfidenceConversation(convClass, "single", true, "lanjut");
       expect(isFast).toBe(false);
 
-      const isFastEng = isHighConfidenceConversation(convClass, "single", "IDLE", true, "continue");
+      const isFastEng = isHighConfidenceConversation(convClass, "single", true, "continue");
       expect(isFastEng).toBe(false);
 
       // In brand new session (hasPriorMessages = false), greeting can trigger fast-path
-      const isFastNew = isHighConfidenceConversation(convClass, "single", "IDLE", false, "halo");
+      const isFastNew = isHighConfidenceConversation(convClass, "single", false, "halo");
       expect(isFastNew).toBe(true);
     });
   });

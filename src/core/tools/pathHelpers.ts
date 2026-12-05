@@ -11,20 +11,6 @@ export function isLocalConfigOrSessionPath(rawPath: string): boolean {
   if (cleanPath.startsWith("~")) {
     cleanPath = path.join(os.homedir(), cleanPath.slice(1));
   }
-  const base = path.basename(cleanPath).toLowerCase();
-  if (
-    base === "task.md" ||
-    base === "_task.md" ||
-    base === "plan.md" ||
-    base === "_plan.md" ||
-    base === "walkthrough.md" ||
-    base === "_walkthrough.md" ||
-    base.endsWith("_task.md") ||
-    base.endsWith("_implementation_plan.md") ||
-    base.endsWith("_walkthrough.md")
-  ) {
-    return true;
-  }
   const rootConfig = path.resolve(getRootConfigDir());
   const sessionPath = process.env.SUPERAGENT_SESSION_PATH;
   const sessionDir = sessionPath ? path.resolve(path.dirname(sessionPath)) : undefined;
@@ -167,7 +153,7 @@ export function resolveFilePathFromArgs(
       allowedRoots.push(clean(normalizePath(path.resolve(skillRoot))));
     }
   }
-  const isAllowed = allowedRoots.some(root => resolved === root || resolved.startsWith(root + "/")) || resolved.endsWith("_walkthrough.md");
+  const isAllowed = allowedRoots.some(root => resolved === root || resolved.startsWith(root + "/"));
   if (!isAllowed) {
     throw new Error('Path "' + raw + '" violates workspace boundary. Operations must remain within "' + workspaceRoot + '". To read external files, ask for user permission via ask_question or copy the file into the workspace directory.');
   }

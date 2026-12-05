@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   isInformationalRequest,
-  isAutoSeededSingleTask,
   isTransientContinuationNudge,
   MAX_TEXT_ONLY_CONTINUATIONS,
   isNeedsInputOrLimitation,
@@ -31,17 +30,10 @@ describe("checklist continuation guard", () => {
 
   it("removes only turn-scoped auto-continuation prompts", () => {
     expect(isTransientContinuationNudge("system", "[SYS] Continue immediately. Use the available tools to perform the search, inspection, or actions you described and provide the result.")).toBe(true);
-    expect(isTransientContinuationNudge("system", "[SYS] You have 1 unfinished task(s) remaining on the checklist:\n1. [ ] install package")).toBe(true);
+    expect(isTransientContinuationNudge("system", "[SYS] You have 1 unfinished task(s) remaining on the checklist:\n1. [ ] install package")).toBe(false);
     expect(isTransientContinuationNudge("user", "[SYS] Continue immediately. Use the available tools to perform the search")).toBe(false);
     expect(isTransientContinuationNudge("system", "ADVISOR WARNING: repeated tools")).toBe(false);
     expect(isTransientContinuationNudge("system", "Project update")).toBe(false);
-  });
-
-  it("identifies only the synthetic single-message task", () => {
-    expect(isAutoSeededSingleTask("# Tasks\n\n- [/] oke ada tols motion gak?\n", "oke ada tols motion gak?")).toBe(true);
-    expect(isAutoSeededSingleTask("# Tasks\r\n\r\n- [/] lanjut\r\n", "lanjut")).toBe(true);
-    expect(isAutoSeededSingleTask("# Tasks\n\n- [/] fix loop\n- [ ] add tests\n", "fix loop")).toBe(false);
-    expect(isAutoSeededSingleTask("# Tasks\n\n- [ ] fix loop\n", "fix loop")).toBe(false);
   });
 
   it("detects needs-input, permission, and limitation responses", () => {

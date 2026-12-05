@@ -3,17 +3,17 @@ import { inferSelectiveApproval, observeSelectiveApproval } from "../src/core/se
 
 describe("Senopati V2 experimental selective approval", () => {
   it.each([
-    ["silakan dilanjutkan", "PLANNING_PENDING", "affirm"],
-    ["yes, approve", "PLANNING_PENDING", "affirm"],
-    ["saya setujui rencana ini", "PLANNING_PENDING", "affirm"],
-    ["saya menolak rencana yang diajukan", "PLANNING_PENDING", "deny"],
-    ["approve after the deployment window", "PLANNING_PENDING", "conditional"],
-    ["sure, but not now", "PLANNING_PENDING", "conditional"],
-    ["Approved—only after backup", "PLANNING_PENDING", "conditional"],
-    ["yes?", "PLANNING_PENDING", "none"],
-    ["approved?", "PLANNING_PENDING", "none"],
-    ["I approve this plan?", "PLANNING_PENDING", "none"],
-    ["please approve this plan", "PLANNING_PENDING", "none"],
+    ["silakan dilanjutkan", "CONSENT_PENDING", "affirm"],
+    ["yes, approve", "CONSENT_PENDING", "affirm"],
+    ["saya setujui rencana ini", "CONSENT_PENDING", "affirm"],
+    ["saya menolak rencana yang diajukan", "CONSENT_PENDING", "deny"],
+    ["approve after the deployment window", "CONSENT_PENDING", "conditional"],
+    ["sure, but not now", "CONSENT_PENDING", "conditional"],
+    ["Approved—only after backup", "CONSENT_PENDING", "conditional"],
+    ["yes?", "CONSENT_PENDING", "none"],
+    ["approved?", "CONSENT_PENDING", "none"],
+    ["I approve this plan?", "CONSENT_PENDING", "none"],
+    ["please approve this plan", "CONSENT_PENDING", "none"],
     ["yes", "IDLE", "none"],
     ["silakan dilanjutkan", "IDLE", "none"]
   ])("labels '%s' in %s as %s", (text, context, label) => {
@@ -21,7 +21,7 @@ describe("Senopati V2 experimental selective approval", () => {
   });
 
   it("never grants execution authority even for explicit affirmative text", () => {
-    const result = observeSelectiveApproval("yes, approve", "PLANNING_PENDING");
+    const result = observeSelectiveApproval("yes, approve", "CONSENT_PENDING");
     expect(result.label).toBe("affirm");
     expect(result.authorizesExecution).toBe(false);
     expect(result.requiresIndependentToolAuthorization).toBe(true);

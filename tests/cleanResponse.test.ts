@@ -4,15 +4,13 @@ import { Conversation } from "../src/core/conversation.js";
 
 describe("cleanAssistantResponse", () => {
   it("should strip single echoed instruction prefix", () => {
-    const input = `Proceed to step-by-step coding and execution! Keep implementation plans and tasks in sync. Make sure to update task statuses as you complete items. Write a walkthrough when done.
+    const input = `- Do NOT ask for permission/confirmation to make changes or run tests.
 Actual response starts here.`;
     expect(cleanAssistantResponse(input)).toBe("Actual response starts here.");
   });
 
   it("should strip multiple echoed instruction prefixes and separators", () => {
-    const input = `Proceed to step-by-step coding and execution! Keep implementation plans and tasks in sync. Make sure to update task statuses as you complete items. Write a walkthrough when done.
-- Do NOT perform planning steps (no get_skills/use_skill calls or plan/task modifications for planning).
-- Do NOT ask for permission/confirmation to make changes or run tests.
+    const input = `- Do NOT ask for permission/confirmation to make changes or run tests.
 - Proceed directly to execution.
 --------------------------------------------------
 This is the actual user-facing assistant response.`;
@@ -23,7 +21,6 @@ This is the actual user-facing assistant response.`;
     const input = `
 ==================================================
 
-- Do NOT perform planning steps (no get_skills/use_skill calls or plan/task modifications for planning).
 - Do NOT ask for permission/confirmation to make changes or run tests.
 - Proceed directly to execution.
 
@@ -39,9 +36,7 @@ Wait, let me start coding.`;
   });
 
   it("should strip user's specific dynamic context instruction block", () => {
-    const input = `DO NOT ask for further plan or design approvals. Proceed directly with implementing code changes, building/compiling, and running tests. Run validation commands (build/test) and record results in the Walkthrough File before completion. Do not wait for further user approval on edits. You do not need to ask for permission again unless there is an unexpected architecture-altering error or critical blocker. Make sure to update task statuses as you complete items, and write a walkthrough when done.
-
-Proceed to next step.
+    const input = `Do not wait for further user approval on edits. You do not need to ask for permission again unless there is an unexpected architecture-altering error or critical blocker. Proceed to next step.
 
 ---
 Clean output.`;
@@ -54,7 +49,7 @@ Clean output.`;
       workingDirectory: process.cwd(),
     });
     
-    convo.addAssistantMessage(`Proceed to step-by-step coding and execution! Keep implementation plans and tasks in sync. Make sure to update task statuses as you complete items. Write a walkthrough when done.
+    convo.addAssistantMessage(`- Proceed directly to execution.
 Everything is configured.`);
     
     const messages = convo.getMessages();

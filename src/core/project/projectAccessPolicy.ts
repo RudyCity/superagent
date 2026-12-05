@@ -205,15 +205,12 @@ export function getProjectCapabilityForTool(toolName: string, args: Record<strin
   if (toolName === "superagent_manage_worktrees") return "worktree";
   if ([
     "superagent_write_file", "superagent_write_files", "superagent_replace_file_content", "superagent_multi_replace_file_content",
-    "superagent_apply_patch", "superagent_unlock_file", "superagent_update_tasks", "superagent_manage_plan",
-    "superagent_manage_tasks", "superagent_manage_workspace_chain", "superagent_cross_workspace_exec",
+    "superagent_apply_patch", "superagent_unlock_file", "superagent_manage_workspace_chain", "superagent_cross_workspace_exec",
   ].includes(toolName)) {
-    return toolName.includes("workspace_chain") || toolName === "superagent_cross_workspace_exec" ? "chain"
-      : ["superagent_update_tasks", "superagent_manage_plan", "superagent_manage_tasks"].includes(toolName) ? "planning" : "write";
+    return toolName.includes("workspace_chain") || toolName === "superagent_cross_workspace_exec" ? "chain" : "write";
   }
   if (toolName === "superagent_switch_workspace" || toolName === "superagent_check_project_health") return "read";
-  if (toolName === "superagent_get_current_task" || toolName === "superagent_get_instance_task"
-    || toolName === "superagent_get_plan_and_tasks") return "planning";
+  if (toolName === "superagent_get_instance_task") return "planning";
   // Tools with no project argument are evaluated against their default workspace and retain their existing rules.
   void args;
   return "read";

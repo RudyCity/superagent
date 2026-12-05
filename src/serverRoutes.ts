@@ -70,7 +70,6 @@ import {
   getWorkspaceFromDb,
   getSuperAgentVersion
 } from "./core/config.js";
-import { readChecklistTasks, ReadChecklistResult } from "./core/taskChecklist.js";
 import { subagentInstances, backgroundTasks } from "./core/tools/state.js";
 import { getBrowserMacros, saveBrowserMacro, deleteBrowserMacro } from "./core/config/browserMacros.js";
 import { getRMemoryClient, getRMemoryProjectId, isRmemoryActive } from "./core/rmemoryUtil.js";
@@ -2932,7 +2931,6 @@ export async function handleServerRoute(
       senopatiInference: readSenopatiReadiness(),
       chatTurnMetrics: session ? getChatTurnMetrics(session.sessionId) : [],
       isCliSession: session ? session.isCliSession : false,
-      planState: session ? session.agent.planState : "IDLE",
     });
     return true;
   }
@@ -2950,7 +2948,6 @@ export async function handleServerRoute(
         clientMode: s.clientMode,
         isCliSession: s.isCliSession,
         agentRunning: s.agent.isAgentRunning(),
-        planState: s.agent.planState,
         lastActiveTime: s.lastActiveTime || Date.now()
       };
     });
@@ -4257,9 +4254,8 @@ export async function handleServerRoute(
           workingDirectory: workspacePath,
           firstChat: firstUserContent || title,
           lastChat: lastUserContent || title,
-          // A metadata save must not erase plan/preset/token state the caller
-          // did not send; the upsert writes these columns unconditionally.
-          planState: session.planState ?? existing.session?.planState,
+          // A metadata save must not erase preset/token state the caller did not
+          // send; the upsert writes these columns unconditionally.
           activePreset: session.activePreset ?? existing.session?.activePreset,
           extraData: session.extraData ?? existing.session?.extraData
         },
@@ -4700,52 +4696,6 @@ export async function handleServerRoute(
     return true;
   }
 
-  // Handle Plan Approval
-  if (pathname === "/api/plan/approve" && req.method === "POST") {
-    const session = resolveSession(req);
-    if (!session) {
-      sendJSON(res, 400, { error: "Session not initialized" });
-      return true;
-    }
-    const bodyStr = await readBody(req);
-    const body = JSON.parse(bodyStr || "{}");
-    const { action } = body;
-
-    if (action === "approve") {
-      session.agent.approvePlan();
-      session.agent.sendMessage("Implementation plan approved via interactive approval wizard. Continue with the approved plan now.").catch((err: any) => {
-        broadcastEvent({ type: "error", message: err.message || String(err) });
-      });
-      sendJSON(res, 200, { success: true });
-    } else if (action === "reject") {
-      session.agent.planState = "IDLE";
-      session.agent.abort();
-      for (const [id, pending] of pendingPermissions) {
-        if (pending.ownerAgent === session.agent || pending.sessionId === session.sessionId) {
-          markCancelledTlinePermission(id, pending);
-          pending.resolve(false);
-          pendingPermissions.delete(id);
-        }
-      }
-      for (const [id, pending] of pendingQuestions) {
-        if (pending.ownerAgent === session.agent || pending.sessionId === session.sessionId) {
-          pending.resolve(null);
-          pendingQuestions.delete(id);
-        }
-      }
-      broadcastEvent({
-        type: "plan_approval_required",
-        planState: "IDLE",
-        sessionId: session.sessionId,
-        workspace: session.workspace,
-      });
-      sendJSON(res, 200, { success: true });
-    } else {
-      sendJSON(res, 400, { error: "Invalid action. Use approve or reject." });
-    }
-    return true;
-  }
-
   // Handle Question Answer — a prompt can only be resolved by its owning session.
   if (pathname === "/api/answer" && req.method === "POST") {
     const bodyStr = await readBody(req);
@@ -5045,37 +4995,6 @@ export async function handleServerRoute(
     sendJSON(res, 200, { success: true, message: "Server shutting down..." });
     killVisionServerProcess();
     setTimeout(() => { process.exit(0); }, 500);
-    return true;
-  }
-
-  // Fetch Tasks
-  if (pathname === "/api/tasks" && req.method === "GET") {
-    const session = resolveSession(req);
-    // Fail closed when the caller names a session but that session is not
-    // registered yet (a brand-new chat): the workspace task.md is a project
-    // document, not that chat's checklist. Requests without a session id keep
-    // the legacy workspace fallback for CLI/legacy clients.
-    const requestedSessionId = parsedUrl.searchParams.get("sessionId")
-      || (typeof req.headers["x-session-id"] === "string" ? req.headers["x-session-id"] : "");
-    if (!session && requestedSessionId) {
-      const missingSession: ReadChecklistResult = { tasks: [], missing: true };
-      sendJSON(res, 200, missingSession);
-      return true;
-    }
-    let taskPath = "";
-    if (session) {
-      taskPath = session.agent.getTaskFilePath();
-    } else {
-      const wsPath = resolveWorkspacePath(req);
-      const taskFile = "task.md";
-      taskPath = wsPath ? path.join(wsPath, taskFile) : "";
-    }
-
-    let taskData: ReadChecklistResult = { tasks: [], missing: true };
-    if (taskPath && fs.existsSync(taskPath)) {
-      taskData = await readChecklistTasks(taskPath);
-    }
-    sendJSON(res, 200, taskData);
     return true;
   }
 
@@ -6061,41 +5980,6 @@ export async function handleServerRoute(
     return true;
   }
 
-  // Fetch plan, task, walkthrough documents
-  if (pathname === "/api/documents" && req.method === "GET") {
-    const session = resolveSession(req);
-    let planPath = "";
-    let taskPath = "";
-    let walkthroughPath = "";
-
-    if (session) {
-      planPath = session.agent.getPlanFilePath();
-      taskPath = session.agent.getTaskFilePath();
-      walkthroughPath = session.agent.getWalkthroughFilePath();
-    } else {
-      const wsPath = lastActiveWorkspace;
-      planPath = wsPath ? path.join(wsPath, "implementation_plan.md") : "";
-      taskPath = wsPath ? path.join(wsPath, "task.md") : "";
-      walkthroughPath = wsPath ? path.join(wsPath, "walkthrough.md") : "";
-    }
-
-    const readMarkdown = async (filePath: string): Promise<string> => {
-      try {
-        if (filePath && fs.existsSync(filePath)) {
-          return await fs.promises.readFile(filePath, "utf-8");
-        }
-      } catch {}
-      return "";
-    };
-
-    const planContent = await readMarkdown(planPath);
-    const taskContent = await readMarkdown(taskPath);
-    const walkthroughContent = await readMarkdown(walkthroughPath);
-
-    sendJSON(res, 200, { plan: planContent, tasks: taskContent, walkthrough: walkthroughContent });
-    return true;
-  }
-
   // ─── MCP Server Config CRUD ─────────────────────────────────────────────────
 
   // List MCP servers + connection status
@@ -6720,13 +6604,11 @@ export async function handleServerRoute(
       }
       const sessionFilePath = session.agent.getCurrentHistoryFilePath();
       const messages = session.agent.getHistory().getMessages();
-      const planState = session.agent.planState;
       const { createCheckpoint } = await import("./core/checkpoints.js");
       const checkpoint = await createCheckpoint(
         sessionFilePath,
         name,
         messages,
-        planState,
         session.workspace
       );
       sendJSON(res, 200, { success: true, checkpoint });

@@ -98,7 +98,7 @@ describe("CLI focus mode input and typing recovery regression", () => {
     return { ctx };
   }
 
-  it.each(["chat", "checklist", "subagents", "procs", "history"])(
+  it.each(["chat", "subagents", "procs", "history"])(
     "preserves typed character and switches to input when typing in %s focus mode",
     (focusMode) => {
       const { ctx } = singleAgentContext({ focusMode });
@@ -116,7 +116,7 @@ describe("CLI focus mode input and typing recovery regression", () => {
     },
   );
 
-  it.each(["chat", "checklist", "subagents", "procs", "history"])(
+  it.each(["chat", "subagents", "procs", "history"])(
     "preserves pasted text and switches to input when pasting in %s focus mode",
     (focusMode) => {
       const { ctx } = singleAgentContext({ focusMode });
@@ -132,7 +132,7 @@ describe("CLI focus mode input and typing recovery regression", () => {
     },
   );
 
-  it.each(["chat", "checklist", "subagents"])(
+  it.each(["chat", "subagents"])(
     "Enter key resets focus to input from %s mode",
     (focusMode) => {
       const { ctx } = singleAgentContext({ focusMode });

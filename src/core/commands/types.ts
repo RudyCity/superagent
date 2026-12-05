@@ -28,13 +28,12 @@ export interface SlashCommandContext {
   clearLines?: () => void;
   setContextLimit?: (limit: number) => void;
   setActiveModel?: (model: string) => void;
-  setActiveWizard?: (val: { type: "login" | "model" | "plan_approve" | "permission" | "question" | "resume" | "goal" | "checkpoint" | "skills" | "workspace"; step: number; data: Record<string, string> } | null) => void;
+  setActiveWizard?: (val: { type: "login" | "model" | "permission" | "question" | "resume" | "goal" | "checkpoint" | "skills" | "workspace"; step: number; data: Record<string, string> } | null) => void;
   setWizardOptions?: (options: string[]) => void;
   setWizardSelectedIndex?: (index: number) => void;
   setCheckpointsList?: (list: any[]) => void;
   resumeSession?: () => Promise<void>;
   resumeFromPath?: (filePath: string) => Promise<void>;
-  setPlanState?: (state: "IDLE" | "PLANNING_PENDING" | "APPROVED") => void;
   setGoalMode?: (val: { goal: string; startedAt: number } | null) => void;
   setIsProcessing?: (val: boolean) => void;
   /** Clear the arrow-key input history log (used by /new and /clear) */

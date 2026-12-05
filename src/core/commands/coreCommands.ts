@@ -25,9 +25,6 @@ export const newCommand: SlashCommand = {
     const sessionFilePath = ctx.agent?.getCurrentHistoryFilePath() || "";
     if (sessionFilePath) {
       deleteCheckpointsForSession(sessionFilePath).catch(() => {});
-      // Also clean up the task history file so it doesn't orphan
-      const taskHistoryPath = sessionFilePath.replace(/\.json$/, "_task_history.md");
-      fs.unlink(taskHistoryPath).catch(() => {});
       // Clean up global knowledge entries from this session
       import("../pinnedKnowledge.js").then(({ removeSessionFromKnowledge }) => {
         removeSessionFromKnowledge(sessionFilePath);
@@ -46,7 +43,6 @@ export const newCommand: SlashCommand = {
     if (ctx.agent) {
       ctx.agent.resetInternalState();
       await ctx.agent.clearHistory();
-      ctx.agent.planState = "IDLE";
       ctx.agent.goalMode = null;
       if (ctx.agent.sessionId) {
         ctx.setSessionId?.(ctx.agent.sessionId);
@@ -97,7 +93,6 @@ export const newCommand: SlashCommand = {
     } catch {}
 
     // ── 8. Reset UI state ─────────────────────────────────
-    ctx.setPlanState?.("IDLE");
     ctx.setGoalMode?.(null);
     ctx.clearLines?.();
 

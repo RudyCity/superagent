@@ -12,7 +12,6 @@ import {
   classifyRequest,
   getToolsetForCategory,
   shouldSkipWorkspaceDiscovery,
-  shouldSkipPlanInjection,
   getCategoryPromptAddendum,
   meetsThreshold,
   mapSupraTelemetryToCategory,
@@ -453,28 +452,6 @@ describe("shouldSkipWorkspaceDiscovery", () => {
   });
 });
 
-describe("shouldSkipPlanInjection", () => {
-  it("should skip for conversation", () => {
-    expect(shouldSkipPlanInjection("conversation")).toBe(true);
-  });
-
-  it("should skip for question", () => {
-    expect(shouldSkipPlanInjection("question")).toBe(true);
-  });
-
-  it("should not skip for complex_task", () => {
-    expect(shouldSkipPlanInjection("complex_task")).toBe(false);
-  });
-
-  it("should not skip for simple_edit", () => {
-    expect(shouldSkipPlanInjection("simple_edit")).toBe(false);
-  });
-
-  it("should not skip for debug", () => {
-    expect(shouldSkipPlanInjection("debug")).toBe(false);
-  });
-});
-
 // ─── Prompt Addendum Tests ──────────────────────────────────────────────────
 
 describe("getCategoryPromptAddendum", () => {
@@ -788,24 +765,17 @@ describe("optimizations (Jaro-Winkler, Trie, Soundex, TF-IDF)", () => {
   });
 });
 
-describe("isHighConfidenceConversation with planState and workspace/command guards", () => {
-  it("should return true when planState is IDLE or undefined", () => {
+describe("isHighConfidenceConversation with workspace/command guards", () => {
+  it("should return true for a high-confidence conversation", () => {
     const classRes = { category: "conversation" as const, confidence: "high" as const, reason: "", heuristicOnly: true, classificationTokens: 0 };
-    expect(isHighConfidenceConversation(classRes, "single", "IDLE")).toBe(true);
     expect(isHighConfidenceConversation(classRes, "single")).toBe(true);
-  });
-
-  it("should return false when planState is PLANNING_PENDING or APPROVED", () => {
-    const classRes = { category: "conversation" as const, confidence: "high" as const, reason: "", heuristicOnly: true, classificationTokens: 0 };
-    expect(isHighConfidenceConversation(classRes, "single", "PLANNING_PENDING")).toBe(false);
-    expect(isHighConfidenceConversation(classRes, "single", "APPROVED")).toBe(false);
   });
 
   it.each(["project apa", "ini project apa", "project ap", "workspace apa", "pwd coba", "git status"])(
     "should return false for workspace/command query '%s' even if misclassified as conversation",
     (input) => {
       const classRes = { category: "conversation" as const, confidence: "high" as const, reason: "", heuristicOnly: true, classificationTokens: 0 };
-      expect(isHighConfidenceConversation(classRes, "single", "IDLE", false, input)).toBe(false);
+      expect(isHighConfidenceConversation(classRes, "single", false, input)).toBe(false);
     }
   );
 });

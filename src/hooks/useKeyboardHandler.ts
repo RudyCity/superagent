@@ -20,7 +20,6 @@ import type { ChatLine } from "../core/slash-commands.js";
 import type { ToolCall } from "../core/conversation.js";
 import { contentToString } from "../core/conversation.js";
 import type { Agent, QuestionItem } from "../core/agent.js";
-import { PLAN_APPROVAL_OPTIONS } from "../components/plan-approval-dialog.js";
 
 function formatArgs(args: string | Record<string, any>): string {
   if (typeof args === "string") return args;
@@ -39,7 +38,7 @@ export interface KeyboardHandlerContext {
   isExecutingTool?: boolean;
   setIsExecutingTool?: React.Dispatch<React.SetStateAction<boolean>>;
   activeWizard: {
-    type: "login" | "model" | "plan_approve" | "permission" | "question" | "resume" | "goal" | "checkpoint" | "skills" | "exit_confirm" | "workspace";
+    type: "login" | "model" | "permission" | "question" | "resume" | "goal" | "checkpoint" | "skills" | "exit_confirm" | "workspace";
     step: number;
     data: Record<string, string>;
     isMultiSelect?: boolean;
@@ -71,14 +70,10 @@ export interface KeyboardHandlerContext {
   setFocusedResponseIndex: React.Dispatch<React.SetStateAction<number | null>>;
   focusedResponseOffset: number;
   setFocusedResponseOffset: React.Dispatch<React.SetStateAction<number>>;
-  planState: string;
-  setPlanState: React.Dispatch<React.SetStateAction<any>>;
-  focusMode: "input" | "history" | "checklist" | "subagents" | "procs" | "chat";
+  focusMode: "input" | "history" | "subagents" | "procs" | "chat";
   setFocusMode: React.Dispatch<React.SetStateAction<any>>;
   historySelectedIndex: number;
   setHistorySelectedIndex: React.Dispatch<React.SetStateAction<number>>;
-  checklistScrollOffset: number;
-  setChecklistScrollOffset: React.Dispatch<React.SetStateAction<number>>;
   subagentsScrollOffset: number;
   setSubagentsScrollOffset: React.Dispatch<React.SetStateAction<number>>;
   /** Cursor over the visible subagent rows (Enter opens the selected one). */
@@ -98,9 +93,6 @@ export interface KeyboardHandlerContext {
   setProcsSelectedIndex: React.Dispatch<React.SetStateAction<number>>;
   terminalHeight: number;
   terminalWidth: number;
-  checklistTasks: { status: string; text: string }[];
-  completedHistory?: { status: string; text: string; remainingSeconds?: number }[];
-  isChecklistAutoHidden?: boolean;
   agentRef: React.MutableRefObject<Agent | null>;
   pendingPermission: {
     toolCall: ToolCall;
@@ -173,14 +165,10 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     setFocusedResponseIndex,
     focusedResponseOffset,
     setFocusedResponseOffset,
-    planState,
-    setPlanState,
     focusMode,
     setFocusMode,
     historySelectedIndex,
     setHistorySelectedIndex,
-    checklistScrollOffset,
-    setChecklistScrollOffset,
     subagentsScrollOffset,
     setSubagentsScrollOffset,
     subagentsSelectedIndex = 0,
@@ -196,9 +184,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     setProcsSelectedIndex,
     terminalHeight,
     terminalWidth,
-    checklistTasks,
-    completedHistory = [],
-    isChecklistAutoHidden = false,
     agentRef,
     pendingPermission,
     setPendingPermission,
@@ -255,7 +240,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     };
   }
   const settings = settingsCacheRef.current.value;
-  const maxChecklistVisible = settings.maxChecklistVisible ?? 3;
   const maxSubagentsVisible = 3;
   const maxProcsVisible = settings.maxProcsVisible ?? 3;
 
@@ -304,7 +288,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     // This check must be BEFORE focusedResponseIndex and focusMode checks
     // so Ctrl+C always works to cancel the wizard regardless of UI state.
     if (isCtrlC && activeWizard) {
-      const needsAbort = activeWizard.type === "permission" || activeWizard.type === "question" || activeWizard.type === "plan_approve";
+      const needsAbort = activeWizard.type === "permission" || activeWizard.type === "question";
       if (pendingPermission) {
         pendingPermission.resolve(false);
         setPendingPermission(null);
@@ -326,12 +310,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         timestamp: Date.now(),
       });
       if (needsAbort) {
-        if (activeWizard.type === "plan_approve") {
-          setPlanState("IDLE");
-          if (agentRef.current) {
-            agentRef.current.planState = "IDLE";
-          }
-        }
         stopRunningSubagents();
         agentRef.current?.abort();
         setIsProcessing(false);
@@ -340,7 +318,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     }
 
     // Interrupt an active turn before panel-specific Escape handlers consume the key.
-    // Without this, ESC in history/chat/checklist only changes focus while the
+    // Without this, ESC in history/chat only changes focus while the
     // agent keeps running. Wizard navigation retains its existing precedence.
     const escapeInterrupt = shouldInterruptOnEscape({
       isEscape,
@@ -399,31 +377,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
       }
       if (key.downArrow) {
         setFocusedResponseOffset((prev) => Math.min(maxOffset, prev + 1));
-        return;
-      }
-      return;
-    }
-
-    if (focusMode === "checklist" && !activeWizard) {
-      if (key.upArrow) {
-        setChecklistScrollOffset((prev) => Math.max(0, prev - 1));
-        return;
-      }
-      if (key.downArrow) {
-        setChecklistScrollOffset((prev) => {
-          const maxScroll = Math.max(0, checklistTasks.length - maxChecklistVisible);
-          return Math.min(prev + 1, maxScroll);
-        });
-        return;
-      }
-      if (isEscape || key.return) {
-        setFocusMode("input");
-        return;
-      }
-      // Auto-return to input when user types a printable character or pastes text
-      if (inputChar && !key.ctrl && !key.meta && (inputChar.length > 1 || inputChar >= ' ')) {
-        setFocusMode("input");
-        setInput((prev) => prev + inputChar);
         return;
       }
       return;
@@ -601,14 +554,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         }
         return next;
       });
-      return;
-    }
-
-    // Ctrl+T: Toggle checklist focus mode
-    if (key.ctrl && inputChar === "t" && !activeWizard) {
-      if (planState !== "PLANNING_PENDING" && !isChecklistAutoHidden && (checklistTasks.length > 0 || completedHistory.length > 0)) {
-        setFocusMode((prev: any) => (prev === "checklist" ? "input" : "checklist"));
-      }
       return;
     }
 
@@ -1201,50 +1146,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
           }
           return;
         }
-      } else if (activeWizard.type === "plan_approve") {
-        if (activeWizard.step === 2) {
-          // Step 2: custom feedback input — Escape goes back to step 1
-          if (isEscape) {
-            setWizardOptions([...PLAN_APPROVAL_OPTIONS]);
-            setActiveWizard({ ...activeWizard, step: 1 });
-            return;
-          }
-          // Enter and other keys are handled by the text input onSubmit
-          return;
-        }
-        if (key.leftArrow) {
-          setActiveWizard((curr: any) => curr ? { ...curr, data: { ...curr.data, focus: "plan" } } : null);
-          return;
-        }
-        if (key.rightArrow) {
-          setActiveWizard((curr: any) => curr ? { ...curr, data: { ...curr.data, focus: "actions" } } : null);
-          return;
-        }
-        if (wizardOptions.length > 0) {
-          const currentFocus = activeWizard.data?.focus || "actions";
-          if (currentFocus === "actions") {
-            if (key.upArrow) {
-              setWizardSelectedIndex((prev) => Math.max(0, prev - 1));
-              return;
-            }
-            if (key.downArrow) {
-              setWizardSelectedIndex((prev) => Math.min(Math.max(0, wizardOptions.length - 1), prev + 1));
-              return;
-            }
-          }
-          if (key.return) {
-            if (wizardSelectedIndex === 0) {
-              handleWizardSubmit("approve");
-            } else if (wizardSelectedIndex === 1) {
-              handleWizardSubmit("reject");
-            } else {
-              // Index 2: Custom Feedback — transition to step 2
-              setWizardOptions([]);
-              setActiveWizard({ ...activeWizard, step: 2 });
-            }
-            return;
-          }
-        }
       } else if (activeWizard.type === "permission" && wizardOptions.length > 0) {
         if (key.upArrow) {
           setWizardSelectedIndex((prev) => Math.max(0, prev - 1));
@@ -1528,7 +1429,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
                 setLines(loadedLines);
                 setHistory(userInputs);
                 setScrollOffset(0);
-                if (agentRef.current) setPlanState(agentRef.current.planState);
                 const newSessionId = path.basename(chosen.filePath, ".json");
                 setSessionId?.(newSessionId);
                 onSessionPath?.(chosen.filePath);
@@ -1628,7 +1528,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
                     setLines(loadedLines);
                     setHistory(userInputs);
                     setScrollOffset(0);
-                    setPlanState(agentRef.current.planState);
                     const newSessionId = path.basename(sessionPath, ".json");
                     setSessionId?.(newSessionId);
                     onSessionPath?.(sessionPath);
@@ -1689,7 +1588,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
                   setLines(loadedLines);
                   setHistory(userInputs);
                   setScrollOffset(0);
-                  setPlanState(agentRef.current.planState);
                   const newSessionId = path.basename(sessionPath, ".json");
                   setSessionId?.(newSessionId);
                   onSessionPath?.(sessionPath);
@@ -1784,7 +1682,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
                 setLines(loadedLines);
                 setHistory(userInputs);
                 setScrollOffset(0);
-                setPlanState(agentRef.current.planState);
                 const newSessionId = path.basename(sessionPath, ".json");
                 setSessionId?.(newSessionId);
                 onSessionPath?.(sessionPath);
@@ -1973,7 +1870,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
       return;
     }
 
-    if (!activeWizard || activeWizard.type !== "plan_approve") {
+    if (!activeWizard) {
       if (key.pageUp) {
         scrollChat("up", 10);
         if (focusMode === "input") setFocusMode("chat");
@@ -2329,7 +2226,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
           }
         }
 
-        const needsAbort = activeWizard.type === "permission" || activeWizard.type === "question" || activeWizard.type === "plan_approve";
+        const needsAbort = activeWizard.type === "permission" || activeWizard.type === "question";
         if (pendingPermission) {
           pendingPermission.resolve(false);
           setPendingPermission(null);
@@ -2348,12 +2245,6 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
           timestamp: Date.now(),
         });
         if (needsAbort) {
-          if (activeWizard.type === "plan_approve") {
-            setPlanState("IDLE");
-            if (agentRef.current) {
-              agentRef.current.planState = "IDLE";
-            }
-          }
           stopRunningSubagents();
           agentRef.current?.abort();
           setIsProcessing(false);

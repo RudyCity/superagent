@@ -14,10 +14,6 @@ import { getActiveChainId, getWorkspaceChain } from "../workspace/WorkspaceChain
 import { getRemoteChromeClientMetadata } from "../tools/remoteChromeBridge.js";
 
 export interface WorkspaceStateOptions {
-  /** Absolute path to active task file */
-  taskFilePath: string;
-  /** Absolute path to implementation plan file */
-  planFilePath?: string;
   /** Current working directory of the project */
   cwd: string;
   /** Agent tier — only inject for the primary single agent */
@@ -30,76 +26,6 @@ export interface WorkspaceStateBlock {
   text: string;
   /** Rough character count — caller uses this to decide if injection is safe */
   charCount: number;
-}
-
-/**
- * Read first N incomplete tasks from a markdown task file.
- */
-function readIncompleteTasks(taskFilePath: string, maxTasks = 5): string[] {
-  try {
-    if (!fs.existsSync(taskFilePath)) return [];
-    const raw = fs.readFileSync(taskFilePath, "utf-8");
-    const lines = raw.split("\n");
-    const incomplete: string[] = [];
-    for (const line of lines) {
-      const trimmed = line.trim();
-      // Matches `- [ ] ...` or `- [/] ...` (uncompleted / in-progress)
-      if (/^-\s+\[[\s/]\]/.test(trimmed)) {
-        incomplete.push(trimmed.replace(/^-\s+\[[\s/]\]\s*/, "").trim());
-        if (incomplete.length >= maxTasks) break;
-      }
-    }
-    return incomplete;
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Count completed vs total tasks in a task file.
- */
-function countTasks(taskFilePath: string): { done: number; total: number } {
-  try {
-    if (!fs.existsSync(taskFilePath)) return { done: 0, total: 0 };
-    const raw = fs.readFileSync(taskFilePath, "utf-8");
-    const lines = raw.split("\n");
-    let done = 0;
-    let total = 0;
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (/^-\s+\[.?\]/.test(trimmed)) {
-        total++;
-        if (/^-\s+\[x\]/i.test(trimmed)) done++;
-      }
-    }
-    return { done, total };
-  } catch {
-    return { done: 0, total: 0 };
-  }
-}
-
-/**
- * Read first N lines of the implementation plan (objective section only).
- */
-function readPlanObjective(planFilePath: string, maxLines = 6): string {
-  try {
-    if (!fs.existsSync(planFilePath)) return "";
-    const raw = fs.readFileSync(planFilePath, "utf-8");
-    const lines = raw.split("\n").slice(0, 30);
-    const objective: string[] = [];
-    for (const line of lines) {
-      const trimmed = line.trim();
-      // Stop at first major section after the header
-      if (trimmed.startsWith("## ") && objective.length > 1) break;
-      if (trimmed) {
-        objective.push(trimmed);
-        if (objective.length >= maxLines) break;
-      }
-    }
-    return objective.join(" ").replace(/#+/g, "").trim();
-  } catch {
-    return "";
-  }
 }
 
 /**
@@ -168,29 +94,6 @@ export function buildWorkspaceStateBlock(opts: WorkspaceStateOptions): Workspace
   const tierLabel = opts.tier === "single" ? "Single Agent" : "Subagent";
   const branchInfo = gitBranch ? ` | git: ${gitBranch}` : "";
   parts.push(`📁 WORKSPACE: ${opts.cwd} | tier: ${tierLabel}${branchInfo}`);
-
-  // ── Task progress ──────────────────────────────────────────────────────────
-  const { done, total } = countTasks(opts.taskFilePath);
-  if (total > 0) {
-    const pct = Math.round((done / total) * 100);
-    parts.push(`📋 TASK PROGRESS: ${done}/${total} complete (${pct}%)`);
-
-    const pending = readIncompleteTasks(opts.taskFilePath, 4);
-    if (pending.length > 0) {
-      parts.push(`   Next pending tasks:`);
-      for (const t of pending) {
-        parts.push(`   • ${t}`);
-      }
-    }
-  }
-
-  // ── Plan objective ─────────────────────────────────────────────────────────
-  if (opts.planFilePath) {
-    const objective = readPlanObjective(opts.planFilePath);
-    if (objective) {
-      parts.push(`🎯 CURRENT PLAN: ${objective.slice(0, 200)}`);
-    }
-  }
 
   // ── Active subagents ───────────────────────────────────────────────────────
   if (opts.subagentSummary && opts.subagentSummary.length > 0) {

@@ -30,7 +30,6 @@ export interface ActiveProcessSuperagent {
   task?: string;
   worktreePath?: string;
   historyFilePath?: string;
-  taskFilePath?: string;
 }
 
 export interface ActiveProcessEntry {
@@ -46,8 +45,6 @@ export interface ActiveProcessEntry {
   currentTool?: string;
   currentStatus?: string;
   sessionId?: string;
-  taskFilePath?: string;
-  planFilePath?: string;
   model?: string;
   promptTokens?: number;
   completionTokens?: number;
@@ -75,16 +72,11 @@ export function isPidAlive(pid: number): boolean {
 export function normalizeProcessSession(entry: ActiveProcessEntry): { entry: ActiveProcessEntry; changed: boolean } {
   let changed = false;
 
-  // 1. Detect if taskFilePath or planFilePath points to a subagent folder
-  const candidatePath = entry.taskFilePath || entry.planFilePath || "";
-  const subagentMatch = candidatePath.match(
-    /[\\\/]history[\\\/](?:single|multi)[\\\/](sess_[^\\\/]+)[\\\/]subagents[\\\/]/i
-  );
+  // If the session is a subagent session, report its parent session id so
+  // observers attribute activity to the main terminal.
+  let rootSessionId: string | undefined;
 
-  let rootSessionId = subagentMatch?.[1];
-
-  // 2. If no subagent path match, but sessionId is given, check if that session folder itself is a subagent of a parent session
-  if (!rootSessionId && entry.sessionId) {
+  if (entry.sessionId) {
     try {
       const historyRoot = path.join(getRootConfigDir(), "history");
       for (const m of ["single", "multi"]) {
@@ -103,50 +95,9 @@ export function normalizeProcessSession(entry: ActiveProcessEntry): { entry: Act
     } catch {}
   }
 
-  // 3. If a parent session was detected, normalize entry.sessionId, taskFilePath, and planFilePath
-  if (rootSessionId) {
-    if (entry.sessionId !== rootSessionId) {
-      entry.sessionId = rootSessionId;
-      changed = true;
-    }
-    const mode = entry.mode === "multi" ? "multi" : "single";
-    const modeDir = path.join(getRootConfigDir(), "history", mode, rootSessionId);
-    const parentTask = path.join(modeDir, `${rootSessionId}_task.md`);
-    if (fs.existsSync(parentTask) && entry.taskFilePath !== parentTask) {
-      entry.taskFilePath = parentTask;
-      changed = true;
-    }
-    const parentPlan = path.join(modeDir, `${rootSessionId}_implementation_plan.md`);
-    if (fs.existsSync(parentPlan) && entry.planFilePath !== parentPlan) {
-      entry.planFilePath = parentPlan;
-      changed = true;
-    }
-  }
-
-  // 4. If the process is idle and taskFilePath exists, ensure currentTask reflects the active task checklist step
-  if (!entry.isAgentRunning && entry.taskFilePath && fs.existsSync(entry.taskFilePath)) {
-    try {
-      const content = fs.readFileSync(entry.taskFilePath, "utf-8");
-      const lines = content.split(/\r?\n/);
-      let inProgressTask: string | null = null;
-      let pendingTask: string | null = null;
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed.startsWith("- [/]") || trimmed.startsWith("* [/]")) {
-          inProgressTask = trimmed.replace(/^[-*]\s*\[\/\]\s*/, "").trim();
-          break;
-        }
-        if (!pendingTask && (trimmed.startsWith("- [ ]") || trimmed.startsWith("* [ ]"))) {
-          pendingTask = trimmed.replace(/^[-*]\s*\[\s\]\s*/, "").trim();
-        }
-      }
-      const activeTask = inProgressTask || pendingTask;
-      if (activeTask && (rootSessionId || !entry.currentTask || !content.includes(entry.currentTask.trim()))) {
-        entry.currentTask = activeTask;
-        entry.currentTaskStatus = inProgressTask ? "in_progress" : "pending";
-        changed = true;
-      }
-    } catch {}
+  if (rootSessionId && entry.sessionId !== rootSessionId) {
+    entry.sessionId = rootSessionId;
+    changed = true;
   }
 
   return { entry, changed };
@@ -227,19 +178,6 @@ export function registerCurrentProcess(mode: "single" | "multi" | "server" | "mc
         activity.isAgentRunning ||
         (masterAgentRef ? (masterAgentRef.isAgentRunning?.() ?? false) : false);
 
-      let resolvedTaskFilePath = activity.taskFilePath;
-      let resolvedPlanFilePath = activity.planFilePath;
-      if (!resolvedTaskFilePath && masterAgentRef?.getTaskFilePath) {
-        try {
-          resolvedTaskFilePath = masterAgentRef.getTaskFilePath();
-        } catch {}
-      }
-      if (!resolvedPlanFilePath && masterAgentRef?.getPlanFilePath) {
-        try {
-          resolvedPlanFilePath = masterAgentRef.getPlanFilePath();
-        } catch {}
-      }
-
       const entry: ActiveProcessEntry = {
         pid,
         mode,
@@ -251,8 +189,6 @@ export function registerCurrentProcess(mode: "single" | "multi" | "server" | "mc
         currentTaskStatus: activity.currentTaskStatus || (isRunning ? "in_progress" : "pending"),
         currentTool: activity.currentTool,
         sessionId: masterAgentRef?.sessionId || (masterAgentRef?.getSessionId ? masterAgentRef.getSessionId() : undefined) || activity.sessionId,
-        taskFilePath: resolvedTaskFilePath,
-        planFilePath: resolvedPlanFilePath,
         model: activity.model,
         promptTokens: activity.promptTokens || masterPromptTokens,
         completionTokens: activity.completionTokens || masterCompletionTokens,
