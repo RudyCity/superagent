@@ -19,6 +19,14 @@ import { saveSessionToDb, loadSessionFromDb } from "./storage/historyDb.js";
 import { compactToolResult, transcriptDigest } from "./context/ContextContinuity.js";
 import { archiveToolOutput } from "./context/ToolEvidence.js";
 
+/**
+ * Prefix for the rolling eviction summary produced when `maxHistory` is
+ * exceeded. Matches the `[System Conversation Summary]` convention already
+ * used by replaceOldMessagesWithSummary() and the pruneToTokenLimit() guard,
+ * and is stripped from session display names by formatSnippet().
+ */
+const EVICTION_SUMMARY_PREFIX = "[System Conversation Summary]:";
+
 export type TextPart = { type: "text"; text: string };
 export type ImagePart = { type: "image"; image: string; mimeType: string }; // image is base64 string
 export type MessageContent = string | Array<TextPart | ImagePart>;
@@ -70,6 +78,12 @@ export class Conversation {
   public lastCapturedTimestamp = 0;
   /** Pinned messages loaded from file, waiting for ContextManager to be initialized */
   private pendingPinnedMessages: PinnedMessage[] | null = null;
+  /**
+   * P2: index of the single rolling eviction-summary message inside `messages`,
+   * or -1 when none exists. Tracked so repeated evictions merge into that one
+   * message instead of appending a fresh summary every time.
+   */
+  private evictionSummaryIndex = -1;
 
   async initContextManager(config: ContextManagerConfig): Promise<void> {
     const { ContextManager: CM } = await import("./context/index.js");
@@ -115,8 +129,11 @@ export class Conversation {
 
   replaceMessages(newMessages: Message[]): void {
     this.messages = [...newMessages];
+    // The array was rebuilt (compaction / restore / rollback), so the summary
+    // pointer must be re-derived.
+    this.evictionSummaryIndex = -1;
     if (this.messages.length > this.maxHistory) {
-      this.messages = this.messages.slice(-this.maxHistory);
+      this.evictOldestMessages(this.messages.length - this.maxHistory);
     }
   }
 
@@ -135,7 +152,10 @@ export class Conversation {
     const userMessages = this.messages.filter((m) => {
       if (m.role !== "user") return false;
       const text = contentToString(m.content);
-      return !text.startsWith("[RMemory Agent Memory Context]:");
+      // The rolling eviction summary is bookkeeping, not a user request: keep it
+      // out of preview/display-name derivation.
+      return !text.startsWith("[RMemory Agent Memory Context]:") &&
+        !text.startsWith(EVICTION_SUMMARY_PREFIX);
     });
     const firstUser = userMessages[0];
     const lastUser = userMessages[userMessages.length - 1];
@@ -178,7 +198,13 @@ export class Conversation {
     }
 
     const serializedSubagents = Array.from(subagentInstances.values()).map(inst => {
-      const { agent, ...rest } = inst;
+      // `agent` is a live runtime object graph. Persisting it duplicated the
+      // entire parent agent state inside every subagent record, which accounted
+      // for ~251 MB of history.db. Only small serializable fields are stored;
+      // `agent` is rehydrated as a stub on load. `parentAgent` is never assigned
+      // onto an instance (it is only ever a function parameter), so it is dropped
+      // defensively and nothing needs to restore it.
+      const { agent, parentAgent, ...rest } = inst;
       return {
         ...rest,
         historyFilePath: inst.historyFilePath || (agent && typeof agent.getCurrentHistoryFilePath === "function" ? agent.getCurrentHistoryFilePath() : undefined)
@@ -247,6 +273,7 @@ export class Conversation {
       const text = contentToString(m.content);
       return (
         !text.startsWith("[RMemory Agent Memory Context]:") &&
+        !text.startsWith(EVICTION_SUMMARY_PREFIX) &&
         !text.startsWith("[SYS]") &&
         !text.startsWith("ADVISOR") &&
         !text.startsWith("⚠️ [Advisor")
@@ -293,7 +320,13 @@ export class Conversation {
     }
 
     const serializedSubagents = Array.from(subagentInstances.values()).map(inst => {
-      const { agent, ...rest } = inst;
+      // `agent` is a live runtime object graph. Persisting it duplicated the
+      // entire parent agent state inside every subagent record, which accounted
+      // for ~251 MB of history.db. Only small serializable fields are stored;
+      // `agent` is rehydrated as a stub on load. `parentAgent` is never assigned
+      // onto an instance (it is only ever a function parameter), so it is dropped
+      // defensively and nothing needs to restore it.
+      const { agent, parentAgent, ...rest } = inst;
       return {
         ...rest,
         historyFilePath: inst.historyFilePath || (agent && typeof agent.getCurrentHistoryFilePath === "function" ? agent.getCurrentHistoryFilePath() : undefined)
@@ -375,6 +408,9 @@ export class Conversation {
             timestamp: m.timestamp,
           };
         });
+        // A freshly loaded transcript has brand-new indices: never inherit the
+        // previous session's summary pointer.
+        this.evictionSummaryIndex = -1;
         this.loadedPlanState = dbResult.session.planState as any;
         if (dbResult.pinnedMessagesJson) {
           try {
@@ -470,6 +506,11 @@ export class Conversation {
         tr.isError ? 450 : 800, archiveId) };
     };
 
+    // Full rescan from the tail on every pass. `keepCycles` is measured from the
+    // END of the array, and that end keeps moving as messages are appended, so a
+    // message that was "recent" on an earlier pass becomes "old" later. An
+    // incremental watermark would skip those and leave them permanently
+    // untruncated, so the scan must always cover the whole history.
     let toolMessagesSeen = 0;
     for (let i = this.messages.length - 1; i >= 0; i--) {
       const msg = this.messages[i];
@@ -495,12 +536,141 @@ export class Conversation {
         }
       }
     }
+
+  }
+
+  /** True when `m` is the rolling eviction summary produced by this class. */
+  private isEvictionSummary(m: Message): boolean {
+    return m.role === "user" && contentToString(m.content).startsWith(EVICTION_SUMMARY_PREFIX);
+  }
+
+  /**
+   * P2: enforce `maxHistory` without silently losing early context.
+   *
+   * The oldest messages are folded into ONE rolling summary message (role
+   * "user" with the `[System Conversation Summary]:` prefix, matching
+   * replaceOldMessagesWithSummary() and the pruneToTokenLimit() guard) kept at
+   * the head of the array. Repeated evictions merge into that same message, so
+   * the array never accumulates summaries and the cap still holds exactly.
+   *
+   * Deterministic and synchronous by design: this runs on the addMessage hot
+   * path, so there is no LLM call and no I/O here.
+   */
+  private evictOldestMessages(count: number): void {
+    if (count <= 0) return;
+
+    const summaryIdx = this.evictionSummaryIndex;
+    const candidate = summaryIdx >= 0 && summaryIdx < this.messages.length
+      ? this.messages[summaryIdx]
+      : undefined;
+    let existingSummary = candidate && this.isEvictionSummary(candidate) ? candidate : undefined;
+    // A compaction summary (replaceOldMessagesWithSummary) may already sit at the
+    // head. Merge into it rather than leaving two summary messages behind.
+    if (!existingSummary) {
+      const head = this.messages[0];
+      if (head && head.role === "user" &&
+          contentToString(head.content).startsWith("[System Conversation Summary")) {
+        existingSummary = head;
+      }
+    }
+    const hasSummary = existingSummary !== undefined;
+
+    // The summary is the only surviving record of already-dropped turns, so it
+    // is never itself evicted. When present it sits at index 0 and the eviction
+    // window starts after it.
+    const windowStart = hasSummary ? 1 : 0;
+    const available = this.messages.length - windowStart;
+    // Without a summary yet, one extra message must go to make room for it so
+    // the array still ends up at exactly maxHistory.
+    const needed = hasSummary ? count : count + 1;
+    const toEvict = Math.min(needed, Math.max(0, available));
+    if (toEvict <= 0) return;
+
+    const evicted = this.messages.slice(windowStart, windowStart + toEvict);
+    const previousSummary = existingSummary ? contentToString(existingSummary.content) : "";
+    const summaryMsg: Message = {
+      role: "user",
+      content: this.buildEvictionSummary(previousSummary, evicted),
+      timestamp: existingSummary ? existingSummary.timestamp : Date.now(),
+    };
+
+    this.messages = [summaryMsg, ...this.messages.slice(windowStart + toEvict)];
+    this.evictionSummaryIndex = 0;
+  }
+
+  /**
+   * Local, deterministic heuristic summarizer for evicted messages.
+   * Preserves the original user request(s), assistant decisions, file paths
+   * touched and failed tools, and folds in the previous summary so context is
+   * never lost across repeated evictions. No LLM, no network, no I/O.
+   */
+  private buildEvictionSummary(previousSummary: string, evicted: Message[]): string {
+    const MAX_CHARS = 2000;
+    const MAX_ITEMS = 8;
+    const clip = (s: string, n: number): string => {
+      const flat = s.replace(/\s+/g, " ").trim();
+      return flat.length > n ? `${flat.slice(0, n).trimEnd()}…` : flat;
+    };
+
+    const requests: string[] = [];
+    const decisions: string[] = [];
+    const files = new Set<string>();
+    const failures: string[] = [];
+
+    for (const m of evicted) {
+      const text = contentToString(m.content);
+      if (m.role === "user") {
+        if (this.isEvictionSummary(m)) continue;
+        if (text.startsWith("[RMemory Agent Memory Context]:")) continue;
+        if (text.trim()) requests.push(clip(text, 160));
+      } else if (m.role === "assistant") {
+        if (text.trim()) decisions.push(clip(text, 160));
+        for (const tc of m.toolCalls || []) {
+          const args = tc.args as Record<string, unknown> | undefined;
+          const p = args?.path ?? args?.file_path ?? args?.filePath;
+          if (typeof p === "string" && p.trim()) files.add(p.trim());
+        }
+        for (const tr of m.toolResults || []) if (tr.isError) failures.push(tr.name);
+      } else if (m.role === "tool") {
+        for (const tr of m.toolResults || []) if (tr.isError) failures.push(tr.name);
+      }
+    }
+
+    const lines: string[] = [EVICTION_SUMMARY_PREFIX];
+    if (previousSummary) {
+      // Strip the header, the "Earlier context:" label AND the trailing footer
+      // before folding the previous summary in. Without this, every eviction
+      // re-wrapped the prior summary's own bookkeeping into the new body, so the
+      // text grew without bound ("Earlier context: Earlier context: ...").
+      const body = previousSummary
+        .replace(/^\[System Conversation Summary[^\]]*\]:\s*/, "")
+        .replace(/^Earlier context:\s*/, "")
+        .replace(/\(\d+ older message\(s\) folded into this summary[^)]*\)\s*$/, "")
+        .trim();
+      if (body) lines.push(`Earlier context: ${clip(body, 400)}`);
+    }
+    if (requests.length) {
+      lines.push(`Original requests: ${requests.slice(0, MAX_ITEMS).map(r => `"${r}"`).join("; ")}`);
+    }
+    if (decisions.length) {
+      lines.push(`Decisions/notes: ${decisions.slice(0, MAX_ITEMS).join("; ")}`);
+    }
+    if (files.size) {
+      lines.push(`Files touched: ${[...files].slice(0, MAX_ITEMS).join(", ")}`);
+    }
+    if (failures.length) {
+      lines.push(`Failed tools: ${[...new Set(failures)].slice(0, MAX_ITEMS).join(", ")}`);
+    }
+    lines.push(`(${evicted.length} older message(s) folded into this summary to stay within the ${this.maxHistory}-message history cap.)`);
+
+    const out = lines.join("\n");
+    return out.length > MAX_CHARS ? `${out.slice(0, MAX_CHARS).trimEnd()}…` : out;
   }
 
   addMessage(msg: Message): void {
     this.messages.push(msg);
     if (this.messages.length > this.maxHistory) {
-      this.messages = this.messages.slice(-this.maxHistory);
+      this.evictOldestMessages(this.messages.length - this.maxHistory);
     }
     this.stripOldToolResults(2);
   }
@@ -550,6 +720,7 @@ export class Conversation {
 
   clear(): void {
     this.messages = [];
+    this.evictionSummaryIndex = -1;
     this.pendingPinnedMessages = null;
     if (this.contextManager) {
       this.contextManager.restorePinnedMessages([]);
@@ -597,6 +768,9 @@ export class Conversation {
       // tool arguments/results in the legacy path, so delta subtraction could
       // incorrectly report that we were under budget.
     }
+
+    // Splicing shifted every index: re-derive the summary pointer.
+    this.evictionSummaryIndex = -1;
   }
 
   replaceOldMessagesWithSummary(count: number, summaryText: string): void {
@@ -611,6 +785,8 @@ export class Conversation {
       timestamp: Date.now(),
     };
     this.messages = [summaryMsg, ...kept];
+    // The array was rebuilt: re-derive the summary pointer.
+    this.evictionSummaryIndex = -1;
   }
 
   getCompactSummary(limit?: number): string {

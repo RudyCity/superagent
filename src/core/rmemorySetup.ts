@@ -96,7 +96,18 @@ export async function runRmemorySetup(): Promise<void> {
         fs.mkdirSync(logDir, { recursive: true });
       }
       const outLog = fs.openSync(path.join(logDir, "rmemory-sync.log"), "a");
-      const errLog = fs.openSync(path.join(logDir, "rmemory-sync.err"), "a");
+      // The sync child appends forever; a repeating embedding failure once grew
+      // this file to 188 MB. Rotate by size before opening so it stays bounded.
+      const errLogPath = path.join(logDir, "rmemory-sync.err");
+      try {
+        const MAX_LOG_BYTES = 5 * 1024 * 1024;
+        if (fs.existsSync(errLogPath) && fs.statSync(errLogPath).size > MAX_LOG_BYTES) {
+          const rotated = `${errLogPath}.1`;
+          try { fs.unlinkSync(rotated); } catch {}
+          fs.renameSync(errLogPath, rotated);
+        }
+      } catch {}
+      const errLog = fs.openSync(errLogPath, "a");
 
       const child = spawn(cmd, args, {
         cwd: PROJECT_ROOT,

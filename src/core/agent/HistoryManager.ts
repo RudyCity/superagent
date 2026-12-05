@@ -27,6 +27,16 @@ function bindBrainToSession(agent: Agent): void {
 }
 
 export class HistoryManager {
+  /**
+   * P1-1: in-flight save per agent. A single loop iteration used to call
+   * saveHistory() up to 11 times, each doing a full JSON.stringify + SQLite
+   * write of the whole transcript. Concurrent callers now share one write, and
+   * a call that arrives while a write is running schedules exactly one trailing
+   * write so the final state is never lost.
+   */
+  private static inFlightSaves = new WeakMap<Agent, Promise<void>>();
+  private static pendingSaves = new WeakSet<Agent>();
+
   public static async loadHistory(agent: Agent, autoResume: boolean | string = false): Promise<void> {
     const resolved = agent.resolveHistoryFilePath(autoResume);
     (agent as any).currentHistoryFilePath = resolved;
@@ -73,6 +83,35 @@ export class HistoryManager {
   }
 
   public static async saveHistory(agent: Agent): Promise<void> {
+    // P1-1: coalesce concurrent saves. If a write is already running for this
+    // agent, mark that one more is needed and await the running write instead of
+    // starting a second full serialization.
+    const running = this.inFlightSaves.get(agent);
+    if (running) {
+      this.pendingSaves.add(agent);
+      await running;
+      return;
+    }
+
+    // The in-flight entry stays registered for the WHOLE loop (including the
+    // trailing pass), so there is no window in which a third caller could start
+    // a competing write. The loop is bounded: each pass clears the pending flag
+    // before writing, so it runs at most once more per arriving caller.
+    const run = (async () => {
+      try {
+        do {
+          this.pendingSaves.delete(agent);
+          await this.performSave(agent);
+        } while (this.pendingSaves.has(agent));
+      } finally {
+        this.inFlightSaves.delete(agent);
+      }
+    })();
+    this.inFlightSaves.set(agent, run);
+    await run;
+  }
+
+  private static async performSave(agent: Agent): Promise<void> {
     let historyPath = (agent as any).currentHistoryFilePath;
     if (!historyPath) {
       historyPath = agent.resolveHistoryFilePath(agent.sessionId || false);

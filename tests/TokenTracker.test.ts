@@ -47,6 +47,37 @@ describe("TokenTracker", () => {
     expect(tokens).toBeGreaterThan(10);
   });
 
+  it("should not count tool results twice when an assistant message carries a copy", () => {
+    const tracker = new TokenTracker("claude-3-5-sonnet-20241022");
+    const result = "This is the file content that is longer and has more words to ensure it passes the token threshold easily";
+
+    // P0-2: legacy transcripts stored the same result on BOTH the assistant and
+    // the role:"tool" message. Only the tool message owns it, so the estimate
+    // must be identical whether or not the assistant copy is present.
+    const toolMsg: Message = {
+      role: "tool",
+      content: "",
+      toolResults: [{ toolCallId: "1", name: "read_file", result }],
+      timestamp: Date.now(),
+    };
+    const assistantWithCopy: Message = {
+      role: "assistant",
+      content: "reading",
+      toolCalls: [{ id: "1", name: "read_file", args: {} }],
+      toolResults: [{ toolCallId: "1", name: "read_file", result }],
+      timestamp: Date.now(),
+    };
+
+    const withCopy = tracker.estimateTokensForAll([assistantWithCopy, toolMsg]);
+    const withoutCopy = tracker.estimateTokensForAll([
+      { ...assistantWithCopy, toolResults: undefined },
+      toolMsg,
+    ]);
+
+    expect(withCopy.toolResults).toBe(withoutCopy.toolResults);
+    expect(withCopy.total).toBe(withoutCopy.total);
+  });
+
   it("should provide breakdown by message type", () => {
     const tracker = new TokenTracker("claude-3-5-sonnet-20241022");
     const messages: Message[] = [

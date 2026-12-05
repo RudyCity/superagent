@@ -683,8 +683,17 @@ export class DaemonScheduler {
       const workPromise = job.kind === "reminder"
         ? Promise.resolve(job.prompt)
         : job.kind === "system-memory-retention-sweep"
-        ? import("../memoryRetentionSweep.js").then(({ runMemoryRetentionSweep }) =>
-            runMemoryRetentionSweep({ projectPath: job.workspace, apply: true }).then((result) => JSON.stringify(result)))
+        ? Promise.all([
+            import("../memoryRetentionSweep.js").then(({ runMemoryRetentionSweep }) =>
+              runMemoryRetentionSweep({ projectPath: job.workspace, apply: true })),
+            // The rmemory sweep only marks vectors expired; it never reclaims
+            // history.db space. Report what an aged-session prune would remove
+            // (dry run) so the sweep stays non-destructive by contract. Actual
+            // deletion requires the explicit `superagent memory prune` command.
+            import("../storage/historyDb.js").then(({ pruneExpiredSessions }) =>
+              pruneExpiredSessions(90, true)),
+          ]).then(([memoryResult, historyResult]) =>
+            JSON.stringify({ memory: memoryResult, history: historyResult }))
         : this.agentRunner
           ? this.agentRunner(executionPrompt, job.workspace, job.mode, abortController.signal)
           : this.defaultHeadlessRunner({ ...job, prompt: executionPrompt }, abortController.signal, daemonSessionId);

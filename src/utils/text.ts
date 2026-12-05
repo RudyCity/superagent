@@ -58,6 +58,38 @@ export function stripTrailingRetryStatusLines(text: string): string {
   return sawStatus ? lines.slice(0, end).join("\n") : text;
 }
 
+/**
+ * Fold a countdown tick (`\rRetrying in 4s... `) into the trailing retry
+ * status line.
+ *
+ * The banner already carries the attempt counter
+ * (`... Retrying in 5s (attempt 1/5)...`), but ticks used to land on a line of
+ * their own, so the line the user actually reads kept a frozen number while a
+ * second line counted down. Rewriting the trailing status line in place keeps
+ * one line and makes the visible number move.
+ *
+ * Returns the buffer unchanged when `tick` carries no countdown.
+ */
+export function applyRetryCountdownTick(buffer: string, tick: string): string {
+  const seconds = tick.match(/Retrying in (\d+)s/)?.[1];
+  if (!seconds) return buffer;
+
+  const lines = buffer.split("\n");
+  let index = lines.length - 1;
+  while (index >= 0 && lines[index].trim() === "") index--;
+
+  const line = index >= 0 ? lines[index] : "";
+  if (line && isRetryStatusText(line) && /Retrying in \d+s/.test(line)) {
+    lines[index] = line.replace(/Retrying in \d+s/, `Retrying in ${seconds}s`);
+    return lines.join("\n");
+  }
+
+  // No status line to update (the retry started on a clean buffer): show the
+  // tick on its own line rather than splicing it into prose.
+  if (!buffer) return tick;
+  return buffer + (buffer.endsWith("\n") ? "" : "\n") + tick;
+}
+
 export function formatArgs(args: Record<string, unknown>): string {
   const entries = Object.entries(args);
   if (entries.length === 0) return "{}";

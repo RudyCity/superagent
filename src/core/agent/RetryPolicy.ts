@@ -73,7 +73,7 @@ export function describeOverloadedRetry(
   attempt: number,
   maxRetries: number
 ): string {
-  const seconds = Math.max(1, Math.round(plan.delayMs / 1000));
+  const seconds = Math.max(1, Math.ceil(plan.delayMs / 1000));
   const sourceHint = plan.source === "retry-after" ? ", retry-after" : "";
   return `\n[SYS] ${label}. Retrying in ${seconds}s (attempt ${attempt}/${maxRetries}${sourceHint})...\n`;
 }

@@ -423,6 +423,21 @@ export function checkAndPerformDbMigration(
   const backupDir = path.join(targetDir, ".index-backups", "backup-" + process.pid + "-" + Date.now());
   const movedArtifacts: string[] = [];
 
+  // Orphaned metadata.json.<pid>.previous files accumulate when a swap is
+  // interrupted or the archive rename fails. They are only recovery scratch,
+  // so sweep stale ones (never the current process's own file).
+  try {
+    const staleBefore = Date.now() - 24 * 60 * 60 * 1000;
+    for (const entry of fs.readdirSync(targetDir)) {
+      if (!entry.startsWith("metadata.json.") || !entry.endsWith(".previous")) continue;
+      if (entry === `metadata.json.${process.pid}.previous`) continue;
+      const full = path.join(targetDir, entry);
+      try {
+        if (fs.statSync(full).mtimeMs < staleBefore) fs.rmSync(full, { force: true });
+      } catch {}
+    }
+  } catch {}
+
   if (migrateNeeded) {
     for (const entry of fs.readdirSync(targetDir)) {
       if (!knownIndexArtifacts.has(entry)) continue;

@@ -65,8 +65,34 @@ describe("Conversation", () => {
     }
     const msgs = conv.getMessages();
     expect(msgs).toHaveLength(200);
-    expect(msgs[0].content).toBe("message 5");
+    // P2: the cap is enforced by folding the oldest turns into ONE rolling
+    // summary at the head instead of silently dropping them. The summary is
+    // bookkeeping, so the first real message is the one after the evicted ones.
+    expect(msgs[0].content).toContain("[System Conversation Summary]:");
+    expect(msgs[1].content).toBe("message 6");
     expect(msgs[199].content).toBe("message 204");
+  });
+
+  it("should not nest or duplicate the eviction summary across repeated evictions", () => {
+    const conv = new Conversation();
+    for (let i = 0; i < 260; i++) {
+      conv.addUserMessage(`message ${i}`);
+    }
+    const msgs = conv.getMessages();
+    expect(msgs).toHaveLength(200);
+
+    // Exactly one summary message, always at the head.
+    const summaries = msgs.filter(
+      (m) => typeof m.content === "string" && m.content.startsWith("[System Conversation Summary]:")
+    );
+    expect(summaries).toHaveLength(1);
+    expect(msgs[0].content).toContain("[System Conversation Summary]:");
+
+    // The previous summary must be folded in exactly once, never re-wrapped.
+    const text = msgs[0].content as string;
+    expect(text.match(/Earlier context:/g) ?? []).toHaveLength(1);
+    expect(text.match(/\[System Conversation Summary\]/g) ?? []).toHaveLength(1);
+    expect(text.match(/older message\(s\) folded into this summary/g) ?? []).toHaveLength(1);
   });
 
   it("should prune messages to fit token limit", () => {

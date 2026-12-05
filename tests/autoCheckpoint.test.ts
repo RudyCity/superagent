@@ -113,14 +113,14 @@ describe("Auto-checkpoint: max rotation (20)", () => {
     } catch {}
   });
 
-  it("should prune checkpoints beyond 20", async () => {
-    for (let i = 0; i < 22; i++) {
+  it("should prune checkpoints beyond 5", async () => {
+    for (let i = 0; i < 8; i++) {
       await createCheckpoint(TEST_SESSION_FILE, `Checkpoint ${i}`, sampleMessages, "IDLE");
       await new Promise((r) => setTimeout(r, 2));
     }
 
     const checkpoints = await listCheckpointsForSession(TEST_SESSION_FILE);
-    expect(checkpoints.length).toBe(20);
+    expect(checkpoints.length).toBe(5);
   });
 });
 

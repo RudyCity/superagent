@@ -29,7 +29,7 @@ import { SubagentChatView } from "./components/subagent-chat-view.js";
 import { TaskChecklist } from "./components/task-checklist.js";
 import { HistoryPanel } from "./components/history-panel.js";
 import { execa } from "execa";
-import { resolveCarriageReturns, formatArgs, formatCompactNumber, filterSuggestions, getInsertion, getPasteSplit, stripSgrMouseSequences, updatePasteState, getActiveCommandContext, isRetryStatusBanner, stripTrailingRetryStatusLines } from "./utils/text.js";
+import { resolveCarriageReturns, formatArgs, formatCompactNumber, filterSuggestions, getInsertion, getPasteSplit, stripSgrMouseSequences, updatePasteState, getActiveCommandContext, isRetryStatusBanner, stripTrailingRetryStatusLines, applyRetryCountdownTick } from "./utils/text.js";
 import { createIncrementalStreamCleaner } from "./utils/streamText.js";
 import { reconstructChatLines } from "./utils/uiHelpers.js";
 import { listPersistedSubagentTranscripts } from "./utils/subagentTranscriptFile.js";
@@ -2303,22 +2303,13 @@ export function App({
 
           if (event.content.startsWith("\r") && !event.content.startsWith("\r\n")) {
             const tickContent = event.content.replace(/^\r/, "");
-            // If incoming content is a retry countdown ticker, overwrite any preceding countdown line
+            // Countdown ticks rewrite the trailing retry status line in place so
+            // the banner the user reads ("Retrying in 5s (attempt 1/5)...") is
+            // the line whose number actually moves. A tick that starts on a
+            // clean buffer gets a line of its own.
             if (/Retrying in \d+s\.\.\./.test(tickContent)) {
-              const match = streamBufferRef.current.match(/(\n)?\s*Retrying in \d+s\.\.\.\s*$/);
-              if (match && match.index !== undefined) {
-                const prefix = streamBufferRef.current.slice(0, match.index);
-                // Keep one space between the retry label and the countdown so the
-                // status never renders as "...(429).Retrying in 15s...".
-                const separator = match[1] ?? (prefix.length > 0 && !/\s$/.test(prefix) ? " " : "");
-                streamBufferRef.current = prefix + separator + tickContent;
-                textStreamCleaner.reset();
-              } else {
-                const lastNewlineIdx = streamBufferRef.current.lastIndexOf("\n");
-                const lineStart = lastNewlineIdx === -1 ? 0 : lastNewlineIdx + 1;
-                streamBufferRef.current = streamBufferRef.current.slice(0, lineStart) + tickContent;
-                textStreamCleaner.reset();
-              }
+              streamBufferRef.current = applyRetryCountdownTick(streamBufferRef.current, tickContent);
+              textStreamCleaner.reset();
             } else {
               const lastNewlineIdx = streamBufferRef.current.lastIndexOf("\n");
               const lineStart = lastNewlineIdx === -1 ? 0 : lastNewlineIdx + 1;
@@ -2326,10 +2317,12 @@ export function App({
               textStreamCleaner.reset();
             }
           } else {
-            // If previous content ended with a transient countdown ticker, strip it when real content or next SYS line arrives
-            const countdownMatch = streamBufferRef.current.match(/(\n)?\s*Retrying in \d+s\.\.\.\s*$/);
-            if (countdownMatch && countdownMatch.index !== undefined) {
-              streamBufferRef.current = streamBufferRef.current.slice(0, countdownMatch.index);
+            // The retry status is transient: real content means the retried
+            // attempt succeeded, so the banner and its countdown go away
+            // instead of staying pinned above the answer.
+            const withoutStatus = stripTrailingRetryStatusLines(streamBufferRef.current);
+            if (withoutStatus !== streamBufferRef.current) {
+              streamBufferRef.current = withoutStatus;
               textStreamCleaner.reset();
             }
             streamBufferRef.current += event.content;

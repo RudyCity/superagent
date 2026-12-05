@@ -49,13 +49,14 @@ export const MCP_OAUTH_PAGE_STYLES = String.raw`
     body {
       background-color: var(--bg);
       background-image: radial-gradient(ellipse 70% 50% at 50% 0%, rgba(56, 189, 248, 0.06), transparent);
+      background-repeat: no-repeat;
       color: var(--text);
       font-family: var(--font-sans);
       min-height: 100dvh;
       display: flex;
       flex-direction: column;
       align-items: center;
-      justify-content: center;
+      justify-content: safe center;
       padding: 1.5rem 1rem;
       line-height: 1.5;
       overflow-x: clip;
@@ -65,6 +66,7 @@ export const MCP_OAUTH_PAGE_STYLES = String.raw`
     .card {
       width: 100%;
       max-width: 520px;
+      margin: auto 0;
       background: var(--card-bg);
       border: 1px solid var(--border);
       border-radius: 16px;

@@ -55,7 +55,10 @@ async function handleUnavailableTool(
   agent.conversation.addAssistantMessage(
     textContent || `Attempted to call tool "${toolName}"`,
     [mockToolCall],
-    [mockToolResult],
+    // P0-1: tool results are stored ONCE, on the role:"tool" message below.
+    // Passing them here too duplicated every result in the transcript (and in
+    // history.db) while MessageBuilder only ever reads the role:"tool" copy.
+    undefined,
     reasoningContent
   );
   agent.conversation.addMessage({
@@ -791,7 +794,9 @@ export class LoopIterationProcessor {
               agent.conversation.addAssistantMessage(
                 textContent || `Attempted to call tool "${toolName}"`,
                 [mockToolCall],
-                [mockToolResult],
+                // P0-1: see the note above — the role:"tool" message below is the
+                // single source of truth for this result.
+                undefined,
                 reasoningContent
               );
               agent.conversation.addMessage({

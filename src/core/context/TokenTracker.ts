@@ -140,7 +140,11 @@ export class TokenTracker {
       }
     }
 
-    if (message.toolResults) {
+    // P0-2: tool results belong to the role:"tool" message that carries them.
+    // Counting them on every role double-counted each result (the assistant
+    // message used to hold a copy too), inflating the estimate and triggering
+    // premature compaction.
+    if (message.role === "tool" && message.toolResults) {
       for (const result of message.toolResults) {
         const resultStr = typeof result.result === "string" ? result.result : JSON.stringify(result.result);
         tokens += this.countText(resultStr);
@@ -170,7 +174,9 @@ export class TokenTracker {
           }
         }
         let trTokens = 0;
-        if (msg.toolResults) {
+        // P0-2: only the role:"tool" message owns its results. Counting them on
+        // any other role double-counted every result in the transcript.
+        if (msg.role === "tool" && msg.toolResults) {
           for (const result of msg.toolResults) {
             const resultStr = typeof result.result === "string" ? result.result : JSON.stringify(result.result);
             trTokens += this.countText(resultStr);

@@ -44,7 +44,7 @@ const CAPABILITY_LABELS: Record<string, string> = {
 const CHECK_SVG = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg>`;
 
 const SETUP_STYLES = `
-    body { padding: 16px; }
+    body { height: 100dvh; overflow-y: hidden; padding: 16px; }
     .setup-shell {
       max-width: 820px;
       max-height: calc(100dvh - 32px);
@@ -123,6 +123,7 @@ const SETUP_STYLES = `
     .setup-ribbon,
     .setup-actions { flex: 0 0 auto; }
     .setup-scroll {
+      position: relative;
       flex: 1 1 auto;
       min-height: 0;
       overflow-y: auto;
@@ -289,6 +290,7 @@ const SETUP_STYLES = `
     }
 
     .project-head {
+      position: relative;
       display: flex;
       align-items: flex-start;
       gap: 10px;
@@ -356,6 +358,7 @@ const SETUP_STYLES = `
       transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1);
     }
     .chip {
+      position: relative;
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -391,6 +394,7 @@ const SETUP_STYLES = `
     }
 
     .rule-row {
+      position: relative;
       display: flex;
       align-items: flex-start;
       gap: 8px;
@@ -491,14 +495,18 @@ const SETUP_STYLES = `
 
     .sr-only {
       position: absolute;
+      top: 0;
+      left: 0;
       width: 1px;
       height: 1px;
       padding: 0;
       margin: -1px;
       overflow: hidden;
       clip: rect(0, 0, 0, 0);
+      clip-path: inset(50%);
       white-space: nowrap;
       border: 0;
+      pointer-events: none;
     }
 
     @keyframes setup-in {

@@ -1090,11 +1090,12 @@ export function saveCheckpointToDb(cp: DbCheckpointRecord): void {
     cp.gitSha || null
   );
 
-  // Keep max 20 checkpoints per session in SQLite
+  // Keep max 5 checkpoints per session in SQLite. Each checkpoint stores a full
+  // messages_json snapshot, so the cap directly bounds per-session growth.
   try {
     const pruneStmt = db.prepare(`
       DELETE FROM checkpoints WHERE id IN (
-        SELECT id FROM checkpoints WHERE session_id = ? ORDER BY timestamp DESC LIMIT -1 OFFSET 20
+        SELECT id FROM checkpoints WHERE session_id = ? ORDER BY timestamp DESC LIMIT -1 OFFSET 5
       )
     `);
     pruneStmt.run(cp.sessionId);
@@ -1235,11 +1236,83 @@ export function cleanLegacyCheckpointsFiles(): number {
 export function vacuumDatabase(): void {
   try {
     const db = getHistoryDb();
-    db.exec("PRAGMA incremental_vacuum(100);");
-  } catch {}
+    // incremental_vacuum only reclaims pages when auto_vacuum=INCREMENTAL.
+    // Databases created before that pragma was set report auto_vacuum=0, where
+    // incremental_vacuum is a silent no-op. Fall back to a full VACUUM so space
+    // is actually returned to the filesystem.
+    const mode = db.prepare("PRAGMA auto_vacuum").get() as any;
+    const autoVacuum = Number(mode?.auto_vacuum ?? mode?.autoVacuum ?? 0);
+    if (autoVacuum === 2) {
+      db.exec("PRAGMA incremental_vacuum(1000);");
+    } else {
+      db.exec("VACUUM;");
+    }
+  } catch (err) {
+    logE2E("SQL", "vacuumDatabase failed", { error: String(err) });
+  }
 }
 
-export function performRollingBackup(maxBackups: number = 7): string | null {
+/**
+ * Deterministic retention sweep. The daemon's `system-memory-retention-sweep`
+ * job is prompt-driven and explicitly non-destructive, so it never reclaims
+ * space. This prunes by age and then vacuums, returning pages to the OS.
+ *
+ * @param retentionDays Sessions idle longer than this are removed.
+ * @param dryRun When true, only reports what would be removed.
+ */
+export function pruneExpiredSessions(retentionDays: number = 90, dryRun: boolean = false): {
+  sessions: number;
+  checkpoints: number;
+  messages: number;
+  bytesBefore: number;
+  bytesAfter: number;
+} {
+  const db = getHistoryDb();
+  const dbPath = getHistoryDbPath();
+  const bytesBefore = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
+  const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+
+  const expired = db.prepare(
+    "SELECT id FROM sessions WHERE last_modified < ?"
+  ).all(cutoff) as Array<{ id: string }>;
+  const ids = expired.map((r) => r.id);
+
+  let checkpoints = 0;
+  let messages = 0;
+  if (ids.length > 0) {
+    const placeholders = ids.map(() => "?").join(",");
+    const cpCount = db.prepare(`SELECT COUNT(*) c FROM checkpoints WHERE session_id IN (${placeholders})`).get(...ids) as any;
+    const msgCount = db.prepare(`SELECT COUNT(*) c FROM messages WHERE session_id IN (${placeholders})`).get(...ids) as any;
+    checkpoints = Number(cpCount?.c ?? 0);
+    messages = Number(msgCount?.c ?? 0);
+
+    if (!dryRun) {
+      db.exec("BEGIN;");
+      try {
+        db.prepare(`DELETE FROM checkpoints WHERE session_id IN (${placeholders})`).run(...ids);
+        db.prepare(`DELETE FROM messages WHERE session_id IN (${placeholders})`).run(...ids);
+        db.prepare(`DELETE FROM sessions WHERE id IN (${placeholders})`).run(...ids);
+        db.exec("COMMIT;");
+      } catch (err) {
+        try { db.exec("ROLLBACK;"); } catch {}
+        throw err;
+      }
+    }
+  }
+
+  if (!dryRun && ids.length > 0) {
+    vacuumDatabase();
+  }
+
+  const bytesAfter = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
+  logE2E("SQL", "pruneExpiredSessions", {
+    retentionDays, dryRun, sessions: ids.length, checkpoints, messages, bytesBefore, bytesAfter,
+  });
+
+  return { sessions: ids.length, checkpoints, messages, bytesBefore, bytesAfter };
+}
+
+export function performRollingBackup(maxBackups: number = 2, minIntervalMs: number = 6 * 60 * 60 * 1000): string | null {
   const dbPath = getHistoryDbPath();
   if (!fs.existsSync(dbPath)) return null;
 
@@ -1248,6 +1321,19 @@ export function performRollingBackup(maxBackups: number = 7): string | null {
   if (!fs.existsSync(backupDir)) {
     fs.mkdirSync(backupDir, { recursive: true });
   }
+
+  // Avoid churning a full DB copy on every process start. Each backup is a
+  // complete copy of history.db, so an unthrottled rotation can consume
+  // multiple GB. Skip when the newest backup is still fresh.
+  try {
+    const existing = fs.readdirSync(backupDir).filter(f => f.startsWith("history_backup_") && f.endsWith(".db"));
+    if (existing.length > 0) {
+      const newest = Math.max(...existing.map(f => fs.statSync(path.join(backupDir, f)).mtimeMs));
+      if (Date.now() - newest < minIntervalMs) {
+        return null;
+      }
+    }
+  } catch {}
 
   const d = new Date();
   const pad = (n: number) => n.toString().padStart(2, "0");
