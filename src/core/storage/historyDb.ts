@@ -152,7 +152,6 @@ function initDatabaseSchema(db: any): void {
       last_modified INTEGER NOT NULL,
       preview TEXT NOT NULL DEFAULT '',
       working_directory TEXT,
-      plan_state TEXT,
       active_preset TEXT,
       extra_data TEXT,
       tags TEXT,
@@ -213,11 +212,6 @@ function initDatabaseSchema(db: any): void {
       session_file_path TEXT NOT NULL,
       timestamp INTEGER NOT NULL,
       messages_json TEXT NOT NULL,
-      plan_state TEXT NOT NULL DEFAULT 'IDLE',
-      plan_file_content TEXT,
-      task_file_content TEXT,
-      task_history_file_content TEXT,
-      walkthrough_file_content TEXT,
       git_sha TEXT,
       created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
       FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
@@ -361,7 +355,6 @@ function initDatabaseSchema(db: any): void {
   try {
     const sessionCols = [
       { name: "working_directory", type: "TEXT" },
-      { name: "plan_state", type: "TEXT" },
       { name: "active_preset", type: "TEXT" },
       { name: "extra_data", type: "TEXT" },
       { name: "tags", type: "TEXT" },
@@ -378,11 +371,6 @@ function initDatabaseSchema(db: any): void {
 
   try {
     const checkpointCols = [
-      { name: "plan_state", type: "TEXT NOT NULL DEFAULT 'IDLE'" },
-      { name: "plan_file_content", type: "TEXT" },
-      { name: "task_file_content", type: "TEXT" },
-      { name: "task_history_file_content", type: "TEXT" },
-      { name: "walkthrough_file_content", type: "TEXT" },
       { name: "git_sha", type: "TEXT" },
     ];
     for (const col of checkpointCols) {

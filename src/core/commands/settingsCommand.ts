@@ -201,8 +201,6 @@ export const settingsCommand: SlashCommand = {
         `│ • Context Window     : ${s.contextWindowLimit > 0 ? `${s.contextWindowLimit} tokens` : "auto (model default)"}`,
         `│ • Context Working Set: ${s.contextWorkingLimit > 0 ? `${s.contextWorkingLimit} tokens` : "auto (80% of window, 300k cap for 500k+ windows)"}`,
         `│ • Max Iterations     : ${s.maxIterations === 0 ? "0 (unlimited)" : s.maxIterations}`,
-        `│ • Checklist Limit    : ${s.maxChecklistVisible} items`,
-        `│ • History Limit      : ${s.maxHistoryVisible} items`,
         `│ • Processes Limit    : ${s.maxProcsVisible} items`,
         `│ • Force Prompt Tools : ${s.forcePromptBasedToolCalling ? "ENABLED" : "DISABLED"}`,
         `│ • Hide Timeline Line : ${s.hideTimeline ? "ENABLED" : "DISABLED"}`,
@@ -239,8 +237,6 @@ export const settingsCommand: SlashCommand = {
         "  /setting-context-limit <number> (0 = auto)",
         "  /setting-context-working <number> (compaction working set, 0 = auto)",
         "  /setting-max-iterations <number> (0 = unlimited)",
-        "  /setting-checklist-limit <number>",
-        "  /setting-history-limit <number>",
         "  /setting-procs-limit <number>",
         "  /setting-force-prompt-tools <on|off>",
         "  /setting-hide-timeline <on|off>",
@@ -576,88 +572,6 @@ export const settingMaxIterationsCommand: SlashCommand = {
       ctx.addLine({
         type: "system",
         content: `✓ Max iterations set to: ${num === 0 ? "unlimited" : num}`,
-        timestamp: now,
-      });
-    } catch (err: any) {
-      ctx.addLine({
-        type: "error",
-        content: `Failed to save setting: ${err.message}`,
-        timestamp: now,
-      });
-    }
-  }
-};
-
-// /setting-checklist-limit command
-export const settingChecklistLimitCommand: SlashCommand = {
-  name: "setting-checklist-limit",
-  description: "Set maximum visible items in active task checklist",
-  execute(args, ctx) {
-    const val = args.trim();
-    const now = Date.now();
-    if (!val) {
-      ctx.addLine({
-        type: "system",
-        content: `Usage: /setting-checklist-limit <number>\nCurrent value: ${getSettings().maxChecklistVisible}`,
-        timestamp: now,
-      });
-      return;
-    }
-    const num = parseInt(val, 10);
-    if (isNaN(num) || num < 1) {
-      ctx.addLine({
-        type: "error",
-        content: "Invalid value. Must be a positive integer (minimum 1).",
-        timestamp: now,
-      });
-      return;
-    }
-    try {
-      updateSettings({ maxChecklistVisible: num });
-      ctx.addLine({
-        type: "system",
-        content: `✓ Checklist visible limit set to: ${num}`,
-        timestamp: now,
-      });
-    } catch (err: any) {
-      ctx.addLine({
-        type: "error",
-        content: `Failed to save setting: ${err.message}`,
-        timestamp: now,
-      });
-    }
-  }
-};
-
-// /setting-history-limit command
-export const settingHistoryLimitCommand: SlashCommand = {
-  name: "setting-history-limit",
-  description: "Set maximum visible completed items in checklist history",
-  execute(args, ctx) {
-    const val = args.trim();
-    const now = Date.now();
-    if (!val) {
-      ctx.addLine({
-        type: "system",
-        content: `Usage: /setting-history-limit <number>\nCurrent value: ${getSettings().maxHistoryVisible}`,
-        timestamp: now,
-      });
-      return;
-    }
-    const num = parseInt(val, 10);
-    if (isNaN(num) || num < 1) {
-      ctx.addLine({
-        type: "error",
-        content: "Invalid value. Must be a positive integer (minimum 1).",
-        timestamp: now,
-      });
-      return;
-    }
-    try {
-      updateSettings({ maxHistoryVisible: num });
-      ctx.addLine({
-        type: "system",
-        content: `✓ History visible limit set to: ${num}`,
         timestamp: now,
       });
     } catch (err: any) {
@@ -1431,8 +1345,6 @@ registry.register(settingStreamingCommand);
 registry.register(settingContextLimitCommand);
 registry.register(settingContextWorkingCommand);
 registry.register(settingMaxIterationsCommand);
-registry.register(settingChecklistLimitCommand);
-registry.register(settingHistoryLimitCommand);
 registry.register(settingProcsLimitCommand);
 registry.register(settingRmemoryCommand);
 registry.register(settingForcePromptToolsCommand);

@@ -561,7 +561,6 @@ export function App({
   // Settings lookup may synchronously stat model-config.json; never do it
   // for every chat keystroke or active streaming repaint.
   const settings = useMemo(() => getSettings(), [activeWizard, workspacePath, lines.length]);
-  const maxHistoryVisible = settings.maxHistoryVisible ?? 3;
   const maxSubagentsVisible = Math.min(Math.max(settings.maxSubagentsVisible ?? 3, 1), 10);
   /** Rows = live workers + transcripts on disk that are no longer in memory. */
   const persistedOnlyIds = persistedTranscripts

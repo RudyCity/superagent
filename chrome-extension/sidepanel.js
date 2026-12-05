@@ -20,7 +20,6 @@ const state = {
   connected: false,
   unauthorized: false,
   agentRunning: false,
-  planState: "IDLE",
   turnId: null,
   chatSubmitPending: false,
   booting: false,
@@ -336,7 +335,6 @@ async function bootSidepanel(force) {
 async function enterSidepanel(status) {
   state.version = status.version || "";
   state.mode = status.mode || "single";
-  state.planState = status.planState || "IDLE";
   state.agentRunning = Boolean(status.agentRunning);
   state.unauthorized = false;
 
@@ -582,9 +580,6 @@ function handleEvent(data) {
     case "question_required":
       openQuestion(data);
       return;
-    case "plan_approval_required":
-      openPlan(data);
-      return;
     case "browser_control_required":
       if (window.SidepanelBrowser?.handleControl) void window.SidepanelBrowser.handleControl(data);
       return;
@@ -816,38 +811,6 @@ async function submitAnswer() {
   if (customInput) customInput.value = "";
 }
 
-async function openPlan(event) {
-  const overlay = byId("plan-overlay");
-  if (!overlay) return;
-  if (event.planState && event.planState !== "PLANNING_PENDING") {
-    overlay.classList.add("hidden");
-    return;
-  }
-  const body = byId("plan-body");
-  if (body) {
-    try {
-      const documents = await apiJson("/api/documents");
-      body.textContent = documents.plan || documents.tasks || "The agent prepared a plan for approval.";
-    } catch {
-      body.textContent = "The agent prepared a plan for approval.";
-    }
-  }
-  overlay.classList.remove("hidden");
-  overlay.setAttribute("data-dismissable", "true");
-  byId("btn-approve-plan")?.focus();
-}
-
-async function resolvePlan(action) {
-  try {
-    await apiFetch("/api/plan/approve", {
-      method: "POST",
-      body: JSON.stringify({ action })
-    });
-  } catch (error) {
-    toast("Plan decision failed: " + (error.message || error), "error");
-  }
-  byId("plan-overlay")?.classList.add("hidden");
-}
 
 /* ---------------- shell wiring ---------------- */
 
@@ -991,10 +954,8 @@ function exposePublicApi() {
     registerBrowserInstance,
     openPermission,
     openQuestion,
-    openPlan,
     resolvePermission,
     submitAnswer,
-    resolvePlan,
     readStored,
     writeStored,
     revealTokenToggle

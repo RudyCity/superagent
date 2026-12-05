@@ -25,8 +25,7 @@ export class CriticAgent {
     workspacePath: string,
     diffText: string,
     testOutput: string,
-    buildOutput: string,
-    planText?: string
+    buildOutput: string
   ): Promise<CriticReviewResult> {
     const errors: string[] = [];
     const warnings: string[] = [];
@@ -52,13 +51,10 @@ export class CriticAgent {
     if (this.model) {
       const prompt = `# ROLE
 Senior Code Reviewer & QA Agent.
-Evaluate code changes against implementation plan and execution outputs.
+Evaluate code changes against the requested task and execution outputs.
 Criteria: correctness, edge cases, security, invariant safety.
 
 # CONTEXT
---- IMPLEMENTATION PLAN ---
-${planText || "None provided"}
-
 --- GIT DIFF ---
 ${diffText.substring(0, 10000)}
 

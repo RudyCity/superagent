@@ -67,7 +67,7 @@ async function child(){
       i%5===2?"🌍 "+r.text+" — cek ulang":
       i%5===3?r.text+" ".repeat(6)+" please":
       r.text;
-    return {text,context:i%7===0?"PLANNING_PENDING":r.context};
+    return {text,context:i%7===0?"CONSENT_PENDING":r.context};
   }) : rows;
   const run=(row:{text:string,context:string})=>{
     const d=assessSelectiveShadow(model.predictGuarded(row.text,row.context),policy);

@@ -205,7 +205,7 @@ export class Agent {
 
   /**
    * Answer a question on behalf of a Subagent/Superagent using the Master's
-   * LLM and context (implementation plan + recent conversation). Does NOT
+   * LLM and context (recent conversation). Does NOT
    * pollute Master's conversation history — uses a standalone generateText call.
    *
    * Returns the selected option string.
@@ -772,7 +772,7 @@ export class Agent {
     const activeAutonomous = this.isAutonomous;
     const isGoalMode = Boolean(activeGoal || activeAutonomous);
     let goalStatus: Extract<AgentEvent, { type: "goal_done" }>["status"] = "maxed";
-    // Fail closed: hitting a limit, waiting for plan approval, or stopping without
+    // Fail closed: hitting a limit or stopping without
     // an explicit terminal iteration is not a verified task completion.
     let completion: "completed" | "incomplete" = "incomplete";
     const configuredMax = getSettings().maxIterations;

@@ -1,3 +1,13 @@
+## [1.16.1] - 2026-12-06
+### Prompt, client and legacy-schema cleanup after the plan/task/walkthrough removal
+- **Chrome sidepanel**: the dead plan-approval overlay, `planState` status tracking, `plan_approval_required` SSE handler, `openPlan`/`resolvePlan` clients (`/api/documents`, `/api/plan/approve`), and the approve/reject listeners and dismiss entry in `sidepanel-wiring.js` are removed.
+- **Prompts**: the critic prompt no longer references an implementation plan (`planText` parameter deleted), the MCP orchestration prompt asks for a work plan instead of a plan plus checklist, `INTENT_GUARD` no longer says "plan approval", and agent/senopati comments no longer describe the removed gate; senopati shadow scripts use the neutral `CONSENT_PENDING` label.
+- **CLI**: `/setting-checklist-limit` and `/setting-history-limit` commands, their help entries, settings rows, dashboard suggestions, and the dead `maxHistoryVisible` read in `app.tsx` are removed. The `maxChecklistVisible`/`maxHistoryVisible` config keys remain accepted for backward-compatible `model-config.json` files.
+- **Schema**: new databases no longer declare `sessions.plan_state` or the five checkpoint plan/task/walkthrough columns (`src/core/storage/historyDb.ts`). Existing databases are cleaned by `scripts/migrate-drop-plan-state-columns.ts` — dry-run by default, timestamped backup plus one transactional `DROP COLUMN`, refuses meaningful legacy data without `--force`, and idempotent.
+- **Scheduled cleanup**: `2026-12-13 09:00 Asia/Jakarta` (one-time) runs the migration dry run and only applies when no legacy rows exist; runbook in `docs/plans/2026-12-06-plan-state-column-cleanup.md`.
+- **Audit**: the T-Line repository has no live callers (its CHANGELOG history only); Chrome/Delegate, `integrations/`, and MCP client surfaces are clean.
+- **Verification**: `bun --bun x tsc` exits 0; focused suites (`historyDb`, `conversation`, `autoCheckpoint`, `chromeSidepanelAssets`, `mcpServer`, `promptOptimization`, `promptToolGuidance`, `releaseManifestParity`) 92/92; migration dry run against the real database reports SQLite 3.53.2, all six columns present, 643 legacy sessions and 1,380 legacy checkpoints, and exits 0 without applying.
+
 ## [1.16.0] - 2026-12-05
 ### BREAKING: the plan, task-checklist, and walkthrough subsystems are removed
 - **Plan/task tools deleted**: `manage_plan` and `manage_tasks` are gone from the CLI toolset, and the MCP tools `superagent_manage_plan`, `superagent_manage_tasks`, `superagent_get_plan_and_tasks`, `superagent_get_current_task`, `superagent_get_instance_task`, and `superagent_update_tasks` are unregistered. External MCP clients that still call them now receive an unknown-tool error.

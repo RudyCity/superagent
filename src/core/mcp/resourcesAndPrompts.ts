@@ -376,7 +376,7 @@ export function registerResourcesAndPrompts(
           `# Feature Implementation Goal: ${feature}`,
           criteria ? `\n## Acceptance Criteria:\n${criteria}` : "",
           `\n## Execution Strategy:`,
-          `1. Establish the work plan and checklist from the goal and acceptance criteria.`,
+          `1. Establish the work plan from the goal and acceptance criteria.`,
           `2. Execute the work directly through the available tools; delegate independent atomic pieces to ephemeral subagents only when that genuinely helps.`,
           `3. Monitor progress via 'superagent_get_process_status'.`,
           `4. Run verification tests with 'superagent_exec_command'.`,

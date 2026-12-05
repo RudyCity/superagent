@@ -63,8 +63,6 @@ const BUILTIN_DESCRIPTIONS: Record<string, string> = {
   "/setting-context-working": "Set compaction working set in tokens (0 = auto)",
   "/context": "Show context window, working set, calibration and last compaction",
   "/setting-max-iterations": "Set max agent loop iterations",
-  "/setting-checklist-limit": "Set checklist visible limit",
-  "/setting-history-limit": "Set checklist history visible limit",
   "/setting-procs-limit": "Set processes visible limit",
   "/setting-hide-timeline": "Hide or show the timeline lines connecting turns (on or off)",
   "/setting-hide-mcp-activity": "Hide or show MCP tool-call activity in the chat (on or off)",

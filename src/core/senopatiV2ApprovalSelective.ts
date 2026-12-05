@@ -1,6 +1,6 @@
 /**
  * Experimental Senopati V2 approval label postprocessor.
- * Observational only. NEVER authorizes tool execution or plan approval.
+ * Observational only. NEVER authorizes tool execution or approval transitions.
  * Parity reference: Cika superagent/evaluation/approval_selective_v1.rdy.
  */
 export type SelectiveApprovalLabel = "none" | "affirm" | "deny" | "conditional";

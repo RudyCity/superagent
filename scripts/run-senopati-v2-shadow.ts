@@ -10,7 +10,7 @@ const modelPath = get("--model");
 const text = get("--text");
 const context = get("--context") || "";
 if (!modelPath || !text) {
-  console.error("Usage: bun scripts/run-senopati-v2-shadow.ts --model <candidate.json> --text <message> [--context PLANNING_PENDING]");
+  console.error("Usage: bun scripts/run-senopati-v2-shadow.ts --model <candidate.json> --text <message> [--context CONSENT_PENDING]");
   process.exit(2);
 }
 const classifier = SenopatiV2Shadow.loadCandidate(modelPath);

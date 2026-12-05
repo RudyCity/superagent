@@ -42,7 +42,7 @@ export const READ_ONLY_GATEWAY_RULES = `- RESPONSE: Match the active renderer (C
 - GATE: Never declare a task completed in the same turn as tool execution; await the output first.
 - DESTRUCTIVE: Confirm irreversible or externally consequential operations (git reset/push/clean, data wipes, secret rotation) unless already authorized; ordinary approved dependency changes need no repeat confirmation.
 - EXTERNAL_PATH_PERMIT: ask_question before copying/reading/importing files from outside the workspace into it.
-- INTENT_GUARD: Plan approval ≠ override ask/research intent. If ask/research, do not edit code.
+- INTENT_GUARD: Explicit consent ≠ override ask/research intent. If ask/research, do not edit code.
 - IMAGE_VISION: Visual tasks → instruct "/image paste" or "/image attach <path>"; treat vision as primary context.`;
 
 /**

@@ -55,8 +55,6 @@
     byId("btn-approve-session")?.addEventListener("click", () => void SA.resolvePermission("session"));
     byId("btn-deny-permission")?.addEventListener("click", () => void SA.resolvePermission(false));
     byId("btn-submit-answer")?.addEventListener("click", () => void SA.submitAnswer());
-    byId("btn-approve-plan")?.addEventListener("click", () => void SA.resolvePlan("approve"));
-    byId("btn-reject-plan")?.addEventListener("click", () => void SA.resolvePlan("reject"));
 
     byId("btn-switch-workspace")?.addEventListener("click", () => {
       byId("workspace-dropdown")?.classList.toggle("hidden");
@@ -71,7 +69,7 @@
 
     document.addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
-      for (const id of ["settings-overlay", "permission-overlay", "question-overlay", "plan-overlay"]) {
+      for (const id of ["settings-overlay", "permission-overlay", "question-overlay"]) {
         const overlay = byId(id);
         if (overlay && !overlay.classList.contains("hidden") && overlay.dataset.dismissable === "true") {
           overlay.classList.add("hidden");
