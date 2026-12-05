@@ -48,7 +48,6 @@ describe("429 retry status payload", () => {
   it("emits one structured retry payload and logs the provider-attributed wait", async () => {
     const onEvent = vi.fn();
     const agent = new Agent(onEvent as any, vi.fn(async () => true) as any, vi.fn(async () => "continue") as any);
-    agent.planState = "APPROVED";
     agent.conversation.addUserMessage("Summarize the workspace layout.");
 
     const writeSpy = vi.spyOn(agent, "writeToLogFile").mockImplementation(() => {});

@@ -70,7 +70,6 @@ describe("Agent - Payload Too Large (413) Retry", () => {
 
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "master";
-      agent.planState = "APPROVED";
 
       let callCount = 0;
       streamTextSpy.mockImplementation(() => {
@@ -118,7 +117,6 @@ describe("Agent - Payload Too Large (413) Retry", () => {
 
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "master";
-      agent.planState = "APPROVED";
 
       let callCount = 0;
       generateTextSpy.mockImplementation(async () => {
@@ -152,7 +150,6 @@ describe("Agent - Payload Too Large (413) Retry", () => {
 
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "master";
-      agent.planState = "APPROVED";
 
       // Mock Buffer.byteLength to return 5 MB to simulate a large payload
       const byteLengthSpy = vi.spyOn(Buffer, "byteLength").mockImplementation((str) => {

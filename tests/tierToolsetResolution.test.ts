@@ -75,7 +75,6 @@ describe("Agent - Tier-Specific Default Toolset Resolution", () => {
 
   it("resolves the authorized single-agent toolset through dynamic discovery", async () => {
     const agent = createAgent("single");
-    agent.planState = "APPROVED";
 
     const exposedNames = await exposeAuthorizedToolset(agent);
     const expectedNames = superagentToolset
@@ -87,7 +86,6 @@ describe("Agent - Tier-Specific Default Toolset Resolution", () => {
   it("resolves the coder subagent toolset without changing its direct-schema contract", async () => {
     const agent = createAgent("subagent");
     agent.subagentType = "coder";
-    agent.planState = "APPROVED";
 
     const exposedNames = await exposeAuthorizedToolset(agent);
     const expectedNames = subagentToolsets.coder.map((tool) => tool.name);
@@ -97,7 +95,6 @@ describe("Agent - Tier-Specific Default Toolset Resolution", () => {
   it("resolves the Chrome subagent toolset including all authorized Chrome tools", async () => {
     const agent = createAgent("subagent");
     agent.subagentType = "chrome-agent";
-    agent.planState = "APPROVED";
 
     const exposedNames = await exposeAuthorizedToolset(agent);
     const expectedNames = subagentToolsets["chrome-agent"].map((tool) => tool.name);
@@ -106,7 +103,6 @@ describe("Agent - Tier-Specific Default Toolset Resolution", () => {
 
   it("does not category-filter discovered tools while a plan is active", async () => {
     const agent = createAgent("single");
-    agent.planState = "APPROVED";
     agent.currentClassification = {
       category: "conversation",
       confidence: "high",

@@ -69,7 +69,6 @@ describe("Classifier progress callback execution scoping (DEEP-04)", () => {
       return {
         id,
         tier: "master",
-        planState: "IDLE",
         isMultiAgent: false,
         workingDirectory: process.cwd(),
         conversation: {

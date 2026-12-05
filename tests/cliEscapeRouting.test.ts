@@ -57,8 +57,6 @@ describe("CLI Escape routing regression", () => {
       setFocusedResponseIndex: vi.fn(),
       focusedResponseOffset: 2,
       setFocusedResponseOffset: vi.fn(),
-      planState: "IDLE",
-      setPlanState: vi.fn(),
       focusMode: "chat",
       setFocusMode: vi.fn(),
       historySelectedIndex: 0,

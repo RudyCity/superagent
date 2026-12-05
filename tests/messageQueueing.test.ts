@@ -66,7 +66,6 @@ describe("Agent – Message Queueing", () => {
 
     const agent = new Agent(onEvent, onPermission, onQuestion);
     agent.tier = "single";
-    agent.planState = "APPROVED";
 
     vi.mocked(streamText).mockImplementation(() => {
       return {

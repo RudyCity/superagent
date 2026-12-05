@@ -24,7 +24,6 @@ describe("History Up/Down Navigation", () => {
     });
 
     vi.spyOn(configModule, "getSettings").mockReturnValue({
-      maxChecklistVisible: 3,
       maxProcsVisible: 3,
     } as any);
     vi.spyOn(configModule, "getConfiguredProviders").mockReturnValue([]);
@@ -238,7 +237,6 @@ describe("History Up/Down Navigation", () => {
         pendingQuestion: null,
         setPendingQuestion: vi.fn(),
         suggestions: [],
-        planState: "",
         checklistTasks: [],
         runningSubagentsCount: 0,
         runningTasksCount: 0,
@@ -248,7 +246,6 @@ describe("History Up/Down Navigation", () => {
         wrappedLines: [],
         logsCount: 0,
         setChecklistScrollOffset: vi.fn(),
-        maxChecklistVisible: 5,
         setAgentsScrollOffset: vi.fn(),
         maxAgentsVisible: 5,
         setProcsScrollOffset: vi.fn(),

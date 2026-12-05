@@ -61,7 +61,6 @@ describe("Agent - Planning Nudge Skip on Conversation and Question", () => {
 
     const agent = new Agent(onEvent, onPermission, onQuestion);
     agent.tier = "master";
-    agent.planState = "APPROVED"; // Simple task or conversation
     agent.disableWorkspaceDiscovery = true;
 
     // Explicitly set classification to conversation/high — triggers fast-path.
@@ -102,7 +101,6 @@ describe("Agent - Planning Nudge Skip on Conversation and Question", () => {
 
     const agent = new Agent(onEvent, onPermission, onQuestion);
     agent.tier = "master";
-    agent.planState = "APPROVED";
     agent.disableWorkspaceDiscovery = true;
     
     // Explicitly set classification to question
@@ -140,7 +138,6 @@ describe("Agent - Planning Nudge Skip on Conversation and Question", () => {
 
     const agent = new Agent(onEvent, onPermission, onQuestion);
     agent.tier = "master";
-    agent.planState = "APPROVED";
     agent.disableWorkspaceDiscovery = true;
     
     // Explicitly set classification to complex_task

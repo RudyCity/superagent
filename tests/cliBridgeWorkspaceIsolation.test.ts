@@ -62,7 +62,7 @@ describe("Hermes Phase 4 CLI Bridge interactive project isolation", () => {
   });
 
   it("does not inject session artifacts outside workspace, including symlinked files", async () => {
-    const foreign = path.join(rootB, "secret_task.md");
+    const foreign = path.join(rootB, "secret_notes.md");
     await fs.writeFile(foreign, "not yours");
     expect(cliArtifactPathVisibleToWorkspace(foreign, rootA)).toBe(false);
     expect(cliArtifactPathVisibleToWorkspace(path.join(rootA, "new", "task.md"), rootA)).toBe(true);
@@ -71,7 +71,7 @@ describe("Hermes Phase 4 CLI Bridge interactive project isolation", () => {
     try {
       await fs.symlink(rootB, shortcut, process.platform === "win32" ? "junction" : "dir");
       expect(() => resolveAuthorizedDelegateCwd(rootA, shortcut)).toThrow(/outside/);
-      expect(cliArtifactPathVisibleToWorkspace(path.join(shortcut, "secret_task.md"), rootA)).toBe(false);
+      expect(cliArtifactPathVisibleToWorkspace(path.join(shortcut, "secret_notes.md"), rootA)).toBe(false);
       const missingTarget = path.join(rootB, "does-not-exist");
       const dangling = path.join(rootA, "dangling");
       try {

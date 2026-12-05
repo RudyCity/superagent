@@ -23,7 +23,6 @@ describe("Superagent CLI YOLO bypasses desktop Access Manager / permanent file p
       isMultiAgent,
       tier: isMultiAgent ? "master" : "single",
       delegationDepth: 0,
-      planState: "IDLE",
       allowSessionOutOfBounds: false,
       allowSessionFileWriteOutOfBounds: false,
       allowSessionEnvAccess: false,

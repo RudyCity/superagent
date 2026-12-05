@@ -18,9 +18,9 @@ describe("extractToolNames helper", () => {
   });
 
   it("extracts from names array and tools array", () => {
-    expect(extractToolNames({ names: ["run_background_process", "manage_plan"] })).toEqual([
+    expect(extractToolNames({ names: ["run_background_process", "run_command"] })).toEqual([
       "run_background_process",
-      "manage_plan",
+      "run_command",
     ]);
     expect(extractToolNames({ tools: ["run_background_process"] })).toEqual(["run_background_process"]);
   });
@@ -87,12 +87,12 @@ describe("describe_tool tool", () => {
 
   it("handles multiple tools in one call", async () => {
     const rawResult = await describeToolTool.execute({
-      names: ["run_background_process", "manage_plan"],
+      names: ["run_background_process", "run_command"],
     });
     const parsed = JSON.parse(rawResult);
     expect(parsed.length).toBe(2);
     expect(parsed[0].name).toBe("run_background_process");
-    expect(parsed[1].name).toBe("manage_plan");
+    expect(parsed[1].name).toBe("run_command");
   });
 
   it("returns actionable guidance instead of [] when called with empty args", async () => {

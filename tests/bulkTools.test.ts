@@ -52,7 +52,7 @@ describe("Bulk File Tools Operations", () => {
   });
 
   it("should respect explicit overwrite=false for bulk writes", async () => {
-    const taskFile = path.resolve(__dirname, "bulk-write-explicit-false_task.md");
+    const taskFile = path.resolve(__dirname, "bulk-write-explicit-false_notes.md");
     await fs.writeFile(taskFile, "original task content", "utf-8");
 
     try {

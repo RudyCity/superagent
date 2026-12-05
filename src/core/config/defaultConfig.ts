@@ -13,8 +13,6 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     maxIterations: 0,
     simpleTaskFileThreshold: 3,
     simpleTaskKeywords: ['lanjut', 'coba', 'go ahead', 'proceed', 'try', 'run', 'execute', 'ok', 'yes', 'y'],
-    maxChecklistVisible: 3,
-    maxHistoryVisible: 3,
     maxProcsVisible: 3,
     maxSubagentsVisible: 3,
     forcePromptBasedToolCalling: false,

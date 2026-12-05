@@ -24,7 +24,6 @@ export function keyboardAgentRefStub(overrides: Record<string, unknown> = {}): R
     sendMessage: () => {},
     // Read before the async paths settle, so the default must exist.
     wasRunningBeforeAbort: false,
-    planState: "IDLE",
     ...overrides,
   };
 }

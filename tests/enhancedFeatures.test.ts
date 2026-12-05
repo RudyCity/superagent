@@ -198,27 +198,6 @@ describe("Superagent Proposed Enhancements Tests", () => {
       expect(res).toContain("Invoked subagent");
     });
 
-    it("should allow spawning subagent even when planState is PLANNING_PENDING", async () => {
-      const { defineSubagentTool } = await import("../src/core/tools/subagentTools.js");
-      await defineSubagentTool.execute({ name: "researcher-plan", description: "desc", systemPrompt: "system" }, process.cwd());
-
-      const agent = new Agent(
-        vi.fn(),
-        vi.fn().mockResolvedValue(true),
-        vi.fn()
-      );
-      agent.tier = "superagent";
-      agent.planState = "PLANNING_PENDING";
-
-      const res = await invokeSubagentTool.execute({
-        typeName: "researcher-plan",
-        role: "researcher",
-        prompt: "do research during planning",
-        mode: "background",
-      }, process.cwd());
-
-      expect(res).toContain("Invoked subagent");
-    });
   });
 
   describe("4. Improved Background Process Lifecycle", () => {

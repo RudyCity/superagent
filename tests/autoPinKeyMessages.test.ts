@@ -20,12 +20,12 @@ describe("ContextManager autoPinKeyMessages & PinningStrategy Safety", () => {
       },
       {
         role: "assistant",
-        content: "I will check sess_123_task.md to see existing tasks.",
+        content: "I will check sess_123_notes.md to see existing notes.",
         timestamp: 2000,
       },
       {
         role: "tool",
-        content: "--- File: ~/.superagent-r/history/single/sess_123/sess_123_task.md ---\n- [ ] task 1",
+        content: "--- File: ~/.superagent-r/history/single/sess_123/sess_123_notes.md ---\n- [ ] task 1",
         timestamp: 3000,
       },
       {

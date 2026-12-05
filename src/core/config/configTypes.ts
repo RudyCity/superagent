@@ -59,8 +59,6 @@ export interface SystemSettings {
   rmemoryEmbeddingProvider?: "local" | "openai";
   rmemoryEmbeddingModel?: string;
   rmemoryEmbeddingDimensions?: number;
-  maxChecklistVisible?: number;
-  maxHistoryVisible?: number;
   maxProcsVisible?: number;
   /** Subagent rows shown above the input at once (default 3, clamped 1-10). */
   maxSubagentsVisible?: number;

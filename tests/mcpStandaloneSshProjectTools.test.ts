@@ -16,7 +16,7 @@ describe("standalone SSH project provider", () => {
 
   it("returns an explicit capability error for unsupported tools rather than falling back to local execution", async () => {
     const provider = new StandaloneSshProjectProvider();
-    const result = await provider.dispatch("superagent_manage_plan", {}, "ssh://deploy@example.test/srv/app", "remote-app");
+    const result = await provider.dispatch("superagent_manage_worktrees", {}, "ssh://deploy@example.test/srv/app", "remote-app");
     expect(result?.isError).toBe(true);
     const text = (result?.content ?? []).map((part: any) => part.text ?? "").join("\n");
     expect(text).toMatch(/not implemented for standalone SSH projects/i);

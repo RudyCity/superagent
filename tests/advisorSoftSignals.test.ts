@@ -65,11 +65,11 @@ describe("advisor soft signals never interrupt research", () => {
   });
 
   it("records pattern memory once per signature without warning", () => {
-    const signature = 'manage_tasks:{"action":"list"}';
-    for (let i = 0; i < 3; i++) logFailedPattern(signature, "manage_tasks", "checklist missing");
+    const signature = 'manage_background_process:{"action":"list"}';
+    for (let i = 0; i < 3; i++) logFailedPattern(signature, "manage_background_process", "background process missing");
 
-    const call: ToolCall[] = [{ id: "p", name: "manage_tasks", args: { action: "list" } }];
-    const result: ToolResult[] = [{ toolCallId: "p", name: "manage_tasks", result: "ok" }];
+    const call: ToolCall[] = [{ id: "p", name: "manage_background_process", args: { action: "list" } }];
+    const result: ToolResult[] = [{ toolCallId: "p", name: "manage_background_process", result: "ok" }];
 
     expect(advisor.evaluateStep(call, result).action).toBe("pass");
     const telemetry = getAdvisorEvents(20).filter(e => e.reason === "pattern_memory_telemetry");

@@ -17,7 +17,6 @@ function mockAgent(): Agent {
   return {
     tier: "single",
     sessionId: "",
-    planState: "IDLE",
     workingDirectory: process.cwd(),
     writeToLogFile: () => {},
     conversation: {

@@ -184,7 +184,7 @@ function validateSettings(input: unknown): ValidationResult<SystemSettings> {
   const errors: string[] = [];
   const numFields = [
     "concurrencyLimit", "rateLimitRpm", "rateLimitCapacity", "simpleTaskFileThreshold",
-    "maxChecklistVisible", "maxHistoryVisible", "maxProcsVisible",
+    "maxProcsVisible",
     "rmemoryEmbeddingDimensions", "advisorWarningThreshold", "advisorPauseThreshold",
     "advisorErrorThreshold", "advisorReadRepeatWindow", "contextWindowLimit", "contextWorkingLimit", "maxIterations", "motionMaxRenderers",
   ] as const;

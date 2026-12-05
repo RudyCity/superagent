@@ -55,7 +55,6 @@ function makeAgent(isMultiAgent: boolean) {
     isMultiAgent,
     tier: isMultiAgent ? "master" : "single",
     delegationDepth: 1,
-    planState: "IDLE",
     allowSessionOutOfBounds: false,
     allowSessionFileWriteOutOfBounds: false,
     allowSessionEnvAccess: false,

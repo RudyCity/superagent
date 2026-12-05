@@ -779,8 +779,6 @@ export function getSettings(): SystemSettings {
       rmemoryEmbeddingProvider: rmemoryProvider,
       rmemoryEmbeddingModel: rmemoryModel,
       rmemoryEmbeddingDimensions: rmemoryDims ?? 384,
-    maxChecklistVisible: s.maxChecklistVisible ?? 3,
-    maxHistoryVisible: s.maxHistoryVisible ?? 3,
     maxProcsVisible: s.maxProcsVisible ?? 3,
     maxSubagentsVisible: s.maxSubagentsVisible ?? 3,
     hideTimeline: s.hideTimeline ?? true,

@@ -56,8 +56,6 @@ describe("CLI focus mode input and typing recovery regression", () => {
       setFocusedResponseIndex: vi.fn(),
       focusedResponseOffset: 0,
       setFocusedResponseOffset: vi.fn(),
-      planState: "IDLE",
-      setPlanState: vi.fn(),
       focusMode: "chat",
       setFocusMode: vi.fn(),
       historySelectedIndex: 0,

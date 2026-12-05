@@ -51,7 +51,6 @@ describe("GuidelineLoader — H8 AGENTS.md path support", () => {
     const out = GuidelineLoader.buildGuidelines({
       workingDirectory: cwd,
       isSimpleTask: true,
-      planState: "",
       tier: "subagent",
       skillContentCache: new Map(),
       preloadedSkillKeys: new Set(),
@@ -86,7 +85,6 @@ describe("GuidelineLoader — H8 AGENTS.md path support", () => {
       const out = GuidelineLoader.buildGuidelines({
         workingDirectory: lowerDir,
         isSimpleTask: true,
-        planState: "",
         tier: "subagent",
         skillContentCache: new Map(),
         preloadedSkillKeys: new Set(),
@@ -112,7 +110,6 @@ describe("GuidelineLoader — H8 AGENTS.md path support", () => {
       const out = GuidelineLoader.buildGuidelines({
         workingDirectory: cwd,
         isSimpleTask: true,
-        planState: "",
         tier: "subagent",
         skillContentCache: new Map(),
         preloadedSkillKeys: new Set(),

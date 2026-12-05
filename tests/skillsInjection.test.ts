@@ -36,7 +36,6 @@ describe("Skills Injection into Agent System Prompts", () => {
     const customPrompt = "You are a specialized developer subagent.";
     const agent = new Agent(onEvent, onPermission, onQuestion, customPrompt);
     agent.tier = "superagent";
-    agent.planState = "APPROVED";
 
     let capturedSystemPrompt = "";
 
@@ -67,7 +66,6 @@ describe("Skills Injection into Agent System Prompts", () => {
     const customPrompt = "You are a specialized developer subagent.\n\nINSTALLED AGENT SKILLS:\n- **test-skill**: A test skill";
     const agent = new Agent(onEvent, onPermission, onQuestion, customPrompt);
     agent.tier = "superagent";
-    agent.planState = "APPROVED";
 
     let capturedSystemPrompt = "";
 
@@ -98,7 +96,6 @@ describe("Skills Injection into Agent System Prompts", () => {
     // Single-agent is the only mode; no tier owns orchestration guidelines.
     const agent = new Agent(onEvent, onPermission, onQuestion);
     agent.tier = "single";
-    agent.planState = "APPROVED";
 
     let agentPrompt = "";
     vi.mocked(streamText).mockImplementation((options) => {
@@ -143,7 +140,6 @@ describe("Skills Injection into Agent System Prompts", () => {
 
     const subagent = new Agent(onEvent, onPermission, onQuestion);
     subagent.tier = "subagent";
-    subagent.planState = "APPROVED";
     await subagent.sendMessage("hello");
     expect(subagentPrompt).not.toContain("MASTER AGENT ORCHESTRATION GUIDELINES (master-agent-orchestration):");
     expect(subagentPrompt).not.toContain("MOCK_ORCHESTRATION_CONTENT");
@@ -215,7 +211,6 @@ describe("Skill Preloading Enhancements", () => {
 
     const agent = new Agent(onEvent, onPermission, onQuestion);
     agent.tier = "superagent";
-    agent.planState = "APPROVED";
 
     const readFileSpy = vi.spyOn(fs, "readFileSync").mockImplementation((p: any) => {
       if (typeof p === "string" && p.includes("karpathy-guidelines")) return "MOCK_KARPATHY_CONTENT";
@@ -256,7 +251,6 @@ describe("Skill Preloading Enhancements", () => {
 
     const agent = new Agent(onEvent, onPermission, onQuestion);
     agent.tier = "master";
-    agent.planState = "APPROVED";
 
     let capturedSystemPrompt = "";
 

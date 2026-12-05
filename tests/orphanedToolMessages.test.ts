@@ -50,7 +50,6 @@ describe("Orphaned Tool Messages & Error Handling", () => {
       const onEvent = vi.fn();
       const testAgent = new Agent(onEvent, () => Promise.resolve(true), () => {});
       testAgent.tier = "master";
-      testAgent.planState = "APPROVED";
 
       return testAgent.sendMessage("test").then(() => {
         expect(streamText).toHaveBeenCalledTimes(1);

@@ -152,7 +152,6 @@ describe("historySearch", () => {
               { role: "user", content: "Optimize history search feature" },
               { role: "assistant", content: "We can use subsequence fuzzy scoring" },
             ],
-            planState: "IDLE",
           });
         }
         throw new Error("File not found");

@@ -73,7 +73,6 @@ describe.each([
       process.cwd(),
     );
     agent.tier = "single";
-    agent.planState = "APPROVED";
     vi.spyOn(agent, "getModel").mockReturnValue({ modelId: "test-model", provider: "openai" } as any);
     agent.conversation.addUserMessage("Discover and run inspect_fixture with value ok.");
 
@@ -161,7 +160,6 @@ describe("discovery lifecycle across Agent tasks", () => {
       process.cwd(),
     );
     agent.tier = "single";
-    agent.planState = "APPROVED";
     vi.spyOn(agent, "getModel").mockReturnValue({ modelId: "test-model", provider: "openai" } as any);
     vi.spyOn(RequestProcessor, "processRequest").mockImplementation(async (currentAgent, input) => {
       const text = typeof input === "string" ? input : "";
@@ -329,7 +327,6 @@ describe("discovery does not bypass dangerous-command approval", () => {
       process.cwd(),
     );
     agent.tier = "single";
-    agent.planState = "APPROVED";
     vi.spyOn(agent, "getModel").mockReturnValue({ modelId: "test-model", provider: "openai" } as any);
     agent.conversation.addUserMessage("Discover then attempt a dangerous command.");
 

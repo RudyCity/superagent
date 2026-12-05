@@ -33,7 +33,6 @@ describe("SQLite History Database (historyDb)", () => {
       lastModified: Date.now(),
       preview: "Hello, world!",
       workingDirectory: "/test/dir",
-      planState: "IDLE",
     };
 
     const messages = [
@@ -233,7 +232,6 @@ describe("SQLite History Database (historyDb)", () => {
       sessionFilePath: "/path/session-chk.json",
       timestamp: Date.now(),
       messagesJson: JSON.stringify([{ role: "user", content: "Checkpoint test" }]),
-      planState: "IDLE",
     };
 
     historyDbModule.saveCheckpointToDb(cp);
@@ -257,7 +255,6 @@ describe("SQLite History Database (historyDb)", () => {
         sessionFilePath: "/path/legacy.json",
         timestamp: Date.now(),
         messages: [{ role: "user", content: "Legacy checkpoint message" }],
-        planState: "IDLE",
       }),
       "utf-8"
     );

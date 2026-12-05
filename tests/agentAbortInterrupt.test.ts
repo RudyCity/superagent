@@ -57,7 +57,6 @@ describe("Agent - Abort and Instant Interruption", () => {
 
     const agent = new Agent(onEvent, onPermission, onQuestion);
     agent.tier = "master";
-    agent.planState = "APPROVED";
 
     let abortSignalPassed: AbortSignal | undefined;
     const { RequestProcessor } = await import("../src/core/agent/RequestProcessor.js");
@@ -124,7 +123,6 @@ describe("Agent - Abort and Instant Interruption", () => {
 
     const agent = new Agent(onEvent, onPermission, onQuestion);
     agent.tier = "master";
-    agent.planState = "APPROVED";
 
     let callCount = 0;
 

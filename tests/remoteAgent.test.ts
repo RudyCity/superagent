@@ -1224,7 +1224,6 @@ describe("remoteAgent - Slash Command (/muse)", () => {
     const addedMessages: any[] = [];
     const mockAgent: any = {
       workingDirectory: "/test/ws",
-      planState: "IDLE",
       getCurrentHistoryFilePath: () => "/test/sess.json",
       getHistory: () => ({
         addUserMessage: (msg: string) => addedMessages.push({ role: "user", msg }),

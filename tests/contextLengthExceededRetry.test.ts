@@ -133,7 +133,6 @@ describe("Context Length Exceeded (400) Recovery & Robustness", () => {
 
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "master";
-      agent.planState = "APPROVED";
 
       let callCount = 0;
       streamTextSpy.mockImplementation(() => {
@@ -181,7 +180,6 @@ describe("Context Length Exceeded (400) Recovery & Robustness", () => {
 
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "master";
-      agent.planState = "APPROVED";
 
       let callCount = 0;
       generateTextSpy.mockImplementation(async () => {

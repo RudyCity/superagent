@@ -53,7 +53,6 @@ describe("Agent - Empty Response Retry", () => {
 
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "master";
-      agent.planState = "APPROVED";
 
       streamTextSpy.mockImplementation(() => {
         return {
@@ -88,7 +87,6 @@ describe("Agent - Empty Response Retry", () => {
 
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "master";
-      agent.planState = "APPROVED";
 
       streamTextSpy.mockImplementation(() => {
         throw new Error("Communication error: Missing Authentication header");
@@ -126,7 +124,6 @@ describe("Agent - Empty Response Retry", () => {
 
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "master";
-      agent.planState = "APPROVED";
 
       generateTextSpy.mockImplementation(async () => {
         return {
@@ -161,7 +158,6 @@ describe("Agent - Empty Response Retry", () => {
 
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "master";
-      agent.planState = "APPROVED";
 
       generateTextSpy.mockImplementation(async () => {
         throw new Error("Communication error: Missing Authentication header");

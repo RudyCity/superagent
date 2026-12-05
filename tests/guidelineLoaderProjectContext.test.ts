@@ -90,7 +90,6 @@ describe("GuidelineLoader — full guideline path project docs", () => {
     GuidelineLoader.buildGuidelines({
       workingDirectory: workspace,
       isSimpleTask: true,
-      planState: "",
       tier: "subagent",
       skillContentCache: new Map(),
       preloadedSkillKeys: new Set(),

@@ -38,7 +38,6 @@ describe("Agent tier tool visibility with progressive discovery", () => {
   const createAgent = (tier: "single" | "subagent", subagentType?: string) => {
     const agent = new Agent(vi.fn(), vi.fn(async () => true), vi.fn(async () => "continue"));
     agent.tier = tier;
-    agent.planState = "APPROVED";
     if (subagentType) agent.subagentType = subagentType;
     return agent;
   };

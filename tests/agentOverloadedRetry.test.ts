@@ -56,7 +56,6 @@ describe("Agent - Server Overloaded Retry", () => {
 
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "master";
-      agent.planState = "APPROVED";
 
       streamTextSpy.mockImplementation(() => {
         throw new Error("Our servers are currently overloaded. Please try again later.");
@@ -88,7 +87,6 @@ describe("Agent - Server Overloaded Retry", () => {
 
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "master";
-      agent.planState = "APPROVED";
 
       streamTextSpy.mockImplementation(() => {
         throw new Error("API status error: overloaded_error");
@@ -129,7 +127,6 @@ describe("Agent - Server Overloaded Retry", () => {
 
       const agent = new Agent(onEvent, onPermission, onQuestion);
       agent.tier = "master";
-      agent.planState = "APPROVED";
 
       generateTextSpy.mockImplementation(async () => {
         throw new Error("Our servers are currently overloaded. Please try again later.");

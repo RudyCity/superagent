@@ -1,3 +1,10 @@
+## [1.16.2] - 2026-12-06
+### Test-fixture and config-key cleanup after the plan/task/walkthrough removal
+- **Tests**: removed 69 stale `planState`/`setPlanState` fixtures across 31 test files, replaced removed tool names in the tool-discovery, advisor soft-signal, and standalone-SSH provider tests, renamed leftover `_task.md` fixture paths to neutral names, and deleted the obsolete "spawn subagent while a plan is pending" test.
+- **Config**: removed `maxChecklistVisible` and `maxHistoryVisible` from the config schema, types, defaults, and normalizer; existing `model-config.json` files that still carry those keys keep loading (unknown keys are ignored). Settings mocks in the navigation/focus tests no longer pass them.
+- **Repo**: dropped the legacy `/_task.md` `.gitignore` rule.
+- **Verification**: `bun --bun x tsc` exits 0; affected suites 133/133; `bun run build` exits 0 at `1.16.2`; full unit suite and manifest parity green.
+
 ## [1.16.1] - 2026-12-06
 ### Prompt, client and legacy-schema cleanup after the plan/task/walkthrough removal
 - **Chrome sidepanel**: the dead plan-approval overlay, `planState` status tracking, `plan_approval_required` SSE handler, `openPlan`/`resolvePlan` clients (`/api/documents`, `/api/plan/approve`), and the approve/reject listeners and dismiss entry in `sidepanel-wiring.js` are removed.

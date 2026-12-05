@@ -125,7 +125,6 @@ function makeCtx() {
     checklistTasksCount: 0,
     maxSubagentsVisible: 3,
     maxProcsVisible: 3,
-    maxChecklistVisible: 3,
     toggleCollapse: (name: string) => collapsed.push(name),
     openResponseAtIndex: () => {},
     visibleLinePositions: [],

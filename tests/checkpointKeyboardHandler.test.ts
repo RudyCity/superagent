@@ -62,7 +62,6 @@ describe("Checkpoint Keyboard Handler Step 2 Tests", () => {
       getHistory: () => ({
         getMessages: () => []
       }),
-      planState: "IDLE",
       workingDirectory: "/mock/cwd"
     };
 

@@ -70,7 +70,6 @@ describe("Autonomous Loop Execution Engine", () => {
   it("does not break on intermediate text-only response during autonomous execution", async () => {
     const agent = new Agent(vi.fn(), vi.fn(), vi.fn());
     agent.isAutonomous = true;
-    agent.planState = "APPROVED";
     agent.conversation.addUserMessage("Refactor the payment module autonomously");
 
     streamTextSpy.mockReturnValue(mockTextStream("I have inspected the files and will now update the configuration."));
@@ -88,7 +87,6 @@ describe("Autonomous Loop Execution Engine", () => {
   it("breaks when model outputs TASK_COMPLETE in autonomous execution", async () => {
     const agent = new Agent(vi.fn(), vi.fn(), vi.fn());
     agent.isAutonomous = true;
-    agent.planState = "APPROVED";
     agent.conversation.addUserMessage("Refactor the payment module autonomously");
 
     streamTextSpy.mockReturnValue(mockTextStream("All tasks completed.\nTASK_COMPLETE: Successfully refactored payment module."));
@@ -101,7 +99,6 @@ describe("Autonomous Loop Execution Engine", () => {
   it("breaks when model requests user input or reports a blocker", async () => {
     const agent = new Agent(vi.fn(), vi.fn(), vi.fn());
     agent.isAutonomous = true;
-    agent.planState = "APPROVED";
     agent.conversation.addUserMessage("Update payment credentials");
 
     streamTextSpy.mockReturnValue(mockTextStream("Please provide your Stripe API key to proceed."));
@@ -113,7 +110,6 @@ describe("Autonomous Loop Execution Engine", () => {
   it("respects MAX_AUTONOMOUS_CONTINUATIONS limit to prevent runaway loops", async () => {
     const agent = new Agent(vi.fn(), vi.fn(), vi.fn());
     agent.isAutonomous = true;
-    agent.planState = "APPROVED";
     agent.conversation.addUserMessage("Do long running task");
     agent.textOnlyContinuationNudges = MAX_AUTONOMOUS_CONTINUATIONS;
 
@@ -127,7 +123,6 @@ describe("Autonomous Loop Execution Engine", () => {
     const agent = new Agent(vi.fn(), vi.fn(), vi.fn());
     agent.isAutonomous = false;
     agent.goalMode = null;
-    agent.planState = "APPROVED";
     agent.conversation.addUserMessage("What is the capital of France?");
     agent.textOnlyContinuationNudges = MAX_TEXT_ONLY_CONTINUATIONS;
 
@@ -139,7 +134,6 @@ describe("Autonomous Loop Execution Engine", () => {
 
   it("sends the advisor notice to the model on the next iteration", async () => {
     const agent = new Agent(vi.fn(), vi.fn(), vi.fn());
-    agent.planState = "APPROVED";
     agent.isAutonomous = true;
     agent.conversation.addUserMessage("Inspect src/core/agent.ts and keep going");
     // Any repeated call is warned immediately, so one tool step is enough to
