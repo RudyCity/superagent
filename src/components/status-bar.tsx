@@ -11,6 +11,8 @@ export interface StatusBarProps {
   liveStreamTokens: number;
   activeContextUsage: number;
   contextLimit: number;
+  /** True when contextLimit is the compaction working set, not the model window. */
+  contextCapActive?: boolean;
   messageCount: number;
   runningTasksCount: number;
   runningSubagentsCount: number;
@@ -42,6 +44,7 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
     contextPercentage,
     activeContextUsage,
     contextLimit,
+    contextCapActive = false,
     messageCount,
     runningTasksCount,
     runningSubagentsCount,
@@ -153,7 +156,7 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
         </Box>
         <Box flexShrink={0}>
           <Text color="blueBright" bold>
-            Ctx: {contextPercentage}% ({formatCompactNumber(activeContextUsage)}/{formatCompactNumber(contextLimit)})
+            Ctx: {contextPercentage}% ({formatCompactNumber(activeContextUsage)}/{formatCompactNumber(contextLimit)}{contextCapActive ? " cap" : ""})
           </Text>
         </Box>
       </Box>

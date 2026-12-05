@@ -298,6 +298,7 @@ export class Agent {
         const v = event.violation;
         this.writeToLogFile("ILLEGAL_OPERATION", `[${v.severity}] ${v.reason} | tool:${v.toolName} | ${v.description}`);
       } else if (event.type === "token_usage") {
+        this.conversation.getContextManager()?.recordActualPromptUsage(event.promptTokens);
         let logMsg = `Prompt Tokens: ${event.promptTokens}, Completion Tokens: ${event.completionTokens}`;
         if (event.durationMs !== undefined) {
           logMsg += `, Duration: ${event.durationMs}ms`;

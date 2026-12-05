@@ -7,6 +7,7 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     rateLimitCapacity: 60,
     disableStreaming: false,
     contextWindowLimit: 0,
+    contextWorkingLimit: 0,
     promptContextBudget: 8000,
     // 0 = unlimited: the loop runs until the model stops or the task ends.
     maxIterations: 0,

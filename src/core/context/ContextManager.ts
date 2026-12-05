@@ -15,6 +15,7 @@ import { BudgetedPruningStrategy } from "./strategies/BudgetedPruningStrategy.js
 import { SemanticAnalyzer } from "./SemanticAnalyzer.js";
 import { CompactionHistory } from "./CompactionHistory.js";
 import { getSettings } from "../config/jsonConfig.js";
+import { computeCompactionThreshold } from "./compactionThreshold.js";
 import { isCompactionSummaryText } from "./CompactionStrategy.js";
 import { ContextContinuityStore, validateCompaction, preserveContextFacts } from "./ContextContinuity.js";
 
@@ -29,6 +30,8 @@ export type ContextState =
 export interface ContextManagerConfig {
   model: string;
   contextWindowLimit: number;
+  /** Working-set cap for compaction; 0/undefined derives it from the window. */
+  contextWorkingLimit?: number;
   historyFilePath?: string;
   /** Canonical project identity used by all context-compaction memory reads/writes. */
   projectId?: string;
@@ -78,6 +81,12 @@ export class ContextManager {
   private pinnedMessages: Map<string, PinnedMessage> = new Map();
   private readonly continuity: ContextContinuityStore;
   private lastQualityScore = 100;
+  /** Provider-usage / estimate ratio learned from real prompt token counts. */
+  private calibrationRatio = 1;
+  /** Estimated prompt size recorded before the last request. */
+  private lastPromptEstimateTokens = 0;
+  /** Live override set by /setting-context-working; 0 falls back to config. */
+  private workingLimitOverride = 0;
 
   constructor(config: ContextManagerConfig) {
     this.config = config;
@@ -120,6 +129,34 @@ export class ContextManager {
   getQualityScore(): number { return this.lastQualityScore; }
   getAdaptiveThreshold(): number { return this.calculateThreshold(); }
 
+  /**
+   * Record the prompt size estimated before a request. The next provider usage
+   * sample is compared against it to calibrate the tokenizer.
+   */
+  recordPromptEstimate(tokens: number): void {
+    if (tokens > 0) this.lastPromptEstimateTokens = tokens;
+  }
+
+  /**
+   * Learn the ratio between the provider's real prompt tokens and the local
+   * estimate. An EMA keeps one noisy sample from moving the threshold.
+   */
+  recordActualPromptUsage(actualPromptTokens: number): void {
+    if (!(actualPromptTokens > 0) || this.lastPromptEstimateTokens <= 0) return;
+    const observed = actualPromptTokens / this.lastPromptEstimateTokens;
+    if (!Number.isFinite(observed) || observed <= 0) return;
+    const clamped = Math.min(2, Math.max(0.5, observed));
+    this.calibrationRatio = this.calibrationRatio * 0.7 + clamped * 0.3;
+  }
+
+  /** Applied to transcript estimates before the compaction decision. */
+  getCalibrationRatio(): number { return this.calibrationRatio; }
+
+  /** Live working-set override; 0 restores config/settings/auto behaviour. */
+  setWorkingLimit(tokens: number): void {
+    this.workingLimitOverride = tokens > 0 ? Math.floor(tokens) : 0;
+  }
+
   setLLMModel(model: any, abortSignal?: AbortSignal): void {
     for (const s of this.strategies) {
       if (s.name === "summarization" && typeof (s as any).setConfig === "function") {
@@ -136,7 +173,9 @@ export class ContextManager {
 
   shouldCompact(messages: Message[]): CompactionDecision {
     const breakdown = this.tokenTracker.estimateTokensForAll(messages);
-    const totalTokens = breakdown.total;
+    // Estimator drift is applied here so a model whose tokenizer differs from
+    // cl100k_base compacts on the calibrated size, not the optimistic one.
+    const totalTokens = Math.round(breakdown.total * this.calibrationRatio);
     const toolHeavy = messages.some((m) => m.toolResults?.some((t) => t.result.length > 16000));
     const threshold = Math.floor(this.calculateThreshold() * (toolHeavy ? 0.85 : 1));
 
@@ -492,55 +531,33 @@ export class ContextManager {
   private calculateThreshold(): number {
     const modelLimit = this.config.contextWindowLimit || 128000;
     const isAnthropic = this.config.model.includes("claude");
-
-    // Dynamic buffer: allocate at most 35% of modelLimit to buffers so threshold is always positive.
-    const maxBufferTotal = Math.floor(modelLimit * 0.35);
-    const desiredResponseBuffer = Math.min(8000, Math.max(1000, Math.floor(modelLimit * 0.05)));
-    const desiredToolCallBuffer = Math.min(10000, Math.max(1500, Math.floor(modelLimit * 0.05)));
-
-    let responseBuffer = desiredResponseBuffer;
-    let toolCallBuffer = desiredToolCallBuffer;
-    if (responseBuffer + toolCallBuffer > maxBufferTotal) {
-      const scale = maxBufferTotal / (responseBuffer + toolCallBuffer);
-      responseBuffer = Math.floor(responseBuffer * scale);
-      toolCallBuffer = Math.floor(toolCallBuffer * scale);
-    }
-
-    const threshold = modelLimit - responseBuffer - toolCallBuffer;
-    // For large models (e.g. Claude 200k), cap at 80% of limit, otherwise 70%
-    const capRatio = isAnthropic || modelLimit >= 100000 ? 0.80 : 0.70;
-    const safeMin = Math.max(1000, Math.floor(modelLimit * 0.50));
-    const calculated = Math.max(safeMin, Math.min(threshold, Math.floor(modelLimit * capRatio)));
-
-    // Memory ceiling safeguard:
-    // Models with massive context windows (e.g. 1M+ tokens like Minimax M3 or Gemini 1.5)
-    // would otherwise postpone compaction until ~840K tokens, causing Node.js to hold
-    // hundreds of thousands of tokens and huge tool results in V8 heap memory until OOM crash.
-    // We enforce an in-memory safety ceiling (128,000 tokens) unless explicitly overridden.
-    let customLimit = 0;
-    try {
-      customLimit = getSettings().contextWindowLimit;
-    } catch {}
-    const maxInMemoryWorkingLimit = customLimit > 0 ? customLimit : 128000;
-    // Tool-heavy sessions have disproportionately large JSON payloads; compact
-    // earlier to retain a useful response/payload reserve without model retries.
     const reserve = this.continuity.getMetrics().latest?.fallback ? 0.9 : 1;
-    return Math.max(1000, Math.floor(Math.min(calculated, maxInMemoryWorkingLimit) * reserve));
+
+    let settingsWorkingLimit = 0;
+    try {
+      settingsWorkingLimit = getSettings().contextWorkingLimit ?? 0;
+    } catch {}
+
+    return computeCompactionThreshold({
+      modelLimit,
+      isAnthropic,
+      // Live override > explicit config > persisted setting > auto.
+      workingLimit:
+        this.workingLimitOverride ||
+        this.config.contextWorkingLimit ||
+        settingsWorkingLimit,
+      reserve,
+    });
   }
 
   private selectStrategy(messages: Message[]): CompactionStrategy {
     const context = this.buildCompactionContext(messages);
 
-    // Pre-emptive band: only trigger budgeted pruning very close to the threshold
-    // (0.85–1.0) to avoid premature heuristic pruning when AI summarization
-    // ("smart compact") would be preferred. Normal threshold-exceeded path
-    // (>= threshold) goes to pinning/summarization with AI, not pruning.
-    const totalTokens = this.tokenTracker.estimateTokensForAll(messages).total;
-    const threshold = this.calculateThreshold();
-    if (totalTokens > threshold * 0.85 && totalTokens < threshold) {
-      return this.budgetedPruningStrategy;
-    }
-
+    // Budgeted pruning is opt-in only: callers that pass it explicitly still
+    // get it, while the automatic path always prefers AI summarization. The
+    // former 0.85-1.0 auto band could never fire through shouldCompact(), which
+    // returns false below the threshold, so it was removed instead of pretending
+    // to be reachable.
     for (const strategy of this.strategies) {
       if (strategy.canHandle(context)) {
         return strategy;

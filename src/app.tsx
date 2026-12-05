@@ -3247,14 +3247,30 @@ export function App({
     return null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tokenRecountKey]);
+  const contextThreshold = useMemo(() => {
+    const cm = agentRef.current?.getContextManager?.();
+    if (!cm) return 0;
+    try {
+      return cm.getAdaptiveThreshold();
+    } catch {
+      return 0;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tokenRecountKey]);
   let activeContextUsage = 0;
   if (baseContextUsage !== null) {
     activeContextUsage = baseContextUsage + liveStreamTokens;
   } else if (lastPromptTokens > 0) {
     activeContextUsage = lastPromptTokens + liveStreamTokens;
   }
-  
-  const contextPercentage = parseFloat(contextLimit > 0 ? ((activeContextUsage / contextLimit) * 100).toFixed(2) : "0.00");
+
+  // Below 500k windows the threshold is the normal 80% point, so the window
+  // remains the honest denominator. Above that a working-set cap applies and
+  // it becomes the number the user can actually act on.
+  const contextCapActive =
+    contextThreshold > 0 && contextLimit > 0 && contextThreshold < Math.floor(contextLimit * 0.75);
+  const effectiveContextLimit = contextCapActive ? contextThreshold : contextLimit;
+  const contextPercentage = parseFloat(effectiveContextLimit > 0 ? ((activeContextUsage / effectiveContextLimit) * 100).toFixed(2) : "0.00");
 
   const planPath = agentRef.current ? agentRef.current.getPlanFilePath() : path.join(process.cwd(), "implementation_plan.md");
   const planUrl = `file:///${path.resolve(planPath).replace(/\\/g, "/")}`;
@@ -3827,7 +3843,8 @@ export function App({
         tokensDown={tokensDown}
         liveStreamTokens={liveStreamTokens}
         activeContextUsage={activeContextUsage}
-        contextLimit={contextLimit}
+        contextLimit={effectiveContextLimit}
+        contextCapActive={contextCapActive}
         messageCount={messageCount}
         runningTasksCount={runningTasksCount}
         runningSubagentsCount={runningSubagentsCount}

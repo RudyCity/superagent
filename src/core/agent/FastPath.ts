@@ -395,7 +395,9 @@ CLASSIFICATION: Conversational message. Respond naturally and concisely. No tool
               updateCachedModelLimit(activeModelName, parsed.maxTokens);
               agent.conversation.getContextManager()?.setThreshold(parsed.maxTokens);
             }
-            const targetBudget = Math.max(1000, Math.floor(knownLimit * 0.5));
+            const workingLimit = agent.conversation.getContextManager()?.getAdaptiveThreshold() ?? 0;
+            const targetCeiling = workingLimit > 0 ? Math.min(knownLimit, workingLimit) : knownLimit;
+            const targetBudget = Math.max(1000, Math.floor(targetCeiling * 0.5));
             await agent.compactHistoryIfNeeded(signal, true, targetBudget);
             if (agent.conversation.getTokenEstimate() > targetBudget) {
               agent.conversation.pruneToTokenLimit(targetBudget);

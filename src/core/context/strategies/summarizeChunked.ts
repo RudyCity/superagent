@@ -1,0 +1,195 @@
+import { generateText } from "ai";
+import { Message, contentToString } from "../../conversation.js";
+import { TokenTracker } from "../TokenTracker.js";
+
+/**
+ * Summarization must survive long transcripts.
+ *
+ * The previous implementation formatted the whole pruned pile and then sliced
+ * it to the first 80k characters, which kept the *oldest* messages and dropped
+ * the newest ones silently. Here the pile is split into token-bounded parts,
+ * every part is summarized, and the partial summaries are reduced into the
+ * final structured summary. Outstanding content is never dropped without being
+ * represented in a summary.
+ */
+
+/** Tokens per map chunk. Fits comfortably inside 128k windows. */
+export const CHUNK_TOKEN_BUDGET = 40_000;
+
+const MAX_PARTIAL_CHARS = 4_000;
+const SUMMARY_SYSTEM_PROMPT =
+  "You are a helpful system agent that summarizes conversation history logs to save token context window space.";
+
+export function formatSummaryInput(messages: Message[], maxChars = CHUNK_TOKEN_BUDGET * 4): string {
+  const formatted = messages
+    .map((m) => {
+      const role = m.role.toUpperCase();
+      let details = contentToString(m.content) || "";
+      if (m.toolCalls && m.toolCalls.length > 0) {
+        details += `\n[Tool Calls]: ${m.toolCalls.map((tc) => tc.name).join(", ")}`;
+      }
+      return `[${role}]: ${details}`;
+    })
+    .join("\n\n");
+
+  if (formatted.length <= maxChars) return formatted;
+  // Only a single oversized message can reach this branch: chunk planning
+  // never puts more than one such message in a chunk. The marker makes the
+  // omission explicit instead of silently losing the tail.
+  return formatted.slice(0, maxChars) + "\n[... remainder of this message omitted for summary input ...]";
+}
+
+/**
+ * Split messages into chronological chunks whose estimated size stays within
+ * `tokenBudget`. Every message lands in exactly one chunk. A message larger
+ * than the budget becomes its own chunk (formatting then truncates it with an
+ * explicit marker).
+ */
+export function planSummaryChunks(
+  messages: Message[],
+  estimate: (message: Message) => number,
+  tokenBudget = CHUNK_TOKEN_BUDGET
+): Message[][] {
+  if (messages.length === 0) return [];
+  const budget = Math.max(1000, tokenBudget);
+  const chunks: Message[][] = [];
+  let current: Message[] = [];
+  let currentTokens = 0;
+
+  for (const message of messages) {
+    const rawCost = estimate(message);
+    const cost = Number.isFinite(rawCost) && rawCost > 0 ? rawCost : 0;
+    if (current.length > 0 && currentTokens + cost > budget) {
+      chunks.push(current);
+      current = [];
+      currentTokens = 0;
+    }
+    current.push(message);
+    currentTokens += cost;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+function buildPartPrompt(content: string, index: number, total: number): string {
+  return `You are a helper system node. Summarize PART ${index + 1} of ${total} of a coding-assistant conversation history. The parts will be merged into one summary later, so keep this part self-contained and dense.
+
+Preserve, when present:
+- user goals and explicit constraints
+- decisions and their reasons
+- file paths, function names, commands, tool names
+- errors, failed attempts and their cause
+- verification/test/build status
+- unfinished work and next steps
+
+Output short Markdown bullets. No filler, no repetition.
+
+---
+CONVERSATION PART ${index + 1}/${total}:
+${content}`;
+}
+
+function buildFinalPrompt(material: string): string {
+  return `You are a helper system node. Summarize the assistant conversation history into a clear, human-readable summary.
+
+Structure:
+### 🎯 User Goal
+- What the user requested.
+
+### 🛠️ Key Actions Taken
+- Key actions, research, writing, artifacts, commands, and decisions where relevant.
+
+### 🔍 Current State
+- Current state, open questions, and test/build status where relevant.
+
+Keep the summary natural, clear, direct, and formatted with clean Markdown bullet points. Preserve key file paths, function names, and technical decisions. Do not invent details that are absent below.
+
+---
+CONVERSATION MATERIAL:
+${material}`;
+}
+
+async function requestSummary(
+  prompt: string,
+  opts: { model: any; abortSignal?: AbortSignal; label: string; modelName?: string }
+): Promise<string> {
+  const maxRetries = 3;
+  const baseDelay = 2000;
+  let attempt = 0;
+
+  while (true) {
+    try {
+      try {
+        const { logPrompt } = await import("../../agent/PromptLogger.js");
+        logPrompt(opts.label, opts.modelName, SUMMARY_SYSTEM_PROMPT, prompt);
+      } catch {
+        // Prompt logging is best-effort.
+      }
+      const result = await generateText({
+        model: opts.model,
+        system: SUMMARY_SYSTEM_PROMPT,
+        prompt,
+        abortSignal: opts.abortSignal,
+      });
+      return result.text;
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === "AbortError") throw err;
+      attempt++;
+      if (attempt > maxRetries) throw err;
+      if (opts.abortSignal?.aborted) throw err as Error;
+      await new Promise((resolve) => setTimeout(resolve, baseDelay * Math.pow(2, attempt - 1)));
+    }
+  }
+}
+
+export interface ChunkedSummaryOptions {
+  messages: Message[];
+  model: any;
+  abortSignal?: AbortSignal;
+  /** Prompt-log label, e.g. "PinningStrategy:summarizeMessages". */
+  label: string;
+  modelName?: string;
+  tokenBudget?: number;
+}
+
+/**
+ * Map-reduce summarization that covers the whole pruned pile.
+ * One message in, one structured summary out.
+ */
+export async function summarizeMessagesChunked(options: ChunkedSummaryOptions): Promise<string> {
+  const { messages, model, abortSignal, label, modelName } = options;
+  if (messages.length === 0) return "No messages pruned.";
+
+  const tracker = new TokenTracker(modelName || "");
+  await tracker.ensureEncoder();
+  const estimate = (message: Message) => tracker.estimateTokens(message);
+
+  const chunks = planSummaryChunks(messages, estimate, options.tokenBudget ?? CHUNK_TOKEN_BUDGET);
+  if (chunks.length <= 1) {
+    return requestSummary(buildFinalPrompt(formatSummaryInput(messages)), {
+      model,
+      abortSignal,
+      label,
+      modelName,
+    });
+  }
+
+  const partials: string[] = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const content = formatSummaryInput(chunks[i]);
+    const partial = await requestSummary(buildPartPrompt(content, i, chunks.length), {
+      model,
+      abortSignal,
+      label: `${label}:chunk${i + 1}`,
+      modelName,
+    });
+    partials.push(partial.trim().slice(0, MAX_PARTIAL_CHARS));
+  }
+
+  return requestSummary(buildFinalPrompt(partials.join("\n\n")), {
+    model,
+    abortSignal,
+    label: `${label}:reduce`,
+    modelName,
+  });
+}

@@ -199,6 +199,7 @@ export const settingsCommand: SlashCommand = {
         `│ • Limit Capacity     : ${s.rateLimitCapacity}`,
         `│ • Streaming          : ${s.disableStreaming ? "DISABLED" : "ENABLED"}`,
         `│ • Context Window     : ${s.contextWindowLimit > 0 ? `${s.contextWindowLimit} tokens` : "auto (model default)"}`,
+        `│ • Context Working Set: ${s.contextWorkingLimit > 0 ? `${s.contextWorkingLimit} tokens` : "auto (80% of window, 300k cap for 500k+ windows)"}`,
         `│ • Max Iterations     : ${s.maxIterations === 0 ? "0 (unlimited)" : s.maxIterations}`,
         `│ • Checklist Limit    : ${s.maxChecklistVisible} items`,
         `│ • History Limit      : ${s.maxHistoryVisible} items`,
@@ -236,6 +237,7 @@ export const settingsCommand: SlashCommand = {
         "  /setting-capacity <number>",
         "  /setting-streaming <on|off>",
         "  /setting-context-limit <number> (0 = auto)",
+        "  /setting-context-working <number> (compaction working set, 0 = auto)",
         "  /setting-max-iterations <number> (0 = unlimited)",
         "  /setting-checklist-limit <number>",
         "  /setting-history-limit <number>",
@@ -480,6 +482,59 @@ export const settingContextLimitCommand: SlashCommand = {
       if (ctx.setContextLimit) {
         const currentModel = getEffectiveMasterModel("auto") || "gpt-4o";
         ctx.setContextLimit(num > 0 ? num : getContextWindowLimit(currentModel));
+      }
+    } catch (err: any) {
+      ctx.addLine({
+        type: "error",
+        content: `Failed to save setting: ${err.message}`,
+        timestamp: now,
+      });
+    }
+  }
+};
+
+// /setting-context-working command
+export const settingContextWorkingCommand: SlashCommand = {
+  name: "setting-context-working",
+  description: "Set the compaction working set in tokens (0 = auto)",
+  execute(args, ctx) {
+    const val = args.trim();
+    const now = Date.now();
+    if (!val) {
+      const settings = getSettings();
+      const effective = ctx.agent?.getContextManager?.()?.getAdaptiveThreshold?.();
+      ctx.addLine({
+        type: "system",
+        content: `Usage: /setting-context-working <number> (0 = auto)\nCurrent value: ${settings.contextWorkingLimit > 0 ? `${settings.contextWorkingLimit} tokens` : "auto"}${effective ? `\nEffective compaction threshold: ${effective.toLocaleString()} tokens` : ""}`,
+        timestamp: now,
+      });
+      return;
+    }
+    const num = parseInt(val, 10);
+    if (isNaN(num) || num < 0) {
+      ctx.addLine({
+        type: "error",
+        content: "Invalid value. Must be a non-negative integer (0 = auto).",
+        timestamp: now,
+      });
+      return;
+    }
+    try {
+      updateSettings({ contextWorkingLimit: num });
+      const cm = ctx.agent?.getContextManager?.();
+      if (cm) {
+        cm.setWorkingLimit(num);
+        ctx.addLine({
+          type: "system",
+          content: `✓ Context working set set to: ${num > 0 ? `${num} tokens` : "auto"}\n  Effective compaction threshold: ${cm.getAdaptiveThreshold().toLocaleString()} tokens.`,
+          timestamp: now,
+        });
+      } else {
+        ctx.addLine({
+          type: "system",
+          content: `✓ Context working set set to: ${num > 0 ? `${num} tokens` : "auto"}`,
+          timestamp: now,
+        });
       }
     } catch (err: any) {
       ctx.addLine({
@@ -1374,6 +1429,7 @@ registry.register(settingRpmCommand);
 registry.register(settingCapacityCommand);
 registry.register(settingStreamingCommand);
 registry.register(settingContextLimitCommand);
+registry.register(settingContextWorkingCommand);
 registry.register(settingMaxIterationsCommand);
 registry.register(settingChecklistLimitCommand);
 registry.register(settingHistoryLimitCommand);

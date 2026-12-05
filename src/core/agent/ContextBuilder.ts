@@ -648,23 +648,36 @@ ${budgetedDynamicContext.text}
         estTotal = estMsgTokens + estSysTokens + estToolTokens;
       }
 
-      if (estTotal > safetyMax && allMessages.length >= 8) {
-        const overshootPct = Math.round((estTotal / modelLimit) * 100);
+      // Compare the provider-calibrated size, not the raw estimate: tiktoken
+      // drifts from non-OpenAI tokenizers and the drift grows with the window.
+      const calibrationRatio = ctxMgr ? ctxMgr.getCalibrationRatio() : 1;
+      const calibratedTotal = Math.round(estTotal * calibrationRatio);
+      // Recorded after any compaction below: the usage sample must be compared
+      // against the prompt that was actually sent, not the one we avoided.
+      let finalPromptEstimate = estTotal;
+
+      if (calibratedTotal > safetyMax && allMessages.length >= 8) {
+        const overshootPct = Math.round((calibratedTotal / modelLimit) * 100);
         agent.writeToLogFile(
           "WARN",
-          `Pre-flight context check (${activeModelName}): estimated ~${estTotal.toLocaleString()} total tokens (${overshootPct}% of ${modelLimit.toLocaleString()} limit). Compact threshold: ${safetyMax.toLocaleString()}. Triggering emergency compaction.`
+          `Pre-flight context check (${activeModelName}): estimated ~${calibratedTotal.toLocaleString()} total tokens (${overshootPct}% of ${modelLimit.toLocaleString()} limit; raw estimate ${estTotal.toLocaleString()}). Compact threshold: ${safetyMax.toLocaleString()}. Triggering emergency compaction.`
         );
         const dynamicContextTokens = ctxMgr ? ctxMgr.getTokenTracker().estimateTokens({
           role: "user",
           content: dynamicContext,
           timestamp: Date.now(),
         }) : Math.ceil(dynamicContext.length / 3);
-        const targetHistoryBudget = Math.max(1000, safetyMax - estSysTokens - estToolTokens - dynamicContextTokens);
+        const targetHistoryBudget = Math.max(
+          1000,
+          Math.floor((safetyMax - estSysTokens - estToolTokens - dynamicContextTokens) / calibrationRatio)
+        );
         await agent.compactHistoryIfNeeded(signal, false, targetHistoryBudget);
         messages = (agent as any).buildMessages(supportsNativeTools);
         injectDynamicContext(messages);
         let afterEstMsgTokens = agent.conversation.getTokenEstimate() + Math.ceil(dynamicContext.length / 3);
-        let afterEstTotal = afterEstMsgTokens + estSysTokens + estToolTokens;
+        let afterEstTotal = Math.round(
+          (afterEstMsgTokens + estSysTokens + estToolTokens) * calibrationRatio
+        );
 
         if (afterEstTotal > safetyMax && allMessages.length >= 8) {
           agent.writeToLogFile(
@@ -675,16 +688,20 @@ ${budgetedDynamicContext.text}
           messages = (agent as any).buildMessages(supportsNativeTools);
           injectDynamicContext(messages);
           afterEstMsgTokens = agent.conversation.getTokenEstimate() + Math.ceil(dynamicContext.length / 3);
-          afterEstTotal = afterEstMsgTokens + estSysTokens + estToolTokens;
+          afterEstTotal = Math.round(
+            (afterEstMsgTokens + estSysTokens + estToolTokens) * calibrationRatio
+          );
         }
 
         agent.writeToLogFile("INFO", `Post-compaction estimated total: ~${afterEstTotal.toLocaleString()} tokens.`);
-      } else if (estTotal > safetyMax && allMessages.length < 8) {
+        finalPromptEstimate = Math.round(afterEstTotal / calibrationRatio);
+      } else if (calibratedTotal > safetyMax && allMessages.length < 8) {
         agent.writeToLogFile(
           "INFO",
-          `Pre-flight context check (${activeModelName}): estimated ~${estTotal.toLocaleString()} tokens exceeds threshold (${safetyMax.toLocaleString()}), but conversation is short (${allMessages.length} msgs). Preserving recent turns and skipping premature compaction.`
+          `Pre-flight context check (${activeModelName}): estimated ~${calibratedTotal.toLocaleString()} tokens exceeds threshold (${safetyMax.toLocaleString()}), but conversation is short (${allMessages.length} msgs). Preserving recent turns and skipping premature compaction.`
         );
       }
+      if (ctxMgr) ctxMgr.recordPromptEstimate(finalPromptEstimate);
     }
 
     let finalSystemPrompt = systemPrompt;

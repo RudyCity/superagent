@@ -25,10 +25,10 @@ describe("Memory Leak Prevention and Crash Hygiene", () => {
     // Access private calculateThreshold via any
     const threshold = (cm as any).calculateThreshold();
 
-    // Default in-memory working limit is 128,000 tokens
-    // Rather than allowing threshold to swell to 838,860 tokens, it must be capped at 128,000
-    expect(threshold).toBeLessThanOrEqual(128000);
-    expect(threshold).toBeGreaterThan(50000);
+    // Large windows use a bounded working set instead of the advertised 838,860
+    // token ratio, but it is no longer collapsed to the old 128k ceiling.
+    expect(threshold).toBeLessThanOrEqual(300000);
+    expect(threshold).toBeGreaterThan(128000);
   });
 
   it("should preserve normal threshold for standard context window sizes", () => {

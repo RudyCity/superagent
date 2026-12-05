@@ -764,6 +764,7 @@ export function getSettings(): SystemSettings {
       rateLimitCapacity: s.rateLimitCapacity ?? 60,
       disableStreaming: s.disableStreaming ?? false,
       contextWindowLimit: s.contextWindowLimit ?? 0,
+      contextWorkingLimit: s.contextWorkingLimit ?? 0,
       promptContextBudget: s.promptContextBudget ?? 8000,
       maxIterations: s.maxIterations ?? 0,
       simpleTaskFileThreshold: s.simpleTaskFileThreshold ?? 3,

@@ -10,7 +10,8 @@ import {
 import { Message, contentToString } from "../../conversation.js";
 import { SemanticAnalyzer } from "../SemanticAnalyzer.js";
 import { TokenTracker } from "../TokenTracker.js";
-import { generateText } from "ai";
+import { selectRecentKeepCount } from "../messageRetention.js";
+import { summarizeMessagesChunked } from "./summarizeChunked.js";
 
 export interface PinningConfig {
   model?: any;
@@ -40,6 +41,8 @@ export class PinningStrategy implements CompactionStrategy {
     const pinnedIds = options.pinnedMessageIds || new Set<string>();
     const preserveRecent = options.preserveRecent || 20;
     const tokenBudget = options.tokenBudget || 0;
+    const tracker = tokenBudget > 0 ? new TokenTracker(options.modelName || "") : null;
+    if (tracker) await tracker.ensureEncoder();
 
     const pinned: Array<{ index: number; msg: Message }> = [];
     const unpinned: Message[] = [];
@@ -87,7 +90,26 @@ export class PinningStrategy implements CompactionStrategy {
       pinned.sort((a, b) => a.index - b.index);
     }
 
-    let keepIndex = Math.max(0, unpinned.length - preserveRecent);
+    let keepIndex: number;
+    if (tracker) {
+      // Keep as much recent raw history as the budget affords instead of a
+      // fixed 20 messages, so a large window is not compacted down to a stub.
+      const totalTokens = messages.reduce((sum, m) => sum + tracker.estimateTokens(m), 0);
+      const summaryOverhead = 500;
+      const keepBudget = Math.max(0, Math.floor(tokenBudget * 0.6) - summaryOverhead);
+      const keepCount =
+        totalTokens > tokenBudget
+          ? selectRecentKeepCount(
+              unpinned,
+              (m) => tracker.estimateTokens(m),
+              preserveRecent,
+              keepBudget
+            )
+          : Math.min(preserveRecent, unpinned.length);
+      keepIndex = Math.max(0, unpinned.length - keepCount);
+    } else {
+      keepIndex = Math.max(0, unpinned.length - preserveRecent);
+    }
     while (keepIndex < unpinned.length && unpinned[keepIndex]?.role === "tool") {
       keepIndex++;
     }
@@ -106,11 +128,8 @@ export class PinningStrategy implements CompactionStrategy {
     }
 
     // Enforce token budget: reduce preserved unpinned and redundant pinned messages if they exceed budget
-    if (tokenBudget > 0) {
+    if (tracker) {
       const summaryOverhead = 500;
-      const modelName = options.modelName || "";
-      const tracker = new TokenTracker(modelName);
-      await tracker.ensureEncoder();
 
       // Cap pinned messages if they consume too much of the context window:
       // Keep initial user prompt and latest plan/state, evicting older intermediate pinned messages.
@@ -220,67 +239,15 @@ export class PinningStrategy implements CompactionStrategy {
 
   private async generateLLMSummary(messages: Message[], abortSignal?: AbortSignal): Promise<string> {
     if (messages.length === 0) return "No messages pruned.";
-    const MAX_FORMATTED_CHARS = 80_000;
-    const formatted = messages
-      .map((m) => {
-        const role = m.role.toUpperCase();
-        let details = contentToString(m.content) || "";
-        if (m.toolCalls && m.toolCalls.length > 0) {
-          details += `\n[Tool Calls]: ${m.toolCalls.map((tc) => tc.name).join(", ")}`;
-        }
-        return `[${role}]: ${details}`;
-      })
-      .join("\n\n");
-    const truncated = formatted.length > MAX_FORMATTED_CHARS
-      ? formatted.slice(0, MAX_FORMATTED_CHARS) + "\n[... truncated for brevity ...]"
-      : formatted;
-    const prompt = `You are a helper system node. Summarize the assistant conversation history into a clear, human-readable summary.
-
-Structure:
-### 🎯 User Goal
-- What the user requested.
-
-### 🛠️ Key Actions Taken
-- Key actions, research, writing, artifacts, commands, and decisions where relevant.
-
-### 🔍 Current State
-- Current state, open questions, and test/build status when relevant.
-
-Keep the summary natural, clear, direct, and formatted with clean Markdown bullet points. Preserve key file paths, function names, and technical decisions.
-
----
-PAST CHAT HISTORY:
-${truncated}`;
-
-    let attempt = 0;
-    const maxRetries = 3;
-    const baseDelay = 2000;
-    while (true) {
-      try {
-        try {
-          const { logPrompt } = await import("../../agent/PromptLogger.js");
-          logPrompt(
-            "PinningStrategy:summarizeMessages",
-            this.config?.model?.modelId || (typeof this.config?.model === "string" ? this.config?.model : undefined),
-            "You are a helpful system agent that summarizes conversation history logs to save token context window space.",
-            prompt
-          );
-        } catch {}
-        const result = await generateText({
-          model: this.config!.model,
-          system: "You are a helpful system agent that summarizes conversation history logs to save token context window space.",
-          prompt,
-          abortSignal: abortSignal ?? this.config!.abortSignal,
-        });
-        return result.text;
-      } catch (err: unknown) {
-        if (err instanceof Error && err.name === "AbortError") throw err;
-        attempt++;
-        if (attempt > maxRetries) throw err;
-        if (abortSignal?.aborted) throw err as Error;
-        await new Promise((resolve) => setTimeout(resolve, baseDelay * Math.pow(2, attempt - 1)));
-      }
-    }
+    return summarizeMessagesChunked({
+      messages,
+      model: this.config!.model,
+      abortSignal: abortSignal ?? this.config!.abortSignal,
+      modelName:
+        this.config?.model?.modelId ||
+        (typeof this.config?.model === "string" ? this.config?.model : undefined),
+      label: "PinningStrategy:summarizeMessages",
+    });
   }
 
   /**

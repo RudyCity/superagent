@@ -95,6 +95,9 @@ Superagent  (primary agent: session loop, implementation, verification)
 - `src/core/context/strategies/PruningStrategy.ts` — Emergency pruning with summary preservation (never silent context loss)
 - `src/core/context/strategies/PinningStrategy.ts` — Preserve critical pinned messages during compaction
 - `src/core/context/SemanticAnalyzer.ts` — Topic boundary detection, importance scoring, key point extraction
+- `src/core/context/compactionThreshold.ts` — Pure compaction threshold math: 80% of the window below 500k, a 300k working set above
+- `src/core/context/messageRetention.ts` — Budget-based recent-message retention during compaction
+- `src/core/context/strategies/summarizeChunked.ts` — Map-reduce summarization that covers the whole pruned history
 - `chrome-extension-delegate/` — Current ChatGPT Delegate Chrome Extension (Manifest V3) with opt-in CDP and authenticated loopback pairing at port 17341. This is separate from the direct sidepanel client.
 - `chrome-extension/` — Full SuperAgent AI assistant Chrome Extension (Manifest V3) with sidepanel GUI, directly connected to its browser control client (`clientMode = "chrome-extension"`).
 - `src/core/tools/remoteChromeBridge.ts` — Legacy serverless WebSocket backend (port 9223), retained temporarily for compatibility. Its standalone client extension has been retired and is no longer bundled. Delegate uses a separate transport; do not mix them.

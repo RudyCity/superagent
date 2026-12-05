@@ -35,6 +35,11 @@ export interface SystemSettings {
   rateLimitCapacity: number;
   disableStreaming: boolean;
   contextWindowLimit: number;
+  /**
+   * Longest live transcript before compaction, in tokens. 0 = derive from the
+   * model window (80% below 500k windows, 300k working set above).
+   */
+  contextWorkingLimit: number;
   /** Estimated token budget reserved for optional skills, memories, and runtime context. */
   promptContextBudget?: number;
   maxIterations: number;

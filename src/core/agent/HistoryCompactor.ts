@@ -36,7 +36,12 @@ export class HistoryCompactor {
     }
 
     const reductionFactor = Math.pow(0.5, contextOverflowCount);
-    const targetBudget = Math.max(1000, Math.floor(knownLimit * reductionFactor));
+    // Target the working set, not the advertised window: on a 1M model the old
+    // 50%-of-window target (500k) sat far above the 300k compaction threshold,
+    // so the retry handed back a prompt that immediately re-triggered compaction.
+    const workingLimit = agent.conversation.getContextManager()?.getAdaptiveThreshold() ?? 0;
+    const targetCeiling = workingLimit > 0 ? Math.min(knownLimit, workingLimit) : knownLimit;
+    const targetBudget = Math.max(1000, Math.floor(targetCeiling * reductionFactor));
 
     agent.writeToLogFile(
       "INFO",
