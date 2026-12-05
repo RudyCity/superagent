@@ -46,6 +46,21 @@ export interface CompactionDecision {
   recommendedStrategy?: CompactionStrategy;
 }
 
+/** Latency and shape of the most recent compaction, for /context telemetry. */
+export interface CompactionTelemetry {
+  strategy: string;
+  at: number;
+  durationMs: number;
+  tokensBefore: number;
+  tokensAfter: number;
+  messagesBefore: number;
+  messagesAfter: number;
+  summaryChunks?: number;
+  summaryMs?: number;
+  usedFallback?: boolean;
+  emergency?: boolean;
+}
+
 /** Metadata about the agent that created/pinned the message */
 export interface AgentTag {
   tier: string;              // "master" | "superagent" | "subagent" | "single"
@@ -87,6 +102,7 @@ export class ContextManager {
   private lastPromptEstimateTokens = 0;
   /** Live override set by /setting-context-working; 0 falls back to config. */
   private workingLimitOverride = 0;
+  private lastCompactionInfo: CompactionTelemetry | null = null;
 
   constructor(config: ContextManagerConfig) {
     this.config = config;
@@ -151,6 +167,11 @@ export class ContextManager {
 
   /** Applied to transcript estimates before the compaction decision. */
   getCalibrationRatio(): number { return this.calibrationRatio; }
+
+  /** Shape and latency of the most recent compaction, or null before the first one. */
+  getLastCompactionTelemetry(): CompactionTelemetry | null {
+    return this.lastCompactionInfo ? { ...this.lastCompactionInfo } : null;
+  }
 
   /** Live working-set override; 0 restores config/settings/auto behaviour. */
   setWorkingLimit(tokens: number): void {
@@ -327,6 +348,20 @@ export class ContextManager {
 
       const snapshot = this.continuity.capture(messages, tokensBefore);
       result.metadata.snapshotId = snapshot.messages.length ? snapshot.id : undefined;
+      this.lastCompactionInfo = {
+        strategy: selectedStrategy.name,
+        at: Date.now(),
+        durationMs: Date.now() - startedAt,
+        tokensBefore,
+        tokensAfter,
+        messagesBefore: messages.length,
+        messagesAfter: result.messages.length,
+        summaryChunks:
+          typeof result.metadata.summaryChunks === "number" ? result.metadata.summaryChunks : undefined,
+        summaryMs:
+          typeof result.metadata.summaryMs === "number" ? result.metadata.summaryMs : undefined,
+        usedFallback: !!result.metadata.usedFallback,
+      };
       result.metadata.pendingPersistence = {
         event: {
           id: this.generateId(),
@@ -360,7 +395,24 @@ export class ContextManager {
       if (!quality.passed) throw new Error("Recovery quality gate failed: " + quality.missing.join(", "));
       recovered.metadata.quality = quality;
       this.lastQualityScore = quality.score;
-      const snapshot = this.continuity.capture(messages, this.estimateTokensForAll(messages).total);
+      const recoveredBefore = this.estimateTokensForAll(messages).total;
+      const recoveredAfter = this.estimateTokensForAll(recovered.messages).total;
+      this.lastCompactionInfo = {
+        strategy: recovered.metadata.strategy,
+        at: Date.now(),
+        durationMs: Date.now() - startedAt,
+        tokensBefore: recoveredBefore,
+        tokensAfter: recoveredAfter,
+        messagesBefore: messages.length,
+        messagesAfter: recovered.messages.length,
+        summaryChunks:
+          typeof recovered.metadata.summaryChunks === "number" ? recovered.metadata.summaryChunks : undefined,
+        summaryMs:
+          typeof recovered.metadata.summaryMs === "number" ? recovered.metadata.summaryMs : undefined,
+        usedFallback: true,
+        emergency: true,
+      };
+      const snapshot = this.continuity.capture(messages, recoveredBefore);
       recovered.metadata.snapshotId = snapshot.messages.length ? snapshot.id : undefined;
       recovered.metadata.pendingPersistence = {
         event: {
@@ -433,6 +485,11 @@ export class ContextManager {
   }
 
   setModel(model: string): void {
+    if (model !== this.config.model) {
+      // A different tokenizer invalidates the learned ratio.
+      this.calibrationRatio = 1;
+      this.lastPromptEstimateTokens = 0;
+    }
     this.config.model = model;
     this.tokenTracker.setModel(model);
   }

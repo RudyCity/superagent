@@ -192,9 +192,13 @@ export class HistoryCompactor {
       }
       await contextManager.confirmPersistedCompaction(result);
 
+      const compactionTelemetry = contextManager.getLastCompactionTelemetry();
+      const compactionTiming = compactionTelemetry
+        ? `; summary ${compactionTelemetry.summaryChunks ?? 0} chunk(s) ${(compactionTelemetry.summaryMs ?? 0).toLocaleString()}ms, total ${compactionTelemetry.durationMs.toLocaleString()}ms`
+        : "";
       agent.writeToLogFile(
         "INFO",
-        `Compaction completed: ${result.metadata.strategy} strategy, ${result.metadata.messagesBefore || 0} -> ${result.metadata.messagesAfter || 0} messages`
+        `Compaction completed: ${result.metadata.strategy} strategy, ${result.metadata.messagesBefore || 0} -> ${result.metadata.messagesAfter || 0} messages${compactionTiming}`
       );
     } catch (error) {
       if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;

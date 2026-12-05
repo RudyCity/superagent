@@ -1,5 +1,6 @@
 import { generateText } from "ai";
 import { Message, contentToString } from "../../conversation.js";
+import { getSettings } from "../../config/jsonConfig.js";
 import { TokenTracker } from "../TokenTracker.js";
 
 /**
@@ -152,13 +153,27 @@ export interface ChunkedSummaryOptions {
   tokenBudget?: number;
 }
 
+export interface ChunkedSummaryResult {
+  summary: string;
+  /** Number of map chunks summarized (0 when nothing needed summarization). */
+  chunkCount: number;
+  /** Map calls executed concurrently; 1 means sequential. */
+  parallel: number;
+  durationMs: number;
+}
+
 /**
  * Map-reduce summarization that covers the whole pruned pile.
- * One message in, one structured summary out.
+ * One message in, one structured summary out plus latency telemetry.
  */
-export async function summarizeMessagesChunked(options: ChunkedSummaryOptions): Promise<string> {
+export async function summarizeMessagesChunked(
+  options: ChunkedSummaryOptions
+): Promise<ChunkedSummaryResult> {
+  const startedAt = Date.now();
   const { messages, model, abortSignal, label, modelName } = options;
-  if (messages.length === 0) return "No messages pruned.";
+  if (messages.length === 0) {
+    return { summary: "No messages pruned.", chunkCount: 0, parallel: 1, durationMs: 0 };
+  }
 
   const tracker = new TokenTracker(modelName || "");
   await tracker.ensureEncoder();
@@ -166,30 +181,71 @@ export async function summarizeMessagesChunked(options: ChunkedSummaryOptions): 
 
   const chunks = planSummaryChunks(messages, estimate, options.tokenBudget ?? CHUNK_TOKEN_BUDGET);
   if (chunks.length <= 1) {
-    return requestSummary(buildFinalPrompt(formatSummaryInput(messages)), {
+    const summary = await requestSummary(buildFinalPrompt(formatSummaryInput(messages)), {
       model,
       abortSignal,
       label,
       modelName,
     });
+    return {
+      summary,
+      chunkCount: chunks.length,
+      parallel: 1,
+      durationMs: Date.now() - startedAt,
+    };
   }
 
-  const partials: string[] = [];
-  for (let i = 0; i < chunks.length; i++) {
-    const content = formatSummaryInput(chunks[i]);
-    const partial = await requestSummary(buildPartPrompt(content, i, chunks.length), {
+  const summarizeChunk = async (index: number): Promise<string> => {
+    const content = formatSummaryInput(chunks[index]);
+    const partial = await requestSummary(buildPartPrompt(content, index, chunks.length), {
       model,
       abortSignal,
-      label: `${label}:chunk${i + 1}`,
+      label: `${label}:chunk${index + 1}`,
       modelName,
     });
-    partials.push(partial.trim().slice(0, MAX_PARTIAL_CHARS));
+    return partial.trim().slice(0, MAX_PARTIAL_CHARS);
+  };
+
+  let concurrencyLimit = 0;
+  try {
+    concurrencyLimit = getSettings().concurrencyLimit ?? 0;
+  } catch {
+    // Settings unavailable: stay sequential.
+  }
+  const parallel = concurrencyLimit > 1 ? Math.min(concurrencyLimit, chunks.length) : 1;
+
+  const partials = new Array<string>(chunks.length);
+  if (parallel <= 1) {
+    for (let index = 0; index < chunks.length; index++) {
+      if (abortSignal?.aborted) throw Object.assign(new Error("Summary aborted"), { name: "AbortError" });
+      partials[index] = await summarizeChunk(index);
+    }
+  } else {
+    // Bounded pool: the operator allowed parallel requests, so map chunks run
+    // concurrently while still respecting that exact ceiling.
+    let cursor = 0;
+    const workers = Array.from({ length: parallel }, async () => {
+      while (true) {
+        const index = cursor++;
+        if (index >= chunks.length) return;
+        if (abortSignal?.aborted) throw Object.assign(new Error("Summary aborted"), { name: "AbortError" });
+        partials[index] = await summarizeChunk(index);
+      }
+    });
+    await Promise.all(workers);
   }
 
-  return requestSummary(buildFinalPrompt(partials.join("\n\n")), {
+  const summary = await requestSummary(buildFinalPrompt(partials.join("\n\n")), {
     model,
     abortSignal,
     label: `${label}:reduce`,
     modelName,
   });
+
+  return {
+    summary,
+    chunkCount: chunks.length,
+    parallel,
+    durationMs: Date.now() - startedAt,
+  };
 }

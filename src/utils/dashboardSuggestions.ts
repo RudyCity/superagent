@@ -61,6 +61,7 @@ const BUILTIN_DESCRIPTIONS: Record<string, string> = {
   "/setting-streaming": "Enable or disable streaming (on or off)",
   "/setting-context-limit": "Set custom context window limit (0 = auto)",
   "/setting-context-working": "Set compaction working set in tokens (0 = auto)",
+  "/context": "Show context window, working set, calibration and last compaction",
   "/setting-max-iterations": "Set max agent loop iterations",
   "/setting-checklist-limit": "Set checklist visible limit",
   "/setting-history-limit": "Set checklist history visible limit",

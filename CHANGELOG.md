@@ -1,3 +1,13 @@
+## [1.15.55] - 2026-12-05
+### Compaction telemetry, parallel map calls, and an honest context bar
+- **`/context` (new)**: shows the active model, its window, the resolved working set, the calibrated compaction trigger, the provider/estimate token ratio, and the last compaction (`strategy, tokens in/out, messages, N summary chunks in Xms, total Yms`). This is the view to watch while tuning `/setting-context-working` on a slow provider.
+- **Latency telemetry in the compaction log**: `Compaction completed:` now ends with `summary N chunk(s) Xms, total Yms`, sourced from `ContextManager.getLastCompactionTelemetry()` and the strategy metadata (`summaryChunks`, `summaryMs`).
+- **Parallel map summarization**: chunk calls stay sequential unless `settings.concurrencyLimit > 1`, in which case they run in a bounded pool of exactly that size while preserving chunk order.
+- **Calibration is per model**: `ContextManager.setModel()` resets the learned ratio and the recorded estimate when the tokenizer changes, so a stale ratio cannot leak across models.
+- **Status bar keeps both numbers**: with a cap active it reads `Ctx: 42% (128k/300k cap · win 1M)`; without one the footer is unchanged.
+- **Docs**: `docs/wiki/04-features-and-workflows.md` and `03-api-and-contracts.md` describe the working set, chunked summaries, calibration and the new commands; `bun run wiki:sync` and `bun run wiki:validate` pass.
+- **Verification**: new `tests/contextCommand.test.ts` 4/4 plus `contextLongWindow`, `status-bar-footer`, `ContextManager`, `CompactionStrategy` → 54/54; manifest parity suites pass at `1.15.55`; `bun --bun x tsc` and `bun run build` exit 0.
+
 ## [1.15.54] - 2026-12-05
 ### Long-context compaction scales past the old 128k ceiling
 - **The working set replaced a fixed ceiling**: `calculateThreshold()` collapsed every large window to `128,000` tokens, so a 1M model compacted at ~12% and a provider-reported 1M limit was swallowed. The math now lives in `src/core/context/compactionThreshold.ts`: windows below 500k keep the 80% point (128k → 102,400; 200k → 160,000), and larger windows use a `300,000` token working set. Tunable with `/setting-context-working <tokens>` (`settings.contextWorkingLimit`); `/setting-context-limit` still means the model window.

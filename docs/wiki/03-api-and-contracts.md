@@ -58,6 +58,8 @@ Superagent features built-in terminal wizard commands:
 | `/setting-fastpath-rules <0-300>` | `src/core/commands/guidelinesSettingsCommand.ts` | Cap the condensed `.agents/AGENTS.md` digest injected on the conversational fast path (`0` disables it; the full loop always injects the complete rules) |
 | `/clear` | `src/cli.tsx` | Reset session context window while preserving SQLite history |
 | `/compact` | `src/core/context/ContextManager.ts` | Manually trigger LLM-driven context summarization and pruning |
+| `/context` | `src/core/commands/contextCommand.ts` | Show window, working set, compaction trigger, token calibration and the last compaction's chunk/total latency |
+| `/setting-context-working <tokens>` | `src/core/commands/settingsCommand.ts` | Set the compaction working set (`0` = auto: 80% below 500k windows, 300k above) |
 | `/history` | `src/core/storage/historyDb.ts` | Search previous conversation transcripts using SQLite FTS5 |
 | `/terminal [preset]` | `src/core/tools/systemTools.ts` | Run or initialize terminal automation presets |
 | `/yolo [on\|off\|status]` | `src/core/commands/coreCommands.ts` | Toggle scoped YOLO mode (auto-approve actions within project & 1 parent level above) |

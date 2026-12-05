@@ -11,7 +11,7 @@ import { Message, contentToString } from "../../conversation.js";
 import { SemanticAnalyzer } from "../SemanticAnalyzer.js";
 import { TokenTracker } from "../TokenTracker.js";
 import { selectRecentKeepCount } from "../messageRetention.js";
-import { summarizeMessagesChunked } from "./summarizeChunked.js";
+import { summarizeMessagesChunked, type ChunkedSummaryResult } from "./summarizeChunked.js";
 
 export interface PinningConfig {
   model?: any;
@@ -174,11 +174,16 @@ export class PinningStrategy implements CompactionStrategy {
     let summary: string;
     let usedLLM = false;
     let usedFallback = false;
+    let summaryChunks = 0;
+    let summaryMs = 0;
     if (toSummarize.length === 0) {
       summary = "No messages pruned.";
     } else if (this.config?.model) {
       try {
-        summary = await this.generateLLMSummary(toSummarize, abortSignal);
+        const generated = await this.generateLLMSummary(toSummarize, abortSignal);
+        summary = generated.summary;
+        summaryChunks = generated.chunkCount;
+        summaryMs = generated.durationMs;
         usedLLM = true;
       } catch (error) {
         if (abortSignal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
@@ -221,6 +226,8 @@ export class PinningStrategy implements CompactionStrategy {
         summary,
         usedLLM,
         usedFallback,
+        summaryChunks,
+        summaryMs,
       },
     };
   }
@@ -237,8 +244,13 @@ export class PinningStrategy implements CompactionStrategy {
     };
   }
 
-  private async generateLLMSummary(messages: Message[], abortSignal?: AbortSignal): Promise<string> {
-    if (messages.length === 0) return "No messages pruned.";
+  private async generateLLMSummary(
+    messages: Message[],
+    abortSignal?: AbortSignal
+  ): Promise<ChunkedSummaryResult> {
+    if (messages.length === 0) {
+      return { summary: "No messages pruned.", chunkCount: 0, parallel: 1, durationMs: 0 };
+    }
     return summarizeMessagesChunked({
       messages,
       model: this.config!.model,

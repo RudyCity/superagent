@@ -11,7 +11,7 @@ import { Message, contentToString } from "../../conversation.js";
 import { SemanticAnalyzer } from "../SemanticAnalyzer.js";
 import { TokenTracker } from "../TokenTracker.js";
 import { selectRecentKeepCount } from "../messageRetention.js";
-import { summarizeMessagesChunked } from "./summarizeChunked.js";
+import { summarizeMessagesChunked, type ChunkedSummaryResult } from "./summarizeChunked.js";
 
 export interface SummarizationConfig {
   model?: any;
@@ -110,11 +110,16 @@ export class SummarizationStrategy implements CompactionStrategy {
 
     let summary: string;
     let usedFallback = false;
+    let summaryChunks = 0;
+    let summaryMs = 0;
     if (toSummarize.length === 0) {
       summary = "No earlier messages needed summarization.";
     } else if (this.config?.model) {
       try {
-        summary = await this.generateLLMSummary(toSummarize, abortSignal);
+        const generated = await this.generateLLMSummary(toSummarize, abortSignal);
+        summary = generated.summary;
+        summaryChunks = generated.chunkCount;
+        summaryMs = generated.durationMs;
       } catch (error) {
         if (abortSignal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
         summary = this.createHeuristicSummary(toSummarize);
@@ -149,6 +154,8 @@ export class SummarizationStrategy implements CompactionStrategy {
         // instead of silently degrading.
         usedFallback,
         usedLLM: !usedFallback,
+        summaryChunks,
+        summaryMs,
       },
     };
   }
@@ -167,8 +174,18 @@ export class SummarizationStrategy implements CompactionStrategy {
     };
   }
 
-  private async generateLLMSummary(messages: Message[], abortSignal?: AbortSignal): Promise<string> {
-    if (messages.length === 0) return "No earlier messages needed summarization.";
+  private async generateLLMSummary(
+    messages: Message[],
+    abortSignal?: AbortSignal
+  ): Promise<ChunkedSummaryResult> {
+    if (messages.length === 0) {
+      return {
+        summary: "No earlier messages needed summarization.",
+        chunkCount: 0,
+        parallel: 1,
+        durationMs: 0,
+      };
+    }
     return summarizeMessagesChunked({
       messages,
       model: this.config!.model,

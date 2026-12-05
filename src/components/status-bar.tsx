@@ -13,6 +13,8 @@ export interface StatusBarProps {
   contextLimit: number;
   /** True when contextLimit is the compaction working set, not the model window. */
   contextCapActive?: boolean;
+  /** Model window, shown next to the working set when a cap is active. */
+  modelWindow?: number;
   messageCount: number;
   runningTasksCount: number;
   runningSubagentsCount: number;
@@ -45,6 +47,7 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
     activeContextUsage,
     contextLimit,
     contextCapActive = false,
+    modelWindow,
     messageCount,
     runningTasksCount,
     runningSubagentsCount,
@@ -156,7 +159,7 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
         </Box>
         <Box flexShrink={0}>
           <Text color="blueBright" bold>
-            Ctx: {contextPercentage}% ({formatCompactNumber(activeContextUsage)}/{formatCompactNumber(contextLimit)}{contextCapActive ? " cap" : ""})
+            Ctx: {contextPercentage}% ({formatCompactNumber(activeContextUsage)}/{formatCompactNumber(contextLimit)}{contextCapActive ? " cap" : ""}{contextCapActive && modelWindow ? ` · win ${formatCompactNumber(modelWindow)}` : ""})
           </Text>
         </Box>
       </Box>

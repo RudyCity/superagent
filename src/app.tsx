@@ -3845,6 +3845,7 @@ export function App({
         activeContextUsage={activeContextUsage}
         contextLimit={effectiveContextLimit}
         contextCapActive={contextCapActive}
+        modelWindow={contextLimit}
         messageCount={messageCount}
         runningTasksCount={runningTasksCount}
         runningSubagentsCount={runningSubagentsCount}

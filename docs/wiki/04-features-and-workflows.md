@@ -42,7 +42,11 @@ sequenceDiagram
 
 ## 2. Context Window Compaction & Semantic Pruning
 
-Superagent continuously monitors prompt and completion tokens. When token usage exceeds 80% of the active model's context window limit, the system executes an automated compaction pipeline.
+Superagent monitors the live transcript against a **working set**, not a single fixed percentage. Windows below 500k trigger at 80% of the window (128k → 102,400; 200k → 160,000); larger windows use a 300,000-token working set so a 1M model is not compacted at ~12% of the capacity it paid for. The working set is tunable with `/setting-context-working <tokens>` and visible in the status bar (`Ctx: 31% (98k/300k cap · win 1M)`) and in `/context`.
+
+When the threshold is reached, compaction keeps the pinned messages, retains as much recent raw history as the keep budget (60% of the budget) allows, and summarizes the rest with **map-reduce chunks** of 40k tokens each: every chunk is summarized and the partials are reduced into one structured summary, so the whole pruned history is represented instead of only its first 80k characters. Chunks run sequentially by default and in parallel when the concurrency setting is above 1. Token estimates are calibrated against the provider's `usage.promptTokens` (per model), which keeps the trigger honest for tokenizers that differ from `cl100k_base`.
+
+The compaction log line carries the latency needed to tune this on slow providers: `Compaction completed: … messages; summary N chunk(s) <ms>, total <ms>`.
 
 ```mermaid
 sequenceDiagram
@@ -69,7 +73,7 @@ sequenceDiagram
     CM->>DB: Store updated token counts
     
     CM->>TT: recomputeTokens(compactedMessages)
-    TT-->>CM: New Token Count: 18,200 tokens
+    TT-->>CM: New Token Count: 96,000 tokens (recent history + chunked summary)
     CM-->>Engine: Compacted Context Window Ready
 ```
 

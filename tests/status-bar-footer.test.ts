@@ -104,4 +104,21 @@ describe("status bar footer processing row", () => {
 
     expect(firstRow(output).trim()).toBe("[R] • test-model • 🌿 main");
   });
+
+  it("labels the working set and keeps the model window visible", async () => {
+    const output = await paint(
+      React.createElement(
+        StatusBar,
+        baseProps({
+          contextPercentage: 42,
+          activeContextUsage: 128_000,
+          contextLimit: 300_000,
+          contextCapActive: true,
+          modelWindow: 1_048_576,
+        }),
+      ),
+    );
+
+    expect(output).toContain("Ctx: 42% (128000/300000 cap · win 1048576)");
+  });
 });

@@ -152,6 +152,7 @@ export const helpCommand: SlashCommand = {
         "  /compact now      - Force compaction with quality gate + undo snapshot",
         "  /compact snapshots|undo [id] - View and restore pre-compaction history",
         "  /compact benchmark - Dry-run reduction and continuity quality test",
+        "  /context          - Show context window, working set, calibration and last compaction",
         "  /compaction-history - View compaction audit trail (shortcut: /ch)",
         "  /pin      - Pin important messages (full content + agent tag stored)",
         "              Usage: /pin [index|last|unpin <idx>|list|list-messages|view <idx>|tag <idx> <label>]",
