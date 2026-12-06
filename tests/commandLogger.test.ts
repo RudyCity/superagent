@@ -68,10 +68,40 @@ describe("commandLogger", () => {
     const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
     const formatted = formatOutputWithLogReference(lines, 10, "C:\\test\\cmd.log");
 
+    // The window keeps BOTH ends: the head carries the command echo / first
+    // error, the tail carries the final verdict. Dropping the head was the bug.
+    expect(formatted).toContain("line 1");
+    expect(formatted).toContain("line 5");
     expect(formatted).toContain("line 30");
-    expect(formatted).toContain("line 21");
-    expect(formatted).not.toContain("line 1\n");
-    expect(formatted).toContain("... (output truncated to last 10 lines, full log saved at: C:\\test\\cmd.log)");
+    expect(formatted).toContain("line 26");
+    // The middle is what gets omitted, and the marker must say so precisely.
+    expect(formatted).not.toContain("line 15");
+    expect(formatted).toContain("showing lines 1-5 and 26-30 of 30 lines, 20 omitted");
+    expect(formatted).toContain("full log saved at: C:\\test\\cmd.log");
+  });
+
+  it("formatOutputWithLogReference reports the true total, not just the window size", () => {
+    const lines = Array.from({ length: 500 }, (_, i) => `row ${i + 1}`).join("\n");
+    const formatted = formatOutputWithLogReference(lines, 20, "/tmp/big.log");
+
+    expect(formatted).toContain("of 500 lines");
+    expect(formatted).toContain("480 omitted");
+    expect(formatted).toContain("row 1");
+    expect(formatted).toContain("row 500");
+  });
+
+  it("formatOutputWithLogReference strips ANSI escapes from the model-facing view", () => {
+    const coloured = "\u001b[31mFAIL\u001b[39m tests/a.test.ts\n\u001b[1mpass\u001b[22m 3 tests";
+    const formatted = formatOutputWithLogReference(coloured, 10, "/tmp/ansi.log");
+
+    expect(formatted).not.toContain("\u001b");
+    expect(formatted).toContain("FAIL tests/a.test.ts");
+    expect(formatted).toContain("pass 3 tests");
+  });
+
+  it("formatOutputWithLogReference handles a single over-long line without losing it", () => {
+    const formatted = formatOutputWithLogReference("only one line", 10, "/tmp/one.log");
+    expect(formatted).toBe("only one line");
   });
 
   it("bashTool creates automatic log file during execution", async () => {

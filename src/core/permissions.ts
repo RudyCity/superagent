@@ -1394,6 +1394,63 @@ function isErrorLikeToolResult(result: string): boolean {
     /^Exit code:\s*[1-9]\d*/i.test(trimmed)
   );
 }
+
+/**
+ * Tools that only read state. Everything else is treated as mutating when the
+ * agent is in a read-only mode, so a newly added tool fails closed rather than
+ * silently gaining write access.
+ */
+const READ_ONLY_MODE_TOOLS = new Set([
+  "read",
+  "ripgrep_search",
+  "glob",
+  "grep",
+  "list_tools",
+  "describe_tool",
+  "get_skills",
+  "use_skill",
+  "ask_question",
+  "inspect_port",
+  "find_process",
+  "inspect_session",
+  "search_history",
+  "search_pinned_knowledge",
+  "load_pinned_session",
+  "rmemory_search",
+  "git_status",
+  "git_diff",
+  "git_log",
+  "git_show",
+  "git_worktree",
+]);
+
+/**
+ * Enforce the active mode's tool policy at execution time.
+ *
+ * Returns a ToolResult describing the refusal when the call must be blocked,
+ * or null when the call may proceed. Only 'ask' is restricted today; the other
+ * modes are unrestricted, so this is a no-op for them.
+ */
+async function enforceModeToolPolicy(
+  toolCall: ToolCall,
+  agent: { activeModeOverride?: string } | undefined,
+): Promise<ToolResult | null> {
+  const mode = agent?.activeModeOverride;
+  if (mode !== "ask") return null;
+
+  const name = String(toolCall?.name || "").trim();
+  if (!name) return null;
+  if (READ_ONLY_MODE_TOOLS.has(name)) return null;
+
+  return {
+    toolCallId: toolCall.id,
+    name,
+    result: `Error: Tool "${name}" is blocked because the agent is in 'ask' mode (read-only). ` +
+      `Switch mode first with switch_mode, or ask the user to approve the change.`,
+    isError: true,
+  };
+}
+
 export async function executeToolCall(
   toolCall: ToolCall,
   cwd: string,
@@ -1402,6 +1459,14 @@ export async function executeToolCall(
 ): Promise<ToolResult> {
   const currentAgent = agentLocalStorage.getStore();
   const isAgentYolo = currentAgent ? (!currentAgent.disableAmbientYoloMode && isYoloMode()) : isYoloMode();
+
+  // Enforce the active mode at execution time. The system prompt describes
+  // 'ask' as read-only, but that was advisory only: nothing stopped a mutating
+  // tool from running. A mode label that does not match actual capability is a
+  // safety-contract bug, so the gate lives here, at the single choke point
+  // every tool call passes through.
+  const modeBlock = await enforceModeToolPolicy(toolCall, currentAgent);
+  if (modeBlock) return modeBlock;
 
   // Superagent CLI is controlled by YOLO mode (Full, Scoped, or interactive prompt approvals).
   // When YOLO mode is active, execution is governed by YOLO policies and YOLO blocklist,

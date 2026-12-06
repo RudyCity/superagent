@@ -320,7 +320,17 @@ export class ContextBuilder {
       }
     }
 
-    const runtimeCapabilitiesText = `\n# RUNTIME\n- Workspace: ${workspaceDir || process.cwd()}\n- Shell: ${hasShell ? "enabled" : "disabled"} | Write: ${hasWrite ? "enabled" : "disabled"} | Network: ${hasNetwork ? "enabled" : "disabled"} | Subagents: ${hasSubagents ? "enabled" : "disabled"}\n- Verification: ${verificationStatus} | Platform: ${activeShellType} | Separator: ${shellSep}\n`;
+    // Detect the workspace's own runtime so the model does not run `npx vitest`
+    // in a Bun project and mistake the resulting module errors for regressions.
+    let projectRuntimeHint = "";
+    try {
+      const { formatProjectRuntimeHint } = await import("./projectRuntime.js");
+      projectRuntimeHint = formatProjectRuntimeHint(workspaceDir || process.cwd());
+    } catch {
+      projectRuntimeHint = "";
+    }
+
+    const runtimeCapabilitiesText = `\n# RUNTIME\n- Workspace: ${workspaceDir || process.cwd()}\n- Shell: ${hasShell ? "enabled" : "disabled"} | Write: ${hasWrite ? "enabled" : "disabled"} | Network: ${hasNetwork ? "enabled" : "disabled"} | Subagents: ${hasSubagents ? "enabled" : "disabled"}\n- Verification: ${verificationStatus} | Platform: ${activeShellType} | Separator: ${shellSep}${projectRuntimeHint ? `\n- ${projectRuntimeHint}` : ""}\n`;
 
     const lastUserMessage = messages.slice().reverse().find((m: any) => m.role === "user");
     const userInputText = lastUserMessage ? (typeof lastUserMessage.content === "string" ? lastUserMessage.content : "") : "";

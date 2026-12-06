@@ -421,12 +421,10 @@ export function detectPrompt(stdoutText: string): DetectedPrompt | null {
   return null;
 }
 
-/**
- * Strip ANSI color codes from a string. Useful for LLM-friendly output.
- */
-export function stripAnsi(s: string): string {
-  return s.replace(/\u001b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\u001b\][^\u0007]*\u0007/g, "");
-}
+// Canonical ANSI helper: imported for local use and re-exported so existing
+// call sites keep working with a single implementation.
+import { stripAnsi } from "./ansi.js";
+export { stripAnsi };
 
 async function appendToLog(logPath: string, prefix: string, chunk: string): Promise<void> {
   try {

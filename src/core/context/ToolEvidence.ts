@@ -67,6 +67,12 @@ export function extractToolEvidence(output: string): ToolEvidence {
 
 export function formatToolEvidence(output: string, name: string, isError: boolean, maxChars = 900, archiveId?: string): string {
   if (output.length <= maxChars) return output;
+
+  // Tool schemas are instructions, not evidence. Compacting them drops required
+  // parameter definitions and makes the tool impossible to call correctly, so
+  // schema-bearing results bypass evidence extraction entirely.
+  if (isSchemaBearingToolResult(name, output)) return output;
+
   const data = extractToolEvidence(output);
   const budget = Math.max(100, maxChars - 160);
   const facts = [
@@ -81,6 +87,17 @@ export function formatToolEvidence(output: string, name: string, isError: boolea
   const unique = [...new Set(facts)].join("\n").slice(0, budget);
   const archive = archiveId ? "; /compact tool " + archiveId + " [offset] to inspect original" : "; original may be unavailable";
   return unique + "\n[truncated — structured tool result: " + output.length + " characters" + archive + "]";
+}
+
+/**
+ * True when a tool result carries a JSON schema / parameter contract that must
+ * reach the model verbatim. Truncating these produces calls with missing or
+ * misspelled arguments, which is strictly worse than a longer prompt.
+ */
+export function isSchemaBearingToolResult(name: string, output: string): boolean {
+  if (!/^(?:describe_tool|list_tools|get_skills|use_skill)$/i.test(name.trim())) return false;
+  // Only bypass when the payload actually looks like a schema document.
+  return /"(?:parameters|properties|input_schema|inputSchema|required)"\s*:/.test(output);
 }
 
 /** Store original output in session-scoped SQLite; no project-global plaintext archives. */

@@ -8,12 +8,10 @@ import { backgroundTasks } from "./state.js";
 import { getWorkspaceTasksLogDir, getWorkspaceId } from "../config.js";
 import { getWorkspaceTasksFromDb } from "../storage/historyDb.js";
 
-/**
- * Strip ANSI color and escape codes from log lines for clean search matching and display.
- */
-export function stripAnsi(s: string): string {
-  return s.replace(/\u001b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\u001b\][^\u0007]*\u0007/g, "");
-}
+// Canonical ANSI helper: imported for local use and re-exported so existing
+// call sites keep working with a single implementation.
+import { stripAnsi } from "./ansi.js";
+export { stripAnsi };
 
 export function formatBytes(bytes: number): string {
   if (bytes <= 0) return "0 B";

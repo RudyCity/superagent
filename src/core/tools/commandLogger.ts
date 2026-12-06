@@ -10,6 +10,7 @@
 import fs from "fs";
 import path from "path";
 import { getRootConfigDir } from "../config/paths.js";
+import { stripAnsi } from "./ansi.js";
 
 export interface CommandLogger {
   id: string;
@@ -168,13 +169,36 @@ export function createCommandLog(command: string, cwd: string): CommandLogger {
 /**
  * Truncates output to a maximum number of lines while appending a reference
  * to the persistent log file on disk so the user and AI know where to view full logs.
+ *
+ * The window keeps BOTH the head and the tail. Keeping only the tail (the
+ * previous behaviour) discarded the start of the output, which is where the
+ * command echo, the first error and the file/line context usually live. That
+ * forced callers to re-run the same command with a different range and still
+ * never see the middle, so the marker now reports the exact line range and the
+ * true total instead of a vague "truncated" note.
  */
 export function formatOutputWithLogReference(output: string, maxLines: number, logPath: string): string {
-  const trimmed = output.trim();
+  const trimmed = stripAnsi(output).trim();
   const lines = trimmed.split(/\r?\n/);
-  if (lines.length > maxLines) {
-    const lastLines = lines.slice(lines.length - maxLines).join("\n");
-    return `${lastLines}\n\n... (output truncated to last ${maxLines} lines, full log saved at: ${logPath})`;
+  const total = lines.length;
+  if (total <= maxLines) {
+    return trimmed;
   }
-  return trimmed;
+
+  // Split the budget between the head and the tail so neither end is lost.
+  const headCount = Math.ceil(maxLines / 2);
+  const tailCount = Math.max(0, maxLines - headCount);
+  const head = lines.slice(0, headCount);
+  const tail = tailCount > 0 ? lines.slice(total - tailCount) : [];
+  const omitted = total - head.length - tail.length;
+
+  const headRange = `1-${head.length}`;
+  const tailRange = tail.length > 0 ? `${total - tail.length + 1}-${total}` : "";
+  const shown = tail.length > 0 ? `lines ${headRange} and ${tailRange}` : `lines ${headRange}`;
+
+  const marker =
+    `... (output truncated: showing ${shown} of ${total} lines, ${omitted} omitted; ` +
+    `full log saved at: ${logPath})`;
+
+  return [head.join("\n"), marker, tail.join("\n")].filter((part) => part.length > 0).join("\n");
 }
