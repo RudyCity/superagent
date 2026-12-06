@@ -1,3 +1,8 @@
+## [1.16.8] - 2026-12-06
+### Scoped approval gate regression guard
+- **Regression guard**: `tests/agentPolicyGateScope.test.ts` pins the approval gate to its intended scope. `AGENTS.md` and the instruction-fidelity skill must let an explicit low-risk request proceed after the intent statement, and stop-and-wait confirmation stays reserved for materially ambiguous, destructive, external, irreversible or costly work. The test also scans every workspace skill and fails when a blanket "stop on every prompt" rule reappears, because that rule deadlocks daemon, gateway and T-Line flows that have no human present to confirm.
+- **Verification**: `bun --bun x vitest run tests/agentPolicyGateScope.test.ts tests/releaseManifestParity.test.ts` — 6/6 pass; `bun run build` exits 0 at `1.16.8` (Core build manifest written, two named MCP launchers bundled and SHA-256 verified).
+
 ## [1.16.7] - 2026-12-06
 ### Subagent trust boundary, progress watchdog and least-privilege roles
 - **Ambient YOLO is no longer inherited blindly**: a subagent only inherits the session's auto-approval when its role genuinely executes commands (`coder`, `devops-engineer`, `performance-engineer`, `software-tester`, `chrome-agent` or a matching custom name). Read-only and documentation/data roles now hit the normal approval path, so a doc writer can never kill a process or run a destructive command just because the parent session is in YOLO (`subagentYoloPolicy.ts`). The policy applies to fresh spawns and resumed workers.
