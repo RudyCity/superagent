@@ -9,7 +9,13 @@
 
 import type { Tool } from "../tools/types.js";
 import { getSettings } from "../config/jsonConfig.js";
-import { DEFAULT_LEASE_MS, MAX_LEASE_MS, MAX_MEMBERS_DEFAULT, type TeamState } from "./teamTypes.js";
+import {
+  DEFAULT_LEASE_MS,
+  DEFAULT_MAX_ACTIVE_CLAIMS,
+  MAX_LEASE_MS,
+  MAX_MEMBERS_DEFAULT,
+  type TeamState,
+} from "./teamTypes.js";
 import { listTeams } from "./teamStore.js";
 
 /** Every tool that belongs to the team layer. Necessary for flag-based filtering. */
@@ -43,6 +49,15 @@ export function getTeamMaxMembers(): number {
   return typeof configured === "number" && Number.isFinite(configured) && configured > 0
     ? configured
     : MAX_MEMBERS_DEFAULT;
+}
+
+/**
+ * Cap on simultaneously claimed tasks. It is a safety ceiling, not a tuning
+ * knob: past this point SQLite write contention and unseen file-scope
+ * collisions grow faster than throughput.
+ */
+export function getTeamMaxClaims(): number {
+  return DEFAULT_MAX_ACTIVE_CLAIMS;
 }
 
 /**

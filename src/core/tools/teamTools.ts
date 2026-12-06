@@ -33,8 +33,15 @@ import {
   updateTask,
 } from "../team/teamStore.js";
 import {
+  countActiveClaims,
+  detectStalledTasks,
+  sweepStaleTeams,
+  touchLead,
+} from "../team/teamStoreOps.js";
+import {
   buildTeamSnapshot,
   getTeamLeaseMs,
+  getTeamMaxClaims,
   getTeamMaxMembers,
   resolveActiveTeamId,
 } from "../team/teamContext.js";
@@ -275,6 +282,8 @@ export const teamGoalTool: Tool = {
     if (expected === undefined) {
       return "Error: expectedRevision is required for amend. Read the goal first to avoid overwriting another writer.";
     }
+    // A lead that amends the goal is alive; keep the stale-board sweep honest.
+    touchLead(resolved.teamId);
     const result = amendGoal(
       resolved.teamId,
       {
@@ -377,6 +386,7 @@ export const teamTaskTool: Tool = {
             ];
         const valid = batch.filter((t) => t.title.trim().length > 0);
         if (valid.length === 0) return "Error: title is required for add.";
+        if (lead) touchLead(teamId);
         const created = addTasks(teamId, valid, callerId());
         return `Added ${created.length} task(s):\n${created.map(fmtTask).join("\n")}`;
       }
@@ -400,15 +410,29 @@ export const teamTaskTool: Tool = {
 
       if (action === "claim") {
         ensureMember(teamId, resolved.team);
+        if (lead) touchLead(teamId);
         const maxMembers = getTeamMaxMembers();
         const active = listMembers(teamId).filter((m) => m.status === "active" || m.status === "idle");
         if (active.length >= maxMembers && !active.some((m) => m.agentId === callerId())) {
           return `Error: team member limit reached (${maxMembers}).`;
         }
-        const result = claimTask(teamId, taskId, callerId(), getTeamLeaseMs());
+        const maxClaims = getTeamMaxClaims();
+        const result = claimTask(teamId, taskId, callerId(), getTeamLeaseMs(), Date.now(), maxClaims);
         if (!result.ok) {
           if (result.reason === "taken") {
             return `Error: task ${taskId} is already claimed by ${result.assignee ?? "another member"}. Re-read the board; do not retry blindly.`;
+          }
+          if (result.reason === "claim_cap") {
+            return (
+              `Error: ${result.activeClaims ?? maxClaims} tasks are already claimed on this board ` +
+              `(concurrency cap ${maxClaims}). Finish or release one before claiming another.`
+            );
+          }
+          if (result.reason === "exhausted") {
+            return (
+              `Error: task ${taskId} hit its attempt limit and is parked for the lead. ` +
+              "Do not retry it; the lead must reset maxAttempts/status or replace the task."
+            );
           }
           if (result.reason === "dependency") {
             return `Error: blocked by unfinished dependencies: ${(result.blockingDeps ?? []).join(", ")}.`;
@@ -462,6 +486,9 @@ export const teamTaskTool: Tool = {
         );
         if (!result.ok) {
           if (result.reason === "forbidden") {
+            if (existing?.status === "review" && status === "done") {
+              return `Error: task ${taskId} is in review and only the lead may accept it as done.`;
+            }
             return `Error: task ${taskId} is not assigned to you; ask the lead or claim a pending task.`;
           }
           if (result.reason === "conflict") {
@@ -497,7 +524,7 @@ export const teamStatusTool: Tool = {
     type: "object",
     properties: {
       teamId: { type: "string" },
-      detail: { type: "string", enum: ["summary", "board", "full"], description: "Default: board." },
+      detail: { type: "string", enum: ["summary", "board", "full", "timeline"], description: "Default: board." },
       allTeams: { type: "boolean", description: "List every team instead of one." },
     },
     required: [],
@@ -505,6 +532,9 @@ export const teamStatusTool: Tool = {
   async execute(args, cwd) {
     const workspace = callerWorkspace(cwd);
     try {
+      // Lazy housekeeping: a board whose lead vanished must not stay "open"
+      // forever and keep stealing future sessions' default-team resolution.
+      sweepStaleTeams();
       if (args.allTeams === true) {
         // A listing is still scoped: an agent must not enumerate another
         // workspace's boards, while legacy NULL-workspace boards stay visible.
@@ -522,16 +552,43 @@ export const teamStatusTool: Tool = {
         workspace
       );
       if (!resolved.team || !resolved.teamId) return `Error: ${resolved.error}`;
+      // Reading the board is a liveness signal from the lead; without it a
+      // long-running lead session looks dead to sweepStaleTeams.
+      if (isLead()) {
+        try {
+          touchLead(resolved.teamId);
+        } catch {
+          /* liveness must never break a read */
+        }
+      }
       const detail = String(args.detail ?? "board");
+      const stalled = detectStalledTasks(resolved.teamId);
+      const stallBlock = stalled.length > 0
+        ? `\nStalled tasks (no board change recently):\n${stalled
+            .map((s) => `- ${s.taskId} ${s.status}${s.assignee ? ` (${s.assignee})` : ""} idle ${Math.round(s.idleMs / 60_000)}m`)
+            .join("\n")}`
+        : "";
       if (detail === "summary") {
         const s = resolved.team;
         return (
           `Team ${s.id} (${s.status}) goal rev ${s.goal.revision}: ${s.goal.objective}\n` +
           `Tasks ${s.tasks.filter((t) => t.status === "done").length}/${s.tasks.length} done; ` +
-          `members ${s.members.filter((m) => m.status !== "left").length}`
+          `members ${s.members.filter((m) => m.status !== "left").length}` +
+          stallBlock
         );
       }
-      const board = fmtBoard(resolved.team, false);
+      if (detail === "timeline") {
+        const events = listEvents(resolved.teamId, 0, 60);
+        const rendered = events.map((e) => {
+          const fields = ["taskId", "status", "reason", "parked", "outcome"]
+            .filter((key) => e.payload[key] !== undefined)
+            .map((key) => `${key}=${String(e.payload[key])}`)
+            .join(" ");
+          return `- #${e.seq} ${new Date(e.at).toISOString()} ${e.kind} by ${e.agentId}${fields ? ` | ${fields}` : ""}`;
+        });
+        return `Team ${resolved.teamId} timeline (${events.length} events):\n${rendered.join("\n")}${stallBlock}`;
+      }
+      const board = `${fmtBoard(resolved.team, false)}${stallBlock}`;
       if (detail !== "full") return board;
       const events = listEvents(resolved.teamId, 0, 40);
       return `${board}\nRecent events:\n${events

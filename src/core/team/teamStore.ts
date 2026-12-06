@@ -21,6 +21,7 @@ import { createSqliteDb } from "../storage/historyDb.js";
 import { findScopeConflict } from "./teamScopeLock.js";
 import {
   DEFAULT_LEASE_MS,
+  DEFAULT_MAX_ATTEMPTS,
   MAX_LEASE_MS,
   MAX_MESSAGE_CHARS,
   type TeamEvent,
@@ -46,6 +47,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS teams (
   status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
   created_by TEXT NOT NULL,
   workspace  TEXT,
+  last_lead_seen_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -78,6 +80,11 @@ CREATE TABLE IF NOT EXISTS team_tasks (
   evidence         TEXT NOT NULL DEFAULT '[]',
   blockers         TEXT NOT NULL DEFAULT '[]',
   revision         INTEGER NOT NULL DEFAULT 1,
+  attempts         INTEGER NOT NULL DEFAULT 0,
+  max_attempts     INTEGER NOT NULL DEFAULT 3,
+  last_error       TEXT,
+  verified_by      TEXT,
+  verified_at      INTEGER,
   created_at       INTEGER NOT NULL,
   updated_at       INTEGER NOT NULL,
   PRIMARY KEY (team_id, id)
@@ -120,6 +127,29 @@ function migrateTeamsWorkspace(db: any): void {
   db.exec("CREATE INDEX IF NOT EXISTS idx_teams_workspace ON teams(workspace COLLATE NOCASE);");
 }
 
+/** Adds one column when an older database predates it. */
+function ensureColumn(db: any, table: string, column: string, ddl: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as any[];
+  if (!columns.some((entry) => String(entry.name) === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl};`);
+  }
+}
+
+/**
+ * Forward migration for the reliability columns: attempt accounting, the review
+ * verdict, the recorded failure reason, and lead liveness. `CREATE TABLE IF NOT
+ * EXISTS` never alters an existing table, so each column is added explicitly.
+ * Defaults keep old rows valid: attempts 0, max_attempts 3, no verifier.
+ */
+function migrateCoordinationColumns(db: any): void {
+  ensureColumn(db, "teams", "last_lead_seen_at", "last_lead_seen_at INTEGER");
+  ensureColumn(db, "team_tasks", "attempts", `attempts INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn(db, "team_tasks", "max_attempts", `max_attempts INTEGER NOT NULL DEFAULT ${DEFAULT_MAX_ATTEMPTS}`);
+  ensureColumn(db, "team_tasks", "last_error", "last_error TEXT");
+  ensureColumn(db, "team_tasks", "verified_by", "verified_by TEXT");
+  ensureColumn(db, "team_tasks", "verified_at", "verified_at INTEGER");
+}
+
 export function getTeamDb(dbPath: string = getTeamDbPath()): any {
   if (dbInstance && dbInstancePath === dbPath) return dbInstance;
   try {
@@ -135,6 +165,7 @@ export function getTeamDb(dbPath: string = getTeamDbPath()): any {
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA);
   migrateTeamsWorkspace(db);
+  migrateCoordinationColumns(db);
   dbInstance = db;
   dbInstancePath = dbPath;
   return db;
@@ -238,6 +269,11 @@ function rowToTask(row: any): TeamTask {
     acceptance: parseArray(row.acceptance),
     evidence: parseArray(row.evidence),
     blockers: parseArray(row.blockers),
+    attempts: Number(row.attempts ?? 0),
+    maxAttempts: Number(row.max_attempts ?? DEFAULT_MAX_ATTEMPTS),
+    lastError: row.last_error ? String(row.last_error) : undefined,
+    verifiedBy: row.verified_by ? String(row.verified_by) : undefined,
+    verifiedAt: row.verified_at ? Number(row.verified_at) : undefined,
     revision: Number(row.revision ?? 1),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -256,7 +292,7 @@ function rowToMember(row: any): TeamMember {
   };
 }
 
-function appendEvent(
+export function appendEvent(
   db: any,
   teamId: string,
   kind: TeamEventKind,
@@ -304,8 +340,8 @@ export function createTeam(args: {
     updatedBy: args.createdBy,
   };
   db.prepare(
-    "INSERT INTO teams (id, goal_json, revision, status, created_by, workspace, created_at, updated_at) VALUES (?, ?, 1, 'open', ?, ?, ?, ?)"
-  ).run(id, JSON.stringify(goal), args.createdBy, normalizeWorkspace(args.workspace) ?? null, now, now);
+    "INSERT INTO teams (id, goal_json, revision, status, created_by, workspace, last_lead_seen_at, created_at, updated_at) VALUES (?, ?, 1, 'open', ?, ?, ?, ?, ?)"
+  ).run(id, JSON.stringify(goal), args.createdBy, normalizeWorkspace(args.workspace) ?? null, now, now, now);
   appendEvent(db, id, "team.created", args.createdBy, { objective: goal.objective }, now);
   return getTeam(id)!;
 }
@@ -482,6 +518,8 @@ export interface TaskInput {
   dependsOn?: string[];
   fileScope?: string[];
   acceptance?: string[];
+  /** Retry ceiling; defaults to DEFAULT_MAX_ATTEMPTS. */
+  maxAttempts?: number;
 }
 
 function nextTaskId(db: any, teamId: string): string {
@@ -505,6 +543,7 @@ export function addTasks(
   if (!team) throw new Error(`Team "${teamId}" not found.`);
   if (String(team.status) !== "open") throw new Error(`Team "${teamId}" is closed.`);
   const created: TeamTask[] = [];
+  const createdIds: string[] = [];
   db.exec("BEGIN IMMEDIATE");
   try {
     for (const input of inputs) {
@@ -513,9 +552,10 @@ export function addTasks(
         .prepare("SELECT 1 FROM team_tasks WHERE team_id = ? AND id = ?")
         .get(teamId, id);
       if (existed) continue;
+      const maxAttempts = Math.max(1, Math.min(10, Math.trunc(input.maxAttempts ?? DEFAULT_MAX_ATTEMPTS)));
       db.prepare(
-        "INSERT INTO team_tasks (team_id, id, title, description, status, depends_on, file_scope, acceptance, created_at, updated_at) " +
-          "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)"
+        "INSERT INTO team_tasks (team_id, id, title, description, status, depends_on, file_scope, acceptance, max_attempts, created_at, updated_at) " +
+          "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)"
       ).run(
         teamId,
         id,
@@ -524,11 +564,27 @@ export function addTasks(
         JSON.stringify(input.dependsOn ?? []),
         JSON.stringify(input.fileScope ?? []),
         JSON.stringify(input.acceptance ?? []),
+        maxAttempts,
         now,
         now
       );
       appendEvent(db, teamId, "task.added", agentId, { taskId: id, title: input.title }, now);
+      createdIds.push(id);
       created.push(getTaskRow(db, teamId, id)!);
+    }
+    // Reject a cycle that this call introduced. A pre-existing legacy cycle is
+    // left alone (the dependency gate already reports it at claim time).
+    const rows = db
+      .prepare("SELECT id, depends_on FROM team_tasks WHERE team_id = ?")
+      .all(teamId) as any[];
+    const graph = new Map<string, string[]>(
+      rows.map((row) => [String(row.id), parseArray(row.depends_on)])
+    );
+    const cycle = findDependencyCycle(graph);
+    if (cycle && cycle.some((id) => createdIds.includes(id))) {
+      throw new Error(
+        `Dependency cycle detected: ${cycle.join(" -> ")}. Remove one of those dependsOn edges; a cycle can never be claimed.`
+      );
     }
     db.exec("COMMIT");
   } catch (err) {
@@ -560,13 +616,15 @@ export function listTasks(teamId: string): TeamTask[] {
 
 export interface ClaimResult {
   ok: boolean;
-  reason?: "not_found" | "closed" | "taken" | "dependency" | "terminal" | "not_member" | "scope_conflict";
+  reason?: "not_found" | "closed" | "taken" | "dependency" | "terminal" | "not_member" | "scope_conflict" | "claim_cap" | "exhausted";
   task?: TeamTask;
   assignee?: string;
   blockingDeps?: string[];
   /** Set with `scope_conflict`: the in-progress task that already holds a path. */
   conflictTaskId?: string;
   conflictPath?: string;
+  /** Set with `claim_cap`: currently claimed tasks on this board. */
+  activeClaims?: number;
 }
 
 export function claimTask(
@@ -574,7 +632,8 @@ export function claimTask(
   taskId: string,
   agentId: string,
   leaseMs: number = DEFAULT_LEASE_MS,
-  now: number = Date.now()
+  now: number = Date.now(),
+  maxActiveClaims?: number
 ): ClaimResult {
   const db = getTeamDb();
   const lease = Math.min(Math.max(leaseMs, 30_000), MAX_LEASE_MS);
@@ -596,6 +655,22 @@ export function claimTask(
       db.exec("ROLLBACK");
       return { ok: false, reason: "not_member" };
     }
+    // Concurrency cap: a board with many ready tasks must not fan out into an
+    // unbounded number of simultaneous claims (SQLite write contention and,
+    // more importantly, file-scope collisions the model did not foresee).
+    if (maxActiveClaims !== undefined && maxActiveClaims > 0) {
+      const active = db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM team_tasks WHERE team_id = ? AND id != ? " +
+            "AND status IN ('claimed','in_progress','blocked','review')"
+        )
+        .get(teamId, taskId);
+      const activeClaims = Number(active?.n ?? 0);
+      if (activeClaims >= maxActiveClaims) {
+        db.exec("ROLLBACK");
+        return { ok: false, reason: "claim_cap", activeClaims, task: getTaskRow(db, teamId, taskId) };
+      }
+    }
     sweepExpiredLeasesLocked(db, teamId, now, agentId);
 
     const task = getTaskRow(db, teamId, taskId);
@@ -610,6 +685,12 @@ export function claimTask(
     if (task.assignee && task.assignee !== agentId) {
       db.exec("ROLLBACK");
       return { ok: false, reason: "taken", assignee: task.assignee, task };
+    }
+    // A task parked at the attempt ceiling is a lead decision, not another
+    // worker's retry: claiming it again would silently reset the loop.
+    if (!task.assignee && task.attempts >= task.maxAttempts) {
+      db.exec("ROLLBACK");
+      return { ok: false, reason: "exhausted", task };
     }
     const blocking = task.dependsOn.filter((dep) => {
       const depTask = getTaskRow(db, teamId, dep);
@@ -648,7 +729,7 @@ export function claimTask(
     const res = db
       .prepare(
         "UPDATE team_tasks SET status = 'claimed', assignee = ?, claimed_at = ?, lease_expires_at = ?, " +
-          "revision = revision + 1, updated_at = ? " +
+          "attempts = attempts + 1, revision = revision + 1, updated_at = ? " +
           "WHERE team_id = ? AND id = ? AND (assignee IS NULL OR assignee = ?) " +
           "AND status IN ('pending','blocked','review','in_progress','claimed')"
       )
@@ -675,6 +756,62 @@ export function claimTask(
   }
 }
 
+/**
+ * Flip tasks that wait on `doneTaskId` from `blocked` back to `pending` once
+ * every dependency is done. Without this a task parked as `blocked` stays
+ * parked forever, even after the dependency it waited on is resolved.
+ */
+function unblockDependents(db: any, teamId: string, doneTaskId: string, now: number, actor: string): string[] {
+  const rows = db
+    .prepare("SELECT id, depends_on FROM team_tasks WHERE team_id = ? AND status = 'blocked'")
+    .all(teamId) as any[];
+  const unblocked: string[] = [];
+  for (const row of rows) {
+    const deps = parseArray(row.depends_on);
+    if (!deps.includes(doneTaskId)) continue;
+    const stillBlocked = deps.filter((dep) => {
+      const depTask = getTaskRow(db, teamId, dep);
+      return !depTask || depTask.status !== "done";
+    });
+    if (stillBlocked.length > 0) continue;
+    db.prepare(
+      "UPDATE team_tasks SET status = 'pending', assignee = NULL, claimed_at = NULL, lease_expires_at = NULL, " +
+        "revision = revision + 1, updated_at = ? WHERE team_id = ? AND id = ? AND status = 'blocked'"
+    ).run(now, teamId, row.id);
+    appendEvent(db, teamId, "task.unblocked", actor, { taskId: String(row.id) }, now);
+    unblocked.push(String(row.id));
+  }
+  return unblocked;
+}
+
+/** Depth-first cycle detection over a task → dependencies graph. */
+export function findDependencyCycle(graph: Map<string, string[]>): string[] | undefined {
+  const state = new Map<string, "visiting" | "done">();
+  const stack: string[] = [];
+  const visit = (node: string): string[] | undefined => {
+    const current = state.get(node);
+    if (current === "done") return undefined;
+    if (current === "visiting") {
+      const start = stack.indexOf(node);
+      return [...stack.slice(start), node];
+    }
+    state.set(node, "visiting");
+    stack.push(node);
+    for (const dep of graph.get(node) ?? []) {
+      const cycle = visit(dep);
+      if (cycle) return cycle;
+    }
+    stack.pop();
+    state.set(node, "done");
+    return undefined;
+  };
+  for (const node of graph.keys()) {
+    const cycle = visit(node);
+    if (cycle) return cycle;
+  }
+  return undefined;
+}
+
 export interface TaskUpdatePatch {
   status?: TeamTaskStatus;
   title?: string;
@@ -685,6 +822,12 @@ export interface TaskUpdatePatch {
   addBlockers?: string[];
   acceptance?: string[];
   fileScope?: string[];
+  /** Recorded failure reason; set with a non-terminal failed run. */
+  lastError?: string;
+  /** Verification verdict for `done`; defaults to the lead's agent id. */
+  verifiedBy?: string;
+  verifiedAt?: number;
+  maxAttempts?: number;
   expectedRevision?: number;
 }
 
@@ -721,6 +864,13 @@ export function updateTask(
   if (nextStatus === "done" && evidence.length === 0) {
     return { ok: false, reason: "invalid_status", task };
   }
+  // A task with acceptance criteria must be accepted by the lead, not by the
+  // worker that wrote it. `releaseTask`/settlement put such a task in `review`.
+  if (nextStatus === "done" && task.status === "review" && !opts.isLead) {
+    return { ok: false, reason: "forbidden", task };
+  }
+  const verifiedBy = nextStatus === "done" ? (patch.verifiedBy ?? task.verifiedBy ?? (opts.isLead ? agentId : undefined)) : task.verifiedBy;
+  const verifiedAt = nextStatus === "done" ? (patch.verifiedAt ?? task.verifiedAt ?? now) : task.verifiedAt;
 
   const lease = Math.min(Math.max(opts.leaseMs ?? DEFAULT_LEASE_MS, 30_000), MAX_LEASE_MS);
   const keepClaim = !terminal && (nextStatus === "claimed" || nextStatus === "in_progress" || nextStatus === "blocked" || nextStatus === "review");
@@ -728,6 +878,7 @@ export function updateTask(
     .prepare(
       "UPDATE team_tasks SET title = ?, description = ?, status = ?, evidence = ?, blockers = ?, " +
         "acceptance = ?, file_scope = ?, lease_expires_at = ?, assignee = ?, " +
+        "max_attempts = ?, last_error = ?, verified_by = ?, verified_at = ?, " +
         "revision = revision + 1, updated_at = ? WHERE team_id = ? AND id = ? AND revision = ?"
     )
     .run(
@@ -740,6 +891,10 @@ export function updateTask(
       JSON.stringify(patch.fileScope ?? task.fileScope),
       keepClaim ? now + lease : terminal ? null : task.leaseExpiresAt ?? null,
       terminal ? task.assignee ?? null : task.assignee ?? null,
+      patch.maxAttempts ?? task.maxAttempts,
+      patch.lastError ?? task.lastError ?? null,
+      verifiedBy ?? null,
+      verifiedAt ?? null,
       now,
       teamId,
       taskId,
@@ -750,6 +905,10 @@ export function updateTask(
     return { ok: false, reason: "conflict", currentRevision: latest?.revision, task: latest };
   }
   appendEvent(db, teamId, "task.updated", agentId, { taskId, status: nextStatus }, now);
+  if (nextStatus === "done") {
+    appendEvent(db, teamId, "task.verified", agentId, { taskId, verifiedBy: verifiedBy ?? agentId }, now);
+    unblockDependents(db, teamId, taskId, now, agentId);
+  }
   return { ok: true, task: getTaskRow(db, teamId, taskId) };
 }
 
@@ -963,7 +1122,7 @@ export function appendMessage(
   return rowToEvent(row);
 }
 
-function rowToEvent(row: any): TeamEvent {
+export function rowToEvent(row: any): TeamEvent {
   let payload: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(String(row.payload));

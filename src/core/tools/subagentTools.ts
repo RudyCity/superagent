@@ -20,6 +20,9 @@ import os from "os";
 import { isDestructiveCommand } from "../requestClassifier.js";
 import { persistSubagentTranscript } from "../../utils/subagentTranscriptFile.js";
 import { startTeamHeartbeat, stopTeamHeartbeat } from "../team/teamHeartbeat.js";
+import { narrowFileScope, renderFileScopeBlock } from "../team/teamFileScope.js";
+import { startInboxPump, stopInboxPump } from "../team/teamInboxPump.js";
+import { countActiveClaims } from "../team/teamStoreOps.js";
 import { settleTeamTask } from "../team/teamSettlement.js";
 import { buildDeadlineNudge, buildSubagentTimeoutMessage, SUBAGENT_DEADLINE_NUDGE_RATIO } from "./subagentBudget.js";
 
@@ -147,11 +150,14 @@ function extractSubagentReport(agentInstance: any, subagentId?: string): string 
  * Resolve the caller-provided subagent timeout to a finite millisecond value.
  * Honors caller-provided values with a 30s minimum floor and a 24h maximum cap.
  * Returns undefined for missing/invalid values (no timeout).
+ *
+ * There is deliberately NO implicit ceiling: agent work has no known duration,
+ * so a default deadline only ever kills productive runs. `undefined` means the
+ * worker runs until it reports, and the parent abort signal is the way to stop
+ * it early.
  */
 export const SUBAGENT_TIMEOUT_MIN_MS = 30_000;
 export const SUBAGENT_TIMEOUT_MAX_MS = 24 * 60 * 60 * 1000;
-/** A wait:true invocation without an explicit timeout still needs a ceiling. */
-export const SUBAGENT_WAIT_DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 
 export function resolveSubagentTimeoutMs(raw: unknown): number | undefined {
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
@@ -270,8 +276,10 @@ export const invokeSubagentTool: Tool = {
       timeoutMs: {
         type: "integer",
         description:
-          "Timeout in milliseconds for subagent execution (applies to both inline/wait=true and background modes). " +
-          "When exceeded, the subagent is aborted and marked as errored. Values below 30000 are raised to 30000; values above 86400000 (24h) are capped.",
+          "OPTIONAL wall-clock ceiling in milliseconds for subagent execution (applies to both inline/wait=true and background modes). " +
+          "There is no default: omit it and the subagent runs until it reports, however long that takes. " +
+          "Set it only when a bounded run is genuinely required; when exceeded, the subagent is aborted and its partial report is salvaged. " +
+          "Values below 30000 are raised to 30000; values above 86400000 (24h) are capped.",
       },
       inheritContext: {
         type: "boolean",
@@ -512,6 +520,10 @@ export const invokeSubagentTool: Tool = {
     // ── Team Coordination Layer: join the shared board before the agent starts ──
     let activeTeamId: string | undefined;
     let claimedTaskId: string | undefined;
+    /** Write scope declared by the claimed board task; authoritative for edits. */
+    let claimedTaskScope: string[] = [];
+    /** Scope actually enforced on the worker's tools (spawn ∩ task scope). */
+    let effectiveFileScope: string[] = [];
     let teamLeaseMs = 0;
     let teamContextBlock = "";
     let teamStore: typeof import("../team/teamStore.js") | undefined;
@@ -550,6 +562,15 @@ export const invokeSubagentTool: Tool = {
           // starting a worker that has no job.
           const requestedTask = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined;
           const { assignTeamWorkerTask } = await import("../team/teamAssignment.js");
+          const maxClaims = teamCtx.getTeamMaxClaims();
+          if (countActiveClaims(resolvedTeamId) >= maxClaims) {
+            try {
+              teamStore.leaveTeam(resolvedTeamId, subagentId);
+            } catch {
+              /* board cleanup must not mask the refusal */
+            }
+            return `Error: team "${resolvedTeamId}" already has ${maxClaims} claimed tasks in flight. Wait for one to finish before spawning another worker.`;
+          }
           const assignment = assignTeamWorkerTask(teamStore, resolvedTeamId, subagentId, teamCtx.getTeamLeaseMs(), requestedTask);
           if (!assignment.ok) {
             // Do not leave a member row behind for a spawn that never starts.
@@ -562,6 +583,14 @@ export const invokeSubagentTool: Tool = {
           }
           claimedTaskId = assignment.taskId;
           teamLeaseMs = teamCtx.getTeamLeaseMs();
+          // The task's declared write scope is the board contract. It is enforced
+          // on the worker's tool calls even when the spawn named no fileScope.
+          try {
+            const claimedTask = teamStore.getTask(resolvedTeamId, claimedTaskId);
+            claimedTaskScope = claimedTask?.fileScope ? [...claimedTask.fileScope] : [];
+          } catch {
+            claimedTaskScope = [];
+          }
 
           // Wall-clock renewal: a single long tool call can outlive the lease on
           // its own, so the beat runs independently of the agent loop.
@@ -604,6 +633,7 @@ export const invokeSubagentTool: Tool = {
      */
     const finishTeamMembership = (report?: string, outcome?: string) => {
       stopTeamHeartbeat(subagentId);
+      stopInboxPump(subagentId);
       if (!activeTeamId || !teamStore) return;
       try {
         settleBoardTask(report, outcome);
@@ -621,14 +651,11 @@ export const invokeSubagentTool: Tool = {
         ? `${baseSystemPrompt}${writeMandate}`
         : `${baseSystemPrompt}${writeMandate}\n\n${reportInstruction}`;
 
-      // Inject fileScope block if provided
-      const fileScope = args.fileScope as string[] | undefined;
-      const fileScopeBlock = fileScope && fileScope.length > 0
-        ? `## FILE SCOPE (Enforced)\n` +
-          `You may ONLY read/modify files matching these paths:\n` +
-          fileScope.map(p => `  - ${p}`).join("\n") +
-          `\nIf a file outside this scope needs modification: STOP and report to parent. Do NOT edit it.\n\n---\n\n`
-        : "";
+      // Enforced scope = spawn scope ∩ claimed task scope. Neither may widen the
+      // other: the board contract is authoritative and the parent grant narrows.
+      const narrowed = narrowFileScope(args.fileScope as string[] | undefined, claimedTaskScope);
+      effectiveFileScope = narrowed.scope;
+      const fileScopeBlock = renderFileScopeBlock(effectiveFileScope, claimedTaskScope.length > 0);
 
       const withScope = fileScopeBlock ? `${fileScopeBlock}${withReport}` : withReport;
       const withTeam = teamContextBlock
@@ -782,8 +809,8 @@ export const invokeSubagentTool: Tool = {
     );
 
     inheritTlineChildScope(parentAgent, agentInstance, subagentId);
-    const fileScopeList = args.fileScope && Array.isArray(args.fileScope) && args.fileScope.length > 0
-      ? Object.freeze([...(args.fileScope as string[])])
+    const fileScopeList = effectiveFileScope.length > 0
+      ? Object.freeze([...effectiveFileScope])
       : undefined;
     agentInstance.fileScope = fileScopeList;
     agentInstance.delegationDepth = parentDepth + 1;
@@ -792,6 +819,23 @@ export const invokeSubagentTool: Tool = {
     // Board identity: the conversation id is stable and unique per worker.
     agentInstance.agentId = subagentId;
     agentInstance.teamId = activeTeamId;
+
+    // Push unread board traffic into the worker while it runs: a blocker or
+    // handoff posted after the snapshot was rendered would otherwise be invisible.
+    if (activeTeamId) {
+      startInboxPump({
+        teamId: activeTeamId,
+        agentId: subagentId,
+        inject: (text) => {
+          try {
+            agentInstance.getHistory().addMessage({ role: "system", content: text, timestamp: Date.now() });
+            appendMasterLog(`[INFO] Subagent "${typeName}" [ID: ${subagentId}] received unread board messages.`);
+          } catch {
+            /* a failed nudge must never kill the worker */
+          }
+        },
+      });
+    }
 
     const instance: SubagentInstance = {
       id: subagentId,
@@ -814,42 +858,51 @@ export const invokeSubagentTool: Tool = {
 
     const timeoutMs = resolveSubagentTimeoutMs(args.timeoutMs);
     if (wait) {
-      const waitTimeoutMs = timeoutMs ?? SUBAGENT_WAIT_DEFAULT_TIMEOUT_MS;
+      // No implicit ceiling: without an explicit `timeoutMs` the wait ends only
+      // when the worker reports, the parent abort signal fires, or a human
+      // cancels it. Long-running agent work is expected, not a failure.
       let waitTimedOut = false;
       let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-      const clearDeadlineNudge = () => {
+      let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearWaitTimers = () => {
         if (deadlineTimer !== undefined) {
           clearTimeout(deadlineTimer);
           deadlineTimer = undefined;
         }
+        if (timeoutTimer !== undefined) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = undefined;
+        }
       };
-      // Warn the worker before the hard abort so it can still emit a partial
-      // report instead of losing every finding it collected.
-      deadlineTimer = setTimeout(() => {
-        const nudge = buildDeadlineNudge({ typeName, role, budgetMs: waitTimeoutMs });
-        try {
-          agentInstance.getHistory().addMessage({ role: "system", content: nudge, timestamp: Date.now() });
-        } catch {}
-        appendCapped(logs, `│   [DEADLINE] ${nudge.split("\n")[0]}\n`);
-        appendMasterLog(`[WARN] Subagent "${typeName}" [ID: ${subagentId}] budget nudge sent at ${Math.round(SUBAGENT_DEADLINE_NUDGE_RATIO * 100)}% of ${waitTimeoutMs}ms.`);
-      }, Math.max(1, Math.floor(waitTimeoutMs * SUBAGENT_DEADLINE_NUDGE_RATIO)));
-      deadlineTimer.unref?.();
+      let timeoutPromise: Promise<never> | undefined;
+      if (timeoutMs !== undefined) {
+        const budgetMs = timeoutMs;
+        // Warn the worker before the hard abort so it can still emit a partial
+        // report instead of losing every finding it collected.
+        deadlineTimer = setTimeout(() => {
+          const nudge = buildDeadlineNudge({ typeName, role, budgetMs });
+          try {
+            agentInstance.getHistory().addMessage({ role: "system", content: nudge, timestamp: Date.now() });
+          } catch {}
+          appendCapped(logs, `│   [DEADLINE] ${nudge.split("\n")[0]}\n`);
+          appendMasterLog(`[WARN] Subagent "${typeName}" [ID: ${subagentId}] budget nudge sent at ${Math.round(SUBAGENT_DEADLINE_NUDGE_RATIO * 100)}% of ${budgetMs}ms.`);
+        }, Math.max(1, Math.floor(budgetMs * SUBAGENT_DEADLINE_NUDGE_RATIO)));
+        deadlineTimer.unref?.();
+        timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutTimer = setTimeout(() => {
+            waitTimedOut = true;
+            (agentInstance as any).abortController?.abort();
+            reject(new Error(`Subagent timed out after ${budgetMs}ms`));
+          }, budgetMs);
+          timeoutTimer.unref?.();
+        });
+      }
       try {
         {
-          const timeoutPromise = new Promise<never>((_, reject) => {
-            const timer = setTimeout(() => {
-              waitTimedOut = true;
-              (agentInstance as any).abortController?.abort();
-              reject(new Error(`Subagent timed out after ${waitTimeoutMs}ms`));
-            }, waitTimeoutMs);
-            timer.unref?.();
-          });
-          await Promise.race([
-            agentInstance.sendMessage(prompt, signal),
-            timeoutPromise
-          ]);
+          const work = agentInstance.sendMessage(prompt, signal);
+          await (timeoutPromise ? Promise.race([work, timeoutPromise]) : work);
         }
-        clearDeadlineNudge();
+        clearWaitTimers();
         if (instance.cancelledAt) {
           // A human cancelled this worker; the board claim is already released
           // and the status is `terminated`, so this is not a completed run.
@@ -870,21 +923,21 @@ export const invokeSubagentTool: Tool = {
         appendMasterLog(`[INFO] Subagent "${typeName}" [ID: ${subagentId}] reported outcome: ${outcome}.`);
         return `Subagent "${typeName}" (Role: ${role}) reported outcome: ${outcome}. Report:\n\n${instance.result || "(no report)"}`;
       } catch (err: any) {
-        clearDeadlineNudge();
+        clearWaitTimers();
         if (instance.cancelledAt) {
           return `Subagent "${typeName}" (Role: ${role}) was cancelled.`;
         }
         closeThinkingNode();
         const partialReport = extractSubagentReport(agentInstance, subagentId);
         if (partialReport) instance.result = partialReport;
-        const failureMessage = waitTimedOut
+        const failureMessage = waitTimedOut && timeoutMs !== undefined
           ? buildSubagentTimeoutMessage({
               typeName,
               role,
               subagentId,
-              budgetMs: waitTimeoutMs,
+              budgetMs: timeoutMs,
               partialReport,
-              retryTimeoutMs: resolveSubagentTimeoutMs(waitTimeoutMs * 2),
+              retryTimeoutMs: resolveSubagentTimeoutMs(timeoutMs * 2),
             })
           : err.message;
         logs.push(`[ERROR] Subagent failed: ${failureMessage}\n`);

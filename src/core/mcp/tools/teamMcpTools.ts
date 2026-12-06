@@ -36,6 +36,7 @@ import { getMcpWorkspacePath } from "./workspaceContext.js";
 import {
   addTasks,
   advanceInboxCursor,
+  amendGoal,
   appendMessage,
   claimTask,
   closeTeam,
@@ -45,6 +46,7 @@ import {
   getTeam,
   getTeamForWorkspace,
   joinTeam,
+  leaveTeam,
   listEvents,
   releaseTask,
   removeTask,
@@ -53,6 +55,7 @@ import {
 } from "../../team/teamStore.js";
 import {
   getTeamLeaseMs,
+  getTeamMaxClaims,
   getTeamMaxMembers,
   isTeamCoordinationEnabled,
   resolveActiveTeamId,
@@ -101,8 +104,10 @@ export const TEAM_MCP_TOOL_CLASSIFICATIONS: Record<string, "safe" | "dangerous">
   superagent_team_task_list: "safe",
   // Shared-state mutation.
   superagent_team_create: "dangerous",
+  superagent_team_goal_amend: "dangerous",
   superagent_team_task: "dangerous",
   superagent_team_message: "dangerous",
+  superagent_team_leave: "dangerous",
   superagent_team_close: "dangerous",
 };
 
@@ -147,7 +152,33 @@ export const TEAM_MCP_TOOL_DEFS = [
   {
     name: "superagent_team_goal_get",
     description:
-      "Read the single shared goal: objective, acceptance list, explicit non-goals, constraints, and the current revision. Read-only; goal amendment is not exposed over MCP in this version. Requires the team coordination feature flag.",
+      "Read the single shared goal: objective, acceptance list, explicit non-goals, constraints, and the current revision. Read-only; amend it with superagent_team_goal_amend (lead only). Requires the team coordination feature flag.",
+    inputSchema: {
+      type: "object",
+      properties: { teamId: teamIdProperty },
+    },
+  },
+  {
+    name: "superagent_team_goal_amend",
+    description:
+      "Amend the shared goal (lead only). expectedRevision is required: read the goal first and pass the revision you saw to avoid clobbering another writer. Dangerous: mutates the shared goal every member reads.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        teamId: teamIdProperty,
+        expectedRevision: { type: "integer", minimum: 1, description: "Revision returned by superagent_team_goal_get." },
+        objective: { type: "string", description: "New objective (omit to keep)." },
+        acceptance: stringArray(undefined, "Replacement acceptance checklist."),
+        nonGoals: stringArray(undefined, "Replacement non-goal list."),
+        constraints: stringArray(undefined, "Replacement constraint list."),
+      },
+      required: ["expectedRevision"],
+    },
+  },
+  {
+    name: "superagent_team_leave",
+    description:
+      "Leave the board as a member and release every claim this caller holds. Workers call this before exiting so their tasks become claimable again instead of waiting for the lease to expire. Dangerous: mutates membership and task ownership.",
     inputSchema: {
       type: "object",
       properties: { teamId: teamIdProperty },
@@ -608,7 +639,7 @@ export async function dispatchTeamMcpTool(
         if (action === "claim") {
           const membership = ensureMember(team, actor);
           if (!membership.ok) return fail(membership.error);
-          const claimed = claimTask(teamId, taskId, actor, getTeamLeaseMs());
+          const claimed = claimTask(teamId, taskId, actor, getTeamLeaseMs(), Date.now(), getTeamMaxClaims());
           if (!claimed.ok) {
             if (claimed.reason === "taken") {
               return fail(
@@ -620,6 +651,17 @@ export async function dispatchTeamMcpTool(
               return fail(`Task ${taskId} is blocked by unfinished dependencies: ${(claimed.blockingDeps ?? []).join(", ")}.`);
             }
             if (claimed.reason === "terminal") return fail(`Task ${taskId} is already ${claimed.task?.status}.`);
+            if (claimed.reason === "claim_cap") {
+              return fail(
+                `${claimed.activeClaims ?? getTeamMaxClaims()} task(s) are already claimed on this board ` +
+                  `(concurrency cap ${getTeamMaxClaims()}). Finish or release one first.`,
+              );
+            }
+            if (claimed.reason === "exhausted") {
+              return fail(
+                `Task ${taskId} hit its attempt limit and is parked for the lead; do not retry it.`,
+              );
+            }
             if (claimed.reason === "closed") return fail(`Team "${teamId}" is closed; board mutations are rejected.`);
             if (claimed.reason === "not_member") return fail("You are not a member of this team.");
             return fail(`Task ${taskId} not found.`);
@@ -684,6 +726,52 @@ export async function dispatchTeamMcpTool(
         const removed = removeTask(teamId, taskId, actor);
         if (!removed) return fail(`Task ${taskId} not found.`);
         return result({ ok: true, action, teamId, taskId, removed: true });
+      }
+
+      case "superagent_team_goal_amend": {
+        const resolved = resolveTeamForCall(teamIdArg, { mutation: true, workspace });
+        if (!resolved.team || !resolved.teamId) return fail(resolved.error!);
+        if (!isTeamLead(resolved.team, actor)) {
+          return fail("Only the team lead (the MCP client that created the team) amends the shared goal.");
+        }
+        const expected = Number(args.expectedRevision);
+        if (!Number.isFinite(expected) || expected < 1) {
+          return fail("expectedRevision is required for amend; read the goal first.");
+        }
+        const amended = amendGoal(
+          resolved.teamId,
+          {
+            objective: str(args.objective) || undefined,
+            acceptance: Array.isArray(args.acceptance) ? strings(args.acceptance) : undefined,
+            nonGoals: Array.isArray(args.nonGoals) ? strings(args.nonGoals) : undefined,
+            constraints: Array.isArray(args.constraints) ? strings(args.constraints) : undefined,
+          },
+          expected,
+          actor,
+        );
+        if (!amended.ok) {
+          if (amended.reason === "conflict") {
+            return fail(
+              `Goal revision conflict (expected ${expected}, current ${amended.currentRevision}). Re-read and retry.`,
+            );
+          }
+          if (amended.reason === "closed") return fail("Team is closed.");
+          if (amended.reason === "empty") return fail("objective cannot be empty.");
+          return fail(`Cannot amend goal (${amended.reason}).`);
+        }
+        return result({
+          ok: true,
+          teamId: resolved.teamId,
+          revision: amended.revision,
+          goal: getTeam(resolved.teamId)?.goal,
+        });
+      }
+
+      case "superagent_team_leave": {
+        const resolved = resolveTeamForCall(teamIdArg, { mutation: true, workspace });
+        if (!resolved.team || !resolved.teamId) return fail(resolved.error!);
+        const released = leaveTeam(resolved.teamId, actor);
+        return result({ ok: true, teamId: resolved.teamId, left: true, releasedTasks: released });
       }
 
       case "superagent_team_message": {

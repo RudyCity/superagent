@@ -31,10 +31,12 @@ const TEAM_TOOL_NAMES = [
   "superagent_team_status",
   "superagent_team_inbox",
   "superagent_team_goal_get",
+  "superagent_team_goal_amend",
   "superagent_team_task_list",
   "superagent_team_create",
   "superagent_team_task",
   "superagent_team_message",
+  "superagent_team_leave",
   "superagent_team_close",
 ] as const;
 
@@ -47,8 +49,10 @@ const SAFE_TEAM_TOOLS = [
 
 const DANGEROUS_TEAM_TOOLS = [
   "superagent_team_create",
+  "superagent_team_goal_amend",
   "superagent_team_task",
   "superagent_team_message",
+  "superagent_team_leave",
   "superagent_team_close",
 ] as const;
 
@@ -154,7 +158,7 @@ afterEach(() => {
 });
 
 describe("team MCP exposure", () => {
-  it("registers exactly the eight team tools with accurate descriptions and JSON schemas", () => {
+  it("registers the ten team tools with accurate descriptions and JSON schemas", () => {
     const definitions = MCP_TOOL_DEFINITIONS.filter((definition) =>
       (TEAM_TOOL_NAMES as readonly string[]).includes(definition.name),
     );
@@ -182,7 +186,7 @@ describe("team MCP exposure", () => {
     });
   });
 
-  it("classifies every team tool exactly once: four safe and four dangerous", () => {
+  it("classifies every team tool exactly once: four safe and six dangerous", () => {
     for (const name of TEAM_TOOL_NAMES) {
       expect(MCP_TOOL_CLASSIFICATION[name], name).toBe(TEAM_MCP_TOOL_CLASSIFICATIONS[name]);
     }
@@ -205,12 +209,25 @@ describe("team MCP exposure", () => {
     }
   });
 
-  it("does not expose goal amendment over MCP", () => {
-    expect(
-      MCP_TOOL_DEFINITIONS.some((definition) => definition.name === "superagent_team_goal_amend"),
-    ).toBe(false);
-    expect("superagent_team_goal_amend" in MCP_TOOL_CLASSIFICATION).toBe(false);
-    expect("superagent_team_goal_amend" in TEAM_MCP_TOOL_CLASSIFICATIONS).toBe(false);
+  it("exposes goal amendment and member exit as dangerous tools", () => {
+    const amend = MCP_TOOL_DEFINITIONS.find(
+      (definition) => definition.name === "superagent_team_goal_amend",
+    );
+    const leave = MCP_TOOL_DEFINITIONS.find(
+      (definition) => definition.name === "superagent_team_leave",
+    );
+    expect(amend?.inputSchema.required).toContain("expectedRevision");
+    expect(leave).toBeDefined();
+    expect(MCP_TOOL_CLASSIFICATION.superagent_team_goal_amend).toBe("dangerous");
+    expect(MCP_TOOL_CLASSIFICATION.superagent_team_leave).toBe("dangerous");
+    expect(getToolAnnotations("superagent_team_goal_amend")).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+    });
+    expect(getToolAnnotations("superagent_team_leave")).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+    });
   });
 
   it("puts exactly the four read tools in a safe-only selection", () => {
@@ -351,6 +368,24 @@ describe("team MCP exposure", () => {
       const goal = await callTool(server, "superagent_team_goal_get", { teamId });
       expect(goal.isError).not.toBe(true);
       expect(jsonOf(goal)).toMatchObject({ revision: 1 });
+
+      const amended = await callTool(server, "superagent_team_goal_amend", {
+        teamId,
+        expectedRevision: 1,
+        objective: "Coordinate one reviewed change",
+        constraints: ["touch only src/core/mcp", "cite file:line"],
+      });
+      expect(amended.isError).not.toBe(true);
+      expect(jsonOf(amended)).toMatchObject({ ok: true, revision: 2 });
+      expect(jsonOf(amended).goal.constraints).toContain("cite file:line");
+
+      const staleAmend = await callTool(server, "superagent_team_goal_amend", {
+        teamId,
+        expectedRevision: 1,
+        objective: "Stale write",
+      });
+      expect(staleAmend.isError).toBe(true);
+      expect(textOf(staleAmend)).toContain("revision conflict");
 
       const closed = await callTool(server, "superagent_team_close", { teamId, outcome: "aborted" });
       expect(closed.isError).not.toBe(true);

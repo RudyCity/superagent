@@ -30,6 +30,9 @@ export type TeamEventKind =
   | "task.released"
   | "task.removed"
   | "task.reclaimed"
+  | "task.failed"
+  | "task.unblocked"
+  | "task.verified"
   | "member.joined"
   | "member.left"
   | "message";
@@ -71,11 +74,20 @@ export interface TeamTask {
   leaseExpiresAt?: number;
   /** Task ids that must be `done` before this one may be claimed. */
   dependsOn: string[];
-  /** Globs the assignee is allowed to touch. */
+  /** Globs the assignee is allowed to touch. Enforced by the tool executor. */
   fileScope: string[];
   acceptance: string[];
   evidence: string[];
   blockers: string[];
+  /** How many times this task has been claimed; incremented on every claim. */
+  attempts: number;
+  /** Retry ceiling before the task is parked as `blocked` for the lead. */
+  maxAttempts: number;
+  /** Last failure reason recorded by a settlement or timeout. */
+  lastError?: string;
+  /** Lead (or a different agent) that accepted a `review` task as `done`. */
+  verifiedBy?: string;
+  verifiedAt?: number;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -136,3 +148,11 @@ export const DEFAULT_LEASE_MS = 10 * 60 * 1000;
 export const MAX_LEASE_MS = 60 * 60 * 1000;
 export const MAX_MESSAGE_CHARS = 500;
 export const MAX_MEMBERS_DEFAULT = 6;
+/** Retry ceiling per task before it is parked as `blocked` for the lead. */
+export const DEFAULT_MAX_ATTEMPTS = 3;
+/** Cap on simultaneously claimed tasks per board (write contention guard). */
+export const DEFAULT_MAX_ACTIVE_CLAIMS = 4;
+/** A board whose lead has been silent this long and has no live worker is stale. */
+export const DEFAULT_STALE_TEAM_MS = 60 * 60 * 1000;
+/** Closed boards are pruned after this retention window. */
+export const DEFAULT_CLOSED_TEAM_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;

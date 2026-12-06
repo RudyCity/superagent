@@ -11,6 +11,8 @@ export interface SettlementTask {
   id: string;
   status: string;
   assignee?: string;
+  /** Acceptance criteria; a non-empty list forces a lead review before `done`. */
+  acceptance?: string[];
 }
 
 export interface SettlementStore {
@@ -22,10 +24,21 @@ export interface SettlementStore {
     agentId: string,
     opts: { leaseMs: number }
   ): unknown;
+  /**
+   * Preferred failure path: records the reason, retries under the attempt
+   * ceiling, and parks the task for the lead at the ceiling. Optional so older
+   * fakes keep working through the `updateTask` fallback.
+   */
+  recordTaskFailure?(
+    teamId: string,
+    taskId: string,
+    agentId: string,
+    input: { reason: string; addEvidence?: string[]; addBlockers?: string[] }
+  ): { parked?: boolean; status?: string } | unknown;
 }
 
 export type SettlementResult =
-  | { ok: true; status: "done" | "blocked" }
+  | { ok: true; status: "done" | "review" | "blocked" | "pending" }
   | { ok: false; reason: "no_task" | "not_owner" | "terminal" | "no_report" };
 
 const MAX_EXCERPT = 400;
@@ -53,15 +66,32 @@ export function settleTeamTask(
   if (!excerpt) return { ok: false, reason: "no_report" };
 
   if (outcome === "completed") {
-    // `updateTask` refuses `done` without evidence, so the excerpt is mandatory.
-    store.updateTask(teamId, taskId, { status: "done", addEvidence: [excerpt] }, agentId, { leaseMs });
-    return { ok: true, status: "done" };
+    // A task with acceptance criteria cannot be closed by the worker that wrote
+    // it: it enters `review`, and only the lead may accept it as `done`.
+    const requiresReview = (task.acceptance?.length ?? 0) > 0;
+    store.updateTask(
+      teamId,
+      taskId,
+      { status: requiresReview ? "review" : "done", addEvidence: [excerpt] },
+      agentId,
+      { leaseMs }
+    );
+    return { ok: true, status: requiresReview ? "review" : "done" };
+  }
+
+  const failureReason = `${outcome ?? "unverified"}: ${excerpt}`;
+  if (typeof store.recordTaskFailure === "function") {
+    const failure = store.recordTaskFailure(teamId, taskId, agentId, {
+      reason: failureReason,
+      addEvidence: [excerpt],
+    }) as { status?: string } | undefined;
+    return { ok: true, status: failure?.status === "pending" ? "pending" : "blocked" };
   }
 
   store.updateTask(
     teamId,
     taskId,
-    { addBlockers: [`${outcome ?? "unverified"}: ${excerpt}`] },
+    { addBlockers: [failureReason] },
     agentId,
     { leaseMs }
   );
