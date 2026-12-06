@@ -32,14 +32,23 @@ function startWorker(mode: "claim" | "delegation" | "shared-metadata", identity:
     }
   });
   proc.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
-  return { proc, lines, get stderr() { return stderr; } };
+  // 'exit' can fire before the final stdout chunk is delivered, so track
+  // 'close' (stdio fully drained) to avoid losing the last line under load.
+  const closed = new Promise<void>(resolve => proc.once("close", () => resolve()));
+  return { proc, lines, closed, get stderr() { return stderr; } };
 }
 async function lineStarting(output: ReturnType<typeof startWorker>, prefix: string, maxWaitMs = 12_000): Promise<string> {
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
     const found = output.lines.find(line => line.startsWith(prefix));
     if (found) return found.slice(prefix.length);
-    if (output.proc.exitCode !== null) throw new Error("Worker exited: " + output.stderr);
+    if (output.proc.exitCode !== null) {
+      // Drain any stdout still buffered behind the exit event before failing.
+      await Promise.race([output.closed, new Promise(resolve => setTimeout(resolve, 1_000))]);
+      const late = output.lines.find(line => line.startsWith(prefix));
+      if (late) return late.slice(prefix.length);
+      throw new Error("Worker exited: " + output.stderr);
+    }
     await new Promise(resolve => setTimeout(resolve, 40));
   }
   throw new Error("Timed out waiting for worker line " + prefix + " " + output.stderr);

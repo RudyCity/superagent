@@ -119,7 +119,7 @@ export async function stageVerifiedBackendArchive(input:{
   try{
     let count=0,total=0,unsafe=false;
     const paths=new Set<string>();
-    await tar.t({file:input.archivePath,onReadEntry(entry){
+    await tar.t({file:input.archivePath,onEntry(entry){
       const name=entry.path.replace(/\/+$/,"");
       total+=entry.size;
       count++;
@@ -129,7 +129,9 @@ export async function stageVerifiedBackendArchive(input:{
          total>MAX_UNPACKED||count>150_000||paths.has(name.toLowerCase()))
         unsafe=true;
       else paths.add(name.toLowerCase());
-      entry.resume();
+      // tar 8: `resume()` was removed; `ignore` is the supported way to skip
+      // reading an entry body during a listing pass.
+      entry.ignore=true;
     }});
     if(unsafe)throw Error("MCP_BACKEND_RELEASE_UNSAFE_ARCHIVE_MEMBER");
     for(const required of ["package.json","dist/cli.js","dist/core-build-identity.json",
@@ -137,8 +139,9 @@ export async function stageVerifiedBackendArchive(input:{
       if(!paths.has(required))throw Error("MCP_BACKEND_RELEASE_ARCHIVE_INCOMPLETE");
     await tar.x({file:input.archivePath,cwd:temporary,strict:true,preservePaths:false,
       filter:(name,entry)=>{
-        const kind="type" in entry ? entry.type :
-          entry.isFile() ? "File" : entry.isDirectory() ? "Directory" : "Other";
+        // tar 8 always hands the filter a ReadEntry, so `entry.type` is the
+        // single source of truth for the member kind.
+        const kind=entry.type;
         return isSafeMcpBundleArchivePath(name)&&(kind==="File"||kind==="Directory");
       }});
     const metaFile=path.join(temporary,"mcp-backend-bundle.json");

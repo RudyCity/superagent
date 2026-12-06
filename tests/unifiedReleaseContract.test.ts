@@ -98,9 +98,11 @@ describe("Unified 3-OS + Chrome + LAN preview release integrity", () => {
         }));
       }
       const ok=spawnSync("node",["scripts/verify-unified-release-assets.mjs",tmp],
-        {cwd:process.cwd(),encoding:"utf8",timeout:30000});
+        {cwd:process.cwd(),encoding:"utf8",timeout:30000,env:{...process.env,NO_COLOR:"1",FORCE_COLOR:"0"}});
       expect(ok.status,ok.stderr).toBe(0);
-      expect(ok.stdout).toContain("UNIFIED_RELEASE_INVENTORY_VERIFIED 14 assets");
+      // Strip ANSI so the assertion does not depend on the ambient FORCE_COLOR setting.
+      const okOut=ok.stdout.replace(/\u001b\[[0-9;]*m/g,"");
+      expect(okOut).toContain("UNIFIED_RELEASE_INVENTORY_VERIFIED 14 assets");
       const releaseGuide=fs.readFileSync("docs/guides/release-incident-playbook.md","utf8");
       const agentRules=fs.readFileSync(".agents/AGENTS.md","utf8");
       expect(releaseGuide).toContain("15 published assets");

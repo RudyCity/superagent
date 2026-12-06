@@ -30,6 +30,27 @@ function logToolExit(op: string, meta: Record<string, unknown>): void {
   sshLogger.toolUse(op, "tool exit — SSH remote operation complete", { meta });
 }
 
+/**
+ * Redacts inline credentials before a remote command is written to
+ * ssh-workspace.log. The log is plaintext on disk, so a command such as
+ * `export TOKEN=abc` or `mysql -psecret` must never be persisted verbatim.
+ * The command itself is still executed unmodified; only the log copy changes.
+ */
+export function redactCommandForLog(command: string): string {
+  if (typeof command !== "string" || command.length === 0) return command;
+  return command
+    // --password=value / --token=value / --api-key=value style flags
+    .replace(/(--(?:password|passwd|pass|token|secret|api[-_]?key|auth[-_]?token)[=\s]+)("[^"]*"|'[^']*'|\S+)/gi, "$1***")
+    // -p<value> (mysql) and -p <value>
+    .replace(/(\s-p)("[^"]*"|'[^']*'|\S+)/g, "$1***")
+    // KEY=value assignments for credential-shaped names
+    .replace(/(\b[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|APIKEY|API_KEY|CREDENTIAL)[A-Za-z0-9_]*\s*=\s*)("[^"]*"|'[^']*'|\S+)/gi, "$1***")
+    // Authorization: Bearer <token> and similar header forms
+    .replace(/((?:authorization|bearer)\s*:?\s*(?:bearer\s+)?)(\S+)/gi, "$1***")
+    // URL userinfo: scheme://user:password@host
+    .replace(/(\/\/[^\s/:@]+:)([^\s/@]+)(@)/g, "$1***$3");
+}
+
 export async function sshReadToolExecute(
   filePath: string | Array<string | { path: string; offset?: number; limit?: number }>,
   offset: number = 1,
@@ -205,10 +226,10 @@ export async function sshRunCommandExecute(command: string, cwd?: string, timeou
     if (exitCodeNum !== 0) {
       output += `\n[Process exited with status code ${exitCodeNum}]`;
     }
-    logToolExit("ssh.run", { command, durationMs: Date.now() - start, exitCode: exitCodeNum, status: exitCodeNum === 0 ? "ok" : "error" });
+    logToolExit("ssh.run", { command: redactCommandForLog(command), durationMs: Date.now() - start, exitCode: exitCodeNum, status: exitCodeNum === 0 ? "ok" : "error" });
     return output || "(no output)";
   } catch (err: any) {
-    logToolExit("ssh.run", { command, durationMs: Date.now() - start, status: "error", error: err.message });
+    logToolExit("ssh.run", { command: redactCommandForLog(command), durationMs: Date.now() - start, status: "error", error: err.message });
     return `Error executing remote SSH command: ${err.message}`;
   }
 }
@@ -218,10 +239,10 @@ export async function sshRunBackgroundProcessExecute(command: string, cwd?: stri
   logToolEntry("ssh.run_bg", { command, cwd });
   try {
     const pid = await sshProxy.execBackground(command, ".superagent-bg.log", cwd);
-    logToolExit("ssh.run_bg", { command, durationMs: Date.now() - start, status: "ok", meta: { pid } });
+    logToolExit("ssh.run_bg", { command: redactCommandForLog(command), durationMs: Date.now() - start, status: "ok", meta: { pid } });
     return `Started remote background process PID ${pid}. Output logged to .superagent-bg.log on SSH remote host.`;
   } catch (err: any) {
-    logToolExit("ssh.run_bg", { command, durationMs: Date.now() - start, status: "error", error: err.message });
+    logToolExit("ssh.run_bg", { command: redactCommandForLog(command), durationMs: Date.now() - start, status: "error", error: err.message });
     return `Error starting remote SSH background process: ${err.message}`;
   }
 }

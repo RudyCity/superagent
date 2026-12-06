@@ -132,12 +132,16 @@ describe("phase 4l periodic read-only Muse recovery verification", () => {
     journal.claim("live-batch", "task", 0);
     const status = { port, active: 1, archived: 0, encryptedResults: 0, encryptedIntents: 0, integrityBlocked: 0 };
     let probes = 0;
+    // The periodic poller runs on a real timer, so a tick can land inside the
+    // CLI call window. Only count probes raised outside that window: the
+    // assertion below is about the CLI not triggering a fresh probe.
+    let inCliWindow = false;
     const host = await runChannelHost({
       port, wsPort: 9225, mode: "telegram-fallback",
       config: { botToken: "SECRET_TOKEN_TEST", groupId: "secret-group", museBotId: "secret-user" },
       startWatcher: async () => {},
       integrityIntervalMs: 100,
-      integrityProbe: () => { probes++; return status; },
+      integrityProbe: () => { if (!inCliWindow) probes++; return status; },
     });
     servers.push(host.server);
     let seen = host.health().recoveryIntegrity!;
@@ -152,7 +156,12 @@ describe("phase 4l periodic read-only Muse recovery verification", () => {
     const output: string[] = [];
     vi.spyOn(console, "log").mockImplementation((...args) => { output.push(args.join(" ")); });
     const oldProbes = probes;
-    await handleChannelHostCliCommand(["integrity", "--port", String(port)]);
+    inCliWindow = true;
+    try {
+      await handleChannelHostCliCommand(["integrity", "--port", String(port)]);
+    } finally {
+      inCliWindow = false;
+    }
     expect(probes).toBe(oldProbes);
     expect(output.join(" ")).toContain("cached live verification");
     expect(output.join(" ")).not.toContain("secret");

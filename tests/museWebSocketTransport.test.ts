@@ -394,8 +394,12 @@ describe("Muse WebSocket & Cloudflare Security Suite", () => {
 
       ws.send(JSON.stringify(batchEnvelope));
 
-      // Wait for batch execution and result back over WebSocket
-      await new Promise((resolve) => setTimeout(resolve, 800));
+      // Wait for batch execution and result back over WebSocket. Poll instead of
+      // sleeping a fixed 800ms: a fixed sleep is both slow and flaky under load.
+      const deadline = Date.now() + 10_000;
+      while (clientResults.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
 
       expect(clientResults.length).toBe(1);
       const res = clientResults[0];

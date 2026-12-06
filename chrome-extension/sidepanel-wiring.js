@@ -78,7 +78,11 @@
       byId("workspace-dropdown")?.classList.add("hidden");
     });
 
-    chrome.runtime.onMessage.addListener((message) => {
+    chrome.runtime.onMessage.addListener((message, sender) => {
+      // Only trust messages that originate from this extension's own pages.
+      // Without this check any content script or externally connectable page
+      // could drive sidepanel state.
+      if (sender?.id !== chrome.runtime.id) return undefined;
       if (message?.type === "PAGE_NAVIGATION_COMPLETE") {
         SA.state.lastNavigationUrl = message.url || "";
         emit("navigation", message);

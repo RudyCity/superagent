@@ -24,6 +24,28 @@ jobs:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
       - run: bun run test:guards
+      # Fail the build on any critical/high advisory. Moderate and low findings
+      # are reported but do not block, so the gate stays actionable instead of
+      # being routinely ignored.
+      - name: Dependency audit (critical/high)
+        run: |
+          set -euo pipefail
+          bun audit --json > audit.json || true
+          node -e '
+            const report = JSON.parse(require("fs").readFileSync("audit.json", "utf8"));
+            const counts = { critical: 0, high: 0, moderate: 0, low: 0 };
+            for (const advisories of Object.values(report)) {
+              for (const advisory of Array.isArray(advisories) ? advisories : []) {
+                const severity = String(advisory?.severity ?? "").toLowerCase();
+                if (severity in counts) counts[severity] += 1;
+              }
+            }
+            console.log(`audit: ${counts.critical} critical, ${counts.high} high, ${counts.moderate} moderate, ${counts.low} low`);
+            if (counts.critical + counts.high > 0) {
+              console.error("Blocking advisories present; run `bun audit` for details.");
+              process.exit(1);
+            }
+          '
       # Team-board workspace matching is platform-dependent: Windows uses
       # `COLLATE NOCASE` and native separators, POSIX compares exact paths. These
       # suites must run on Linux so the POSIX branch is executed, not just

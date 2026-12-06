@@ -475,7 +475,11 @@ export async function handleServerHealth(): Promise<McpToolResult> {
     lines.push(`  MCP Principals: ${sessions.activePrincipals} active, ${sessions.largestPrincipalSessionCount} max sessions/principal`);
     lines.push(`  MCP Session Lifecycle: ${sessions.createdTotal} created, ${sessions.removedTotal} removed, ${sessions.rejectedTotal} rejected`);
     lines.push(`  Oldest MCP Session / Idle: ${Math.round(sessions.oldestSessionAgeMs / 1000)}s / ${Math.round(sessions.oldestIdleMs / 1000)}s`);
-  } catch {}
+  } catch (error) {
+    // Never let a telemetry failure masquerade as a healthy report: surface it
+    // in the doctor output instead of silently dropping the whole section.
+    lines.push(`\nProcess Memory & Lifecycle: unavailable (${error instanceof Error ? error.message : String(error)})`);
+  }
 
   return { content: [{ type: "text", text: lines.join("\n") }] };
 }
