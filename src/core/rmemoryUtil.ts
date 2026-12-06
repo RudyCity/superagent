@@ -251,7 +251,7 @@ export class OptimizedLocalTextEmbeddingProvider {
   }
 
   private embeddingCacheKey(text: string): string {
-    return createHash("sha256").update([this.modelName, this.dtype, this.device, text].join(" ")).digest("hex");
+    return createHash("sha256").update([this.modelName, this.dtype, this.device, text].join("\0")).digest("hex");
   }
 
   private async getExtractor(): Promise<any> {
