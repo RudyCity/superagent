@@ -1,3 +1,13 @@
+## [1.16.7] - 2026-12-06
+### Subagent trust boundary, progress watchdog and least-privilege roles
+- **Ambient YOLO is no longer inherited blindly**: a subagent only inherits the session's auto-approval when its role genuinely executes commands (`coder`, `devops-engineer`, `performance-engineer`, `software-tester`, `chrome-agent` or a matching custom name). Read-only and documentation/data roles now hit the normal approval path, so a doc writer can never kill a process or run a destructive command just because the parent session is in YOLO (`subagentYoloPolicy.ts`). The policy applies to fresh spawns and resumed workers.
+- **Progress watchdog replaces trusting the wall clock**: a worker with no text/reasoning/tool activity for 10 minutes is nudged once to report; at 20 minutes the watchdog aborts it and returns its partial report instead of letting a stuck run live forever. A single long-running tool call gets a 45-minute tool grace, because a real build is work, not a stall (`subagentBudget.ts` stall helpers, `subagentTools.ts` wiring).
+- **Least-privilege toolsets**: `docs-writer` gets document write tools but no shell or process control; `data-analyst` gets read + shell for queries but no write/patch/kill tools; `architect` stays on the read-only researcher set.
+- **Bounded fan-out**: at most 6 subagents may be active at once; the spawn refuses with a clear message instead of silently burning the token budget.
+- **Completion evidence gate**: a report that says `Status: completed` without re-checkable evidence (Verification/Evidence/Tests line, path:line reference, build/test result or command output) is downgraded to `unverified`, so the parent sees `SUBAGENT_UNVERIFIED` instead of a false success.
+- **Structured handoff**: `invoke_subagent` accepts `acceptance` and `context`, rendered as a `TASK BRIEF` above the worker prompt; the inherited-workspace snippet budget rose from 2000 to 6000 characters.
+- **Verification**: `bun --bun x tsc --noEmit` exits 0; subagent/team/prompt/advisor suites 440/440 pass (`subagentBudget`, `subagentYoloPolicy`, `subagentToolsetNarrowing`, `delegationEvidence`, `subagentTypesExpansion`, `enhancedFeatures`, `subagentTimeoutPolicy`, team suites).
+
 ## [1.16.6] - 2026-12-06
 ### Extended ephemeral subagent roster
 - **Five new default subagent types**: `architect` (read-only architecture authority: modules, data flow, seams, decision-ready options), `docs-writer` (README/guides/changelog with verified commands and links), `devops-engineer` (CI/CD, build scripts, containers, packaging with rollback awareness), `performance-engineer` (measure-first profiling and targeted optimizations) and `data-analyst` (SELECT-only SQL/datasets/logs turned into evidence tables).

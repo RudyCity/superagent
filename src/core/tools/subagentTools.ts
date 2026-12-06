@@ -1,5 +1,5 @@
 import { Tool, SubagentInstance } from "./types.js";
-import { classifyDelegationReport, delegationReportFailed } from "./delegationOutcome.js";
+import { classifyDelegationReport, delegationReportFailed, verifyDelegationCompletion } from "./delegationOutcome.js";
 import { formatUnknownActionError } from "./helpers.js";
 import {
   subagentTypes,
@@ -24,7 +24,19 @@ import { narrowFileScope, renderFileScopeBlock } from "../team/teamFileScope.js"
 import { startInboxPump, stopInboxPump } from "../team/teamInboxPump.js";
 import { countActiveClaims } from "../team/teamStoreOps.js";
 import { settleTeamTask } from "../team/teamSettlement.js";
-import { buildDeadlineNudge, buildSubagentTimeoutMessage, SUBAGENT_DEADLINE_NUDGE_RATIO } from "./subagentBudget.js";
+import {
+  buildDeadlineNudge,
+  buildStallNudge,
+  buildSubagentStallMessage,
+  buildSubagentTaskBrief,
+  buildSubagentTimeoutMessage,
+  canSpawnSubagent,
+  evaluateSubagentStall,
+  SUBAGENT_CONTEXT_SNIPPET_CHARS,
+  SUBAGENT_DEADLINE_NUDGE_RATIO,
+  SUBAGENT_STALL_POLL_MS,
+} from "./subagentBudget.js";
+import { subagentInheritsAmbientYolo } from "./subagentYoloPolicy.js";
 
 /** Directory where subagent JSON reports are persisted. */
 const SUBAGENT_REPORTS_DIR = path.join(os.homedir(), ".superagent-r", "subagents");
@@ -287,7 +299,20 @@ export const invokeSubagentTool: Tool = {
           "If true, prepend a compact snapshot of the parent agent's current workspace state " +
           "(task progress, plan objective, working directory) to the subagent's system prompt. " +
           "Reduces redundant re-research by giving the subagent a head-start on context. " +
-          "Snapshot is capped at 2000 characters. Default: false.",
+          "Snapshot is capped at 6000 characters. Default: false.",
+      },
+      acceptance: {
+        type: "array",
+        items: { type: "string" },
+        description:
+          "Optional acceptance checklist for this task. Rendered as a TASK BRIEF section and the worker " +
+          "must report against each item; use it whenever 'done' has a verifiable definition.",
+      },
+      context: {
+        type: "string",
+        description:
+          "Optional background the worker cannot infer from the task text (decisions already made, " +
+          "constraints, links, prior findings). Rendered in the TASK BRIEF section.",
       },
       fileScope: {
         type: "array",
@@ -323,7 +348,7 @@ export const invokeSubagentTool: Tool = {
       },
       toolset: {
         type: "string",
-        enum: ["coder", "researcher", "reviewer", "software-tester", "security-engineer", "chrome-agent"],
+        enum: ["coder", "researcher", "reviewer", "software-tester", "security-engineer", "chrome-agent", "docs-writer", "data-analyst"],
         description: "Optional toolset category to force for this subagent instance ('coder', 'researcher', etc.). If omitted, automatically inferred from typeName or registered definition.",
       },
       enableWriteTools: {
@@ -357,6 +382,19 @@ export const invokeSubagentTool: Tool = {
     const parentDepth = parentAgent ? parentAgent.delegationDepth : 0;
     if (parentDepth >= 3) {
       return `Error: Maximum subagent delegation depth (3) reached. Spawning subagents from this subagent is blocked.`;
+    }
+
+    // Concurrency cap: an unbounded fan-out burns the session's token budget and
+    // makes every worker slower. Refuse rather than queue silently.
+    const activeCount = [...subagentInstances.values()].filter(
+      (inst) => inst.status === "running" || inst.status === "paused" || inst.status === "waiting"
+    ).length;
+    const capacity = canSpawnSubagent(activeCount);
+    if (!capacity.ok) {
+      return (
+        `Error: ${capacity.activeCount} subagents are already active (limit ${capacity.max}). ` +
+        "Wait for one to finish, or use manage_subagents(action:'kill') on a stuck worker before spawning another."
+      );
     }
 
     let subType = subagentTypes.get(typeName);
@@ -496,9 +534,11 @@ export const invokeSubagentTool: Tool = {
       }
 
       const rawSnippet = snippetParts.join("\n");
-      // Cap at 2000 characters to protect subagent context window (Task 6)
-      contextSnippet = rawSnippet.length > 2000
-        ? rawSnippet.slice(0, 2000) + "\n...[context truncated]"
+      // Cap at a bounded budget to protect the worker's context window; a
+      // structured TASK BRIEF (acceptance + context args) carries the intent
+      // that a workspace snapshot cannot express.
+      contextSnippet = rawSnippet.length > SUBAGENT_CONTEXT_SNIPPET_CHARS
+        ? rawSnippet.slice(0, SUBAGENT_CONTEXT_SNIPPET_CHARS) + "\n...[context truncated]"
         : rawSnippet;
     }
 
@@ -661,14 +701,34 @@ export const invokeSubagentTool: Tool = {
       const withTeam = teamContextBlock
         ? `${TEAM_CONTRACT_RULE}\n\n${teamContextBlock}\n\n---\n\n${withScope}`
         : withScope;
-      if (!contextSnippet) return withTeam;
-      return `## INHERITED WORKSPACE CONTEXT (from parent agent)\n${contextSnippet}\n\n---\n\n${withTeam}`;
+      const taskBrief = buildSubagentTaskBrief({
+        acceptance: Array.isArray(args.acceptance) ? (args.acceptance as string[]) : undefined,
+        context: typeof args.context === "string" ? args.context : undefined,
+      });
+      if (!contextSnippet) return `${taskBrief}${withTeam}`;
+      return `## INHERITED WORKSPACE CONTEXT (from parent agent)\n${contextSnippet}\n\n---\n\n${taskBrief}${withTeam}`;
     })();
     // Ensure report directory exists before subagent starts
     try { fs.mkdirSync(SUBAGENT_REPORTS_DIR, { recursive: true }); } catch {}
 
+    // Progress watchdog state. Any text/reasoning or tool boundary counts as
+    // activity; a single long-running tool call is legitimate work, not a stall.
+    let lastActivityAt = Date.now();
+    let pendingToolStartedAt: number | undefined;
+    let stallNudgeSent = false;
+    let stallIdleMs = 0;
+    let stallAbortReason = "";
+    let stallWatchdog: ReturnType<typeof setInterval> | undefined;
+    const stopStallWatchdog = () => {
+      if (stallWatchdog !== undefined) {
+        clearInterval(stallWatchdog);
+        stallWatchdog = undefined;
+      }
+    };
+
     const agentInstance = new Agent(
       (event) => {
+        lastActivityAt = Date.now();
         if (event.type === "text" || event.type === "reasoning") {
           appendToThinkingNode(event.content);
           notifySubagentsChanged();
@@ -684,6 +744,8 @@ export const invokeSubagentTool: Tool = {
           instance.agent.writeToLogFile("SUBAGENT_ERROR", event.message);
           notifySubagentsChanged();
         } else if (event.type === "tool_start") {
+          if (pendingToolStartedAt === undefined) pendingToolStartedAt = Date.now();
+          lastActivityAt = Date.now();
           recordTlineChildToolEvent(agentInstance, subagentId, event);
           closeThinkingNode();
           appendCapped(logs, `${isFirstNode ? "┌" : "├"}───[ ⚙️ TOOL CALL: ${event.toolCall.name} ]\n`);
@@ -694,6 +756,8 @@ export const invokeSubagentTool: Tool = {
           logs.push(`│\n`);
           notifySubagentsChanged();
         } else if (event.type === "tool_end") {
+          pendingToolStartedAt = undefined;
+          lastActivityAt = Date.now();
           recordTlineChildToolEvent(agentInstance, subagentId, event);
           closeThinkingNode();
           const r = event.toolResult;
@@ -808,6 +872,15 @@ export const invokeSubagentTool: Tool = {
       cwd
     );
 
+    // Ambient YOLO is a session-wide auto-approval. A subagent inherits it only
+    // when its role genuinely executes commands; a doc/data/read-only worker
+    // must still hit the normal approval path (see subagentYoloPolicy).
+    const inheritsAmbientYolo = subagentInheritsAmbientYolo(typeName);
+    agentInstance.disableAmbientYoloMode = !inheritsAmbientYolo;
+    appendMasterLog(
+      `[INFO] Subagent "${typeName}" [ID: ${subagentId}] ambient YOLO ${inheritsAmbientYolo ? "inherited" : "disabled (approval required)"}.`
+    );
+
     inheritTlineChildScope(parentAgent, agentInstance, subagentId);
     const fileScopeList = effectiveFileScope.length > 0
       ? Object.freeze([...effectiveFileScope])
@@ -856,6 +929,38 @@ export const invokeSubagentTool: Tool = {
     notifySubagentsChanged();
     appendMasterLog(`[INFO] Spawning Subagent "${typeName}" (Role: ${role}) [ID: ${subagentId}]...`);
 
+    /**
+     * Watch progress, not wall-clock. A quiet worker is nudged once, then
+     * aborted with its partial report; a long in-flight tool call is legitimate
+     * work and gets the tool grace window instead.
+     */
+    const startStallWatchdog = (onAbort: () => void) => {
+      stopStallWatchdog();
+      stallWatchdog = setInterval(() => {
+        if (stallAbortReason) return;
+        const verdict = evaluateSubagentStall({ lastActivityAt, pendingToolStartedAt });
+        if (verdict.state === "warn" && !stallNudgeSent) {
+          stallNudgeSent = true;
+          const nudge = buildStallNudge({ typeName, role, idleMs: verdict.idleMs });
+          try {
+            agentInstance.getHistory().addMessage({ role: "system", content: nudge, timestamp: Date.now() });
+          } catch {}
+          appendCapped(logs, `│   [STALL] ${nudge.split("\n")[0]}\n`);
+          appendMasterLog(`[WARN] Subagent "${typeName}" [ID: ${subagentId}] progress watchdog: ${verdict.reason}.`);
+          return;
+        }
+        if (verdict.state === "abort") {
+          stallAbortReason = verdict.reason;
+          stallIdleMs = verdict.idleMs;
+          stopStallWatchdog();
+          appendMasterLog(`[ERROR] Subagent "${typeName}" [ID: ${subagentId}] aborted by progress watchdog: ${verdict.reason}.`);
+          try { (agentInstance as any).abortController?.abort(); } catch {}
+          onAbort();
+        }
+      }, SUBAGENT_STALL_POLL_MS);
+      stallWatchdog.unref?.();
+    };
+
     const timeoutMs = resolveSubagentTimeoutMs(args.timeoutMs);
     if (wait) {
       // No implicit ceiling: without an explicit `timeoutMs` the wait ends only
@@ -897,12 +1002,16 @@ export const invokeSubagentTool: Tool = {
           timeoutTimer.unref?.();
         });
       }
+      startStallWatchdog(() => {
+        /* the abort rejects sendMessage; the catch below reports the stall */
+      });
       try {
         {
           const work = agentInstance.sendMessage(prompt, signal);
           await (timeoutPromise ? Promise.race([work, timeoutPromise]) : work);
         }
         clearWaitTimers();
+        stopStallWatchdog();
         if (instance.cancelledAt) {
           // A human cancelled this worker; the board claim is already released
           // and the status is `terminated`, so this is not a completed run.
@@ -911,7 +1020,11 @@ export const invokeSubagentTool: Tool = {
         closeThinkingNode();
         logs.push(`└──────────────────────────────────────────────\n`);
         instance.result = extractSubagentReport(agentInstance, subagentId);
-        const outcome = classifyDelegationReport(instance.result || "");
+        let outcome = classifyDelegationReport(instance.result || "");
+        // A completion claim without re-checkable evidence is unverified, not success.
+        if (outcome === "completed" && verifyDelegationCompletion(instance.result || "") === "unverified") {
+          outcome = "unverified";
+        }
         instance.status = delegationReportFailed(outcome) ? "error" : "completed";
         instance.reportOutcome = outcome;
         instance.completedAt = Date.now();
@@ -924,6 +1037,7 @@ export const invokeSubagentTool: Tool = {
         return `Subagent "${typeName}" (Role: ${role}) reported outcome: ${outcome}. Report:\n\n${instance.result || "(no report)"}`;
       } catch (err: any) {
         clearWaitTimers();
+        stopStallWatchdog();
         if (instance.cancelledAt) {
           return `Subagent "${typeName}" (Role: ${role}) was cancelled.`;
         }
@@ -939,7 +1053,16 @@ export const invokeSubagentTool: Tool = {
               partialReport,
               retryTimeoutMs: resolveSubagentTimeoutMs(timeoutMs * 2),
             })
-          : err.message;
+          : stallAbortReason
+            ? buildSubagentStallMessage({
+                typeName,
+                role,
+                subagentId,
+                idleMs: stallIdleMs,
+                partialReport,
+                retryHint: `re-invoke "${typeName}"`,
+              })
+            : err.message;
         logs.push(`[ERROR] Subagent failed: ${failureMessage}\n`);
         logs.push(`└──────────────────────────────────────────────\n`);
         instance.status = "error";
@@ -977,11 +1100,16 @@ export const invokeSubagentTool: Tool = {
           clearTimeout(deadlineTimer);
           deadlineTimer = undefined;
         }
+        stopStallWatchdog();
         clearTimer();
         closeThinkingNode();
         logs.push(`└──────────────────────────────────────────────\n`);
         instance.result = extractSubagentReport(agentInstance, subagentId);
-        const outcome = classifyDelegationReport(instance.result || "");
+        let outcome = classifyDelegationReport(instance.result || "");
+        // A completion claim without re-checkable evidence is unverified, not success.
+        if (outcome === "completed" && verifyDelegationCompletion(instance.result || "") === "unverified") {
+          outcome = "unverified";
+        }
         instance.status = delegationReportFailed(outcome) ? "error" : "completed";
         instance.reportOutcome = outcome;
         instance.completedAt = Date.now();
@@ -1008,6 +1136,7 @@ export const invokeSubagentTool: Tool = {
         if (settled) return;
         if (instance.cancelledAt) return;
         settled = true;
+        stopStallWatchdog();
         clearTimer();
         if (deadlineTimer !== undefined) {
           clearTimeout(deadlineTimer);
@@ -1069,10 +1198,29 @@ export const invokeSubagentTool: Tool = {
         timeoutTimer.unref?.();
       }
 
+      startStallWatchdog(() => {
+        finalizeError(buildSubagentStallMessage({
+          typeName,
+          role,
+          subagentId,
+          idleMs: stallIdleMs,
+          partialReport: extractSubagentReport(agentInstance, subagentId),
+          retryHint: `re-invoke "${typeName}"`,
+        }));
+      });
       agentInstance.sendMessage(prompt).then(() => {
         finalizeSuccess();
       }).catch((err: any) => {
-        finalizeError(err.message || String(err));
+        finalizeError(stallAbortReason
+          ? buildSubagentStallMessage({
+              typeName,
+              role,
+              subagentId,
+              idleMs: stallIdleMs,
+              partialReport: extractSubagentReport(agentInstance, subagentId),
+              retryHint: `re-invoke "${typeName}"`,
+            })
+          : err.message || String(err));
       });
 
       return `Invoked subagent "${typeName}" (Role: ${role}) in background. Conversation ID: ${subagentId}`;
@@ -1344,6 +1492,8 @@ export const sendMessageTool: Tool = {
       agentInstance.delegationDepth = parentDepth + 1;
       agentInstance.tier = "subagent";
       agentInstance.subagentType = typeName;
+      // Resumed workers keep the same YOLO policy as a fresh spawn.
+      agentInstance.disableAmbientYoloMode = !subagentInheritsAmbientYolo(typeName);
 
       // Load history
       if (historyFilePath) {

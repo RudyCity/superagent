@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  SUBAGENT_CONTEXT_SNIPPET_CHARS,
   SUBAGENT_DEADLINE_NUDGE_RATIO,
   buildDeadlineNudge,
+  buildStallNudge,
+  buildSubagentStallMessage,
+  buildSubagentTaskBrief,
   buildSubagentTimeoutMessage,
+  canSpawnSubagent,
   clipPartialReport,
+  evaluateSubagentStall,
 } from "../src/core/tools/subagentBudget.js";
 
 describe("subagent budget messaging", () => {
@@ -55,5 +61,80 @@ describe("subagent budget messaging", () => {
 
     expect(clipped.length).toBeLessThan(5_000);
     expect(clipped).toContain("[partial report truncated]");
+  });
+});
+
+describe("subagent progress watchdog", () => {
+  const minute = 60_000;
+
+  it("stays quiet while the worker is active", () => {
+    const now = 10_000_000;
+    expect(evaluateSubagentStall({ now, lastActivityAt: now - minute }).state).toBe("ok");
+  });
+
+  it("warns after the warn threshold and aborts after the abort threshold", () => {
+    const now = 10_000_000;
+    expect(evaluateSubagentStall({ now, lastActivityAt: now - 11 * minute }).state).toBe("warn");
+    const abort = evaluateSubagentStall({ now, lastActivityAt: now - 21 * minute });
+    expect(abort.state).toBe("abort");
+    expect(abort.reason).toContain("no agent activity");
+  });
+
+  it("treats a running tool as legitimate work until the tool grace expires", () => {
+    const now = 10_000_000;
+    expect(
+      evaluateSubagentStall({ now, lastActivityAt: now - 30 * minute, pendingToolStartedAt: now - 5 * minute }).state
+    ).toBe("ok");
+    const stalled = evaluateSubagentStall({
+      now,
+      lastActivityAt: now - 30 * minute,
+      pendingToolStartedAt: now - 46 * minute,
+    });
+    expect(stalled.state).toBe("abort");
+    expect(stalled.reason).toContain("tool call has been in flight");
+  });
+
+  it("renders a nudge and a stall failure that keep the partial report", () => {
+    const nudge = buildStallNudge({ typeName: "researcher", role: "Mapper", idleMs: 12 * minute });
+    expect(nudge).toContain("[SUBAGENT_STALL]");
+    expect(nudge).toContain("12 minutes");
+    expect(nudge).toContain('"researcher"');
+
+    const message = buildSubagentStallMessage({
+      typeName: "researcher",
+      role: "Mapper",
+      subagentId: "abc1234",
+      idleMs: 21 * minute,
+      partialReport: "src/core/team/teamStore.ts:120 claim race found",
+    });
+    expect(message).toContain("progress watchdog");
+    expect(message).toContain("21 minutes");
+    expect(message).toContain("Partial findings captured before abort (UNVERIFIED):");
+    expect(message).toContain("teamStore.ts:120");
+  });
+});
+
+describe("subagent spawn capacity and handoff", () => {
+  it("allows spawning below the cap and refuses at the cap", () => {
+    expect(canSpawnSubagent(0)).toEqual({ ok: true, activeCount: 0, max: 6 });
+    expect(canSpawnSubagent(5).ok).toBe(true);
+    expect(canSpawnSubagent(6)).toEqual({ ok: false, activeCount: 6, max: 6 });
+    expect(canSpawnSubagent(9, 3)).toEqual({ ok: false, activeCount: 9, max: 3 });
+  });
+
+  it("renders acceptance criteria and parent context as a task brief", () => {
+    const brief = buildSubagentTaskBrief({
+      acceptance: ["every finding cites file:line", "no source edits"],
+      context: "Audit the memory subsystem; reviewer found a TTL bug earlier.",
+    });
+    expect(brief).toContain("## TASK BRIEF");
+    expect(brief).toContain("Acceptance criteria");
+    expect(brief).toContain("- every finding cites file:line");
+    expect(brief).toContain("reviewer found a TTL bug");
+    expect(buildSubagentTaskBrief({})).toBe("");
+  });
+
+  it("raises the inherited-context budget to 6000 characters", () => {
+    expect(SUBAGENT_CONTEXT_SNIPPET_CHARS).toBe(6_000);
   });
 });

@@ -471,7 +471,7 @@ export async function bootstrapSubagentTypes(): Promise<void> {
     "docs-writer",
     "Documentation specialist for READMEs, guides, changelogs and release notes; verifies commands and API signatures before writing.",
     SUBAGENT_SYSTEM_PROMPTS["docs-writer"],
-    { toolset: "coder" }
+    { toolset: "docs-writer" }
   );
   registerSubagentType(
     "devops-engineer",
@@ -489,7 +489,7 @@ export async function bootstrapSubagentTypes(): Promise<void> {
     "data-analyst",
     "Data specialist for SQL, datasets, logs and metrics turned into evidence-backed tables with explicit assumptions (read-only against production data).",
     SUBAGENT_SYSTEM_PROMPTS["data-analyst"],
-    { toolset: "coder" }
+    { toolset: "data-analyst" }
   );
   _defaultTypesRegistered = true;
 }

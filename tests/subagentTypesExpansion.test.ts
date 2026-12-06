@@ -31,17 +31,16 @@ describe("expanded default subagent roster", () => {
     }
   });
 
-  it("keeps architect read-only and gives the delivery roles write access", () => {
+  it("maps each new role onto its registered toolset", () => {
+    expect(subagentTypes.get("architect")!.toolset).toBe("researcher");
+    for (const role of ["docs-writer", "data-analyst"] as const) {
+      expect(subagentTypes.get(role)!.toolset, role).toBe(role);
+    }
+
     const architectTools = toolNames(resolveSubagentToolset("architect", { toolset: "researcher" }));
     expect(architectTools).toContain("read");
     expect(architectTools).not.toContain("write_to_file");
     expect(architectTools).not.toContain("run_command");
-
-    for (const role of ["docs-writer", "devops-engineer", "performance-engineer", "data-analyst"] as const) {
-      const tools = toolNames(resolveSubagentToolset(role, { toolset: "coder" }));
-      expect(tools, role).toContain("write_to_file");
-      expect(tools, role).toContain("run_command");
-    }
   });
 
   it("maps custom role names onto the same bases by heuristic", () => {
@@ -50,7 +49,9 @@ describe("expanded default subagent roster", () => {
     expect(resolveBaseTypeFromTypeName("site-reliability-sre")).toBe("coder");
     expect(resolveBaseTypeFromTypeName("release-manager")).toBe("coder");
     expect(resolveBaseTypeFromTypeName("docs-maintainer")).toBe("coder");
-    expect(resolveBaseTypeFromTypeName("data-analyst")).toBe("coder");
+    // Exact toolset keys resolve to themselves.
+    expect(resolveBaseTypeFromTypeName("data-analyst")).toBe("data-analyst");
+    expect(resolveBaseTypeFromTypeName("docs-writer")).toBe("docs-writer");
     // Existing mappings must not regress.
     expect(resolveBaseTypeFromTypeName("security-engineer")).toBe("security-engineer");
     expect(resolveBaseTypeFromTypeName("api-reviewer")).toBe("reviewer");
