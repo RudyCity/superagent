@@ -1,3 +1,12 @@
+## [1.16.6] - 2026-12-06
+### Extended ephemeral subagent roster
+- **Five new default subagent types**: `architect` (read-only architecture authority: modules, data flow, seams, decision-ready options), `docs-writer` (README/guides/changelog with verified commands and links), `devops-engineer` (CI/CD, build scripts, containers, packaging with rollback awareness), `performance-engineer` (measure-first profiling and targeted optimizations) and `data-analyst` (SELECT-only SQL/datasets/logs turned into evidence tables).
+- **Role prompts**: each new type ships a full telegraphic prompt body with `# ROLE`, rule wiring (`READ_BUDGET`, `FILE_EDIT_SAFETY`, `POST_CHANGE_INTEGRITY`, `DECISION_GATE`) and a report template, so `getSubagentSystemPrompt()` never falls back to the generic base prompt for these roles.
+- **Toolsets**: `architect` resolves to the read-only `researcher` toolset; the delivery roles resolve to the `coder` toolset. Registration passes the toolset explicitly, so a role name never depends on keyword luck.
+- **Heuristics**: `architect` now maps to the read-only researcher base, and `devops`/`infra`/`pipeline`/`sre`/`release`/`analyst`/`etl`/`docs`/`documentation` custom names map to the coder base; security/reviewer/tester mappings are unchanged.
+- **Docs**: the workspace role table lists the expanded roster.
+- **Verification**: `bun --bun x tsc --noEmit` exits 0; `subagentTypesExpansion` (registration, read-only vs write tools, heuristics), `instructionFidelityPrompt`, `subagentToolsetResolution`, `promptOptimization`, `promptToolGuidance`, `releaseManifestParity` pass.
+
 ## [1.16.5] - 2026-12-06
 ### Subagents and team workers run without a wall-clock deadline
 - **No implicit subagent timeout**: `invoke_subagent` no longer applies a default wait ceiling (`SUBAGENT_WAIT_DEFAULT_TIMEOUT_MS`, 20 min, is deleted). Agent work has no known duration, so an `inline` / `wait:true` worker now runs until it reports, the parent abort signal fires, or a human cancels it. An explicit `timeoutMs` is still honored as an opt-in ceiling, still clamps to the 30 s floor / 24 h cap, and a timed-out run still returns the salvaged partial report.

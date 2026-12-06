@@ -714,6 +714,9 @@ export function resolveBaseTypeFromTypeName(typeName?: string): string | undefin
   // Direct match with built-in subagent types
   if (subagentToolsets[normalized]) return normalized;
 
+  // Architecture is read-only by contract: never hand it write tools.
+  if (normalized.includes("architect")) return "researcher";
+
   // Coder / file modification patterns
   if (
     normalized.includes("coder") ||
@@ -733,6 +736,15 @@ export function resolveBaseTypeFromTypeName(typeName?: string): string | undefin
     normalized.includes("creator") ||
     normalized.includes("generator") ||
     normalized.includes("dataset") ||
+    normalized.includes("devops") ||
+    normalized.includes("infra") ||
+    normalized.includes("pipeline") ||
+    normalized.includes("sre") ||
+    normalized.includes("release") ||
+    normalized.includes("analyst") ||
+    normalized.includes("etl") ||
+    normalized.includes("docs") ||
+    normalized.includes("documentation") ||
     normalized.includes("scaffold")
   ) {
     return "coder";

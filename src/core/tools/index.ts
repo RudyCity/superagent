@@ -1,4 +1,4 @@
-﻿import fs from "fs";
+import fs from "fs";
 import path from "path";
 import { Tool } from "./types.js";
 import {
@@ -460,6 +460,36 @@ export async function bootstrapSubagentTypes(): Promise<void> {
     "chrome-agent",
     "Specialized subagent for browser automation, web research, Chrome profiles, DOM automation, and handling all Chrome-related tools.",
     SUBAGENT_SYSTEM_PROMPTS["chrome-agent"]
+  );
+  registerSubagentType(
+    "architect",
+    "Read-only architecture authority: maps modules, data flow, seams and trade-offs, and returns decision-ready options with file:line evidence.",
+    SUBAGENT_SYSTEM_PROMPTS.architect,
+    { toolset: "researcher" }
+  );
+  registerSubagentType(
+    "docs-writer",
+    "Documentation specialist for READMEs, guides, changelogs and release notes; verifies commands and API signatures before writing.",
+    SUBAGENT_SYSTEM_PROMPTS["docs-writer"],
+    { toolset: "coder" }
+  );
+  registerSubagentType(
+    "devops-engineer",
+    "CI/CD and platform specialist: pipelines, build scripts, containers, packaging and release automation with rollback awareness.",
+    SUBAGENT_SYSTEM_PROMPTS["devops-engineer"],
+    { toolset: "coder" }
+  );
+  registerSubagentType(
+    "performance-engineer",
+    "Profiling and benchmarking specialist: measures a baseline first, changes one variable, and keeps only measured wins that stay correct.",
+    SUBAGENT_SYSTEM_PROMPTS["performance-engineer"],
+    { toolset: "coder" }
+  );
+  registerSubagentType(
+    "data-analyst",
+    "Data specialist for SQL, datasets, logs and metrics turned into evidence-backed tables with explicit assumptions (read-only against production data).",
+    SUBAGENT_SYSTEM_PROMPTS["data-analyst"],
+    { toolset: "coder" }
   );
   _defaultTypesRegistered = true;
 }

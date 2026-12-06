@@ -45,9 +45,14 @@ describe("subagent execution contract", () => {
 
   it("covers every subagent role", () => {
     expect(entries.map(([name]) => name).sort()).toEqual([
+      "architect",
       "chrome-agent",
       "coder",
+      "data-analyst",
+      "devops-engineer",
+      "docs-writer",
       "general",
+      "performance-engineer",
       "researcher",
       "reviewer",
       "security-engineer",

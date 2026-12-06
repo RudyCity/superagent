@@ -79,7 +79,7 @@ Superagent  (primary agent: session loop, implementation, verification)
 | Agent | Role | Toolset | Isolation |
 |-------|------|---------|-----------|
 | **Superagent (primary)** | Session loop, planning, file edits, command execution, verification, subagent dispatch | `superagentToolset`: shell + file + search + browser/MCP tools + `define_subagent`, `invoke_subagent`, `send_message`, `manage_subagents`, `git_worktree` | Session working directory |
-| **Subagent** | Ephemeral atomic work (e.g. `researcher`, `coder`, `reviewer`, `software-tester`, `security-engineer`, `chrome-agent`). Chrome/browser control is isolated to `chrome-agent`. | Tools allowed per subagent type (`subagentToolsets`) | Ephemeral, session working directory; no worktree is provisioned |
+| **Subagent** | Ephemeral atomic work (e.g. `researcher`, `coder`, `reviewer`, `software-tester`, `security-engineer`, `chrome-agent`, `architect`, `docs-writer`, `devops-engineer`, `performance-engineer`, `data-analyst`). Chrome/browser control is isolated to `chrome-agent`. | Tools allowed per subagent type (`subagentToolsets`) | Ephemeral, session working directory; no worktree is provisioned |
 
 ### Key Files
 - `src/core/agent.ts` — Primary agent loop and dispatcher
