@@ -18,7 +18,9 @@ import { SUBAGENT_SYSTEM_PROMPTS } from "../src/core/prompts.js";
 // plus the per-task ENGINE_PER_TASK choice (dom default, ui-detr only for canvas).
 // researcher/coder: raised because SKILL_CHECK now names the get_skills ->
 // use_skill path and warns that a cross-checkout SKILL.md path is rejected.
-const baselines = { base: 16400, researcher: 6850, coder: 14650 };
+// researcher/coder: raised for READ_BUDGET/FINDINGS_AS_YOU_GO, which stop a
+// worker from re-reading one range until its budget expires without a report.
+const baselines = { base: 16400, researcher: 7122, coder: 14896 };
 const prompts = {
   base: getSystemPrompt(),
   researcher: SUBAGENT_SYSTEM_PROMPTS.researcher,

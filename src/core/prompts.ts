@@ -53,8 +53,8 @@ const FAST_ANALYSIS_RULE = `- SEARCH: ripgrep first. Files >200 lines MUST be in
 // the end of a file re-issue the same read until their deadline kills the run
 // (observed: a reviewer re-read 3 files 9 times, never wrote a finding, and lost
 // a 25-minute budget). The header `(lines A-B of N)` is the only proof of completeness.
-const READ_BUDGET_RULE = `- READ_BUDGET: A read is complete ONLY when its header says "lines A-B of N" with B === N. If it says "output truncated", continue from the stated NEXT offset via read({filePaths:[{path,offset,limit}]}); re-requesting the same range returns identical bytes and burns your budget. Two reads of the same range = defect: change offset, use ripgrep, or record the finding and move on.
-- FINDINGS_AS_YOU_GO: Record each verified finding (file:line + evidence) immediately. Never hold a whole audit in memory until the end: a partial verified report is required, a timeout with no report is a task failure.`;
+const READ_BUDGET_RULE = `- READ_BUDGET: A read is complete ONLY when its header shows "lines A-B of N" with B === N. Truncated? Continue at the stated NEXT offset; never re-request the same range. Two reads of one range = defect.
+- FINDINGS_AS_YOU_GO: Record each verified finding (file:line + evidence) immediately; a partial report beats a timeout with none.`;
 
 const FILE_EDIT_SAFETY_RULE = `- EDIT_SAFETY: Read target pre-edit. Verify oldString uniqueness or specify line range. Modify assigned files ONLY.
 - CROSS_SESSION_CONFLICT: Multi-terminal & multi-session active. Check shared memory locks pre-edit (read_shared_memory). Never overwrite active locks. Read exact range immediately pre-edit.
