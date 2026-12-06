@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { Tool } from "./types.js";
-import { getRMemoryClient, getRMemoryDiagnostics, getRMemoryProjectId } from "../rmemoryUtil.js";
+import { getRMemoryClient, getRMemoryDiagnostics, getRMemoryProjectId, getRMemoryDataDir } from "../rmemoryUtil.js";
 import { createMemoryRecordMetadata } from "../memoryRecord.js";
 import { assessMemoryFreshness, previewMemoryRetention, detectScopedMemoryConflicts } from "../memoryLifecycle.js";
 import { getMemoryPerformanceSnapshot } from "../memoryTelemetry.js";
 import { listMemoryArchiveBackups, scanMemoryArchive } from "../memoryArchiveRecovery.js";
 import { suggestMemoryCandidates } from "../memoryIntelligence.js";
 import path from "node:path";
-import os from "node:os";
+
 
 // Helper to get MemoryClient using the active global settings
 function getClient() {
@@ -795,7 +795,7 @@ export const rmemoryArchiveRecoveryTool: Tool = {
     const { agentLocalStorage } = await import("../agent.js");
     const actor = agentLocalStorage.getStore();
     if (!canManagePersistentMemory(actor?.tier)) return "Error: archive recovery requires primary-agent privileges; subagents are read-only.";
-    const archiveRoot = path.join(os.homedir(), ".superagent-r", "rmemory");
+    const archiveRoot = getRMemoryDataDir();
     const projectId = getRMemoryProjectId(cwd);
     try {
       if (args.action === "list") return JSON.stringify({

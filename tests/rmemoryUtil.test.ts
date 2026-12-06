@@ -154,7 +154,7 @@ describe("checkAndPerformDbMigration", () => {
     }
   });
 
-  it("rejects scenario symlinks that resolve outside the memory directory", () => {
+  it("rejects scenario symlinks that resolve outside the memory directory", (ctx) => {
     const dataDir = path.join(testDir, "memory");
     const scenarioDir = path.join(dataDir, "scene_blocks");
     fs.mkdirSync(scenarioDir, { recursive: true });
@@ -164,7 +164,10 @@ describe("checkAndPerformDbMigration", () => {
     try {
       fs.symlinkSync(outsideFile, linkFile, "file");
     } catch (error) {
-      if (process.platform === "win32") return;
+      // Windows requires Developer Mode or elevation to create symlinks. Report
+      // this as a genuine skip so the containment assertion is never silently
+      // counted as passing on the primary development platform.
+      if (process.platform === "win32") return ctx.skip("symlink creation requires Windows Developer Mode or elevation");
       throw error;
     }
 
@@ -198,5 +201,20 @@ describe("checkAndPerformDbMigration", () => {
 
     await expect(provider.embedText("test input")).rejects.toThrow(/model unavailable/i);
     await expect(provider.embedText("test input")).resolves.toHaveLength(provider.dimensions);
+  });
+});
+
+describe("getRMemoryDataDir", () => {
+  it("resolves beneath the configured root so archives and writes share one store", async () => {
+    const { getRMemoryDataDir } = await import("../src/core/rmemoryUtil.js");
+    const { getRootConfigDir } = await import("../src/core/config/paths.js");
+
+    const dataDir = getRMemoryDataDir();
+
+    // The archive-recovery path must never re-derive the store location; it has to
+    // follow the same config root as every other subsystem (custom
+    // SUPERAGENT_CONFIG_DIR, isolated test workers, staging profiles).
+    expect(dataDir).toBe(path.join(getRootConfigDir(), "rmemory"));
+    expect(path.basename(dataDir)).toBe("rmemory");
   });
 });

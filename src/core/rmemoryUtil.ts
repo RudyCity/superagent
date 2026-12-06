@@ -14,6 +14,16 @@ import { recordMemorySearchPerformance, recordMemoryIngestion } from "./memoryTe
 // Honor the same config root as every other subsystem, especially isolated test workers.
 const globalDataDir = path.join(getRootConfigDir(), "rmemory");
 
+/**
+ * Canonical RMemory data directory. Every subsystem that needs to locate the
+ * memory store (archives, scenario blocks, vectors.db) must use this accessor
+ * instead of re-deriving the path, so a custom SUPERAGENT_CONFIG_DIR or an
+ * isolated test worker root is always honored.
+ */
+export function getRMemoryDataDir(): string {
+  return globalDataDir;
+}
+
 export const DEFAULT_LOCAL_EMBEDDING_MODEL = "Xenova/all-MiniLM-L6-v2";
 // Sharing the in-flight model load prevents duplicate ~100 MB ONNX instances.
 const sharedEmbeddingExtractors = new Map<string, Promise<any>>();

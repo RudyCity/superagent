@@ -312,7 +312,7 @@ describe("Superagent Proposed Enhancements Tests", () => {
           timeoutMs: 1000,
         }, process.cwd()) as Promise<string>;
 
-        const assertion = expect(promise).resolves.toContain("Subagent timed out after 30000ms");
+        const assertion = expect(promise).resolves.toContain("timed out after 30000ms");
         await vi.advanceTimersByTimeAsync(30000);
         await assertion;
       } finally {

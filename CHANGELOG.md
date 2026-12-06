@@ -1,3 +1,22 @@
+## [1.16.5] - 2026-12-06
+### Subagents and team workers run without a wall-clock deadline
+- **No implicit subagent timeout**: `invoke_subagent` no longer applies a default wait ceiling (`SUBAGENT_WAIT_DEFAULT_TIMEOUT_MS`, 20 min, is deleted). Agent work has no known duration, so an `inline` / `wait:true` worker now runs until it reports, the parent abort signal fires, or a human cancels it. An explicit `timeoutMs` is still honored as an opt-in ceiling, still clamps to the 30 s floor / 24 h cap, and a timed-out run still returns the salvaged partial report.
+- **Team workers are not killed either**: the board lease is a dead-worker reclaim, not a work deadline — `renewLease` at the start of every agent loop iteration plus the wall-clock heartbeat keep a live worker's claim alive however long the task runs. The only path that aborted a team worker mid-task and released its claim was the subagent ceiling, which is now gone.
+- **Tool schema**: `timeoutMs` is documented as `OPTIONAL` with no default; the description says to omit it unless a bounded run is genuinely required.
+- **Tests**: new `tests/subagentTimeoutPolicy.test.ts` pins the opt-in schema and proves a worker that outlives 21 minutes is still not settled; the `enhancedFeatures` timeout test now asserts the salvaged timeout message instead of the retired bare error text.
+- **Verification**: `bun --bun x tsc --noEmit` exits 0; `subagentTimeoutPolicy`, `enhancedFeatures`, `cleanupSweep`, `subagent*`, `team*` suites green (79 tests). Tray manifests (`Cargo.toml`, `tauri.conf.json`, `Cargo.lock`) are realigned to `1.16.5`, so `releaseManifestParity`, `windowsStandaloneInstaller`, and `unifiedReleaseContract` pass again. Full unit run: 1,154 files / 9,117 tests pass; the only failures are the two dist-artifact gates (`mcpNamedLauncherBundle`, `mcpReloadableOwner`) that demand a fresh `bun run build`, which was intentionally not run while another agent shares this worktree and an active CLI session owns `dist/`.
+
+### Team Coordination Layer hardening
+- **Task scope is enforced, not advisory**: a worker's effective write scope is the spawn `fileScope` intersected with the claimed task's `fileScope`, and the tool executor blocks edits outside it (`teamFileScope.ts`, `subagentTools.ts`). Before, scope was only checked between parallel claims.
+- **Attempt accounting and recovery**: tasks track `attempts`, `maxAttempts`, `lastError`. A failed run under the ceiling requeues as `pending` with the reason and partial evidence; at the ceiling it parks as `blocked` for the lead and cannot be reclaimed. The salvaged timeout report becomes task evidence instead of being lost.
+- **Acceptance gate**: a task with acceptance criteria settles to `review`; only the lead accepts it as `done`, recording `verifiedBy`/`verifiedAt`. A worker can no longer close its own audited work.
+- **Dependency graph**: a new task batch that introduces a cycle is rejected and rolled back; finishing a dependency automatically unblocks parked dependents.
+- **Liveness and housekeeping**: `last_lead_seen_at` heartbeat via lead board actions, stale-board sweep (closed when the lead vanished and no worker is alive), closed-board retention pruning, and stalled-task reporting in `team_status`.
+- **Push inbox**: unread board messages are injected into a running worker (`teamInboxPump.ts`) instead of waiting for it to call `team_inbox`; the cursor advances after injection.
+- **Concurrency cap** on active claims, `team_status` `timeline` detail, and MCP parity (`superagent_team_goal_amend` with `expectedRevision`, `superagent_team_leave`, both dangerous).
+- **Structure**: board policy operations moved to `teamStoreOps.ts` (one-way dependency on the store).
+- **Verification**: `bun --bun x tsc --noEmit` exits 0; team/subagent-team/MCP-team suites 141/141.
+
 ## [1.16.4] - 2026-12-06
 ### Subagent budget salvage, read-continuation guidance, and read-budget discipline
 - **Subagent timeout keeps the work**: a worker that hits its wait budget is still hard-aborted, but the parent now receives the partial report salvaged from the child history plus a concrete recovery step (retry budget, narrower `fileScope`, per-file read ranges). Previously the parent only saw `Subagent timed out after Nms` and every finding was lost.

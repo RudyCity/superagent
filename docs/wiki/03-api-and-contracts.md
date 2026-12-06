@@ -78,7 +78,7 @@ The single execution mode runs the primary agent with `superagentToolset`. Beyon
 
 | Tool Name | Parameters | Description |
 |---|---|---|
-| `invoke_subagent` | `{ typeName: string, role: string, prompt: string, wait?: boolean, mode?: 'inline' \| 'background', timeoutMs?: number, inheritContext?: boolean, fileScope?: string[], toolset?: string, enableWriteTools?: boolean }` | Spawns an ephemeral subagent instance; with `wait: true` or `mode: 'inline'` it returns the subagent's final report. |
+| `invoke_subagent` | `{ typeName: string, role: string, prompt: string, wait?: boolean, mode?: 'inline' \| 'background', timeoutMs?: number, inheritContext?: boolean, fileScope?: string[], toolset?: string, enableWriteTools?: boolean }` | Spawns an ephemeral subagent instance; with `wait: true` or `mode: 'inline'` it returns the subagent's final report. `timeoutMs` is opt-in only: when omitted the worker runs until it reports, with no implicit ceiling. |
 | `define_subagent` | `{ name: string, description: string, systemPrompt: string, toolset?: string, baseType?: string, enableWriteTools?: boolean }` | Defines a reusable subagent type with its own prompt and toolset category. |
 | `send_message` | `{ recipientId: string, message: string, wait?: boolean }` | Sends a follow-up instruction to an active subagent and optionally waits for its report. |
 | `manage_subagents` | `{ action: 'list' \| 'status' \| 'logs' \| 'report' \| 'violations' \| 'kill' \| 'kill_all', conversationIds?: string[] }` | Lists subagent types and instances, reads status/logs/reports, or terminates subagents. |

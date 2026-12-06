@@ -87,10 +87,10 @@ graph TD
 ## 🔄 Real-time Codebase Sync Status
 
 <!-- RECENT_SYNC_LOG_START -->
-### 🕒 Last Sync Event: 2026-12-05 11:41:18 UTC (Multi-Workspace: superagent, t-line)
+### 🕒 Last Sync Event: 2026-12-06 01:33:58 UTC (Multi-Workspace: superagent, t-line)
 | Modified Source File | Impacted Wiki Section | Change Trigger |
 |:---|:---|:---|
-| `src/core/agent/HistoryCompactor.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/mcp/mcpOAuthAccessSetupPage.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
-| `src/core/mcp/mcpOAuthPageAssets.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
+| `package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |
+| `desktop-tauri/backend/package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |
+| `desktop-tauri/src-tauri/Cargo.toml` | [01-architecture-overview.md](./01-architecture-overview.md) | Module manifest or dependency graph modified |
 <!-- RECENT_SYNC_LOG_END -->

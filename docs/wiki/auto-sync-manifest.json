@@ -37,7 +37,7 @@
       "updatedAt": "2026-08-15T02:09:42.094Z"
     }
   },
-  "lastSync": "2026-12-05T11:41:18.827Z",
+  "lastSync": "2026-12-06T01:33:58.215Z",
   "workspaces": [
     {
       "name": "superagent",
@@ -49,41 +49,31 @@
     }
   ],
   "lastModifiedFiles": [
+    "[superagent] CHANGELOG.md",
     "[superagent] docs/wiki/03-api-and-contracts.md",
-    "[superagent] docs/wiki/04-features-and-workflows.md",
-    "[superagent] src/app.tsx",
-    "[superagent] src/components/status-bar.tsx",
-    "[superagent] src/core/agent/HistoryCompactor.ts",
-    "[superagent] src/core/commands/configCommands.ts",
-    "[superagent] src/core/commands/coreCommands.ts",
-    "[superagent] src/core/commands/memorySweepCliHandler.ts",
-    "[superagent] src/core/context/ContextManager.ts",
-    "[superagent] src/core/context/strategies/PinningStrategy.ts",
-    "[superagent] src/core/context/strategies/SummarizationStrategy.ts",
-    "[superagent] src/core/context/strategies/summarizeChunked.ts",
-    "[superagent] src/core/conversation.ts",
-    "[superagent] src/core/daemon/daemonScheduler.ts",
-    "[superagent] src/core/mcp/mcpOAuthAccessSetupPage.ts",
-    "[superagent] src/core/mcp/mcpOAuthPageAssets.ts",
-    "[superagent] src/core/rmemorySetup.ts",
+    "[superagent] package.json",
     "[superagent] src/core/rmemoryUtil.ts",
-    "[superagent] src/core/storage/historyDb.ts",
-    "[superagent] src/utils/dashboardSuggestions.ts",
-    "[superagent] tests/autoCheckpoint.test.ts",
-    "[superagent] tests/conversation.test.ts",
-    "[superagent] tests/status-bar-footer.test.ts",
-    "[superagent] src/core/commands/contextCommand.ts",
-    "[superagent] tests/contextCommand.test.ts"
+    "[superagent] src/core/team/teamStore.ts",
+    "[superagent] src/core/team/teamTypes.ts",
+    "[superagent] src/core/tools/rmemoryTools.ts",
+    "[superagent] src/core/tools/subagentTools.ts",
+    "[superagent] tests/enhancedFeatures.test.ts",
+    "[superagent] tests/rmemoryUtil.test.ts",
+    "[superagent] tests/memoryQualityCommands.test.ts",
+    "[superagent] tests/subagentTimeoutPolicy.test.ts",
+    "[t-line] desktop-tauri/backend/package.json",
+    "[t-line] desktop-tauri/src-tauri/Cargo.toml",
+    "[t-line] desktop-tauri/src-tauri/src/backend_process.rs"
   ],
   "impactSummary": {
-    "architecture": false,
+    "architecture": true,
     "domainData": false,
-    "apiContracts": true,
-    "features": true,
+    "apiContracts": false,
+    "features": false,
     "devops": false,
     "onboarding": false,
     "skillsCatalog": false,
-    "moduleGraph": false,
+    "moduleGraph": true,
     "index": true
   }
 }
