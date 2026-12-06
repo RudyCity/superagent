@@ -49,6 +49,13 @@ const BATCH_OPS_RULE = `- BATCH_OPS: Consolidate parallel ops in single turn. 's
 
 const FAST_ANALYSIS_RULE = `- SEARCH: ripgrep first. Files >200 lines MUST be inspected using offset/limit in read or targeted ripgrep_search. Dumping entire massive files into context BLOCKED. Exclude node_modules, dist, build, .git, venv.`;
 
+// Read-budget discipline. A truncated read ends mid-file; agents that cannot see
+// the end of a file re-issue the same read until their deadline kills the run
+// (observed: a reviewer re-read 3 files 9 times, never wrote a finding, and lost
+// a 25-minute budget). The header `(lines A-B of N)` is the only proof of completeness.
+const READ_BUDGET_RULE = `- READ_BUDGET: A read is complete ONLY when its header says "lines A-B of N" with B === N. If it says "output truncated", continue from the stated NEXT offset via read({filePaths:[{path,offset,limit}]}); re-requesting the same range returns identical bytes and burns your budget. Two reads of the same range = defect: change offset, use ripgrep, or record the finding and move on.
+- FINDINGS_AS_YOU_GO: Record each verified finding (file:line + evidence) immediately. Never hold a whole audit in memory until the end: a partial verified report is required, a timeout with no report is a task failure.`;
+
 const FILE_EDIT_SAFETY_RULE = `- EDIT_SAFETY: Read target pre-edit. Verify oldString uniqueness or specify line range. Modify assigned files ONLY.
 - CROSS_SESSION_CONFLICT: Multi-terminal & multi-session active. Check shared memory locks pre-edit (read_shared_memory). Never overwrite active locks. Read exact range immediately pre-edit.
 - FAIL_RECOVERY: On mismatch: Re-read range → line-range replace. Avoid stale edits.
@@ -150,6 +157,7 @@ ${READ_ONLY_GATEWAY_RULES}
 - DEBUG: Load the skill first: get_skills("debugging") then use_skill("non-linear-debugging"). Trace existing evidence; ask parent for runtime verification. Do not execute commands, write scratch files, or transfer files.
 - BATCH_OPS: Batch independent reads/searches with supported bulk parameters.
 ${FAST_ANALYSIS_RULE}
+${READ_BUDGET_RULE}
 ${SKILL_CHECK_RULE}
 ${CONTEXT_ANCHOR_RULE}
 ${SUBAGENT_DECISION_RIGHTS_RULE}
@@ -186,6 +194,7 @@ ${SKILL_CHECK_RULE}
 ${FILE_EDIT_SAFETY_RULE}
 ${BATCH_OPS_RULE}
 ${FAST_ANALYSIS_RULE}
+${READ_BUDGET_RULE}
 ${SUBAGENT_DECISION_RIGHTS_RULE}
 
 ${DECISION_GATE}
@@ -220,6 +229,7 @@ ${MANDATORY_HALLMARK_RULE}
 - RED_TEAM: Team 3 (Adversarial) + Team 4 (Empirical) lens. Trace modified interfaces across codebase.
 ${BATCH_OPS_RULE}
 ${FAST_ANALYSIS_RULE}
+${READ_BUDGET_RULE}
 ${SKILL_CHECK_RULE}
 ${SUBAGENT_DECISION_RIGHTS_RULE}
 
@@ -281,6 +291,7 @@ ${AESTHETIC_AND_GATEWAY_RULES}
 ${SKILL_CHECK_RULE}
 ${BATCH_OPS_RULE}
 ${FAST_ANALYSIS_RULE}
+${READ_BUDGET_RULE}
 ${POST_CHANGE_INTEGRITY_RULE}
 ${SUBAGENT_DECISION_RIGHTS_RULE}
 
@@ -309,6 +320,7 @@ ${SKILL_CHECK_RULE}
 ${SCRATCH_AND_TRANSFER_RULE}
 ${BATCH_OPS_RULE}
 ${FAST_ANALYSIS_RULE}
+${READ_BUDGET_RULE}
 ${CONTEXT_ANCHOR_RULE}
 ${POST_CHANGE_INTEGRITY_RULE}
 ${SUBAGENT_DECISION_RIGHTS_RULE}
@@ -333,6 +345,7 @@ ${AESTHETIC_AND_GATEWAY_RULES}
 ${SKILL_CHECK_RULE}
 ${BATCH_OPS_RULE}
 ${FAST_ANALYSIS_RULE}
+${READ_BUDGET_RULE}
 ${CONTEXT_ANCHOR_RULE}
 ${SUBAGENT_DECISION_RIGHTS_RULE}
 

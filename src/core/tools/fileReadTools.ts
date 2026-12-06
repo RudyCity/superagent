@@ -15,6 +15,7 @@ import { workspaceChainManager } from "../workspace/WorkspaceChainManager.js";
 import { setIntentSoftLock } from "../storage/sharedMemory.js";
 import { readFilesInProcessPool } from "../agent/ProcessPool.js";
 import { normalizeBatchArg, extractFilePath } from "../permissions.js";
+import { formatReadTruncationNotice } from "./readTruncation.js";
 
 export const readTool: Tool = {
   name: "read",
@@ -176,6 +177,15 @@ export const readTool: Tool = {
       const startLine = offset;
       const endLine = Math.min(offset + limit - 1, lines.length);
       let result = `--- File: ${filePath} (lines ${startLine}-${endLine} of ${lines.length}) ---\n${output}`;
+      if (endLine < lines.length) {
+        result += `\n${formatReadTruncationNotice({
+          displayPath: filePath,
+          shownLines: sliced.length,
+          totalLines: lines.length,
+          nextOffset: endLine + 1,
+          limit,
+        })}`;
+      }
       return result;
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);

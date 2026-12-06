@@ -21,6 +21,7 @@ import { isDestructiveCommand } from "../requestClassifier.js";
 import { persistSubagentTranscript } from "../../utils/subagentTranscriptFile.js";
 import { startTeamHeartbeat, stopTeamHeartbeat } from "../team/teamHeartbeat.js";
 import { settleTeamTask } from "../team/teamSettlement.js";
+import { buildDeadlineNudge, buildSubagentTimeoutMessage, SUBAGENT_DEADLINE_NUDGE_RATIO } from "./subagentBudget.js";
 
 /** Directory where subagent JSON reports are persisted. */
 const SUBAGENT_REPORTS_DIR = path.join(os.homedir(), ".superagent-r", "subagents");
@@ -813,11 +814,31 @@ export const invokeSubagentTool: Tool = {
 
     const timeoutMs = resolveSubagentTimeoutMs(args.timeoutMs);
     if (wait) {
+      const waitTimeoutMs = timeoutMs ?? SUBAGENT_WAIT_DEFAULT_TIMEOUT_MS;
+      let waitTimedOut = false;
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearDeadlineNudge = () => {
+        if (deadlineTimer !== undefined) {
+          clearTimeout(deadlineTimer);
+          deadlineTimer = undefined;
+        }
+      };
+      // Warn the worker before the hard abort so it can still emit a partial
+      // report instead of losing every finding it collected.
+      deadlineTimer = setTimeout(() => {
+        const nudge = buildDeadlineNudge({ typeName, role, budgetMs: waitTimeoutMs });
+        try {
+          agentInstance.getHistory().addMessage({ role: "system", content: nudge, timestamp: Date.now() });
+        } catch {}
+        appendCapped(logs, `│   [DEADLINE] ${nudge.split("\n")[0]}\n`);
+        appendMasterLog(`[WARN] Subagent "${typeName}" [ID: ${subagentId}] budget nudge sent at ${Math.round(SUBAGENT_DEADLINE_NUDGE_RATIO * 100)}% of ${waitTimeoutMs}ms.`);
+      }, Math.max(1, Math.floor(waitTimeoutMs * SUBAGENT_DEADLINE_NUDGE_RATIO)));
+      deadlineTimer.unref?.();
       try {
-        const waitTimeoutMs = timeoutMs ?? SUBAGENT_WAIT_DEFAULT_TIMEOUT_MS;
         {
           const timeoutPromise = new Promise<never>((_, reject) => {
             const timer = setTimeout(() => {
+              waitTimedOut = true;
               (agentInstance as any).abortController?.abort();
               reject(new Error(`Subagent timed out after ${waitTimeoutMs}ms`));
             }, waitTimeoutMs);
@@ -828,6 +849,7 @@ export const invokeSubagentTool: Tool = {
             timeoutPromise
           ]);
         }
+        clearDeadlineNudge();
         if (instance.cancelledAt) {
           // A human cancelled this worker; the board claim is already released
           // and the status is `terminated`, so this is not a completed run.
@@ -848,29 +870,42 @@ export const invokeSubagentTool: Tool = {
         appendMasterLog(`[INFO] Subagent "${typeName}" [ID: ${subagentId}] reported outcome: ${outcome}.`);
         return `Subagent "${typeName}" (Role: ${role}) reported outcome: ${outcome}. Report:\n\n${instance.result || "(no report)"}`;
       } catch (err: any) {
+        clearDeadlineNudge();
         if (instance.cancelledAt) {
           return `Subagent "${typeName}" (Role: ${role}) was cancelled.`;
         }
         closeThinkingNode();
-        logs.push(`[ERROR] Subagent failed: ${err.message}\n`);
+        const partialReport = extractSubagentReport(agentInstance, subagentId);
+        if (partialReport) instance.result = partialReport;
+        const failureMessage = waitTimedOut
+          ? buildSubagentTimeoutMessage({
+              typeName,
+              role,
+              subagentId,
+              budgetMs: waitTimeoutMs,
+              partialReport,
+              retryTimeoutMs: resolveSubagentTimeoutMs(waitTimeoutMs * 2),
+            })
+          : err.message;
+        logs.push(`[ERROR] Subagent failed: ${failureMessage}\n`);
         logs.push(`└──────────────────────────────────────────────\n`);
         instance.status = "error";
         instance.completedAt = Date.now();
         persistSubagentTranscript(instance);
         finishTeamMembership(instance.result, "failed");
-        instance.result = extractSubagentReport(agentInstance, subagentId) || instance.result;
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
         notifySubagentsChanged();
         appendMasterLog(`[ERROR] Subagent "${typeName}" [ID: ${subagentId}] failed: ${err.message}`);
         if (instance.agent) {
-          instance.agent.writeToLogFile("SUBAGENT_FAILED", err.message);
+          instance.agent.writeToLogFile("SUBAGENT_FAILED", failureMessage);
         }
         instance.agent = undefined;
-        return `Subagent failed: ${err.message}`;
+        return `Subagent failed: ${failureMessage}`;
       }
     } else {
       let settled = false;
       let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 
       const clearTimer = () => {
         if (timeoutTimer !== undefined) {
@@ -885,6 +920,10 @@ export const invokeSubagentTool: Tool = {
         // `terminated` status and the board release it performed.
         if (instance.cancelledAt) return;
         settled = true;
+        if (deadlineTimer !== undefined) {
+          clearTimeout(deadlineTimer);
+          deadlineTimer = undefined;
+        }
         clearTimer();
         closeThinkingNode();
         logs.push(`└──────────────────────────────────────────────\n`);
@@ -917,14 +956,19 @@ export const invokeSubagentTool: Tool = {
         if (instance.cancelledAt) return;
         settled = true;
         clearTimer();
+        if (deadlineTimer !== undefined) {
+          clearTimeout(deadlineTimer);
+          deadlineTimer = undefined;
+        }
         closeThinkingNode();
         logs.push(`[ERROR] Subagent failed: ${message}\n`);
         logs.push(`└──────────────────────────────────────────────\n`);
         instance.status = "error";
         instance.completedAt = Date.now();
+        const partialReport = extractSubagentReport(agentInstance, subagentId);
+        if (partialReport) instance.result = partialReport;
         persistSubagentTranscript(instance);
         finishTeamMembership(instance.result, "failed");
-        instance.result = extractSubagentReport(agentInstance, subagentId) || instance.result;
         runSubagentPromptOptimization(typeName, baseSystemPrompt, prompt, agentInstance).catch(() => {});
         notifySubagentsChanged();
         appendMasterLog(`[ERROR] Subagent "${typeName}" [ID: ${subagentId}] failed: ${message}`);
@@ -947,9 +991,27 @@ export const invokeSubagentTool: Tool = {
 
       if (timeoutMs !== undefined) {
         const limit = timeoutMs;
+        // Warn the worker before the hard abort so it can still emit a partial
+        // report instead of losing every finding it collected.
+        deadlineTimer = setTimeout(() => {
+          const nudge = buildDeadlineNudge({ typeName, role, budgetMs: limit });
+          try {
+            agentInstance.getHistory().addMessage({ role: "system", content: nudge, timestamp: Date.now() });
+          } catch {}
+          appendCapped(logs, `│   [DEADLINE] ${nudge.split("\n")[0]}\n`);
+          appendMasterLog(`[WARN] Subagent "${typeName}" [ID: ${subagentId}] budget nudge sent at ${Math.round(SUBAGENT_DEADLINE_NUDGE_RATIO * 100)}% of ${limit}ms.`);
+        }, Math.max(1, Math.floor(limit * SUBAGENT_DEADLINE_NUDGE_RATIO)));
+        deadlineTimer.unref?.();
         timeoutTimer = setTimeout(() => {
           try { (agentInstance as any).abortController?.abort(); } catch {}
-          finalizeError(`Subagent timed out after ${limit}ms`);
+          finalizeError(buildSubagentTimeoutMessage({
+            typeName,
+            role,
+            subagentId,
+            budgetMs: limit,
+            partialReport: extractSubagentReport(agentInstance, subagentId),
+            retryTimeoutMs: resolveSubagentTimeoutMs(limit * 2),
+          }));
         }, timeoutMs);
         timeoutTimer.unref?.();
       }

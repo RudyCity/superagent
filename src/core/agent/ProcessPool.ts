@@ -76,7 +76,7 @@ process.stdin.on("end", async () => {
         let result = "--- File: " + job.displayPath + " (lines " + offset + "-" + endLine + " of " + lines.length + ") ---\n" + body;
         if (lines.length > offset - 1 + limit) {
           const remaining = lines.length - (offset - 1 + limit);
-          result += "\n... (output truncated, showing " + limit + " of " + lines.length + " lines. There are " + remaining + " more lines)";
+          result += "\n... (output truncated: showing " + sliced.length + " of " + lines.length + " lines, " + remaining + " more. NEXT: read({ filePaths: [{ path: " + JSON.stringify(job.displayPath) + ", offset: " + (endLine + 1) + ", limit: " + Math.max(1, sliced.length) + " }] }) - do NOT re-request the same range.)";
         }
         out.push(result);
       } catch (err) {

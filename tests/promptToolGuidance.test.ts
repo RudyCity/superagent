@@ -106,4 +106,16 @@ describe("prompt and command guidance", () => {
     expect(base).toContain("DO NOT re-run blindly");
     expect(base).toContain("PIPE_AND_DAEMON_SAFETY");
   });
+
+  it("enforces subagent read-budget discipline and bans repeat reads of one range", () => {
+    const prompts = fs.readFileSync(path.resolve(process.cwd(), "src/core/prompts.ts"), "utf-8");
+
+    expect(prompts).toContain("READ_BUDGET: A read is complete ONLY when its header says");
+    expect(prompts).toContain("NEXT offset");
+    expect(prompts).toContain("re-requesting the same range returns identical bytes");
+    expect(prompts).toContain("FINDINGS_AS_YOU_GO");
+    // The rule must be wired into every subagent prompt body, not merely defined.
+    const wired = prompts.match(/\$\{READ_BUDGET_RULE\}/g) || [];
+    expect(wired.length).toBeGreaterThanOrEqual(6);
+  });
 });
