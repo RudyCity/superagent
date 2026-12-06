@@ -137,11 +137,11 @@ describe("chrome sidepanel integration contract", () => {
     expect(css).toContain(".tool-section-label");
   });
 
-  it("keeps the Chrome panel prompt narrating before tool batches", () => {
+  it("keeps the Chrome panel narration optional and bounded", () => {
     expect(CHROME_EXTENSION_SYSTEM_PROMPT.trimStart().startsWith("# EXECUTION CONTRACT")).toBe(true);
-    expect(CHROME_EXTENSION_SYSTEM_PROMPT).toContain("NARRATION");
-    expect(CHROME_EXTENSION_SYSTEM_PROMPT).toContain("Never open a turn with a bare tool call");
-    expect(CHROME_EXTENSION_SYSTEM_PROMPT).toContain("NARRATE THEN ACT");
+    expect(CHROME_EXTENSION_SYSTEM_PROMPT).toContain("NARRATION: A short progress line is allowed, not required");
+    expect(CHROME_EXTENSION_SYSTEM_PROMPT).toContain("ACT (NARRATE ONLY WHEN USEFUL)");
+    expect(CHROME_EXTENSION_SYSTEM_PROMPT).not.toContain("Never open a turn with a bare tool call");
     // The Chrome prompt stays isolated from the retired remote bridge.
     expect(CHROME_EXTENSION_SYSTEM_PROMPT).not.toContain("9223");
     // Whitespace-only stream chunks never leave an empty block above tools.

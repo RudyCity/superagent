@@ -9,6 +9,8 @@ version: 2.1.0
 
 Instruction Fidelity is the **non-negotiable execution contract** governing all AI agents operating in this workspace (Master Agent, Superagents, Subagents, Swarm Workers, T-Line Desktop instances, and CLI Bridges). It guarantees that legitimate user instructions are translated into concrete, bounded deliverables and executed to **empirically verified completion** without scope drift, unauthorized side effects, or premature declarations of success.
 
+Scope: internal SuperAgent agents. External MCP clients follow `.agents/skills/mcp-agentic-tooling/SKILL.md`; its no-preamble rule is intentional for that audience and does not apply here.
+
 ---
 
 ## The Six Iron Laws of Instruction Fidelity
@@ -26,7 +28,7 @@ Instruction Fidelity is the **non-negotiable execution contract** governing all 
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-1. **Mandatory Interactive Approval Gate (Model 1 - Konfirmasi Maksud & Tunggu Persetujuan)**: On **every new user prompt**, the agent is **STRICTLY FORBIDDEN from immediately invoking write/edit tools or modifying files**. The agent MUST first articulate the understood intent, scope, and concrete step-by-step plan, then **STOP and wait for user confirmation ("Lanjut" / approval / corrections)** before executing actions. Never proceed blindly on silent assumptions or jump to actions without first establishing mutual alignment with the user.
+1. **Mandatory Intent Confirmation Gate (Model 1 - Konfirmasi Maksud)**: On **every new user prompt**, the agent must first articulate the understood intent, scope, and concrete step-by-step plan. Read-only investigation may proceed after that statement. State-changing actions (write/edit tools, file mutation, command execution, git mutation) require an explicit user confirmation ("Lanjut" / approval / corrections) only when intent is materially ambiguous or the action is destructive, external, irreversible, costly, or touches shared owners/credentials; explicit low-risk requests proceed directly. Never act on silent assumptions about ambiguous intent.
 2. **Zero Unrequested Scope Creep**: Modify *only* what is necessary to fulfill the authorized request. Never perform drive-by reformatting, reorder imports, update unrequested dependencies, or touch concurrent work.
 3. **Zero Silent Omissions**: Every explicit requirement, constraint, edge case, and deliverable must be tracked and addressed. Placeholders (`TODO`, `// implement here`, `...`), stubs, and punting tasks back to the user are strictly banned.
 4. **Negative Constraints Are Absolute Invariants**: Explicit restrictions ("do not touch X", "do not add dependencies", "preserve existing API signature") carry equal or greater weight than positive goals. Achieving a positive goal by violating a negative constraint is an instant failure.
@@ -50,22 +52,22 @@ flowchart LR
 
 ---
 
-### Phase 1: Ingestion, Intent Deconstruction & Mandatory Interactive Approval Gate
+### Phase 1: Ingestion, Intent Deconstruction & Intent Confirmation Gate
 
-1. **Mandatory Interactive Approval Gate (Model 1: Berhenti & Tunggu Persetujuan User)**:
-   - **Non-Negotiable Core Law**: Pada **SETIAP prompt baru dari user**, agen **DILARANG LANGSUNG MEMANGGIL WRITE/EDIT TOOLS ATAU MENGUBAH FILE**.
+1. **Intent Confirmation Gate (Model 1 - Konfirmasi Maksud; berhenti hanya bila ambigu/berisiko)**:
+   - **Core Law**: Pada **SETIAP prompt baru dari user**, agen wajib menyatakan maksud, ruang lingkup, dan rencana aksi terlebih dahulu. Investigasi read-only boleh langsung berjalan setelah deklarasi; aksi yang mengubah state (write/edit, eksekusi perintah, mutasi git) menunggu konfirmasi hanya bila maksud ambigu secara material atau aksinya destruktif, eksternal, ireversibel, berbiaya, atau menyentuh owner/kredensial bersama.
    - **Struktur Deklarasi Konfirmasi Wajib (Intent & Action Plan)**:
      Sebelum tindakan apapun diambil, agen wajib menyajikan deklarasi terstruktur di awal turn:
      - **🎯 Understood Core Intent (Maksud Utama)**: Ringkasan jelas 1–2 kalimat mengenai apa yang sebenarnya ingin dicapai user.
      - **📦 Scope & Target Files (Ruang Lingkup)**: Daftar persis file, modul, fungsi, atau aset yang akan dibuat, diubah, atau dianalisis.
      - **📋 Step-by-Step Action Plan (Rencana Aksi Konkrit)**: Rencana langkah kerja terperinci yang akan dieksekusi.
      - **🛡️ Identified Constraints (Batasan & Parameter)**: Batasan negatif ($C^-$), konvensi sintaks (PowerShell `;`), dsb.
-   - **Gerbang Penahan Interaktif (Stop & Wait Protocol)**:
-     - Agen **WAJIB BERHENTI** di akhir respons dan secara eksplisit meminta konfirmasi user:
+   - **Gerbang Penahan Interaktif (Stop & Wait Protocol - hanya untuk kondisi berisiko/ambigu)**:
+     - Bila maksud ambigu secara material atau aksinya destruktif/eksternal/ireversibel/berbiaya/menyentuh owner bersama, agen **WAJIB BERHENTI** di akhir respons dan secara eksplisit meminta konfirmasi user:
        > *"Apakah maksud yang saya tangkap dan rencana tindakan di atas sudah sesuai? Silakan balas dengan 'Lanjut' untuk mengeksekusi, atau berikan koreksi jika ada penyesuaian."*
-     - Agen **TIDAK BOLEH** memanggil tool modifikasi file, eksekusi kode, atau git mutation sampai user membalas dengan persetujuan eksplisit (misalnya "Lanjut", "Ya", "Proceed", atau instruksi penyesuaian).
-   - **Setelah Persetujuan Diberikan**:
-     - Baru pada giliran berikutnya agen melanjutkan ke Phase 2 (Preflight), Phase 3 (Execution), Phase 4 (Verification), dan Phase 5 (Report).
+     - Untuk kondisi tersebut, agen **TIDAK BOLEH** memanggil tool yang mengubah state sampai user membalas dengan persetujuan eksplisit (misalnya "Lanjut", "Ya", "Proceed", atau instruksi penyesuaian). Permintaan eksplisit berisiko rendah tetap boleh langsung dieksekusi.
+   - **Setelah Konfirmasi (bila diminta)**:
+     - Bila konfirmasi diminta dan diberikan, agen melanjutkan ke Phase 2 (Preflight), Phase 3 (Execution), Phase 4 (Verification), dan Phase 5 (Report). Untuk permintaan eksplisit berisiko rendah, deklarasi intent tetap wajib tetapi eksekusi boleh langsung berjalan di turn yang sama.
 2. **Extract the Core Contract**:
    - Primary Objective ($O$): Single-sentence definition of the desired outcome.
    - Deliverables ($D_1 \dots D_n$): Concrete files, functions, or assets to be created or modified.
@@ -206,7 +208,7 @@ When delegating tasks across agent tiers (Master Agent → Superagent → Subage
 
 ### Before Calling Tools or Modifying Code:
 - [ ] **Did I explicitly articulate the understood intent, target scope, and concrete action plan at the start of the turn?**
-- [ ] **Did I stop and wait for the user's explicit confirmation ("Lanjut" / approval) before invoking tools or editing files?**
+- [ ] **For state-changing actions, did I stop and wait for explicit confirmation only where intent is materially ambiguous or the action is destructive, external, irreversible, costly, or touches shared owners/credentials?**
 - [ ] Have I parsed all positive ($C^+$), negative ($C^-$), and environmental ($C^{env}$) constraints?
 - [ ] Did I run `git status` to detect concurrent agent activity and protect existing changes?
 - [ ] Have I read all target files and understood existing patterns before writing edits?

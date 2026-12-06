@@ -10,6 +10,8 @@ mode: all
 
 # MCP Agentic Tooling & Execution for ChatGPT and Claude
 
+Scope: external MCP clients (ChatGPT, Claude Desktop/Code) connected to Superagent. Internal SuperAgent agents follow the runtime EXECUTION CONTRACT (`src/core/promptRules.ts`) plus `.agents/skills/instruction-fidelity/SKILL.md`; the no-preamble rule below is intentionally stricter and does not bind them.
+
 ## Overview
 
 When external Large Language Models such as ChatGPT (GPT-4o, o1, o3-mini) or Claude (Claude 3.5 Sonnet, Claude 3.7 Sonnet) interact with a workspace through the Model Context Protocol (MCP), they frequently default to passive conversational chatbot behavior. Instead of utilizing their connected tools, they tend to:
