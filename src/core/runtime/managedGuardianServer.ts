@@ -108,6 +108,11 @@ export async function startManagedGuardianControlServer(options: {
         return;
       }
     }
+    // The 2500ms budget guards reading the request body only. Verification below
+    // shells out to netstat (and a PowerShell fallback) which can take seconds on
+    // Windows; leaving the idle timer armed destroys the socket mid-handler and
+    // the caller sees a closed connection instead of the real verdict.
+    req.setTimeout(0);
     let request: any = null;
     try {
       request = JSON.parse(raw);

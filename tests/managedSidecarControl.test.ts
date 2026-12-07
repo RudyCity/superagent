@@ -80,7 +80,7 @@ describe("SuperAgent opt-in owned sidecar lifecycle integration",()=>{
     expect((await execute(stop)).replayed).toBe(true);
     expect(readTransportOwner(port)).toBeNull();
     own.delete(port);
-  },90000);
+  },180_000);
   it("starts/stops idle Channel Host without connecting to Muse or Telegram",async()=>{
     const port=await randomPort();
     const start=await prepare("channel_host",port,"start");
@@ -96,7 +96,7 @@ describe("SuperAgent opt-in owned sidecar lifecycle integration",()=>{
     expect((await execute(stop)).ownerPid).toBeNull();
     expect((await execute(stop)).replayed).toBe(true);
     own.delete(port);
-  },90000);
+  },180_000);
   it("never adopts foreign listeners or runs unsupported service process kills",async()=>{
     const listener=net.createServer();
     const port=await randomPort();

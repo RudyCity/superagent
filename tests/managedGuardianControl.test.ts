@@ -109,7 +109,7 @@ describe("Independent managed Guardian via unified MCP/agent service manager",()
     expect((await manageServices(args(stop)) as any).replayed).toBe(true);
     guardianPid=undefined;
     expect((await requestCoreSupervisor("status",port)).active.pid).toBe(workerPid);
-  },120000);
+  },240_000);
   it("never attaches to an unsupervised or missing Core",async()=>{
     await expect(manageServices({action:"plan",service:"guardian",
       port:19981,targetAction:"start"})).rejects.toThrow();

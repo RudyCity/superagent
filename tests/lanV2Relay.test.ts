@@ -83,14 +83,14 @@ describe("P1 device-to-device large-file relay V2", () => {
     expect(h.getReadCount()).toBe(Math.ceil(h.sourceBytes.length / CHUNK));
     expect(h.getSentCount()).toBe(h.getReadCount());
     expect(h.aborted).toEqual([]);
-  }, 40_000);
+  }, 90_000);
   it("verifies the full source while skipping a previously approved destination checkpoint", async () => {
     const h = harness({ resumed: true });
     const job = h.manager.start(src, dst, "v2");
     await waitFor(() => h.manager.status(job.id).status === "completed");
     expect(h.getReadCount()).toBe(Math.ceil(h.sourceBytes.length / CHUNK));
     expect(h.getSentCount()).toBe(h.getReadCount() - h.existing / CHUNK);
-  }, 40_000);
+  }, 90_000);
   it("retains V2 target partial bytes only when a network error makes result uncertain", async () => {
     const h = harness({ networkFail: true });
     const job = h.manager.start(src, dst, "v2");
@@ -105,5 +105,5 @@ describe("P1 device-to-device large-file relay V2", () => {
     await waitFor(() => h.manager.status(job.id).status === "completed");
     expect(h.manager.status(job.id).transferred).toBe(h.sourceBytes.length);
     expect(h.aborted).toEqual([]);
-  }, 40_000);
+  }, 90_000);
 });

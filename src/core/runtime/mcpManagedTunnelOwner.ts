@@ -267,7 +267,13 @@ function requestOwner(
       path: `/_internal/owner/${operation}`,
       method: operation === "status" ? "GET" : "POST",
       timeout: operation === "reload" || operation === "configure" ? 60_000 : operation === "bootstrap/rotate" ? 7_000 : 1800,
+      // Never reuse a pooled keep-alive socket. A restarted owner listens on the
+      // same port with a new process, so a cached socket from the previous owner
+      // is already dead and surfaces as a transport error that callers would
+      // otherwise misreport as an authentication failure.
+      agent: false,
       headers: {
+        Connection: "close",
         Authorization: "Bearer " + lease.nonce,
         Accept: "application/json",
         Host: `127.0.0.1:${lease.port}`,

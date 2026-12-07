@@ -44,12 +44,24 @@ async function requestManagedGuardianStop(port:number,pid:number,instanceId:stri
   const owner=readManagedGuardianOwner(port),current=await inspectManagedGuardian(port);
   if(!owner||!current.verified||owner.pid!==pid||owner.instanceId!==instanceId)
     throw new Error("GUARDIAN_OWNER_CHANGED");
-  const reply=await fetch("http://127.0.0.1:"+owner.controlPort+"/guardian/control",{
-    method:"POST",headers:{"Authorization":"Bearer "+owner.token,
-      "Content-Type":"application/json"},
-    body:JSON.stringify({action:"stop",instanceId:owner.instanceId}),
-    signal:AbortSignal.timeout(3000),
-  });
+  let reply:Response;
+  try{
+    reply=await fetch("http://127.0.0.1:"+owner.controlPort+"/guardian/control",{
+      method:"POST",headers:{"Authorization":"Bearer "+owner.token,
+        "Content-Type":"application/json"},
+      body:JSON.stringify({action:"stop",instanceId:owner.instanceId}),
+      // The stop handler verifies listener ownership before replying, and on
+      // Windows that means netstat (4s) plus a PowerShell fallback (4s) plus a
+      // supervisor status probe. A 3s budget loses that race on a healthy
+      // Guardian, so allow the server's own worst-case bound.
+      signal:AbortSignal.timeout(20_000),
+    });
+  }catch(error){
+    // Never leak a bare DOMException TimeoutError: callers must be able to tell a
+    // slow-but-alive Guardian from a refused stop.
+    const timedOut=error instanceof Error&&error.name==="TimeoutError";
+    throw new Error(timedOut?"GUARDIAN_STOP_TIMEOUT":"GUARDIAN_STOP_UNREACHABLE");
+  }
   if(!reply.ok||!(await reply.json() as any).ok)
     throw new Error("GUARDIAN_STOP_REFUSED");
 }
@@ -217,7 +229,11 @@ export async function recycleCoreSupervisorThroughManagedGuardian(port:number){
     method:"POST",
     headers:{"Authorization":"Bearer "+owner.token,"Content-Type":"application/json"},
     body:JSON.stringify({action:"recycle_core_owner",instanceId:owner.instanceId}),
-    signal:AbortSignal.timeout(5000),
+    // The server acknowledges only after it has quiesced the worker and called
+    // the delegate bridge, which itself may take up to 5000ms. A matching 5000ms
+    // client budget loses that race and surfaces a bare TimeoutError, so allow
+    // the server's own bound plus handover overhead before giving up.
+    signal:AbortSignal.timeout(20_000),
   });
   const body=await response.json().catch(()=>null) as any;
   if(response.status!==202||body?.ok!==true||body?.recycling!==true)

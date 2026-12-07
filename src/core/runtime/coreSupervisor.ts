@@ -158,7 +158,13 @@ export async function requestCoreSupervisor(
       host: "127.0.0.1", port: info.controlPort, method: action === "status" ? "GET" : "POST",
       path: "/" + action,
       timeout: timeoutMs,
+      // Control-plane calls must never reuse a pooled keep-alive socket. A
+      // recycled supervisor listens on the same port with a new process, so a
+      // cached socket from the previous owner is already dead and surfaces as
+      // ECONNRESET instead of a real status response.
+      agent: false,
       headers: {
+        Connection: "close",
         Authorization: "Bearer " + info.controlToken,
         ...(action !== "status" && options.operationId
           ? { "x-superagent-operation-id": validateCoreOperationId(options.operationId) } : {}),
@@ -177,8 +183,24 @@ export async function requestCoreSupervisor(
         } catch (error) { reject(error); }
       });
     });
-    req.once("timeout", () => req.destroy(new Error("Core control request timed out")));
-    req.once("error", () => reject(new Error("Supervisor is unreachable or stale on port " + port + "; no processes were stopped")));
+    // Preserve the real transport cause. A timeout must never be reported as an
+    // unreachable/stale supervisor: req.destroy() emits "error", so without this
+    // flag every slow-but-alive supervisor looks like a dead one.
+    let timedOut = false;
+    req.once("timeout", () => {
+      timedOut = true;
+      req.destroy(new Error("Core control request timed out"));
+    });
+    req.once("error", (error: NodeJS.ErrnoException) => {
+      if (timedOut) {
+        reject(new Error("Core control request timed out after " + timeoutMs +
+          "ms on port " + port + "; no processes were stopped"));
+        return;
+      }
+      const cause = error?.code || error?.message || "transport error";
+      reject(new Error("Supervisor is unreachable or stale on port " + port +
+        "; no processes were stopped (" + cause + ")"));
+    });
     req.end();
   });
 }
