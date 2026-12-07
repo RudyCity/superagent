@@ -1,3 +1,8 @@
+## [1.23.0] - 2026-12-08
+### Machine-readable catalog signing
+- **`--json` for signing pipelines**: `/plugin catalog keygen ... --json` and `/plugin catalog sign ... --json` emit exactly one JSON line (`ok`, `keyId`, `algorithm`, `privateKeyPath`/`publicKeyPem`, `trusted`, `signature`, `signatureStatus`) and a JSON `{ ok: false, error }` on failure, so CI can sign and verify an index without scraping prose. The private key is never included in any output.
+- **Verification**: `bun --bun x tsc --noEmit` exits 0; `tests/plugins/catalogKeygen.test.ts` 7/7; `releaseManifestParity` 3/3 at `1.23.0`; build `1.23.0` exits 0.
+
 ## [1.22.0] - 2026-12-07
 ### Signed catalog indexes, cached sources, and desktop plugin panels
 - **Signed static catalog**: an index may carry an ed25519 `signature` over the exact index bytes. Trusted keys and policy live in `plugins.catalog.trustedKeys` / `signaturePolicy` (`if-signed` default, `require`, `off`); signed-but-invalid, unknown-key and unsigned-under-require sources contribute no entries and one structured issue. New CLI: `/plugin catalog verify [source]`, `/plugin catalog trust <keyId> <pem>`, `/plugin catalog untrust <keyId>`; keys are normalized SPKI PEM and never stored outside the config root.
