@@ -25,6 +25,27 @@ describe("agent approval gate scope", () => {
     expect(skill).toContain("berhenti hanya bila ambigu/berisiko");
     expect(skill).not.toContain("STRICTLY FORBIDDEN from immediately invoking");
     expect(skill).not.toContain("DILARANG LANGSUNG MEMANGGIL WRITE/EDIT TOOLS");
+
+    const refsDir = path.join(repoRoot, ".agents", "skills", "instruction-fidelity", "references");
+    for (const file of fs.readdirSync(refsDir)) {
+      if (!file.endsWith(".md")) continue;
+      const refBody = fs.readFileSync(path.join(refsDir, file), "utf8");
+      expect(refBody, file).not.toContain("strictly prohibited from immediately executing tools");
+      expect(refBody, file).not.toContain("STRICTLY FORBIDDEN from immediately invoking");
+      expect(refBody, file).not.toContain("DILARANG LANGSUNG MEMANGGIL WRITE/EDIT TOOLS");
+    }
+  });
+
+  it("enforces bukti sc, anti-loop circuit breaker, and Option C next steps in instruction-fidelity", () => {
+    const skill = read(".agents/skills/instruction-fidelity/SKILL.md");
+    expect(skill).toContain("Bukti SC Bila Perlu");
+    expect(skill).toContain("Circuit Breaker Anti-Loop");
+    expect(skill).toContain("Compact Decision Table");
+
+    const evals = JSON.parse(read(".agents/skills/instruction-fidelity/evals/evals.json"));
+    expect(evals.skill_name).toBe("instruction-fidelity");
+    expect(Array.isArray(evals.evals)).toBe(true);
+    expect(evals.evals.length).toBeGreaterThanOrEqual(4);
   });
 
   it("does not reintroduce a blanket stop rule in any workspace skill", () => {

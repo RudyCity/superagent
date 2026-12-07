@@ -77,19 +77,21 @@ flowchart TD
     B --> C["Step 2: Intent Classification"]
     C --> D["Step 3: Constraint Extraction Matrix"]
     D --> E["Step 4: Blast Radius Assessment"]
-    E --> F{"Blast Radius High or Ambiguous?"}
-    F -- Yes --> G["Interactive Confirmation Gate (Ask User)"]
+    E --> F{"Ambiguous or Risky?"}
+    F -- Yes --> G["Stop & Wait for Confirmation ('Lanjut')"]
     F -- No --> H["Populate Task Execution Ledger & Execute"]
 ```
 
-### Step 1: Mandatory Interactive Approval Gate (Model 1: Konfirmasi Maksud & Tunggu Persetujuan)
+### Step 1: Scoped Intent Confirmation Gate (Model 1: Konfirmasi Maksud)
 
-On **EVERY** new prompt received from the user, the agent is strictly prohibited from immediately executing tools, making changes, or modifying files. The agent must execute the Model 1 interactive gate:
+On **EVERY** new prompt received from the user, the agent must first articulate the understood intent, scope, and concrete action plan before changing state:
 1. **Articulate Understood Goal**: Provide a clear, direct 1–2 sentence summary of what the user wants to achieve.
 2. **Define Perceived Scope**: Outline the exact files, modules, components, or tasks that need to be touched.
 3. **Present Concrete Action Plan**: Enumerate the specific, step-by-step tasks to be executed.
-4. **Mandatory Interactive Stop**: Stop the turn immediately and request explicit user confirmation: *"Apakah maksud yang saya tangkap dan rencana tindakan di atas sudah sesuai? Silakan balas dengan 'Lanjut' untuk mengeksekusi."*
-5. **Wait for Approval**: Proceed to preflight and tool execution ONLY after the user explicitly replies with approval (e.g. "Lanjut", "Ok", "Proceed").
+4. **Scoped Stop vs. Direct Execution**:
+   - **Proceed Directly**: Read-only investigation and explicit, low-risk requests proceed immediately after presenting the intent/scope/plan declaration.
+   - **Stop & Wait**: If intent is materially ambiguous OR the action is destructive, external, irreversible, costly, or touches shared owners/credentials, stop immediately and request explicit confirmation: *"Apakah maksud yang saya tangkap dan rencana tindakan di atas sudah sesuai? Silakan balas dengan 'Lanjut' untuk mengeksekusi."*
+5. **Wait for Approval (When Gated)**: When stopped at the gate, proceed to state-changing execution ONLY after the user explicitly replies with approval (e.g. "Lanjut", "Ok", "Proceed") or clarifies the ambiguity.
 
 ### Step 2: Intent Classification
 

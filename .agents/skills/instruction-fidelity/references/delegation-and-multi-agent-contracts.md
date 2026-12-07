@@ -59,6 +59,7 @@ Whenever invoking a child agent, background worker, or external CLI tool, the de
   2. Exact list of modified files.
   3. Raw terminal command execution output demonstrating passing verification.
   4. Concise summary of key changes.
+  5. Verified post-edit screenshot path(s) (or explicit omission reason) whenever visual/UI/browser verification applies (`bila perlu`).
 ```
 
 ---
@@ -108,10 +109,11 @@ flowchart TD
     H --> I["Accept & Proceed"]
 ```
 
-### Step 1: Raw Output Inspection
+### Step 1: Raw Output & Visual Proof Inspection
 - Inspect the actual command output provided by the delegate.
 - Verify the test command executed matched the assigned suite.
 - Verify that 0 tests failed and the exit code was 0.
+- For UI, browser, or rendered-artifact delegations, inspect the delegate's returned post-edit screenshot(s) (or omission disclosure) before reporting or embedding them at the end of the turn.
 
 ### Step 2: Git Diff Boundary Check
 - Run `git status` or inspect the delegate's diff.

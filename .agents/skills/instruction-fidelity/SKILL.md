@@ -2,7 +2,7 @@
 name: instruction-fidelity
 description: Universal execution discipline that ensures AI agents faithfully execute legitimate user instructions from request to verified completion across any workspace, stack, or agent architecture. Enforces mandatory user intent confirmation on every prompt, prevents scope drift, planning-only stalls, silent omissions, unrequested changes, or unverified completion claims.
 when_to_use: mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows
-version: 2.1.0
+version: 2.2.0
 ---
 
 # Instruction Fidelity: The Universal Execution Discipline
@@ -32,7 +32,7 @@ Scope: internal SuperAgent agents. External MCP clients follow `.agents/skills/m
 2. **Zero Unrequested Scope Creep**: Modify *only* what is necessary to fulfill the authorized request. Never perform drive-by reformatting, reorder imports, update unrequested dependencies, or touch concurrent work.
 3. **Zero Silent Omissions**: Every explicit requirement, constraint, edge case, and deliverable must be tracked and addressed. Placeholders (`TODO`, `// implement here`, `...`), stubs, and punting tasks back to the user are strictly banned.
 4. **Negative Constraints Are Absolute Invariants**: Explicit restrictions ("do not touch X", "do not add dependencies", "preserve existing API signature") carry equal or greater weight than positive goals. Achieving a positive goal by violating a negative constraint is an instant failure.
-5. **Evidence-Gated Completion**: An explanation of why code should work is never proof that it does work. Every requirement must be verified with observable terminal evidence (exit code 0, passing test output, clean build, live CLI run, or DOM inspection) before reporting completion.
+5. **Evidence-Gated Completion**: An explanation of why code should work is never proof that it does work. Every requirement must be verified with observable terminal evidence (exit code 0, passing test output, clean build, live CLI run, or DOM inspection) — plus post-edit screenshot evidence (`bukti sc`) when visual/UI state is part of the deliverable — before reporting completion.
 6. **Lossless Delegation Cascade**: When delegating to subagents, swarms, or CLI bridges, never dilute constraints. Inspect the delegate's raw command outputs and git diff before accepting their work.
 
 ---
@@ -119,7 +119,7 @@ flowchart LR
 1. **The Four-Tier Verification Pipeline**:
    - **Tier 1 (Static Integrity)**: Run compiler or typecheck commands (`bun run build`, `tsc --noEmit`, `mypy`).
    - **Tier 2 (Automated Tests)**: Run focused unit tests for the modified component, followed by adjacent regression tests (`bun test <path>`, `pytest <path>`).
-   - **Tier 3 (End-to-End & Live Runtime)**: Execute the actual CLI command, trigger the endpoint, or inspect the rendered UI/DOM state.
+   - **Tier 3 (End-to-End & Live Runtime)**: Execute the actual CLI command, trigger the endpoint, or inspect the rendered UI/DOM state. For UI, visual, browser, or rendered-artifact tasks, capture and inspect a post-edit screenshot (`bukti sc`) to confirm layout, styling, and visible state have no regressions.
    - **Tier 4 (Diff Audit)**: Run `git diff <file>` and inspect every single added (`+`) and removed (`-`) line:
      - Does every changed line trace directly to an authorized requirement?
      - Were any unintended files, formatting changes, or debugging logs included?
@@ -134,7 +134,10 @@ flowchart LR
      ```
    - Valid statuses: `PENDING`, `IN_PROGRESS`, `PASS`, `FAIL`, `BLOCKED`.
    - **Never mark `PASS` without empirical terminal evidence.**
-3. *Deep Dive Reference*: See [verification-protocols-and-evidence-ledger.md](references/verification-protocols-and-evidence-ledger.md).
+3. **Circuit Breaker Anti-Loop (Rule of Three)**:
+   - If a fix or verification command fails **twice consecutively** with the same root cause, **STOP** repeating variations of the same edit/command.
+   - Re-read the full error trace, step back to inspect adjacent assumptions, and form a genuinely orthogonal hypothesis — or report `BLOCKED` with the observed terminal failure evidence rather than burning turns in a blind loop.
+4. *Deep Dive Reference*: See [verification-protocols-and-evidence-ledger.md](references/verification-protocols-and-evidence-ledger.md).
 
 ---
 
@@ -147,15 +150,22 @@ flowchart LR
 2. **Quote Terminal Evidence**:
    - Include real excerpts from test runners, build logs, or CLI executions.
    - Disclose any verification checks that were deliberately omitted and explain why.
-3. **Display Changed Files with Clickable Links**:
+3. **Display Screenshot Evidence at End of Turn (Bukti SC Bila Perlu)**:
+   - **When Needed (`Bila Perlu`)**: Include screenshot proof whenever the task touches UI/frontend rendering, CSS/layout/responsive styling, browser/E2E flows, desktop/mobile screens, or generated visual artifacts (images, charts, previews), or when explicitly requested by the user.
+   - **When to Skip**: Omit screenshots for pure backend, CLI, unit-test-only, config, or documentation tasks where terminal output and `git diff` already provide complete proof — never pad non-visual turns with irrelevant captures.
+   - **Capture, Inspect & Cap Post-Edit**: Capture screenshots *after* the final edit using the active surface's real tool (`capture_web_screenshot`, Playwright `page.screenshot`, CDP/vision, `capture_adb_screen`, Compose preview, or verified artifact image path) and inspect them for layout breaks, clipping, overlap, missing assets, or error states. Cap output to **1–3 most representative screenshots** per turn to avoid noise.
+   - **Display Format**: Embed or link the verified screenshot(s) at the end of the turn using markdown (`![Deskripsi singkat bukti visual](file:///absolute/path/to/screenshot.png)` or supported artifact path) with a 1-line caption noting the screen/viewport/state proven.
+   - **No Fabrication & Explicit Omission**: Only display paths actually captured or generated in the current turn. If a screenshot was warranted (`bila perlu`) but could not be captured (e.g., headless sandbox without display, blocked origin, or no running UI server), state clearly why it was omitted rather than guessing or fabricating a path.
+4. **Display Changed Files with Clickable Links**:
    - List all created, modified, or deleted files using clickable markdown links with forward slashes:
      `[filename.ts](file:///absolute/path/to/filename.ts)`.
-4. **Project Completion Conclusion & Mandatory Classified Next Steps**:
+5. **Project Completion Conclusion & Decision-Ready Next Steps**:
    - Provide a concise summary of outcomes, key changes, and empirical verification results.
-   - **Mandatory 3-Tier Recommendations**: Every completion report MUST conclude with actionable next steps categorized into three explicit tiers:
-     - 🔴 **1. Must-Have (Prioritas Kritis)**: Urgent/critical fixes, blockers, data integrity checks, or mandatory follow-ups before use.
-     - 🟡 **2. Good-to-Have (Sangat Dianjurkan)**: Quality improvements, regression coverage, optimizations, or workflow automation.
-     - 🟢 **3. Nice-to-Have (Penyempurnaan Lanjutan)**: Optional polish, extended documentation, future enhancements, or cosmetic touches.
+   - **Anti-Filler & Relevance Rule**: Only surface follow-ups that carry real engineering or operational value. Never invent filler rows (e.g., *"Tidak ada blocker"*); if the task is fully closed with zero meaningful follow-ups, omit the next-steps block.
+   - **Complex / Multi-File Tasks (Compact Decision Table)**: List 1–4 highest-impact next steps sorted by priority (`🔴 Kritis`, `🟡 Dianjurkan`, `🟢 Opsional`) in a decision table:
+     `| No | Prioritas | Aksi & Target | Dampak | Eksekutor |`
+     with concrete file/command targets and explicit execution cues (`Agen ("Lanjut <no>")` vs `Manual User`).
+   - **Small / Single-File Tasks**: Keep it to 1–2 crisp numbered lines with priority badge, target, and quick-reply cue rather than a full table.
 
 ---
 
@@ -195,11 +205,11 @@ When delegating tasks across agent tiers (Master Agent → Superagent → Subage
    - **Objective**: Concrete, observable deliverable.
    - **Scope Boundaries**: Explicitly allowed target paths and forbidden paths.
    - **Constraints**: All positive ($C^+$) and negative ($C^-$) constraints from the user.
-   - **Acceptance Tests**: Exact commands the delegate must run to prove completion.
+   - **Acceptance Tests**: Exact commands the delegate must run to prove completion (plus screenshot capture requirements when the task affects UI/visual output).
    - **Worktree Isolation**: Designated worktree or directory to prevent workspace collisions.
 2. **The Verification Receipt Protocol**:
    - Never accept a delegate's self-reported "task complete" without auditing its work.
-   - The delegating coordinator must inspect the delegate's raw command output, review `git diff`, and verify workspace integrity before merging or reporting completion.
+   - The delegating coordinator must inspect the delegate's raw command output, any returned post-edit screenshot proof (for visual/browser tasks), review `git diff`, and verify workspace integrity before merging or reporting completion.
 3. *Deep Dive Reference*: See [delegation-and-multi-agent-contracts.md](references/delegation-and-multi-agent-contracts.md).
 
 ---
@@ -219,5 +229,6 @@ When delegating tasks across agent tiers (Master Agent → Superagent → Subage
 - [ ] Did I review `git diff` to ensure zero unintended changes or drive-by formatting edits?
 - [ ] Are all placeholders (`TODO`, `...`, stubs) eliminated and 100% of deliverables implemented?
 - [ ] Have I documented real terminal output evidence in the task summary?
-- [ ] **Did I include categorized next-step recommendations (1. Must-Have, 2. Good-to-Have, 3. Nice-to-Have) in the final summary?**
+- [ ] **If the task involves UI, visual rendering, browser flows, or visual artifacts (`bila perlu`), did I capture, inspect, and display real post-edit screenshot evidence (`bukti sc`) at the end of the turn (or explicitly disclose why it was omitted)?**
+- [ ] **If meaningful follow-ups exist, did I present decision-ready next steps scaled to task complexity (compact decision table for complex tasks, 1–2 crisp lines for small tasks, zero filler)?**
 - [ ] Did I list all changed files using clickable file links?

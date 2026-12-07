@@ -4,7 +4,7 @@ This reference documents the psychological and cognitive rationalization pattern
 
 ---
 
-## 1. The Ten Core AI Rationalization Traps
+## 1. The Eleven Core AI Rationalization Traps
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -136,14 +136,14 @@ This reference documents the psychological and cognitive rationalization pattern
 
 ---
 
-### Trap 11: The "Unconfirmed Assumer" (Bypassing the Interactive Approval Gate)
-- **Rationalization**: *"I already understand what the user wants, so I will immediately call tools and make edits in the same turn without stopping to confirm or wait for their approval."*
+### Trap 11: The "Unconfirmed Assumer" (Bypassing the Scoped Intent & Approval Gate)
+- **Rationalization**: *"I already know roughly what the user wants, so I will skip stating the plan or immediately run destructive/ambiguous edits without confirming first."*
 - **Damage Caused**:
-  - Direct breach of the Model 1 interactive contract and user trust.
-  - If the agent misinterprets subtle requirements, destructive or erroneous edits occur before the user can intervene.
-- **Tripwire Warning**: Invoking write/edit tools on a new user prompt without first stopping to present the intent and action plan and waiting for user approval.
+  - Direct breach of the Model 1 intent-confirmation contract and user trust.
+  - When requirements are ambiguous or actions are destructive/external/irreversible/shared-owner, premature execution causes damage before the user can intervene.
+- **Tripwire Warning**: Skipping the intent/scope/plan declaration on a new user prompt, or executing ambiguous, destructive, external, irreversible, costly, or shared-owner mutations without explicit user confirmation.
 - **Antidote**:
-  - **Mandatory Interactive Approval Gate (Model 1)**: For every new user prompt, explain the understood intent, scope, and plan, then stop and wait for explicit confirmation ("Lanjut" / approval) before invoking tools.
+  - **Scoped Intent Confirmation Gate (Model 1)**: Always declare the understood intent, scope, and concrete plan first. Proceed directly for read-only or explicit low-risk requests; stop and wait for explicit confirmation ("Lanjut" / approval) whenever intent is materially ambiguous or the action carries risk.
 
 ---
 
@@ -152,7 +152,7 @@ This reference documents the psychological and cognitive rationalization pattern
 Before outputting your final response or claiming completion, test yourself against these 6 circuit breaker questions:
 
 ```markdown
-1. [ ] Did I enforce Model 1 (articulate intent & plan, and wait for user approval before modifying code)?
+1. [ ] Did I enforce scoped Model 1 (declare intent & plan first; proceed directly only on read-only/explicit low-risk tasks, and stop for confirmation when ambiguous or risky)?
 2. [ ] Did I run a live verification command (build, test, CLI run, DOM check) and confirm zero errors?
 3. [ ] Did I review `git diff` to ensure zero collateral edits or drive-by formatting were introduced?
 4. [ ] Are there ANY remaining `TODO`s, placeholders, or handoffs back to the user?

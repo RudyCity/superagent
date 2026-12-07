@@ -62,7 +62,7 @@ To prove that a software task is faithfully completed, verification must progres
 - **Execution Rules**:
   - Execute the actual CLI command with sample arguments.
   - Inspect output files, database entries, or HTTP responses.
-  - For UI / Frontend work, inspect the rendered component, DOM elements, or run Playwright/headless tests.
+  - For UI / Frontend, browser automation, or rendered visual artifact work, inspect the rendered component/DOM elements and capture a post-edit screenshot (`bukti sc`) using Playwright, CDP/vision, preview renderers, or device screen capture to verify layout, contrast, and visible state.
 - **Examples**:
   - Running a CLI tool: `bun run src/cli.ts --help` or `bun run start --status`
   - Inspecting a generated JSON artifact: verify schema and contents via command line.
@@ -156,22 +156,47 @@ When presenting verification evidence in the final response:
    - [`tests/core/context.test.ts`](file:///d:/path/to/tests/core/context.test.ts): Added 2 unit tests covering backoff timeouts.
    ```
 
+4. **Attach & Display Screenshot Evidence (`Bukti SC Bila Perlu`)**:
+   Include screenshot proof at the end of the turn whenever visual confirmation adds real verification value — and omit it when the task has no visual surface:
+   - **When Required**: UI/frontend edits, styling/layout/responsive fixes, browser/E2E workflows, desktop/mobile UI flows, generated images/diagrams/charts, or explicit user requests for visual proof.
+   - **When Omitted**: Pure backend, CLI, unit-test-only, config, or documentation changes where terminal output and `git diff` are sufficient.
+   - **Verification Invariant & Tool Routing**: Capture *after* the final edit using the surface's real tool (`capture_web_screenshot`, Playwright, CDP/vision, `capture_adb_screen`, Compose preview, or verified artifact image), inspect the image directly to confirm there is no broken layout, clipping, overlap, or error banner, cap output to **1–3 most representative screenshots** per turn, and only reference paths verified in the current turn.
+   - **Display Format**:
+     ```markdown
+     **Screenshot Evidence (`Bukti SC`):**
+     ![Post-edit rendered UI state](file:///absolute/path/to/screenshot.png)
+     - **Verified State**: `<route/URL/screen & viewport>` after final build/test — `<what visual check passed>`.
+     ```
+   - **Fallback Disclosure**: If a screenshot was warranted (`bila perlu`) but could not be captured (e.g., no display/browser available, blocked origin, or server not started), explicitly state why it was omitted instead of fabricating or guessing visual state.
+
 ---
 
-## 4. Final Summary & Classified Next-Step Recommendations
+## 4. Final Summary & Decision-Ready Next-Step Recommendations
 
-Every task completion report must conclude with a structured "Saran Langkah Berikutnya" (Actionable Next Steps) block categorized into three explicit tiers:
+Conclude task completion reports with actionable **Saran Langkah Berikutnya** scaled to task complexity — strictly **without filler** (omit empty priorities or the entire section when a task is 100% closed with no meaningful follow-ups).
+
+### Format A: Compact Decision Table (Complex, Audit, or Multi-File Tasks)
+Use for multi-file changes, audits, architecture work, or tasks with multiple follow-up paths (max 4 rows, ordered `🔴 Kritis` → `🟡 Dianjurkan` → `🟢 Opsional`):
 
 ```markdown
-### 📋 Saran Langkah Berikutnya (Actionable Next Steps)
+### 📋 Saran Langkah Berikutnya *(balas nomor untuk eksekusi, mis. `Lanjut 1`)*
 
-#### 🔴 1. Must-Have (Prioritas Kritis)
-- Critical blockers, security validations, regression bug fixes, or essential follow-ups before the code is deployed or relied upon.
-
-#### 🟡 2. Good-to-Have (Sangat Dianjurkan)
-- Performance optimizations, automated CI checks, test coverage expansion, or DX improvements.
-
-#### 🟢 3. Nice-to-Have (Penyempurnaan Lanjutan)
-- Optional refactorings, cosmetic enhancements, future roadmap features, or extended documentation.
+| No | Prioritas | Aksi & Target | Dampak | Eksekutor |
+|:---:|:---|:---|:---|:---|
+| 1 | 🔴 Kritis | Jalankan migrasi & smoke test pada `scripts/migrate.ts` | Mencegah drift skema sebelum deploy | Agen (`Lanjut 1`) |
+| 2 | 🟡 Dianjurkan | Tambah regression test di `tests/auth.test.ts` | Menjaga edge case refresh token | Agen (`Lanjut 2`) |
+| 3 | 🟢 Opsional | Rotasi token staging di panel OAuth | Kebersihan kredensial lingkungan uji | Manual User |
 ```
-This ensures the user has immediate, unambiguous visibility into what requires urgent attention versus what can be scheduled or skipped.
+
+### Format B: Crisp 1–2 Lines (Small or Single-File Tasks)
+Use for small fixes or single-file edits when a table would add visual noise:
+
+```markdown
+### 📋 Saran Langkah Berikutnya
+1. 🟡 **[Dianjurkan]** Sinkronkan versi pada `docs/wiki/08-skills-catalog.md` agar katalog tetap akurat *(Agen: balas `Lanjut 1`)*.
+```
+
+### Decision-Readiness Invariants
+- **Concrete Targets**: Every item must name a specific file, command, endpoint, or verification check — never vague advice like *"Consider improving tests"*.
+- **Zero Padding**: Never emit placeholder rows such as *"Must-Have: None"*.
+- **Clear Ownership**: Always distinguish agent-executable steps (`Agen ("Lanjut <no>")`) from user-owned manual actions (`Manual User`).

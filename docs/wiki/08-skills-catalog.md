@@ -31,7 +31,7 @@ Auto-generated from `.agents/skills` — **do not edit by hand**. Regenerate wit
 
 | Metric | Value |
 |:---|:---|
-| Skills | 45 |
+| Skills | 44 |
 | Categories | 2 |
 | Files inside skill folders | 281 |
 | Automation scripts | 28 |
@@ -43,7 +43,7 @@ Auto-generated from `.agents/skills` — **do not edit by hand**. Regenerate wit
 
 | Category | Skills |
 |:---|:---|
-| General | 44 |
+| General | 43 |
 | MCP & Tooling | 1 |
 
 ## General
@@ -65,7 +65,7 @@ Auto-generated from `.agents/skills` — **do not edit by hand**. Regenerate wit
 | `frontend-design` | Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making choices that don't read as templated defaults. | — | — | 2 |
 | `git-advanced-workflows` | Master advanced Git workflows including rebasing, cherry-picking, bisect, worktrees, and reflog to maintain clean history and recover from any situation. Use when managing complex Git histories, collaborating on feature… | — | — | 2 |
 | `hallmark` | Anti-AI-slop design skill for greenfield pages, audits, redesigns, and design extraction from URLs or screenshots. Use when the user asks to build a new app or landing page, wants to redesign something, invokes Hallmark… | — | 1.1.0 | 106 |
-| `instruction-fidelity` | Universal execution discipline that ensures AI agents faithfully execute legitimate user instructions from request to verified completion across any workspace, stack, or agent architecture. Enforces mandatory user inten… | mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows | 2.1.0 | 5 |
+| `instruction-fidelity` | Universal execution discipline that ensures AI agents faithfully execute legitimate user instructions from request to verified completion across any workspace, stack, or agent architecture. Enforces mandatory user inten… | mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows | 2.2.0 | 6 |
 | `javascript-testing-patterns` | Implement comprehensive testing strategies using Jest, Vitest, and Testing Library for unit tests, integration tests, and end-to-end testing with mocking, fixtures, and test-driven development. Use when writing JavaScri… | — | — | 2 |
 | `karpathy-guidelines` | Behavioral rules to minimize common LLM coding pitfalls. Applies to all code creation, modification, review, and validation tasks. | — | — | 1 |
 | `llm-evaluation` | Implement comprehensive evaluation strategies for LLM applications using automated metrics, human feedback, and benchmarking. Use when testing LLM performance, measuring AI application quality, or establishing evaluatio… | — | — | 2 |
@@ -84,7 +84,7 @@ Auto-generated from `.agents/skills` — **do not edit by hand**. Regenerate wit
 | `single-agent-cognitive-scaleup` | This skill is triggered when the agent needs to perform deep reasoning, complex refactoring, system-wide bug investigation, multi-hypothesis evaluation, or high-throughput batch resolution (up to 100 problems per round)… | — | — | 1 |
 | `skill-creator` | Create new skills, modify and improve existing skills, and measure skill performance. Use when users want to create a skill from scratch, edit, or optimize an existing skill, run evals to test a skill, benchmark skill p… | — | — | 18 |
 | `superagent-cli` | Guide for AI agents to control, configure, and automate Superagent via non-interactive CLI commands (login, model presets, one-shot prompts, workspaces, and sessions). | when an AI agent (Claude Code, AGY, Codex, CI/CD, or automated script) needs to configure or invoke Superagent non-interactively via shell commands without ter… | 1.0.0 | 1 |
-| `superagent-mcp` | Guide for inspecting, reading, and managing Superagent instances, feature worktrees, live execution logs, and completion reports via Model Context Protocol (MCP). | when interacting with Superagent via MCP tools or resources to inspect running instances, view live logs, read arbitrary files in an instance worktree, or manage worktrees. | 1.1.0 | 1 |
+| `superagent-mcp` | Guide for inspecting, reading, and managing Superagent instances, feature worktrees, live execution logs, and completion reports via Model Context Protocol (MCP). | when interacting with Superagent via MCP tools or resources to inspect running instances, view live logs, read arbitrary files in an instance worktree, or mana… | 1.1.0 | 1 |
 | `systematic-debugging` | Four-phase debugging framework that ensures root cause investigation before attempting fixes. Never jump to solutions. | when encountering any bug, test failure, or unexpected behavior, before proposing fixes | 2.1.0 | 6 |
 | `tdd` | Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests. | — | — | 4 |
 | `testing-anti-patterns` | Never test mock behavior. Never add test-only methods to production classes. Understand dependencies before mocking. | when writing or changing tests, adding mocks, or tempted to add test-only methods to production code | 1.1.0 | 1 |
