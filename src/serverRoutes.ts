@@ -294,7 +294,7 @@ export async function handleServerRoute(
     createAgentForMode: (targetWorkspace: string, targetMode: "single", targetClientMode: any) => Promise<Agent>;
     broadcastEvent: (event: any) => void;
     sendJSON: (res: http.ServerResponse, status: number, data: any) => void;
-    readBody: (req: http.IncomingMessage) => Promise<string>;
+    readBody: (req: http.IncomingMessage, maxBytes?: number) => Promise<string>;
     executeBrowserControlOnClient: (action: string, target: string, value?: string, instanceId?: string) => Promise<string>;
     killVisionServerProcess: () => void;
   }
@@ -321,6 +321,201 @@ export async function handleServerRoute(
     executeBrowserControlOnClient,
     killVisionServerProcess
   } = ctx;
+
+  // ─── Plugin-contributed HTTP routes (reserved singular `/api/plugin/` prefix) ──
+  // Plugins can never claim a Core path: their routes are mounted under
+  // `/api/plugin/<pluginId>/<path>`, while the plural `/api/plugins` management
+  // endpoints stay owned by Core further down this routing table.
+  if (pathname === "/api/plugin" || pathname.startsWith("/api/plugin/")) {
+    const { pluginHttpRegistry, invokePluginHttpRoute } = await import("./core/plugins/httpRoutes.js");
+    const method = req.method || "GET";
+    const match = pluginHttpRegistry.match(method, pathname);
+    if (!match) {
+      sendJSON(res, 404, { success: false, error: `No plugin route for ${method} ${pathname}` });
+      return true;
+    }
+    const definition = match.definition;
+    const { verifyWebhookRequest, getWebhookSecret, checkWebhookRateLimit, WEBHOOK_SIGNATURE_HEADER, WEBHOOK_SECRET_HEADER } =
+      await import("./core/plugins/webhookAuth.js");
+    const { logWebhookRequest } = await import("./core/plugins/webhookAudit.js");
+    const maxBodyBytes = definition.maxBodyBytes || 5 * 1024 * 1024;
+    const audit = (status: number, outcome: "delivered" | "rejected" | "error", reason?: string) => {
+      if (definition.auth !== "public") return;
+      logWebhookRequest({
+        pluginId: definition.pluginId,
+        routeId: definition.id,
+        mode: definition.verify,
+        method,
+        remoteAddress: req.socket.remoteAddress,
+        status,
+        outcome,
+        bytes: Buffer.byteLength(rawBody),
+        reason,
+      });
+    };
+
+    let rawBody = "";
+    const rejectBodyTooLarge = () => {
+      audit(413, "rejected", "body_too_large");
+      sendJSON(res, 413, { success: false, error: "PLUGIN_WEBHOOK_BODY_TOO_LARGE", limit: maxBodyBytes });
+    };
+    const readRawBody = async (): Promise<boolean> => {
+      if (!(method === "POST" || method === "PUT" || method === "PATCH")) return true;
+      try {
+        // Hand the route's own cap to the reader so an oversized flood is
+        // refused while it is still streaming, not after buffering up to the
+        // global 32 MiB ceiling that other callers share.
+        rawBody = await readBody(req, maxBodyBytes);
+      } catch (error) {
+        if (error instanceof Error && /too large/i.test(error.message)) {
+          rejectBodyTooLarge();
+          return false;
+        }
+        sendJSON(res, 400, { success: false, error: "Unreadable request body" });
+        return false;
+      }
+      // Defense in depth: the reader caps bytes on the wire, this caps the
+      // decoded body (invalid UTF-8 can grow when replacement-decoded).
+      if (Buffer.byteLength(rawBody) > maxBodyBytes) {
+        rejectBodyTooLarge();
+        return false;
+      }
+      return true;
+    };
+
+    if (definition.auth === "operator") {
+      // Reuse the same Core operator credential check as every other `/api/*`
+      // route; the outer bearer gate may already have run, so this rejects
+      // callers that reached dispatch without the operator credential.
+      const { isRequestAuthorized } = await import("./core/utils/serverSecurity.js");
+      if (!isRequestAuthorized(req, parsedUrl)) {
+        sendJSON(res, 401, { success: false, error: "Unauthorized" });
+        return true;
+      }
+      if (!(await readRawBody())) return true;
+    } else if (definition.auth === "public") {
+      // Rate limit first: an unauthenticated flood must never reach the body
+      // reader, the audit log or the reply path.
+      if (!checkWebhookRateLimit(definition.pluginId, req.socket.remoteAddress)) {
+        sendJSON(res, 429, { success: false, error: "PLUGIN_WEBHOOK_RATE_LIMITED" });
+        return true;
+      }
+      // Public contributions are POST webhooks only and never expose data.
+      if (method !== "POST") {
+        audit(403, "rejected", "post_only");
+        sendJSON(res, 403, { success: false, error: "PLUGIN_PUBLIC_ROUTE_POST_ONLY" });
+        return true;
+      }
+      // A browser page must never reach a local webhook via DNS rebinding.
+      if (req.headers.origin || req.headers.referer) {
+        audit(403, "rejected", "browser_origin");
+        sendJSON(res, 403, { success: false, error: "PLUGIN_PUBLIC_ROUTE_BROWSER_ORIGIN" });
+        return true;
+      }
+      if (!(await readRawBody())) return true;
+
+      if (definition.verify !== "plugin") {
+        // `verify:"plugin"` delegates signature checking to the handler; every
+        // other public route uses the SuperAgent webhook HMAC.
+        const hasCredential =
+          Boolean(req.headers[WEBHOOK_SIGNATURE_HEADER]) || Boolean(req.headers[WEBHOOK_SECRET_HEADER]);
+        let authorized = false;
+        let reason = getWebhookSecret(definition.pluginId) ? "missing_signature" : "no_secret";
+
+        if (hasCredential) {
+          const verdict = verifyWebhookRequest({
+            pluginId: definition.pluginId,
+            headers: req.headers,
+            rawBody,
+            remoteAddress: req.socket.remoteAddress,
+            skipRateLimit: true,
+          });
+          authorized = verdict.ok;
+          if (!verdict.ok) reason = verdict.reason;
+        }
+
+        if (!authorized) {
+          // An unsigned loopback call is an explicit per-route opt-in: any
+          // header-transparent TCP forward (ssh -R, socat) also appears local,
+          // so this shortcut cannot be assumed safe. Host must name the exact
+          // local port and no proxy header may be present.
+          if (definition.allowUnsignedLoopback) {
+            const privatePeer = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress || "");
+            const forwarded = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto",
+              "x-real-ip", "x-client-ip", "true-client-ip", "x-forwarded-port", "via", "proxy-connection",
+              "cdn-loop", "cf-connecting-ip", "cf-ray"].some(name => Object.hasOwn(req.headers, name));
+            let privateHost = false;
+            try {
+              const host = String(req.headers.host || "");
+              const parsedHost = new URL("http://" + host);
+              const localPort = (req.socket as any).localPort;
+              const hostPort = Number(parsedHost.port || ((req.socket as any).encrypted ? 443 : 80));
+              privateHost = parsedHost.host === host && !parsedHost.username &&
+                (parsedHost.hostname === "localhost" || parsedHost.hostname === "127.0.0.1" ||
+                 parsedHost.hostname === "[::1]") &&
+                (localPort === undefined || hostPort === localPort);
+            } catch {
+              // Reject malformed/DNS-rebinding host headers.
+            }
+            authorized = privatePeer && privateHost && !forwarded;
+            if (!authorized) reason = forwarded ? "loopback_required" : reason;
+          }
+        }
+
+        if (!authorized) {
+          audit(401, "rejected", reason);
+          sendJSON(res, 401, {
+            success: false,
+            error: "Invalid webhook authentication",
+            reason,
+          });
+          return true;
+        }
+      }
+    } else {
+      // Unknown auth mode: fail closed rather than serving it as public.
+      sendJSON(res, 403, { success: false, error: "PLUGIN_ROUTE_AUTH_INVALID" });
+      return true;
+    }
+
+    let body: unknown;
+    if (method === "POST" || method === "PUT" || method === "PATCH") {
+      try {
+        body = rawBody.trim() ? JSON.parse(rawBody) : {};
+      } catch {
+        // A plugin-verified webhook still gets the exact raw body; only our own
+        // JSON-shaped routes require a parsable payload.
+        if (definition.verify !== "plugin") {
+          audit(400, "rejected", "invalid_json");
+          sendJSON(res, 400, { success: false, error: "Invalid JSON body" });
+          return true;
+        }
+        body = null;
+      }
+    }
+
+    try {
+      const query: Record<string, string> = {};
+      parsedUrl.searchParams.forEach((value, key) => { query[key] = value; });
+      const result = await invokePluginHttpRoute(match, {
+        method,
+        query,
+        body,
+        rawBody,
+        headers: req.headers,
+      });
+      audit(result.status, result.status >= 400 ? "rejected" : "delivered");
+      sendJSON(res, result.status, result.body);
+    } catch (err: any) {
+      audit(502, "error", err?.message ? String(err.message) : "handler_failed");
+      sendJSON(res, 502, {
+        success: false,
+        plugin: definition.pluginId,
+        error: err?.message ? String(err.message) : "Plugin route failed",
+      });
+    }
+    return true;
+  }
 
   // Wire active session snapshots for Workspace Catalog and MCP discovery
   registerActiveSessionProvider(() => {
@@ -7216,6 +7411,23 @@ export async function handleServerRoute(
         return true;
       }
       sendJSON(res, 200, { success: true, ...tailPluginLog(rawId, lineCount) });
+    } catch (err: any) {
+      sendJSON(res, 500, { error: err.message });
+    }
+    return true;
+  }
+
+  // Declarative UI manifests contributed by plugins. Views are inert data the
+  // client renders without executing plugin code in the renderer.
+  if (pathname.startsWith("/api/plugins/") && pathname.endsWith("/ui") && req.method === "GET") {
+    try {
+      const rawId = decodeURIComponent(pathname.slice("/api/plugins/".length, -"/ui".length)).replace(/\/+$/, "");
+      if (!rawId) {
+        sendJSON(res, 400, { success: false, error: "Missing plugin id" });
+        return true;
+      }
+      const { pluginUiRegistry } = await import("./core/plugins/uiRegistry.js");
+      sendJSON(res, 200, { success: true, views: pluginUiRegistry.list(rawId) });
     } catch (err: any) {
       sendJSON(res, 500, { error: err.message });
     }

@@ -14,16 +14,18 @@
  */
 
 import fs from "fs";
-import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import type { Tool } from "../tools/types.js";
 import type { SlashCommand } from "../commands/types.js";
 import { registry } from "../commands/registry.js";
 import { loadModelConfig, mutateModelConfig } from "../config/jsonConfig.js";
+import { getRootConfigDir } from "../config/paths.js";
 import { resolveWindowsShell, formatCommandForPowerShell } from "../tools/helpers.js";
 import { executeHookCommand, appendQuotedArgs, type HookExecutionOptions } from "./runtime.js";
 import {
+  operatorTrustFindings,
+  provenanceFindings,
   resolveTrustLevel,
   validateTrustPolicy,
   summarizePermissions,
@@ -44,6 +46,11 @@ import {
   type PluginManifest,
 } from "./manifest.js";
 import { promptRegistry, type PromptWhen } from "./promptRegistry.js";
+import { callPluginHandler, disposePluginModules, formatHandlerResult } from "./inProcess.js";
+import { registerPluginExtensions, resetPluginExtensions } from "./extensions.js";
+import { pluginHttpRegistry } from "./httpRoutes.js";
+import { resolvePluginConfig } from "./pluginConfig.js";
+import type { PluginEnvelope } from "./sdk.js";
 
 export interface HookMetadata {
   name: string;
@@ -66,13 +73,17 @@ export interface PluginStatus {
   commandNames: string[];
   eventNames: string[];
   promptIds: string[];
+  providerIds: string[];
+  channelIds: string[];
+  httpIds: string[];
+  uiIds: string[];
   permissions: PermissionSummary;
 }
 
 interface DiscoveredPlugin {
   dir: string;
   dirName: string;
-  scope: "project" | "user";
+  scope: "project" | "user" | "bundled";
   legacyRoot: boolean;
   precedence: number;
 }
@@ -185,6 +196,16 @@ function hasManifest(dir: string): boolean {
   return MANIFEST_FILES.some((fileName) => fs.existsSync(path.join(dir, fileName)));
 }
 
+/**
+ * Bundled plugins live next to the compiled entrypoint. A source checkout must
+ * never treat its own `plugins/` folder as bundled: that folder is project data.
+ */
+function getBundledPluginRoot(): string | null {
+  const moduleUrl = import.meta.url;
+  if (!moduleUrl.includes("/dist/") && !moduleUrl.includes("\\dist\\")) return null;
+  return path.join(fileURLToPath(new URL("../../../", moduleUrl)), "plugins");
+}
+
 /** Roots scanned in precedence order (highest first). */
 export function getPluginRoots(): DiscoveredPlugin[] {
   const discovered: DiscoveredPlugin[] = [];
@@ -208,7 +229,26 @@ export function getPluginRoots(): DiscoveredPlugin[] {
     }
   }
 
-  const userRoot = path.join(os.homedir(), ".superagent-r", "plugins");
+  const bundledRoot = getBundledPluginRoot();
+  if (bundledRoot && fs.existsSync(bundledRoot) && path.resolve(bundledRoot) !== path.resolve(projectPath, "plugins")) {
+    for (const entry of safeReadDir(bundledRoot)) {
+      if (!entry.isDirectory()) continue;
+      if (SKIP_DIRECTORIES.has(entry.name) || entry.name.startsWith(".")) continue;
+      const dir = path.join(bundledRoot, entry.name);
+      if (!hasManifest(dir)) continue;
+      discovered.push({
+        dir,
+        dirName: entry.name,
+        scope: "bundled",
+        legacyRoot: false,
+        precedence: PLUGIN_PRECEDENCE.bundled,
+      });
+    }
+  }
+
+  // The user scope follows the active profile (SUPERAGENT_CONFIG_DIR), the same
+  // root install.ts and the lockfile use; a custom profile must see its plugins.
+  const userRoot = path.join(getRootConfigDir(), "plugins");
   if (fs.existsSync(userRoot)) {
     for (const entry of safeReadDir(userRoot)) {
       if (!entry.isDirectory()) continue;
@@ -260,8 +300,26 @@ function buildStdin(manifest: PluginManifest, contributionId: string, args: Reco
     contribution: { type: "tool", id: contributionId },
     args,
     context: { cwd },
-    config: manifest.config.defaults,
+    config: resolvePluginConfig(manifest),
   });
+}
+
+/** Envelope passed to in-process handlers; mirrors the subprocess contract. */
+function pluginEnvelope(
+  manifest: PluginManifest,
+  type: PluginEnvelope["contribution"]["type"],
+  id: string,
+  args: Record<string, unknown>,
+  cwd: string,
+): PluginEnvelope {
+  return {
+    api: 1,
+    plugin: manifest.id,
+    contribution: { type, id },
+    args,
+    context: { cwd, workspace: cwd },
+    config: resolvePluginConfig(manifest),
+  };
 }
 
 async function executeToolContribution(
@@ -271,6 +329,30 @@ async function executeToolContribution(
   signal?: AbortSignal,
 ): Promise<string> {
   const run = entry.run;
+  if (run.import) {
+    const startedAt = Date.now();
+    try {
+      const result = await callPluginHandler(
+        entry.manifest,
+        run.import,
+        pluginEnvelope(entry.manifest, "tool", entry.tool.name, args, cwd),
+      );
+      const output = formatHandlerResult(result).trim();
+      appendLog(
+        `[${new Date().toISOString()}] [TOOL: ${entry.tool.name}] [PLUGIN: ${entry.pluginId}] [STATUS: SUCCESS] [MODE: import] [DURATION: ${Date.now() - startedAt}ms]\n` +
+          `Stdout:\n${output || "(none)"}\n` +
+          "--------------------------------------------------------------------------------\n",
+      );
+      return output;
+    } catch (error: any) {
+      appendLog(
+        `[${new Date().toISOString()}] [TOOL: ${entry.tool.name}] [PLUGIN: ${entry.pluginId}] [STATUS: FAILED] [MODE: import] [DURATION: ${Date.now() - startedAt}ms]\n` +
+          `Error: ${error?.message || String(error)}\n` +
+          "--------------------------------------------------------------------------------\n",
+      );
+      throw new Error(`[Plugin Import Error] ${error?.message || String(error)}`);
+    }
+  }
   const execOptions: HookExecutionOptions | undefined = entry.manifest.legacy
     ? undefined
     : { restrictEnv: true, envAllowlist: entry.manifest.permissions.env.read };
@@ -319,6 +401,22 @@ export class PluginHost {
 
   /** Reload every contribution from disk. Safe to call repeatedly. */
   reload(): void {
+    // Plugin HTTP routes are published atomically. The whole pass — including
+    // `dispose()`'s reset — runs inside a registry transaction, so every route
+    // from the previous generation keeps matching while the new one is being
+    // discovered and registered (no webhook 404 window). A throw during the pass
+    // discards the staged generation and leaves the previous routes live.
+    pluginHttpRegistry.beginUpdate();
+    let committed = false;
+    try {
+      this.loadContributions();
+      committed = true;
+    } finally {
+      pluginHttpRegistry.endUpdate(committed);
+    }
+  }
+
+  private loadContributions(): void {
     this.dispose();
 
     const projectPath = process.cwd();
@@ -328,9 +426,46 @@ export class PluginHost {
     );
     const runningVersion = getRunningVersion();
 
+    const manifestCache = new Map<string, ReturnType<typeof readPluginManifest>>();
+    const readManifest = (plugin: DiscoveredPlugin) => {
+      const cached = manifestCache.get(plugin.dir);
+      if (cached) return cached;
+      const result = readPluginManifest(plugin.dir, plugin.dirName);
+      manifestCache.set(plugin.dir, result);
+      return result;
+    };
+
+    // Same-precedence tool-name collisions refuse every involved plugin before
+    // anything registers, so a refused contribution never hides a live tool.
+    const toolOwners = new Map<string, Array<{ id: string; precedence: number }>>();
+    for (const plugin of discovered) {
+      if (!isActive(plugin, activeHooks)) continue;
+      const { manifest } = readManifest(plugin);
+      if (!manifest) continue;
+      for (const tool of manifest.tools) {
+        const owners = toolOwners.get(tool.name) || [];
+        owners.push({ id: manifest.id, precedence: plugin.precedence });
+        toolOwners.set(tool.name, owners);
+      }
+    }
+    const quarantined = new Map<string, string>();
+    for (const [toolName, owners] of toolOwners) {
+      const byPrecedence = new Map<number, string[]>();
+      for (const owner of owners) {
+        const ids = byPrecedence.get(owner.precedence) || [];
+        ids.push(owner.id);
+        byPrecedence.set(owner.precedence, ids);
+      }
+      for (const ids of byPrecedence.values()) {
+        if (ids.length < 2) continue;
+        const message = `Tool name "${toolName}" is contributed by ${ids.map((id) => `"${id}"`).join(" and ")} at the same precedence; both are refused`;
+        for (const id of ids) quarantined.set(id, message);
+      }
+    }
+
     for (const plugin of discovered) {
       const active = isActive(plugin, activeHooks);
-      const { manifest, issues, sourceFile } = readPluginManifest(plugin.dir, plugin.dirName);
+      const { manifest, issues, sourceFile } = readManifest(plugin);
       const status: PluginStatus = {
         id: manifest?.id || plugin.dirName,
         dirName: plugin.dirName,
@@ -345,6 +480,10 @@ export class PluginHost {
         commandNames: [],
         eventNames: [],
         promptIds: [],
+        providerIds: [],
+        channelIds: [],
+        httpIds: [],
+        uiIds: [],
         permissions: { fsRead: [], fsWrite: [], net: false, exec: [], env: [] },
       };
 
@@ -361,6 +500,13 @@ export class PluginHost {
       const trust = resolveTrustLevel({ staged: false, scope: plugin.scope, manifest });
       status.trust = trust;
       status.permissions = summarizePermissions(manifest);
+      // Signed provenance is checked before anything registers: a tampered,
+      // modified or version-mismatched record quarantines the plugin instead of
+      // silently demoting it to user trust.
+      status.issues.push(...provenanceFindings(manifest));
+      // Project-scope plugins need an explicit operator trust override before
+      // they may contribute runtime surfaces or in-process handlers.
+      status.issues.push(...operatorTrustFindings({ scope: plugin.scope, manifest }));
       const trustPolicy = validateTrustPolicy(manifest, trust);
       for (const message of trustPolicy.errors) {
         status.issues.push({ severity: "error", code: "trust_policy", message });
@@ -371,6 +517,20 @@ export class PluginHost {
 
       if (status.issues.some((issue) => issue.severity === "error")) {
         status.status = "quarantined";
+        this.statuses.push(status);
+        continue;
+      }
+
+      const collision = quarantined.get(manifest.id);
+      if (collision) {
+        status.status = "quarantined";
+        status.issues.push({ severity: "error", code: "tool_collision", message: collision });
+        this.registry.addDiagnostic({
+          level: "error",
+          code: "tool_collision",
+          pluginId: manifest.id,
+          message: collision,
+        });
         this.statuses.push(status);
         continue;
       }
@@ -390,6 +550,18 @@ export class PluginHost {
         this.statuses.push(status);
         continue;
       }
+
+      const extensions = registerPluginExtensions(manifest);
+      status.issues.push(...extensions.issues);
+      if (extensions.issues.some((issue) => issue.severity === "error")) {
+        status.status = "quarantined";
+        this.statuses.push(status);
+        continue;
+      }
+      status.providerIds.push(...extensions.providerIds);
+      status.channelIds.push(...extensions.channelIds);
+      status.httpIds.push(...extensions.httpIds);
+      status.uiIds.push(...extensions.uiIds);
 
       this.registerTools(plugin, manifest, status);
       this.registerCommands(manifest, status);
@@ -458,6 +630,24 @@ export class PluginHost {
         aliases: contribution.aliases,
         description: contribution.description,
         execute: async (args, ctx) => {
+          if (contribution.run.import) {
+            try {
+              const result = await callPluginHandler(
+                manifest,
+                contribution.run.import,
+                pluginEnvelope(manifest, "command", contribution.name, { args: args || "" }, process.cwd()),
+              );
+              const text = formatHandlerResult(result).trim();
+              if (text) ctx.addLine({ type: "system", content: text, timestamp: Date.now() });
+            } catch (error: any) {
+              ctx.addLine({
+                type: "error",
+                content: `[Hook Command Error] ${error?.message || String(error)}`,
+                timestamp: Date.now(),
+              });
+            }
+            return;
+          }
           const base = contribution.run.exec || "";
           if (!base) {
             ctx.addLine({
@@ -534,6 +724,7 @@ export class PluginHost {
         timeoutMs: Math.min(contribution.run.timeoutMs ?? 3000, 3000),
         execOptions,
         run: contribution.run,
+        manifest,
       });
       status.eventNames.push(contribution.event);
     }
@@ -649,6 +840,10 @@ export class PluginHost {
         commandNames: manifest.commands.map((command) => command.name),
         eventNames: manifest.events.map((event) => event.event),
         promptIds: manifest.prompts.map((prompt) => prompt.id),
+        providerIds: manifest.providers.map((provider) => provider.id),
+        channelIds: manifest.channels.map((channel) => channel.id),
+        httpIds: manifest.http.map((route) => route.id),
+        uiIds: manifest.ui.map((view) => view.id),
         permissions: summarizePermissions(manifest),
       });
     }
@@ -680,6 +875,43 @@ export class PluginHost {
         if (entry.onTools.length > 0) {
           const toolName = (contextData as any)?.toolName;
           if (typeof toolName !== "string" || !entry.onTools.includes(toolName)) continue;
+        }
+
+        if (entry.run.import) {
+          try {
+            const raw = await withTimeout(
+              Promise.resolve(
+                callPluginHandler(
+                  entry.manifest,
+                  entry.run.import,
+                  pluginEnvelope(entry.manifest, "event", eventName, (contextData as Record<string, unknown>) || {}, process.cwd()),
+                ),
+              ),
+              entry.timeoutMs,
+            );
+            const parsed =
+              typeof raw === "object" && raw !== null
+                ? (raw as ParsedEventResponse)
+                : parseEventResponse(String(raw ?? ""));
+            if (!parsed) continue;
+            if (parsed.decision === "deny" && entry.canDeny) {
+              return {
+                denied: true,
+                reason: typeof parsed.reason === "string" ? parsed.reason : `blocked by plugin ${entry.pluginId}`,
+                pluginId: entry.pluginId,
+              };
+            }
+            if (entry.canPatch && parsed.patch && typeof parsed.patch === "object") {
+              decision = {
+                denied: decision?.denied ?? false,
+                patch: parsed.patch as Record<string, unknown>,
+                pluginId: entry.pluginId,
+              };
+            }
+          } catch (error: any) {
+            console.warn(`[Plugin Host] Event hook "${eventName}" failed for ${entry.dirName}:`, errorMessageFrom(error));
+          }
+          continue;
         }
 
         let finalCommand = entry.run.exec || "";
@@ -748,6 +980,8 @@ export class PluginHost {
     this.registeredCommands = [];
     this.registry.reset();
     promptRegistry.reset();
+    resetPluginExtensions();
+    void disposePluginModules();
     this.statuses = [];
     this.loaded = false;
   }
@@ -755,9 +989,9 @@ export class PluginHost {
   getRuntimeStats(): { tools: number; commands: number; events: number; prompts: number; loaded: boolean } {
     const statuses = this.getStatuses();
     return {
-      tools: statuses.reduce((total, status) => total + status.toolNames.length, 0),
-      commands: statuses.reduce((total, status) => total + status.commandNames.length, 0),
-      events: statuses.reduce((total, status) => total + status.eventNames.length, 0),
+      tools: this.registry.getToolEntries().length,
+      commands: this.registeredCommands.length,
+      events: this.registry.getEventEntries().length,
       prompts: statuses.reduce((total, status) => total + status.promptIds.length, 0),
       loaded: statuses.some((status) => status.status === "loaded"),
     };

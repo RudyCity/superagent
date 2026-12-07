@@ -479,24 +479,36 @@ function sendJSON(res: http.ServerResponse, status: number, data: any) {
   res.end(JSON.stringify(data));
 }
 
-function readBody(req: http.IncomingMessage): Promise<string> {
-  const MAX_BODY_BYTES = 32 * 1024 * 1024;
+/**
+ * Buffer a request body as UTF-8.
+ *
+ * `maxBytes` defaults to the global 32 MiB ceiling so every existing caller
+ * keeps its contract. Hot paths with a tighter contract (plugin webhook routes
+ * carry their own `maxBodyBytes`) pass their cap so an oversized flood is
+ * refused mid-stream instead of being buffered up to the global limit first.
+ */
+function readBody(req: http.IncomingMessage, maxBytes = 32 * 1024 * 1024): Promise<string> {
   return new Promise((resolve, reject) => {
-    let body = "";
+    const chunks: Buffer[] = [];
     let size = 0;
     let failed = false;
     req.on("data", (chunk: Buffer) => {
       if (failed) return;
-      size += Buffer.byteLength(chunk);
-      if (size > MAX_BODY_BYTES) {
+      size += chunk.length;
+      if (size > maxBytes) {
         failed = true;
         req.pause();
-        reject(new Error("Request body too large"));
+        reject(new Error(`Request body too large: limit ${maxBytes} bytes`));
         return;
       }
-      body += chunk.toString("utf8");
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     });
-    req.on("end", () => { if (!failed) resolve(body); });
+    req.on("end", () => {
+      if (failed) return;
+      // Decode once: per-chunk decoding corrupts multi-byte UTF-8 split across
+      // TCP frames, which would break raw-body webhook signatures.
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
     req.on("error", err => { if (!failed) reject(err); });
   });
 }
@@ -971,7 +983,14 @@ export async function runServer(port: number, silent = false, defaultClientMode:
       (req.method === "POST" || req.method === "GET") &&
       /^chrome-extension:\/\/[a-p]{32}$/i.test(String(req.headers.origin || "")) &&
       String(req.headers["x-client-mode"] || "").toLowerCase().includes("chrome");
-    if (isApiRoute && !localInvitationRoute && !extensionTokenBootstrapRoute && !isRequestAuthorized(req, parsedUrl)) {
+    // Plugin-contributed routes are mounted at /api/plugin/<id>/<path>. The
+    // dispatch layer owns their authentication: operator routes re-check the
+    // Core bearer credential, and public POST webhooks require the per-plugin
+    // webhook secret (or a loopback peer with no proxy headers). Exempting the
+    // reserved prefix here is what lets an external webhook ever reach dispatch.
+    const pluginWebhookRoute = req.method === "POST" &&
+      (pathname === "/api/plugin" || pathname.startsWith("/api/plugin/"));
+    if (isApiRoute && !localInvitationRoute && !extensionTokenBootstrapRoute && !pluginWebhookRoute && !isRequestAuthorized(req, parsedUrl)) {
       sendJSON(res, 401, { error: "Unauthorized" });
       return;
     }

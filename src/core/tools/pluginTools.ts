@@ -15,11 +15,15 @@ import { pluginHost } from "../plugins/host.js";
 import { promoteStagedPlugin, setPluginActive } from "../plugins/lifecycle.js";
 import {
   analyzePluginEntry,
+  getTrustOverride,
+  operatorTrustFindings,
+  provenanceFindings,
   readPluginEntry,
   resolveTrustLevel,
   summarizePermissions,
   validateTrustPolicy,
 } from "../plugins/trust.js";
+import { PROVENANCE_FILE, readProvenance, recordAgentProvenance } from "../plugins/pluginProvenance.js";
 import {
   PLUGIN_SCHEMA_V2,
   readPluginManifest,
@@ -29,6 +33,8 @@ import {
 
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}$/;
 const TEST_TIMEOUT_MS = 10_000;
+/** Version written into a freshly scaffolded manifest and its provenance record. */
+const SCAFFOLD_VERSION = "0.1.0";
 
 interface ResolvedPlugin {
   dir: string;
@@ -109,7 +115,7 @@ function renderScaffold(id: string, kinds: string[], description: string): Recor
     $schema: PLUGIN_SCHEMA_V2,
     id,
     name: id,
-    version: "0.1.0",
+    version: SCAFFOLD_VERSION,
     description,
     kind,
     author: "agent",
@@ -137,7 +143,7 @@ process.stdin.on("end", () => {
     "plugin.json": `${JSON.stringify(manifest, null, 2)}\n`,
     "index.js": indexJs,
     "README.md": `# ${id}\n\n${description}\n\n## Usage\n\n- Validate: \`plugin_validate({id:'${id}'})\`\n- Dry run: \`plugin_test({id:'${id}'})\`\n- Activate: \`plugin_enable({id:'${id}'})\`\n- Manual toggle: \`/plugin enable ${id}\` / \`/plugin disable ${id}\`\n`,
-    "CHANGELOG.md": `# Changelog\n\n## [0.1.0] - ${new Date().toISOString().split("T")[0]}\n\n### Added\n- Initial scaffold.\n`,
+    "CHANGELOG.md": `# Changelog\n\n## [${SCAFFOLD_VERSION}] - ${new Date().toISOString().split("T")[0]}\n\n### Added\n- Initial scaffold.\n`,
     "test/fixtures/default.json": `${JSON.stringify({ args: {} }, null, 2)}\n`,
   };
   if (kind.includes("prompt")) {
@@ -189,13 +195,28 @@ function scaffoldTool(): Tool {
         fs.writeFileSync(target, content, "utf-8");
       }
 
+      // Bind agent authorship to the scaffolded id+version with an HMAC. If this
+      // fails the plugin must not stage: without the record a later manifest edit
+      // would demote it to user trust.
+      const provenance = recordAgentProvenance(dir, { id, version: SCAFFOLD_VERSION });
+      if (!provenance) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup; the staged folder has no valid provenance.
+        }
+        return JSON.stringify({ ok: false, error: "failed to record agent provenance; the plugin was not staged" });
+      }
+
       return JSON.stringify(
         {
           ok: true,
           id,
           dir: path.relative(process.cwd(), dir).replace(/\\/g, "/"),
           staged: true,
-          files: Object.keys(files),
+          author: "agent",
+          provenance: PROVENANCE_FILE,
+          files: [...Object.keys(files), PROVENANCE_FILE],
           next: [`plugin_validate({id:'${id}'})`, `plugin_test({id:'${id}'})`, `plugin_enable({id:'${id}'})`],
         },
         null,
@@ -378,6 +399,25 @@ function diffTool(): Tool {
   };
 }
 
+/**
+ * Provenance gate for agent-driven activation.
+ *
+ * A project-scope plugin directory is writable by the agent, so a scaffolded
+ * plugin that loses its `.provenance.json` record (and its `author` field) would
+ * otherwise be promoted to `user` trust by the host. The tool path therefore
+ * requires either the signed record written at scaffold time or an explicit
+ * operator override under `plugins.trust.<id>`. A human running `/plugin enable`
+ * makes the trust decision directly and is not gated here.
+ */
+function provenanceRequiredErrors(manifest: PluginManifest, dir: string): string[] {
+  if (readProvenance(dir)) return [];
+  if (getTrustOverride(manifest.id)) return [];
+  return [
+    `provenance_required: project-scope plugin "${manifest.id}" has no signed ${PROVENANCE_FILE} record; ` +
+      `re-scaffold it with plugin_scaffold or grant operator trust via plugins.trust.${manifest.id}`,
+  ];
+}
+
 function enableTool(): Tool {
   return {
     name: "plugin_enable",
@@ -395,16 +435,28 @@ function enableTool(): Tool {
       const { manifest, issues } = resolved;
       const staticFindings = analyzePluginEntry(manifest);
       const expectedTrust = resolveTrustLevel({ staged: false, scope: "project", manifest });
+      // Mirror the host gates so activation refuses up front instead of
+      // promoting a plugin that the next reload would quarantine.
+      const securityFindings = [
+        ...provenanceFindings(manifest),
+        ...operatorTrustFindings({ scope: "project", manifest }),
+      ];
+      const provenanceErrors = provenanceRequiredErrors(manifest, resolved.dir);
       const errors = [
         ...issues.filter((issue) => issue.severity === "error").map((issue) => `${issue.code}: ${issue.message}`),
         ...staticFindings.errors,
+        ...securityFindings.map((issue) => `${issue.code}: ${issue.message}`),
         ...validateTrustPolicy(manifest, expectedTrust).errors,
+        ...provenanceErrors,
       ];
       if (errors.length > 0) {
+        const onlyProvenance = provenanceErrors.length > 0 && errors.length === provenanceErrors.length;
         return JSON.stringify(
           {
             ok: false,
-            error: "plugin has validation errors; fix them before activation",
+            error: onlyProvenance
+              ? "plugin provenance is required before activation"
+              : "plugin has validation errors; fix them before activation",
             id: manifest.id,
             errors,
           },

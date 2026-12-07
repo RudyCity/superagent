@@ -15,7 +15,16 @@ import path from "path";
 
 export const PLUGIN_SCHEMA_V2 = "superagent.plugin/2";
 
-export type PluginKind = "tool" | "command" | "event" | "prompt" | "skill";
+export type PluginKind =
+  | "tool"
+  | "command"
+  | "event"
+  | "prompt"
+  | "skill"
+  | "provider"
+  | "channel"
+  | "http"
+  | "ui";
 export type PluginTier = "primary" | "subagent" | "both";
 export type PluginRisk = "read" | "write" | "exec";
 export type PluginTrust = "bundled" | "user" | "agent" | "staged" | "quarantined";
@@ -92,6 +101,56 @@ export interface PluginPromptContribution {
   budgetTokens: number;
 }
 
+/** OpenAI-compatible model provider contributed as configuration, not code. */
+export interface PluginProviderContribution {
+  id: string;
+  label: string;
+  description: string;
+  baseUrl?: string;
+  envKeys: string[];
+  headers: Record<string, string>;
+  run?: PluginRunSpec;
+}
+
+/** Gateway transport a plugin can receive from and send to. */
+export interface PluginChannelContribution {
+  id: string;
+  label: string;
+  allowAll: boolean;
+  allowedUserIds: string[];
+  run: PluginRunSpec;
+}
+
+/** HTTP route mounted under `/api/plugin/<pluginId>/<path>`. */
+export interface PluginHttpContribution {
+  id: string;
+  method: string;
+  path: string;
+  auth: "operator" | "public";
+  /** `core` verifies the SuperAgent HMAC; `plugin` delegates to the handler. */
+  verify: "core" | "plugin";
+  /**
+   * Opt-in: accept an unsigned public webhook from a loopback peer. Off by
+   * default because any header-transparent TCP forward also appears local.
+   */
+  allowUnsignedLoopback: boolean;
+  /**
+   * Operator config keys this route's handler may receive. Empty means only the
+   * manifest's own `config.defaults`; operator overrides stay hidden.
+   */
+  configKeys: string[];
+  maxBodyBytes: number;
+  run: PluginRunSpec;
+}
+
+/** Declarative panel described as data so a client can render it safely. */
+export interface PluginUiContribution {
+  id: string;
+  slot: string;
+  title: string;
+  view: Record<string, unknown>;
+}
+
 export interface PluginManifest {
   id: string;
   name: string;
@@ -118,6 +177,10 @@ export interface PluginManifest {
   events: PluginEventContribution[];
   prompts: PluginPromptContribution[];
   skills: string[];
+  providers: PluginProviderContribution[];
+  channels: PluginChannelContribution[];
+  http: PluginHttpContribution[];
+  ui: PluginUiContribution[];
 }
 
 export interface ManifestIssue {
@@ -134,6 +197,10 @@ export interface ManifestReadResult {
 
 const MANIFEST_FILE_ORDER = ["plugin.json", "hook.json"] as const;
 const DEFAULT_TIMEOUT_MS = 600_000;
+
+/** Public webhook body limit; GitHub payloads fit, oversized floods do not. */
+export const DEFAULT_PLUGIN_HTTP_MAX_BODY_BYTES = 5 * 1024 * 1024;
+export const MAX_PLUGIN_HTTP_MAX_BODY_BYTES = 25 * 1024 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -207,13 +274,22 @@ function normalizePermissions(raw: unknown): PluginManifest["permissions"] {
   return permissions;
 }
 
-function deriveKind(manifest: Pick<PluginManifest, "tools" | "commands" | "events" | "prompts" | "skills">): PluginKind[] {
+function deriveKind(
+  manifest: Pick<
+    PluginManifest,
+    "tools" | "commands" | "events" | "prompts" | "skills" | "providers" | "channels" | "http" | "ui"
+  >,
+): PluginKind[] {
   const kind: PluginKind[] = [];
   if (manifest.tools.length) kind.push("tool");
   if (manifest.commands.length) kind.push("command");
   if (manifest.events.length) kind.push("event");
   if (manifest.prompts.length) kind.push("prompt");
   if (manifest.skills.length) kind.push("skill");
+  if (manifest.providers.length) kind.push("provider");
+  if (manifest.channels.length) kind.push("channel");
+  if (manifest.http.length) kind.push("http");
+  if (manifest.ui.length) kind.push("ui");
   return kind;
 }
 
@@ -326,6 +402,124 @@ function parseV2(
     });
   }
 
+  const providers: PluginProviderContribution[] = [];
+  const rawProviders = Array.isArray(contributes.providers) ? contributes.providers : [];
+  for (const item of rawProviders) {
+    if (!isRecord(item)) {
+      issues.push({ severity: "error", code: "provider_not_object", message: "contributes.providers entries must be objects" });
+      continue;
+    }
+    const id = asString(item.id).trim();
+    if (!id) {
+      issues.push({ severity: "error", code: "provider_invalid", message: "Provider contribution needs an id" });
+      continue;
+    }
+    const headers: Record<string, string> = {};
+    if (isRecord(item.headers)) {
+      for (const [key, value] of Object.entries(item.headers)) {
+        if (typeof value === "string") headers[key] = value;
+      }
+    }
+    providers.push({
+      id,
+      label: asString(item.label, id),
+      description: asString(item.description),
+      baseUrl: asString(item.baseUrl) || undefined,
+      envKeys: asStringArray(item.envKeys),
+      headers,
+      run: normalizeRun(item.run, entry ? `${entry} --provider ${id}` : undefined),
+    });
+  }
+
+  const channels: PluginChannelContribution[] = [];
+  const rawChannels = Array.isArray(contributes.channels) ? contributes.channels : [];
+  for (const item of rawChannels) {
+    if (!isRecord(item)) {
+      issues.push({ severity: "error", code: "channel_not_object", message: "contributes.channels entries must be objects" });
+      continue;
+    }
+    const id = asString(item.id).trim();
+    const run = normalizeRun(item.run, entry ? `${entry} --channel ${id}` : undefined);
+    if (!id || !run) {
+      issues.push({ severity: "error", code: "channel_invalid", message: `Channel "${id || "(unnamed)"}" needs an id and a run handler` });
+      continue;
+    }
+    channels.push({
+      id,
+      label: asString(item.label, id),
+      allowAll: item.allowAll === true,
+      allowedUserIds: asStringArray(item.allowedUserIds),
+      run,
+    });
+  }
+
+  const http: PluginHttpContribution[] = [];
+  const rawHttp = Array.isArray(contributes.http) ? contributes.http : [];
+  for (const item of rawHttp) {
+    if (!isRecord(item)) {
+      issues.push({ severity: "error", code: "http_not_object", message: "contributes.http entries must be objects" });
+      continue;
+    }
+    const routePath = asString(item.path).trim().replace(/^\/+/, "");
+    const method = (asString(item.method, "POST").trim() || "POST").toUpperCase();
+    const run = normalizeRun(item.run, entry ? `${entry} --http ${routePath}` : undefined);
+    if (!routePath || !run) {
+      issues.push({ severity: "error", code: "http_invalid", message: `HTTP route "${routePath || "(unnamed)"}" needs a path and a run handler` });
+      continue;
+    }
+    const requestedMaxBodyBytes = asNumber(item.maxBodyBytes, DEFAULT_PLUGIN_HTTP_MAX_BODY_BYTES);
+    const configKeys: string[] = [];
+    for (const key of asStringArray(item.configKeys)) {
+      if (/^[A-Za-z0-9_.-]{1,64}$/.test(key)) configKeys.push(key);
+      else issues.push({ severity: "warning", code: "http_config_key_invalid", message: `HTTP route "${routePath}" configKeys entry "${key}" was ignored` });
+    }
+    if (item.maxBodyBytes !== undefined && requestedMaxBodyBytes !== Math.max(1024, Math.min(MAX_PLUGIN_HTTP_MAX_BODY_BYTES, Math.floor(requestedMaxBodyBytes)))) {
+      issues.push({
+        severity: "warning",
+        code: "http_max_body_bytes_clamped",
+        message: `HTTP route "${routePath}" maxBodyBytes ${requestedMaxBodyBytes} was clamped to the supported range`,
+      });
+    }
+    http.push({
+      id: asString(item.id, `${method}:${routePath}`).trim(),
+      method,
+      path: routePath,
+      auth: item.auth === "public" ? "public" : "operator",
+      verify: item.verify === "plugin" ? "plugin" : "core",
+      allowUnsignedLoopback: item.allowUnsignedLoopback === true,
+      configKeys,
+      maxBodyBytes: Math.max(
+        1024,
+        Math.min(
+          MAX_PLUGIN_HTTP_MAX_BODY_BYTES,
+          Math.floor(asNumber(item.maxBodyBytes, DEFAULT_PLUGIN_HTTP_MAX_BODY_BYTES)),
+        ),
+      ),
+      run,
+    });
+  }
+
+  const ui: PluginUiContribution[] = [];
+  const rawUi = Array.isArray(contributes.ui) ? contributes.ui : [];
+  for (const item of rawUi) {
+    if (!isRecord(item)) {
+      issues.push({ severity: "error", code: "ui_not_object", message: "contributes.ui entries must be objects" });
+      continue;
+    }
+    const slot = asString(item.slot).trim();
+    const id = asString(item.id, slot || "panel").trim();
+    if (!slot) {
+      issues.push({ severity: "error", code: "ui_slot_missing", message: `UI view "${id}" needs a slot` });
+      continue;
+    }
+    ui.push({
+      id,
+      slot,
+      title: asString(item.title, id),
+      view: isRecord(item.view) ? item.view : {},
+    });
+  }
+
   const skills = Array.isArray(contributes.skills)
     ? contributes.skills.filter((entryValue): entryValue is string => typeof entryValue === "string")
     : [];
@@ -358,9 +552,13 @@ function parseV2(
     events,
     prompts,
     skills,
+    providers,
+    channels,
+    http,
+    ui,
   };
   const declaredKind = asStringArray(raw.kind).filter((entryValue): entryValue is PluginKind =>
-    ["tool", "command", "event", "prompt", "skill"].includes(entryValue),
+    ["tool", "command", "event", "prompt", "skill", "provider", "channel", "http", "ui"].includes(entryValue),
   );
   manifest.kind = declaredKind.length ? declaredKind : deriveKind(manifest);
 
@@ -442,6 +640,10 @@ function parseLegacy(
     events,
     prompts: [],
     skills,
+    providers: [],
+    channels: [],
+    http: [],
+    ui: [],
   };
   manifest.kind = deriveKind(manifest);
 
@@ -481,6 +683,10 @@ export function validateManifest(manifest: PluginManifest): ManifestIssue[] {
     event: manifest.events.length,
     prompt: manifest.prompts.length,
     skill: manifest.skills.length,
+    provider: manifest.providers.length,
+    channel: manifest.channels.length,
+    http: manifest.http.length,
+    ui: manifest.ui.length,
   };
   for (const declared of manifest.kind) {
     if (counts[declared] === 0) {
@@ -507,6 +713,53 @@ export function validateManifest(manifest: PluginManifest): ManifestIssue[] {
   for (const command of manifest.commands) {
     if (!command.name) {
       issues.push({ severity: "error", code: "command_name_missing", message: "Command contribution has no name" });
+    }
+  }
+  for (const provider of manifest.providers) {
+    if (!ID_PATTERN.test(provider.id)) {
+      issues.push({ severity: "error", code: "provider_id_invalid", message: `Provider id "${provider.id}" must be a lowercase slug (2-49 chars)` });
+    }
+    if (!provider.baseUrl && !provider.run) {
+      issues.push({ severity: "error", code: "provider_base_url_missing", message: `Provider "${provider.id}" needs a baseUrl or an in-process run handler` });
+    }
+  }
+  for (const channel of manifest.channels) {
+    if (!channel.run.exec && !channel.run.import) {
+      issues.push({ severity: "error", code: "channel_run_missing", message: `Channel "${channel.id}" has no run handler` });
+    }
+  }
+  for (const route of manifest.http) {
+    if (!route.path) {
+      issues.push({ severity: "error", code: "http_path_missing", message: `HTTP route "${route.id}" has no path` });
+    }
+    if (!route.run.exec && !route.run.import) {
+      issues.push({ severity: "error", code: "http_run_missing", message: `HTTP route "${route.id}" has no run handler` });
+    }
+    if (route.verify === "plugin" && route.auth !== "public") {
+      issues.push({
+        severity: "error",
+        code: "http_verify_requires_public",
+        message: `HTTP route "${route.id}" uses verify:"plugin" but is not a public webhook`,
+      });
+    }
+    if (route.verify === "plugin") {
+      issues.push({
+        severity: "warning",
+        code: "webhook_plugin_verified",
+        message: `HTTP route "${route.id}" delegates signature verification to the plugin; keep the handler's compare constant-time`,
+      });
+    }
+    if (route.allowUnsignedLoopback) {
+      issues.push({
+        severity: "warning",
+        code: "webhook_unsigned_loopback",
+        message: `HTTP route "${route.id}" accepts unsigned loopback callers; any TCP forward to localhost also looks local`,
+      });
+    }
+  }
+  for (const view of manifest.ui) {
+    if (!view.slot) {
+      issues.push({ severity: "error", code: "ui_slot_missing", message: `UI view "${view.id}" has no slot` });
     }
   }
 

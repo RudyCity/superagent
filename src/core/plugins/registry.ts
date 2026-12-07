@@ -43,6 +43,7 @@ export interface PluginEventEntry {
   timeoutMs: number;
   execOptions?: { restrictEnv?: boolean; envAllowlist?: string[] };
   run: PluginRunSpec;
+  manifest: PluginManifest;
 }
 
 export interface RegistryDiagnostic {

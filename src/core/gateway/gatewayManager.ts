@@ -13,6 +13,7 @@ import { WebhookAdapter } from "./adapters/webhookAdapter.js";
 import { TelegramAdapter } from "./adapters/telegramAdapter.js";
 import { DiscordAdapter } from "./adapters/discordAdapter.js";
 import { SlackAdapter } from "./adapters/slackAdapter.js";
+import { pluginChannelRegistry, type PluginChannelAdapter } from "./pluginChannels.js";
 import { generateSessionId } from "../config.js";
 
 const DEFAULT_CONFIG: GatewayConfig = {
@@ -27,6 +28,27 @@ const DEFAULT_CONFIG: GatewayConfig = {
   }
 };
 
+type ChannelStats = { messagesReceived: number; messagesSent: number; errors: number };
+
+type BuiltinAdapter = WebhookAdapter | TelegramAdapter | DiscordAdapter | SlackAdapter;
+
+/**
+ * A built-in channel's adapter plus the per-channel policy that used to live in
+ * `channel === "..."` branches: when it may send and how it authorizes senders.
+ */
+interface BuiltinChannelEntry {
+  label: string;
+  adapter: BuiltinAdapter;
+  /** Outbound replies are only attempted when the channel is configured to send. */
+  canSend(): boolean;
+  /** Whitelist check; omitted means every sender is accepted (webhook). */
+  authorize?(inbound: GatewayInboundMessage): boolean;
+  send(inbound: GatewayInboundMessage, outbound: GatewayOutboundMessage): Promise<unknown>;
+}
+
+/** Inbound request whose channel id may also name a plugin-contributed channel. */
+export type ChannelInboundRequest = Omit<GatewayInboundMessage, "channel"> & { channel: string };
+
 export class GatewayManager {
   private configPath: string;
   private sessionsPath: string;
@@ -39,10 +61,8 @@ export class GatewayManager {
     slack: { messagesReceived: 0, messagesSent: 0, errors: 0 }
   };
 
-  private webhookAdapter: WebhookAdapter;
-  private telegramAdapter: TelegramAdapter;
-  private discordAdapter: DiscordAdapter;
-  private slackAdapter: SlackAdapter;
+  /** Built-in transports keyed by channel id; plugin channels resolve from `pluginChannelRegistry`. */
+  private builtinChannels: Map<string, BuiltinChannelEntry>;
 
   constructor(customConfigDir?: string) {
     const baseDir = customConfigDir || path.join(os.homedir(), ".superagent-r");
@@ -50,11 +70,58 @@ export class GatewayManager {
     this.sessionsPath = path.join(baseDir, "gateway-sessions.json");
     this.config = this.loadConfig();
     this.loadSessions();
+    this.builtinChannels = this.createBuiltinChannels();
+  }
 
-    this.webhookAdapter = new WebhookAdapter(this.config.channels.webhook);
-    this.telegramAdapter = new TelegramAdapter(this.config.channels.telegram);
-    this.discordAdapter = new DiscordAdapter(this.config.channels.discord);
-    this.slackAdapter = new SlackAdapter(this.config.channels.slack);
+  private createBuiltinChannels(): Map<string, BuiltinChannelEntry> {
+    const webhook = new WebhookAdapter(this.config.channels.webhook);
+    const telegram = new TelegramAdapter(this.config.channels.telegram);
+    const discord = new DiscordAdapter(this.config.channels.discord);
+    const slack = new SlackAdapter(this.config.channels.slack);
+
+    return new Map<string, BuiltinChannelEntry>([
+      [
+        "webhook",
+        {
+          label: "Webhook",
+          adapter: webhook,
+          canSend: () => true,
+          send: async (inbound, outbound) => {
+            if (inbound.replyCallbackUrl) await webhook.sendReply(inbound.replyCallbackUrl, outbound);
+          }
+        }
+      ],
+      [
+        "telegram",
+        {
+          label: "Telegram",
+          adapter: telegram,
+          canSend: () => Boolean(this.config.channels.telegram.botToken),
+          authorize: (inbound) => telegram.isUserAllowed(inbound.senderId),
+          send: async (_inbound, outbound) => telegram.sendReply(outbound.recipientId, outbound.text)
+        }
+      ],
+      [
+        "discord",
+        {
+          label: "Discord",
+          adapter: discord,
+          canSend: () => Boolean(this.config.channels.discord.botToken || this.config.channels.discord.webhookUrl),
+          authorize: (inbound) => discord.isUserAllowed(inbound.senderId),
+          send: async (_inbound, outbound) => discord.sendReply(outbound.recipientId, outbound.text)
+        }
+      ],
+      [
+        "slack",
+        {
+          label: "Slack",
+          adapter: slack,
+          canSend: () => Boolean(this.config.channels.slack.botToken),
+          authorize: (inbound) => slack.isUserAllowed(inbound.senderName || inbound.senderId),
+          send: async (_inbound, outbound) => slack.sendReply(outbound.recipientId, outbound.text)
+        }
+      ]
+    ]);
   }
 
   public getConfig(): GatewayConfig {
@@ -71,11 +138,7 @@ export class GatewayManager {
       }
     };
     this.saveConfig();
-
-    this.webhookAdapter = new WebhookAdapter(this.config.channels.webhook);
-    this.telegramAdapter = new TelegramAdapter(this.config.channels.telegram);
-    this.discordAdapter = new DiscordAdapter(this.config.channels.discord);
-    this.slackAdapter = new SlackAdapter(this.config.channels.slack);
+    this.builtinChannels = this.createBuiltinChannels();
 
     return this.getConfig();
   }
@@ -115,13 +178,42 @@ export class GatewayManager {
   public getAdapter(channel: "telegram"): TelegramAdapter;
   public getAdapter(channel: "discord"): DiscordAdapter;
   public getAdapter(channel: "slack"): SlackAdapter;
-  public getAdapter(channel: GatewayChannel): any {
-    switch (channel) {
-      case "webhook": return this.webhookAdapter;
-      case "telegram": return this.telegramAdapter;
-      case "discord": return this.discordAdapter;
-      case "slack": return this.slackAdapter;
-    }
+  public getAdapter(channel: GatewayChannel): any;
+  /** Resolve a plugin-contributed channel id from the registry. */
+  public getAdapter(channel: string): any;
+  public getAdapter(channel: string): any {
+    const builtin = this.builtinChannels.get(channel);
+    if (builtin) return builtin.adapter;
+
+    const pluginAdapter = this.pluginChannelAdapter(channel);
+    if (pluginAdapter) return pluginAdapter;
+
+    throw new Error(`Gateway channel "${channel}" is not registered.`);
+  }
+
+  private pluginChannelAdapter(channel: string): PluginChannelAdapter | undefined {
+    return pluginChannelRegistry.adapters().find((adapter) => adapter.id === channel);
+  }
+
+  private channelStats(channel: string): ChannelStats {
+    const stats = this.stats as Record<string, ChannelStats>;
+    if (!stats[channel]) stats[channel] = { messagesReceived: 0, messagesSent: 0, errors: 0 };
+    return stats[channel];
+  }
+
+  private errorOutbound(
+    channel: string,
+    inbound: ChannelInboundRequest,
+    text: string,
+    sessionFallback: string
+  ): GatewayOutboundMessage {
+    return {
+      channel: channel as GatewayChannel,
+      recipientId: inbound.senderId,
+      sessionId: inbound.sessionId || sessionFallback,
+      text,
+      status: "error"
+    };
   }
 
   public getOrCreateSession(channel: GatewayChannel, senderId: string, workspaceOverride?: string): GatewaySessionMapping {
@@ -150,113 +242,96 @@ export class GatewayManager {
   }
 
   public async processInbound(
-    inbound: GatewayInboundMessage,
+    inbound: ChannelInboundRequest,
     runner: (inbound: GatewayInboundMessage, session: GatewaySessionMapping) => Promise<string>
   ): Promise<GatewayOutboundMessage> {
-    const channel = inbound.channel;
-    this.stats[channel].messagesReceived++;
+    const channelId = String(inbound.channel);
+    const stats = this.channelStats(channelId);
+    stats.messagesReceived++;
 
     if (!this.config.enabled) {
-      this.stats[channel].errors++;
-      return {
-        channel,
-        recipientId: inbound.senderId,
-        sessionId: inbound.sessionId || "unknown",
-        text: "Gateway is currently disabled by administrator.",
-        status: "error"
-      };
+      stats.errors++;
+      return this.errorOutbound(inbound.channel, inbound, "Gateway is currently disabled by administrator.", "unknown");
     }
 
-    const channelConfig = this.config.channels[channel];
-    if (!channelConfig || !channelConfig.enabled) {
-      this.stats[channel].errors++;
-      return {
-        channel,
-        recipientId: inbound.senderId,
-        sessionId: inbound.sessionId || "unknown",
-        text: `Gateway channel "${channel}" is currently disabled.`,
-        status: "error"
-      };
+    // Built-in channels resolve from the adapter map; plugin channels come from the registry.
+    const builtin = this.builtinChannels.get(channelId);
+    const pluginAdapter = builtin ? undefined : this.pluginChannelAdapter(channelId);
+    if (!builtin && !pluginAdapter) {
+      stats.errors++;
+      return this.errorOutbound(inbound.channel, inbound, `Gateway channel "${channelId}" is not registered.`, "unknown");
     }
 
-    // Check user permissions per adapter
-    if (channel === "telegram" && !this.telegramAdapter.isUserAllowed(inbound.senderId)) {
-      this.stats[channel].errors++;
-      return {
-        channel,
-        recipientId: inbound.senderId,
-        sessionId: inbound.sessionId || "unauthorized",
-        text: "Access denied: your Telegram user ID is not authorized.",
-        status: "error"
-      };
+    if (builtin) {
+      const channelConfig = this.config.channels[channelId as GatewayChannel];
+      if (!channelConfig || !channelConfig.enabled) {
+        stats.errors++;
+        return this.errorOutbound(inbound.channel, inbound, `Gateway channel "${channelId}" is currently disabled.`, "unknown");
+      }
     }
 
-    if (channel === "discord" && !this.discordAdapter.isUserAllowed(inbound.senderId)) {
-      this.stats[channel].errors++;
-      return {
-        channel,
-        recipientId: inbound.senderId,
-        sessionId: inbound.sessionId || "unauthorized",
-        text: "Access denied: your Discord user ID is not authorized.",
-        status: "error"
-      };
+    // Sender authorization is owned by the channel adapter so plugin channels keep their own policy.
+    const label = builtin ? builtin.label : pluginAdapter!.label;
+    const isAllowed = builtin
+      ? builtin.authorize
+        ? builtin.authorize(inbound as GatewayInboundMessage)
+        : true
+      : pluginAdapter!.isUserAllowed(inbound.senderId);
+    if (!isAllowed) {
+      stats.errors++;
+      return this.errorOutbound(
+        inbound.channel,
+        inbound,
+        `Access denied: your ${label} user ID is not authorized.`,
+        "unauthorized"
+      );
     }
 
-    if (channel === "slack" && !this.slackAdapter.isUserAllowed(inbound.senderName || inbound.senderId)) {
-      this.stats[channel].errors++;
-      return {
-        channel,
-        recipientId: inbound.senderId,
-        sessionId: inbound.sessionId || "unauthorized",
-        text: "Access denied: your Slack user ID is not authorized.",
-        status: "error"
-      };
-    }
-
-    const session = this.getOrCreateSession(channel, inbound.senderId, inbound.workspace);
+    const session = this.getOrCreateSession(inbound.channel as GatewayChannel, inbound.senderId, inbound.workspace);
     inbound.sessionId = session.sessionId;
 
     try {
-      const responseText = await runner(inbound, session);
+      const responseText = await runner(inbound as GatewayInboundMessage, session);
       const outbound: GatewayOutboundMessage = {
-        channel,
+        channel: inbound.channel as GatewayChannel,
         recipientId: inbound.senderId,
         sessionId: session.sessionId,
         text: responseText,
         status: "success"
       };
 
-      // Send reply asynchronously via the adapter if applicable
+      // Send reply via the resolved adapter if the channel is configured for outbound.
       await this.dispatchOutboundReply(inbound, outbound);
 
-      this.stats[channel].messagesSent++;
+      stats.messagesSent++;
       return outbound;
     } catch (err: any) {
-      this.stats[channel].errors++;
+      stats.errors++;
       const errorMessage = err.message || String(err);
-      const errorOutbound: GatewayOutboundMessage = {
-        channel,
-        recipientId: inbound.senderId,
-        sessionId: session.sessionId,
-        text: `Error processing request: ${errorMessage}`,
-        status: "error"
-      };
+      const errorOutbound = this.errorOutbound(
+        inbound.channel,
+        inbound,
+        `Error processing request: ${errorMessage}`,
+        session.sessionId
+      );
       await this.dispatchOutboundReply(inbound, errorOutbound);
       return errorOutbound;
     }
   }
 
-  private async dispatchOutboundReply(inbound: GatewayInboundMessage, outbound: GatewayOutboundMessage): Promise<void> {
+  private async dispatchOutboundReply(
+    inbound: ChannelInboundRequest,
+    outbound: GatewayOutboundMessage
+  ): Promise<void> {
     try {
-      if (outbound.channel === "webhook" && inbound.replyCallbackUrl) {
-        await this.webhookAdapter.sendReply(inbound.replyCallbackUrl, outbound);
-      } else if (outbound.channel === "telegram" && this.config.channels.telegram.botToken) {
-        await this.telegramAdapter.sendReply(outbound.recipientId, outbound.text);
-      } else if (outbound.channel === "discord" && (this.config.channels.discord.botToken || this.config.channels.discord.webhookUrl)) {
-        await this.discordAdapter.sendReply(outbound.recipientId, outbound.text);
-      } else if (outbound.channel === "slack" && this.config.channels.slack.botToken) {
-        await this.slackAdapter.sendReply(outbound.recipientId, outbound.text);
+      const channelId = String(outbound.channel);
+      const builtin = this.builtinChannels.get(channelId);
+      if (builtin) {
+        if (builtin.canSend()) await builtin.send(inbound as GatewayInboundMessage, outbound);
+        return;
       }
+      // Plugin channels own their transport; like built-ins, a failed send stays best-effort.
+      await this.pluginChannelAdapter(channelId)?.sendReply(outbound.recipientId, outbound.text);
     } catch {
       // Ignore background outbound dispatch failure
     }

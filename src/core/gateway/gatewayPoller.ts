@@ -1,4 +1,5 @@
 import { gatewayManager } from "./gatewayManager.js";
+import { pluginChannelRegistry } from "./pluginChannels.js";
 import { startTelegramPolling } from "./telegramPoller.js";
 import { startDiscordGateway } from "./discordPoller.js";
 import { startSlackSocketMode } from "./slackPoller.js";
@@ -34,12 +35,24 @@ export async function startGatewayPolling(options: GatewayPollerOptions = {}): P
   const shouldPollDiscord = isAll ? hasDiscord : requested.includes("discord");
   const shouldPollSlack = isAll ? hasSlack : requested.includes("slack");
 
-  if (!shouldPollTelegram && !shouldPollDiscord && !shouldPollSlack) {
+  // Plugin channels are outbound-first: only adapters that expose start() opt into
+  // polling. Built-in polling is untouched when a plugin channel has no poller.
+  const pluginPollers = pluginChannelRegistry
+    .adapters()
+    .filter((adapter) => typeof adapter.start === "function" && (isAll || requested.includes(adapter.id)));
+
+  if (!shouldPollTelegram && !shouldPollDiscord && !shouldPollSlack && pluginPollers.length === 0) {
     if (isAll) {
       throw new Error(
         "No gateway polling channels configured with credentials. Configure Telegram, Discord, or Slack Socket Mode (botToken & appToken)."
       );
     } else {
+      const outboundOnly = requested.filter((id) => pluginChannelRegistry.get(id));
+      if (outboundOnly.length) {
+        throw new Error(
+          `Requested polling channel(s) [${outboundOnly.join(", ")}] are plugin channels without a poller and are outbound-only.`
+        );
+      }
       throw new Error(
         `Requested polling channel(s) [${requested.join(", ")}] not recognized or missing required credentials.`
       );
@@ -50,6 +63,7 @@ export async function startGatewayPolling(options: GatewayPollerOptions = {}): P
   if (shouldPollTelegram) activeChannels.push("Telegram");
   if (shouldPollDiscord) activeChannels.push("Discord");
   if (shouldPollSlack) activeChannels.push("Slack");
+  for (const adapter of pluginPollers) activeChannels.push(adapter.label);
 
   if (!options.silent) {
     console.log("Starting Unified Superagent Gateway Poller...");
@@ -89,6 +103,10 @@ export async function startGatewayPolling(options: GatewayPollerOptions = {}): P
         silent: options.silent,
       })
     );
+  }
+
+  for (const adapter of pluginPollers) {
+    if (adapter.start) pollers.push(adapter.start());
   }
 
   await Promise.all(pollers);

@@ -9,7 +9,14 @@
 import fs from "fs";
 import path from "path";
 import { loadModelConfig, mutateModelConfig } from "../config/jsonConfig.js";
-import type { PluginManifest, PluginTrust } from "./manifest.js";
+import type { ManifestIssue, PluginManifest, PluginTrust } from "./manifest.js";
+import {
+  PROVENANCE_FILE,
+  hasVerifiedAgentProvenance,
+  provenanceFilePath,
+  readProvenance,
+  verifyProvenance,
+} from "./pluginProvenance.js";
 
 export type TrustLevel = PluginTrust;
 
@@ -57,17 +64,133 @@ export function setTrustOverride(pluginId: string, level: TrustLevel): void {
   });
 }
 
+/**
+ * Drop the operator override for one plugin. Returns false when no override was
+ * stored, so `/plugin trust <id> --clear` can say so instead of pretending.
+ */
+export function clearTrustOverride(pluginId: string): boolean {
+  let removed = false;
+  mutateModelConfig((config: any) => {
+    const trust = config?.plugins?.trust;
+    if (!trust || typeof trust !== "object" || !Object.hasOwn(trust, pluginId)) return;
+    delete trust[pluginId];
+    removed = true;
+    if (Object.keys(trust).length === 0) delete config.plugins.trust;
+  });
+  return removed;
+}
+
 export function resolveTrustLevel(input: {
   staged: boolean;
-  scope: "project" | "user";
+  scope: "project" | "user" | "bundled";
   manifest: PluginManifest;
 }): TrustLevel {
   if (input.staged) return "staged";
   const override = getTrustOverride(input.manifest.id);
   if (override) return override;
+  if (input.scope === "bundled") return "bundled";
   if (input.scope === "user") return "user";
+  // Project scope: a manifest that still says `author: "agent"` stays agent,
+  // and a verified provenance record proves agent origin even after the
+  // manifest field was removed or rewritten.
   if ((input.manifest as any).author === "agent") return "agent";
+  if (hasVerifiedAgentProvenance(input.manifest.dir, input.manifest.id, input.manifest.version)) return "agent";
   return "user";
+}
+
+/**
+ * Provenance integrity errors for one plugin directory.
+ *
+ * - No provenance file: no finding (pre-provenance plugins and hand-authored
+ *   project plugins are handled by the operator-trust rule instead).
+ * - File present but unreadable/invalid shape/bad HMAC: `provenance_invalid`.
+ * - Valid record bound to a different id/version than the manifest:
+ *   `provenance_mismatch`.
+ */
+export function provenanceFindings(manifest: PluginManifest): ManifestIssue[] {
+  const dir = (manifest as any)?.dir;
+  if (typeof dir !== "string" || dir.length === 0) return [];
+  if (!fs.existsSync(provenanceFilePath(dir))) return [];
+
+  const record = readProvenance(dir);
+  if (!record) {
+    return [
+      {
+        severity: "error",
+        code: "provenance_invalid",
+        message: `${PROVENANCE_FILE} exists but is not a valid agent provenance record`,
+      },
+    ];
+  }
+  if (!verifyProvenance(record, record.id, record.version)) {
+    return [
+      {
+        severity: "error",
+        code: "provenance_invalid",
+        message: `${PROVENANCE_FILE} signature does not verify; the record was tampered with or signed by a different key`,
+      },
+    ];
+  }
+  if (record.id !== manifest.id || record.version !== manifest.version) {
+    return [
+      {
+        severity: "error",
+        code: "provenance_mismatch",
+        message: `${PROVENANCE_FILE} records ${record.id}@${record.version} but the manifest is ${manifest.id}@${manifest.version}`,
+      },
+    ];
+  }
+  return [];
+}
+
+/** Runtime surfaces that execute plugin code or open network/UI entry points. */
+export function hasRuntimeSurfaces(manifest: PluginManifest): boolean {
+  const surfaceLists: unknown[] = [
+    (manifest as any)?.providers,
+    (manifest as any)?.channels,
+    (manifest as any)?.http,
+    (manifest as any)?.ui,
+  ];
+  if (surfaceLists.some((list) => Array.isArray(list) && list.length > 0)) return true;
+
+  const contributions: unknown[] = [
+    ...((manifest as any)?.tools || []),
+    ...((manifest as any)?.commands || []),
+    ...((manifest as any)?.events || []),
+    ...((manifest as any)?.channels || []),
+    ...((manifest as any)?.http || []),
+    ...((manifest as any)?.providers || []),
+  ];
+  return contributions.some((contribution) => Boolean((contribution as any)?.run?.import));
+}
+
+const OPERATOR_APPROVAL_REQUIRED: ManifestIssue["code"] = "operator_trust_required";
+
+/**
+ * A project-scope plugin lives in a directory the agent can write to, so its
+ * runtime surfaces (providers/channels/http/ui or any in-process handler) need
+ * an explicit operator trust override in `plugins.trust.<id>`. Without one the
+ * plugin never loads, even when the manifest claims `author: "user"` or the
+ * provenance file was deleted. User-scope and bundled plugins are installed by
+ * a human / shipped with the package and are not gated here.
+ */
+export function operatorTrustFindings(input: {
+  scope: "project" | "user" | "bundled";
+  manifest: PluginManifest;
+}): ManifestIssue[] {
+  if (input.scope !== "project") return [];
+  if (!hasRuntimeSurfaces(input.manifest)) return [];
+  if (getTrustOverride(input.manifest.id)) return [];
+  return [
+    {
+      severity: "error",
+      code: OPERATOR_APPROVAL_REQUIRED,
+      message:
+        `Project-scope plugin "${input.manifest.id}" contributes runtime surfaces ` +
+        `(providers/channels/http/ui or in-process handlers) without an operator trust override; ` +
+        `set plugins.trust.${input.manifest.id} to "user" to approve it`,
+    },
+  ];
 }
 
 /** Trust policy that cannot be waived by the manifest itself. */
@@ -76,13 +199,33 @@ export function validateTrustPolicy(manifest: PluginManifest, trust: TrustLevel)
   if (trust === "staged") {
     findings.errors.push("staged plugins are never loaded until they are promoted and activated");
   }
+  if ((manifest.channels?.length || 0) > 0 && !manifest.permissions.net) {
+    findings.errors.push("channel contributions require permissions.net");
+  }
   if (trust === "agent") {
     if (manifest.permissions.net) {
       findings.errors.push("agent-authored plugins may not request network access");
     }
-    if (manifest.events.some((event) => event.canDeny)) {
+    if (manifest.events?.some((event) => event.canDeny)) {
       findings.errors.push("agent-authored plugins may not register veto-capable events");
     }
+    const surfaces: Array<[string, number]> = [
+      ["provider", manifest.providers?.length || 0],
+      ["channel", manifest.channels?.length || 0],
+      ["http", manifest.http?.length || 0],
+      ["ui", manifest.ui?.length || 0],
+    ];
+    for (const [surface, count] of surfaces) {
+      if (count > 0) findings.errors.push(`agent-authored plugins may not contribute ${surface} surfaces`);
+    }
+    const inProcess = [
+      ...(manifest.tools || []),
+      ...(manifest.commands || []),
+      ...(manifest.events || []),
+      ...(manifest.channels || []),
+      ...(manifest.http || []),
+    ].some((contribution) => Boolean(contribution.run?.import));
+    if (inProcess) findings.errors.push("agent-authored plugins may not use in-process handlers");
   }
   return findings;
 }

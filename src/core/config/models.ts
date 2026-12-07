@@ -10,7 +10,8 @@ import { createGroq } from "@ai-sdk/groq";
 import { createAzure } from "@ai-sdk/azure";
 import { getStaticModelLimit } from "../model_limits.js";
 import { getRootConfigDir, ensureProtocol } from "./paths.js";
-import { getConfig } from "./base.js";
+import { getConfig, type Config } from "./base.js";
+import { pluginProviderRegistry } from "./pluginProviders.js";
 import { getConfiguredProviders, getEffectiveMasterModel, isProviderSelfContained } from "./providers.js";
 import { loadModelConfig, getActivePreset, TierModelConfig, getSettings } from "./jsonConfig.js";
 import { saveModelCachesToDb, getModelCachesFromDb } from "../storage/historyDb.js";
@@ -38,6 +39,114 @@ setProviderTransportLogSink((message) => logToSuperAgentServerFile(message));
 const MIN_TRUSTED_CONTEXT_LIMIT = 16384;
 /** Fallback context window when no reliable data exists. */
 const DEFAULT_CONTEXT_WINDOW_LIMIT = 256000;
+
+/** Plugin provider resolved to concrete connection settings. */
+export interface ResolvedPluginProvider {
+  id: string;
+  label: string;
+  baseUrl: string;
+  apiKey: string;
+  headers: Record<string, string>;
+  pluginId: string;
+}
+
+/** Plugin provider as the model wizard lists it (never carries credentials). */
+export interface PluginProviderSummary {
+  id: string;
+  label: string;
+  description: string;
+  baseUrl?: string;
+  pluginId: string;
+}
+
+/** Enumerate the OpenAI-compatible providers contributed by plugins. */
+export function listPluginProviders(): PluginProviderSummary[] {
+  return pluginProviderRegistry.list().map((provider) => ({
+    id: provider.id,
+    label: provider.label,
+    description: provider.description,
+    baseUrl: provider.baseUrl,
+    pluginId: provider.pluginId,
+  }));
+}
+
+/**
+ * Resolve a plugin-contributed provider into connection settings.
+ *
+ * The credential comes from the matching provider profile in model-config.json:
+ * project rule is that config files carry credentials, never the environment.
+ * `config.apiKey` wins over the profile when a caller passes the active config.
+ * Static headers are copied so callers can never mutate the registry entry.
+ */
+export function resolvePluginProviderConfig(
+  id: string,
+  config?: Pick<Config, "apiKey">
+): ResolvedPluginProvider | null {
+  const definition =
+    pluginProviderRegistry.get(id) ??
+    pluginProviderRegistry.list().find((entry) => entry.id.toLowerCase() === id.toLowerCase());
+  if (!definition) return null;
+
+  const baseUrl = ensureProtocol(definition.baseUrl);
+  if (!baseUrl || baseUrl.trim() === "") return null;
+
+  const lowered = definition.id.toLowerCase();
+  const profile = loadModelConfig().providers.find(
+    (entry) =>
+      entry.id?.toLowerCase() === lowered ||
+      entry.name?.toLowerCase() === lowered ||
+      entry.provider?.toLowerCase() === lowered
+  );
+
+  const apiKey = (profile?.apiKey || config?.apiKey || "").trim();
+
+  return {
+    id: definition.id,
+    label: definition.label,
+    baseUrl,
+    apiKey,
+    headers: { ...definition.headers },
+    pluginId: definition.pluginId,
+  };
+}
+
+/** Build an OpenAI-compatible model from a plugin provider, mirroring the built-in OpenAI-compatible branch. */
+function createPluginProviderModel(provider: ResolvedPluginProvider, modelName: string) {
+  const openai = createOpenAI({
+    apiKey: provider.apiKey || "no-key-required",
+    baseURL: provider.baseUrl,
+    headers: {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Superagent/1.0",
+      "HTTP-Referer": "https://github.com/RudyCity/superagent",
+      "X-Title": "SuperAgent CLI",
+      ...provider.headers,
+    },
+    fetch: providerFetch,
+  });
+  return openai.chat(modelName);
+}
+
+/** Record context limits from a `/models` response (OpenAI `{ data }` and Gemini `{ models }` shapes). */
+function collectModelLimits(json: any, cache: Record<string, number>): void {
+  const dataArr = Array.isArray(json.data) ? json.data : (Array.isArray(json.models) ? json.models : null);
+  if (!dataArr) return;
+  for (const m of dataArr) {
+    // OpenAI-style: { id: string } | Google-style: { name: "models/xxx" }
+    const rawId = m?.id || (typeof m?.name === "string" ? m.name.replace(/^models\//, "") : null);
+    if (!rawId) continue;
+    const limit =
+      m.context_length ||
+      m.max_model_len ||
+      m.max_position_embeddings ||
+      m.inputTokenLimit ||
+      (m.metadata &&
+        (m.metadata.context_length ||
+          m.metadata.max_model_len ||
+          m.metadata.max_position_embeddings));
+    const finalLimit = (typeof limit === "number" ? limit : null) || getStaticModelLimit(rawId) || 128000;
+    cache[rawId] = finalLimit;
+  }
+}
 
 export async function fetchAndCacheModels(): Promise<void> {
   const providers = getConfiguredProviders();
@@ -76,33 +185,36 @@ export async function fetchAndCacheModels(): Promise<void> {
     try {
       const res = await providerFetch(url, { headers });
       if (!res.ok) return;
-      const json = await res.json() as any;
       // Google Gemini models API returns { models: [{ name: "models/gemini-2.5-flash", ... }] }
-      const dataArr = Array.isArray(json.data) ? json.data : (Array.isArray(json.models) ? json.models : null);
-      if (dataArr) {
-        for (const m of dataArr) {
-          // OpenAI-style: { id: string } | Google-style: { name: "models/xxx" }
-          const rawId = m?.id || (typeof m?.name === "string" ? m.name.replace(/^models\//, "") : null);
-          if (!rawId) continue;
-          const limit =
-            m.context_length ||
-            m.max_model_len ||
-            m.max_position_embeddings ||
-            m.inputTokenLimit ||
-            (m.metadata &&
-              (m.metadata.context_length ||
-                m.metadata.max_model_len ||
-                m.metadata.max_position_embeddings));
-          const finalLimit = (typeof limit === "number" ? limit : null) || getStaticModelLimit(rawId) || 128000;
-          cache[rawId] = finalLimit;
-        }
-      }
+      collectModelLimits(await res.json() as any, cache);
     } catch (err) {
       // Ignore individual fetch errors
     }
   });
 
-  await Promise.allSettled(fetchPromises);
+  // Plugin-contributed providers are OpenAI-compatible config recipes, so the
+  // wizard's model list for them comes from the same `/models` endpoint. The
+  // registry is normally empty, which makes this a no-op.
+  const pluginFetchPromises = listPluginProviders().map(async (pluginProvider) => {
+    const resolved = resolvePluginProviderConfig(pluginProvider.id);
+    if (!resolved) return;
+    const headers: Record<string, string> = {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Superagent/1.0",
+      "HTTP-Referer": "https://github.com/RudyCity/superagent",
+      "X-Title": "SuperAgent CLI",
+      ...resolved.headers,
+    };
+    if (resolved.apiKey) headers["Authorization"] = `Bearer ${resolved.apiKey}`;
+    try {
+      const res = await providerFetch(`${resolved.baseUrl.replace(/\/+$/, "")}/models`, { headers });
+      if (!res.ok) return;
+      collectModelLimits(await res.json() as any, cache);
+    } catch (err) {
+      // Ignore individual fetch errors
+    }
+  });
+
+  await Promise.allSettled([...fetchPromises, ...pluginFetchPromises]);
 
   if (Object.keys(cache).length > 0) {
     try {
@@ -295,6 +407,15 @@ export function getModelInstanceForString(modelStr: string) {
   if (isProviderPrefix) {
     const prefix = prefixBeforeSeparator;
     const rest = modelStr.substring(separatorIndex + 1);
+
+    // A plugin-contributed provider is addressed by its contributed id, which
+    // wins over the built-in chain below. It is always an OpenAI-compatible
+    // config recipe (baseUrl + static headers + a key from model-config.json).
+    const pluginProvider = resolvePluginProviderConfig(prefix, config);
+    if (pluginProvider) {
+      return createPluginProviderModel(pluginProvider, rest);
+    }
+
     const modelConfig = loadModelConfig();
 
     if (prefix === "anthropic") {
@@ -501,6 +622,13 @@ export function getModelInstanceForString(modelStr: string) {
         }
       }
     }
+  }
+
+  // A plugin provider can also be the active profile itself (config.provider
+  // carries its contributed id), so resolve it before the built-in branches.
+  const activePluginProvider = resolvePluginProviderConfig(provider, config);
+  if (activePluginProvider) {
+    return createPluginProviderModel(activePluginProvider, modelName);
   }
 
   if (baseUrl) {
