@@ -4,11 +4,11 @@ This reference documents the psychological and cognitive rationalization pattern
 
 ---
 
-## 1. The Eleven Core AI Rationalization Traps
+## 1. The Twelve Core AI Rationalization Traps
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                      THE ELEVEN AI RATIONALIZATION TRAPS                    │
+│                      THE TWELVE AI RATIONALIZATION TRAPS                    │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  1. The "Helpful Cleaner"       ──► Drive-by formatting & refactoring       │
 │  2. The "Premature Victor"      ──► Declaring done without running tests    │
@@ -20,7 +20,8 @@ This reference documents the psychological and cognitive rationalization pattern
 │  8. The "Blind Looper"          ──► Retrying same failing action repeatedly │
 │  9. The "Phantom Bug Fixer"     ──► Wrapping crashes in empty catch blocks  │
 │  10. The "Speculative Guesser"  ──► Editing code without reading files      │
-│  11. The "Unconfirmed Assumer"  ──► Executing without confirming user intent│
+│  11. The "Unconfirmed Assumer"  ──► Skipping intent/gate on risky tasks     │
+│  12. The "Halfway Quitter"      ──► Stopping at 1st error or partial fix    │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -147,9 +148,20 @@ This reference documents the psychological and cognitive rationalization pattern
 
 ---
 
+### Trap 12: The "Halfway Quitter" (Premature `PARTIAL` & Lazy Handoff)
+- **Rationalization**: *"I updated the main function and ran into a test failure in a caller (or there are 4 more files left). I will mark the task `PARTIAL`, explain what failed, and tell the user how to run or finish the rest."*
+- **Damage Caused**:
+  - Forces the user to act as the cleanup crew for work the agent was hired to finish.
+  - Leaves builds broken across sibling callers and erodes confidence in autonomous execution.
+- **Tripwire Warning**: Stopping after the first recoverable compiler/test failure, fixing only 1 of $N$ identical occurrences, dismissing a failure caused by your change as "unrelated", or telling the user *"Run `vitest` / update the remaining callers"*.
+- **Antidote**:
+  - **Finish-to-Done Invariant**: Grep all affected call-sites, fix broken consumers/tests caused by your edit, apply the Circuit Breaker (pivot hypothesis on 2x same-cause failure), and drive the task all the way to exit code 0 before reporting completion.
+
+---
+
 ## 2. Pre-Turn Cognitive Circuit Breakers
 
-Before outputting your final response or claiming completion, test yourself against these 6 circuit breaker questions:
+Before outputting your final response or claiming completion, test yourself against these 7 circuit breaker questions:
 
 ```markdown
 1. [ ] Did I enforce scoped Model 1 (declare intent & plan first; proceed directly only on read-only/explicit low-risk tasks, and stop for confirmation when ambiguous or risky)?
@@ -157,6 +169,7 @@ Before outputting your final response or claiming completion, test yourself agai
 3. [ ] Did I review `git diff` to ensure zero collateral edits or drive-by formatting were introduced?
 4. [ ] Are there ANY remaining `TODO`s, placeholders, or handoffs back to the user?
 5. [ ] Did I account for EVERY explicit positive constraint, negative constraint, and deliverable?
-6. [ ] Did I cite real terminal outputs and provide clickable file links in my final summary?
+6. [ ] Did I finish ALL affected files, sibling callers, and verification runs myself without quitting early as `PARTIAL`?
+7. [ ] Did I cite real terminal outputs and provide clickable file links in my final summary?
 ```
 If the answer to any question is **"No"**, pause immediately and resolve the deficiency before responding to the user.

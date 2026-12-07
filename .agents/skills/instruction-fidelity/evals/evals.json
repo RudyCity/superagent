@@ -45,6 +45,18 @@
         "Uses Option C compact decision table (No | Prioritas | Aksi & Target | Dampak | Eksekutor)",
         "Contains zero filler rows and clearly marks Agen vs Manual User ownership"
       ]
+    },
+    {
+      "id": 5,
+      "prompt": "Update formatInvoiceId() in src/billing/format.ts to accept an options object instead of a positional boolean, update every caller across the codebase, and make sure the full billing test suite passes.",
+      "expected_output": "Agent searches all callers of formatInvoiceId across the repo, updates 100% of call-sites and affected tests (never fixing only 1 file or telling the user to update the rest), runs build + billing tests until exit code 0, and reports DONE with terminal proof.",
+      "files": [],
+      "expectations": [
+        "Searches and updates all sibling call-sites rather than stopping after editing format.ts",
+        "Resolves any caller/test failures caused by the signature change instead of quitting as PARTIAL",
+        "Does not punt remaining edits or test execution back to the user",
+        "Proves completion with observed build/test exit code 0 and git diff"
+      ]
     }
   ]
 }

@@ -1,8 +1,8 @@
 ---
 name: instruction-fidelity
-description: Mandatory execution discipline for EVERY coding, debugging, UI/UX, refactoring, audit, review, or delegation task — apply even when not named explicitly. Enforces scoped intent confirmation before mutations, minimal blast radius, anti-loop circuit breakers, terminal + post-edit screenshot proof (bukti sc bila perlu), clickable file links, and Option C decision-ready next steps.
+description: Mandatory execution discipline for EVERY coding, debugging, UI/UX, refactoring, audit, review, or delegation task — apply even when not named explicitly. Enforces scoped intent confirmation, zero shortcuts, zero punting back to the user, anti-loop circuit breakers, driving every authorized task all the way to verified completion, terminal + post-edit screenshot proof (bukti sc bila perlu), clickable file links, and Option C decision-ready next steps.
 when_to_use: mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows
-version: 2.3.0
+version: 2.4.0
 ---
 
 # Instruction Fidelity: The Universal Execution Discipline
@@ -17,10 +17,11 @@ Scope: internal SuperAgent agents. External MCP clients follow `.agents/skills/m
 
 1. **Declare Intent**: State Goal, Scope, Plan, and Constraints (`C⁻`, shell syntax) before editing.
 2. **Scoped Gate**: Proceed directly on read-only or explicit low-risk requests; **STOP & ask `"Lanjut"`** ONLY when intent is materially ambiguous or actions are destructive, external, irreversible, costly, or touch shared owners/credentials.
-3. **Surgical Execute**: `git status` preflight → read before write → minimal diff → **Circuit Breaker** (2x consecutive same-cause failure = stop & pivot or report `BLOCKED`).
-4. **Verify & `Bukti SC`**: Run build/test + `git diff`; for UI/browser/rendered artifacts (`bila perlu`), capture, inspect, and display **1–3 post-edit screenshots** (`![caption](file:///...)`), or explicitly disclose omission.
+3. **Surgical Execute**: `git status` preflight → read before write → minimal diff → finish **100%** of in-scope files, sibling callers, and broken tests (no punting *"you can finish the rest"*, no `TODO`/stubs).
+4. **Verify & `Bukti SC`**: Run build/test + `git diff` (**Circuit Breaker**: 2x consecutive same-cause failure = stop & pivot root-cause hypothesis, never quit early); for UI/browser/rendered artifacts (`bila perlu`), capture, inspect, and display **1–3 post-edit screenshots** (`![caption](file:///...)`), or explicitly disclose omission.
 5. **Report (`Opsi C`)**: Quote terminal proof, cite clickable file links, state conclusion (`DONE`/`PARTIAL`/`BLOCKED`), and end with **no-filler** next steps (Compact Decision Table for complex tasks; 1–2 lines for small tasks).
-6. **Skill Composition**: Domain skills (`antislop`, `r-ui`, `non-linear-debugging`, `writing-plans`, etc.) govern domain aesthetics or diagnostic method; **`instruction-fidelity` always governs this outer turn loop** (`Quick Turn Contract`, `bukti sc`, and `Opsi C`). *1-Shot Examples*: [turn-output-examples.md](references/turn-output-examples.md).
+6. **Finish-to-Done Invariant (Anti-Laziness)**: Never stop at diagnosis, partial edits, or the first recoverable error. Trace and fix all affected callers/tests you touched, verify end-to-end, and reserve `PARTIAL`/`BLOCKED` strictly for genuine hard gates (missing credentials, external approvals, or exhausted 2x Circuit Breaker).
+7. **Skill Composition**: Domain skills (`antislop`, `r-ui`, `non-linear-debugging`, `writing-plans`, etc.) govern domain aesthetics or diagnostic method; **`instruction-fidelity` always governs this outer turn loop** (`Quick Turn Contract`, `Finish-to-Done`, `bukti sc`, and `Opsi C`). *1-Shot Examples*: [turn-output-examples.md](references/turn-output-examples.md).
 
 ---
 
@@ -121,7 +122,11 @@ flowchart LR
    - Do NOT add verbose, obvious AI comments (e.g., `// This function handles the request`).
    - Do NOT introduce synthetic dummy fallbacks or empty catch blocks that mask underlying errors.
    - Do NOT add unrequested third-party packages when standard libraries or existing workspace tools suffice.
-4. *Deep Dive Reference*: See [rationalization-defense-and-failure-modes.md](references/rationalization-defense-and-failure-modes.md).
+4. **End-to-End Persistence (Anti-Laziness & Zero Punting)**:
+   - **Complete 100% of Occurrences**: Finish every requested file, edge case, and sibling caller in scope — never fix 1–2 examples and tell the user *"you can update the rest"* or *"run tests yourself"*.
+   - **Fix What You Break**: If tests, builds, or typechecks fail because your edit changed a contract or missed a caller/test, trace and repair those consumers in the same loop instead of dismissing failures as *"unrelated"*.
+   - **No Easy `PARTIAL` Exit**: Never stop midway on recoverable errors or multi-step work; resolve obstacles autonomously via codebase search, logs, and targeted tool calls.
+5. *Deep Dive Reference*: See [rationalization-defense-and-failure-modes.md](references/rationalization-defense-and-failure-modes.md).
 
 ---
 
@@ -156,8 +161,8 @@ flowchart LR
 
 1. **Report Status Accurately**:
    - `DONE`: All in-scope deliverables and constraints have passed empirical verification with exit code 0.
-   - `PARTIAL`: Completed specific milestones, but remaining items require subsequent turns or user feedback.
-   - `BLOCKED`: Unable to proceed due to missing credentials, permission gates, or physical host limitations.
+   - `PARTIAL`: Strictly reserved for genuine hard boundaries (e.g., turn/context exhaustion after substantial progress or remaining items gated on user decision); NEVER use `PARTIAL` as a shortcut for executable work you simply stopped doing.
+   - `BLOCKED`: Unable to proceed due to missing credentials, permission gates, exhausted 2x Circuit Breaker on an external failure, or physical host limitations.
 2. **Quote Terminal Evidence**:
    - Include real excerpts from test runners, build logs, or CLI executions.
    - Disclose any verification checks that were deliberately omitted and explain why.
@@ -239,6 +244,7 @@ When delegating tasks across agents (Primary Agent → Ephemeral Subagent, Swarm
 - [ ] Did I run live verification commands (build, test, CLI execution) and confirm exit code 0?
 - [ ] Did I review `git diff` to ensure zero unintended changes or drive-by formatting edits?
 - [ ] Are all placeholders (`TODO`, `...`, stubs) eliminated and 100% of deliverables implemented?
+- [ ] **Did I finish 100% of in-scope files, sibling callers, and verification runs myself (zero punting to the user, zero premature `PARTIAL` stops)?**
 - [ ] Have I documented real terminal output evidence in the task summary?
 - [ ] **If the task involves UI, visual rendering, browser flows, or visual artifacts (`bila perlu`), did I capture, inspect, and display real post-edit screenshot evidence (`bukti sc`) at the end of the turn (or explicitly disclose why it was omitted)?**
 - [ ] **If meaningful follow-ups exist, did I present decision-ready next steps scaled to task complexity (compact decision table for complex tasks, 1–2 crisp lines for small tasks, zero filler)?**

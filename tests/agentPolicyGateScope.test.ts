@@ -39,6 +39,8 @@ describe("agent approval gate scope", () => {
   it("enforces quick turn contract, bukti sc, anti-loop circuit breaker, Option C next steps, and Single-Agent Runtime alignment", () => {
     const skill = read(".agents/skills/instruction-fidelity/SKILL.md");
     expect(skill).toContain("Quick Turn Contract");
+    expect(skill).toContain("Finish-to-Done Invariant");
+    expect(skill).toContain("End-to-End Persistence");
     expect(skill).toContain("Skill Composition");
     expect(skill).toContain("Bukti SC Bila Perlu");
     expect(skill).toContain("Circuit Breaker Anti-Loop");
@@ -56,7 +58,7 @@ describe("agent approval gate scope", () => {
     const evals = JSON.parse(read(".agents/skills/instruction-fidelity/evals/evals.json"));
     expect(evals.skill_name).toBe("instruction-fidelity");
     expect(Array.isArray(evals.evals)).toBe(true);
-    expect(evals.evals.length).toBeGreaterThanOrEqual(4);
+    expect(evals.evals.length).toBeGreaterThanOrEqual(5);
   });
 
   it("does not reintroduce a blanket stop rule in any workspace skill", () => {
