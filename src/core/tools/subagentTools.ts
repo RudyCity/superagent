@@ -218,8 +218,8 @@ export const defineSubagentTool: Tool = {
       },
       toolset: {
         type: "string",
-        enum: ["coder", "researcher", "reviewer", "software-tester", "security-engineer", "chrome-agent"],
-        description: "Optional toolset category to assign (e.g. 'coder' for code editing/write tools, 'researcher' for read-only research). If omitted, inferred from name or defaults.",
+        enum: ["coder", "researcher", "reviewer", "software-tester", "security-engineer", "chrome-agent", "docs-writer", "data-analyst", "general", "full"],
+        description: "Optional toolset category to assign. 'coder' = read/write/shell; 'researcher' = read-only; 'general' = same as coder; 'full' = every primary-agent tool except orchestration/lead, shared-runtime lifecycle, and memory-write tools (large prompt, opt-in only). 'full' is reachable ONLY through this option, not through typeName. If omitted, inferred from name or defaults.",
       },
       baseType: {
         type: "string",
@@ -348,8 +348,8 @@ export const invokeSubagentTool: Tool = {
       },
       toolset: {
         type: "string",
-        enum: ["coder", "researcher", "reviewer", "software-tester", "security-engineer", "chrome-agent", "docs-writer", "data-analyst"],
-        description: "Optional toolset category to force for this subagent instance ('coder', 'researcher', etc.). If omitted, automatically inferred from typeName or registered definition.",
+        enum: ["coder", "researcher", "reviewer", "software-tester", "security-engineer", "chrome-agent", "docs-writer", "data-analyst", "general", "full"],
+        description: "Optional toolset category to force for this subagent instance. 'full' grants every primary-agent tool except orchestration/lead, shared-runtime lifecycle, and memory-write tools (large prompt, opt-in only); it is reachable ONLY through this option, not through typeName. An explicit toolset outranks enableWriteTools. If omitted, automatically inferred from typeName or registered definition.",
       },
       enableWriteTools: {
         type: "boolean",
@@ -399,20 +399,34 @@ export const invokeSubagentTool: Tool = {
 
     let subType = subagentTypes.get(typeName);
     if (!subType) {
-      const { resolveBaseTypeFromTypeName, subagentToolsets } = await import("./toolsets.js");
-      const inferredBase = (explicitToolset && subagentToolsets[explicitToolset])
+      const { resolveBaseTypeFromTypeName, resolveToolsetByName } = await import("./toolsets.js");
+      // An explicit `toolset` wins; otherwise infer a base type. The final
+      // fallback is `defaultSubagentToolset` (via the empty base type) so this
+      // path agrees with `resolveSubagentToolset` for unknown names — it used
+      // to fall back to `researcher` (38 tools) while the resolver returned
+      // `defaultSubagentToolset` (19), so one name produced two answers.
+      const inferredBase = explicitToolset
         ? explicitToolset
-        : resolveBaseTypeFromTypeName(typeName) || "researcher";
+        : resolveBaseTypeFromTypeName(typeName) || "";
 
       const { SUBAGENT_SYSTEM_PROMPTS } = await import("../prompts.js");
-      const fallbackPrompt = SUBAGENT_SYSTEM_PROMPTS[inferredBase] || SUBAGENT_SYSTEM_PROMPTS.researcher || "";
+      // `full` has no prompt of its own; fall back to the coder prompt, which
+      // matches its read/write/shell surface. Falling back to `researcher`
+      // told a 107-tool agent it was read-only.
+      const promptKey = inferredBase === "full" ? "coder" : inferredBase;
+      const fallbackPrompt =
+        SUBAGENT_SYSTEM_PROMPTS[promptKey] || SUBAGENT_SYSTEM_PROMPTS.researcher || "";
       subType = {
         name: typeName,
-        description: `Auto-registered ${inferredBase}-specialized subagent for ${typeName}`,
+        description: `Auto-registered ${inferredBase || "default"}-specialized subagent for ${typeName}`,
         systemPrompt: fallbackPrompt,
-        toolset: inferredBase,
-        baseType: inferredBase,
-        enableWriteTools: explicitEnableWrite ?? (inferredBase === "coder"),
+        toolset: inferredBase || undefined,
+        baseType: inferredBase || undefined,
+        // Derive from the resolved toolset instead of comparing the name, so
+        // `full`/`general`/`docs-writer` are not mislabelled as read-only.
+        enableWriteTools:
+          explicitEnableWrite ??
+          (resolveToolsetByName(inferredBase) ?? []).some((t) => t.name === "write_to_file"),
       };
       subagentTypes.set(typeName, subType);
     }

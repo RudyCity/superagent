@@ -721,6 +721,102 @@ export const subagentToolsets: Record<string, Tool[]> = {
   ],
 };
 
+/**
+ * `general` — the catch-all worker. It previously had no entry here and no
+ * keyword match in `resolveBaseTypeFromTypeName`, so it silently fell through
+ * to `defaultSubagentToolset` (19 tools: bare read/glob/grep/web + team worker
+ * tools) and was the weakest member of the roster.
+ *
+ * It now inherits the `coder` surface (read/write/shell), which is what its own
+ * system prompt already promises: "Edits outside assigned files BLOCKED"
+ * (edits inside the assigned scope are allowed) plus POST_CHANGE_INTEGRITY and
+ * NON_LINEAR_DEBUG, both of which require running builds and tests.
+ *
+ * Note on YOLO: `general` is deliberately absent from
+ * AMBIENT_YOLO_INHERIT_ROLES, so it does NOT auto-run commands — every shell
+ * call takes the normal approval path. That is an *approval* posture, not a
+ * read-only one: `docs-writer` (write tools) and `data-analyst` (shell) are in
+ * the same bucket. Do not "fix" this by stripping tools; the capability and
+ * the approval gate are independent.
+ *
+ * A copy, not an alias: the dynamic-plugin loader pushes into every array in
+ * `subagentToolsets`, so sharing one array would append each plugin tool twice.
+ */
+subagentToolsets.general = [...subagentToolsets.coder];
+
+/**
+ * Tools a subagent must never receive, even under the opt-in `full` toolset.
+ *
+ * Three groups, all deliberate:
+ *  - Orchestration/lead tools (`invoke_subagent`, `manage_subagents`,
+ *    `define_subagent`, `switch_mode`, `synthesize_skill`, `team_create`,
+ *    `team_close`) re-enter the parent's control plane. A worker that can spawn
+ *    workers, redefine types, or flip the parent's mode is no longer a worker.
+ *  - Shared-runtime lifecycle (`manage_core`, `manage_mcp`) can restart the
+ *    Core/MCP owner the whole session depends on. The primary agent keeps these
+ *    and can act on a worker's report.
+ *  - Long-term/shared memory writes and memory review (`rmemory_save`,
+ *    `rmemory_conversation_add`, `save_shared_memory`, `rmemory_revise`,
+ *    `rmemory_review`, `rmemory_retention_review`, `rmemory_task_summary`).
+ *    Audit M4/M5: only the primary agent tier may write or curate memory, so
+ *    these stay out of every subagent toolset — `full` included.
+ *
+ * Deliberately NOT excluded: `kill_process` / `free_port`. The curated `coder`
+ * and `software-tester` toolsets already grant them (pinned by
+ * tests/processInspectionTools.test.ts), so excluding them here would make
+ * `full` weaker than `coder` and break the superset invariant.
+ */
+const SUBAGENT_FORBIDDEN_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "invoke_subagent",
+  "manage_subagents",
+  "define_subagent",
+  "switch_mode",
+  "synthesize_skill",
+  "team_create",
+  "team_close",
+  "manage_core",
+  "manage_mcp",
+  "rmemory_save",
+  "rmemory_conversation_add",
+  "save_shared_memory",
+  "rmemory_revise",
+  "rmemory_review",
+  "rmemory_retention_review",
+  "rmemory_task_summary",
+]);
+
+/**
+ * `full` — every primary-agent tool except the forbidden set above
+ * (orchestration/lead, shared-runtime lifecycle, and memory writes/curation).
+ *
+ * Deliberately NOT a key of `subagentToolsets`. That registry is consulted by
+ * `resolveBaseTypeFromTypeName`, which treats every key as a valid *base type*.
+ * Registering `full` there made it a base type, and the spawn path then paired
+ * 107 tools (shell + write) with the read-only `researcher` prompt, because no
+ * `full` prompt exists. Keeping it out of the registry removes it from
+ * base-type resolution and from the exact-match branch in one move, so `full`
+ * is reachable only through the explicit `toolset` option.
+ *
+ * A getter, not a snapshot: the dynamic-plugin loader pushes into every array
+ * in `subagentToolsets`, so a static copy would silently miss plugin tools.
+ */
+export function getFullSubagentToolset(): Tool[] {
+  return superagentToolset.filter(
+    (tool) => !SUBAGENT_FORBIDDEN_TOOL_NAMES.has(tool.name)
+  );
+}
+
+/**
+ * Resolve a toolset by name for the *explicit* `toolset` / `baseType` options.
+ * Unlike `subagentToolsets[name]`, this also serves `full`, which is not a
+ * registry key. Returns undefined for unknown names so callers can fall back.
+ */
+export function resolveToolsetByName(name?: string): Tool[] | undefined {
+  if (!name) return undefined;
+  if (name === "full") return getFullSubagentToolset();
+  return subagentToolsets[name];
+}
+
 /** Read-only fallback toolset for unrecognized subagent types */
 export const defaultSubagentToolset: Tool[] = [
   readTool,
@@ -862,15 +958,18 @@ export function resolveSubagentToolset(
 ): Tool[] {
   if (!typeName && !options) return defaultSubagentToolset;
 
-  // 1. Explicit options
+  // 1. Explicit options.
+  // An explicit `toolset`/`baseType` outranks `enableWriteTools`: the old order
+  // returned `coder` first, so `{ toolset: "full", enableWriteTools: true }`
+  // silently downgraded 107 tools to 53. `enableWriteTools` is a coarse "give
+  // me write access" flag, not a request to narrow an explicit toolset.
+  const explicitToolset =
+    resolveToolsetByName(options?.toolset) ?? resolveToolsetByName(options?.baseType);
+  if (explicitToolset) {
+    return explicitToolset;
+  }
   if (options?.enableWriteTools === true) {
     return subagentToolsets["coder"] || defaultSubagentToolset;
-  }
-  if (options?.toolset && subagentToolsets[options.toolset]) {
-    return subagentToolsets[options.toolset];
-  }
-  if (options?.baseType && subagentToolsets[options.baseType]) {
-    return subagentToolsets[options.baseType];
   }
 
   if (!typeName) return defaultSubagentToolset;
