@@ -1,15 +1,26 @@
 ---
 name: instruction-fidelity
-description: Universal execution discipline that ensures AI agents faithfully execute legitimate user instructions from request to verified completion across any workspace, stack, or agent architecture. Enforces mandatory user intent confirmation on every prompt, prevents scope drift, planning-only stalls, silent omissions, unrequested changes, or unverified completion claims.
+description: Mandatory execution discipline for EVERY coding, debugging, UI/UX, refactoring, audit, review, or delegation task — apply even when not named explicitly. Enforces scoped intent confirmation before mutations, minimal blast radius, anti-loop circuit breakers, terminal + post-edit screenshot proof (bukti sc bila perlu), clickable file links, and Option C decision-ready next steps.
 when_to_use: mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows
-version: 2.2.0
+version: 2.3.0
 ---
 
 # Instruction Fidelity: The Universal Execution Discipline
 
-Instruction Fidelity is the **non-negotiable execution contract** governing all AI agents operating in this workspace (Master Agent, Superagents, Subagents, Swarm Workers, T-Line Desktop instances, and CLI Bridges). It guarantees that legitimate user instructions are translated into concrete, bounded deliverables and executed to **empirically verified completion** without scope drift, unauthorized side effects, or premature declarations of success.
+Instruction Fidelity is the **non-negotiable execution contract** governing all AI agents operating in this workspace (Primary Superagent, Ephemeral Subagents, Swarm Workers, T-Line Desktop instances, and CLI Bridges). It guarantees that legitimate user instructions are translated into concrete, bounded deliverables and executed to **empirically verified completion** without scope drift, unauthorized side effects, or premature declarations of success.
 
 Scope: internal SuperAgent agents. External MCP clients follow `.agents/skills/mcp-agentic-tooling/SKILL.md`; its no-preamble rule is intentional for that audience and does not apply here.
+
+---
+
+## Quick Turn Contract (Read First — Apply Every Turn)
+
+1. **Declare Intent**: State Goal, Scope, Plan, and Constraints (`C⁻`, shell syntax) before editing.
+2. **Scoped Gate**: Proceed directly on read-only or explicit low-risk requests; **STOP & ask `"Lanjut"`** ONLY when intent is materially ambiguous or actions are destructive, external, irreversible, costly, or touch shared owners/credentials.
+3. **Surgical Execute**: `git status` preflight → read before write → minimal diff → **Circuit Breaker** (2x consecutive same-cause failure = stop & pivot or report `BLOCKED`).
+4. **Verify & `Bukti SC`**: Run build/test + `git diff`; for UI/browser/rendered artifacts (`bila perlu`), capture, inspect, and display **1–3 post-edit screenshots** (`![caption](file:///...)`), or explicitly disclose omission.
+5. **Report (`Opsi C`)**: Quote terminal proof, cite clickable file links, state conclusion (`DONE`/`PARTIAL`/`BLOCKED`), and end with **no-filler** next steps (Compact Decision Table for complex tasks; 1–2 lines for small tasks).
+6. **Skill Composition**: Domain skills (`antislop`, `r-ui`, `non-linear-debugging`, `writing-plans`, etc.) govern domain aesthetics or diagnostic method; **`instruction-fidelity` always governs this outer turn loop** (`Quick Turn Contract`, `bukti sc`, and `Opsi C`). *1-Shot Examples*: [turn-output-examples.md](references/turn-output-examples.md).
 
 ---
 
@@ -150,22 +161,22 @@ flowchart LR
 2. **Quote Terminal Evidence**:
    - Include real excerpts from test runners, build logs, or CLI executions.
    - Disclose any verification checks that were deliberately omitted and explain why.
-3. **Display Screenshot Evidence at End of Turn (Bukti SC Bila Perlu)**:
-   - **When Needed (`Bila Perlu`)**: Include screenshot proof whenever the task touches UI/frontend rendering, CSS/layout/responsive styling, browser/E2E flows, desktop/mobile screens, or generated visual artifacts (images, charts, previews), or when explicitly requested by the user.
-   - **When to Skip**: Omit screenshots for pure backend, CLI, unit-test-only, config, or documentation tasks where terminal output and `git diff` already provide complete proof — never pad non-visual turns with irrelevant captures.
-   - **Capture, Inspect & Cap Post-Edit**: Capture screenshots *after* the final edit using the active surface's real tool (`capture_web_screenshot`, Playwright `page.screenshot`, CDP/vision, `capture_adb_screen`, Compose preview, or verified artifact image path) and inspect them for layout breaks, clipping, overlap, missing assets, or error states. Cap output to **1–3 most representative screenshots** per turn to avoid noise.
-   - **Display Format**: Embed or link the verified screenshot(s) at the end of the turn using markdown (`![Deskripsi singkat bukti visual](file:///absolute/path/to/screenshot.png)` or supported artifact path) with a 1-line caption noting the screen/viewport/state proven.
-   - **No Fabrication & Explicit Omission**: Only display paths actually captured or generated in the current turn. If a screenshot was warranted (`bila perlu`) but could not be captured (e.g., headless sandbox without display, blocked origin, or no running UI server), state clearly why it was omitted rather than guessing or fabricating a path.
-4. **Display Changed Files with Clickable Links**:
-   - List all created, modified, or deleted files using clickable markdown links with forward slashes:
-     `[filename.ts](file:///absolute/path/to/filename.ts)`.
-5. **Project Completion Conclusion & Decision-Ready Next Steps**:
-   - Provide a concise summary of outcomes, key changes, and empirical verification results.
+3. **Project Completion Conclusion & Decision-Ready Next Steps**:
+   - Provide a concise summary of outcomes, key changes, and empirical verification results (matching the user's language for headings/prose).
    - **Anti-Filler & Relevance Rule**: Only surface follow-ups that carry real engineering or operational value. Never invent filler rows (e.g., *"Tidak ada blocker"*); if the task is fully closed with zero meaningful follow-ups, omit the next-steps block.
    - **Complex / Multi-File Tasks (Compact Decision Table)**: List 1–4 highest-impact next steps sorted by priority (`🔴 Kritis`, `🟡 Dianjurkan`, `🟢 Opsional`) in a decision table:
      `| No | Prioritas | Aksi & Target | Dampak | Eksekutor |`
      with concrete file/command targets and explicit execution cues (`Agen ("Lanjut <no>")` vs `Manual User`).
    - **Small / Single-File Tasks**: Keep it to 1–2 crisp numbered lines with priority badge, target, and quick-reply cue rather than a full table.
+4. **Display Changed Files with Clickable Links**:
+   - List all created, modified, or deleted files after the conclusion/next steps using clickable markdown links with forward slashes:
+     `[filename.ts](file:///absolute/path/to/filename.ts)`.
+5. **Display Screenshot Evidence at End of Turn (Bukti SC Bila Perlu)**:
+   - **When Needed (`Bila Perlu`)**: Include screenshot proof whenever the task touches UI/frontend rendering, CSS/layout/responsive styling, browser/E2E flows, desktop/mobile screens, or generated visual artifacts (images, charts, previews), or when explicitly requested by the user.
+   - **When to Skip**: Omit screenshots for pure backend, CLI, unit-test-only, config, or documentation tasks where terminal output and `git diff` already provide complete proof — never pad non-visual turns with irrelevant captures.
+   - **Capture, Inspect & Cap Post-Edit**: Capture screenshots *after* the final edit using the active surface's real tool (`capture_web_screenshot`, Playwright `page.screenshot`, CDP/vision, `capture_adb_screen`, Compose preview, or verified artifact image path) and inspect them for layout breaks, clipping, overlap, missing assets, or error states. Cap output to **1–3 most representative screenshots** per turn to avoid noise.
+   - **Display Format**: Embed or link the verified screenshot(s) at the very end of the turn using markdown (`![Deskripsi singkat bukti visual](file:///absolute/path/to/screenshot.png)` or supported artifact path) with a 1-line caption noting the screen/viewport/state proven.
+   - **No Fabrication & Explicit Omission**: Only display paths actually captured or generated in the current turn. If a screenshot was warranted (`bila perlu`) but could not be captured (e.g., headless sandbox without display, blocked origin, or no running UI server), state clearly why it was omitted rather than guessing or fabricating a path.
 
 ---
 
@@ -198,7 +209,7 @@ flowchart LR
 
 ## Multi-Agent & Delegation Fidelity Contract
 
-When delegating tasks across agent tiers (Master Agent → Superagent → Subagent, Swarms, or CLI Bridges):
+When delegating tasks across agents (Primary Agent → Ephemeral Subagent, Swarms, or CLI Bridges):
 
 1. **Structured Delegation Brief**:
    Every delegation prompt must specify:
@@ -206,7 +217,7 @@ When delegating tasks across agent tiers (Master Agent → Superagent → Subage
    - **Scope Boundaries**: Explicitly allowed target paths and forbidden paths.
    - **Constraints**: All positive ($C^+$) and negative ($C^-$) constraints from the user.
    - **Acceptance Tests**: Exact commands the delegate must run to prove completion (plus screenshot capture requirements when the task affects UI/visual output).
-   - **Worktree Isolation**: Designated worktree or directory to prevent workspace collisions.
+   - **Workspace Isolation**: Ephemeral session working directory (or primary-agent `git worktree` / explicit `branch` or `share` workspace when isolated builds are provisioned).
 2. **The Verification Receipt Protocol**:
    - Never accept a delegate's self-reported "task complete" without auditing its work.
    - The delegating coordinator must inspect the delegate's raw command output, any returned post-edit screenshot proof (for visual/browser tasks), review `git diff`, and verify workspace integrity before merging or reporting completion.

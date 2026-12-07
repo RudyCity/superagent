@@ -36,11 +36,22 @@ describe("agent approval gate scope", () => {
     }
   });
 
-  it("enforces bukti sc, anti-loop circuit breaker, and Option C next steps in instruction-fidelity", () => {
+  it("enforces quick turn contract, bukti sc, anti-loop circuit breaker, Option C next steps, and Single-Agent Runtime alignment", () => {
     const skill = read(".agents/skills/instruction-fidelity/SKILL.md");
+    expect(skill).toContain("Quick Turn Contract");
+    expect(skill).toContain("Skill Composition");
     expect(skill).toContain("Bukti SC Bila Perlu");
     expect(skill).toContain("Circuit Breaker Anti-Loop");
     expect(skill).toContain("Compact Decision Table");
+    expect(skill).not.toContain("Master Agent");
+
+    const refsDir = path.join(repoRoot, ".agents", "skills", "instruction-fidelity", "references");
+    expect(fs.existsSync(path.join(refsDir, "turn-output-examples.md"))).toBe(true);
+    for (const file of fs.readdirSync(refsDir)) {
+      if (!file.endsWith(".md")) continue;
+      const refBody = fs.readFileSync(path.join(refsDir, file), "utf8");
+      expect(refBody, file).not.toContain("Master Agent");
+    }
 
     const evals = JSON.parse(read(".agents/skills/instruction-fidelity/evals/evals.json"));
     expect(evals.skill_name).toBe("instruction-fidelity");

@@ -50,7 +50,7 @@ Every software instruction received from a user or parent coordinator contains r
 - **Definition**: Existing design patterns, dependency graphs, layering boundaries, and repository conventions.
 - **Rule**: Do not invent new architectural patterns or add redundant state stores/registries when existing core abstractions already exist in the codebase.
 - **Examples**:
-  - In a 3-tier system (Master Agent → Superagent → Subagent), ephemeral subagents must remain ephemeral and isolated inside their assigned git worktree.
+  - In the Single-Agent Runtime (Primary Agent → Ephemeral Subagents), ephemeral subagents remain scoped to their assigned files and session working directory (or isolated workspace only when explicitly provisioned).
   - State management must respect established single-source-of-truth stores rather than adding rogue caches.
 
 ### 1.5 Implicit Domain Invariants ($C^{imp}$) — Do No Harm

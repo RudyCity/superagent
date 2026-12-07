@@ -33,9 +33,9 @@ Auto-generated from `.agents/skills` — **do not edit by hand**. Regenerate wit
 |:---|:---|
 | Skills | 44 |
 | Categories | 2 |
-| Files inside skill folders | 281 |
+| Files inside skill folders | 282 |
 | Automation scripts | 28 |
-| Skill content size | 2.29 MB |
+| Skill content size | 2.30 MB |
 | Missing frontmatter `description` | 0 |
 | Missing frontmatter `when_to_use` | 29 |
 
@@ -65,7 +65,7 @@ Auto-generated from `.agents/skills` — **do not edit by hand**. Regenerate wit
 | `frontend-design` | Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making choices that don't read as templated defaults. | — | — | 2 |
 | `git-advanced-workflows` | Master advanced Git workflows including rebasing, cherry-picking, bisect, worktrees, and reflog to maintain clean history and recover from any situation. Use when managing complex Git histories, collaborating on feature… | — | — | 2 |
 | `hallmark` | Anti-AI-slop design skill for greenfield pages, audits, redesigns, and design extraction from URLs or screenshots. Use when the user asks to build a new app or landing page, wants to redesign something, invokes Hallmark… | — | 1.1.0 | 106 |
-| `instruction-fidelity` | Universal execution discipline that ensures AI agents faithfully execute legitimate user instructions from request to verified completion across any workspace, stack, or agent architecture. Enforces mandatory user inten… | mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows | 2.2.0 | 6 |
+| `instruction-fidelity` | Mandatory execution discipline for EVERY coding, debugging, UI/UX, refactoring, audit, review, or delegation task — apply even when not named explicitly. Enforces scoped intent confirmation before mutations, minimal bla… | mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows | 2.3.0 | 7 |
 | `javascript-testing-patterns` | Implement comprehensive testing strategies using Jest, Vitest, and Testing Library for unit tests, integration tests, and end-to-end testing with mocking, fixtures, and test-driven development. Use when writing JavaScri… | — | — | 2 |
 | `karpathy-guidelines` | Behavioral rules to minimize common LLM coding pitfalls. Applies to all code creation, modification, review, and validation tasks. | — | — | 1 |
 | `llm-evaluation` | Implement comprehensive evaluation strategies for LLM applications using automated metrics, human feedback, and benchmarking. Use when testing LLM performance, measuring AI application quality, or establishing evaluatio… | — | — | 2 |
