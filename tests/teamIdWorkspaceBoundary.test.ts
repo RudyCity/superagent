@@ -37,6 +37,7 @@ vi.mock("../src/core/tools/toolsets.js", () => ({
   defaultSubagentToolset: {},
   resolveBaseTypeFromTypeName: () => "researcher",
   resolveSubagentToolset: () => [],
+  resolveToolsetByName: () => undefined,
 }));
 vi.mock("../src/core/prompts.js", () => ({
   SUBAGENT_SYSTEM_PROMPTS: { researcher: "Collect project evidence." },

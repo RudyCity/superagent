@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import fs from "fs";
+import path from "path";
+import os from "os";
 import { agentLocalStorage } from "../src/core/agent.js";
 import { filterTeamTools, TEAM_TOOL_NAMES, buildTeamSnapshot } from "../src/core/team/teamContext.js";
 import {
@@ -35,8 +37,12 @@ function asSubagent<T>(fn: () => T): T {
   return agentLocalStorage.run(fake, fn) as T;
 }
 
-const WS_A = "D:\\Proj";
-const WS_B = "E:\\Other";
+// Platform-agnostic absolute workspace fixtures. The store normalizes with
+// path.resolve(), so a drive-letter literal would resolve against cwd on POSIX
+// and never match the stored value. Both stay distinct from each other and from
+// process.cwd(), which is what the workspace-scoping assertions rely on.
+const WS_A = path.resolve(os.tmpdir(), "superagent-ws-a");
+const WS_B = path.resolve(os.tmpdir(), "superagent-ws-b");
 
 /** Run a tool call with a fake calling agent, exactly as the real agent loop does. */
 function asAgent<T>(agent: { agentId: string; tier: string; workingDirectory?: string }, fn: () => T): T {
