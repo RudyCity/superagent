@@ -159,6 +159,31 @@ describe("catalog keygen and signing", () => {
     expect(verifyCatalogSignature(signedText, parsed.signature, derived.publicKeyPem).valid).toBe(true);
   });
 
+  it("emits machine-readable JSON for signing pipelines", async () => {
+    const keygen = await run("catalog keygen operator --trust --json");
+    expect(keygen.errors).toBe(0);
+    const generated = JSON.parse(keygen.text.trim());
+    expect(generated).toMatchObject({ ok: true, keyId: "operator", algorithm: "ed25519", trusted: true });
+    expect(generated.publicKeyPem).toContain("BEGIN PUBLIC KEY");
+    expect(generated.privateKeyPath).toBe(path.join(workspace, "operator.private.pem"));
+    expect(fs.existsSync(generated.privateKeyPath)).toBe(true);
+    expect(JSON.stringify(generated)).not.toContain("BEGIN PRIVATE KEY");
+
+    fs.mkdirSync(path.join(workspace, "plugins"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, "plugins", "index.json"), indexText(true), "utf-8");
+    const signed = await run("catalog sign plugins/index.json operator operator.private.pem --json");
+    expect(signed.errors).toBe(0);
+    const signResult = JSON.parse(signed.text.trim());
+    expect(signResult).toMatchObject({ ok: true, keyId: "operator", algorithm: "ed25519", signatureStatus: "valid", trusted: true });
+    expect(typeof signResult.signature).toBe("string");
+    expect(signResult.signature.length).toBeGreaterThan(80);
+
+    const refused = await run("catalog keygen operator --json");
+    const refusal = JSON.parse(refused.text.trim());
+    expect(refusal.ok).toBe(false);
+    expect(refusal.error).toContain("Refusing to overwrite");
+  });
+
   it("refuses to sign when the index or the key is missing", async () => {
     const missingIndex = await run("catalog sign plugins/index.json operator operator.private.pem");
     expect(missingIndex.errors).toBe(1);

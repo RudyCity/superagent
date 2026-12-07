@@ -95,9 +95,9 @@ const USAGE = [
   "                               - Trust one ed25519 signer of catalog indexes",
   "  /plugin catalog untrust <keyId>",
   "                               - Drop a trusted catalog signer",
-  "  /plugin catalog keygen <keyId> [--out <path>] [--trust] [--force]",
+  "  /plugin catalog keygen <keyId> [--out <path>] [--trust] [--force] [--json]",
   "                               - Generate an ed25519 signing keypair (private key file + public key)",
-  "  /plugin catalog sign <index-file> <keyId> <private-key-path>",
+  "  /plugin catalog sign <index-file> <keyId> <private-key-path> [--json]",
   "                               - Sign an index in place and verify the signature immediately",
   "  /plugin search <query>       - Search catalog entries, including installed versions",
   "  /plugin show <id>            - Show one catalog entry: version, source, integrity pin",
@@ -1128,19 +1128,26 @@ function handleCatalogUntrust(ctx: SlashCommandContext, keyId: string | undefine
   });
 }
 
-/** `/plugin catalog keygen <keyId> [--out <path>] [--trust] [--force]` */
+/** `/plugin catalog keygen <keyId> [--out <path>] [--trust] [--force] [--json]` */
 function handleCatalogKeygen(ctx: SlashCommandContext, tokens: string[]): void {
+  const rest = tokens.slice(3);
+  const json = rest.includes("--json");
+  const emit = (payload: Record<string, unknown>): void => {
+    ctx.addLine({ type: "system", content: JSON.stringify(payload), timestamp: Date.now() });
+  };
+  const fail = (error: string): void => {
+    if (json) emit({ ok: false, error });
+    else ctx.addLine({ type: "error", content: error, timestamp: Date.now() });
+  };
+
   const keyId = tokens[2];
   if (!keyId || !/^[A-Za-z0-9._-]{1,64}$/.test(keyId)) {
-    ctx.addLine({
-      type: "error",
-      content: "Usage: /plugin catalog keygen <keyId> [--out <private-key-path>] [--trust] [--force]\n" +
+    fail(
+      "Usage: /plugin catalog keygen <keyId> [--out <private-key-path>] [--trust] [--force] [--json]\n" +
         "keyId must be 1-64 chars of letters, digits, dot, underscore or dash.",
-      timestamp: Date.now(),
-    });
+    );
     return;
   }
-  const rest = tokens.slice(3);
   const outIndex = rest.findIndex((token) => token === "--out");
   const explicitOut = outIndex >= 0 ? rest[outIndex + 1] : undefined;
   const trust = rest.includes("--trust");
@@ -1148,11 +1155,7 @@ function handleCatalogKeygen(ctx: SlashCommandContext, tokens: string[]): void {
   const outPath = path.resolve(process.cwd(), explicitOut || `${keyId}.private.pem`);
 
   if (fs.existsSync(outPath) && !force) {
-    ctx.addLine({
-      type: "error",
-      content: `Refusing to overwrite existing key file ${outPath}. Pass --force to replace it.`,
-      timestamp: Date.now(),
-    });
+    fail(`Refusing to overwrite existing key file ${outPath}. Pass --force to replace it.`);
     return;
   }
 
@@ -1167,21 +1170,36 @@ function handleCatalogKeygen(ctx: SlashCommandContext, tokens: string[]): void {
       // Windows may not support POSIX modes; the file stays inside the operator's profile.
     }
   } catch (error: any) {
-    ctx.addLine({
-      type: "error",
-      content: `Catalog key could not be created: ${error?.message || error}`,
-      timestamp: Date.now(),
+    fail(`Catalog key could not be created: ${error?.message || error}`);
+    return;
+  }
+
+  let trusted = false;
+  let trustError: string | undefined;
+  if (trust) {
+    const added = addTrustedKey(keyId, pair.publicKeyPem);
+    trusted = added.ok;
+    if (!added.ok) trustError = added.error;
+  }
+
+  if (json) {
+    emit({
+      ok: true,
+      keyId,
+      algorithm: "ed25519",
+      privateKeyPath: outPath,
+      publicKeyPem: pair.publicKeyPem,
+      trusted,
+      ...(trustError ? { trustError } : {}),
     });
     return;
   }
 
-  let trustNote = "The public key is NOT trusted yet: run /plugin catalog trust " + keyId + " <public-key.pem>.";
-  if (trust) {
-    const added = addTrustedKey(keyId, pair.publicKeyPem);
-    trustNote = added.ok
+  const trustNote = trust
+    ? trusted
       ? `Public key added to plugins.catalog.trustedKeys as "${keyId}".`
-      : `Key file written, but trusting it failed: ${added.error}`;
-  }
+      : `Key file written, but trusting it failed: ${trustError}`
+    : "The public key is NOT trusted yet: run /plugin catalog trust " + keyId + " <public-key.pem>.";
 
   ctx.addLine({
     type: "system",
@@ -1202,17 +1220,23 @@ function handleCatalogKeygen(ctx: SlashCommandContext, tokens: string[]): void {
   });
 }
 
-/** `/plugin catalog sign <index-file> <keyId> <private-key-path>` */
+/** `/plugin catalog sign <index-file> <keyId> <private-key-path> [--json]` */
 function handleCatalogSign(ctx: SlashCommandContext, tokens: string[]): void {
-  const indexFile = tokens[2];
-  const keyId = tokens[3];
-  const keyPath = tokens[4];
+  const json = tokens.includes("--json");
+  const emit = (payload: Record<string, unknown>): void => {
+    ctx.addLine({ type: "system", content: JSON.stringify(payload), timestamp: Date.now() });
+  };
+  const fail = (error: string): void => {
+    if (json) emit({ ok: false, error });
+    else ctx.addLine({ type: "error", content: error, timestamp: Date.now() });
+  };
+
+  const positional = tokens.slice(2).filter((token) => token !== "--json");
+  const indexFile = positional[0];
+  const keyId = positional[1];
+  const keyPath = positional[2];
   if (!indexFile || !keyId || !keyPath) {
-    ctx.addLine({
-      type: "error",
-      content: "Usage: /plugin catalog sign <index-file> <keyId> <private-key-path>",
-      timestamp: Date.now(),
-    });
+    fail("Usage: /plugin catalog sign <index-file> <keyId> <private-key-path> [--json]");
     return;
   }
   const filePath = path.resolve(process.cwd(), indexFile);
@@ -1222,17 +1246,13 @@ function handleCatalogSign(ctx: SlashCommandContext, tokens: string[]): void {
     original = fs.readFileSync(filePath, "utf-8");
     privatePem = fs.readFileSync(path.resolve(process.cwd(), keyPath), "utf-8");
   } catch (error: any) {
-    ctx.addLine({
-      type: "error",
-      content: `Catalog signing inputs unreadable: ${error?.message || error}`,
-      timestamp: Date.now(),
-    });
+    fail(`Catalog signing inputs unreadable: ${error?.message || error}`);
     return;
   }
 
   const derived = deriveCatalogPublicKey(privatePem);
   if (!derived.ok) {
-    ctx.addLine({ type: "error", content: `Catalog signing key unusable: ${derived.error}`, timestamp: Date.now() });
+    fail(`Catalog signing key unusable: ${derived.error}`);
     return;
   }
 
@@ -1240,21 +1260,17 @@ function handleCatalogSign(ctx: SlashCommandContext, tokens: string[]): void {
   try {
     signature = signCatalogText(original, privatePem, keyId);
   } catch (error: any) {
-    ctx.addLine({ type: "error", content: `Catalog could not be signed: ${error?.message || error}`, timestamp: Date.now() });
+    fail(`Catalog could not be signed: ${error?.message || error}`);
     return;
   }
   const applied = applyCatalogSignature(original, keyId, signature.value);
   if (!applied.ok) {
-    ctx.addLine({ type: "error", content: `Signature could not be embedded: ${applied.error}`, timestamp: Date.now() });
+    fail(`Signature could not be embedded: ${applied.error}`);
     return;
   }
   const verdict = verifyCatalogSignature(applied.text, signature, derived.publicKeyPem);
   if (!verdict.valid) {
-    ctx.addLine({
-      type: "error",
-      content: `Refusing to write an index that does not verify after signing: ${verdict.error || "signature mismatch"}`,
-      timestamp: Date.now(),
-    });
+    fail(`Refusing to write an index that does not verify after signing: ${verdict.error || "signature mismatch"}`);
     return;
   }
   try {
@@ -1262,11 +1278,23 @@ function handleCatalogSign(ctx: SlashCommandContext, tokens: string[]): void {
     fs.writeFileSync(tempPath, applied.text, "utf-8");
     fs.renameSync(tempPath, filePath);
   } catch (error: any) {
-    ctx.addLine({ type: "error", content: `Signed index could not be written: ${error?.message || error}`, timestamp: Date.now() });
+    fail(`Signed index could not be written: ${error?.message || error}`);
     return;
   }
 
   const trusted = Object.prototype.hasOwnProperty.call(getTrustedKeys(), keyId);
+  if (json) {
+    emit({
+      ok: true,
+      file: filePath,
+      keyId,
+      algorithm: "ed25519",
+      signature: signature.value,
+      signatureStatus: "valid",
+      trusted,
+    });
+    return;
+  }
   ctx.addLine({
     type: "system",
     content:

@@ -268,12 +268,13 @@ in the background.
   decision, `/plugin catalog trust <keyId> <pem-file-or-inline>` /
   `/plugin catalog untrust <keyId>` manage the trust set. Keys and the cache stay inside the
   configured config root.
-- **Signing workflow**: `/plugin catalog keygen <keyId> [--out <path>] [--trust] [--force]`
+- **Signing workflow**: `/plugin catalog keygen <keyId> [--out <path>] [--trust] [--force] [--json]`
   writes an ed25519 private key (never printed) and prints the public key;
-  `/plugin catalog sign <index-file> <keyId> <private-key-path>` embeds the signature
-  in place without changing the signed bytes and verifies it before writing. Publish the
-  public key alongside the index; consumers trust it with `/plugin catalog trust` and
-  enforce with `signaturePolicy`.
+  `/plugin catalog sign <index-file> <keyId> <private-key-path> [--json]` embeds the signature
+  in place without changing the signed bytes and verifies it before writing. `--json` emits one
+  machine-readable line (key id, public key, path, trusted, signature/status) for CI pipelines;
+  the private key is never included. Publish the public key alongside the index; consumers trust
+  it with `/plugin catalog trust` and enforce with `signaturePolicy`.
 - **Cache**: read-only HTTPS sources are cached for 60 minutes under
   `<config dir>/plugins.catalog-cache.json` (stale cache is used with a warning when the
   fetch fails); local `dir`/file indexes are always read fresh. `/plugin catalog refresh
@@ -337,8 +338,8 @@ is byte-identical to a plugin-free run.
 | `/plugin catalog [add\|remove <path-or-url>]` | read-only static catalog sources |
 | `/plugin catalog verify [source]` / `trust <keyId> <pem>` / `untrust <keyId>` | inspect signature status and manage trusted signers |
 | `/plugin catalog refresh [source]` | force a refetch of cached HTTPS indexes |
-| `/plugin catalog keygen <keyId> [--out <path>] [--trust] [--force]` | generate an ed25519 signing keypair; private key file, public key printed |
-| `/plugin catalog sign <index-file> <keyId> <private-key-path>` | sign an index in place, embedding the signature without changing signed bytes |
+| `/plugin catalog keygen <keyId> [--out <path>] [--trust] [--force] [--json]` | generate an ed25519 signing keypair; private key file, public key printed |
+| `/plugin catalog sign <index-file> <keyId> <private-key-path> [--json]` | sign an index in place, embedding the signature without changing signed bytes |
 | `/plugin search <query>` / `/plugin show <id>` | browse catalog entries and installed state |
 | `/plugin install <id> [--project] [--force]` | install one catalog entry (dir/tarball/git) |
 | `/plugin update [<id>\|--all]` | reinstall installed entries whose catalog version changed |
