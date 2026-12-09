@@ -137,7 +137,7 @@ with an explicit approval policy; never a second agent loop.
 1. P0 items are independent and can ship as small fixes; start with D1, D2, D3, D6, D11/D12.
 2. P1 is the only broad refactor; require green contract suite before and after.
 3. P2 is per-host and can run in parallel after P1 lands.
-4. Cross-repo: P1/P2 touch T-Line backend and frontend, so coordinate one change at a time; MCP `full-auto` is a security decision.
+4. Cross-repo: P1/P2 touch T-Line backend and frontend, so coordinate one change at a time; MCP `full-auto` rejection is decided and must be covered by a test.
 
 Key risks: session-binding regressions during kernel extraction; T-Line proxy assumptions; release-parity manifests when bumping; concurrent agents in either worktree.
 
@@ -147,14 +147,15 @@ Key risks: session-binding regressions during kernel extraction; T-Line proxy as
 |---|---|---|
 | 1 | Plan approvals | **Implement in Core**: `POST /api/plan/respond` + `plan.required` event; T-Line stops assuming a dead round-trip |
 | 2 | CLI TTY | **Migrate to the kernel**: submit turns through the ledger as `clientMode:"cli"`; piped mode uses the same submit path |
-| 3 | MCP headless chat | **Default: stays disabled** (MCP is a tool gateway). Revisit only after an in-band approval channel (elicitation or equivalent) exists. *Awaiting confirmation* |
+| 3 | MCP headless chat | **Decided: stays disabled.** MCP remains a tool gateway; chat belongs to CLI/T-Line/Chrome. Any future headless chat must first ship an in-band approval channel (MCP elicitation or equivalent) plus an explicit operator policy |
 | 4 | T-Line transcript writeback | **Remove**; Core history is the single source of truth; T-Line keeps only a read-through cache, never writes |
-| 5 | `full-auto` over MCP | **Forbidden by default.** MCP access security (OAuth scope + project grant) is authorization, not per-action approval; an operator may enable an explicit MCP full-auto grant via Connection Controls, never chosen by the caller. *Awaiting confirmation* |
+| 5 | `full-auto` over MCP | **Decided: forbidden.** `permissionMode:"full-auto"` is rejected from MCP callers; no caller-chosen YOLO. The dormant auto-approve agent path is deleted. If an operator ever needs it, it must be a separate Connection-Controls grant, never a request parameter |
 | 6 | Session id ownership | **Server-minted only**; clients may request resume by id but never invent one |
 
 ### Impact on the phases
 
 - P0 gains: implement the plan route/event; remove the dead T-Line call once Core answers; block `full-auto` passthrough and delete the dormant auto-approve path.
+- MCP acceptance: a caller passing `permissionMode:"full-auto"` fails before dispatch, and the repository contains no importable agent path with a blanket-approve permission handler.
 - P1 kernel extraction keeps the same endpoints; `initialPrompt` moves onto the ledger.
 - P2 T-Line work shrinks to read-only history and event-driven approvals; session id minting is deleted client-side.
 - P3 contract suite covers plan approval and the `full-auto` denial.
