@@ -9,7 +9,7 @@ import { getRootConfigDir } from "../config/paths.js";
 
 export type AgentTimelineKind =
   "tool_start" | "tool_end" | "subagent_status" | "permission_requested" |
-  "permission_decided" | "agent_done";
+  "permission_decided" | "plan_decided" | "agent_done";
 export type AgentTimelineEvent = {
   seq: number; at: number; kind: AgentTimelineKind; actor: string;
   tool?: string; status?: string; callId?: string; parent?: string;
@@ -79,7 +79,7 @@ function pruneStoredScopes(): void {
 const SESSION = /^[a-zA-Z0-9_-]{1,128}$/;
 const KINDS = new Set<AgentTimelineKind>([
   "tool_start", "tool_end", "subagent_status", "permission_requested",
-  "permission_decided", "agent_done",
+  "permission_decided", "plan_decided", "agent_done",
 ]);
 const ALLOWED_STATUS = new Set([
   "running", "completed", "failed", "error", "cancelled", "terminated", "queued",

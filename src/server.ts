@@ -23,9 +23,10 @@ import {
   serverRuntimeLog,
   setRuntimeLogTerminalEcho,
 } from "./core/utils/runtimeLog.js";
-import { appendChatEvent, pruneChatRuntimeLedger, recoverInterruptedChatTurns, replayChatEvents } from "./core/conversation/index.js";
+import { appendChatEvent, pruneChatRuntimeLedger, recoverInterruptedChatTurns, replayChatEvents, PromptRegistry, SessionService } from "./core/conversation/index.js";
 import { recordAgentTimeline, projectAgentTimelineEnvelope, bindTlineRootAgent } from "./core/channels/tlineAgentTimeline.js";
-import { registerTlineApproval } from "./core/channels/tlineApprovalRegistry.js";
+import { resolveConversationObserver } from "./core/channels/index.js";
+import { describeClientSurface } from "./core/surfaces/index.js";
 import type { StudioAgentProfile } from "./core/studio/studioAgentProfile.js";
 import { isSessionHarvestable } from "./core/runtime/sessionBinding.js";
 
@@ -100,8 +101,10 @@ async function createAgentForMode(
 ): Promise<Agent> {
   let customSystemPrompt: string | undefined = undefined;
   let customTools: any[] | undefined = undefined;
+  // One descriptor decides the host's prompt authority, toolset and surface.
+  const surface = describeClientSurface(targetClientMode, agentProfile);
 
-  if (agentProfile === "studio") {
+  if (surface.surface === "studio") {
     // Dedicated editor chat: Studio-only prompt and tools, no delegate or
     // discovery augmentation, so it is isolated from the general chat agent.
     const { STUDIO_AGENT_SYSTEM_PROMPT } = await import("./core/prompts.js");
@@ -124,7 +127,7 @@ async function createAgentForMode(
     return studioAgent;
   }
 
-  if (targetClientMode === "chrome-extension") {
+  if (surface.surface === "chrome") {
     const { CHROME_EXTENSION_SYSTEM_PROMPT } = await import("./core/prompts.js");
     const { chromeExtensionToolset } = await import("./core/tools/toolsets.js");
     customSystemPrompt = CHROME_EXTENSION_SYSTEM_PROMPT;
@@ -152,7 +155,7 @@ async function createAgentForMode(
   // T-Line keeps the existing 12 extension-dependent tools hidden.
   if (customTools) {
     const { withModeAwareDiscoveryTools } = await import("./core/tools/toolsets.js");
-    customTools = withModeAwareDiscoveryTools(customTools, targetClientMode === "chrome-extension");
+    customTools = withModeAwareDiscoveryTools(customTools, surface.toolset === "extension");
   }
 
   let agent: Agent;
@@ -167,7 +170,8 @@ async function createAgentForMode(
   );
 
   agent.tier = "single";
-  agent.visualContentSurface = targetClientMode === "chrome-extension" ? "chrome" : "tline";
+  agent.visualContentSurface = surface.surface === "chrome" ? "chrome"
+    : surface.surface === "cli" ? "cli" : "tline";
 
   return agent;
 }
@@ -321,57 +325,19 @@ const sseClients = new Set<http.ServerResponse>();
 const sseClientContexts = new Map<http.ServerResponse, { sessionId?: string; workspace?: string }>();
 const browserInstances = new Map<string, BrowserInstance>();
 
-interface PendingPrompt<T> {
-  resolve: (value: T) => void;
-  ownerAgent?: Agent;
-  sessionId?: string;
-  workspace: string;
-}
-
-const pendingPermissions = new Map<string, PendingPrompt<boolean | "session">>();
-const pendingQuestions = new Map<string, PendingPrompt<any>>();
-const pendingPlans = new Map<string, PendingPrompt<PlanApprovalDecision>>();
-const PENDING_PLAN_TTL_MS = 10 * 60 * 1000;
-
-function expirePendingPlan(planId: string) {
-  const pending = pendingPlans.get(planId);
-  if (!pending) return;
-  pendingPlans.delete(planId);
-  pending.resolve({ approved: false, feedback: "The plan request expired without a decision." });
-  broadcastEvent({
-    type: "plan_expired",
-    planId,
-    sessionId: pending.sessionId,
-    workspace: pending.workspace,
-  });
-}
-const PENDING_PROMPT_TTL_MS = 5 * 60 * 1000;
-
-function expirePendingPermission(permissionId: string) {
-  const pending = pendingPermissions.get(permissionId);
-  if (!pending) return;
-  pendingPermissions.delete(permissionId);
-  pending.resolve(false); // Expiry is never implicit approval.
-  broadcastEvent({
-    type: "permission_expired",
-    permissionId,
-    sessionId: pending.sessionId,
-    workspace: pending.workspace,
-  });
-}
-
-function expirePendingQuestion(questionId: string) {
-  const pending = pendingQuestions.get(questionId);
-  if (!pending) return;
-  pendingQuestions.delete(questionId);
-  pending.resolve(null);
-  broadcastEvent({
-    type: "question_expired",
-    questionId,
-    sessionId: pending.sessionId,
-    workspace: pending.workspace,
-  });
-}
+/**
+ * Kernel prompt authority. Prompt lifetimes, TTLs and expiry events live in the
+ * registry; this host only supplies the transport emitter and the mounted
+ * channel observer. Routes receive this instance and never own a prompt map.
+ */
+const prompts = new PromptRegistry({
+  emit: (event) => broadcastEvent(event),
+  observer: resolveConversationObserver(),
+});
+const sessions = new SessionService(
+  (event) => broadcastEvent(event),
+  resolveConversationObserver(),
+);
 const pendingBrowserControls = new Map<string, {
   resolve: (val: string) => void;
   reject: (err: any) => void;
@@ -707,34 +673,15 @@ function getPromptOwner(ownerAgent?: Agent): { sessionId?: string; workspace: st
 }
 
 const onPermission = (toolCall: any, description: string, ownerAgent: Agent) => {
-  return new Promise<boolean | "session">((resolve) => {
-    // Cryptographic uniqueness avoids colliding active permission prompts.
-    const permissionId = crypto.randomUUID();
-    const owner = getPromptOwner(ownerAgent);
-    pendingPermissions.set(permissionId, { resolve, ownerAgent, ...owner });
-    setTimeout(() => expirePendingPermission(permissionId), PENDING_PROMPT_TTL_MS).unref();
-    const session = [...activeSessions.values()].find(item =>
-      item.agent === ownerAgent && item.clientMode === "tline" &&
-      item.sessionId === owner.sessionId &&
-      item.workspace.toLowerCase() === owner.workspace.toLowerCase());
-    if (session) registerTlineApproval(permissionId, session.sessionId, session.workspace, () => {
-      const pending = pendingPermissions.get(permissionId);
-      if (pending && pending.ownerAgent === ownerAgent) {
-        pendingPermissions.delete(permissionId);
-        pending.resolve(false); // Expiration never becomes implicit approval.
-        recordAgentTimeline({ workspace: session.workspace, sessionId: session.sessionId }, {
-          kind: "permission_decided", actor: "main", status: "expired",
-        });
-      }
-    });
-    broadcastEvent({
-      type: "permission_required",
-      permissionId,
-      toolCall,
-      description,
-      sessionId: owner.sessionId,
-      workspace: owner.workspace,
-    });
+  // Cryptographic uniqueness avoids colliding active permission prompts.
+  const owner = getPromptOwner(ownerAgent);
+  return prompts.requestPermission({
+    permissionId: crypto.randomUUID(),
+    toolCall,
+    description,
+    ownerAgent,
+    sessionId: owner.sessionId,
+    workspace: owner.workspace,
   });
 };
 
@@ -746,48 +693,31 @@ const onQuestion = (
   inputType?: string,
   ownerAgent?: Agent,
 ) => {
-  return new Promise<any>((resolve) => {
-    const owner = getPromptOwner(ownerAgent);
-    if (!owner.sessionId) {
-      resolve(null);
-      return;
-    }
-    const questionId = Math.random().toString(36).substring(2, 9);
-    pendingQuestions.set(questionId, { resolve, ownerAgent, ...owner });
-    setTimeout(() => expirePendingQuestion(questionId), PENDING_PROMPT_TTL_MS).unref();
-    broadcastEvent({
-      type: "question_required",
-      questionId,
-      question,
-      options,
-      isMultiSelect,
-      initialCheckedIndices,
-      inputType,
-      sessionId: owner.sessionId,
-      workspace: owner.workspace,
-    });
-  });
+  const owner = getPromptOwner(ownerAgent);
+  // A prompt with no owning session resolves null (fail-closed, same as the
+  // pre-kernel handler produced); the legacy handler type predates that case.
+  return prompts.requestQuestion({
+    questionId: Math.random().toString(36).substring(2, 9),
+    question,
+    options,
+    isMultiSelect,
+    initialCheckedIndices,
+    inputType,
+    ownerAgent,
+    sessionId: owner.sessionId,
+    workspace: owner.workspace,
+  }) as Promise<string | string[]>;
 };
 
 const onPlan = (plan: string, title?: string, ownerAgent?: Agent) => {
-  return new Promise<PlanApprovalDecision>((resolve) => {
-    const owner = getPromptOwner(ownerAgent);
-    if (!owner.sessionId) {
-      resolve({ approved: false, feedback: "No active chat session can approve this plan." });
-      return;
-    }
-    const planId = crypto.randomUUID();
-    pendingPlans.set(planId, { resolve, ownerAgent, ...owner });
-    setTimeout(() => expirePendingPlan(planId), PENDING_PLAN_TTL_MS).unref();
-    broadcastEvent({
-      type: "plan_required",
-      planId,
-      plan,
-      title,
-      planState: "PLANNING_PENDING",
-      sessionId: owner.sessionId,
-      workspace: owner.workspace,
-    });
+  const owner = getPromptOwner(ownerAgent);
+  return prompts.requestPlan({
+    planId: crypto.randomUUID(),
+    plan,
+    title,
+    ownerAgent,
+    sessionId: owner.sessionId,
+    workspace: owner.workspace,
   });
 };
 
@@ -888,8 +818,7 @@ export async function runServer(port: number, silent = false, defaultClientMode:
   const harvestTimer = setInterval(() => {
     const now = Date.now();
     for (const [key, session] of activeSessions.entries()) {
-      const hasPendingWork = [...pendingPermissions.values()].some(p => p.sessionId === session.sessionId) ||
-        [...pendingQuestions.values()].some(q => q.sessionId === session.sessionId);
+      const hasPendingWork = prompts.hasPendingForSession(session.sessionId);
       if (!isSessionHarvestable(session, { now, hasPendingWork })) continue;
       void teardownIdleSession(session).finally(() => {
         // Only remove this exact binding: a replacement session may already
@@ -1002,7 +931,7 @@ export async function runServer(port: number, silent = false, defaultClientMode:
             sessions: activeSessions.size,
             sseClients: sseClients.size,
             browserClients: browserInstances.size,
-            pendingPrompts: pendingPermissions.size + pendingQuestions.size + pendingBrowserControls.size,
+            pendingPrompts: prompts.counts().permission + prompts.counts().question + pendingBrowserControls.size,
             backgroundTasks: [...backgroundTasks.values()].filter(t => !t.hasExited).length,
             // Conservative: even completed instance records can own references.
             agents: subagentInstances.size,
@@ -1125,9 +1054,7 @@ export async function runServer(port: number, silent = false, defaultClientMode:
             sseClients,
             sseClientContexts,
             browserInstances,
-            pendingPermissions,
-            pendingQuestions,
-            pendingPlans,
+            prompts,
             pendingBrowserControls,
             replaySessionEvents: (res: http.ServerResponse, sessionId: string, cursor?: string) => {
               if (cursor === undefined) return;

@@ -18,13 +18,26 @@ interface Stored<T> extends PendingPromptEntry<T> {
   timer?: NodeJS.Timeout;
 }
 
-export class PromptBroker<T> {
-  private entries = new Map<string, Stored<T>>();
+export interface PromptBrokerOptions<T> {
+  /** Fired after a TTL resolves an entry, so the owner can publish the expiry. */
+  onExpire?: (id: string, entry: PendingPromptEntry<T>) => void;
+}
 
-  constructor(private readonly expireValue: T) {}
+export class PromptBroker<T> {
+  private store = new Map<string, Stored<T>>();
+
+  constructor(
+    private readonly expireValue: T,
+    private readonly options: PromptBrokerOptions<T> = {},
+  ) {}
 
   get size(): number {
-    return this.entries.size;
+    return this.store.size;
+  }
+
+  /** Id/entry snapshot for owners that must settle or notify per prompt. */
+  entries(): Array<[string, PendingPromptEntry<T>]> {
+    return [...this.store.entries()];
   }
 
   add(id: string, entry: PendingPromptEntry<T>, ttlMs?: number): void {
@@ -33,26 +46,26 @@ export class PromptBroker<T> {
       stored.timer = setTimeout(() => this.expire(id), ttlMs);
       stored.timer.unref?.();
     }
-    this.entries.set(id, stored);
+    this.store.set(id, stored);
   }
 
   get(id: string): PendingPromptEntry<T> | undefined {
-    return this.entries.get(id);
+    return this.store.get(id);
   }
 
   has(id: string): boolean {
-    return this.entries.has(id);
+    return this.store.has(id);
   }
 
   values(): PendingPromptEntry<T>[] {
-    return [...this.entries.values()];
+    return [...this.store.values()];
   }
 
   /** Resolves once and removes. A second call is a no-op (never double-resolve). */
   resolve(id: string, value: T): boolean {
-    const entry = this.entries.get(id);
+    const entry = this.store.get(id);
     if (!entry) return false;
-    this.entries.delete(id);
+    this.store.delete(id);
     if (entry.timer) clearTimeout(entry.timer);
     entry.resolve(value);
     return true;
@@ -60,12 +73,16 @@ export class PromptBroker<T> {
 
   /** TTL expiry always resolves with the broker's fail-closed value. */
   expire(id: string): boolean {
-    return this.resolve(id, this.expireValue);
+    const entry = this.store.get(id);
+    if (!entry) return false;
+    if (!this.resolve(id, this.expireValue)) return false;
+    this.options.onExpire?.(id, entry);
+    return true;
   }
 
   resolveAll(predicate: (entry: PendingPromptEntry<T>) => boolean, value: T): number {
     let resolved = 0;
-    for (const [id, entry] of [...this.entries.entries()]) {
+    for (const [id, entry] of [...this.store.entries()]) {
       if (!predicate(entry)) continue;
       if (this.resolve(id, value)) resolved += 1;
     }
@@ -73,17 +90,17 @@ export class PromptBroker<T> {
   }
 
   delete(id: string): boolean {
-    const entry = this.entries.get(id);
+    const entry = this.store.get(id);
     if (!entry) return false;
     if (entry.timer) clearTimeout(entry.timer);
-    this.entries.delete(id);
+    this.store.delete(id);
     return true;
   }
 
   clear(): void {
-    for (const entry of this.entries.values()) {
+    for (const entry of this.store.values()) {
       if (entry.timer) clearTimeout(entry.timer);
     }
-    this.entries.clear();
+    this.store.clear();
   }
 }

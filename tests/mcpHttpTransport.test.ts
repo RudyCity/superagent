@@ -243,6 +243,12 @@ describe("mcpHttpTransport", () => {
       expect(init.status).toBe(200);
       const initJson: any = await parseMcpBody(init);
       expect(initJson.result?.serverInfo?.name).toBe("superagent-mcp-server");
+      // One conversation descriptor, advertised under MCP's additive namespace.
+      const conversation = initJson.result?.capabilities?.experimental?.superagentConversation;
+      expect(conversation?.version).toBe(1);
+      expect(conversation?.delivery).toBe("sse");
+      expect(conversation?.turnStates).toEqual(expect.arrayContaining(["queued", "cancelled"]));
+      expect(conversation?.events).not.toContain("text_delta");
       await post({ jsonrpc: "2.0", method: "notifications/initialized" }, token);
       const list = await post(rpc(2, "tools/list"), token);
       expect(list.status).toBe(200);
@@ -506,6 +512,80 @@ describe("per-session transport isolation", () => {
       removeProject(projectIdDefault);
       removeProject(projectIdA);
       removeProject(projectIdB);
+      await testHandle.close();
+      if (prevConfig === undefined) delete process.env.SUPERAGENT_CONFIG_DIR;
+      else process.env.SUPERAGENT_CONFIG_DIR = prevConfig;
+      fs.rmSync(root, { recursive: true, force: true });
+      setYoloMode(false);
+    }
+  });
+
+  it("never carries one session's workspace switch into a later session or stateless call", async () => {
+    const prevConfig = process.env.SUPERAGENT_CONFIG_DIR;
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mcp-workspace-leak-")));
+    const configDir = path.join(root, "config");
+    const projectA = path.join(root, "project-a");
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.mkdirSync(projectA, { recursive: true });
+    process.env.SUPERAGENT_CONFIG_DIR = configDir;
+    setYoloMode(true);
+    const testHandle = await startMcpHttpServer({ port: 0, bearerToken: token, allowDangerous: true });
+    const testUrl = `http://127.0.0.1:${testHandle.port}${MCP_HTTP_PATH}`;
+    const projectIdA = `leak-a-${process.pid}-${Date.now()}`;
+    const projectIdDefault = `leak-cwd-${process.pid}-${Date.now()}`;
+    registerProject({ id: projectIdDefault, name: "Leak CWD", type: "local", root: process.cwd() });
+    registerProject({ id: projectIdA, name: "Leak Workspace A", type: "local", root: projectA });
+    const bearerIdentity = { mode: "static-bearer" as const, subject: "bearer",
+      credentialHash: crypto.createHash("sha256").update(token).digest("hex") };
+    grantProjectAccess(bearerIdentity, projectIdDefault, ["read"]);
+    grantProjectAccess(bearerIdentity, projectIdA, ["read"]);
+
+    const initSession = async (): Promise<string> => {
+      const res = await fetch(testUrl, {
+        method: "POST",
+        headers: baseHeaders(token),
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "initialize",
+          params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "leak-test", version: "1" } },
+        }),
+      });
+      await res.text();
+      expect(res.status).toBe(200);
+      const sessionId = res.headers.get("mcp-session-id");
+      expect(sessionId).toBeTruthy();
+      return sessionId!;
+    };
+    const call = async (sessionId: string | null, id: number, name: string, args: Record<string, unknown> = {}) => {
+      const res = await fetch(testUrl, {
+        method: "POST",
+        headers: sessionId ? { ...baseHeaders(token), "mcp-session-id": sessionId } : baseHeaders(token),
+        body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+      });
+      expect(res.status).toBe(200);
+      return parseSessionResponse(res);
+    };
+    const readWorkspace = async (sessionId: string | null, id: number): Promise<string> => {
+      const result: any = await call(sessionId, id, "superagent_get_workspace");
+      return result.result.content[0].text;
+    };
+
+    try {
+      const sessionA = await initSession();
+      const switched: any = await call(sessionA, 2, "superagent_switch_workspace", { workspacePath: projectA });
+      expect(switched.result?.content?.[0]?.text).toContain(projectA);
+
+      // A session created after that switch must start at the process workspace,
+      // not inherit the credential's previous switch.
+      const sessionB = await initSession();
+      expect(await readWorkspace(sessionB, 3)).toContain(process.cwd());
+      expect(await readWorkspace(sessionB, 4)).not.toContain(projectA);
+
+      // A stateless call has no session scope, so it resolves its own workspace.
+      expect(await readWorkspace(null, 5)).toContain(process.cwd());
+      expect(await readWorkspace(null, 6)).not.toContain(projectA);
+    } finally {
+      removeProject(projectIdA);
+      removeProject(projectIdDefault);
       await testHandle.close();
       if (prevConfig === undefined) delete process.env.SUPERAGENT_CONFIG_DIR;
       else process.env.SUPERAGENT_CONFIG_DIR = prevConfig;

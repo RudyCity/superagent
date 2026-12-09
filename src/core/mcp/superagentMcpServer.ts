@@ -16,6 +16,7 @@ import {
 
 import fs from "fs";
 import { blockedYoloToolCall } from "../yoloBlocklist.js";
+import { describeConversationCapabilities } from "../surfaces/capabilities.js";
 import { createProjectAccessRequest } from "../project/projectAccessRequestStore.js";
 import path from "path";
 import os from "os";
@@ -546,6 +547,55 @@ export async function notifyMcpToolsListChanged(): Promise<void> {
 }
 
 
+/**
+ * Coarse `notifications/progress` heartbeat for one open `tools/call`.
+ *
+ * Long tools (delegate 15 min, exec 10 min, CLI bridge hours) keep a single
+ * JSON-RPC request open. When the client supplies a `progressToken`, publish a
+ * monotonic heartbeat so it can tell "still working" from "hung". No progress
+ * token means no timer and no extra traffic; a failed heartbeat never fails the
+ * tool call, and nothing is emitted after the response settles.
+ */
+export async function withToolProgress(
+  request: any,
+  extra: any,
+  run: () => Promise<any>,
+): Promise<any> {
+  const token = (request?.params?._meta as any)?.progressToken;
+  const notify = extra?.sendNotification;
+  if (token === undefined || typeof notify !== "function") return run();
+
+  const startedAt = Date.now();
+  let lastSent = 0;
+  let settled = false;
+  const publish = async (message?: string) => {
+    const elapsed = Math.floor((Date.now() - startedAt) / 1000);
+    if (elapsed <= lastSent && lastSent > 0) return;
+    lastSent = Math.max(lastSent, elapsed);
+    try {
+      await notify({
+        method: "notifications/progress",
+        params: {
+          progressToken: token,
+          progress: lastSent,
+          ...(message ? { message } : {}),
+        },
+      });
+    } catch { /* Heartbeats are advisory; the tool result is authority. */ }
+  };
+  const timer = setInterval(() => {
+    if (!settled) void publish(`running ${Math.floor((Date.now() - startedAt) / 1000)}s`);
+  }, 15_000);
+  timer.unref?.();
+  try {
+    return await run();
+  } finally {
+    settled = true;
+    clearInterval(timer);
+    void publish("finished");
+  }
+}
+
 export function createSuperagentMcpServer(options: McpServerOptions = {}): Server {
   const { allowedTools, onToolCall, authMode = "static-bearer", allowDangerous, lockSafeTools = false, getIdentity, workspace, toolExposure = getMcpToolExposure().mode } = options;
   if (lockSafeTools && (allowDangerous || !allowedTools)) {
@@ -558,6 +608,10 @@ export function createSuperagentMcpServer(options: McpServerOptions = {}): Serve
   const effectiveInstructions = options.instructions !== undefined
     ? options.instructions
     : composeMcpSessionInstructions(readMcpAgentPrompt().prompt);
+  // Same descriptor `/api/init` and the T-Line manifest advertise. It is
+  // additive under MCP's `experimental` namespace, so no client is required to
+  // read it and MCP stays a tools-only gateway (no chat surface here).
+  const conversationCapabilities = describeConversationCapabilities();
   const server = new Server(
     {
       name: "superagent-mcp-server",
@@ -566,11 +620,12 @@ export function createSuperagentMcpServer(options: McpServerOptions = {}): Serve
     {
       instructions: effectiveInstructions || undefined,
       capabilities: lockSafeTools
-        ? { tools: { listChanged: true } }
+        ? { tools: { listChanged: true }, experimental: { superagentConversation: conversationCapabilities } }
         : {
             tools: { listChanged: true },
             resources: {},
             prompts: {},
+            experimental: { superagentConversation: conversationCapabilities },
           },
     }
   );
@@ -1923,7 +1978,8 @@ function extractMcpResultText(result: unknown): string {
       throw err;
     }
   };
-  server.setRequestHandler(CallToolRequestSchema, handleMcpCall);
+  server.setRequestHandler(CallToolRequestSchema, (request, extra) =>
+    withToolProgress(request, extra, () => handleMcpCall(request)));
 
   return server;
 }

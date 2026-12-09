@@ -586,6 +586,10 @@ describe("POST /api/init", () => {
     expect(body.success).toBe(true);
     expect(typeof body.sessionId).toBe("string");
     expect(body.sessionId.length).toBeGreaterThan(0);
+    // The kernel contract is advertised additively; the server mints the id.
+    expect(body.capabilities?.version).toBe(1);
+    expect(body.capabilities?.sessionIdOwnership).toBe("server");
+    expect(body.capabilities?.prompts).toEqual(["permission", "question", "plan"]);
   });
 
   it("re-using the same sessionId returns the existing session immediately", async () => {

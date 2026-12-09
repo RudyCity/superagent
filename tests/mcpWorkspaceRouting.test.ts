@@ -18,7 +18,6 @@ import {
   resolveMcpWorkspace,
   runWithMcpWorkspace,
 } from "../src/core/mcp/tools/workspaceContext.js";
-import { handleRunTask } from "../src/core/mcp/tools/executionTools.js";
 import { handleInterrupt } from "../src/core/mcp/tools/processTools.js";
 
 interface Captured {
@@ -46,8 +45,6 @@ function mockHttp(status: number, payload: unknown, captured: Captured[]) {
     return req;
   }) as any);
 }
-
-const textOf = (r: { content: { text: string }[] }) => r.content.map((c) => c.text).join("\n");
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -113,37 +110,14 @@ describe("resolveMcpChildWorkspacePath", () => {
   });
 });
 
-describe("handleRunTask", () => {
-  it("routes two workspaces to two different headers (T1/T2)", async () => {
-    const calls: Captured[] = [];
-    mockHttp(200, { success: true }, calls);
-
-    await handleRunTask({ task: "do a", workspace: "D:\\proj\\a" });
-    await handleRunTask({ task: "do b", workspace: "D:\\proj\\b" });
-
-    expect(calls[0].options.headers["x-workspace-path"]).toBe(path.resolve("D:\\proj\\a"));
-    expect(calls[1].options.headers["x-workspace-path"]).toBe(path.resolve("D:\\proj\\b"));
-  });
-
-  it("sends no header and says so when workspace is omitted", async () => {
-    const calls: Captured[] = [];
-    mockHttp(200, { success: true }, calls);
-
-    const res = await handleRunTask({ task: "do it" });
-
-    expect(calls[0].options.headers["x-workspace-path"]).toBeUndefined();
-    expect(textOf(res as any)).toContain("no 'workspace' given");
-  });
-
-  it("returns an error instead of running headless when the server rejects an explicit workspace", async () => {
-    const calls: Captured[] = [];
-    mockHttp(400, { error: "Session not initialized" }, calls);
-
-    const res: any = await handleRunTask({ task: "do b", workspace: "D:\\proj\\b" });
-
-    expect(res.isError).toBe(true);
-    expect(textOf(res)).toContain("No session is available");
-    expect(calls).toHaveLength(1);
+describe("dormant headless run path", () => {
+  it("is absent, so no MCP caller can reach a blanket-approve agent loop", async () => {
+    // The removed `handleRunTask` passed `async () => true` as the permission
+    // handler. Nothing importable may offer that path again without an explicit
+    // operator policy, so the module must not export it.
+    const executionTools: Record<string, unknown> =
+      await import("../src/core/mcp/tools/executionTools.js");
+    expect(executionTools.handleRunTask).toBeUndefined();
   });
 });
 

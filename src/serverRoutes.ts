@@ -86,9 +86,11 @@ import { buildCorsHeaders, isPathInsideOrEqual } from "./core/utils/serverSecuri
 import { parseStoredHistoryContent } from "./core/utils/parseStoredHistoryContent.js";
 import { maskApiKey, isMaskedApiKey } from "./core/config.js";
 import { isPendingPromptOwner } from "./core/conversation/promptOwnership.js";
-import { recordAgentTimeline } from "./core/channels/tlineAgentTimeline.js";
+import { chatTurnStatusEvent, PromptRegistry, SessionService } from "./core/conversation/index.js";
 import { readSenopatiReadiness } from "./core/senopatiReadiness.js";
-import { cancelTlineApproval, decideTlineApproval, getTlineApproval, listTlineApprovals } from "./core/channels/tlineApprovalRegistry.js";
+import { listTlineApprovals } from "./core/channels/tlineApprovalRegistry.js";
+import { buildTlineCapabilityManifest } from "./core/channels/tlineCapabilities.js";
+import { describeConversationCapabilities } from "./core/surfaces/index.js";
 import { getNormalizedProjectPath } from "./core/tools/helpers.js";
 import { serverRuntimeLog } from "./core/utils/runtimeLog.js";
 
@@ -287,9 +289,10 @@ export async function handleServerRoute(
     sseClients: Set<http.ServerResponse>;
     sseClientContexts: Map<http.ServerResponse, { sessionId?: string; workspace?: string }>;
     browserInstances: Map<string, any>;
-    pendingPermissions: Map<string, { resolve: (approval: boolean | "session") => void; ownerAgent?: any; sessionId?: string; workspace: string }>;
-    pendingQuestions: Map<string, { resolve: (answer: any) => void; ownerAgent?: any; sessionId?: string; workspace: string }>;
-    pendingPlans: Map<string, { resolve: (decision: { approved: boolean; feedback?: string }) => void; ownerAgent?: any; sessionId?: string; workspace: string }>;
+    /** Kernel prompt authority: prompts, TTLs and expiry events. */
+    prompts?: PromptRegistry;
+    /** Kernel session lifecycle publisher (`session_lifecycle`). */
+    sessions?: SessionService;
     pendingBrowserControls: Map<string, { resolve: (val: string) => void; reject: (err: any) => void; controlToken: string }>;
     replaySessionEvents: (res: http.ServerResponse, sessionId: string, cursor?: string) => void;
     resolveSession: (req: http.IncomingMessage, sessionId?: string, explicitWorkspace?: string) => any;
@@ -311,9 +314,8 @@ export async function handleServerRoute(
     sseClients,
     sseClientContexts,
     browserInstances,
-    pendingPermissions,
-    pendingQuestions,
-    pendingPlans,
+    prompts: routePrompts,
+    sessions: routeSessions,
     pendingBrowserControls,
     replaySessionEvents,
     resolveSession,
@@ -326,6 +328,12 @@ export async function handleServerRoute(
     executeBrowserControlOnClient,
     killVisionServerProcess
   } = ctx;
+
+  // The HTTP host always supplies one kernel registry/service. A test harness
+  // that calls the router directly gets a request-scoped fail-closed pair
+  // instead of a crash or a second global prompt map.
+  const prompts = routePrompts ?? new PromptRegistry({ emit: (event) => broadcastEvent(event) });
+  const sessions = routeSessions ?? new SessionService((event) => broadcastEvent(event));
 
   // ─── Plugin-contributed HTTP routes (reserved singular `/api/plugin/` prefix) ──
   // Plugins can never claim a Core path: their routes are mounted under
@@ -684,16 +692,8 @@ export async function handleServerRoute(
   }
 
   // An explicit abort settles the read-only UI registry as well as the real
-  // pending permission promise. Never turn historical metadata into authority.
-  const markCancelledTlinePermission = (
-    id: string, pending: { sessionId?: string; workspace: string },
-  ) => {
-    if (cancelTlineApproval(id, pending.sessionId, pending.workspace)) {
-      recordAgentTimeline({ workspace: pending.workspace, sessionId: pending.sessionId! }, {
-        kind: "permission_decided", actor: "main", status: "cancelled",
-      });
-    }
-  };
+  // pending permission promise through the kernel observer. Never turn
+  // historical metadata into authority.
 
   if (pathname === "/api/tline/agent-timeline" ||
       pathname === "/api/tline/agent-timeline/stream") {
@@ -896,7 +896,6 @@ export async function handleServerRoute(
   // Authenticated server-owned capability manifest for desktop parity.
   // A command in the registry is not automatically an HTTP-executable action.
   if (pathname === "/api/tline/capabilities" && req.method === "GET") {
-    const { buildTlineCapabilityManifest } = await import("./core/channels/tlineCapabilities.js");
     sendJSON(res, 200, buildTlineCapabilityManifest(getSuperAgentVersion()));
     return true;
   }
@@ -4624,6 +4623,12 @@ export async function handleServerRoute(
       if (initClientTimeZone && existingSession.agent) {
         existingSession.agent.browserTimeZone = initClientTimeZone;
       }
+      sessions.publish("resumed", {
+        sessionId: existingSession.sessionId,
+        workspace: existingSession.workspace,
+        clientMode: existingSession.clientMode,
+        mode: existingSession.mode,
+      });
       sendJSON(res, 200, {
         success: true,
         sessionId: existingSession.sessionId,
@@ -4631,6 +4636,7 @@ export async function handleServerRoute(
         mode: existingSession.mode,
         clientMode: existingSession.clientMode,
         agentProfile: existingSession.agentProfile ?? null,
+        capabilities: describeConversationCapabilities(),
       });
       return true;
     }
@@ -4718,6 +4724,9 @@ export async function handleServerRoute(
     activeSessions.set(sessionKey, sessionRecord);
     setLastActiveWorkspace(targetWorkspace);
 
+    sessions.publish("bound", {
+      sessionId, workspace: targetWorkspace, clientMode: targetClientMode, mode: targetMode,
+    });
     sendJSON(res, 200, {
       success: true,
       sessionId,
@@ -4725,6 +4734,7 @@ export async function handleServerRoute(
       mode: targetMode,
       clientMode: targetClientMode,
       agentProfile: agentProfile ?? null,
+      capabilities: describeConversationCapabilities(),
       ...(resumeWarning ? { warning: resumeWarning } : {})
     });
 
@@ -4811,8 +4821,7 @@ export async function handleServerRoute(
     }
 
     const [targetKey, session] = target;
-    const hasPendingWork = [...pendingPermissions.values()].some(p => p.sessionId === requestedSessionId) ||
-      [...pendingQuestions.values()].some(q => q.sessionId === requestedSessionId);
+    const hasPendingWork = prompts.hasPendingForSession(requestedSessionId);
     const release = decideSessionRelease({
       running: session.agent.isAgentRunning(),
       hasPendingWork,
@@ -4831,6 +4840,10 @@ export async function handleServerRoute(
       if (candidate === session) activeSessions.delete(key);
     }
     serverRuntimeLog("info", `[session] released idle binding ${requestedSessionId} (${session.workspace})`);
+    sessions.publish("released", {
+      sessionId: requestedSessionId, workspace: session.workspace,
+      clientMode: session.clientMode, mode: session.mode,
+    });
     sendJSON(res, 200, {
       success: true,
       released: true,
@@ -4980,7 +4993,17 @@ export async function handleServerRoute(
         return true;
       }
     }
-    if (!accepted.duplicate) startChatTurnRuntime(session, broadcastEvent);
+    if (!accepted.duplicate) {
+      // A turn accepted while another turn holds the worker is visibly queued;
+      // clients must never infer that state from a missing response.
+      if (accepted.turn.state === "queued") {
+        broadcastEvent(chatTurnStatusEvent({
+          sessionId: session.sessionId, workspace: session.workspace,
+          turnId, state: "queued",
+        }));
+      }
+      startChatTurnRuntime(session, broadcastEvent);
+    }
     sendJSON(res, 200, { success: true, duplicate: accepted.duplicate,
       sessionId: session.sessionId, turnId, state: accepted.turn.state });
     return true;
@@ -5018,7 +5041,7 @@ export async function handleServerRoute(
     const bodyStr = await readBody(req);
     const body = JSON.parse(bodyStr || "{}");
     const { permissionId, approval, sessionId } = body;
-    const pending = pendingPermissions.get(permissionId);
+    const pending = prompts.getPermission(String(permissionId));
     if (!pending) {
       sendJSON(res, 404, { error: "Permission request not found" });
       return true;
@@ -5031,21 +5054,9 @@ export async function handleServerRoute(
     // Reject unexpected JSON values as denial. The Core permission handler
     // accepts only true, false, or exact session authorization.
     const decision: boolean | "session" = approval === "session" ? "session" : approval === true;
-    if (session?.clientMode === "tline") {
-      const tracked = getTlineApproval(permissionId);
-      if (tracked && !decideTlineApproval(permissionId, session.sessionId, session.workspace,
-          decision === "session" ? "approved_session" : decision === true ? "approved" : "denied")) {
-        sendJSON(res, 409, { success: false, error: "Approval already decided or expired" });
-        return true;
-      }
-    }
-    pending.resolve(decision);
-    pendingPermissions.delete(permissionId);
-    if (session?.clientMode === "tline") {
-      recordAgentTimeline({ workspace: session.workspace, sessionId: session.sessionId }, {
-        kind: "permission_decided", actor: "main",
-        status: decision === "session" ? "approved_session" : decision === true ? "approved" : "denied",
-      });
+    if (!prompts.resolvePermission(String(permissionId), decision)) {
+      sendJSON(res, 404, { error: "Permission request not found" });
+      return true;
     }
     sendJSON(res, 200, { success: true });
     return true;
@@ -5056,7 +5067,7 @@ export async function handleServerRoute(
     const bodyStr = await readBody(req);
     const body = JSON.parse(bodyStr || "{}");
     const { questionId, answer, sessionId } = body;
-    const pending = pendingQuestions.get(questionId);
+    const pending = prompts.getQuestion(String(questionId));
     if (!pending) {
       sendJSON(res, 404, { error: "Question request not found" });
       return true;
@@ -5066,8 +5077,10 @@ export async function handleServerRoute(
       sendJSON(res, 403, { error: "Question request belongs to a different session" });
       return true;
     }
-    pending.resolve(answer);
-    pendingQuestions.delete(questionId);
+    if (!prompts.resolveQuestion(String(questionId), answer)) {
+      sendJSON(res, 404, { error: "Question request not found" });
+      return true;
+    }
     sendJSON(res, 200, { success: true });
     return true;
   }
@@ -5085,10 +5098,8 @@ export async function handleServerRoute(
       return true;
     }
     const candidates = planId
-      ? (pendingPlans.has(String(planId)) ? [String(planId)] : [])
-      : [...pendingPlans.entries()]
-        .filter(([, pending]) => pending.sessionId === session.sessionId)
-        .map(([id]) => id);
+      ? (prompts.hasPlan(String(planId)) ? [String(planId)] : [])
+      : prompts.pendingPlanIds(session.sessionId);
     if (candidates.length === 0) {
       sendJSON(res, 404, { error: "Plan request not found" });
       return true;
@@ -5098,7 +5109,11 @@ export async function handleServerRoute(
       return true;
     }
     const targetId = candidates[0];
-    const pending = pendingPlans.get(targetId)!;
+    const pending = prompts.getPlan(targetId);
+    if (!pending) {
+      sendJSON(res, 404, { error: "Plan request not found" });
+      return true;
+    }
     if (!isPendingPromptOwner(pending, session)) {
       sendJSON(res, 403, { error: "Plan request belongs to a different session" });
       return true;
@@ -5107,8 +5122,7 @@ export async function handleServerRoute(
       sendJSON(res, 400, { error: "decision must be 'approve' or 'reject'" });
       return true;
     }
-    pendingPlans.delete(targetId);
-    pending.resolve({
+    prompts.resolvePlan(targetId, {
       approved: decision === "approve",
       feedback: typeof feedback === "string" ? feedback.slice(0, 4000) : undefined,
     });
@@ -5119,12 +5133,6 @@ export async function handleServerRoute(
       sessionId: session.sessionId,
       workspace: session.workspace,
     });
-    if (session.clientMode === "tline") {
-      recordAgentTimeline({ workspace: session.workspace, sessionId: session.sessionId }, {
-        kind: "plan_decided", actor: "main",
-        status: decision === "approve" ? "approved" : "rejected",
-      } as any);
-    }
     sendJSON(res, 200, { success: true, approved: decision === "approve" });
     return true;
   }
@@ -5348,17 +5356,7 @@ export async function handleServerRoute(
       for (const sub of subagentInstances.values()) {
         if (sub.status === "running") sub.status = "error";
       }
-      for (const [id, pending] of pendingPermissions) {
-        markCancelledTlinePermission(id, pending);
-        pending.resolve(false);
-      }
-      for (const pending of pendingQuestions.values()) pending.resolve(null);
-      for (const pending of pendingPlans.values()) {
-        pending.resolve({ approved: false, feedback: "Run aborted before the plan was reviewed." });
-      }
-      pendingPermissions.clear();
-      pendingQuestions.clear();
-      pendingPlans.clear();
+      prompts.cancelAll();
       broadcastEvent({ type: "status", text: "Agent execution aborted by user." });
       sendJSON(res, 200, { success: true, scope: "all" });
       return true;
@@ -5387,32 +5385,11 @@ export async function handleServerRoute(
     }
 
     // Cancel only prompts owned by this session and its nested child agents.
-    for (const [id, pending] of pendingPermissions) {
-      if (pending.ownerAgent && ownedAgents.has(pending.ownerAgent) ||
-          pending.sessionId === session.sessionId) {
-        markCancelledTlinePermission(id, pending);
-        pending.resolve(false);
-        pendingPermissions.delete(id);
-      }
-    }
-    for (const [id, pending] of pendingQuestions) {
-      if (pending.ownerAgent && ownedAgents.has(pending.ownerAgent) ||
-          pending.sessionId === session.sessionId) {
-        pending.resolve(null);
-        pendingQuestions.delete(id);
-      }
-    }
-    for (const [id, pending] of pendingPlans) {
-      if (pending.ownerAgent && ownedAgents.has(pending.ownerAgent) ||
-          pending.sessionId === session.sessionId) {
-        pending.resolve({ approved: false, feedback: "Run aborted before the plan was reviewed." });
-        pendingPlans.delete(id);
-      }
-    }
+    prompts.cancelForSession(session.sessionId, ownedAgents);
 
     const metadata = { sessionId: session.sessionId, workspace: session.workspace };
     for (const turnId of cancelledTurnIds) {
-      broadcastEvent({ type: "chat_turn_status", ...metadata, turnId, state: "cancelled" });
+      broadcastEvent(chatTurnStatusEvent({ ...metadata, turnId, state: "cancelled" }));
     }
     broadcastEvent({ type: "status", text: "Agent execution aborted by user.", ...metadata });
 

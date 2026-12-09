@@ -11,12 +11,12 @@ const entries = new Map<string, ApprovalRecord>();
 const ttl = 5 * 60_000;
 const keepResolved = 10 * 60_000;
 export function registerTlineApproval(permissionId: string, sessionId: string, workspace: string,
-  onExpire: () => void, now = Date.now()): void {
+  onExpire: () => void, now = Date.now(), ttlMs = ttl): void {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(permissionId) ||
       !/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId) || !workspace) return;
   const record: ApprovalRecord = {
     permissionId, sessionId, workspace, state: 'pending',
-    requestedAt: now, updatedAt: now, expiresAt: now + ttl,
+    requestedAt: now, updatedAt: now, expiresAt: now + ttlMs,
   };
   entries.set(permissionId, record);
   const timer = setTimeout(() => {
@@ -25,7 +25,7 @@ export function registerTlineApproval(permissionId: string, sessionId: string, w
       current.state = 'expired'; current.updatedAt = Date.now();
       onExpire();
     }
-  }, ttl);
+  }, ttlMs);
   timer.unref?.();
   pruneTlineApprovals();
 }
