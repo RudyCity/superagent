@@ -141,13 +141,21 @@ with an explicit approval policy; never a second agent loop.
 
 Key risks: session-binding regressions during kernel extraction; T-Line proxy assumptions; release-parity manifests when bumping; concurrent agents in either worktree.
 
-## 5. Decisions required
+## 5. Decisions (2026-12-09)
 
-1. **Plan approvals**: implement in Core, or delete from T-Line? (Currently broken.)
-2. **CLI TTY**: migrate to the kernel, or keep in-process as a tested exception?
-3. **MCP headless chat**: keep disabled, or implement as a kernel client with fail-closed approval?
-4. **T-Line transcript writeback**: remove (Core is the source), or keep as an offline cache?
-5. **`full-auto` over MCP**: keep as operator-only or forbid entirely?
-6. **Session id ownership**: server-minted only?
+| # | Question | Decision |
+|---|---|---|
+| 1 | Plan approvals | **Implement in Core**: `POST /api/plan/respond` + `plan.required` event; T-Line stops assuming a dead round-trip |
+| 2 | CLI TTY | **Migrate to the kernel**: submit turns through the ledger as `clientMode:"cli"`; piped mode uses the same submit path |
+| 3 | MCP headless chat | **Default: stays disabled** (MCP is a tool gateway). Revisit only after an in-band approval channel (elicitation or equivalent) exists. *Awaiting confirmation* |
+| 4 | T-Line transcript writeback | **Remove**; Core history is the single source of truth; T-Line keeps only a read-through cache, never writes |
+| 5 | `full-auto` over MCP | **Forbidden by default.** MCP access security (OAuth scope + project grant) is authorization, not per-action approval; an operator may enable an explicit MCP full-auto grant via Connection Controls, never chosen by the caller. *Awaiting confirmation* |
+| 6 | Session id ownership | **Server-minted only**; clients may request resume by id but never invent one |
 
-Until these are answered, P0 fixes and the kernel extraction can proceed safely; P2/P3 depend on 2–6.
+### Impact on the phases
+
+- P0 gains: implement the plan route/event; remove the dead T-Line call once Core answers; block `full-auto` passthrough and delete the dormant auto-approve path.
+- P1 kernel extraction keeps the same endpoints; `initialPrompt` moves onto the ledger.
+- P2 T-Line work shrinks to read-only history and event-driven approvals; session id minting is deleted client-side.
+- P3 contract suite covers plan approval and the `full-auto` denial.
+
