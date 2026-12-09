@@ -728,10 +728,12 @@
       setDisabled(true);
       const sessionId = normalized.sessionId || (api.state && api.state.sessionId) || api.sessionId || null;
       try {
-        const response = await window.SA.apiFetch("/api/answer", {
-          method: "POST",
-          body: JSON.stringify({ questionId: normalized.questionId, answer: answer, sessionId: sessionId })
-        });
+        const response = typeof api.postQuestionAnswer === "function"
+          ? await api.postQuestionAnswer(normalized.questionId, answer, sessionId)
+          : await window.SA.apiFetch("/api/answer", {
+            method: "POST",
+            body: JSON.stringify({ questionId: normalized.questionId, answer: answer, sessionId: sessionId })
+          });
         if (response && response.ok) {
           markAnswered(answer);
           return;

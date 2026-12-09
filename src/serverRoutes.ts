@@ -4249,6 +4249,7 @@ export async function handleServerRoute(
             content,
             toolCalls,
             toolResults,
+            turnId: (m as { turnId?: string }).turnId,
             timestamp: m.timestamp
           });
         });

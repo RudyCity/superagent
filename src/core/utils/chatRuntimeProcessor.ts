@@ -53,6 +53,9 @@ export function startSessionTurnWorker(
       if (session.agent.isAgentRunning()) continue;
       if (!changeChatTurnState(next.turnId, "running")) continue;
       emit(emitEvent, session, next, "running");
+      // Stamp persisted transcript rows with the turn that produced them.
+      const conversation = (session.agent as any).conversation;
+      if (conversation) conversation.currentTurnId = next.turnId;
       session.agent.lastTaskOutcome = null;
       try {
         await executeTurn(session, next.message);

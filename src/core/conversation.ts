@@ -1,4 +1,4 @@
-﻿import fs from "fs/promises";
+import fs from "fs/promises";
 import fsSync from "fs";
 import path from "path";
 import {
@@ -69,6 +69,8 @@ export interface ToolResult {
 
 export class Conversation {
   private messages: Message[] = [];
+  /** Turn currently being executed; stamped onto persisted rows. */
+  public currentTurnId?: string;
   private maxHistory = 200;
   private contextManager: ContextManager | null = null;
   private contextConfig: ContextManagerConfig | null = null;
@@ -249,6 +251,7 @@ export class Conversation {
         reasoning: m.reasoning,
         timestamp: m.timestamp || Date.now(),
         sequenceOrder: idx,
+        turnId: this.currentTurnId,
       })),
       pinnedMessages ? JSON.stringify(pinnedMessages) : undefined
     );
@@ -370,6 +373,7 @@ export class Conversation {
         reasoning: m.reasoning,
         timestamp: m.timestamp || Date.now(),
         sequenceOrder: idx,
+        turnId: this.currentTurnId,
       })),
       pinnedMessages ? JSON.stringify(pinnedMessages) : undefined
     );

@@ -787,6 +787,13 @@ function openQuestion(data) {
   overlay?.setAttribute("data-dismissable", "true");
 }
 
+async function postQuestionAnswer(questionId, answer, sessionId) {
+  return apiFetch("/api/answer", {
+    method: "POST",
+    body: JSON.stringify({ questionId, answer, sessionId })
+  });
+}
+
 async function submitAnswer() {
   const pending = state.pendingQuestion;
   if (!pending) return;
@@ -798,10 +805,7 @@ async function submitAnswer() {
     ? (custom || selected[0] || "")
     : (pending.isMultiSelect ? selected : (custom || selected[0] || ""));
   try {
-    await apiFetch("/api/answer", {
-      method: "POST",
-      body: JSON.stringify({ questionId: pending.questionId, answer, sessionId: pending.sessionId || state.sessionId })
-    });
+    await postQuestionAnswer(pending.questionId, answer, pending.sessionId || state.sessionId);
   } catch (error) {
     toast("Answer failed: " + (error.message || error), "error");
   }
@@ -956,6 +960,7 @@ function exposePublicApi() {
     openQuestion,
     resolvePermission,
     submitAnswer,
+    postQuestionAnswer,
     readStored,
     writeStored,
     revealTokenToggle

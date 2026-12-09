@@ -33,6 +33,8 @@ export interface MessageRecord {
   reasoning?: string;
   timestamp: number;
   sequenceOrder: number;
+  /** Chat turn that produced this message, when known. */
+  turnId?: string;
 }
 
 export interface CompactionRecord {
@@ -171,6 +173,7 @@ function initDatabaseSchema(db: any): void {
       reasoning TEXT,
       timestamp INTEGER NOT NULL,
       sequence_order INTEGER NOT NULL,
+      turn_id TEXT,
       FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
     );
 
@@ -392,6 +395,17 @@ function initDatabaseSchema(db: any): void {
   } catch {}
 
   try {
+    const messageCols = [
+      { name: "turn_id", type: "TEXT" },
+    ];
+    for (const col of messageCols) {
+      try {
+        db.exec(`ALTER TABLE messages ADD COLUMN ${col.name} ${col.type};`);
+      } catch {}
+    }
+  } catch {}
+
+  try {
     const workspacesCols = [
       { name: "name", type: "TEXT" },
     ];
@@ -539,8 +553,8 @@ export function saveSessionToDb(session: SessionRecord, messages: MessageRecord[
 
     const insertMessageStmt = db.prepare(`
       INSERT INTO messages (
-        session_id, role, content, tool_calls, tool_results, reasoning, timestamp, sequence_order
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        session_id, role, content, tool_calls, tool_results, reasoning, timestamp, sequence_order, turn_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (let i = appendFrom; i < messages.length; i++) {
@@ -553,7 +567,8 @@ export function saveSessionToDb(session: SessionRecord, messages: MessageRecord[
         msg.toolResults || null,
         msg.reasoning || null,
         msg.timestamp,
-        i
+        i,
+        msg.turnId || null
       );
     }
 
@@ -613,7 +628,8 @@ export function loadSessionFromDb(sessionId: string): {
 
   const getMessagesStmt = db.prepare(`
     SELECT session_id as sessionId, role, content, tool_calls as toolCalls,
-           tool_results as toolResults, reasoning, timestamp, sequence_order as sequenceOrder
+           tool_results as toolResults, reasoning, timestamp, sequence_order as sequenceOrder,
+           turn_id as turnId
     FROM messages WHERE session_id = ? ORDER BY sequence_order ASC
   `);
   const messages = (getMessagesStmt.all(sessionId) || []) as MessageRecord[];
