@@ -18,6 +18,16 @@ const META_PREFIX = "#meta ";
 const META_VERSION = 1;
 const DEFAULT_MAX_AGE_DAYS = 7;
 const DEFAULT_MAX_FILES = 100;
+/** The `#meta` header is one short JSON line; never decode the whole transcript for it. */
+const META_HEADER_READ_BYTES = 8192;
+
+/**
+ * Header metadata keyed by transcript path, validated against the file's
+ * mtime+size. The subagent board polls this list every few seconds, and a
+ * worker transcript only changes while that worker is writing, so unchanged
+ * files must not be re-read (or re-decoded) on every poll.
+ */
+const headerMetaCache = new Map<string, { mtimeMs: number; size: number; meta?: TranscriptMeta }>();
 
 export interface TranscriptMeta {
   version: number;
@@ -157,23 +167,63 @@ export function listPersistedSubagentTranscripts(limit = 50, sessionId?: string)
     const dir = subagentTranscriptDir();
     if (!fs.existsSync(dir)) return [];
     const entries: PersistedTranscript[] = [];
+    const seen = new Set<string>();
     for (const name of fs.readdirSync(dir)) {
       if (!name.endsWith(".log")) continue;
       const id = name.slice(0, -4);
       if (!id) continue;
       try {
         const file = path.join(dir, name);
-        const meta = parseTranscriptMeta(fs.readFileSync(file, "utf-8").split(/\r?\n/, 1)[0]);
+        const stat = fs.statSync(file);
+        seen.add(file);
+        const meta = readHeaderMeta(file, stat.mtimeMs, stat.size);
         if (sessionId !== undefined && meta?.sessionId !== sessionId) continue;
-        entries.push({ id, mtimeMs: fs.statSync(file).mtimeMs, meta });
+        entries.push({ id, mtimeMs: stat.mtimeMs, meta });
       } catch {
         /* skip unreadable entry */
       }
+    }
+    for (const cachedFile of headerMetaCache.keys()) {
+      if (!seen.has(cachedFile)) headerMetaCache.delete(cachedFile);
     }
     return entries.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, Math.max(1, limit));
   } catch {
     return [];
   }
+}
+
+/**
+ * Parse the `#meta` header by reading only the file's first bytes. Reading the
+ * full transcript here costs milliseconds per worker on every poll while the
+ * header itself is a couple hundred bytes.
+ */
+function readHeaderMeta(file: string, mtimeMs: number, size: number): TranscriptMeta | undefined {
+  const cached = headerMetaCache.get(file);
+  if (cached && cached.mtimeMs === mtimeMs && cached.size === size) return cached.meta;
+
+  let meta: TranscriptMeta | undefined;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, "r");
+    const wanted = Math.min(META_HEADER_READ_BYTES, Math.max(size, 1));
+    const buffer = Buffer.allocUnsafe(wanted);
+    const bytesRead = fs.readSync(fd, buffer, 0, wanted, 0);
+    const head = buffer.subarray(0, bytesRead).toString("utf-8");
+    const newline = head.indexOf("\n");
+    meta = parseTranscriptMeta(newline === -1 ? head : head.slice(0, newline));
+  } catch {
+    /* unreadable file: treat as header-less, never fail the listing */
+    meta = undefined;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+
+  headerMetaCache.set(file, { mtimeMs, size, meta });
+  return meta;
 }
 
 /**

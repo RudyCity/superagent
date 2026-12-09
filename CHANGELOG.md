@@ -1,3 +1,12 @@
+## [1.28.12] - 2026-12-09
+### Idle CPU: the subagent board no longer re-reads every transcript every 5 seconds
+- **Root cause (`src/utils/subagentTranscriptFile.ts`)**: `listPersistedSubagentTranscripts()` decoded each transcript file in full (`fs.readFileSync(..., "utf-8")`) just to parse the one-line `#meta` header, synchronously on the TUI thread, for every worker on every poll. Cost scaled with transcript count and size: 3.6 ms per call at 22 transcripts (729 KB), 19.8 ms at the 100-file cap (8.3 MB), i.e. 0.40% of one core burned while idle.
+- **Fix**: the header is now read as a bounded 8 KB prefix (`openSync`/`readSync`/`closeSync`) and cached per path, validated by `mtime` + `size`; stale cache entries are dropped when a transcript disappears. Output is unchanged: an equivalence harness compared the old and new listings over 25 combinations of `sessionId` and `limit` (including the cache-hit path) with zero mismatches, and `tests/subagentTranscriptFile.test.ts` stays green.
+- **No forced re-render (`src/app.tsx`)**: the 5 s board poll assigned a fresh array on every tick, re-rendering the App even when the board was identical. It now keeps the previous reference when ids, mtimes and header fields match.
+- **No repaint for finished workers (`src/components/active-agents-list.tsx`)**: the 2.5 s action ticker only cycles labels for rows that are actually active; `subagentRowsCount` includes on-disk transcripts, so a session that ran one worker used to repaint the list forever.
+- **No stacked vision probes (`src/hooks/useVisionStatus.ts`)**: a slow `/health` endpoint (20 s timeout) can no longer accumulate several in-flight probes; one tick is skipped while a probe is pending.
+- **Evidence**: per-tick cost 11–25 ms → 0.2–0.8 ms (measured in-process with a temporary tagged probe, removed afterwards); 10.1× faster at the 100-transcript cap; idle CLI on a folded 60 s window stays at 0.65–0.76% of one core, and 10-minute soak shows no accumulation. `bun run build` exit 0.
+
 ## [1.28.11] - 2026-12-09
 ### Portable visual content (charts, cards, diagrams) across every surface
 - **New (`src/core/content/visualBlocks.ts`)**: contract v1 parser/validator for `chart` / `card` / `mermaid` / `sequence` / `svg` fences. Enforces 40 points, 6 series, 24 card items and a 200 KB SVG cap, rejects newer versions, drops unknown keys, rejects `<script>`/`on*` SVG, and never mutates the markdown. `attachVisualBlocks()` adds `blocks[]` at read time.

@@ -190,6 +190,30 @@ function cleanXmlForDisplay(text: string): string {
 const textStreamCleaner = createIncrementalStreamCleaner(cleanXmlForDisplay);
 const reasoningStreamCleaner = createIncrementalStreamCleaner(cleanXmlForDisplay);
 
+
+/**
+ * Persisted transcript rows are polled from disk every few seconds. Comparing
+ * the board before storing it keeps an unchanged board from re-rendering App.
+ */
+function persistedTranscriptsEqual(
+  prev: import("./utils/subagentTranscriptFile.js").PersistedTranscript[],
+  next: import("./utils/subagentTranscriptFile.js").PersistedTranscript[],
+): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (a.id !== b.id || a.mtimeMs !== b.mtimeMs) return false;
+    if (a.meta?.status !== b.meta?.status) return false;
+    if (a.meta?.typeName !== b.meta?.typeName) return false;
+    if (a.meta?.role !== b.meta?.role) return false;
+    if (a.meta?.sessionId !== b.meta?.sessionId) return false;
+    if (a.meta?.at !== b.meta?.at) return false;
+  }
+  return true;
+}
+
 export function App({
   autoResume = false,
   onHistoryChange,
@@ -314,9 +338,10 @@ export function App({
         // Transcripts are scoped to the chat session: disk history from earlier
         // sessions must not leak into a fresh one (`/new` included).
         const activeSessionId = sessionId || agentRef.current?.sessionId || "";
-        setPersistedTranscripts(
-          activeSessionId ? listPersistedSubagentTranscripts(50, activeSessionId) : []
-        );
+        const next = activeSessionId ? listPersistedSubagentTranscripts(50, activeSessionId) : [];
+        // A fresh array on every poll forced an App re-render every 5 s even when
+        // nothing changed; keep the previous reference when the board is identical.
+        setPersistedTranscripts((prev) => (persistedTranscriptsEqual(prev, next) ? prev : next));
       } catch {
         /* board stays empty if the directory is unreadable */
       }

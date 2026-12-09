@@ -37,19 +37,23 @@ export const ActiveAgentsList = memo(function ActiveAgentsList({
 }: ActiveAgentsListProps) {
   const [streamTick, setStreamTick] = useState(0);
 
+  const subagentRows = collectSubagentRows(subagentInstances.entries(), persistedTranscripts);
+  // Finished workers only ever show "(idle)"; ticking for them repaints the same
+  // rows forever. Keep the action-cycle timer alive only while a worker runs.
+  const hasActiveRow = subagentRows.some((row) => row.isActive);
+
   useEffect(() => {
-    if (subagentRowsCount === 0) return;
+    if (!hasActiveRow) return;
     const timer = setInterval(() => {
       setStreamTick((t) => (t + 1) % 1000);
     }, 2500);
     return () => clearInterval(timer);
-  }, [subagentRowsCount]);
+  }, [hasActiveRow]);
 
   if (subagentRowsCount === 0 && runningTasksCount === 0) {
     return null;
   }
 
-  const subagentRows = collectSubagentRows(subagentInstances.entries(), persistedTranscripts);
   const workspacePath = workspace || process.cwd();
   const runningProcs = Array.from(backgroundTasks.entries()).filter(([_, task]) => !task.hasExited && !task.isHidden && isTaskInWorkspace(task.cwd, workspacePath));
 
