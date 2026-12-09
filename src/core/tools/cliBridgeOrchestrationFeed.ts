@@ -126,7 +126,7 @@ export async function getOrchestrationLiveStatus(workspace?: string): Promise<Or
     freeMemPercent: sample.memory.freePercent,
     totalMemBytes: sample.memory.totalBytes,
     activeJobCount: activeJobs.length,
-    queuedJobCount: getQueuedJobCount(),
+    queuedJobCount: getQueuedJobCount(workspace),
   };
 
   const formattedJobs = jobs.slice(0, 20).map((j) => ({

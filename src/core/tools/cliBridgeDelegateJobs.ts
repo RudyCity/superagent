@@ -1483,8 +1483,16 @@ export async function getDelegateJobRecovery(jobId: string): Promise<DelegateRec
   });
 }
 
-export function getQueuedJobCount(): number {
-  return priorityQueue.size();
+export function getQueuedJobCount(workspace?: string): number {
+  if (!workspace) return priorityQueue.size();
+  const target = workspace.toLowerCase();
+  let count = 0;
+  for (const request of priorityQueue.getQueue()) {
+    const job = jobs.get(request.jobId);
+    const root = job?.workspaceRoot ?? job?.cwd;
+    if (root && root.toLowerCase() === target) count += 1;
+  }
+  return count;
 }
 
 export function __populateCompletedJobsForTests(jobsList: DelegateJob[]): void {

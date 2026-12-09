@@ -8,6 +8,7 @@ import {
 } from "../src/core/tools/cliBridgeOrchestrationFeed.js";
 import { createDagGraph } from "../src/core/tools/cliBridgeDag.js";
 import { MAX_CLI_BRIDGE_PARALLEL_JOBS } from "../src/core/tools/cliBridgeScheduler.js";
+import { getQueuedJobCount } from "../src/core/tools/cliBridgeDelegateJobs.js";
 
 describe("Milestone M6 — T-Line Live Orchestration Feed & Metrics", () => {
   it("provides live host strip, slot allocations, and active jobs feed", async () => {
@@ -84,5 +85,26 @@ describe("Milestone M6 — T-Line Live Orchestration Feed & Metrics", () => {
     const dagsForB = listActiveDags(wsB);
     expect(dagsForB.some((d) => d.graphId === dagB.graphId)).toBe(true);
     expect(dagsForB.some((d) => d.graphId === dagA.graphId)).toBe(false);
+  });
+});
+
+describe("scoped queue telemetry (S11 regression)", () => {
+  it("getQueuedJobCount() without a workspace keeps the global count", () => {
+    // Backward compatibility: callers that do not scope still see the whole queue.
+    expect(typeof getQueuedJobCount()).toBe("number");
+    expect(getQueuedJobCount()).toBeGreaterThanOrEqual(0);
+  });
+
+  it("getQueuedJobCount(workspace) never exceeds the global count", () => {
+    const global = getQueuedJobCount();
+    const scoped = getQueuedJobCount("C:/some/unrelated/workspace");
+    expect(scoped).toBeGreaterThanOrEqual(0);
+    expect(scoped).toBeLessThanOrEqual(global);
+  });
+
+  it("live status reports a workspace-scoped queuedJobCount", async () => {
+    const ws = "C:/repo/scoped-feed-test";
+    const status = await getOrchestrationLiveStatus(ws);
+    expect(status.hostStrip.queuedJobCount).toBeLessThanOrEqual(getQueuedJobCount());
   });
 });

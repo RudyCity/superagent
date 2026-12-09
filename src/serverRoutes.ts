@@ -6936,7 +6936,40 @@ export async function handleServerRoute(
       const { createDagGraph, executeDagGraph } = await import("./core/tools/cliBridgeDag.js");
       const { registerActiveDag } = await import("./core/tools/cliBridgeOrchestrationFeed.js");
 
-      const workspaceRoot = payload.workspaceRoot || wsPath || process.cwd();
+      // Workspace boundary: the server-resolved workspace (wsPath) is authoritative. A
+      // client-supplied workspaceRoot may only confirm/narrow it, never redirect the DAG
+      // into a foreign workspace. Remote targets are compared by exact identity, not path math.
+      const isRemoteTarget = (p: string) =>
+        p.startsWith("ssh:") || p.startsWith("ssh://") || p.startsWith("chain:");
+      const rawRequested =
+        typeof payload.workspaceRoot === "string" && payload.workspaceRoot.trim()
+          ? payload.workspaceRoot.trim()
+          : undefined;
+      const requestedWorkspace = rawRequested
+        ? isRemoteTarget(rawRequested)
+          ? rawRequested
+          : path.resolve(rawRequested)
+        : undefined;
+      if (requestedWorkspace) {
+        if (!wsPath) {
+          sendJSON(res, 400, {
+            success: false,
+            error: "Caller workspace context is required to create DAG",
+          });
+          return true;
+        }
+        const withinCaller = isRemoteTarget(wsPath) || isRemoteTarget(requestedWorkspace)
+          ? wsPath === requestedWorkspace
+          : isPathInsideOrEqual(path.resolve(wsPath), requestedWorkspace);
+        if (!withinCaller) {
+          sendJSON(res, 403, {
+            success: false,
+            error: "Unauthorized: DAG workspaceRoot is outside the caller workspace.",
+          });
+          return true;
+        }
+      }
+      const workspaceRoot = requestedWorkspace || wsPath || process.cwd();
 
       const dag = createDagGraph({
         name: payload.name || "TLine-DAG",
