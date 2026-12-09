@@ -20,9 +20,8 @@ import crypto from "node:crypto";
 import {
   acceptChatTurn, cancelChatSessionTurns, changeChatTurnState,
   deleteChatSessionTurnData, getChatTurn, getChatTurnMetrics, listChatTurns,
-  resumeRecoverableChatTurns,
-} from "./core/utils/chatRuntimeLedger.js";
-import { startSessionTurnWorker, stopSessionTurnWorker } from "./core/utils/chatRuntimeProcessor.js";
+  resumeRecoverableChatTurns, startSessionTurnWorker, stopSessionTurnWorker,
+} from "./core/conversation/index.js";
 import {
   readCoreAgentSessionReceipt, writeCoreAgentSessionReceipt,
   noteCoreAgentSessionTurn, decideExplicitCoreSessionResume,

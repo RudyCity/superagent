@@ -23,7 +23,7 @@ import {
   serverRuntimeLog,
   setRuntimeLogTerminalEcho,
 } from "./core/utils/runtimeLog.js";
-import { appendChatEvent, pruneChatRuntimeLedger, recoverInterruptedChatTurns, replayChatEvents } from "./core/utils/chatRuntimeLedger.js";
+import { appendChatEvent, pruneChatRuntimeLedger, recoverInterruptedChatTurns, replayChatEvents } from "./core/conversation/index.js";
 import { recordAgentTimeline, projectAgentTimelineEnvelope, bindTlineRootAgent } from "./core/channels/tlineAgentTimeline.js";
 import { registerTlineApproval } from "./core/channels/tlineApprovalRegistry.js";
 import type { StudioAgentProfile } from "./core/studio/studioAgentProfile.js";
