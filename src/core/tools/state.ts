@@ -382,6 +382,31 @@ export function getActiveQuestionHandler(): QuestionHandler | null {
   return activeQuestionHandler;
 }
 
+// ─── Plan Approval ───────────────────────────────────────────────────────────
+// The plan gate is intentionally separate from permissions: a plan is a body of
+// work, not a single tool call, and must be approved before edits begin.
+
+export interface PlanApprovalDecision {
+  approved: boolean;
+  feedback?: string;
+}
+
+export type PlanApprovalHandler = (
+  plan: string,
+  title?: string,
+  ownerAgent?: any,
+) => Promise<PlanApprovalDecision>;
+
+export let activePlanHandler: PlanApprovalHandler | null = null;
+
+export function registerPlanHandler(handler: PlanApprovalHandler | null) {
+  activePlanHandler = handler;
+}
+
+export function getActivePlanHandler(): PlanApprovalHandler | null {
+  return activePlanHandler;
+}
+
 // ─── Master Agent Reference ──────────────────────────────────────────────────
 // Global reference to the Master Agent instance. Used by Subagents and
 // Superagents to route ask_question requests to the Master for answering

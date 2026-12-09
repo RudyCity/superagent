@@ -290,6 +290,7 @@ export async function handleServerRoute(
     browserInstances: Map<string, any>;
     pendingPermissions: Map<string, { resolve: (approval: boolean | "session") => void; ownerAgent?: any; sessionId?: string; workspace: string }>;
     pendingQuestions: Map<string, { resolve: (answer: any) => void; ownerAgent?: any; sessionId?: string; workspace: string }>;
+    pendingPlans: Map<string, { resolve: (decision: { approved: boolean; feedback?: string }) => void; ownerAgent?: any; sessionId?: string; workspace: string }>;
     pendingBrowserControls: Map<string, { resolve: (val: string) => void; reject: (err: any) => void; controlToken: string }>;
     replaySessionEvents: (res: http.ServerResponse, sessionId: string, cursor?: string) => void;
     resolveSession: (req: http.IncomingMessage, sessionId?: string, explicitWorkspace?: string) => any;
@@ -313,6 +314,7 @@ export async function handleServerRoute(
     browserInstances,
     pendingPermissions,
     pendingQuestions,
+    pendingPlans,
     pendingBrowserControls,
     replaySessionEvents,
     resolveSession,
@@ -5062,6 +5064,63 @@ export async function handleServerRoute(
     return true;
   }
 
+  // Handle Plan Approval — the plan is a body of work, so the decision is
+  // session-scoped. planId is optional for older clients: with exactly one
+  // pending plan in the session, that plan is resolved; otherwise 409.
+  if (pathname === "/api/plan/respond" && req.method === "POST") {
+    const bodyStr = await readBody(req);
+    const body = JSON.parse(bodyStr || "{}");
+    const { planId, decision, feedback, sessionId } = body;
+    const session = resolveSession(req, sessionId);
+    if (!session) {
+      sendJSON(res, 403, { error: "Plan decision requires an active session." });
+      return true;
+    }
+    const candidates = planId
+      ? (pendingPlans.has(String(planId)) ? [String(planId)] : [])
+      : [...pendingPlans.entries()]
+        .filter(([, pending]) => pending.sessionId === session.sessionId)
+        .map(([id]) => id);
+    if (candidates.length === 0) {
+      sendJSON(res, 404, { error: "Plan request not found" });
+      return true;
+    }
+    if (candidates.length > 1) {
+      sendJSON(res, 409, { error: "Multiple pending plans; pass planId." });
+      return true;
+    }
+    const targetId = candidates[0];
+    const pending = pendingPlans.get(targetId)!;
+    if (!isPendingPromptOwner(pending, session)) {
+      sendJSON(res, 403, { error: "Plan request belongs to a different session" });
+      return true;
+    }
+    if (decision !== "approve" && decision !== "reject") {
+      sendJSON(res, 400, { error: "decision must be 'approve' or 'reject'" });
+      return true;
+    }
+    pendingPlans.delete(targetId);
+    pending.resolve({
+      approved: decision === "approve",
+      feedback: typeof feedback === "string" ? feedback.slice(0, 4000) : undefined,
+    });
+    broadcastEvent({
+      type: "plan_decided",
+      planId: targetId,
+      decision,
+      sessionId: session.sessionId,
+      workspace: session.workspace,
+    });
+    if (session.clientMode === "tline") {
+      recordAgentTimeline({ workspace: session.workspace, sessionId: session.sessionId }, {
+        kind: "plan_decided", actor: "main",
+        status: decision === "approve" ? "approved" : "rejected",
+      } as any);
+    }
+    sendJSON(res, 200, { success: true, approved: decision === "approve" });
+    return true;
+  }
+
   // Update browser instance (upsert)
   if (pathname === "/api/browser/update-instance" && req.method === "POST") {
     try {
@@ -5286,8 +5345,12 @@ export async function handleServerRoute(
         pending.resolve(false);
       }
       for (const pending of pendingQuestions.values()) pending.resolve(null);
+      for (const pending of pendingPlans.values()) {
+        pending.resolve({ approved: false, feedback: "Run aborted before the plan was reviewed." });
+      }
       pendingPermissions.clear();
       pendingQuestions.clear();
+      pendingPlans.clear();
       broadcastEvent({ type: "status", text: "Agent execution aborted by user." });
       sendJSON(res, 200, { success: true, scope: "all" });
       return true;
@@ -5329,6 +5392,13 @@ export async function handleServerRoute(
           pending.sessionId === session.sessionId) {
         pending.resolve(null);
         pendingQuestions.delete(id);
+      }
+    }
+    for (const [id, pending] of pendingPlans) {
+      if (pending.ownerAgent && ownedAgents.has(pending.ownerAgent) ||
+          pending.sessionId === session.sessionId) {
+        pending.resolve({ approved: false, feedback: "Run aborted before the plan was reviewed." });
+        pendingPlans.delete(id);
       }
     }
 

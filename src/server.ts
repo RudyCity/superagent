@@ -6,7 +6,7 @@ import path from "path";
 import { Agent } from "./core/agent.js";
 import type { AgentEvent } from "./core/agent.js";
 import { getConfig, getSettings, getConfiguredProviders, addTrustedDirectory, ensureDirectoryTrusted, getPresets, getActivePresetId, setActivePresetId, updateSettings, listHistorySessions, getTrustedDirectories, closeHistoryDb, generateSessionId, purgeEmptySessions, getPackageRootDir, getInstalledSkills, getSuperAgentVersion, getRootConfigDir } from "./core/config.js";
-import { subagentInstances, backgroundTasks, scheduledJobs, subscribeToActiveOutput, subscribeToSubagents, registerQuestionHandler } from "./core/tools/state.js";
+import { subagentInstances, backgroundTasks, scheduledJobs, subscribeToActiveOutput, subscribeToSubagents, registerQuestionHandler, registerPlanHandler, type PlanApprovalDecision } from "./core/tools/state.js";
 import { evaluateCoreDrain } from "./core/runtime/coreDrainInspection.js";
 import { isPortInUse } from "./core/runtime/portProbe.js";
 import { setBrowserControlHandler } from "./core/tools/otherTools.js";
@@ -330,10 +330,21 @@ interface PendingPrompt<T> {
 
 const pendingPermissions = new Map<string, PendingPrompt<boolean | "session">>();
 const pendingQuestions = new Map<string, PendingPrompt<any>>();
-/**
- * Every chat surface gets the same prompt lifetime. Without this, a disconnected
- * Chrome tab or an unanswered question could park an agent turn forever.
- */
+const pendingPlans = new Map<string, PendingPrompt<PlanApprovalDecision>>();
+const PENDING_PLAN_TTL_MS = 10 * 60 * 1000;
+
+function expirePendingPlan(planId: string) {
+  const pending = pendingPlans.get(planId);
+  if (!pending) return;
+  pendingPlans.delete(planId);
+  pending.resolve({ approved: false, feedback: "The plan request expired without a decision." });
+  broadcastEvent({
+    type: "plan_expired",
+    planId,
+    sessionId: pending.sessionId,
+    workspace: pending.workspace,
+  });
+}
 const PENDING_PROMPT_TTL_MS = 5 * 60 * 1000;
 
 function expirePendingPermission(permissionId: string) {
@@ -758,6 +769,28 @@ const onQuestion = (
   });
 };
 
+const onPlan = (plan: string, title?: string, ownerAgent?: Agent) => {
+  return new Promise<PlanApprovalDecision>((resolve) => {
+    const owner = getPromptOwner(ownerAgent);
+    if (!owner.sessionId) {
+      resolve({ approved: false, feedback: "No active chat session can approve this plan." });
+      return;
+    }
+    const planId = crypto.randomUUID();
+    pendingPlans.set(planId, { resolve, ownerAgent, ...owner });
+    setTimeout(() => expirePendingPlan(planId), PENDING_PLAN_TTL_MS).unref();
+    broadcastEvent({
+      type: "plan_required",
+      planId,
+      plan,
+      title,
+      planState: "PLANNING_PENDING",
+      sessionId: owner.sessionId,
+      workspace: owner.workspace,
+    });
+  });
+};
+
 // Best-effort teardown of an idle harvested session: abort any in-flight agent
 // work and kill background processes owned by its workspace before removal.
 async function teardownIdleSession(session: AgentSession): Promise<void> {
@@ -823,6 +856,7 @@ export async function runServer(port: number, silent = false, defaultClientMode:
 
   serverDefaultClientMode = defaultClientMode;
   registerQuestionHandler(onQuestion);
+  registerPlanHandler(onPlan);
   // A supervised core restart adds a *new* worker while original sessions
   // remain active on their old workers. Never mark another generation's
   // running turns interrupted by applying global crash recovery here.
@@ -1093,6 +1127,7 @@ export async function runServer(port: number, silent = false, defaultClientMode:
             browserInstances,
             pendingPermissions,
             pendingQuestions,
+            pendingPlans,
             pendingBrowserControls,
             replaySessionEvents: (res: http.ServerResponse, sessionId: string, cursor?: string) => {
               if (cursor === undefined) return;

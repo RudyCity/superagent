@@ -66,11 +66,11 @@ import {
   sendMessageTool,
   manageSubagentsTool,
 } from "./subagentTools.js";
+import { presentPlanTool } from "./planTools.js";
 import {
   askQuestionTool,
   scheduleTool,
-  gitActionTool,
-  screenshotTool,
+  gitActionTool,  screenshotTool,
   playwrightScreenshotTool,
   androidCliTool,
   searchHistoryTool,
@@ -255,6 +255,7 @@ export const superagentToolset: Tool[] = [
   sendMessageTool,
   manageSubagentsTool,
   askQuestionTool,
+  presentPlanTool,
   scheduleTool,
   searchHistoryTool,
   loadPinnedSessionTool,
@@ -445,6 +446,7 @@ export const chromeExtensionToolset: Tool[] = [
   sendMessageTool,
   manageSubagentsTool,
   askQuestionTool,
+  presentPlanTool,
   scheduleTool,
   searchHistoryTool,
   loadPinnedSessionTool,
