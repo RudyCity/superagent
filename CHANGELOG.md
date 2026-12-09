@@ -4,6 +4,8 @@
 - **Wired in (`tests/setup.ts`)**: the guard installs once per worker before any test module loads.
 - **Evidence**: `tests/fsGuard.test.ts` 7/7 passed — temp delete allowed, workspace root / `.git` / volume root / ancestor / empty path rejected, guard reported installed. Adjacent suites still pass (`tests/windows-git-action.test.ts` + `tests/workspaceDiscovery.test.ts`, 11/11) and `tsc --noEmit` exits 0.
 - **Why**: the 2026-12-09 `.git` loss happened during a full test sweep. This narrows the blast radius of an in-process recursive cleanup that resolves to the repository root; shelled-out deletes are explicitly out of scope.
+- **Release manifests**: `package.json`, the Tray `Cargo.toml`, `tauri.conf.json` and `Cargo.lock` all declare 1.28.10 again, and `bun run build` regenerates the named-launcher manifests so the release-parity guards stay green.
+- **Release manifests**: `package.json`, the Tray `Cargo.toml`, `tauri.conf.json` and `Cargo.lock` all declare 1.28.10 again, and `bun run build` regenerates the named-launcher manifests so the release-parity guards stay green.
 
 ## [1.28.9] - 2026-12-09
 ### Repository recovered after `.git` loss, and durable bundle backups
