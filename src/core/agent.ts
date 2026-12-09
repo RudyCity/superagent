@@ -578,7 +578,9 @@ export class Agent {
   }
 
   getConversationMessages(): Message[] { return this.conversation.getMessages(); }
-  async loadHistory(autoResume: boolean | string = false): Promise<void> { await HistoryManager.loadHistory(this, autoResume); }
+
+  /** True when a surface-specific system prompt replaced the config prompt. */
+  usesCustomSystemPrompt(): boolean { return Boolean(this.customSystemPrompt); }  async loadHistory(autoResume: boolean | string = false): Promise<void> { await HistoryManager.loadHistory(this, autoResume); }
   async loadHistoryFromPath(filePath: string): Promise<void> { await HistoryManager.loadHistoryFromPath(this, filePath); }
   async saveHistory(): Promise<void> { await HistoryManager.saveHistory(this); }
   saveHistorySync(): void { HistoryManager.saveHistorySync(this); }

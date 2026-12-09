@@ -458,7 +458,12 @@ export class ContextBuilder {
     const toolDiscoveryInstruction = getToolDiscoveryGuidance(agent.tier, authorizedToolDefs.map((t: any) => t.name), activeMode);
     const executionDirective = getExecutionGuidance(maxIterationsStr, hasSubagents && !skipHeavyContext, isGoalMode);
     const scopedIdentityPrompt = scopeSystemPromptForDomain(activeSystemPrompt, agent.currentClassification?.domain);
-    const systemPrompt = [scopedIdentityPrompt, toolRestrictionNotice, runtimeCapabilitiesText, activeModeNotice,
+    // Chrome ships a dedicated surface prompt AND workspace rules. State the
+    // precedence once instead of letting two rule blocks contradict silently.
+    const surfacePrecedenceNotice = agent.usesCustomSystemPrompt()
+      ? "# RULE PRECEDENCE\n- The surface instructions above define identity, formatting, and tool scope. Workspace rules below define project behavior. When they conflict, the stricter rule wins; neither block grants permissions."
+      : "";
+    const systemPrompt = [scopedIdentityPrompt, surfacePrecedenceNotice, toolRestrictionNotice, runtimeCapabilitiesText, activeModeNotice,
       taskSpecificGuidance,
       pluginPromptGuidance,
       toolDiscoveryInstruction, executionDirective, goalModeAddendum, brainWorkspaceNotice, budgetedSystemContext.text]
