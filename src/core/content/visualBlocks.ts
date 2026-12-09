@@ -339,6 +339,25 @@ export function extractVisualBlocks(markdown: string): VisualExtraction {
   return { blocks, warnings };
 }
 
+/**
+ * Adds `blocks` to a stored message without touching its text. Clients that do
+ * not read `blocks` keep rendering the same markdown.
+ */
+export function attachVisualBlocks<T extends { role?: unknown; content?: unknown; text?: unknown }>(
+  message: T,
+): T & { blocks?: VisualBlock[] } {
+  const role = typeof message.role === 'string' ? message.role : '';
+  if (role !== 'assistant' && role !== 'user') return message;
+  const text = typeof message.content === 'string'
+    ? message.content
+    : typeof message.text === 'string'
+      ? message.text
+      : '';
+  if (!text) return message;
+  const { blocks } = extractVisualBlocks(text);
+  return blocks.length > 0 ? { ...message, blocks } : message;
+}
+
 /** Compact capability descriptor advertised to clients that negotiate support. */
 export function describeVisualContentCapabilities() {
   return {

@@ -79,6 +79,7 @@ import {
 } from "./tools/largeFilePatchTool.js";
 import { handleManageWorktrees } from "./tools/worktreeTools.js";
 import { handleGetWorkspace } from "./tools/workspaceStatusTools.js";
+import { VISUAL_CONTENT_MCP_TOOL_DEFS, handleVisualBlocks } from "./tools/visualContentMcpTools.js";
 import {
   handleGetConfig,
   handleSwitchPreset,
@@ -365,6 +366,7 @@ export const MCP_TOOL_DEFINITIONS = [
       description: "Get current workspace directory, active Git branch, and feature worktree information.",
       inputSchema: { type: "object", properties: { projectId: { type: "string" }, workspace: { type: "string" } } },
     },
+    ...VISUAL_CONTENT_MCP_TOOL_DEFS,
     {
       name: "superagent_exec_command",
       description: "Run a command with bounded output preview and persistent complete log; pass commandId with offsetBytes/maxBytes to retrieve any page.",
@@ -952,6 +954,8 @@ export function createSuperagentMcpServer(options: McpServerOptions = {}): Serve
           );
         case "superagent_get_workspace":
           return await handleGetWorkspace();
+        case "superagent_visual_blocks":
+          return await handleVisualBlocks(args);
         case "superagent_exec_command":
           return await handleExecCommand(args);
         case "superagent_read_file":

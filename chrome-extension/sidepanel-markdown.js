@@ -30,12 +30,125 @@
     return `<div class="mono-note command-hint" data-role="command">${mdEscape(command)}</div>`;
   }
 
+  function visualSpec(body) {
+    try {
+      const parsed = JSON.parse(String(body == null ? "" : body));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      const version = Number(parsed.v == null ? parsed.version : parsed.v);
+      // A newer contract must degrade to the raw fence, never be guessed.
+      if (Number.isFinite(version) && version > 1) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function visualNumber(value) {
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : null;
+  }
+
+  function visualPoints(spec) {
+    const labels = Array.isArray(spec.labels) ? spec.labels : [];
+    const points = [];
+    if (Array.isArray(spec.data)) {
+      for (const entry of spec.data.slice(0, 40)) {
+        if (!entry || typeof entry !== "object") continue;
+        const value = visualNumber(entry.value);
+        if (value === null) continue;
+        points.push({ label: mdEscape(entry.label == null ? points.length + 1 : entry.label), value });
+      }
+    }
+    if (points.length === 0 && Array.isArray(spec.series) && spec.series[0] && Array.isArray(spec.series[0].values)) {
+      spec.series[0].values.slice(0, 40).forEach((raw, index) => {
+        const value = visualNumber(raw);
+        if (value !== null) {
+          const label = labels[index] == null ? String(index + 1) : labels[index];
+          points.push({ label: mdEscape(label), value });
+        }
+      });
+    }
+    return points;
+  }
+
+  function renderChartBlock(spec) {
+    const type = String(spec.type == null ? "" : spec.type).toLowerCase();
+    const title = spec.title ? `<div class="sa-visual-title">${mdEscape(spec.title)}</div>` : "";
+    const unit = spec.unit ? ` <span class="sa-visual-unit">${mdEscape(spec.unit)}</span>` : "";
+
+    if (type === "kpi") {
+      const delta = spec.delta ? `<span class="sa-visual-delta">${mdEscape(spec.delta)}</span>` : "";
+      return `<div class="sa-visual">${title}<div class="sa-visual-kpi"><span class="sa-visual-kpi-value">${mdEscape(spec.value == null ? "—" : spec.value)}</span>${unit}${delta}</div></div>`;
+    }
+
+    const points = visualPoints(spec);
+    if (points.length === 0) return null;
+    const max = Math.max.apply(null, points.map((point) => Math.abs(point.value)).concat([1]));
+
+    if (type === "sparkline" || type === "line") {
+      const step = points.length > 1 ? 100 / (points.length - 1) : 0;
+      const min = Math.min.apply(null, points.map((point) => point.value));
+      const span = Math.max.apply(null, points.map((point) => point.value)) - min || 1;
+      const polyline = points.map((point, index) => {
+        const x = (index * step).toFixed(2);
+        const y = (100 - ((point.value - min) / span) * 92 - 4).toFixed(2);
+        return `${x},${y}`;
+      }).join(" ");
+      return `<div class="sa-visual">${title}<svg class="sa-visual-line" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="${mdEscape(points.map((point) => `${point.label}: ${point.value}`).join(", "))}"><polyline points="${polyline}" fill="none" stroke="var(--color-accent)" stroke-width="2" vector-effect="non-scaling-stroke" /></svg></div>`;
+    }
+
+    const columns = points.map((point) => {
+      const height = Math.max(4, Math.round((Math.abs(point.value) / max) * 100));
+      return `<div class="sa-visual-bar-col" title="${point.label}: ${point.value}${unit ? mdEscape(spec.unit) : ""}"><div class="sa-visual-bar" style="height:${height}%"></div><div class="sa-visual-label">${point.label}</div></div>`;
+    }).join("");
+    return `<div class="sa-visual">${title}<div class="sa-visual-bars">${columns}</div></div>`;
+  }
+
+  function renderCardBlock(spec) {
+    const type = String(spec.type == null ? "" : spec.type).toLowerCase();
+    const title = spec.title ? `<div class="sa-visual-title">${mdEscape(spec.title)}</div>` : "";
+    const items = Array.isArray(spec.items) ? spec.items.slice(0, 24).filter((item) => item && typeof item === "object") : [];
+
+    if (type === "stat") {
+      const delta = spec.delta ? `<span class="sa-visual-delta">${mdEscape(spec.delta)}</span>` : "";
+      const unit = spec.unit ? ` <span class="sa-visual-unit">${mdEscape(spec.unit)}</span>` : "";
+      return `<div class="sa-visual">${title}<div class="sa-visual-kpi"><span class="sa-visual-kpi-value">${mdEscape(spec.value == null ? "—" : spec.value)}</span>${unit}${delta}</div></div>`;
+    }
+
+    if (type === "progress") {
+      const rows = items.map((item) => {
+        const numeric = parseFloat(String(item.value == null ? "" : item.value).replace(/[^0-9.-]/g, ""));
+        const max = visualNumber(item.max) || 100;
+        const percent = Number.isFinite(numeric) ? Math.max(0, Math.min(100, Math.round((numeric / max) * 100))) : 0;
+        return `<div class="sa-visual-progress-row"><div class="sa-visual-progress-head"><span>${mdEscape(item.label)}</span><span>${mdEscape(item.value == null ? "" : item.value)}</span></div><div class="sa-visual-progress-track"><div class="sa-visual-progress-fill" style="width:${percent}%"></div></div></div>`;
+      }).join("");
+      return `<div class="sa-visual">${title}${rows}</div>`;
+    }
+
+    if (type === "facts") {
+      const rows = items.map((item) => `<div class="sa-visual-fact-key">${mdEscape(item.label)}</div><div class="sa-visual-fact-value">${mdEscape(item.value == null ? "" : item.value)}</div>`).join("");
+      return `<div class="sa-visual">${title}<div class="sa-visual-facts">${rows}</div></div>`;
+    }
+
+    return null;
+  }
+
   function renderFence(language, body) {
     const lang = String(language == null ? "" : language).trim();
     const command = String(body == null ? "" : body).replace(/\n+$/, "");
     if (lang === "run" || lang === "command") return renderCommandHint(command);
+    if (lang === "chart") {
+      const spec = visualSpec(command);
+      const rendered = spec ? renderChartBlock(spec) : null;
+      if (rendered) return rendered;
+    }
+    if (lang === "card") {
+      const spec = visualSpec(command);
+      const rendered = spec ? renderCardBlock(spec) : null;
+      if (rendered) return rendered;
+    }
     if (!lang) return `<pre><code>${mdEscape(command)}</code></pre>`;
-    return `<pre><code class="language-${lang}">${mdEscape(command)}</code></pre>`;
+    return `<pre><code class="language-${mdEscape(lang)}">${mdEscape(command)}</code></pre>`;
   }
 
   function renderInline(source) {

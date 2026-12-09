@@ -39,6 +39,7 @@ import { URL } from "url";
 import { logE2E } from "./core/utils/unifiedLogger.js";
 import type { Agent } from "./core/agent.js";
 import { normalizeClientTimeZone } from "./core/context/timeContext.js";
+import { attachVisualBlocks } from "./core/content/visualBlocks.js";
 import { 
   getSettings,
   getModelPresets, 
@@ -4241,22 +4242,22 @@ export async function handleServerRoute(
           if (m.toolResults) {
             try { toolResults = JSON.parse(m.toolResults); } catch (e) { console.debug("[serverRoutes] toolResults JSON.parse failed:", (e as Error)?.message); }
           }
-          return {
+          return attachVisualBlocks({
             role: m.role,
             content,
             toolCalls,
             toolResults,
             timestamp: m.timestamp
-          };
+          });
         });
 
         // Check if in-memory session has newer unpersisted messages
         const session = resolveSession(req, targetSessionId);
-        let finalMsgs = formattedMsgs;
+        let finalMsgs: Array<Record<string, unknown>> = formattedMsgs;
         if (session && session.sessionId === targetSessionId) {
           const memMsgs = session.agent.getConversationMessages();
           if (memMsgs && memMsgs.length > formattedMsgs.length) {
-            finalMsgs = memMsgs as any;
+            finalMsgs = (memMsgs as Array<Record<string, unknown>>).map(attachVisualBlocks);
           }
         }
 
@@ -4272,8 +4273,9 @@ export async function handleServerRoute(
       if (session && session.sessionId === targetSessionId) {
         const msgs = session.agent.getConversationMessages();
         if (msgs && msgs.length > 0) {
-          const totalCount = msgs.length;
-          const paginatedMsgs = limit !== undefined ? msgs.slice(offset, offset + limit) : msgs.slice(offset);
+          const withBlocks = (msgs as Array<{ role?: string; content?: unknown }>).map(attachVisualBlocks);
+          const totalCount = withBlocks.length;
+          const paginatedMsgs = limit !== undefined ? withBlocks.slice(offset, offset + limit) : withBlocks.slice(offset);
           const hasMore = limit !== undefined ? offset + limit < totalCount : false;
           sendJSON(res, 200, { success: true, messages: paginatedMsgs, totalCount, hasMore });
           return true;

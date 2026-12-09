@@ -16,6 +16,7 @@ import { DESKTOP_UI_MCP_TOOL_CLASSIFICATIONS } from "./tools/desktopUiMcpTools.j
 import { LIFECYCLE_MCP_TOOL_CLASSIFICATIONS } from "./tools/lifecycleMcpTools.js";
 import { TEAM_MCP_TOOL_CLASSIFICATIONS } from "./tools/teamMcpTools.js";
 import { VISION_MCP_TOOL_CLASSIFICATIONS } from "./tools/visionMcpTools.js";
+import { VISUAL_CONTENT_MCP_TOOL_CLASSIFICATIONS } from "./tools/visualContentMcpTools.js";
 
 /**
  * Tool classification for behavior annotations and the tunnel allowlist.
@@ -105,6 +106,7 @@ export const MCP_TOOL_CLASSIFICATION: Record<string, "safe" | "dangerous"> = {
   ...LIFECYCLE_MCP_TOOL_CLASSIFICATIONS,
   ...TEAM_MCP_TOOL_CLASSIFICATIONS,
   ...VISION_MCP_TOOL_CLASSIFICATIONS,
+  ...VISUAL_CONTENT_MCP_TOOL_CLASSIFICATIONS,
 };
 
 /**

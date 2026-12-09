@@ -486,6 +486,7 @@ const CERTIFIED_APP_STORAGE_TOOLS = new Set([
  * blocker for unrelated browser, network, device, process or registry actions.
  */
 const CERTIFIED_NON_FILE_TOOLS = new Set([
+  "superagent_visual_blocks",
   "superagent_delegate_run_until_done", "superagent_delegate_configure_chat",
   "superagent_delegate_create_chat", "superagent_delegate_send_message",
   "superagent_delegate_stop_generation",

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   VISUAL_LIMITS,
+  attachVisualBlocks,
   describeVisualContentCapabilities,
   extractVisualBlocks,
   parseVisualBlock,
@@ -121,6 +122,26 @@ describe("limits and normalisation", () => {
     }));
     expect(result.ok).toBe(true);
     if (result.ok) expect(JSON.stringify(result.block)).not.toContain("onerror");
+  });
+});
+
+describe("history transport attachment", () => {
+  it("adds blocks without mutating or rewriting the stored markdown", () => {
+    const content = "Latency 12% better.\n```chart\n{\"v\":1,\"type\":\"sparkline\",\"data\":[{\"label\":\"a\",\"value\":4},{\"label\":\"b\",\"value\":2}]}\n```";
+    const message = { role: "assistant", content };
+    const enriched = attachVisualBlocks(message);
+
+    expect(enriched.content).toBe(content);
+    expect(enriched.blocks).toHaveLength(1);
+    expect(enriched.blocks?.[0].kind).toBe("chart");
+    expect((message as { blocks?: unknown }).blocks).toBeUndefined();
+  });
+
+  it("leaves plain and non-chat messages untouched", () => {
+    const plain = { role: "assistant", content: "No visuals here." };
+    expect(attachVisualBlocks(plain)).toBe(plain);
+    const toolRow = { role: "tool", content: "```chart\n{\"v\":1,\"type\":\"kpi\",\"value\":\"1\"}\n```" };
+    expect(attachVisualBlocks(toolRow)).toBe(toolRow);
   });
 });
 

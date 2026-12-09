@@ -1669,3 +1669,31 @@ svg {
     scroll-behavior: auto !important;
   }
 }
+
+/* Visual content contract v1 — inert chart/card blocks (no scripts, escaped text). */
+.sa-visual {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--color-surface, #1e1f20);
+  border: 1px solid var(--color-line, #2d2f31);
+  color: var(--color-ink, #e3e3e3);
+  font-family: var(--font-sans);
+}
+.sa-visual-title { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+.sa-visual-unit { font-size: 11px; color: var(--color-ink-muted, #a8adb3); }
+.sa-visual-delta { font-family: var(--font-mono); font-size: 11px; color: var(--color-success, #9bd8b0); }
+.sa-visual-bars { display: flex; align-items: flex-end; gap: 6px; height: 96px; }
+.sa-visual-bar-col { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; }
+.sa-visual-bar { background: var(--color-accent, #a8c7fa); border-radius: 2px 2px 0 0; opacity: 0.85; }
+.sa-visual-label { margin-top: 4px; font-family: var(--font-mono); font-size: 10px; color: var(--color-ink-muted, #a8adb3); text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sa-visual-line { display: block; width: 100%; height: 72px; }
+.sa-visual-kpi { display: flex; align-items: baseline; gap: 8px; }
+.sa-visual-kpi-value { font-family: var(--font-mono); font-size: 22px; font-weight: 600; }
+.sa-visual-progress-row { margin: 6px 0; }
+.sa-visual-progress-head { display: flex; justify-content: space-between; font-size: 11px; color: var(--color-ink-muted, #a8adb3); }
+.sa-visual-progress-track { height: 6px; border-radius: 3px; background: var(--color-surface-sunken, #151617); overflow: hidden; }
+.sa-visual-progress-fill { height: 100%; background: var(--color-accent, #a8c7fa); }
+.sa-visual-facts { display: grid; grid-template-columns: minmax(70px, auto) 1fr; gap: 4px 12px; font-family: var(--font-mono); font-size: 11px; }
+.sa-visual-fact-key { color: var(--color-ink-muted, #a8adb3); }
+.sa-visual-fact-value { color: var(--color-ink, #e3e3e3); overflow-wrap: anywhere; }

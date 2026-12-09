@@ -92,6 +92,26 @@ Clients that do not see this object keep their existing behaviour (T-Line alread
 | capability advert | `src/core/channels/tlineCapabilities.ts` |
 | contract tests | `tests/visualBlocks.test.ts` |
 
+## History transport (P1)
+
+`GET /api/history` now attaches `blocks: VisualBlock[]` to assistant/user rows that contain visual fences, leaving `content` byte-identical. Clients that do not read `blocks` keep rendering the markdown, and no database migration is required because the projection is computed at read time (`attachVisualBlocks`). The same helper is available for any future transport.
+
+## Chrome sidepanel renderer (P1)
+
+`chrome-extension/sidepanel-markdown.js` renders the portable subset directly:
+
+| Fence | Rendered | Fallback |
+|---|---|---|
+| `chart` | bar, line, sparkline, kpi | code block |
+| `card` | stat, progress, facts | code block |
+| `mermaid` / `svg` | not yet | code block |
+
+All model text is escaped before markup is built, `v>1` degrades to the raw fence, and the styles live in `sidepanel.src.css` (rebuild with `bun run ext:css`).
+
+## MCP bridge (P2)
+
+`superagent_visual_blocks` (safe, read-only) parses markdown and returns `{visualContent, capabilities, blocks, warnings, truncated, totalBlocks}` as inert JSON. Hosts that cannot render simply show the original text; hosts that can render use the same contract instead of re-parsing fences.
+
 ## Not covered yet
 
-Client renderers are separate work: the Chrome sidepanel still needs fence renderers, the CLI has no ASCII renderer, and MCP hosts render whatever their UI supports. None of them are required for the Core contract to be valid — they are required before claiming those surfaces render charts.
+CLI ASCII rendering is intentionally absent: the CLI surface policy forbids visual fences and prints plain text. MCP hosts still decide their own rendering. Neither blocks the Core contract.
