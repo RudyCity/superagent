@@ -4705,7 +4705,7 @@ export async function handleServerRoute(
         return true;
       }
     }
-    activeSessions.set(sessionKey, {
+    const sessionRecord = {
       agent,
       workspace: targetWorkspace,
       mode: targetMode,
@@ -4714,7 +4714,8 @@ export async function handleServerRoute(
       isCliSession: false,
       ...(agentProfile ? { agentProfile } : {}),
       lastActiveTime: Date.now()
-    });
+    };
+    activeSessions.set(sessionKey, sessionRecord);
     setLastActiveWorkspace(targetWorkspace);
 
     sendJSON(res, 200, {
@@ -4735,14 +4736,21 @@ export async function handleServerRoute(
         presetsForMode.some(p => p.id?.toLowerCase() === activePresetId.toLowerCase() || p.name?.toLowerCase() === activePresetId.toLowerCase())
       );
       if (hasValidActivePreset) {
+        // The initial prompt is a normal turn: it must be accepted by the
+        // durable ledger and dispatched by the session worker, not sent around it.
         setTimeout(() => {
-          (targetClientMode === "tline"
-            ? import("./core/channels/tlineJobCreator.js").then(({ runWithTrustedTlineCreator }) =>
-                runWithTrustedTlineCreator({ clientMode: "tline", sessionId, workspace: targetWorkspace },
-                  () => agent.sendMessage(initialPrompt)))
-            : agent.sendMessage(initialPrompt)).catch((err: any) => {
-            broadcastEvent({ type: "error", message: err.message || String(err) });
-          });
+          try {
+            acceptChatTurn({
+              turnId: crypto.randomUUID(),
+              sessionId,
+              workspace: targetWorkspace,
+              clientMode: targetClientMode,
+              message: initialPrompt,
+            });
+            startChatTurnRuntime(sessionRecord, broadcastEvent);
+          } catch (err: any) {
+            broadcastEvent({ type: "error", message: err?.message || String(err) });
+          }
         }, 100);
       } else {
         broadcastEvent({ type: "error", message: `Cannot run initial prompt: No active model preset configured for ${targetMode} mode.` });
