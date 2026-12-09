@@ -160,7 +160,7 @@ describe("Perf hot path fixes", () => {
       const first = getDashboardSuggestions("/resume 1");
       expect(mockListHistorySessions).toHaveBeenCalledTimes(1);
       expect(mockListHistorySessions).toHaveBeenLastCalledWith(
-        expect.any(Boolean), false, undefined, 20, undefined, undefined, 100
+        expect.any(Boolean), false, expect.any(String), 20, undefined, undefined, 100
       );
       expect(first).toContain("/resume 1");
       expect(first).not.toContain("/resume 2");

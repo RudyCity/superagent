@@ -22,6 +22,16 @@ export type TrustLevel = PluginTrust;
 
 const MAX_ENTRY_BYTES = 200_000;
 
+/**
+ * Signals that an entrypoint can spawn a child process.
+ *
+ * `child_process` covers Node's API. `Bun.spawn` and `Bun.$` are the native Bun
+ * equivalents, and this runtime runs on Bun, so omitting them would leave the
+ * most likely path unguarded. `process.binding` reaches the same primitives
+ * without importing anything at all.
+ */
+const SPAWN_PATTERN = /child_process|Bun\.spawn|Bun\.\$|process\.binding/;
+
 export interface StaticFindings {
   errors: string[];
   warnings: string[];
@@ -171,11 +181,52 @@ const OPERATOR_APPROVAL_REQUIRED: ManifestIssue["code"] = "operator_trust_requir
  * surfaces: a project-scope plugin may not ship one without an explicit
  * operator grant. Without this the `risk` field is decorative and a manifest
  * claiming `read` is indistinguishable from one that spawns processes.
+ *
+ * Note: this deliberately keys off the *declared* risk, not `run.exec`. A
+ * project-scope plugin contributing only tools is not operator-gated by design
+ * (see `provenance.test.ts`), because tool invocation still passes through the
+ * normal approval path. Broadening this to `run.exec` would gate every
+ * command-style plugin and is a product decision, not a bug fix.
  */
 function execRiskToolNames(manifest: PluginManifest): string[] {
   return (manifest.tools || [])
     .filter((tool) => tool.risk === "exec")
     .map((tool) => tool.name);
+}
+
+/** First whitespace-delimited token of a shell command, unquoted. */
+function firstCommandToken(command: string): string {
+  const match = command.trim().match(/^"([^"]+)"|^'([^']+)'|^(\S+)/);
+  return (match?.[1] || match?.[2] || match?.[3] || "").trim();
+}
+
+/**
+ * `permissions.exec` is an allowlist, so a declared list should cover the
+ * binaries the plugin asks the host to run.
+ *
+ * An empty list is already handled by `undeclaredExecSpawn` and the
+ * operator-trust gate. A non-empty list that does not cover `run.exec` is a
+ * contradiction worth surfacing, but it is reported as a warning rather than an
+ * error: existing manifests declare coarse allowlists (for example `echo`) while
+ * running a different binary, so making this blocking would reject plugins that
+ * load today. Tightening it to an error is a migration, not a bug fix.
+ */
+function unlistedExecBinaries(manifest: PluginManifest): string[] {
+  const allowed = new Set((manifest.permissions?.exec || []).map((entry) => entry.bin));
+  if (allowed.size === 0) return [];
+  const contributions = [
+    ...(manifest.tools || []),
+    ...(manifest.commands || []),
+    ...(manifest.events || []),
+  ];
+  const offenders = new Set<string>();
+  for (const contribution of contributions) {
+    const command = contribution.run?.exec;
+    if (!command) continue;
+    const bin = firstCommandToken(command);
+    if (bin && !allowed.has(bin)) offenders.add(bin);
+  }
+  return [...offenders];
 }
 
 /**
@@ -236,6 +287,12 @@ export function validateTrustPolicy(manifest: PluginManifest, trust: TrustLevel)
   if (undeclaredSpawn) {
     findings.errors.push(`${undeclaredSpawn}: spawns child processes but declares no permissions.exec`);
   }
+  const unlisted = unlistedExecBinaries(manifest);
+  if (unlisted.length > 0) {
+    findings.warnings.push(
+      `run.exec uses ${unlisted.join(", ")} but permissions.exec does not list ${unlisted.length > 1 ? "them" : "it"}`,
+    );
+  }
   if (trust === "agent") {
     if (manifest.permissions.net) {
       findings.errors.push("agent-authored plugins may not request network access");
@@ -292,7 +349,7 @@ function undeclaredExecSpawn(manifest: PluginManifest): string | null {
   if (!manifest.permissions?.exec) return null;
   const source = readPluginEntry(manifest);
   if (!source) return null;
-  if (!/child_process/.test(source.content)) return null;
+  if (!SPAWN_PATTERN.test(source.content)) return null;
   if (manifest.permissions.exec.length > 0) return null;
   return source.file;
 }

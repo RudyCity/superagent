@@ -498,12 +498,12 @@ export class Conversation {
       if (tr.result.includes("[truncated â€”") || tr.result.includes("[Error truncated]")) {
         return tr;
       }
-      if (tr.result.length <= (tr.isError ? ERROR_CHARS : 800)) return tr;
+      if (tr.result.length <= (tr.isError ? ERROR_CHARS : 1200)) return tr;
       const archiveId = this.sessionHistoryFilePath
         ? archiveToolOutput(this.sessionHistoryFilePath, tr.result, tr.name, !!tr.isError)
         : undefined;
       return { ...tr, result: compactToolResult(tr.result, tr.name, !!tr.isError,
-        tr.isError ? 450 : 800, archiveId) };
+        tr.isError ? 900 : 1200, archiveId) };
     };
 
     // Full rescan from the tail on every pass. `keepCycles` is measured from the

@@ -58,8 +58,8 @@ export class SummarizationStrategy implements CompactionStrategy {
       // Keep as much recent raw history as the budget affords instead of a
       // fixed 20 messages, so a large window is not compacted down to a stub.
       const totalTokens = messages.reduce((sum, m) => sum + tracker.estimateTokens(m), 0);
-      const summaryOverhead = 500;
-      const keepBudget = Math.max(0, Math.floor(tokenBudget * 0.6) - summaryOverhead);
+      const summaryOverhead = 4000;
+      const keepBudget = Math.max(0, Math.floor(tokenBudget * 0.75) - summaryOverhead);
       const keepCount =
         totalTokens > tokenBudget
           ? selectRecentKeepCount(
@@ -81,8 +81,8 @@ export class SummarizationStrategy implements CompactionStrategy {
 
     // Enforce token budget: reduce preserved messages if they exceed budget
     if (tracker) {
-      const summaryOverhead = 500; // estimated token budget for the summary message
-      const keepBudget = Math.floor(tokenBudget * 0.6) - summaryOverhead;
+      const summaryOverhead = 4000; // estimated token budget for the summary message
+      const keepBudget = Math.floor(tokenBudget * 0.75) - summaryOverhead;
       let keepTokens = 0;
       for (const m of toKeep) keepTokens += tracker.estimateTokens(m);
       while (keepTokens > keepBudget && toKeep.length > 0) {

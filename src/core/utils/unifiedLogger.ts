@@ -79,6 +79,26 @@ export function logCli(message: string, meta?: any): void {
   logE2E("CLI", message, meta);
 }
 
+// Synchronous variant for process-exit paths. The async queue above can lose
+// its last lines when the process dies — exactly when an exit record matters
+// most (e.g. a CLI window that closes without leaving any trace). Writes the
+// same line format to the same files as logCli, but blocks until flushed.
+// Never throws: logging must not break shutdown.
+export function logCliSync(message: string, meta?: any): void {
+  try {
+    const dir = getGlobalConfigDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const logsDir = path.join(dir, "logs");
+    fs.mkdirSync(logsDir, { recursive: true });
+    const timestamp = new Date().toISOString();
+    const metaStr = meta !== undefined ? ` | ${typeof meta === "string" ? meta : JSON.stringify(meta)}` : "";
+    const line = `[${timestamp}] [CLI] ${message}${metaStr}\n`;
+    fs.appendFileSync(path.join(dir, "e2e-unified.log"), line, "utf-8");
+    fs.appendFileSync(path.join(dir, "superagent.log"), line, "utf-8");
+    fs.appendFileSync(path.join(logsDir, "cli-debug.log"), line, "utf-8");
+  } catch {}
+}
+
 export function logStartup(message: string, meta?: any): void {
   logE2E("STARTUP", message, meta);
 }

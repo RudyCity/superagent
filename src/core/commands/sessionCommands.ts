@@ -15,11 +15,51 @@ import {
 // /resume command
 export const resumeCommand: SlashCommand = {
   name: "resume",
-  description: "Resume a conversation session from history via wizard dialog",
-  execute(args, ctx) {
+  description: "Resume a previous session. Usage: /resume [number|session-id] — without args opens the picker (current workspace only).",
+  async execute(args, ctx) {
     const wsId = getCurrentWorkspaceIdentifier(ctx.agent?.workingDirectory);
     const sessions = listHistorySessions(false, false, wsId, 20).slice(0, 10);
     const now = Date.now();
+    const query = (args ?? "").trim();
+
+    // Direct resume: /resume <number> or /resume <session-id-prefix>.
+    // Numbering matches the wizard order (most recent first, 1-based) and
+    // the dashboard suggestions (/resume 1, /resume 2, ...).
+    if (query) {
+      let target: (typeof sessions)[number] | undefined;
+      if (/^\d+$/.test(query)) {
+        const n = Number.parseInt(query, 10);
+        target = sessions[n - 1];
+        if (!target) {
+          ctx.addLine({ type: "error", content: `No session #${n} in this workspace. Run /resume to pick one.`, timestamp: now });
+          return;
+        }
+      } else {
+        const matches = sessions.filter((s) => s.id === query || s.id.startsWith(query));
+        if (matches.length === 0) {
+          ctx.addLine({ type: "error", content: `Session "${query}" not found in this workspace. Run /resume to pick one.`, timestamp: now });
+          return;
+        }
+        if (matches.length > 1) {
+          ctx.addLine({ type: "error", content: `Session id "${query}" is ambiguous (${matches.length} matches). Use a longer prefix or /resume to pick one.`, timestamp: now });
+          return;
+        }
+        target = matches[0];
+      }
+
+      if (!ctx.resumeFromPath) {
+        ctx.addLine({ type: "error", content: "Resume is not available in this context.", timestamp: now });
+        return;
+      }
+      try {
+        await ctx.resumeFromPath(target.filePath);
+        ctx.addLine({ type: "system", content: `✓ Session resumed: ${formatSessionLabel(target)} (${target.messageCount} messages)`, timestamp: now });
+      } catch (err: any) {
+        ctx.addLine({ type: "error", content: `Failed to resume session: ${err.message}`, timestamp: now });
+      }
+      return;
+    }
+
     if (sessions.length === 0) {
       ctx.addLine({ type: "system", content: "No previous sessions found. Start a conversation first!", timestamp: now });
       return;

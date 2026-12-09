@@ -216,6 +216,19 @@ export class ContextManager {
       };
     }
 
+    // Pre-emptive band (80–100% of threshold): a single tool-heavy turn can
+    // add hundreds of thousands of tokens between checks, so compacting at
+    // 85% keeps the summarizer fed with a bounded, recent history instead
+    // of an overshot one. The 80% floor above still avoids churn.
+    if (totalTokens >= threshold * 0.85) {
+      return {
+        shouldCompact: true,
+        reason: `approaching-threshold (${totalTokens} >= ${Math.floor(threshold * 0.85)})`,
+        urgency: "normal",
+        recommendedStrategy: this.selectStrategy(messages),
+      };
+    }
+
     return { shouldCompact: false, reason: "approaching-threshold" };
   }
 

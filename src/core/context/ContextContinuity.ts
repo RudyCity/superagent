@@ -74,7 +74,17 @@ export function buildContextCheckpoint(messages: Message[]): ContextCheckpoint {
     for (const file of text.slice(0, 4096).match(/(?:[\w.-]{1,96}[\/]){1,12}[\w.-]{1,96}/g) || []) {
       if (files.size < 24 && !file.includes("node_modules") && !file.includes(".git")) files.add(file);
     }
-    for (const tc of m.toolCalls || []) tools.add(tc.name);
+    for (const tc of m.toolCalls || []) {
+      tools.add(tc.name);
+      // File paths usually live in tool arguments, not in prose. Scanning
+      // them keeps the changed-files list complete after compaction.
+      for (const value of Object.values(tc.args || {})) {
+        if (typeof value === "string" && /[\\/]/.test(value) && files.size < 24) {
+          const clean = value.trim().slice(0, 200);
+          if (clean && !clean.includes("node_modules") && !clean.includes(".git")) files.add(clean);
+        }
+      }
+    }
     for (const tr of m.toolResults || []) {
       if (tr.isError && blockers.length < 8) blockers.push(limitText(tr.name + ": " + tr.result));
     }
@@ -145,6 +155,9 @@ export function preserveContextFacts(source: Message[], target: Message[]): Mess
     ...checkpoint.decisions,
     ...checkpoint.pending,
     ...checkpoint.blockers,
+    ...checkpoint.completed,
+    ...checkpoint.verification,
+    ...checkpoint.files.slice(0, 12),
   ].filter((fact) => !carriesFact(all, fact)).slice(0, 32);
   if (facts.length === 0) return target;
   const annotation = "\n### Preserved facts from older context (verify against source logs)\n" +

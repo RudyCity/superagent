@@ -13,7 +13,7 @@ import { backgroundTasks, isTaskInWorkspace, masterAgentRef } from "./core/tools
 import { cancelAllSubagents } from "./core/tools/subagentCancel.js";
 import { killProcessTree } from "./core/tools/shellTools.js";
 import { closeMcpServers } from "./core/mcp/McpManager.js";
-import { logCli } from "./core/utils/unifiedLogger.js";
+import { logCli, logCliSync } from "./core/utils/unifiedLogger.js";
 import { ensureCliStdinFlowing } from "./utils/cliStdin.js";
 
 function cleanupBackgroundTasks() {
@@ -79,6 +79,9 @@ function abortAllAgents() {
 }
 
 let sigintCount = 0;
+// Set by signal/fatal handlers before process.exit() so the exit handler can
+// record *why* this process ended (previously every exit was silent).
+let exitReason: string | undefined;
 
 export async function runCli() {
   logCli("Superagent CLI runCli starting", {
@@ -210,6 +213,15 @@ export async function runCli() {
 
 
   process.on("exit", () => {
+    // Synchronous write: the async logCli queue can lose its last lines on
+    // abrupt exit — exactly the "window closed by itself" case this records.
+    logCliSync("Superagent CLI exiting", {
+      pid: process.pid,
+      code: process.exitCode ?? 0,
+      reason: exitReason ?? "unknown (natural event-loop drain or process.exit without a recorded reason)",
+      uptimeSec: Math.round(process.uptime()),
+      argv: process.argv.slice(2),
+    });
     if (masterAgentRef) {
       try { masterAgentRef.saveHistorySync(); } catch {}
     }
@@ -230,29 +242,34 @@ export async function runCli() {
         // Reset counter after 2 seconds so a later Ctrl+C is treated as first
         setTimeout(() => { sigintCount = 0; }, 2000);
       } else {
+        exitReason = "SIGINT (second Ctrl+C within 2s)";
         restoreTerminal();
         cleanupBackgroundTasks();
         process.exit(130);
       }
       return;
     }
+    exitReason = "SIGINT (non-TTY stdin)";
     restoreTerminal();
     cleanupBackgroundTasks();
     process.exit(130);
   });
   process.on("SIGTERM", () => {
+    exitReason = "SIGTERM";
     restoreTerminal();
     abortAllAgents();
     cleanupBackgroundTasks();
     process.exit(143);
   });
   process.on("SIGHUP", () => {
+    exitReason = "SIGHUP (terminal closed)";
     restoreTerminal();
     cleanupBackgroundTasks();
     process.exit(1);
   });
   process.on("uncaughtException", (err) => {
-    logCli("FATAL ERROR uncaughtException", { error: String(err), stack: err?.stack });
+    exitReason = "uncaughtException";
+    logCliSync("FATAL ERROR uncaughtException", { error: String(err), stack: err?.stack });
     restoreTerminal();
     cleanupBackgroundTasks();
     try {
@@ -262,7 +279,8 @@ export async function runCli() {
     process.exit(1);
   });
   process.on("unhandledRejection", (reason) => {
-    logCli("FATAL ERROR unhandledRejection", { reason: String(reason) });
+    exitReason = "unhandledRejection";
+    logCliSync("FATAL ERROR unhandledRejection", { reason: String(reason) });
     restoreTerminal();
     cleanupBackgroundTasks();
     try {
@@ -641,6 +659,7 @@ export async function runCli() {
           }
           console.log(resumeMsg + "\n");
         }
+        exitReason = "Ink app exited normally (waitUntilExit)";
         process.exit(0);
       });
     }

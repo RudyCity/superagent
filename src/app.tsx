@@ -1167,6 +1167,19 @@ export function App({
           },
           setSessionId,
           onSessionPath,
+          resumeFromPath: async (filePath: string) => {
+            if (!agentRef.current) throw new Error("Agent not initialized.");
+            await agentRef.current.loadHistoryFromPath(filePath);
+            const msgs = agentRef.current.getHistory().getMessages();
+            setLines(reconstructChatLines(msgs));
+            // Keep up/down history scoped to the active workspace; do not
+            // overwrite it with inputs restored from a session/checkpoint.
+            void reloadInputHistoryForWorkspace?.();
+            setScrollOffset(0);
+            const newSessionId = path.basename(filePath, ".json");
+            setSessionId?.(newSessionId);
+            onSessionPath?.(filePath);
+          },
           handleSubmit: (val: string) => { handleSubmit(val); },
         } as any);
         return;

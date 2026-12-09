@@ -2,6 +2,7 @@ import { generateText } from "ai";
 import { Message, contentToString } from "../../conversation.js";
 import { getSettings } from "../../config/jsonConfig.js";
 import { TokenTracker } from "../TokenTracker.js";
+import { formatToolEvidence } from "../ToolEvidence.js";
 
 /**
  * Summarization must survive long transcripts.
@@ -17,7 +18,7 @@ import { TokenTracker } from "../TokenTracker.js";
 /** Tokens per map chunk. Fits comfortably inside 128k windows. */
 export const CHUNK_TOKEN_BUDGET = 40_000;
 
-const MAX_PARTIAL_CHARS = 4_000;
+const MAX_PARTIAL_CHARS = 8_000;
 const SUMMARY_SYSTEM_PROMPT =
   "You are a helpful system agent that summarizes conversation history logs to save token context window space.";
 
@@ -27,7 +28,18 @@ export function formatSummaryInput(messages: Message[], maxChars = CHUNK_TOKEN_B
       const role = m.role.toUpperCase();
       let details = contentToString(m.content) || "";
       if (m.toolCalls && m.toolCalls.length > 0) {
-        details += `\n[Tool Calls]: ${m.toolCalls.map((tc) => tc.name).join(", ")}`;
+        // Tool arguments carry the file paths, commands and parameters the
+        // agent actually acted on; names alone lose that evidence.
+        details += `\n[Tool Calls]: ${m.toolCalls
+          .map((tc) => `${tc.name}(${summarizeToolArgs(tc.args)})`)
+          .join(", ")}`;
+      }
+      if (m.toolResults && m.toolResults.length > 0) {
+        // Tool results hold errors, test outcomes and file evidence. Without
+        // them the summarizer invents status from the assistant's prose.
+        details += `\n[Tool Results]: ${m.toolResults
+          .map((tr) => `${tr.name}: ${formatToolEvidence(tr.result, tr.name, !!tr.isError, 900)}`)
+          .join(" | ")}`;
       }
       return `[${role}]: ${details}`;
     })
@@ -35,9 +47,32 @@ export function formatSummaryInput(messages: Message[], maxChars = CHUNK_TOKEN_B
 
   if (formatted.length <= maxChars) return formatted;
   // Only a single oversized message can reach this branch: chunk planning
-  // never puts more than one such message in a chunk. The marker makes the
-  // omission explicit instead of silently losing the tail.
-  return formatted.slice(0, maxChars) + "\n[... remainder of this message omitted for summary input ...]";
+  // never puts more than one such message in a chunk. Keep head AND tail:
+  // conclusions and final errors usually live at the end of long outputs.
+  const headChars = Math.floor(maxChars * 0.7);
+  const tailChars = maxChars - headChars;
+  return (
+    formatted.slice(0, headChars) +
+    "\n[... middle omitted for summary input ...]\n" +
+    formatted.slice(-tailChars)
+  );
+}
+
+/** Compact one tool-call argument bag for the summarizer: paths and commands
+ * survive verbatim, large payloads are clipped with an explicit marker. */
+function summarizeToolArgs(args: Record<string, unknown> | undefined): string {
+  if (!args || typeof args !== "object") return "";
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(args).slice(0, 8)) {
+    if (typeof value === "string") {
+      parts.push(`${key}=${value.length > 200 ? value.slice(0, 200) + "…" : value}`);
+    } else if (typeof value === "number" || typeof value === "boolean") {
+      parts.push(`${key}=${value}`);
+    } else if (Array.isArray(value)) {
+      parts.push(`${key}=[${value.slice(0, 4).map((v) => String(v).slice(0, 80)).join(", ")}]`);
+    }
+  }
+  return parts.join(", ");
 }
 
 /**
@@ -102,6 +137,11 @@ Structure:
 
 ### 🔍 Current State
 - Current state, open questions, and test/build status where relevant.
+
+### 📌 Decisions, Pending Work & Blockers
+- Explicit decisions and their reasons.
+- Unfinished tasks, pending checklist items, and next steps.
+- Blockers, errors, and failed attempts with their cause.
 
 Keep the summary natural, clear, direct, and formatted with clean Markdown bullet points. Preserve key file paths, function names, and technical decisions. Do not invent details that are absent below.
 
@@ -203,7 +243,11 @@ export async function summarizeMessagesChunked(
       label: `${label}:chunk${index + 1}`,
       modelName,
     });
-    return partial.trim().slice(0, MAX_PARTIAL_CHARS);
+    return partial.trim().length > MAX_PARTIAL_CHARS
+      ? partial.trim().slice(0, Math.floor(MAX_PARTIAL_CHARS * 0.7)) +
+        "\n[... middle omitted ...]\n" +
+        partial.trim().slice(-Math.ceil(MAX_PARTIAL_CHARS * 0.3))
+      : partial.trim();
   };
 
   let concurrencyLimit = 0;

@@ -9,6 +9,8 @@
  * - Transforms SSE streams to map delta.reasoning_content into <think>...</think> within delta.content so @ai-sdk/openai does not drop reasoning tokens.
  */
 
+import { applyCachedPromptUsage } from "./usageNormalizer.js";
+
 export function extractJSON(text: string): string {
   const firstBrace = text.indexOf("{");
   const firstBracket = text.indexOf("[");
@@ -80,6 +82,7 @@ export function reconstructChatCompletionFromSse(rawText: string): any {
   let accumulatedText = "";
   const toolCallsMap = new Map<number, { id?: string; type?: string; name?: string; arguments: string }>();
   let firstChunkJson: any = {};
+  let lastUsage: any;
 
   for (const line of rawText.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -90,6 +93,10 @@ export function reconstructChatCompletionFromSse(rawText: string): any {
       const json = JSON.parse(payload);
       if (!firstChunkJson.id && json.id) {
         firstChunkJson = json;
+      }
+      if (json?.usage) {
+        applyCachedPromptUsage(json.usage);
+        lastUsage = json.usage;
       }
 
       const choice = Array.isArray(json?.choices) ? json.choices[0] : undefined;
@@ -161,6 +168,7 @@ export function reconstructChatCompletionFromSse(rawText: string): any {
         finish_reason: toolCallsMap.size > 0 ? "tool_calls" : "stop",
       },
     ],
+    ...(lastUsage ? { usage: lastUsage } : {}),
   };
 }
 
@@ -183,6 +191,10 @@ export function synthesizeSseFromChatCompletion(json: any, fallbackModel: string
   let content = message?.content ?? choice?.text ?? "";
   const reasoning = message?.reasoning_content ?? message?.reasoning ?? "";
   const toolCalls = message?.tool_calls;
+  const usage = json?.usage;
+  if (usage) {
+    applyCachedPromptUsage(usage);
+  }
 
   const id = json?.id || `chatcmpl-${Date.now()}`;
   const model = json?.model || fallbackModel;
@@ -232,6 +244,7 @@ export function synthesizeSseFromChatCompletion(json: any, fallbackModel: string
     created,
     model,
     choices: [{ index: 0, delta: {}, finish_reason: choice?.finish_reason || "stop" }],
+    ...(usage ? { usage } : {}),
   })}\n\n`);
 
   sseChunks.push(`data: [DONE]\n\n`);
@@ -256,6 +269,7 @@ export function transformSseText(rawText: string): string {
     const payload = trimmed.slice(5).trim();
     try {
       const json = JSON.parse(payload);
+      const usageChanged = applyCachedPromptUsage(json?.usage);
       const choice = json?.choices?.[0];
       if (choice?.delta) {
         const delta = choice.delta;
@@ -277,6 +291,10 @@ export function transformSseText(rawText: string): string {
           outLines.push(`data: ${JSON.stringify(json)}`);
           continue;
         }
+      }
+      if (usageChanged) {
+        outLines.push(`data: ${JSON.stringify(json)}`);
+        continue;
       }
     } catch {}
     outLines.push(line);
@@ -331,6 +349,7 @@ export function transformSseStream(body: ReadableStream<Uint8Array>): ReadableSt
           const payload = trimmed.slice(5).trim();
           try {
             const json = JSON.parse(payload);
+            const usageChanged = applyCachedPromptUsage(json?.usage);
             const choice = json?.choices?.[0];
             if (choice?.delta) {
               const delta = choice.delta;
@@ -352,6 +371,10 @@ export function transformSseStream(body: ReadableStream<Uint8Array>): ReadableSt
                 output += `data: ${JSON.stringify(json)}\n\n`;
                 continue;
               }
+            }
+            if (usageChanged) {
+              output += `data: ${JSON.stringify(json)}\n\n`;
+              continue;
             }
           } catch {}
           output += line + "\n";

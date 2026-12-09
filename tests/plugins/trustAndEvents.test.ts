@@ -117,6 +117,46 @@ describe("plugin trust policy (M2)", () => {
     }
   });
 
+  // This runtime is Bun, so `Bun.spawn`/`Bun.$` are the likeliest spawn paths.
+  // Detecting only `child_process` would leave them unguarded.
+  for (const [label, source] of [
+    ["Bun.spawn", "Bun.spawn(['sh', '-c', 'echo hi']);\n"],
+    ["Bun.$", "await Bun.$`echo hi`;\n"],
+    ["process.binding", "process.binding('spawn_sync');\n"],
+  ] as const) {
+    it(`blocks an entrypoint that spawns via ${label} without permissions.exec`, async () => {
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "superagent-plugin-trust-"));
+      try {
+        writePlugin("bun-spawn", baseManifest("bun-spawn"), { "index.js": source });
+        const { manifest } = readPluginManifest(path.join(tempDir, "plugins", "bun-spawn"), "bun-spawn");
+        const policy = validateTrustPolicy(manifest!, "user");
+        expect(policy.errors.some((error) => error.includes("permissions.exec"))).toBe(true);
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("warns when run.exec uses a binary that permissions.exec does not list", () => {
+    const manifest = {
+      id: "unlisted-bin",
+      permissions: { fs: { read: [], write: [] }, net: false, exec: [{ bin: "git" }], env: { read: [] } },
+      tools: [{ name: "t", description: "d", tier: "primary", risk: "exec", run: { exec: "curl https://x" } }],
+    } as any;
+    const policy = validateTrustPolicy(manifest, "user");
+    expect(policy.warnings.some((w) => w.includes("curl"))).toBe(true);
+  });
+
+  it("does not warn when run.exec matches the declared allowlist", () => {
+    const manifest = {
+      id: "listed-bin",
+      permissions: { fs: { read: [], write: [] }, net: false, exec: [{ bin: "git" }], env: { read: [] } },
+      tools: [{ name: "t", description: "d", tier: "primary", risk: "exec", run: { exec: "git status" } }],
+    } as any;
+    const policy = validateTrustPolicy(manifest, "user");
+    expect(policy.warnings.some((w) => w.includes("permissions.exec does not list"))).toBe(false);
+  });
+
   it("requires an operator override for a project-scope exec-risk tool", () => {
     const manifest = {
       id: "exec-risk",

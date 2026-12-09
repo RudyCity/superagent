@@ -168,4 +168,38 @@ describe("Autonomous Loop Execution Engine", () => {
     expect(sentToModel).toContain("[SYSTEM NOTICE]");
     expect(sentToModel).toContain("ADVISOR WARNING");
   });
+
+  it("does not reset text-only nudges when a read-only batch repeats identical results", async () => {
+    const agent = new Agent(vi.fn(), vi.fn(), vi.fn());
+    agent.isAutonomous = true;
+    agent.conversation.addUserMessage("Inspect the same file repeatedly");
+    agent.textOnlyContinuationNudges = 3;
+    // Signature of the previous identical read batch (toolName:result).
+    agent.lastToolProgressSignature = "read:agent content";
+
+    streamTextSpy.mockReturnValueOnce(mockToolCallStream("read", { filePath: "src/core/agent.ts" }));
+    vi.spyOn(ToolExecutor, "executeTools").mockResolvedValue([
+      { toolCallId: "call-1", name: "read", result: "agent content", isError: false } as any,
+    ]);
+
+    await LoopIterationProcessor.processIteration(agent, 0, 50);
+    expect(agent.textOnlyContinuationNudges).toBe(3);
+  });
+
+  it("resets text-only nudges when a tool batch returns new information", async () => {
+    const agent = new Agent(vi.fn(), vi.fn(), vi.fn());
+    agent.isAutonomous = true;
+    agent.conversation.addUserMessage("Inspect a file");
+    agent.textOnlyContinuationNudges = 3;
+    agent.lastToolProgressSignature = "read:some earlier content";
+
+    streamTextSpy.mockReturnValueOnce(mockToolCallStream("read", { filePath: "src/core/agent.ts" }));
+    vi.spyOn(ToolExecutor, "executeTools").mockResolvedValue([
+      { toolCallId: "call-1", name: "read", result: "brand new content", isError: false } as any,
+    ]);
+
+    await LoopIterationProcessor.processIteration(agent, 0, 50);
+    expect(agent.textOnlyContinuationNudges).toBe(0);
+    expect(agent.lastToolProgressSignature).toBe("read:brand new content");
+  });
 });

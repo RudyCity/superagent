@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { filterSuggestions, getActiveCommandContext } from "./text.js";
-import { getCachedModelIds, getInstalledSkills, getModelPresets, listHistorySessions, getTrustedDirectories } from "../core/config.js";
+import { getCachedModelIds, getInstalledSkills, getModelPresets, listHistorySessions, getTrustedDirectories, getCurrentWorkspaceIdentifier } from "../core/config.js";
 import { registry } from "../core/commands/registry.js";
 import { loadModelConfig } from "../core/config/jsonConfig.js";
 import { backgroundTasks } from "../core/tools/state.js";
@@ -249,7 +249,9 @@ let resumeSuggestionsCache: { possibilities: string[]; fetchedAt: number } | nul
 let resumeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
 function computeResumePossibilities(): string[] {
-  const sessionsList = listHistorySessions(false, false, undefined, 20, undefined, undefined, RESUME_SCAN_LIMIT).slice(0, 10);
+  // Workspace-scoped to match /resume numbering (current workspace only).
+  const wsId = getCurrentWorkspaceIdentifier();
+  const sessionsList = listHistorySessions(false, false, wsId, 20, undefined, undefined, RESUME_SCAN_LIMIT).slice(0, 10);
   return sessionsList.map((s, idx) => `/resume ${idx + 1}`);
 }
 

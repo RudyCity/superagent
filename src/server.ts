@@ -23,6 +23,7 @@ import {
   serverRuntimeLog,
   setRuntimeLogTerminalEcho,
 } from "./core/utils/runtimeLog.js";
+import { logCliSync } from "./core/utils/unifiedLogger.js";
 import { appendChatEvent, pruneChatRuntimeLedger, recoverInterruptedChatTurns, replayChatEvents, PromptRegistry, SessionService } from "./core/conversation/index.js";
 import { recordAgentTimeline, projectAgentTimelineEnvelope, bindTlineRootAgent } from "./core/channels/tlineAgentTimeline.js";
 import { resolveConversationObserver } from "./core/channels/index.js";
@@ -47,6 +48,7 @@ process.on('uncaughtException', (err: Error) => {
   const errStr = `[FATAL CRASH] Uncaught Exception: ${err?.stack || err?.message || String(err)}`;
   console.error(errStr);
   logToSuperAgentServerFile(errStr);
+  serverExitReason = "uncaughtException";
   process.exit(1);
 });
 
@@ -54,8 +56,29 @@ process.on('unhandledRejection', (reason: any) => {
   const errStr = `[FATAL ERROR] Unhandled Promise Rejection: ${reason?.stack || reason?.message || String(reason)}`;
   console.error(errStr);
   logToSuperAgentServerFile(errStr);
+  serverExitReason = "unhandledRejection";
   process.exit(1);
 });
+
+// Set by signal/fatal handlers before process.exit() so the exit handler can
+// record *why* this server process ended (previously every exit was silent).
+let serverExitReason: string | undefined;
+
+// Synchronous exit record for the server/Core process. logToSuperAgentServerFile
+// is already appendFileSync-based; logCliSync mirrors the record into
+// cli-debug.log so server exits are visible next to CLI exits. Never throws:
+// logging must not break shutdown.
+function logServerExitSync(): void {
+  const record = {
+    pid: process.pid,
+    code: process.exitCode ?? 0,
+    reason: serverExitReason ?? "unknown (natural event-loop drain or process.exit without a recorded reason)",
+    uptimeSec: Math.round(process.uptime()),
+    argv: process.argv.slice(2),
+  };
+  try { logToSuperAgentServerFile(`SuperAgent Server exiting | ${JSON.stringify(record)}`); } catch {}
+  try { logCliSync("Superagent Server exiting", record); } catch {}
+}
 
 export type ClientMode = "chrome-extension" | "tline";
 
@@ -742,6 +765,9 @@ async function teardownIdleSession(session: AgentSession): Promise<void> {
 }
 
 export async function runServer(port: number, silent = false, defaultClientMode: ClientMode = "tline") {
+  // Record every server-process exit synchronously (registered before the
+  // duplicate-port process.exit(0) below so that path is covered too).
+  process.on("exit", logServerExitSync);
   // An embedded server (interactive CLI, supervised worker, tunnel-owned host)
   // keeps runtime messages in the log file only: SuperAgent Tray reads that
   // file, and writing the same lines over the CLI's terminal corrupts the
@@ -779,6 +805,7 @@ export async function runServer(port: number, silent = false, defaultClientMode:
     if (!silent) {
       serverRuntimeLog("warn", `\n⚠️ SuperAgent Server is already running on port ${port}.`);
       serverRuntimeLog("info", `💡 Exiting to prevent duplicate server instance.\n`);
+      serverExitReason = "duplicate server instance (port already in use)";
       process.exit(0);
     }
     return null;
@@ -896,8 +923,8 @@ export async function runServer(port: number, silent = false, defaultClientMode:
       } catch {}
     };
     process.on("exit", cleanup);
-    process.on("SIGINT", () => { cleanup(); process.exit(0); });
-    process.on("SIGTERM", () => { cleanup(); process.exit(0); });
+    process.on("SIGINT", () => { serverExitReason = "SIGINT"; cleanup(); process.exit(0); });
+    process.on("SIGTERM", () => { serverExitReason = "SIGTERM"; cleanup(); process.exit(0); });
   }
   const server = http.createServer(async (req, res) => {
     // A malformed request (e.g. an invalid Host header) must never reject this

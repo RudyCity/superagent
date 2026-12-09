@@ -17,6 +17,7 @@ import { loadModelConfig, getActivePreset, TierModelConfig, getSettings } from "
 import { saveModelCachesToDb, getModelCachesFromDb } from "../storage/historyDb.js";
 import { createRetryingFetch, setProviderTransportLogSink } from "../net/retryingFetch.js";
 import { logToSuperAgentServerFile } from "../utils/runtimeLog.js";
+import { applyCachedPromptUsage } from "./usageNormalizer.js";
 
 let legacyCacheMigrated = false;
 
@@ -862,8 +863,10 @@ export function getModelInstanceForString(modelStr: string) {
           } else {
             const cleanedText = extractJSON(text);
             try {
-              JSON.parse(cleanedText);
-              text = cleanedText;
+              const parsed = JSON.parse(cleanedText);
+              // A DeepSeek-fronted gateway answers with the native cache counters;
+              // alias them into the OpenAI-compatible field the SDK maps.
+              text = applyCachedPromptUsage(parsed?.usage) ? JSON.stringify(parsed) : cleanedText;
             } catch {
               // Ignore failures and fall back to original text
             }

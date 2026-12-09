@@ -121,6 +121,9 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
             {cacheHitRate !== null && (
               <Text color={FOOTER_PALETTE.accent} wrap="truncate-end">
                 {" "}· Cache hit <Text bold>{Math.round(cacheHitRate * 100)}%</Text>
+                {promptCache.cachedPromptTokens > 0 && (
+                  <Text color="gray"> ({formatCompactNumber(promptCache.cachedPromptTokens)} cached)</Text>
+                )}
               </Text>
             )}
           </>

@@ -78,6 +78,9 @@ export function parsePayloadLimitBytes(msg: string): number | null {
 
 
 // Unlimited goal-mode iterations; goals end on GOAL_COMPLETE/GOAL_PARTIAL or abort.
+// Loop safety comes from the text-only nudge budget and advisor quarantine,
+// not from an iteration cap. Callers may still set a finite per-agent cap
+// via goalMaxIterations when they want one.
 export const DEFAULT_GOAL_MAX_ITERATIONS = Number.POSITIVE_INFINITY;
 
 export class Agent {
@@ -124,6 +127,11 @@ export class Agent {
   public isAutonomous: boolean = false;
   /** Bounds automatic text-only loop continuations per user turn. */
   public textOnlyContinuationNudges = 0;
+  /** Signature of the last successful tool batch (tool names + truncated
+   * results). Used to tell real progress from repeated identical reads:
+   * the nudge counter only resets when a batch actually changes state or
+   * returns new information. */
+  public lastToolProgressSignature = "";
   /** Prevent runaway duplicate tool calls, even when RealtimeAdvisor is disabled. */
   public readonly loopProgressGuard = new LoopProgressGuard();
   public wasRunningBeforeAbort = false;
@@ -789,6 +797,7 @@ export class Agent {
 
   private async runAgentLoop(): Promise<"completed" | "incomplete"> {
     this.textOnlyContinuationNudges = 0;
+    this.lastToolProgressSignature = "";
     this.loopProgressGuard.reset();
     this.advisor.reset();
     // Sync advisor thresholds/flags from live config so runtime changes take effect

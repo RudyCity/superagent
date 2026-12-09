@@ -1026,8 +1026,23 @@ export class LoopIterationProcessor {
     // A tool batch can outlive the lease on its own: renew again before the next
     // model step so the claim never expires under an active worker.
     await renewTeamWorkerLease(agent);
+    // Reset the text-only nudge counter only on real progress: a mutating
+    // tool ran, or this batch returned information different from the
+    // previous batch. Repeating the same successful read must not erase
+    // the nudge budget — that pattern (1 successful read -> narration ->
+    // repeat) previously looped forever in goal mode.
     if (toolResults.length > 0 && !toolResults.every(r => r.isError)) {
-      agent.textOnlyContinuationNudges = 0;
+      const MUTATING_TOOLS = new Set(["write_to_file", "replace_file_content", "apply_patch", "run_command"]);
+      const signature = toolResults
+        .map(r => `${r.name}:${String(r.result ?? "").slice(0, 200)}`)
+        .join("\n");
+      const madeProgress =
+        toolResults.some(r => MUTATING_TOOLS.has(r.name)) ||
+        signature !== agent.lastToolProgressSignature;
+      if (madeProgress) {
+        agent.textOnlyContinuationNudges = 0;
+      }
+      agent.lastToolProgressSignature = signature;
     }
 
     agent.conversation.addAssistantMessage(

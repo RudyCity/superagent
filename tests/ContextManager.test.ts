@@ -64,6 +64,34 @@ describe("ContextManager", () => {
     }
 
     const decision = manager.shouldCompact(messages);
+    // 75000 tokens is ~88% of the 85000 threshold: inside the pre-emptive
+    // band (>=85%), so compaction now fires instead of waiting for 100%.
+    expect(decision.shouldCompact).toBe(true);
+    expect(decision.reason).toContain("approaching-threshold");
+  });
+
+  it("should not compact below the pre-emptive band", () => {
+    const manager = new ContextManager({
+      model: "claude-3-5-sonnet-20241022",
+      contextWindowLimit: 100000,
+    });
+
+    // Threshold = 80000; 82% of threshold = 65600 (above the 80% floor,
+    // below the 85% pre-emptive trigger) -> still approaching, no compact.
+    const messages: Message[] = [];
+    let currentTokens = 0;
+    let i = 0;
+    while (currentTokens < 65600) {
+      const msg: Message = {
+        role: "user",
+        content: "A".repeat(4000),
+        timestamp: Date.now() + i++,
+      };
+      messages.push(msg);
+      currentTokens += manager.estimateTokens(msg);
+    }
+
+    const decision = manager.shouldCompact(messages);
     expect(decision.shouldCompact).toBe(false);
     expect(decision.reason).toBe("approaching-threshold");
   });
