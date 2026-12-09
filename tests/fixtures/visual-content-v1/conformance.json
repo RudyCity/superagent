@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "note": "Shared conformance fixtures for every visual-content client. Copy this file; do not fork the expectations.",
+  "cases": [
+    {
+      "id": "chart-bar",
+      "lang": "chart",
+      "body": "{\"v\":1,\"type\":\"bar\",\"title\":\"Build duration\",\"unit\":\"s\",\"labels\":[\"install\",\"test\"],\"series\":[{\"name\":\"p50\",\"values\":[42,61]}]}",
+      "expect": { "ok": true, "kind": "chart", "chartType": "bar", "series": 1 }
+    },
+    {
+      "id": "chart-invalid-json",
+      "lang": "chart",
+      "body": "{not-json",
+      "expect": { "ok": false, "code": "invalid-spec" }
+    },
+    {
+      "id": "chart-unsupported-version",
+      "lang": "chart",
+      "body": "{\"v\":2,\"type\":\"bar\",\"data\":[{\"label\":\"a\",\"value\":1}]}",
+      "expect": { "ok": false, "code": "unsupported-version" }
+    },
+    {
+      "id": "chart-empty-series",
+      "lang": "chart",
+      "body": "{\"v\":1,\"type\":\"line\",\"series\":[]}",
+      "expect": { "ok": false, "code": "invalid-spec" }
+    },
+    {
+      "id": "card-stat",
+      "lang": "card",
+      "body": "{\"v\":1,\"type\":\"stat\",\"title\":\"MRR\",\"value\":\"12,400\",\"unit\":\"USD\",\"delta\":\"+18%\"}",
+      "expect": { "ok": true, "kind": "card", "cardType": "stat" }
+    },
+    {
+      "id": "card-progress",
+      "lang": "card",
+      "body": "{\"v\":1,\"type\":\"progress\",\"items\":[{\"label\":\"backend\",\"value\":\"82%\"}]}",
+      "expect": { "ok": true, "kind": "card", "cardType": "progress" }
+    },
+    {
+      "id": "card-without-items",
+      "lang": "card",
+      "body": "{\"v\":1,\"type\":\"facts\"}",
+      "expect": { "ok": false, "code": "invalid-spec" }
+    },
+    {
+      "id": "diagram-flowchart",
+      "lang": "mermaid",
+      "body": "graph LR\n  A[Prompt] --> B{Valid?}\n  B -->|yes| C[Render]",
+      "expect": { "ok": true, "kind": "diagram", "format": "flowchart" }
+    },
+    {
+      "id": "diagram-sequence",
+      "lang": "sequence",
+      "body": "sequenceDiagram\n  participant A as API\n  A->>B: ping",
+      "expect": { "ok": true, "kind": "diagram", "format": "sequence" }
+    },
+    {
+      "id": "diagram-unsupported",
+      "lang": "mermaid",
+      "body": "pie\n  \"a\": 1",
+      "expect": { "ok": false, "code": "invalid-spec" }
+    },
+    {
+      "id": "svg-minimal",
+      "lang": "svg",
+      "body": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"4\" /></svg>",
+      "expect": { "ok": true, "kind": "svg" }
+    },
+    {
+      "id": "svg-unsafe-handler",
+      "lang": "svg",
+      "body": "<svg onload=\"alert(1)\"><rect /></svg>",
+      "expect": { "ok": false, "code": "unsafe-svg" }
+    },
+    {
+      "id": "svg-with-script",
+      "lang": "svg",
+      "body": "<svg><script>alert(1)</script></svg>",
+      "expect": { "ok": false, "code": "unsafe-svg" }
+    },
+    {
+      "id": "unknown-fence",
+      "lang": "vega",
+      "body": "{}",
+      "expect": { "ok": false, "code": "unsupported-version" }
+    }
+  ]
+}

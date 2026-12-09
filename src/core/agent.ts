@@ -84,6 +84,8 @@ export class Agent {
   public sessionId: string = "";
   public detectedPayloadLimitBytes?: number;
   public delegationDepth = 0;
+  /** Rendering surface that decides the visual-content prompt policy. */
+  public visualContentSurface?: import("./content/visualContentPolicy.js").VisualSurface;
   /** Agent tier: the single top-level agent, or an ephemeral subagent it spawns. */
   public tier: AgentTier = "single";
   /** Immutable allowed path patterns for delegated subagents (fileScope) */

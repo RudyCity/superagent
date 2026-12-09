@@ -774,6 +774,7 @@ export async function runCli() {
       onQuestion
     );
     agent.tier = "single";
+    agent.visualContentSurface = "cli";
     agent.allowWorkspaceMove = allowWorkspaceMove;
 
     if (autoResume) {

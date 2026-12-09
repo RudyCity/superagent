@@ -163,6 +163,7 @@ export async function generateDetachedReadOnlyText(
     workspace,
   );
   agent.tier = "single";
+  agent.visualContentSurface = "tline";
   agent.disableAmbientYoloMode = true;
   agent.restrictHeadlessTools = true;
   agent.headlessAllowedTools = allowed;

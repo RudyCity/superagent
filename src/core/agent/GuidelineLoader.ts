@@ -151,6 +151,7 @@ export class GuidelineLoader {
       `# ACTIVE WORKSPACE: "${workspaceDir}"`,
       `- WORKSPACE_GROUNDING: The active workspace directory is "${workspaceDir}". NEVER invent, guess, or hallucinate other workspace paths (such as default user home directories) or claim there is no active project when project files exist in this workspace.`,
       `- RESPONSE_FORMAT: Terminal-rendered plain text and flat single-level bullet points (-) only. Do NOT use **bold**, ## headings, *italic*, __underline__, or markdown tables.`,
+      `- VISUAL_CONTENT: Do NOT emit \`\`\`chart, \`\`\`card, \`\`\`mermaid or \`\`\`svg fences on this terminal surface; state numbers in plain prose.`,
     ];
 
     if (!includeProjectRules) return sections.join("\n\n");

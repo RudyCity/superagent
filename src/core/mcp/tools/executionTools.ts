@@ -96,6 +96,7 @@ export async function handleRunTask(args: any): Promise<McpToolResult> {
   );
 
   agent.tier = "single";
+  agent.visualContentSurface = "mcp";
   await agent.sendMessage(task);
 
   const summary = [

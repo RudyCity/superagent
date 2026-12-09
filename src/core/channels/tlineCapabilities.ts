@@ -5,6 +5,7 @@
  */
 import { registry } from "../commands/index.js";
 import { TLINE_INSPECTION_ACTIONS } from "./tlineInspection.js";
+import { describeVisualContentCapabilities } from "../content/visualBlocks.js";
 
 export const TLINE_CAPABILITY_CONTRACT_VERSION = 1 as const;
 export const TLINE_HTTP_ACTIONS = [
@@ -51,6 +52,8 @@ export function buildTlineCapabilityManifest(version: string) {
     server: "superagent",
     version,
     commands,
+    // Additive: an older desktop ignores this object and keeps parsing fences itself.
+    render: describeVisualContentCapabilities(),
     httpActions: [...TLINE_HTTP_ACTIONS, ...TLINE_INSPECTION_ACTIONS, ...TLINE_STREAM_ACTIONS,
       ...(process.env.SUPERAGENT_TLINE_WORKSPACE_CANCEL === "1" ? TLINE_OPERATOR_ACTIONS : []),
       ...(process.env.SUPERAGENT_TLINE_TASK_RETRY === "1" ? TLINE_RETRY_ACTIONS : [])],

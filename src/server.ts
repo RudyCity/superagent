@@ -167,6 +167,7 @@ async function createAgentForMode(
   );
 
   agent.tier = "single";
+  agent.visualContentSurface = targetClientMode === "chrome-extension" ? "chrome" : "tline";
 
   return agent;
 }

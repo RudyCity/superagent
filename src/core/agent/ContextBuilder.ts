@@ -687,6 +687,12 @@ ${budgetedDynamicContext.text}
     }
 
     let finalSystemPrompt = systemPrompt;
+    if (agent.visualContentSurface) {
+      try {
+        const { buildVisualContentPolicy } = await import("../content/visualContentPolicy.js");
+        finalSystemPrompt += `\n\n${buildVisualContentPolicy(agent.visualContentSurface)}`;
+      } catch {}
+    }
     if (!supportsNativeTools) {
       try {
         const { buildToolsSystemPromptBlock } = await import("../../utils/promptBasedToolCalling.js");
