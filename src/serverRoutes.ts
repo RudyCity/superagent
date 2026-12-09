@@ -5269,8 +5269,14 @@ export async function handleServerRoute(
     if (abortAll) {
       for (const s of activeSessions.values()) {
         stopSessionTurnWorker(s);
-        cancelChatSessionTurns(s.sessionId);
+        const cancelledTurnIds = cancelChatSessionTurns(s.sessionId);
         s.agent.abort();
+        for (const turnId of cancelledTurnIds) {
+          broadcastEvent({
+            type: "chat_turn_status", sessionId: s.sessionId, workspace: s.workspace,
+            turnId, state: "cancelled",
+          });
+        }
       }
       for (const sub of subagentInstances.values()) {
         if (sub.status === "running") sub.status = "error";
@@ -5283,7 +5289,6 @@ export async function handleServerRoute(
       pendingPermissions.clear();
       pendingQuestions.clear();
       broadcastEvent({ type: "status", text: "Agent execution aborted by user." });
-      broadcastEvent({ type: "agent_event", event: { type: "done", stats: { totalTimeMs: 0 } } });
       sendJSON(res, 200, { success: true, scope: "all" });
       return true;
     }
@@ -5296,7 +5301,7 @@ export async function handleServerRoute(
       return true;
     }
     stopSessionTurnWorker(session);
-    cancelChatSessionTurns(session.sessionId);
+    const cancelledTurnIds = cancelChatSessionTurns(session.sessionId);
     session.agent.abort();
 
     // Only terminate exact child agents of this chat. A shared workspace is
@@ -5328,8 +5333,10 @@ export async function handleServerRoute(
     }
 
     const metadata = { sessionId: session.sessionId, workspace: session.workspace };
+    for (const turnId of cancelledTurnIds) {
+      broadcastEvent({ type: "chat_turn_status", ...metadata, turnId, state: "cancelled" });
+    }
     broadcastEvent({ type: "status", text: "Agent execution aborted by user.", ...metadata });
-    broadcastEvent({ type: "agent_event", event: { type: "done", stats: { totalTimeMs: 0 } }, ...metadata });
 
     sendJSON(res, 200, { success: true, scope: "session", sessionId: session.sessionId });
     return true;

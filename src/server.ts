@@ -330,6 +330,37 @@ interface PendingPrompt<T> {
 
 const pendingPermissions = new Map<string, PendingPrompt<boolean | "session">>();
 const pendingQuestions = new Map<string, PendingPrompt<any>>();
+/**
+ * Every chat surface gets the same prompt lifetime. Without this, a disconnected
+ * Chrome tab or an unanswered question could park an agent turn forever.
+ */
+const PENDING_PROMPT_TTL_MS = 5 * 60 * 1000;
+
+function expirePendingPermission(permissionId: string) {
+  const pending = pendingPermissions.get(permissionId);
+  if (!pending) return;
+  pendingPermissions.delete(permissionId);
+  pending.resolve(false); // Expiry is never implicit approval.
+  broadcastEvent({
+    type: "permission_expired",
+    permissionId,
+    sessionId: pending.sessionId,
+    workspace: pending.workspace,
+  });
+}
+
+function expirePendingQuestion(questionId: string) {
+  const pending = pendingQuestions.get(questionId);
+  if (!pending) return;
+  pendingQuestions.delete(questionId);
+  pending.resolve(null);
+  broadcastEvent({
+    type: "question_expired",
+    questionId,
+    sessionId: pending.sessionId,
+    workspace: pending.workspace,
+  });
+}
 const pendingBrowserControls = new Map<string, {
   resolve: (val: string) => void;
   reject: (err: any) => void;
@@ -670,6 +701,7 @@ const onPermission = (toolCall: any, description: string, ownerAgent: Agent) => 
     const permissionId = crypto.randomUUID();
     const owner = getPromptOwner(ownerAgent);
     pendingPermissions.set(permissionId, { resolve, ownerAgent, ...owner });
+    setTimeout(() => expirePendingPermission(permissionId), PENDING_PROMPT_TTL_MS).unref();
     const session = [...activeSessions.values()].find(item =>
       item.agent === ownerAgent && item.clientMode === "tline" &&
       item.sessionId === owner.sessionId &&
@@ -711,6 +743,7 @@ const onQuestion = (
     }
     const questionId = Math.random().toString(36).substring(2, 9);
     pendingQuestions.set(questionId, { resolve, ownerAgent, ...owner });
+    setTimeout(() => expirePendingQuestion(questionId), PENDING_PROMPT_TTL_MS).unref();
     broadcastEvent({
       type: "question_required",
       questionId,

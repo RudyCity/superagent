@@ -180,7 +180,7 @@ describe("durable chat turns: SQLite ledger", () => {
     expect(ledger.getChatTurn("turn-queued")?.state).toBe("recoverable");
     expect(ledger.resumeRecoverableChatTurns("chat-c")).toBe(1);
     expect(ledger.getChatTurn("turn-queued")?.state).toBe("queued");
-    expect(ledger.cancelChatSessionTurns("chat-c")).toBe(1);
+    expect(ledger.cancelChatSessionTurns("chat-c")).toEqual(["turn-queued"]);
   });
   it("persists journal IDs and scopes replay to the exact session", () => {
     const a = ledger.appendChatEvent("chat-a", '{"type":"text","text":"alpha"}')!;

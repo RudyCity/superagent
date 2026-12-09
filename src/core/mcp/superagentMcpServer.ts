@@ -290,7 +290,7 @@ export const MCP_TOOL_DEFINITIONS = [
     },
     {
       name: "superagent_cli_bridge",
-      description: "Delegate tasks to installed AI CLIs via short synchronous runs, pollable long background jobs or interactive sessions. Supports status, log tail, verification and cancellation. For autonomous background tasks requiring shell execution, set permissionMode='full-auto' to avoid headless permission_blocked errors.",
+      description: "Delegate tasks to installed AI CLIs via short synchronous runs, pollable long background jobs or interactive sessions. Supports status, log tail, verification and cancellation. MCP callers cannot request permissionMode='full-auto'; that escalation is operator-only.",
       inputSchema: {
         type: "object",
         properties: {
@@ -323,7 +323,7 @@ export const MCP_TOOL_DEFINITIONS = [
           expectedArtifacts: { type: "array", items: { type: "string" }, description: "1â€“12 relative workspace artifact paths checked by SHA-256 on completion." },
           timeoutMs: { type: "number", minimum: MIN_DELEGATE_TIMEOUT_MS, maximum: MAX_DELEGATE_TIMEOUT_MS },
           wait: { type: "boolean", description: "For delegate only: false starts a pollable job; true waits for CLI exit." },
-          permissionMode: { type: "string", enum: ["accept-edits", "plan", "auto", "full-auto"], description: "AGY permission policy: 'accept-edits' (default, prompts for shell commands which causes headless background jobs to be permission_blocked), 'plan', 'auto', or 'full-auto' (passes --dangerously-skip-permissions to allow unrestricted autonomous shell execution in background jobs)." },
+          permissionMode: { type: "string", enum: ["accept-edits", "plan", "auto"], description: "AGY permission policy: 'accept-edits' (default), 'plan', or 'auto'. 'full-auto' is operator-only and rejected for MCP callers." },
           conversationId: { type: "string" },
           idleTimeoutMs: { type: "number", minimum: 0 },
           setIdleTimeoutMs: { type: "number", minimum: 0 },

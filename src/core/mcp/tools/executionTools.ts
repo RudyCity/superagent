@@ -1,146 +1,17 @@
 /**
- * executionTools.ts — Task execution and subagent delegation handlers for MCP.
+ * executionTools.ts — MCP execution handlers.
+ *
+ * The live execution path is the CLI bridge. The previous in-process agent
+ * handlers (run_task / spawn_subagent) were removed: they were unreachable from
+ * the MCP catalog and carried a blanket auto-approve permission handler.
  */
 
-import { McpToolResult } from "../types.js";
+import type { McpToolResult } from "../types.js";
 import { callServerApi } from "./processTools.js";
-import { resolveMcpWorkspace, isServerRejection, getMcpWorkspacePath } from "./workspaceContext.js";
+import { getMcpWorkspacePath } from "./workspaceContext.js";
 
-export async function handleRunTask(args: any): Promise<McpToolResult> {
-  const task = String(args.task || args.prompt || args.message || args.instruction || "");
-  const role = String(args.role || args.agentRole || "assistant");
-  const mode = "single";
-  const ws = resolveMcpWorkspace(args.workspace);
-  const targetWs = ws.path;
-  const workspaceNote = ws.explicit
-    ? ""
-    : `Note: no 'workspace' given, so the server uses its active session. Pass 'workspace' to target a specific project.\n`;
-
-  if (!task) {
-    return {
-      content: [{ type: "text", text: "Error: 'task' is required." }],
-      isError: true,
-    };
-  }
-
-  // Forward to running server if active. /api/chat resolves the session from the
-  // x-workspace-path header (or ?workspace= / sessionId), NOT from the JSON body,
-  // so the target workspace has to travel as a header when it was given explicitly.
-  const serverRes = await callServerApi(
-    "/api/chat",
-    "POST",
-    {
-      message: task,
-      workspace: targetWs,
-      mode,
-    },
-    300000,
-    ws.explicit ? { workspace: targetWs } : {}
-  );
-
-  if (serverRes.success) {
-    return {
-      content: [
-        {
-          type: "text",
-          text:
-            workspaceNote +
-            (typeof serverRes.data === "string"
-              ? serverRes.data
-              : JSON.stringify(serverRes.data, null, 2)),
-        },
-      ],
-    };
-  }
-
-  // The server answered but refused (e.g. no session for this workspace). Falling back to
-  // headless execution here would auto-approve every permission in an arbitrary directory,
-  // so report the rejection instead.
-  if (ws.explicit && isServerRejection(serverRes)) {
-    return {
-      content: [
-        {
-          type: "text",
-          text:
-            `Error: ${serverRes.error || `Server rejected the request (status ${serverRes.status}).`}\n` +
-            `No session is available for workspace ${targetWs}. Open or initialize a session for it first, then retry.`,
-        },
-      ],
-      isError: true,
-    };
-  }
-
-  // Standalone headless execution
-  const { Agent } = await import("../../agent.js");
-  const { superagentToolset } = await import("../../tools/toolsets.js");
-
-  let collectedOutput = "";
-  let reasoningText = "";
-  const toolCallsRun: string[] = [];
-
-  const agent = new Agent(
-    (event: any) => {
-      if (event.type === "text") collectedOutput += event.content;
-      if (event.type === "reasoning") reasoningText += event.content;
-      if (event.type === "tool_start") toolCallsRun.push(`⚡ ${event.description}`);
-      if (event.type === "tool_end") {
-        const r = event.toolResult;
-        toolCallsRun.push(`${r.isError ? "✗ Failed" : "✓ Done"}: ${event.description}`);
-      }
-    },
-    async () => true,
-    async (q, opts) => (Array.isArray(q) ? q.map((i) => i.options?.[0] || "") : opts?.[0] || ""),
-    undefined,
-    superagentToolset,
-    targetWs
-  );
-
-  agent.tier = "single";
-  agent.visualContentSurface = "mcp";
-  await agent.sendMessage(task);
-
-  const summary = [
-    `Task completed by Superagent (${role}):`,
-    toolCallsRun.length > 0 ? `\nTools Executed:\n${toolCallsRun.join("\n")}\n` : "",
-    `\nFinal Result:\n${collectedOutput || "(No output emitted)"}`,
-  ].join("\n");
-
-  return { content: [{ type: "text", text: summary }] };
-}
-
-export async function handleSpawnSubagent(args: any): Promise<McpToolResult> {
-  const typeName = String(args.type || args.typeName || args.subagentType || "researcher");
-  const prompt = String(args.prompt || args.task || args.instruction || "");
-  const role = String(args.role || typeName);
-  const wait = args.wait === true;
-  const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
-
-  if (!prompt.trim()) {
-    return {
-      content: [{ type: "text", text: "Error: 'prompt' is required to spawn a subagent." }],
-      isError: true,
-    };
-  }
-
-  try {
-    const { invokeSubagentTool } = await import("../../tools/subagentTools.js");
-    const result = await invokeSubagentTool.execute(
-      { typeName, role, prompt, wait, timeoutMs },
-      resolveMcpWorkspace(args.workspace).path
-    );
-    const output = String(result);
-    const isError = output.startsWith("Error:") || output.startsWith("Subagent failed:");
-    return {
-      content: [{ type: "text", text: output }],
-      ...(isError ? { isError: true } : {}),
-    };
-  } catch (err: any) {
-    return {
-      content: [{ type: "text", text: `spawn_subagent error: ${err?.message || String(err)}` }],
-      isError: true,
-    };
-  }
-}
+/** Operator-only escalation; an MCP caller may never request it. */
+const FORBIDDEN_PERMISSION_MODES = new Set(["full-auto"]);
 
 export async function handleGetStatus(args: any): Promise<McpToolResult> {
   const rawIds = args.superagentIds ?? args.superagent_ids ?? args.id ?? args.superagentId;
@@ -204,7 +75,18 @@ export async function handleGetStatus(args: any): Promise<McpToolResult> {
   return { content: [{ type: "text", text: lines.join("\n") }] };
 }
 
-export async function handleCliBridge(args: any): Promise<McpToolResult> {
+export async function handleCliBridge(args: Record<string, unknown>): Promise<McpToolResult> {
+  const requestedMode = typeof args.permissionMode === "string" ? args.permissionMode.toLowerCase() : "";
+  if (FORBIDDEN_PERMISSION_MODES.has(requestedMode)) {
+    return {
+      content: [{
+        type: "text",
+        text: "[MCP_FULL_AUTO_FORBIDDEN] permissionMode 'full-auto' is operator-only and cannot be requested by an MCP client.",
+      }],
+      isError: true,
+    };
+  }
+
   const { cliBridgeTool } = await import("../../tools/cliBridgeTool.js");
   const result = await cliBridgeTool.execute(args, getMcpWorkspacePath());
   return { content: [{ type: "text", text: String(result) }] };

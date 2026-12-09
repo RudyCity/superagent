@@ -124,11 +124,19 @@ export function changeChatTurnState(turnId: string, state: ChatTurnState, error?
     .run(state, error?.slice(0, 500) || null, now, state, now, terminal ? 1 : 0, now, turnId);
   return Number(result.changes || 0) > 0;
 }
-export function cancelChatSessionTurns(sessionId: string): number {
+export function cancelChatSessionTurns(sessionId: string): string[] {
+  const database = db();
+  const rows = database.prepare(
+    `SELECT turn_id FROM chat_turns WHERE session_id=? AND state IN ('accepted','queued','recoverable','running')`
+  ).all(sessionId) as Array<{ turn_id: string }>;
+  if (rows.length === 0) return [];
   const now = Date.now();
-  return Number(db().prepare(`UPDATE chat_turns SET state='cancelled',updated_at=?,finished_at=?
+  database.prepare(`UPDATE chat_turns SET state='cancelled',updated_at=?,finished_at=?
     WHERE session_id=? AND state IN ('accepted','queued','recoverable','running')`)
-    .run(now, now, sessionId).changes || 0);
+    .run(now, now, sessionId);
+  // Callers broadcast the terminal state themselves; the worker's conditional
+  // update cannot emit it once these rows are already cancelled.
+  return rows.map(row => row.turn_id);
 }
 export function recoverInterruptedChatTurns(): number {
   const now = Date.now();
