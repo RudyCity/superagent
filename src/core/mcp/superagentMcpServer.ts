@@ -102,6 +102,7 @@ import { runWithTrustedCliBridgeAgent } from "../tools/cliBridgeAgentOwner.js";
 import { LIFECYCLE_MCP_TOOL_DEFS, dispatchLifecycleMcpTool } from "./tools/lifecycleMcpTools.js";
 import { PDF_MCP_TOOL_DEFS, PDF_MCP_TOOL_NAMES, dispatchPdfMcpTool } from "./tools/pdfMcpTools.js";
 import { MEDIA_MCP_TOOL_DEFS, MEDIA_MCP_TOOL_NAMES, dispatchMediaMcpTool } from "./tools/mediaMcpTools.js";
+import { VISION_MCP_TOOL_DEFS, VISION_MCP_TOOL_NAMES, dispatchVisionMcpTool } from "./tools/visionMcpTools.js";
 import { DESKTOP_UI_MCP_TOOL_DEFS, dispatchDesktopUiMcpTool } from "./tools/desktopUiMcpTools.js";
 import { DISCOVERY_COMMAND_FIELDS, sanitizeDesktopUiLogPayload, sanitizeDesktopUiLogText } from "../tools/desktopUiTools.js";
 import { desktopUiRequiresDangerousExecution } from "../desktopUi/desktopUiPolicy.js";
@@ -524,6 +525,7 @@ export const MCP_TOOL_DEFINITIONS = [
     ...DELEGATE_MCP_TOOL_DEFS,
     ...PDF_MCP_TOOL_DEFS,
     ...MEDIA_MCP_TOOL_DEFS,
+    ...VISION_MCP_TOOL_DEFS,
     ...DESKTOP_UI_MCP_TOOL_DEFS,
     ...TEAM_MCP_TOOL_DEFS,
 ];
@@ -1055,6 +1057,14 @@ export function createSuperagentMcpServer(options: McpServerOptions = {}): Serve
             const allowPdfWrite = !lockSafeTools
               && (authMode !== "oauth" || Boolean(getIdentity?.()?.scopes?.includes("mcp:tools:write")));
             return await dispatchPdfMcpTool(name, args, targetWorkspace, { allowWrite: allowPdfWrite });
+          }
+          if (VISION_MCP_TOOL_NAMES.has(name)) {
+            // The pipeline reads a local screenshot and spawns local workers; never
+            // reinterpret ssh:/chain: locators as local paths.
+            if (sshUriTarget || chainUriTarget || (providerContext && providerContext.providerKind !== "local")) {
+              return { content: [{ type: "text", text: "Vision-to-code runs only for authorized local workspaces." }], isError: true };
+            }
+            return await dispatchVisionMcpTool(name, args, targetWorkspace);
           }
           const motionRes = await dispatchMotionMcpTool(name, args, targetWorkspace);
           if (motionRes) return motionRes;

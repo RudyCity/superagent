@@ -1,4 +1,4 @@
-import type { MotionEdit, MotionProject, MotionTrack } from "../schema/types.js";
+import type { MotionComposition, MotionEdit, MotionProject, MotionTrack } from "../schema/types.js";
 import { validateMotionEdits, validateMotionProject } from "../schema/validation.js";
 import { compileMotionEffectStack } from "../effects/effectStack.js";
 
@@ -7,6 +7,25 @@ export class MotionRevisionConflict extends Error {
     super(`Motion project revision conflict: expected ${expected}, current ${actual}`);
     this.name = "MotionRevisionConflict";
   }
+}
+
+/** Keeps the timeline ownership map in sync: a layer placed on the timeline stays
+ *  hidden until a clip covers the current frame, even if that clip is deleted. */
+function markLayersTracked(composition: MotionComposition, layerIds: Array<string | undefined>): void {
+  const valid = layerIds.filter((value): value is string => typeof value === "string" && value.length > 0);
+  if (valid.length === 0) return;
+  const tracked = new Set(composition.trackedLayers ?? []);
+  for (const layerId of valid) tracked.add(layerId);
+  composition.trackedLayers = [...tracked];
+}
+
+/** Drops ownership entries for layers that no longer exist. */
+function pruneTrackedLayers(composition: MotionComposition): void {
+  if (!composition.trackedLayers) return;
+  const existing = new Set(composition.layers.map(layer => layer.id));
+  const pruned = composition.trackedLayers.filter(layerId => existing.has(layerId));
+  if (pruned.length > 0) composition.trackedLayers = pruned;
+  else delete composition.trackedLayers;
 }
 
 /** Applies a validated semantic transaction, never mutating the input revision. */
@@ -49,6 +68,7 @@ export function applyMotionEdits(project: MotionProject, baseRevision: number, o
     }
     if (operation.type === "set-tracks") {
       next.composition.tracks = structuredClone(operation.tracks);
+      markLayersTracked(next.composition, operation.tracks.flatMap(track => track.clips.map(clip => clip.layerId)));
       continue;
     }
     if (operation.type === "split-clip") {
@@ -115,6 +135,8 @@ export function applyMotionEdits(project: MotionProject, baseRevision: number, o
       const clipIndex = track.clips.findIndex(c => c.id === operation.clipId);
       if (clipIndex < 0) throw new Error("Clip not found: " + operation.clipId);
       const [deletedClip] = track.clips.splice(clipIndex, 1);
+      // Keep the layer owned by the timeline so removing its last clip hides it.
+      markLayersTracked(next.composition, [deletedClip.layerId]);
       if (operation.ripple) {
         const shift = deletedClip.durationFrames;
         for (const c of track.clips) {
@@ -130,6 +152,12 @@ export function applyMotionEdits(project: MotionProject, baseRevision: number, o
       if (index < 0 || index > next.composition.layers.length) throw new Error("Motion insertion index outside layer range");
       if (next.composition.layers.some(item => item.id === operation.layer.id)) throw new Error("Motion layer id already exists");
       next.composition.layers.splice(index, 0, structuredClone(operation.layer));
+      // A freshly added layer starts visible until it is placed on the timeline.
+      if (next.composition.trackedLayers) {
+        const remaining = next.composition.trackedLayers.filter(layerId => layerId !== operation.layer.id);
+        if (remaining.length > 0) next.composition.trackedLayers = remaining;
+        else delete next.composition.trackedLayers;
+      }
       continue;
     }
     const layer = next.composition.layers.find(item => item.id === operation.layerId);
@@ -157,6 +185,10 @@ export function applyMotionEdits(project: MotionProject, baseRevision: number, o
       else layer.tracks.push(track);
     }
   }
+  if (next.composition.tracks && next.composition.tracks.length > 0) {
+    markLayersTracked(next.composition, next.composition.tracks.flatMap(track => track.clips.map(clip => clip.layerId)));
+  }
+  pruneTrackedLayers(next.composition);
   next.revision++;
   next.updatedAt = new Date().toISOString();
   validateMotionProject(next);

@@ -1,6 +1,6 @@
 import React, { memo } from "react";
 import { Box, Text } from "ink";
-import { subagentInstances } from "../core/tools.js";
+import { subagentInstances } from "../core/tools/state.js";
 import { resolveSubagentChat } from "../core/tools/subagentChat.js";
 import { buildSubagentTranscript } from "../utils/subagentTranscript.js";
 import { subagentStatusGlyph } from "../utils/subagentRows.js";

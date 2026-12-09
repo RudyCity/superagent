@@ -1120,10 +1120,49 @@ export async function classifyWithSenopatiONNX(
   }
 
   // Destructive guardrail: noulProbs[1] is P(destructive)
-  // Guard against false positives: questions/conversations or queries without destructive action keywords are not destructive
-  const destructiveActionRegex = /\b(rm|del|delete|remove|drop|truncate|kill|destroy|format|wipe|hapus|hilangkan|bersihkan|uninstall|unlink|purge|reset\s+--hard)\b/i;
-  const isQuestionOrChat = (category === "conversation" || category === "question" || trimmed.endsWith("?")) && !dangerousShellRegex.test(trimmed);
-  const isDestructive = dangerousShellRegex.test(trimmed) || (!isQuestionOrChat && (noulProbs[1] > 0.5 || destructiveActionRegex.test(text)));
+  //
+  // Destructive intent requires POSITIVE evidence, never a bare model probability.
+  //
+  // Three independent failure modes are guarded here:
+  //   1. False positives from the model score: `noulProbs[1]` fires above 0.5 on
+  //      benign audit/analysis verbs ("audit system prompt", "analyze the
+  //      architecture"). It is therefore only a *booster*: it can confirm a
+  //      destructive reading, never create one on its own.
+  //   2. False positives from over-broad verbs: a bare `format` matched
+  //      "format the code". Disk formatting now requires an explicit target.
+  //   3. False negatives: a destructive verb inside a question-shaped request
+  //      ("delete old logs") was previously short-circuited by `isQuestionOrChat`.
+  //      An explicit destructive verb always wins over the question heuristic.
+  //   4. False positives from a bare verb: "remove the unused import" and
+  //      "bersihkan kode" are ordinary code edits. A destructive verb therefore
+  //      needs a plausible *data/infrastructure* object, or independent model
+  //      agreement, before it counts.
+  const destructiveActionRegex =
+    /\b(rm|del|delete|remove|drop|truncate|kill|destroy|wipe|hapus|hilangkan|bersihkan|uninstall|unlink|purge)\b|\bformat\s+(?:[a-z]:|disk|drive|partition)\b|\breset\s+--hard\b/i;
+  // Objects whose removal is genuinely destructive. Deliberately excludes code
+  // symbols (import, flag, comment, variable, function) so that refactoring
+  // requests are not gated behind a confirmation prompt. `log` is matched only as
+  // a standalone word so that `console.log` is not treated as a log file.
+  const destructiveObjectRegex =
+    /\b(files?|folder|direktori|directory|database|db|table|tabel|disk|drive|branch|repo|repository|backup|cache|temp|tmp|artifacts?|servers?|process(?:es)?|services?|containers?|pods?|instances?|sessions?|columns?|indexes?|indices|constraints?|schemas?|migrations?|commits?|tags?|releases?|builds?|dist|node_modules|packages?|dependenc(?:y|ies)|volumes?|buckets?|clusters?|namespaces?|deployments?|accounts?|rows?|records?|everything|all data|all files|entire (?:repo|repository|project|database|disk|drive))\b|(?<![.\w])logs?\b/i;
+  const hasDestructiveVerb = destructiveActionRegex.test(text);
+  const hasDestructiveObject = destructiveObjectRegex.test(text);
+  const hasDangerousShell = dangerousShellRegex.test(trimmed);
+  // Code-edit context: removing an import/flag/comment/variable is a refactor, not
+  // a destructive operation. This vetoes the model score, which otherwise fires on
+  // "remove the unused import" and would gate ordinary edits behind a confirmation.
+  const isCodeEditContext =
+    /\b(imports?|flags?|comments?|variables?|functions?|methods?|params?|parameters?|props?|types?|interfaces?|annotations?|decorators?|unused|deprecated|dead code|whitespace|formatting|lint(?:er)?|warnings?|todos?|debug statements?)\b|\bconsole\.log\b/i.test(
+      text
+    );
+  const isQuestionOrChat =
+    (category === "conversation" || category === "question" || trimmed.endsWith("?")) && !hasDangerousShell;
+  const modelSaysDestructive = noulProbs[1] > 0.5;
+  const isDestructive =
+    hasDangerousShell ||
+    (hasDestructiveVerb && hasDestructiveObject) ||
+    (hasDestructiveVerb && modelSaysDestructive && !isCodeEditContext) ||
+    (!isQuestionOrChat && modelSaysDestructive && hasDestructiveObject && !isCodeEditContext);
 
   // Detect second-best category for secondaryCategory
   let secondIdx = -1;

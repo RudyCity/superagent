@@ -13,6 +13,7 @@ import { isRmemoryActive } from "../rmemoryUtil.js";
 import { redactMemorySecrets } from "../memoryLifecycle.js";
 import { HistoryCompactor } from "./HistoryCompactor.js";
 import { buildBudgetedPromptContext } from "./PromptContextBudget.js";
+import { buildTimeContextForStep, countUserTurns, isTimeContextEnabled } from "../context/timeContext.js";
 import { getAgentActiveModelName } from "./AgentUtils.js";
 import { scopeSystemPromptForDomain } from "./PromptDomainScope.js";
 import { taskPromptModules } from "./TaskPromptModules.js";
@@ -32,8 +33,8 @@ export class ContextBuilder {
     dynamicContext: string;
   }> {
     // Dynamic import to break circular dep (see import note above). Loading
-    // `../tools.js` synchronously here would deadlock during module init.
-    const { backgroundTasks, isTaskInWorkspace } = await import("../tools.js");
+    // `../tools/state.js` synchronously here would deadlock during module init.
+    const { backgroundTasks, isTaskInWorkspace } = await import("../tools/state.js");
 
     const isGoalMode = !!agent.goalMode;
     const category = agent.currentClassification?.category || "complex_task";
@@ -498,7 +499,18 @@ export class ContextBuilder {
       } catch {}
     }
 
+    // Authoritative "now" for this step. Rebuilt on every iteration so a long
+    // autonomous run never reasons from a clock sampled hours ago.
+    const timeContextText = isTimeContextEnabled(getSettings())
+      ? buildTimeContextForStep(agent, {
+          turn: countUserTurns(allMessages),
+          step: agent.stepCount,
+          browserTimeZone: agent.browserTimeZone,
+        })
+      : "";
+
     const budgetedDynamicContext = buildBudgetedPromptContext([
+      { id: "time-context", content: timeContextText, maxTokens: 120 },
       { id: "workspace-boundary", content: workspaceBoundaryNotice, maxTokens: 250 },
       { id: "workspace-state", content: workspaceStateText, maxTokens: 500 },
       { id: "classifier", content: `${stepNotice}${classifierPromptAddendum}`, maxTokens: 250 },

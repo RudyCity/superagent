@@ -42,6 +42,7 @@ import { LoopIterationProcessor } from "./agent/LoopIterationProcessor.js";
 import { LoopProgressGuard } from "./agent/LoopProgressGuard.js";
 import { MessageBuilder } from "./agent/MessageBuilder.js";
 import { HistoryCompactor } from "./agent/HistoryCompactor.js";
+import { recordPromptCacheUsage } from "./telemetry/promptCacheTelemetry.js";
 import {
   AgentEvent,
   PermissionHandler,
@@ -96,6 +97,11 @@ export class Agent {
   /** Active team id when this agent participates in a shared goal/task board. */
   public teamId?: string;
   public workingDirectory: string;
+  /**
+   * Explicit opt-in for resuming a chat whose history belongs to another
+   * workspace (a project renamed or moved on disk). Never inferred.
+   */
+  public allowWorkspaceMove: boolean = false;
   public isSimpleTask: boolean = false;
   public simpleTaskApproved: boolean = false;
   /** Multi-category classification result from the request classifier */
@@ -103,6 +109,14 @@ export class Agent {
   /** Manual operational mode override: implement | debug | research | review | ask */
   public activeModeOverride?: "implement" | "debug" | "research" | "review" | "ask";
   public lastSpeed: number | null = null;
+  /** Model steps (agent-loop iterations) within the current turn; CLI footer count. */
+  public stepCount: number = 0;
+  /**
+   * IANA time zone reported by the requesting client (desktop/browser). Set from
+   * the chat request; the per-step time context renders "now" in this zone when
+   * present, so the model never reads a host clock the user cannot see.
+   */
+  public browserTimeZone?: string;
   public goalMode: string | null = null;
   public goalMaxIterations: number = DEFAULT_GOAL_MAX_ITERATIONS;
   public isAutonomous: boolean = false;
@@ -281,6 +295,11 @@ export class Agent {
         this.writeToLogFile("ILLEGAL_OPERATION", `[${v.severity}] ${v.reason} | tool:${v.toolName} | ${v.description}`);
       } else if (event.type === "token_usage") {
         this.conversation.getContextManager()?.recordActualPromptUsage(event.promptTokens);
+        // Single writer for the footer cache ratio: the root agent only, so the
+        // ratio is measured against the prompt total the footer already shows.
+        if (this.tier === "single") {
+          recordPromptCacheUsage(event.cachedPromptTokens);
+        }
         let logMsg = `Prompt Tokens: ${event.promptTokens}, Completion Tokens: ${event.completionTokens}`;
         if (event.durationMs !== undefined) {
           logMsg += `, Duration: ${event.durationMs}ms`;
@@ -577,6 +596,9 @@ export class Agent {
       return;
     }
     if (externalSignal?.aborted) throw createAbortError("Agent operation aborted by caller.");
+    // A new user turn starts here; steps are counted inside the turn (loop
+    // iterations or the single fast-path model call).
+    this.stepCount = 0;
     this.preparingMessage = true;
     const generation = this.abortGeneration;
     let proceed: boolean;
@@ -799,6 +821,7 @@ export class Agent {
           throw err;
         }
 
+        this.stepCount++;
         const iteration = await LoopIterationProcessor.processIteration(this, i, maxIterations, signal);
         if (iteration.shouldBreak) {
           goalStatus = iteration.goalStatus ?? "incomplete";

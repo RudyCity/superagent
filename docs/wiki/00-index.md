@@ -87,10 +87,13 @@ graph TD
 ## 🔄 Real-time Codebase Sync Status
 
 <!-- RECENT_SYNC_LOG_START -->
-### 🕒 Last Sync Event: 2026-12-06 01:33:58 UTC (Multi-Workspace: superagent, t-line)
+### 🕒 Last Sync Event: 2026-12-08 14:36:06 UTC (Multi-Workspace: superagent, t-line)
 | Modified Source File | Impacted Wiki Section | Change Trigger |
 |:---|:---|:---|
 | `package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |
-| `desktop-tauri/backend/package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |
-| `desktop-tauri/src-tauri/Cargo.toml` | [01-architecture-overview.md](./01-architecture-overview.md) | Module manifest or dependency graph modified |
+| `src/core/agent/AgentEvents.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
+| `src/core/agent/ContextBuilder.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
+| `src/core/remoteAgent/batchExecutor.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Muse remote-agent protocol or workflow modified |
+| `frontend/src/services/__tests__/studioAgentSession.test.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
+| `frontend/src/services/studioAgentSession.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
 <!-- RECENT_SYNC_LOG_END -->

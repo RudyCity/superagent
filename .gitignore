@@ -84,3 +84,16 @@ native/desktop-live-windows-input/*.sha256
 
 # DSH harness scratch directory
 .dsh-tmp/
+
+# --- 2026-12-09 recovery: heavy local dirs that must never be committed ---
+/apps/superagent-tray/src-tauri/target/
+/apps/superagent-tray/src-tauri/binaries/
+/tmp/
+/test-temp-ws/
+/.tmp_*/
+/torchinductor_*/
+/pip-build-tracker-*/
+/pip-ephem-wheel-cache-*/
+/pip-install-*/
+/nul
+/demo-studio-output/

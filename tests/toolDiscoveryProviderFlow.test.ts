@@ -1,3 +1,4 @@
+import "./mocks/optionalEsmSpies.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateText, streamText } from "ai";
 import { Agent } from "../src/core/agent.js";

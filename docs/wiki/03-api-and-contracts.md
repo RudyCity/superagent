@@ -182,7 +182,8 @@ interface ChromeBridgeResponse {
 
 When Superagent is launched with `--server 3000 --client-mode tline`, it exposes HTTP endpoints and WebSocket streams for the desktop application:
 
-- **`POST /api/chat`**: Dispatches a new user turn to the active session.
+- **`POST /api/chat`**: Dispatches a new user turn to the active session. Optional `browserTimeZone` (IANA zone, e.g. `Asia/Jakarta`): the client states the zone its user reads, and the per-step `time-context` block renders "now" in that zone with `Browser time zone for this request: <zone>`. The value is validated; an invalid or missing zone is ignored and the block falls back to the Core host zone (line becomes `Time zone in use: <host zone>`).
+- **`POST /api/init`**: Creates or resumes the session. Accepts the same optional `browserTimeZone` and stores it on the session's agent, so a later turn that omits the field (older desktop build, queued retry) still renders "now" in the user's zone.
 - **`GET /api/stream`**: Server-Sent Events (SSE) or WebSocket streaming LLM token chunks and tool status updates.
 - **`GET /api/history`**: Retrieves session transcripts from SQLite.
 - **`POST /api/models`**: Updates provider configurations and active presets in `model-config.json`.

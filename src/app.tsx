@@ -21,7 +21,7 @@ import { registry } from "./core/commands/index.js";
 import { createCheckpoint, terminateActiveTasksAndSubagents } from "./core/checkpoints.js";
 import { getToolDescription, isYoloMode, isFullYoloMode, isToolCallWithinYoloScope } from "./core/permissions.js";
 import path from "path";
-import { backgroundTasks, subagentInstances, subscribeToTasks, subscribeToSubagents, subscribeToSchedules, subscribeToActiveOutput, registerQuestionHandler, notifyTasksChanged, setActiveDevHookGlobal, isTaskInWorkspace, clearActiveToolOutput, appendActiveToolOutput } from "./core/tools.js";
+import { backgroundTasks, subagentInstances, subscribeToTasks, subscribeToSubagents, subscribeToSchedules, subscribeToActiveOutput, registerQuestionHandler, notifyTasksChanged, setActiveDevHookGlobal, isTaskInWorkspace, clearActiveToolOutput, appendActiveToolOutput } from "./core/tools/state.js";
 import { cancelAllSubagents } from "./core/tools/subagentCancel.js";
 import { ProcessingIndicator } from "./components/common/LoadingIndicators.js";
 import { ActiveAgentsList } from "./components/active-agents-list.js";
@@ -331,6 +331,7 @@ export function App({
   const isVisionActive = useVisionStatus();
   const [toolTimeout, setToolTimeout] = useState<number | null>(null);
   const [toolStartTime, setToolStartTime] = useState<number | null>(null);
+  const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
   const [timeLeft, setTimeLeft] = useState<number | null>(null);
 
   const [activeWizard, setActiveWizard] = useState<{
@@ -2077,6 +2078,17 @@ export function App({
     });
   }, []);
 
+  // Track when the current agent run started so the submit dialog can show a
+  // live elapsed clock. Derived from isProcessing transitions to avoid
+  // touching every setIsProcessing(true) call site.
+  useEffect(() => {
+    if (isProcessing) {
+      setRunStartedAt((prev) => prev ?? Date.now());
+    } else {
+      setRunStartedAt(null);
+    }
+  }, [isProcessing]);
+
   useEffect(() => {
     if (!isExecutingTool || !toolTimeout || !toolStartTime) {
       return;
@@ -2413,6 +2425,8 @@ export function App({
             type: "system",
             content: `Auto-checkpoint: ${event.name} [${event.id}]`,
             timestamp: Date.now(),
+            // Background bookkeeping: render dimmer so it recedes behind real output.
+            dim: true,
           });
           break;
         case "advisor_warning": {
@@ -2627,7 +2641,21 @@ export function App({
     };
     process.on("SIGINT", handleSigint);
 
-    agent.loadHistory(autoResume).then(() => {
+    agent.loadHistory(autoResume)
+      .catch((err: any) => {
+        // A chat that belongs to another workspace is refused rather than
+        // opened into this one. Show the reason and continue with a new chat.
+        setLines((prev) => [
+          ...prev,
+          { type: "error", content: `⚠️  ${err?.message || String(err)}`, timestamp: Date.now() },
+        ]);
+        // Drop the refused identity so the retry opens a genuinely new chat
+        // instead of resolving the same foreign session ID again.
+        (agent as any).sessionId = undefined;
+        (agent as any).currentHistoryFilePath = undefined;
+        return agent.loadHistory(false);
+      })
+      .then(() => {
       const sessionPath = agent.getCurrentHistoryFilePath();
       onSessionPath?.(sessionPath);
       if (sessionPath) {
@@ -2724,6 +2752,17 @@ export function App({
     };
   }, []);
 
+  // A finished turn is the moment branch/worktree data can change, so the
+  // footer refreshes then instead of polling git every few seconds while idle.
+  const [gitRefreshToken, setGitRefreshToken] = useState(0);
+  const wasProcessingRef = useRef(false);
+  useEffect(() => {
+    if (wasProcessingRef.current && !isProcessing) {
+      setGitRefreshToken((token) => token + 1);
+    }
+    wasProcessingRef.current = isProcessing;
+  }, [isProcessing]);
+
   useEffect(() => {
     let active = true;
     const fetchGitData = async () => {
@@ -2754,12 +2793,15 @@ export function App({
       }
     };
     fetchGitData();
-    const interval = setInterval(fetchGitData, 10000);
+    // Two git processes on every tick cost ~100ms of CPU on Windows, and the
+    // branch only moves when a turn runs. Poll slowly while idle and refresh
+    // once a turn finishes through the token below.
+    const interval = setInterval(fetchGitData, 60_000);
     return () => {
       active = false;
       clearInterval(interval);
     };
-  }, [workspacePath]);
+  }, [workspacePath, gitRefreshToken]);
 
   // Subscribe to lock status changes
   useEffect(() => {
@@ -2951,6 +2993,11 @@ export function App({
 
   // Setup layouts & heights calculation
   const messageCount = lines.filter((l) => l.type === "user" || l.type === "assistant").length;
+  // Footer accounting is by conversation unit, not raw message count: one
+  // "turn" per user prompt and one "step" per model loop iteration inside the
+  // active turn (the Agent owns the step counter and resets it per turn).
+  const turnCount = lines.filter((l) => l.type === "user").length;
+  const stepCount = agentRef.current?.stepCount ?? 0;
   // Use the same tiktoken-backed estimator as the rest of the context
   // accounting, so the Ctx:% bar doesn't drift from the actual API usage
   // Live streaming updates every 40ms; use lightweight heuristic (chars / 4)
@@ -3444,6 +3491,8 @@ export function App({
                 queuedCount={
                   (agentRef.current as any)?.pendingMessagesQueue?.length ?? 0
                 }
+                activeToolName={activeToolName || undefined}
+                startedAt={runStartedAt}
                 onChoose={handleMessageSubmitChoice}
               />
             )}
@@ -3529,7 +3578,8 @@ export function App({
         contextLimit={effectiveContextLimit}
         contextCapActive={contextCapActive}
         modelWindow={contextLimit}
-        messageCount={messageCount}
+        turnCount={turnCount}
+        stepCount={stepCount}
         runningTasksCount={runningTasksCount}
         runningSubagentsCount={runningSubagentsCount}
         gitBranch={gitBranch}

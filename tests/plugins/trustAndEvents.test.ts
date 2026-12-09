@@ -6,6 +6,7 @@ import { pluginHost } from "../../src/core/plugins/host.js";
 import { PLUGIN_SCHEMA_V2, readPluginManifest } from "../../src/core/plugins/manifest.js";
 import {
   analyzePluginEntry,
+  operatorTrustFindings,
   resolveTrustLevel,
   validateTrustPolicy,
 } from "../../src/core/plugins/trust.js";
@@ -80,6 +81,61 @@ describe("plugin trust policy (M2)", () => {
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it("blocks an entrypoint that spawns child processes without permissions.exec", async () => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "superagent-plugin-trust-"));
+    try {
+      writePlugin("spawn-plugin", baseManifest("spawn-plugin"), {
+        "index.js": "const { execSync } = require('node:child_process');\nexecSync('echo hi');\n",
+      });
+      const { manifest } = readPluginManifest(path.join(tempDir, "plugins", "spawn-plugin"), "spawn-plugin");
+
+      // The load gate must reject it, not merely warn during authoring.
+      const policy = validateTrustPolicy(manifest!, "user");
+      expect(policy.errors.some((error) => error.includes("permissions.exec"))).toBe(true);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("allows an entrypoint that spawns child processes once permissions.exec is declared", async () => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "superagent-plugin-trust-"));
+    try {
+      writePlugin(
+        "spawn-ok",
+        baseManifest("spawn-ok", {
+          permissions: { fs: { read: [], write: [] }, net: false, exec: ["echo"], env: { read: [] } },
+        }),
+        { "index.js": "const { execSync } = require('node:child_process');\nexecSync('echo hi');\n" },
+      );
+      const { manifest } = readPluginManifest(path.join(tempDir, "plugins", "spawn-ok"), "spawn-ok");
+      const policy = validateTrustPolicy(manifest!, "user");
+      expect(policy.errors.some((error) => error.includes("permissions.exec"))).toBe(false);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("requires an operator override for a project-scope exec-risk tool", () => {
+    const manifest = {
+      id: "exec-risk",
+      tools: [{ name: "danger", risk: "exec" }],
+    } as any;
+
+    // Project scope without an override: blocked.
+    const blocked = operatorTrustFindings({ scope: "project", manifest });
+    expect(blocked.some((issue) => issue.message.includes("exec-risk tools"))).toBe(true);
+
+    // A read-only tool is not gated by this rule.
+    const readOnly = operatorTrustFindings({
+      scope: "project",
+      manifest: { id: "read-only", tools: [{ name: "safe", risk: "read" }] } as any,
+    });
+    expect(readOnly.some((issue) => issue.message.includes("exec-risk tools"))).toBe(false);
+
+    // User scope is installed by a human and is not gated here.
+    expect(operatorTrustFindings({ scope: "user", manifest })).toEqual([]);
   });
 });
 

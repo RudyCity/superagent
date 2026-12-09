@@ -251,4 +251,23 @@ describe("plugin webhook authentication", () => {
       verifyWebhookRequest({ pluginId: PLUGIN, rawBody: body, headers, remoteAddress: "198.51.100.9", now }),
     ).toEqual({ ok: true });
   });
+
+  it("sweeps expired buckets so rotating peers cannot grow the map forever", () => {
+    setWebhookSecret(PLUGIN, "s3cret");
+    const body = "{}";
+    const headers = sign("s3cret", body);
+    const start = Date.now();
+
+    // Fill well past the sweep threshold with peers that all expire together.
+    for (let index = 0; index < 600; index += 1) {
+      verifyWebhookRequest({ pluginId: PLUGIN, rawBody: body, headers, remoteAddress: `10.0.0.${index}`, now: start });
+    }
+
+    // A later window must not inherit the stale buckets: the sweep runs and the
+    // new peer is admitted rather than being rejected by a full map.
+    const later = start + 61_000;
+    expect(
+      verifyWebhookRequest({ pluginId: PLUGIN, rawBody: body, headers, remoteAddress: "192.0.2.44", now: later }),
+    ).toEqual({ ok: true });
+  });
 });

@@ -167,30 +167,58 @@ export function hasRuntimeSurfaces(manifest: PluginManifest): boolean {
 const OPERATOR_APPROVAL_REQUIRED: ManifestIssue["code"] = "operator_trust_required";
 
 /**
+ * Tools that declare `risk: "exec"` are held to the same bar as runtime
+ * surfaces: a project-scope plugin may not ship one without an explicit
+ * operator grant. Without this the `risk` field is decorative and a manifest
+ * claiming `read` is indistinguishable from one that spawns processes.
+ */
+function execRiskToolNames(manifest: PluginManifest): string[] {
+  return (manifest.tools || [])
+    .filter((tool) => tool.risk === "exec")
+    .map((tool) => tool.name);
+}
+
+/**
  * A project-scope plugin lives in a directory the agent can write to, so its
- * runtime surfaces (providers/channels/http/ui or any in-process handler) need
- * an explicit operator trust override in `plugins.trust.<id>`. Without one the
- * plugin never loads, even when the manifest claims `author: "user"` or the
- * provenance file was deleted. User-scope and bundled plugins are installed by
- * a human / shipped with the package and are not gated here.
+ * runtime surfaces (providers/channels/http/ui or any in-process handler) and
+ * any exec-risk tool need an explicit operator trust override in
+ * `plugins.trust.<id>`. Without one the plugin never loads, even when the
+ * manifest claims `author: "user"` or the provenance file was deleted.
+ * User-scope and bundled plugins are installed by a human / shipped with the
+ * package and are not gated here.
  */
 export function operatorTrustFindings(input: {
   scope: "project" | "user" | "bundled";
   manifest: PluginManifest;
 }): ManifestIssue[] {
   if (input.scope !== "project") return [];
-  if (!hasRuntimeSurfaces(input.manifest)) return [];
   if (getTrustOverride(input.manifest.id)) return [];
-  return [
-    {
+
+  const findings: ManifestIssue[] = [];
+  if (hasRuntimeSurfaces(input.manifest)) {
+    findings.push({
       severity: "error",
       code: OPERATOR_APPROVAL_REQUIRED,
       message:
         `Project-scope plugin "${input.manifest.id}" contributes runtime surfaces ` +
         `(providers/channels/http/ui or in-process handlers) without an operator trust override; ` +
         `set plugins.trust.${input.manifest.id} to "user" to approve it`,
-    },
-  ];
+    });
+  }
+
+  const execRisk = execRiskToolNames(input.manifest);
+  if (execRisk.length > 0) {
+    findings.push({
+      severity: "error",
+      code: OPERATOR_APPROVAL_REQUIRED,
+      message:
+        `Project-scope plugin "${input.manifest.id}" declares exec-risk tools ` +
+        `(${execRisk.join(", ")}) without an operator trust override; ` +
+        `set plugins.trust.${input.manifest.id} to "user" to approve it`,
+    });
+  }
+
+  return findings;
 }
 
 /** Trust policy that cannot be waived by the manifest itself. */
@@ -201,6 +229,12 @@ export function validateTrustPolicy(manifest: PluginManifest, trust: TrustLevel)
   }
   if ((manifest.channels?.length || 0) > 0 && !manifest.permissions.net) {
     findings.errors.push("channel contributions require permissions.net");
+  }
+  // Load-time gate, not just an authoring warning: an entrypoint that spawns
+  // child processes without declaring permissions.exec never activates.
+  const undeclaredSpawn = undeclaredExecSpawn(manifest);
+  if (undeclaredSpawn) {
+    findings.errors.push(`${undeclaredSpawn}: spawns child processes but declares no permissions.exec`);
   }
   if (trust === "agent") {
     if (manifest.permissions.net) {
@@ -245,6 +279,24 @@ export function readPluginEntry(manifest: PluginManifest): { file: string; conte
   }
 }
 
+/**
+ * Entrypoint spawns child processes while `permissions.exec` is empty.
+ *
+ * Shared by the authoring analysis (advisory) and the load gate (blocking) so
+ * the two can never drift apart.
+ */
+function undeclaredExecSpawn(manifest: PluginManifest): string | null {
+  // Partial manifests (authoring previews, unit fixtures) may omit the fields
+  // needed to locate the entrypoint; there is nothing to inspect in that case.
+  if (!manifest?.engine || !manifest?.dir) return null;
+  if (!manifest.permissions?.exec) return null;
+  const source = readPluginEntry(manifest);
+  if (!source) return null;
+  if (!/child_process/.test(source.content)) return null;
+  if (manifest.permissions.exec.length > 0) return null;
+  return source.file;
+}
+
 /** Static checks used by `plugin_validate` and by `/plugin doctor`. */
 export function analyzePluginEntry(manifest: PluginManifest): StaticFindings {
   const findings: StaticFindings = { errors: [], warnings: [] };
@@ -257,8 +309,9 @@ export function analyzePluginEntry(manifest: PluginManifest): StaticFindings {
   if (/new\s+Function\s*\(/.test(source.content)) {
     findings.errors.push(`${source.file}: new Function() is not allowed in a plugin entrypoint`);
   }
-  if (/child_process/.test(source.content) && manifest.permissions.exec.length === 0) {
-    findings.errors.push(`${source.file}: spawns child processes but declares no permissions.exec`);
+  const undeclaredSpawn = undeclaredExecSpawn(manifest);
+  if (undeclaredSpawn) {
+    findings.errors.push(`${undeclaredSpawn}: spawns child processes but declares no permissions.exec`);
   }
   if (/(?:\bfetch\s*\(|[^.\w]https?\.request|net\.connect)/.test(source.content) && !manifest.permissions.net) {
     findings.warnings.push(`${source.file}: network access detected but permissions.net is false`);

@@ -151,6 +151,12 @@ export interface MotionComposition {
   layers: MotionLayer[];
   /** Canonical NLE clip and track layout v2 */
   tracks?: MotionMultiTrack[];
+  /**
+   * Layer ids that have been placed on the timeline at least once. A tracked
+   * layer renders only while an active, unmuted clip covers the frame, so
+   * deleting its last clip hides it instead of restoring full-duration fallback.
+   */
+  trackedLayers?: string[];
   interactionGraph?: StudioInteractionGraph;
   /** Declarative stack; rendered layers are the compiled result. */
   effectStack?: MotionStackEntry[];

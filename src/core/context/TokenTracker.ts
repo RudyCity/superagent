@@ -43,12 +43,21 @@ export class TokenTracker {
   private model: string;
   private cache: Map<string, number> = new Map();
   private breakdownCache: Map<string, { content: number; toolCalls: number; toolResults: number }> = new Map();
-  /** Resolved once tiktoken is ready (or failed). Await before first count. */
-  private encoderReady: Promise<void>;
+  /** Resolved once tiktoken is ready (or failed). Created on first use. */
+  private encoderReady: Promise<void> | null = null;
 
   constructor(model: string) {
     this.model = model;
-    this.encoderReady = this.initEncoder();
+  }
+
+  /**
+   * Start loading the tiktoken encoder on first use instead of in the
+   * constructor. Every session used to pay the WASM import and the cl100k rank
+   * tables (~30 MB RSS) before counting a single token.
+   */
+  private ensureEncoderStarted(): Promise<void> {
+    if (!this.encoderReady) this.encoderReady = this.initEncoder();
+    return this.encoderReady;
   }
 
   private async initEncoder(): Promise<void> {
@@ -57,7 +66,7 @@ export class TokenTracker {
 
   /** Await this before the first token estimate to ensure encoder is loaded. */
   async ensureEncoder(): Promise<void> {
-    return this.encoderReady;
+    return this.ensureEncoderStarted();
   }
 
   setModel(model: string): void {
@@ -237,6 +246,10 @@ export class TokenTracker {
 
   private countText(text: string): number {
     if (!text) return 0;
+
+    // Kick off the encoder on the first count; synchronous callers keep the
+    // heuristic fallback until it resolves.
+    void this.ensureEncoderStarted();
 
     const encoder = sharedEncoder;
     if (encoder) {

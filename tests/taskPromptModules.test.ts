@@ -9,8 +9,10 @@ import {
   SUBAGENT_SYSTEM_PROMPTS,
 } from "../src/core/prompts.js";
 import {
-  BROWSER_TRANSPORT_RULE, BROWSER_TASK_GUIDANCE, PDF_TASK_GUIDANCE, PLUGIN_AUTHORING_GUIDANCE, taskPromptModules,
+  BROWSER_TRANSPORT_RULE, BROWSER_TASK_GUIDANCE, PDF_TASK_GUIDANCE, PLUGIN_AUTHORING_GUIDANCE,
+  VISION_TASK_GUIDANCE, taskPromptModules,
 } from "../src/core/agent/TaskPromptModules.js";
+import { VISION_TO_CODE_RULE } from "../src/core/promptRules.js";
 
 describe("context-sensitive SuperAgent prompt optimization", () => {
   it("keeps safe cross-domain invariants but avoids unconditional PDF overhead", () => {
@@ -94,6 +96,36 @@ describe("context-sensitive SuperAgent prompt optimization", () => {
     expect(taskPromptModules("pasang plugin VS Code")).not.toContain(PLUGIN_AUTHORING_GUIDANCE);
     expect(taskPromptModules("tolong jelaskan arsitektur plugin Slack")).not.toContain(PLUGIN_AUTHORING_GUIDANCE);
     expect(taskPromptModules("bantu perbaiki TypeScript")).toBe("");
+  });
+
+  it("routes screenshot-to-code guidance only for design-image coding requests", () => {
+    // The primary base prompt always carries the short rule.
+    expect(getSystemPrompt()).toContain(VISION_TO_CODE_RULE);
+
+    // English and Indonesian requests that ask for code from a design image.
+    expect(taskPromptModules("build a React component from this screenshot")).toContain(VISION_TASK_GUIDANCE);
+    expect(taskPromptModules("bikin komponen react dari screenshot ini")).toContain(VISION_TASK_GUIDANCE);
+    expect(taskPromptModules("convert mockup.png to a landing page")).toContain(VISION_TASK_GUIDANCE);
+    expect(taskPromptModules("pakai vision_to_code untuk mock.png")).toContain(VISION_TASK_GUIDANCE);
+    expect(taskPromptModules("lanjut", { continuationContext: "buat halaman dari screenshot" }))
+      .toContain(VISION_TASK_GUIDANCE);
+
+    // Not a coding request, not this module.
+    expect(taskPromptModules("kompres screenshot ini jadi webp")).not.toContain(VISION_TASK_GUIDANCE);
+    expect(taskPromptModules("jelaskan isi screenshot ini")).not.toContain(VISION_TASK_GUIDANCE);
+    expect(taskPromptModules("bantu perbaiki TypeScript")).not.toContain(VISION_TASK_GUIDANCE);
+    // Subagents do not own the vision tool.
+    expect(taskPromptModules("buat komponen dari screenshot", { tier: "subagent" }))
+      .not.toContain(VISION_TASK_GUIDANCE);
+
+    // The module must carry the evidence gates an agent needs, not just a tool name.
+    expect(VISION_TASK_GUIDANCE).toContain("theme.css");
+    expect(VISION_TASK_GUIDANCE).toContain("AUDIT GATE");
+    expect(VISION_TASK_GUIDANCE).toContain("FIDELITY GATE");
+    expect(VISION_TASK_GUIDANCE).toContain("outputPath");
+    expect(VISION_TASK_GUIDANCE).toContain("imagePaths");
+    expect(VISION_TASK_GUIDANCE).toContain("Never say \"identical\" or \"pixel-perfect\"");
+    expect(VISION_TO_CODE_RULE).toContain("vision_to_code");
   });
 
   it("preserves permission, scope, and destructive-change guards", () => {

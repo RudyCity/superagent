@@ -6,6 +6,11 @@ export interface ChatLine {
   content: string;
   timestamp: number;
   reasoning?: string;
+  /**
+   * Render this line in a dimmed tone. Used for low-signal background notices
+   * (e.g. auto-checkpoint confirmations) that should recede behind real output.
+   */
+  dim?: boolean;
   /** Nested child lines (e.g. tool_start/tool_end grouped under the parent assistant response) */
   children?: ChatLine[];
   /**

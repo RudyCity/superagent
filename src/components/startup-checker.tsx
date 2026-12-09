@@ -26,8 +26,7 @@ import {
   ensureTunnelClientInstalled,
 } from "../core/androidSetup.js";
 import { initMcpServers } from "../core/mcp/McpManager.js";
-import { warmUpClassifier } from "../core/requestClassifier.js";
-import { preloadLocalEmbeddingModel, checkLocalModelDownloadStatus, DEFAULT_LOCAL_EMBEDDING_MODEL } from "../core/rmemoryUtil.js";
+import { checkLocalModelDownloadStatus, DEFAULT_LOCAL_EMBEDDING_MODEL } from "../core/rmemoryUtil.js";
 import { runRmemorySetup } from "../core/rmemorySetup.js";
 import { getSettings } from "../core/config/jsonConfig.js";
 import { registerProgressCallback } from "../core/tools/state.js";
@@ -377,15 +376,11 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
       };
 
       // 12. Request Classifier Model (Native Senopati System-1 ONNX)
+      // Loading is deferred: the Agent warms this classifier asynchronously when
+      // it is constructed, so awaiting the ONNX session here only delayed paint.
       const checkClassifier = async () => {
         if (settings.classifierEnabled === false) return;
-        updateTask("classifierModel", { status: "checking" });
-        try {
-          await warmUpClassifier();
-          updateTask("classifierModel", { status: "ready" });
-        } catch {
-          updateTask("classifierModel", { status: "failed" });
-        }
+        updateTask("classifierModel", { status: "ready" });
       };
 
       // 13. Embedding Model and RMemory Setup
@@ -400,19 +395,14 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
         }
 
         if (settings.rmemoryEmbeddingProvider === "local" || !settings.rmemoryEmbeddingProvider) {
+          // Deferred: loading the local ONNX embedding model here (~100 MB) used to
+          // block startup for up to 30 s on a cold download and keep it resident in
+          // sessions that never touch memory. The provider initializes lazily on
+          // the first embed/search call instead.
           const status = checkLocalModelDownloadStatus(DEFAULT_LOCAL_EMBEDDING_MODEL);
-          if (status.includes("DOWNLOADED") || status.includes("LOADED")) {
-            updateTask("embeddingModel", { status: "ready" });
-            preloadLocalEmbeddingModel().catch(() => {});
-          } else {
-            updateTask("embeddingModel", { status: "checking" });
-            try {
-              await withTimeout(preloadLocalEmbeddingModel(), 30000, "embeddingModel");
-              updateTask("embeddingModel", { status: "ready" });
-            } catch {
-              updateTask("embeddingModel", { status: "failed" });
-            }
-          }
+          updateTask("embeddingModel", {
+            status: status.includes("DOWNLOADED") || status.includes("LOADED") ? "ready" : "skipped",
+          });
         }
       };
 

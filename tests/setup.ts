@@ -28,14 +28,10 @@ vi.mock("@xenova/transformers", () => ({
   pipeline: async () => async (text: string) => [{ translation_text: text }],
 }));
 
-// Globally enable spying on read-only ESM modules
-vi.mock("execa", { spy: true });
-vi.mock("ink", { spy: true });
-vi.mock("react", { spy: true });
-vi.mock("ai", { spy: true });
-vi.mock("fast-glob", { spy: true });
-vi.mock("child_process", { spy: true });
-vi.mock("node:child_process", { spy: true });
+// ESM spy automocks are opt-in per test file: they cost registration time in
+// every worker and only a small minority of files assert on the spied modules.
+// Files that need them import "tests/mocks/optionalEsmSpies.js" as their first
+// import. Keeping them out of this always-on setup keeps the other files lean.
 
 // Each test file gets its own home/config directory. Worker IDs are reused
 // across files, so using only VITEST_WORKER_ID lets a later file delete a prior

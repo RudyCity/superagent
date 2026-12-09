@@ -1,3 +1,4 @@
+import "./mocks/optionalEsmSpies.js";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "fs";
 import path from "path";
@@ -634,6 +635,26 @@ describe("Slash Commands: /settings & /setting-*", () => {
     handleSlashCommand("/setting-hide-mcp-activity on", mockCtx as any);
     expect(getSettings().hideMcpActivity).toBe(true);
     expect(addedLines[addedLines.length - 1].content).toContain("MCP activity hidden from chat");
+  });
+
+  it("should configure the per-step time-context block when running /setting-time-context", () => {
+    handleSlashCommand("/setting-time-context", mockCtx as any);
+    expect(addedLines[addedLines.length - 1].content).toContain("Usage: /setting-time-context");
+
+    handleSlashCommand("/setting-time-context invalid", mockCtx as any);
+    expect(addedLines[addedLines.length - 1].content).toContain("Usage: /setting-time-context");
+
+    handleSlashCommand("/setting-time-context off", mockCtx as any);
+    expect(getSettings().timeContextEnabled).toBe(false);
+    expect(addedLines[addedLines.length - 1].content).toContain("time context disabled");
+
+    handleSlashCommand("/setting-time-context on", mockCtx as any);
+    expect(getSettings().timeContextEnabled).toBe(true);
+    expect(addedLines[addedLines.length - 1].content).toContain("time context enabled");
+  });
+
+  it("defaults the time-context block to enabled", () => {
+    expect(DEFAULT_CONFIG.settings?.timeContextEnabled).toBe(true);
   });
 
   it("should return autocomplete suggestions for setting-hide-mcp-activity", () => {

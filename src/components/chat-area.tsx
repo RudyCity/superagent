@@ -1091,8 +1091,8 @@ export function wrapChatLineToLines({
         for (const subLine of subLines) {
           const node = (
             <Box flexDirection="row">
-              <Text color={SYSTEM_INFO_PALETTE.body}>{marginSpaces}</Text>
-              <Text color={SYSTEM_INFO_PALETTE.body} italic>{subLine}</Text>
+              <Text color={SYSTEM_INFO_PALETTE.body} dimColor={line.dim}>{marginSpaces}</Text>
+              <Text color={SYSTEM_INFO_PALETTE.body} italic dimColor={line.dim}>{subLine}</Text>
             </Box>
           );
           result.push({ node, lineIndex, type: "system" });

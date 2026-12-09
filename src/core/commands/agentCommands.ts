@@ -6,11 +6,11 @@ import {
   subagentInstances,
   backgroundTasks,
   notifyTasksChanged,
-  BackgroundTask,
   isTaskInWorkspace,
-} from "../tools.js";
+  subagentTypes,
+} from "../tools/state.js";
+import type { BackgroundTask } from "../tools/types.js";
 import { killProcessTree } from "../tools/shellTools.js";
-import { subagentTypes } from "../tools/state.js";
 import { workspaceMode } from "../ssh/workspaceMode.js";
 import { getGlobalConfigDir } from "../config.js";
 

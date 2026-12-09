@@ -203,6 +203,7 @@ export const settingsCommand: SlashCommand = {
         `│ • Max Iterations     : ${s.maxIterations === 0 ? "0 (unlimited)" : s.maxIterations}`,
         `│ • Processes Limit    : ${s.maxProcsVisible} items`,
         `│ • Force Prompt Tools : ${s.forcePromptBasedToolCalling ? "ENABLED" : "DISABLED"}`,
+        `│ • Time Context Block : ${s.timeContextEnabled !== false ? "ENABLED (per-step clock + zone)" : "DISABLED"}`,
         `│ • Hide Timeline Line : ${s.hideTimeline ? "ENABLED" : "DISABLED"}`,
         `│ • MCP Activity (chat): ${s.hideMcpActivity !== false ? "HIDDEN (journal only)" : "VISIBLE"}`,
         `│ • Team Coordination: ${s.teamCoordination === true ? "ENABLED (shared board)" : "DISABLED"}`,
@@ -241,6 +242,7 @@ export const settingsCommand: SlashCommand = {
         "  /setting-force-prompt-tools <on|off>",
         "  /setting-hide-timeline <on|off>",
         "  /setting-hide-mcp-activity <on|off> (on = journal only, off = show in chat)",
+        "  /setting-time-context <on|off> (per-step clock/zone block in every prompt)",
         "  /setting-team-coordination <on|off> (on = shared goal/task board tools)",
         "  /setting-fastpath-rules <0-300> (condensed AGENTS.md digest on the conversational fast path; 0 = off)",
         "  /setting-max-subagents <1-10> (subagent rows listed above the input)",
@@ -946,6 +948,46 @@ export const settingHideMcpActivityCommand: SlashCommand = {
   }
 };
 
+// /setting-time-context command
+export const settingTimeContextCommand: SlashCommand = {
+  name: "setting-time-context",
+  description: "Inject or remove the per-step time-context block (clock, time zone, elapsed)",
+  execute(args, ctx) {
+    const now = Date.now();
+    const val = args.trim().toLowerCase();
+    if (!val || (val !== "on" && val !== "off")) {
+      const enabled = getSettings().timeContextEnabled !== false;
+      ctx.addLine({
+        type: "system",
+        content:
+          "Usage: /setting-time-context <on|off>\n" +
+          "  on  = every step states the current time, the zone and the elapsed time since the previous step\n" +
+          "  off = no time block (saves tokens, leaves the model without an authoritative clock)\n" +
+          `Current value: ${enabled ? "on" : "off"}`,
+        timestamp: now,
+      });
+      return;
+    }
+    const enabled = val === "on";
+    try {
+      updateSettings({ timeContextEnabled: enabled });
+      ctx.addLine({
+        type: "system",
+        content: enabled
+          ? "✓ Per-step time context enabled. Each step now carries the current instant, the time zone and the elapsed time since the previous step."
+          : "✓ Per-step time context disabled. The model no longer receives a clock and must not state the current time.",
+        timestamp: now,
+      });
+    } catch (err: any) {
+      ctx.addLine({
+        type: "error",
+        content: `Failed to save setting: ${err.message}`,
+        timestamp: now,
+      });
+    }
+  }
+};
+
 // /setting-max-subagents command
 export const settingMaxSubagentsCommand: SlashCommand = {
   name: "setting-max-subagents",
@@ -1350,6 +1392,7 @@ registry.register(settingRmemoryCommand);
 registry.register(settingForcePromptToolsCommand);
 registry.register(settingHideTimelineCommand);
 registry.register(settingHideMcpActivityCommand);
+registry.register(settingTimeContextCommand);
 registry.register(settingTeamCoordinationCommand);
 registry.register(settingMaxSubagentsCommand);
 registry.register(settingStartupPromptCommand);

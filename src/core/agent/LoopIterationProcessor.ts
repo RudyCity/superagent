@@ -21,6 +21,7 @@ import {
   extractErrorStatusCode,
 } from "./AgentUtils.js";
 import { cleanThinkingTags } from "./FastPath.js";
+import { readCachedPromptTokens, resolveCachedPromptTokens } from "./promptCacheUsage.js";
 import {
   snapshotAttemptOutput,
   discardInterruptedAttemptOutput,
@@ -402,6 +403,7 @@ export class LoopIterationProcessor {
                     type: "token_usage",
                     promptTokens: usage.promptTokens || 0,
                     completionTokens: usage.completionTokens || 0,
+                    cachedPromptTokens: await resolveCachedPromptTokens(resultStream.providerMetadata),
                     durationMs,
                   });
                 }
@@ -601,6 +603,7 @@ export class LoopIterationProcessor {
                   type: "token_usage",
                   promptTokens: result.usage.promptTokens || 0,
                   completionTokens: result.usage.completionTokens || 0,
+                  cachedPromptTokens: readCachedPromptTokens(result.providerMetadata),
                   durationMs,
                 });
               }

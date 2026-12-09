@@ -634,6 +634,19 @@ export function loadSessionFromDb(sessionId: string): {
   };
 }
 
+/**
+ * Workspace-only lookup used by session binding. The full loader also reads
+ * every message, which is too much work on a reconnect path that only needs to
+ * know which workspace a chat ID already belongs to.
+ */
+export function getSessionWorkingDirectoryFromDb(sessionId: string): string | null {
+  const db = getHistoryDb();
+  const row = db.prepare(
+    "SELECT working_directory as workingDirectory FROM sessions WHERE id = ?"
+  ).get(sessionId) as { workingDirectory?: string | null } | undefined;
+  return row?.workingDirectory || null;
+}
+
 export function listSessionsFromDb(limit: number = 100): SessionRecord[] {
   const db = getHistoryDb();
   const stmt = db.prepare(`

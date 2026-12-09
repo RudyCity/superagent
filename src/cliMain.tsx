@@ -2,6 +2,7 @@ import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
 import { tryStatSync } from "./core/tools/helpers.js";
+import { isPortInUse } from "./core/runtime/portProbe.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -142,10 +143,16 @@ export async function runCli() {
     .then(({ startDelegateBridgeForAgentHost }) => startDelegateBridgeForAgentHost())
     .catch((error) => console.warn("[Delegate] CLI bridge bootstrap failed:", error));
 
-  // Start extension server silently in the background
+  // Start extension server silently in the background. When another SuperAgent
+  // process already owns the REST port, importing the server graph only to have
+  // runServer() return null costs ~42 MB RSS for nothing, so probe first.
+  let embeddedServerStarted = false;
   try {
-    const { runServer } = await import("./server.js");
-    runServer(7888, true).catch(() => {});
+    if (!(await isPortInUse(7888))) {
+      const { runServer } = await import("./server.js");
+      runServer(7888, true).catch(() => {});
+      embeddedServerStarted = true;
+    }
   } catch {}
 
   // Register live process in global journal for MCP discovery
@@ -312,13 +319,18 @@ export async function runCli() {
   }
 
   const { Agent } = await import("./core/agent.js");
-  const { bootstrapSubagentTypes } = await import("./core/tools/index.js");
+  const { bootstrapSubagentTypes } = await import("./core/tools/defaultSubagentTypes.js");
 
   // Audit fix H2+H8: load subagent system prompts (which are defined
   // in `./core/prompts.js`) and register the default subagent types
-  // BEFORE any subagent is spawned. Doing this lazily keeps tools/
-  // index.ts free of the static import cycle.
+  // BEFORE any subagent is spawned. The roles module stays separate from
+  // the tool catalog so startup does not build it when no plugin needs it.
   await bootstrapSubagentTypes();
+
+  // Plugin tools keep their startup registration when a plugin root exists;
+  // otherwise the catalog loads on the first agent turn inside getActiveTools().
+  const { bootstrapDynamicHooks } = await import("./core/tools/dynamicHookBootstrap.js");
+  await bootstrapDynamicHooks();
 
   const resumeIndex = process.argv.findIndex(arg => arg === "--resume" || arg === "-r");
   let resumeVal: string | undefined = undefined;
@@ -329,6 +341,7 @@ export async function runCli() {
     }
   }
   const autoResume = resumeVal !== undefined ? resumeVal : (resumeIndex !== -1 ? true : false);
+  const allowWorkspaceMove = process.argv.includes("--allow-workspace-move");
 
   // Workspace value for prompt filtering
   const workspaceIndexForPrompt = process.argv.findIndex(arg => arg === "--workspace" || arg === "-w");
@@ -383,7 +396,7 @@ export async function runCli() {
     "--resume", "-r", "--help", "-h", "--workspace", "-w",
     "--workspace-ssh", "-ws", "--preset", "-p", "--model", "--provider",
     "--quick", "-q", "--skip-startup-check", "setup", "--setup",
-    "--yolo", "-y", "--yolo-full", "--full-yolo"
+    "--yolo", "-y", "--yolo-full", "--full-yolo", "--allow-workspace-move"
   ];
   const positionalArgs = process.argv.slice(2).filter((arg, idx) => {
     if (flags.includes(arg)) return false;
@@ -761,20 +774,27 @@ export async function runCli() {
       onQuestion
     );
     agent.tier = "single";
+    agent.allowWorkspaceMove = allowWorkspaceMove;
 
     if (autoResume) {
       try {
         await agent.loadHistory(autoResume);
       } catch (err: any) {
-        // Ignore and start clean if history load fails
+        // One chat belongs to one workspace. Say which one instead of silently
+        // starting clean, so a human does not think the transcript was lost.
+        console.error(`\n⚠️  ${err?.message || String(err)}\n   Starting a new session here.\n`);
       }
     }
 
-    // Register with extension server
-    try {
-      const { registerCliAgent } = await import("./server.js");
-      registerCliAgent(agent, process.cwd(), "single");
-    } catch {}
+    // Register with the extension server only when this process owns it. A
+    // session that skipped the embedded server would otherwise load the whole
+    // server graph again for a registration no local server can consume.
+    if (embeddedServerStarted) {
+      try {
+        const { registerCliAgent } = await import("./server.js");
+        registerCliAgent(agent, process.cwd(), "single");
+      } catch {}
+    }
 
     if (initialPrompt) {
       try {

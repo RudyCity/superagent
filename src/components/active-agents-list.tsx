@@ -1,6 +1,6 @@
 import React, { memo, useState, useEffect } from "react";
 import { Box, Text } from "ink";
-import { subagentInstances, backgroundTasks, isTaskInWorkspace } from "../core/tools.js";
+import { subagentInstances, backgroundTasks, isTaskInWorkspace } from "../core/tools/state.js";
 import { getSubagentActionStreams } from "../utils/uiHelpers.js";
 import { collectSubagentRows } from "../utils/subagentRows.js";
 

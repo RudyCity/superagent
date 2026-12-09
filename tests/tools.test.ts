@@ -1,5 +1,7 @@
+import "./mocks/optionalEsmSpies.js";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { normalizeForMatching, getToolByName, formatCommandForPowerShell, verifySyntax } from "../src/core/tools.js";
+import { getToolByName } from "../src/core/tools/index.js";
+import { normalizeForMatching, formatCommandForPowerShell, verifySyntax } from "../src/core/tools/helpers.js";
 import fs from "fs/promises";
 import path from "path";
 import { agentLocalStorage } from "../src/core/agent.js";

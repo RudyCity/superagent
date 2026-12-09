@@ -183,9 +183,9 @@ Discovered **7 module(s)** across 4 stack(s) and **0 internal dependency edge(s)
 
 | Module | Stack | Version | Path | Runtime Deps | Dev Deps |
 |:---|:---|:---|:---|:---|:---|
-| `superagent (root)` | node | 1.16.5 | `.` | 0 | 0 |
+| `superagent (root)` | node | 1.28.6 | `.` | 0 | 0 |
 | `superagent-lan-windows` | rust | 0.2.2 | `apps/superagent-lan-windows/src-tauri` | 0 | 0 |
-| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.16.3 | `apps/superagent-tray/src-tauri` | 0 | 0 |
+| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.27.1 | `apps/superagent-tray/src-tauri` | 0 | 0 |
 | `Super Agent R - AI Autonomous your working.` | browser-extension | 2.1.0 | `chrome-extension` | 0 | 0 |
 | `SuperAgent Delegate` | browser-extension | 1.10.2 | `chrome-extension-delegate` | 0 | 0 |
 | `superagent-mcp-client` | python | 0.1.0 | `integrations/python-mcp-client` | 0 | 0 |
@@ -197,10 +197,10 @@ Code mass is measured by footprint, not by intent: a large number is a hint that
 
 | Directory | Files | Code Files | Size (MB) | Code Files per 100 Files |
 |:---|:---|:---|:---|:---|
-| `tests/` | 1263 | 1253 | 9.65 | 99 |
+| `tests/` | 1328 | 1300 | 12.41 | 98 |
 | `integrations/` | 1672 | 1173 | 39.65 | 70 |
-| `src/` | 1071 | 1055 | 13.17 | 99 |
-| `scripts/` | 175 | 159 | 0.89 | 91 |
+| `src/` | 1117 | 1101 | 13.64 | 99 |
+| `scripts/` | 179 | 162 | 0.96 | 91 |
 | `apps/` | 325 | 106 | 174.55 | 33 |
 | `chrome-extension/` | 30 | 22 | 0.47 | 73 |
 | `scratch/` | 130 | 14 | 12.23 | 11 |
@@ -212,7 +212,7 @@ Code mass is measured by footprint, not by intent: a large number is a hint that
 | `models/` | 60 | 1 | 1110.89 | 2 |
 | `tools/` | 1 | 1 | 0.01 | 100 |
 | `assets/` | 1 | 0 | 0.15 | 0 |
-| `docs/` | 426 | 0 | 4.21 | 0 |
+| `docs/` | 426 | 0 | 4.23 | 0 |
 | `patches/` | 3 | 0 | 0.00 | 0 |
 
 <!-- MODULE_GRAPH_END -->

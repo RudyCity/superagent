@@ -1,6 +1,9 @@
 import { streamText, generateText, type CoreMessage } from "ai";
 import { contentToString } from "../conversation.js";
 import { HistoryCompactor } from "./HistoryCompactor.js";
+import { readCachedPromptTokens, resolveCachedPromptTokens } from "./promptCacheUsage.js";
+import { buildTimeContextForStep, countUserTurns, isTimeContextEnabled } from "../context/timeContext.js";
+import { getSettings } from "../config.js";
 import type { Agent } from "../agent.js";
 import { GENERAL_ASSISTANT_IDENTITY, resolveAssistantIdentity } from "../assistantIdentity.js";
 
@@ -56,6 +59,8 @@ export class FastPath {
     userInput: string | import("../conversation.js").MessageContent
   ): Promise<void> {
     (agent as any).isRunning = true;
+    // The fast path is exactly one model call: one step for the turn.
+    agent.stepCount = 1;
     agent.lastTaskOutcome = null;
     let taskOutcome: "task_completed" | "task_incomplete" | "task_failed" | "task_aborted" = "task_failed";
     (agent as any).abortController = new AbortController();
@@ -144,10 +149,17 @@ export class FastPath {
           } catch {}
           const engineOrPreset = (agent as any).activeEngine || (agent as any).currentPreset || (agent as any).config?.activePresetId?.single || "";
           const conversationalIdentity = (agent as any).customSystemPrompt ? baseSystemPrompt : resolveAssistantIdentity(engineOrPreset);
+          const timeContextText = isTimeContextEnabled(getSettings())
+            ? buildTimeContextForStep(agent, {
+                turn: countUserTurns(agent.conversation.getMessages()),
+                step: agent.stepCount,
+                browserTimeZone: agent.browserTimeZone,
+              })
+            : "";
           const convSystemPrompt = `${conversationalIdentity}
 
 ${workspaceContext}
-
+${timeContextText ? `\n${timeContextText}` : ""}
 CLASSIFICATION: Conversational message. Respond naturally and concisely. No tools needed.`;
 
           const startTime = Date.now();
@@ -305,6 +317,7 @@ CLASSIFICATION: Conversational message. Respond naturally and concisely. No tool
                   type: "token_usage",
                   promptTokens: usage.promptTokens || 0,
                   completionTokens: usage.completionTokens || 0,
+                  cachedPromptTokens: await resolveCachedPromptTokens(result.providerMetadata),
                   durationMs,
                 });
                 try {
@@ -356,6 +369,7 @@ CLASSIFICATION: Conversational message. Respond naturally and concisely. No tool
                 type: "token_usage",
                 promptTokens: usage.promptTokens || 0,
                 completionTokens: usage.completionTokens || 0,
+                cachedPromptTokens: readCachedPromptTokens(result.providerMetadata),
                 durationMs,
               });
               try {

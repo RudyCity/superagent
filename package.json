@@ -1,6 +1,6 @@
 {
   "name": "superagent",
-  "version": "1.23.0",
+  "version": "1.28.8",
   "description": "Terminal-native general-purpose AI assistant for research, writing, productivity, automation and software development",
   "type": "module",
   "bin": {
@@ -11,12 +11,14 @@
     "prebuild": "bun -e \"const p=require('./package.json');console.log('Building '+p.name+'@'+p.version+' with Bun '+Bun.version)\"",
     "build": "bun --bun x tsc",
     "sync-mcp": "bun scripts/syncMcpSchemas.ts",
-    "postbuild": "bun scripts/prune-orphan-dist.ts && bun scripts/syncMcpSchemas.ts && bun scripts/build-mcp-named-launchers.ts && bun scripts/write-core-build-manifest.ts && bun scripts/install-superagent-tray.ts --auto",
+    "postbuild": "bun scripts/prune-orphan-dist.ts && bun scripts/syncMcpSchemas.ts && bun scripts/build-mcp-named-launchers.ts && bun scripts/write-core-build-manifest.ts && bun scripts/install-superagent-tray.ts --auto && bun scripts/prune-tray-releases.ts --apply --keep 2",
     "start": "bun dist/cli.js",
+    "tray:prune": "bun scripts/prune-tray-releases.ts",
     "cli:input:doctor": "bun scripts/cli-input-doctor.ts",
     "audit:effect-guards": "bun scripts/audit-effect-guards.ts",
     "advisor:replay": "bun scripts/advisor-replay.ts",
     "test": "bun --bun x vitest run",
+    "test:changed": "bun --bun x vitest run --changed",
     "test:guards": "bun --bun x vitest run tests/scriptsImportParity.test.ts tests/releaseManifestParity.test.ts",
     "test:unit": "bun --bun x vitest run --maxWorkers=4 --exclude \"**/*integration*\" --exclude \"**/*Integration*\" --exclude \"**/*e2e*\" --exclude \"**/*E2E*\"",
     "test:integration": "bun --bun x vitest run tests/*integration*.test.ts tests/*Integration*.test.ts",

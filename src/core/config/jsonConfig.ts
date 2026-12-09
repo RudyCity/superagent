@@ -766,6 +766,7 @@ export function getSettings(): SystemSettings {
       contextWindowLimit: s.contextWindowLimit ?? 0,
       contextWorkingLimit: s.contextWorkingLimit ?? 0,
       promptContextBudget: s.promptContextBudget ?? 8000,
+      timeContextEnabled: s.timeContextEnabled ?? true,
       maxIterations: s.maxIterations ?? 0,
       simpleTaskFileThreshold: s.simpleTaskFileThreshold ?? 3,
       simpleTaskKeywords: s.simpleTaskKeywords ?? ['lanjut', 'coba', 'go ahead', 'proceed', 'try', 'run', 'execute', 'ok', 'yes', 'y'],

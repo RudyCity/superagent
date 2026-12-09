@@ -1,6 +1,7 @@
 import { MOTION_MCP_TOOL_NAMES } from "./tools/motionMcpTools.js";
 import { PDF_MCP_TOOL_NAMES } from "./tools/pdfMcpTools.js";
 import { MEDIA_MCP_TOOL_NAMES } from "./tools/mediaMcpTools.js";
+import { VISION_MCP_TOOL_NAMES } from "./tools/visionMcpTools.js";
 
 export const PROJECT_REGISTRY_TOOL_NAMES = new Set([
   "superagent_list_projects", "superagent_get_project", "superagent_discover_projects",
@@ -28,4 +29,5 @@ export const WORKSPACE_SCOPED_MCP_TOOLS = new Set([
   ...MOTION_MCP_TOOL_NAMES,
   ...PDF_MCP_TOOL_NAMES,
   ...MEDIA_MCP_TOOL_NAMES,
+  ...VISION_MCP_TOOL_NAMES,
 ]);

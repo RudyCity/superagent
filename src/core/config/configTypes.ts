@@ -42,6 +42,11 @@ export interface SystemSettings {
   contextWorkingLimit: number;
   /** Estimated token budget reserved for optional skills, memories, and runtime context. */
   promptContextBudget?: number;
+  /**
+   * Inject the per-step `time-context` block (default: true). Disabling it saves
+   * tokens per step but leaves the model without an authoritative clock.
+   */
+  timeContextEnabled?: boolean;
   maxIterations: number;
   simpleTaskFileThreshold?: number;
   simpleTaskKeywords?: string[];

@@ -14,7 +14,7 @@ let _toolsModule: { getToolByName: (name: string) => any; canonicalizeToolName?:
 let _stateModule: { appendMasterLog: (msg: string) => void; appendToolsErrorLog: (...args: any[]) => void } | null = null;
 
 async function getToolsModule() {
-  if (!_toolsModule) _toolsModule = await import("./tools.js");
+  if (!_toolsModule) _toolsModule = await import("./tools/index.js");
   return _toolsModule;
 }
 async function getStateModule() {

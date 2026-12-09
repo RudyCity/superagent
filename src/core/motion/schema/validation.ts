@@ -214,7 +214,7 @@ export function validateMotionProject(raw: unknown): asserts raw is MotionProjec
   if (!record(c)) {
     errors.push("composition is required");
   } else {
-    allowedKeys(c, ["width", "height", "fps", "durationFrames", "background", "layers", "tracks", "interactionGraph", "audio", "audioTracks", "effectStack", "stackBase"], "composition", errors);
+    allowedKeys(c, ["width", "height", "fps", "durationFrames", "background", "layers", "tracks", "trackedLayers", "interactionGraph", "audio", "audioTracks", "effectStack", "stackBase"], "composition", errors);
     if (c.effectStack !== undefined || c.stackBase !== undefined) {
       if (!Array.isArray(c.effectStack) || !record(c.stackBase)) {
         errors.push("effectStack and stackBase must both be present");
@@ -267,6 +267,18 @@ export function validateMotionProject(raw: unknown): asserts raw is MotionProjec
     }
     if (c.tracks !== undefined) {
       errors.push(...validateMotionMultiTracks(c.tracks, Number(c.durationFrames) || 216000));
+    }
+    if (c.trackedLayers !== undefined) {
+      if (!Array.isArray(c.trackedLayers) || c.trackedLayers.length > 200) {
+        errors.push("trackedLayers must be an array of up to 200 layer ids");
+      } else {
+        const tracked = new Set<string>();
+        c.trackedLayers.forEach((value: unknown, index: number) => {
+          if (typeof value !== "string" || !id.test(value) || tracked.has(value)) {
+            errors.push("trackedLayers[" + index + "]: invalid or duplicate layer id");
+          } else tracked.add(value);
+        });
+      }
     }
     if (!record(c.fps) || !integer(c.fps.numerator, 1, 240000) || !integer(c.fps.denominator, 1, 1001) ||
       Number(c.fps.numerator) / Number(c.fps.denominator) > 240 || Number(c.fps.numerator) / Number(c.fps.denominator) < 1) {

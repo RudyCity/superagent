@@ -53,6 +53,13 @@ export const READ_ONLY_GATEWAY_RULES = `- RESPONSE: Match the active renderer (C
 export const VISION_MODEL_OFFER_RULE = `- VISION_MODEL_OFFER: When control_chrome_vision 'ui-detr' is unavailable or its model/weights are missing (status/setup reports not ready, or perceive_page returns VISION_MODEL_OFFER), do NOT silently fail and do NOT download on your own. Offer the user the one-time ~510 MB UI-DETR-1 download (network + disk), explain that the DOM/AX engine already works without it, and wait for explicit approval. On approval run control_chrome_vision command='setup' download=true, or bun scripts/setup-vision-venv.ts --download-model when the Python venv/wheels are missing too; report 'visual fallback unavailable' if the user declines.
 - ENGINE_PER_TASK: Choose the vision engine per task: default 'dom' (milliseconds, no model, fewer tokens); request 'ui-detr' only when the DOM pass yields <2 targets or canvas covers most of the viewport. Never request 'ui-detr' for ordinary DOM pages.`;
 
+/**
+ * Universal short rule: screenshot-to-code is a text bridge for models without
+ * image input, so the reply must be treated as measured evidence, not design
+ * truth. Task-scoped workflow detail lives in VISION_TASK_GUIDANCE.
+ */
+export const VISION_TO_CODE_RULE = `- VISION_TO_CODE: For screenshot/mockup -> code when you cannot read pixels, call vision_to_code(imagePath[, outputPath]) once; its brief/tokens/audit are measured evidence, ship theme.css with token-class scaffolds, render and compare, and never claim pixel-perfect or retry identical calls in a loop. Task-scoped gates are injected when the request needs them.`;
+
 export const AESTHETIC_AND_GATEWAY_RULES = `${READ_ONLY_GATEWAY_RULES}
 ${MEDIA_WORKFLOW_RULE}
 - DOCUMENT_SCOPE: For PDF/document changes, discover authorized tools, inspect source and verify output; detailed PDF guidance is injected only for relevant tasks.

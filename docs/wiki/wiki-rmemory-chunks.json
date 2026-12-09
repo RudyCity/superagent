@@ -4,133 +4,133 @@
     "document": "00-index.md",
     "section": "Superagent Technical Architecture Wiki",
     "content": "Welcome to the comprehensive technical architecture wiki and developer documentation for **Superagent**.\n\nSuperagent is an interactive, terminal-based AI coding assistant featuring a terminal UI, real-time context token tracking, and a single-agent execution runtime that can spawn ephemeral subagents for atomic work. It bridges local development with desktop clients ([t-line](file:///d:/backup%20from%20pc%20asus/Documents%20Development/t-line)), remote browser automation, and an MCP server with separately authenticated remote Muse WebSocket coordination.\n\n---",
-    "updatedAt": "2026-12-06T01:33:58.440Z"
+    "updatedAt": "2026-12-08T14:36:07.281Z"
   },
   {
     "id": "wiki-dba9f2885e6e28e3",
     "document": "00-index.md",
     "section": "Architecture Quick Map",
     "content": "```mermaid\ngraph TD\n    classDef core fill:#1e293b,stroke:#38bdf8,stroke-width:2px,color:#fff;\n    classDef tools fill:#0f172a,stroke:#818cf8,stroke-width:2px,color:#fff;\n    classDef sub fill:#111827,stroke:#34d399,stroke-width:2px,color:#fff;\n    classDef ext fill:#1f2937,stroke:#fbbf24,stroke-width:2px,color:#fff;\n\n    Client[\"💻 Terminal UI / t-line Client / Chrome Extension\"]:::ext\n\n    subgraph Runtime[\"Single-Agent Runtime\"]\n        AG[\"🤖 Superagent (Agent Loop & Dispatcher)\"]:::core\n        CM[\"🧠 Context Manager & Token Tracker\"]:::core\n        TOOLS[\"🧰 superagentToolset (shell, file, MCP tools)\"]:::tools\n        DB[(\"🗄️ SQLite History & FTS5\")]:::core\n    end\n\n    subgraph Ephemeral[\"Ephemeral Subagents (Spawned On Demand)\"]\n        SUB1[\"🔍 Researcher Agent\"]:::sub\n        SUB2[\"⚡ Coder Agent\"]:::sub\n        SUB3[\"🧪 Tester Agent\"]:::sub\n        SUB4[\"🌐 Chrome Remote Agent\"]:::sub\n    end\n\n    Client --> AG\n    AG --> CM\n    AG --> TOOLS\n    AG --> DB\n    TOOLS --> SUB1\n    TOOLS --> SUB2\n    TOOLS --> SUB3\n    TOOLS --> SUB4\n```\n\n---",
-    "updatedAt": "2026-12-06T01:33:58.440Z"
+    "updatedAt": "2026-12-08T14:36:07.281Z"
   },
   {
     "id": "wiki-de32c8d0e04bf34a",
     "document": "00-index.md",
     "section": "Wiki Chapters",
     "content": "| Chapter | File | Core Content |\n|---|---|---|\n| **00** | [00-index.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/00-index.md) | Table of contents, tech stack badges, system map, and key principles |\n| **01** | [01-architecture-overview.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/01-architecture-overview.md) | Single-agent runtime (+ ephemeral subagents), C4 context & container diagrams, execution loop, client bridge modes |\n| **02** | [02-domain-models-and-data.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/02-domain-models-and-data.md) | SQLite schema (`history.db`), `model-config.json` schema, context & token tracking models, state machines |\n| **03** | [03-api-and-contracts.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/03-api-and-contracts.md) | CLI commands, MCP tool schemas and permissions, independent multi-project routing (see [operations guide](../mcp/independent-projects.md)), Muse chat envelope contract, Team Coordination Layer MCP tools and T-Line team read model, Chrome WebSocket bridge, desktop bridge |\n| **04** | [04-features-and-workflows.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/04-features-and-workflows.md) | Single-agent execution and subagent delegation, context compaction, browser automation, Muse MCP readiness and two-way chat, Team Coordination Layer exposure |\n| **05** | [05-infrastructure-and-devops.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/05-infrastructure-and-devops.md) | Node/Bun runtime, TypeScript build pipeline, ~/.superagent-r/ storage layout, logging, error handling |\n| **06** | [06-developer-onboarding.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/06-developer-onboarding.md) | Setup instructions, development commands, testing guidelines, prompt authoring rules (Concepts A, B, C) |\n| **07** | [07-adrs-and-decisions.md](file:///d:/backup%20from%20pc%20asus/Documents%20Development/superagent/docs/wiki/07-adrs-and-decisions.md) | Architecture Decision Records (ADRs), including the superseded 3-tier isolation design, SQLite transcripts, JSON config, WebSockets, and the Team Coordination Layer (ADR-008) |\n| **08** | [08-skills-catalog.md](08-skills-catalog.md) | Generated skills library catalog: frontmatter contract, capability inventory, module topology reference, and the drift gate that keeps the page honest |\n\n---",
-    "updatedAt": "2026-12-06T01:33:58.440Z"
+    "updatedAt": "2026-12-08T14:36:07.281Z"
   },
   {
     "id": "wiki-2c529952e9e6df2f",
     "document": "00-index.md",
     "section": "Technology Stack",
     "content": "| Layer | Technology | Key Details |\n|---|---|---|\n| **Runtime & Execution** | Node.js (v20+ / v22+) & Bun | High-performance CLI runtime, TypeScript execution with `tsx` |\n| **Terminal UI Framework** | React 18 & Ink | Cyberpunk terminal styling, ANSI styling, interactive widgets |\n| **AI SDK & Model Providers** | Vercel AI SDK (`ai`), `@ai-sdk/*` | Multi-provider support: Anthropic Claude, Google Gemini, OpenAI, OpenRouter, DeepSeek, Ollama, Custom API |\n| **Tokenization & Context** | `tiktoken`, `@anthropic-ai/tokenizer` | Model-specific context window tracking, compaction strategies, semantic analysis |\n| **Storage & Persistence** | SQLite (`better-sqlite3` / raw SQL) | `~/.superagent-r/history.db` single source of truth, FTS5 full-text transcript search |\n| **Configuration** | JSON-only (`model-config.json`) | Zero `process.env` pollution, profile switching, tiered model assignments |\n| **Process & Worktrees** | Execa & Git Worktrees | Explicit worktree operations via the `git_worktree` tool; CLI-Bridge delegate jobs use `<repo>/.worktrees/` |\n| **Remote Browser Bridge** | WebSocket (`ws`) | Port 9223 serverless bridge connecting CLI with Chrome extension |\n| **Testing** | Vitest | Unit, integration, and anti-regression testing suite in `tests/` |\n\n---",
-    "updatedAt": "2026-12-06T01:33:58.440Z"
+    "updatedAt": "2026-12-08T14:36:07.281Z"
   },
   {
     "id": "wiki-8319ffb85c529f5e",
     "document": "00-index.md",
     "section": "Core Design Principles",
     "content": "1. **Single-Agent Runtime with Ephemeral Delegation**: One primary agent owns the session loop, context window, and file edits; ephemeral subagents perform atomic research, coding, review, and testing tasks and report back to it. There is no separate orchestration tier and no per-agent worktree lifecycle.\n2. **Zero `process.env` Dependency**: All configurations, API keys, presets, and model assignments reside exclusively in `~/.superagent-r/model-config.json`.\n3. **SQLite Single Source of Truth**: Chat transcripts, messages, and session metadata are stored and searched in SQLite (`history.db`) with FTS5. The historical `.json` files are 0-byte structural identifiers.\n4. **Dynamic Context Engine**: Active token tracking prevents context window overflows through predictive summarization, pinning preservation, and semantic pruning.\n5. **English-Only Standard**: All user-facing text, UI labels, log entries, comments, documentation, and prompt strings are strictly written in English.",
-    "updatedAt": "2026-12-06T01:33:58.440Z"
+    "updatedAt": "2026-12-08T14:36:07.281Z"
   },
   {
-    "id": "wiki-ca3c5023b3eabd29",
+    "id": "wiki-685ca445196260d2",
     "document": "00-index.md",
-    "section": "🕒 Last Sync Event: 2026-12-06 01:33:58 UTC (Multi-Workspace: superagent, t-line)",
-    "content": "| Modified Source File | Impacted Wiki Section | Change Trigger |\n|:---|:---|:---|\n| `package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |\n| `desktop-tauri/backend/package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |\n| `desktop-tauri/src-tauri/Cargo.toml` | [01-architecture-overview.md](./01-architecture-overview.md) | Module manifest or dependency graph modified |\n<!-- RECENT_SYNC_LOG_END -->",
-    "updatedAt": "2026-12-06T01:33:58.440Z"
+    "section": "🕒 Last Sync Event: 2026-12-08 14:36:06 UTC (Multi-Workspace: superagent, t-line)",
+    "content": "| Modified Source File | Impacted Wiki Section | Change Trigger |\n|:---|:---|:---|\n| `package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |\n| `src/core/agent/AgentEvents.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |\n| `src/core/agent/ContextBuilder.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |\n| `src/core/remoteAgent/batchExecutor.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Muse remote-agent protocol or workflow modified |\n| `frontend/src/services/__tests__/studioAgentSession.test.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |\n| `frontend/src/services/studioAgentSession.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |\n<!-- RECENT_SYNC_LOG_END -->",
+    "updatedAt": "2026-12-08T14:36:07.281Z"
   },
   {
     "id": "wiki-934cfa8c536b5616",
     "document": "01-architecture-overview.md",
     "section": "01. Architecture Overview",
     "content": "Superagent is designed around a single-agent runtime with ephemeral subagent delegation, strict filesystem boundaries, model-agnostic provider abstractions, and an interactive cyberpunk terminal user interface.\n\n---",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-4776f99597463d7f",
     "document": "01-architecture-overview.md",
     "section": "External MCP Python Adapter",
     "content": "The optional Python client under [`integrations/python-mcp-client/`](../../integrations/python-mcp-client/README.md) connects to the already-owned SuperAgent Streamable HTTP MCP endpoint. Its stdio bridge presents live, authorized tools, resources and prompts to compatible host processes without cloning the MCP registry or creating another Core/MCP owner. Remote connections use the existing OAuth PKCE or Bearer policy. This is a client-side packaging boundary, not a new production service.",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-038bc6e2d4571f6b",
     "document": "01-architecture-overview.md",
     "section": "1. Single-Agent Runtime (+ Ephemeral Subagents)",
     "content": "Superagent has exactly one execution mode. A single primary agent owns the session: it plans, edits files, runs verification, and calls tools from `superagentToolset` in `src/core/tools/toolsets.ts`. For atomic work it can spawn short-lived subagents through the tools in `src/core/tools/subagentTools.ts`.\n\n```\nSuperagent  (Primary Agent: session loop, planning, implementation, verification)\n  └── Subagent  (Ephemeral worker: researcher, coder, reviewer, software-tester, security-engineer, chrome-agent)\n```",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-12aa37b815bb19ea",
     "document": "01-architecture-overview.md",
     "section": "Responsibilities and Toolset Mapping",
     "content": "| Agent | Primary Role | Isolation Scope | Toolset (`src/core/tools/toolsets.ts`) |\n|---|---|---|---|\n| **Superagent (primary)** | Session loop, file edits, command execution, verification, browser automation, and subagent dispatching. | Session working directory | `superagentToolset`: shell, file read/write/patch, search, `git_worktree`, `list_tools`/`describe_tool`, MCP/browser tools, and `define_subagent` / `invoke_subagent` / `send_message` / `manage_subagents` |\n| **Subagent** | Ephemeral, specialized atomic tasks (researching the codebase, writing targeted patches, code review, test verification, security review, browser automation). | Session working directory (ephemeral; no git worktree is provisioned) | Role-scoped toolsets from `subagentToolsets`, keyed by subagent type (`researcher`, `coder`, `reviewer`, `software-tester`, `security-engineer`, `chrome-agent`) |\n\nThe retired 3-tier hierarchy (Master Agent → Superagent → Subagent) and its per-Superagent worktree lifecycle are recorded in [the 2026-11-30 retirement record](../archive/2026-11-30-multi-3tier-retirement.md) and ADR-007.\n\n---",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-6560224e2d9beb38",
     "document": "01-architecture-overview.md",
     "section": "C4 Level 1: System Context Diagram",
     "content": "```mermaid\ngraph TD\n    classDef actor fill:#1e293b,stroke:#38bdf8,stroke-width:2px,color:#fff;\n    classDef system fill:#0f172a,stroke:#818cf8,stroke-width:2px,color:#fff;\n    classDef external fill:#1f2937,stroke:#fbbf24,stroke-width:2px,color:#fff;\n    classDef db fill:#111827,stroke:#34d399,stroke-width:2px,color:#fff;\n\n    Developer[\"👨‍💻 Developer / User\"]:::actor\n    Desktop[\"🖥️ Desktop Client (t-line)\"]:::actor\n    Browser[\"🌐 Web Browser (Chrome Profile)\"]:::actor\n\n    subgraph SuperagentEngine[\"Superagent Core Engine\"]\n        CLI[\"📟 Terminal CLI & Ink React UI\"]:::system\n        Agent[\"🤖 Superagent Agent Loop\"]:::system\n        ContextEngine[\"🧠 Context Manager & Token Tracker\"]:::system\n        Subagents[\"⚡ Ephemeral Subagents\"]:::system\n    end\n\n    subgraph StorageLayer[\"Persistence & Workspaces\"]\n        SQLiteDB[(\"🗄️ SQLite Database (~/.superagent-r/history.db)\")]:::db\n        JSONConfig[\"⚙️ Model & Provider Config (~/.superagent-r/model-config.json)\"]:::db\n    end\n\n    subgraph Providers[\"External AI Models & Bridges\"]\n        AIProviders[\"☁️ AI Providers (Anthropic / OpenAI / Gemini / Ollama / DeepSeek)\"]:::external\n        DelegateBridge[\"🔌 Authenticated Chrome Delegate (Port 17341)\"]:::external\n    end\n\n    Developer -->|Interactive CLI Commands| CLI\n    Desktop -->|HTTP / WebSocket Client Mode| CLI\n    CLI --> Agent\n    Agent --> ContextEngine\n    Agent --> Subagents\n    Agent --> SQLiteDB\n    Agent --> JSONConfig\n    Agent --> AIProviders\n    Agent --> DelegateBridge\n    DelegateBridge --> Browser\n```",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-e5c36554a5efaad6",
     "document": "01-architecture-overview.md",
     "section": "C4 Level 2: Container & Subsystem Architecture",
     "content": "```mermaid\ngraph TB\n    classDef core fill:#1e293b,stroke:#38bdf8,stroke-width:2px,color:#fff;\n    classDef tool fill:#0f172a,stroke:#818cf8,stroke-width:2px,color:#fff;\n    classDef store fill:#111827,stroke:#34d399,stroke-width:2px,color:#fff;\n\n    subgraph CoreEngine[\"src/core/\"]\n        AgentLoop[\"agent.ts<br/>(Loop & Dispatcher)\"]:::core\n        ContextMgr[\"context/ContextManager.ts<br/>(Compaction & Token State)\"]:::core\n        TokenTracker[\"context/TokenTracker.ts<br/>(tiktoken Model Counters)\"]:::core\n        Prompts[\"prompts.ts<br/>(System Prompt Assembly)\"]:::core\n    end\n\n    subgraph ToolEcosystem[\"src/core/tools/\"]\n        SubTools[\"subagentTools.ts<br/>(define/invoke/message/manage)\"]:::tool\n        FileTools[\"fileReadTools.ts & fileEditTools.ts<br/>(read, write, patch)\"]:::tool\n        ChromeBridge[\"browserTransport/router.ts<br/>(Managed + Delegate CDP)\"]:::tool\n        Toolsets[\"toolsets.ts<br/>(Agent & Subagent Toolsets)\"]:::tool\n    end\n\n    subgraph StorageSubsystem[\"src/core/storage/ & config/\"]\n        HistoryDB[\"historyDb.ts<br/>(SQLite FTS5 Transcripts)\"]:::store\n        JsonConfig[\"config/jsonConfig.ts & providers.ts<br/>(Zero env config)\"]:::store\n    end\n\n    AgentLoop --> ContextMgr\n    ContextMgr --> TokenTracker\n    AgentLoop --> Toolsets\n    Toolsets --> SubTools\n    Toolsets --> FileTools\n    Toolsets --> ChromeBridge\n    AgentLoop --> Prompts\n    AgentLoop --> HistoryDB\n    AgentLoop --> JsonConfig\n```\n\n---",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-b94d07b3f7ae9853",
     "document": "01-architecture-overview.md",
     "section": "3. Core Execution Lifecycle",
     "content": "1. **Initialization & Configuration Loading**:\n   - `src/cli.tsx` bootstraps the application and reads configuration directly from `~/.superagent-r/model-config.json` through the typed helpers in `src/core/config/providers.ts` and `src/core/config/jsonConfig.ts`.\n   - SQLite connection to `~/.superagent-r/history.db` initializes tables (`sessions`, `messages`, `messages_fts`, `artifacts`).\n2. **Context Engine Initialization**:\n   - `ContextManager` binds with the chosen model tokenizer (`tiktoken` for OpenAI/Gemini/Anthropic equivalents).\n   - The system prompt is assembled from `src/core/prompts.ts` with dynamic project context and tool-discovery guidance.\n3. **Execution Loop (`src/core/agent.ts`)**:\n   - The user query is recorded to SQLite history.\n   - The agent constructs the request, streams LLM output, and evaluates tool calls.\n   - For atomic work it calls `invoke_subagent`; subagent reports return to the same agent loop as tool results.\n   - File edits, command execution, and verification happen in the session working directory; there is no branch merge or worktree teardown step.\n4. **Context Compaction & Token Maintenance**:\n   - Before each iteration, `ContextManager` checks token consumption against the model limit.\n   - If threshold is exceeded, pluggable compaction strategies (`SummarizationStrategy`, `PinningStrategy`, `PruningStrategy`) condense the transcript without data loss.\n\n---",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-2b0972c6d3781dd9",
     "document": "01-architecture-overview.md",
     "section": "4. Workspace Boundaries",
     "content": "The single agent operates in the session working directory rather than a per-agent git worktree:\n- Reads, writes, and test commands run against the current project; the permission layer enforces the configured workspace boundary.\n- The `git_worktree` tool (`src/core/tools/otherTools.ts`) remains available for explicit isolation work (`list`, `add`, `remove`, `prune`).\n- CLI-Bridge delegate jobs that request `worktree: true` receive isolated worktrees under `<repo>/.worktrees/` (`src/core/tools/cliBridgeWorktreeManager.ts`).\n- No per-Superagent worktree lifecycle, branch merge, or worktree registry is part of the chat runtime.\n\n---",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-ff2819a7819f8bba",
     "document": "01-architecture-overview.md",
     "section": "5. Client Bridge Modes",
     "content": "Superagent supports multiple external integration modes:\n1. **Desktop Client Bridge (`t-line`)**:\n   - Superagent runs in server mode: `superagent --server 3000 --client-mode tline`.\n   - Desktop frontend connects via HTTP/WebSocket protocol, rendering UI with terminal-grade performance.\n2. **SuperAgent Delegate extension (`chrome-extension-delegate/`)**:\n   - Authenticated and explicitly paired ChatGPT Delegate connection on `ws://127.0.0.1:17341`.\n   - Opt-in Delegate-CDP provides scoped existing-profile browser control. The user selects an exact tab and enables the Chrome debugger capability; unsupported actions fail closed.\n   - The older standalone remote extension was retired. Its port 9223 backend remains as legacy compatibility code and is not a fallback or substitute for Delegate-CDP.\n\n---",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-b22102b51953080f",
     "document": "01-architecture-overview.md",
     "section": "6. MCP Server & Remote Muse Tool Modules",
     "content": "The MCP server is registered in `src/core/mcp/superagentMcpServer.ts` and exposed over Streamable HTTP by `src/core/mcp/mcpHttpTransport.ts`. Tool schemas and safe/dangerous classifications are registered together. Disabled tools are filtered from discovery. Exposed tool counts are derived from the catalog and filters rather than a fixed numeric constant.\n\nRemote-agent MCP logic is split by responsibility:\n\n| Module | Responsibility |\n|---|---|\n| `remoteAgentMcpShared.ts` | Shared limits, port validation, error redaction, and result helpers. |\n| `remoteAgentTunnelMcpTools.ts` | Start and restart the verified Muse WebSocket watcher/tunnel. |\n| `remoteAgentTelegramMcpTools.ts` | One-way Telegram group delivery, reporting Telegram acceptance only. |\n| `remoteAgentChatMcpTools.ts` | Readiness status and correlated two-way direct chat. |\n| `remoteAgentMcpTools.ts` | Compatibility exports and dispatcher aggregation. |\n\nThe transports remain intentionally separate: the client calls Superagent's MCP HTTP endpoint, while direct Muse conversation uses the independently authenticated Muse WebSocket session. `superagent_muse_chat_status` is safe/read-only; message delivery and tunnel lifecycle tools are dangerous/opt-in. The direct-chat handler returns only after a chat reply's `reply_to` matches the originating request ID.\n\n---\n\n<!-- MODULE_GRAPH_START -->",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-36c340779f74900f",
     "document": "01-architecture-overview.md",
     "section": "Module Topology",
     "content": "Auto-generated from build manifests — **do not edit by hand**. Regenerate with `node .agents/skills/codebase-wiki-generator/scripts/extract-module-graph.cjs --update-wiki`.\n\nDiscovered **7 module(s)** across 4 stack(s) and **0 internal dependency edge(s)** at scan depth 3. Arrows point from a dependent module to the module it consumes.",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-6d75adcc11cc6a09",
     "document": "01-architecture-overview.md",
     "section": "Module Inventory",
-    "content": "| Module | Stack | Version | Path | Runtime Deps | Dev Deps |\n|:---|:---|:---|:---|:---|:---|\n| `superagent (root)` | node | 1.16.5 | `.` | 0 | 0 |\n| `superagent-lan-windows` | rust | 0.2.2 | `apps/superagent-lan-windows/src-tauri` | 0 | 0 |\n| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.16.3 | `apps/superagent-tray/src-tauri` | 0 | 0 |\n| `Super Agent R - AI Autonomous your working.` | browser-extension | 2.1.0 | `chrome-extension` | 0 | 0 |\n| `SuperAgent Delegate` | browser-extension | 1.10.2 | `chrome-extension-delegate` | 0 | 0 |\n| `superagent-mcp-client` | python | 0.1.0 | `integrations/python-mcp-client` | 0 | 0 |\n| `wp-hook` | node | 1.0.0 | `plugins/wp` | 0 | 0 |",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "content": "| Module | Stack | Version | Path | Runtime Deps | Dev Deps |\n|:---|:---|:---|:---|:---|:---|\n| `superagent (root)` | node | 1.28.6 | `.` | 0 | 0 |\n| `superagent-lan-windows` | rust | 0.2.2 | `apps/superagent-lan-windows/src-tauri` | 0 | 0 |\n| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.27.1 | `apps/superagent-tray/src-tauri` | 0 | 0 |\n| `Super Agent R - AI Autonomous your working.` | browser-extension | 2.1.0 | `chrome-extension` | 0 | 0 |\n| `SuperAgent Delegate` | browser-extension | 1.10.2 | `chrome-extension-delegate` | 0 | 0 |\n| `superagent-mcp-client` | python | 0.1.0 | `integrations/python-mcp-client` | 0 | 0 |\n| `wp-hook` | node | 1.0.0 | `plugins/wp` | 0 | 0 |",
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-10906d93be7e181c",
     "document": "01-architecture-overview.md",
     "section": "Top-Level Directory Code Mass",
-    "content": "Code mass is measured by footprint, not by intent: a large number is a hint that the area deserves deeper wiki coverage, not proof that it is architecturally important.\n\n| Directory | Files | Code Files | Size (MB) | Code Files per 100 Files |\n|:---|:---|:---|:---|:---|\n| `tests/` | 1263 | 1253 | 9.65 | 99 |\n| `integrations/` | 1672 | 1173 | 39.65 | 70 |\n| `src/` | 1071 | 1055 | 13.17 | 99 |\n| `scripts/` | 175 | 159 | 0.89 | 91 |\n| `apps/` | 325 | 106 | 174.55 | 33 |\n| `chrome-extension/` | 30 | 22 | 0.47 | 73 |\n| `scratch/` | 130 | 14 | 12.23 | 11 |\n| `native/` | 21 | 11 | 0.57 | 52 |\n| `chrome-extension-delegate/` | 10 | 6 | 0.16 | 60 |\n| `bridge/` | 5 | 3 | 0.01 | 60 |\n| `muse-bridge-kit/` | 8 | 2 | 0.03 | 25 |\n| `plugins/` | 13 | 2 | 0.02 | 15 |\n| `models/` | 60 | 1 | 1110.89 | 2 |\n| `tools/` | 1 | 1 | 0.01 | 100 |\n| `assets/` | 1 | 0 | 0.15 | 0 |\n| `docs/` | 426 | 0 | 4.21 | 0 |\n| `patches/` | 3 | 0 | 0.00 | 0 |\n\n<!-- MODULE_GRAPH_END -->",
-    "updatedAt": "2026-12-06T01:33:58.429Z"
+    "content": "Code mass is measured by footprint, not by intent: a large number is a hint that the area deserves deeper wiki coverage, not proof that it is architecturally important.\n\n| Directory | Files | Code Files | Size (MB) | Code Files per 100 Files |\n|:---|:---|:---|:---|:---|\n| `tests/` | 1328 | 1300 | 12.41 | 98 |\n| `integrations/` | 1672 | 1173 | 39.65 | 70 |\n| `src/` | 1117 | 1101 | 13.64 | 99 |\n| `scripts/` | 179 | 162 | 0.96 | 91 |\n| `apps/` | 325 | 106 | 174.55 | 33 |\n| `chrome-extension/` | 30 | 22 | 0.47 | 73 |\n| `scratch/` | 130 | 14 | 12.23 | 11 |\n| `native/` | 21 | 11 | 0.57 | 52 |\n| `chrome-extension-delegate/` | 10 | 6 | 0.16 | 60 |\n| `bridge/` | 5 | 3 | 0.01 | 60 |\n| `muse-bridge-kit/` | 8 | 2 | 0.03 | 25 |\n| `plugins/` | 13 | 2 | 0.02 | 15 |\n| `models/` | 60 | 1 | 1110.89 | 2 |\n| `tools/` | 1 | 1 | 0.01 | 100 |\n| `assets/` | 1 | 0 | 0.15 | 0 |\n| `docs/` | 426 | 0 | 4.23 | 0 |\n| `patches/` | 3 | 0 | 0.00 | 0 |\n\n<!-- MODULE_GRAPH_END -->",
+    "updatedAt": "2026-12-08T14:36:07.250Z"
   },
   {
     "id": "wiki-0bbc4e8fc5d8e410",
@@ -193,189 +193,189 @@
     "document": "03-api-and-contracts.md",
     "section": "03. API & External Contracts",
     "content": "This document catalogs all user interfaces, CLI commands, tool interfaces, WebSocket bridge contracts, and external client integrations.\n\n---",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-dec14fba4dff5dad",
     "document": "03-api-and-contracts.md",
     "section": "Desktop Live Tray management (1.14.99)",
     "content": "Desktop Live is a session-management console in SuperAgent Tray for native OS windows, managed Chrome CDP tabs, and CDP Delegate tabs. Each entry has a verified exact handle and a scoped stop/takeover action that never closes the host application or browser tab. Authenticated agents use the owner-token-bound `superagent_desktop_ui` `live_inventory` and `live_stop` commands.\n\nNative Tray uses allowlisted IPC to a Core local Bearer endpoint that rejects forwarded connections. The **separately enabled remote Tray management-only gateway** binds loopback on a dedicated origin and requires a separate hashed scrypt password, short-lived Secure/HttpOnly cookie and CSRF for mutations. It provides only inventory/stop/logout; **no** screenshot, frame, live video, VNC, input, Chrome debugger, native Tauri IPC, or Core bearer travels through the gateway. Password rotation closes the gateway and revokes existing sessions. Named mode uses an operator-controlled hostname; Quick mode launches a separate, explicitly approved cloudflared child and presents its temporary `*.trycloudflare.com` URL. Neither mode touches MCP ingress or exposes screen frames. External reachability is independently verified before deployment claims.\n\nSee [Desktop Live security contract](../guides/desktop-live-private-viewer-ui.md).",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-9bd1791ef205fe23",
     "document": "03-api-and-contracts.md",
     "section": "Python MCP Client (external integration)",
     "content": "An installable Python 3.11+ client and local stdio bridge lives at [`integrations/python-mcp-client/`](../../integrations/python-mcp-client/README.md). It consumes an existing SuperAgent Streamable HTTP `/mcp` endpoint and exposes dynamically authorized tools, resources, and prompts through stdio for compatible host applications. OAuth PKCE and static Bearer credentials are supported; the bridge does not own or restart Core/MCP services. The endpoint URL, authorization scope and optional Bearer token are supplied by the client environment, separate from SuperAgent model configuration.\n\nBoth `superagent mcp tunnel start` and `/mcp tunnel start`, plus their `tunnel status` views, display the Python MCP package GitHub source URL and one-shot Git installation command separately from the live MCP endpoint URL, PowerShell OAuth login and stdio bridge instructions. The GitHub installation URL resolves the canonical `main` branch package in `integrations/python-mcp-client/` via a Git subdirectory selector, while the separate login command resolves the local packaged client when the SuperAgent checkout includes it. A private OpenAI tunnel ID is never treated as an HTTPS MCP endpoint; fallback URLs are loopback-only. Bootstrap and Bearer secrets are not embedded in the generated one-shot command.",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-132278c37f9dd37c",
     "document": "03-api-and-contracts.md",
     "section": "MCP OAuth Access Setup",
     "content": "`GET /oauth/authorize` renders the owner-consent page, and the form it posts carries `setup=1`. A valid one-time bootstrap code therefore moves the flow to `POST /oauth/authorize/setup` instead of redirecting immediately: that step grants project capabilities to the OAuth principal (`oauth:<client_id>`, resolved from the pending authorization request, never from a form field) through the existing project-access broker, and can queue pending active-rule requests for the selected project roots. It cannot write the native registry — `desktop-access-registry.json` stays native-Tray-only and still requires its attended dialog — so queued roots wait for one operator approval. Finishing the step approves the authorization, consumes the bootstrap code, and redirects to the client with `code` and `state`; denying it grants nothing. Omitting `setup` keeps the immediate redirect for other OAuth clients.",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-8b4e7d461655573c",
     "document": "03-api-and-contracts.md",
     "section": "Launch in Server Bridge Mode for Desktop Client (t-line)",
     "content": "superagent --server 3000 --client-mode tline\n```\n\n| Flag | Type | Description | Default |\n|---|---|---|---|\n| `--server [port]` | number | Starts Superagent as an IPC/WebSocket server | `3000` |\n| `--client-mode [mode]` | string | External client adapter (`tline` \\| `chrome-extension`) | none |\n| `--version` / `-v` | boolean | Displays current version | - |\n| `--help` / `-h` | boolean | Displays command-line help | - |\n\n`--multi` and the `SUPERAGENT_MULTI` environment variable no longer exist. Single-agent execution is the only mode, so there is no launch switch for it; the preset CLI still accepts `--single` to target the single-agent preset (`superagent preset use <name> --single`, `superagent preset show <name> --single`).\n\n---",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-7804f96d4f871e73",
     "document": "03-api-and-contracts.md",
     "section": "2. Interactive Slash Commands",
     "content": "Superagent features built-in terminal wizard commands:\n\n| Slash Command | Handler | Description |\n|---|---|---|\n| `/login` | `src/core/config/providers.ts` | Multi-provider credential wizard (add/switch Anthropic, Google, OpenAI, OpenRouter, Ollama) |\n| `/model` | `src/core/config/providers.ts` | Configure presets, the primary-agent model, and subagent model assignments |\n| `/settings` | `src/core/config/jsonConfig.ts` | Adjust concurrency, streaming, max iterations, and token thresholds |\n| `/setting-fastpath-rules <0-300>` | `src/core/commands/guidelinesSettingsCommand.ts` | Cap the condensed `.agents/AGENTS.md` digest injected on the conversational fast path (`0` disables it; the full loop always injects the complete rules) |\n| `/clear` | `src/cli.tsx` | Reset session context window while preserving SQLite history |\n| `/compact` | `src/core/context/ContextManager.ts` | Manually trigger LLM-driven context summarization and pruning |\n| `/context` | `src/core/commands/contextCommand.ts` | Show window, working set, compaction trigger, token calibration and the last compaction's chunk/total latency |\n| `/setting-context-working <tokens>` | `src/core/commands/settingsCommand.ts` | Set the compaction working set (`0` = auto: 80% below 500k windows, 300k above) |\n| `/history` | `src/core/storage/historyDb.ts` | Search previous conversation transcripts using SQLite FTS5 |\n| `/terminal [preset]` | `src/core/tools/systemTools.ts` | Run or initialize terminal automation presets |\n| `/yolo [on\\|off\\|status]` | `src/core/commands/coreCommands.ts` | Toggle scoped YOLO mode (auto-approve actions within project & 1 parent level above) |\n\n**Project context inputs.** The full loop and the conversational fast path both read `.agents/AGENTS.md`; `design.md`/`DESIGN.md` (120-line cap) and `soul.md`/`SOUL.md` (80-line cap) are injected as `PROJECT DESIGN SYSTEM` / `AGENT PERSONA` when present, labelled by relative path, including per-app files under `apps/`, `packages/`, `services/`, `libs/` and `products/`. Editing any of them invalidates `~/.superagent-r/workspace-caches`. The fast path logs one `FastPath context:` line per turn (`chars`, `sections`, `rules budget`, injected markers) so the default digest budget can be calibrated from real sessions.\n\n---",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-585d37932ee63bc3",
     "document": "03-api-and-contracts.md",
     "section": "3. Toolset Contracts",
     "content": "Tools are defined in `src/core/tools/` and mapped to the primary agent and subagent roles in `src/core/tools/toolsets.ts`:",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-fd581742d6ec0788",
     "document": "03-api-and-contracts.md",
     "section": "Primary Agent Toolset (`superagentToolset`)",
     "content": "The single execution mode runs the primary agent with `superagentToolset`. Beyond shell, file, search, browser, and MCP tools, it exposes subagent lifecycle tools and explicit worktree operations:\n\n| Tool Name | Parameters | Description |\n|---|---|---|\n| `invoke_subagent` | `{ typeName: string, role: string, prompt: string, wait?: boolean, mode?: 'inline' \\| 'background', timeoutMs?: number, inheritContext?: boolean, fileScope?: string[], toolset?: string, enableWriteTools?: boolean }` | Spawns an ephemeral subagent instance; with `wait: true` or `mode: 'inline'` it returns the subagent's final report. `timeoutMs` is opt-in only: when omitted the worker runs until it reports, with no implicit ceiling. |\n| `define_subagent` | `{ name: string, description: string, systemPrompt: string, toolset?: string, baseType?: string, enableWriteTools?: boolean }` | Defines a reusable subagent type with its own prompt and toolset category. |\n| `send_message` | `{ recipientId: string, message: string, wait?: boolean }` | Sends a follow-up instruction to an active subagent and optionally waits for its report. |\n| `manage_subagents` | `{ action: 'list' \\| 'status' \\| 'logs' \\| 'report' \\| 'violations' \\| 'kill' \\| 'kill_all', conversationIds?: string[] }` | Lists subagent types and instances, reads status/logs/reports, or terminates subagents. |\n| `git_worktree` | `{ action: 'list' \\| 'add' \\| 'remove' \\| 'prune', path?: string, branch?: string, force?: boolean }` | Manages explicit Git worktrees for optional isolation; worktrees are no longer provisioned automatically per agent. |",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-243107ce0c21e845",
     "document": "03-api-and-contracts.md",
     "section": "File, Shell & Search Tools",
     "content": "The primary agent and the subagents that are granted write access share the canonical file and shell tool contracts:\n\n| Tool Name | Description |\n|---|---|\n| `read` | Reads text or code file contents, with an optional line range. |\n| `write` / `write_to_file` | Creates or overwrites files in the workspace. |\n| `edit` / `replace_file_content` | Performs surgical single-block replacements. |\n| `multi_replace_file_content` | Applies multiple block replacements in one call. |\n| `apply_patch` | Applies unified diff patches. |\n| `glob` / `grep` | Finds files by pattern and searches file contents. |\n| `run_command` / `bash` | Executes shell commands through `execa` in the session working directory. |",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-9d62a413974e69c1",
     "document": "03-api-and-contracts.md",
     "section": "Subagent Toolsets (`subagentToolsets`)",
     "content": "Subagents receive only the tools scoped to their type:\n\n| Subagent type | Focus |\n|---|---|\n| `researcher` | Read-only codebase exploration and reporting. |\n| `coder` | File writing, patching, and command execution. |\n| `reviewer` | Code review and verification reads. |\n| `software-tester` | Test execution and failure triage. |\n| `security-engineer` | Security-focused review. |\n| `chrome-agent` | Chrome/browser control; browser automation is isolated to this type. |",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-04c82208d54654a8",
     "document": "03-api-and-contracts.md",
     "section": "Progressive Tool Schema Discovery",
     "content": "The primary agent and its subagents use progressive schema exposure. The authorized tool catalog remains complete inside the Agent, but the model initially receives only the canonical `list_tools` and `describe_tool` schemas.\n\n- `list_tools` searches the current Agent's authorized catalog and returns concise names/descriptions. Listing a tool does not expose its argument schema.\n- `describe_tool` returns full schemas only for names in that authorized catalog. Successfully described schemas are added to that Agent's model-visible set on the next model request.\n- Discovered schemas remain available through the recognized continuation of the current task. An independent top-level task, mode switch, changed catalog fingerprint, or Agent disposal clears discovery state.\n- The primary agent uses this behavior. Specialized Subagents retain their existing full, role-specific toolsets.\n- Discovery is not authorization. The model-visible schema list is separate from the full execution catalog, and `ToolExecutor`/permission checks remain the authority for tool execution.\n- Native tool calling and prompt/XML-based tool calling use the same model-visible schema projection. Runtime capability notices are derived from the authorized catalog so undiscovered shell/write/network tools are not incorrectly reported as disabled.\n- `get_tools` and `describe_tools` are compatibility aliases resolved by the runtime. Model calls must use the canonical schema names actually advertised: `list_tools` and `describe_tool`.\n\nProgressive discovery keeps the first request small: only the two discovery schemas are serialized instead of the full tool catalog. Any token figure for the full catalog is a serialized-schema estimate, not provider-billed usage, and runtime eligibility filters can lower the active tool counts. Historical measurements and implementation scope: `docs/plans/2026-10-14-dynamic-tool-discovery-single-multi-plan.md`.\n\n---",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-a0500332b8eb3ed9",
     "document": "03-api-and-contracts.md",
     "section": "4. MCP Independent Multi-Project Routing",
     "content": "The MCP gateway can select registered local projects and standalone SSH projects by stable project ID. Workspace Chains are optional and remain reserved for workflows that coordinate multiple nodes.\n\n- Use project registry tools to list, inspect, register, update, and remove project metadata.\n- Pass projectId to supported workspace-scoped operations to route a single tool call; a per-call target does not change the session default.\n- Access grants are bound to the authenticated MCP identity and separated into read, write, execute, Git, worktree, planning, and chain capabilities. Project registry mutations and grant creation require locally enabled Full YOLO; registration does not imply access.\n- Standalone SSH uses a separate connection per registered project and supports workspace inspection, exec, batched file reads/writes, listing/search, and Git. Unsupported operations fail closed instead of falling back to local files.\n- The SSH project root guards supported file operations but does not sandbox shell commands. Execute capability runs with the SSH account's OS privileges. MCP SSH does not prompt interactively for passwords.\n\nSee [Independent MCP Projects](../mcp/independent-projects.md) for tool examples, access setup, routing rules, and security limitations.\n\n---",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-7bcc798eefa9ecb7",
     "document": "03-api-and-contracts.md",
     "section": "5. Remote Chrome WebSocket Bridge API (Port 9223)",
     "content": "Superagent incorporates a serverless WebSocket server (`src/core/tools/remoteChromeBridge.ts`) listening on `ws://127.0.0.1:9223`. Lightweight Chrome extensions connect to this bridge to execute automated browser tasks.",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-e351f822eab18e8c",
     "document": "03-api-and-contracts.md",
     "section": "Message Envelope Specification",
     "content": "All WebSocket frames follow a JSON-RPC 2.0 styled contract:\n\n```typescript\ninterface ChromeBridgeRequest {\n  id: string;             // Unique message UUID\n  action: ChromeAction;   // Action verb\n  params: Record<string, any>;\n}\n\ninterface ChromeBridgeResponse {\n  id: string;\n  success: boolean;\n  data?: any;\n  error?: string;\n}\n```",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-eaaf03b052b29868",
     "document": "03-api-and-contracts.md",
     "section": "Supported Actions",
     "content": "| Action | Parameters | Response Payload | Description |\n|---|---|---|---|\n| `get_tabs` | `{}` | `{ tabs: Array<{ id: number, url: string, title: string }> }` | Lists all active browser tabs. |\n| `navigate` | `{ tabId: number, url: string }` | `{ status: 'loaded', url: string }` | Navigates a tab to target URL. |\n| `get_dom` | `{ tabId: number, selector?: string }` | `{ html: string, text: string }` | Extracts serialized DOM or text content. |\n| `click` | `{ tabId: number, selector: string }` | `{ clicked: true }` | Dispatches native click event to DOM element. |\n| `type` | `{ tabId: number, selector: string, text: string }` | `{ typed: true }` | Fills input field with text value. |\n| `screenshot` | `{ tabId: number, format?: 'png' \\| 'jpeg' }` | `{ base64Image: string }` | Captures viewport screenshot. |\n| `evaluate_js` | `{ tabId: number, script: string }` | `{ result: any }` | Evaluates arbitrary JavaScript in tab context. |\n\n---",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-d1caee2fe9325d43",
     "document": "03-api-and-contracts.md",
     "section": "5. Desktop Bridge Protocol (`t-line`)",
-    "content": "When Superagent is launched with `--server 3000 --client-mode tline`, it exposes HTTP endpoints and WebSocket streams for the desktop application:\n\n- **`POST /api/chat`**: Dispatches a new user turn to the active session.\n- **`GET /api/stream`**: Server-Sent Events (SSE) or WebSocket streaming LLM token chunks and tool status updates.\n- **`GET /api/history`**: Retrieves session transcripts from SQLite.\n- **`POST /api/models`**: Updates provider configurations and active presets in `model-config.json`.",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "content": "When Superagent is launched with `--server 3000 --client-mode tline`, it exposes HTTP endpoints and WebSocket streams for the desktop application:\n\n- **`POST /api/chat`**: Dispatches a new user turn to the active session. Optional `browserTimeZone` (IANA zone, e.g. `Asia/Jakarta`): the client states the zone its user reads, and the per-step `time-context` block renders \"now\" in that zone with `Browser time zone for this request: <zone>`. The value is validated; an invalid or missing zone is ignored and the block falls back to the Core host zone (line becomes `Time zone in use: <host zone>`).\n- **`POST /api/init`**: Creates or resumes the session. Accepts the same optional `browserTimeZone` and stores it on the session's agent, so a later turn that omits the field (older desktop build, queued retry) still renders \"now\" in the user's zone.\n- **`GET /api/stream`**: Server-Sent Events (SSE) or WebSocket streaming LLM token chunks and tool status updates.\n- **`GET /api/history`**: Retrieves session transcripts from SQLite.\n- **`POST /api/models`**: Updates provider configurations and active presets in `model-config.json`.",
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-a1754a0da8af3ed4",
     "document": "03-api-and-contracts.md",
     "section": "6. MCP HTTP Tools & Muse Direct Chat Contract",
     "content": "Superagent exposes MCP over Streamable HTTP. This endpoint is distinct from the Muse WebSocket tunnel: an MCP client calls a registered Superagent tool, while Superagent uses its active authenticated Muse WebSocket watcher to relay direct chat.",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-3f64676cf2aef73b",
     "document": "03-api-and-contracts.md",
     "section": "Remote-agent tool catalog",
     "content": "| Tool | Classification | Contract |\n|---|---|---|\n| `superagent_muse_chat_status` | Safe, read-only | Optional `port`; returns watcher state, transport type, connection state, `canChat`, and a readiness reason when unavailable. It does not send a message. |\n| `superagent_muse_chat` | Dangerous, opt-in | Required `text` (max 12,000 characters), optional `port`, optional `timeoutMs` (1,000-120,000; default 30,000). Returns only after a correlated Muse reply. |\n| `superagent_telegram_send_to_muse` | Dangerous, opt-in | Required `text`. Reports Telegram acceptance only, not that Muse processed or answered the message. |\n| `superagent_muse_tunnel_start` | Dangerous, opt-in | Optional `port`; starts the verified Muse WebSocket watcher and tunnel without exposing the WebSocket token. |\n| `superagent_muse_tunnel_restart` | Dangerous, opt-in | Optional `port`; restarts only the verified Muse tunnel, never the MCP HTTP server. |\n\nThe MCP tool registry and its permission classifications are the source of truth. Disabled tools are filtered from discovery independently of dangerous-tool opt-in. Tool counts must be derived from the list of tools actually exposed to the selected client, not maintained as numeric constants.",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-185a38b2d2e8e987",
     "document": "03-api-and-contracts.md",
     "section": "Correlated chat envelope",
     "content": "Direct chat uses the existing chat envelope with two correlation fields:\n\n```typescript\ninterface ChatEnvelope {\n  v: 1;\n  kind: \"chat\";\n  id?: string;        // Unique ID for this outgoing or response message\n  reply_to?: string;  // Request ID being answered\n  text: string;\n}\n```\n\nThe request receives a unique ID. Muse must respond with a new unique `id` and `reply_to` equal to the request ID. The watcher resolves only the matching pending request. Timeout, send failure, or WebSocket disconnect returns an error; it must not be reported as a successful conversation. Chat requests are not task execution requests; use the existing task envelope workflow when asking Muse to perform project work.\n\nSee [Muse MCP workflow examples](../mcp/muse-chat-workflows.md) for readiness checks, tunnel management, Telegram delivery, and direct chat examples.\n\n---",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-f6a23801a257da99",
     "document": "03-api-and-contracts.md",
     "section": "7. MCP Session Prompt Contract (Tray)",
     "content": "`GET` / `POST /api/desktop/mcp-agent-prompt` is a loopback-only, Core-authenticated Tray route. It stores one operator prompt per profile in `<config>/mcp-agent-prompt.json` (mode `0600`, 6000-character cap, control characters stripped, newest-first change history of the last 10 saves) and reports which running owners were reloaded.\n\n- The saved text is appended to the canonical initialize instructions by `composeMcpSessionInstructions`, so an MCP client receives it at the start of every session. An explicit `McpServerOptions.instructions` value still replaces the whole string for that call site.\n- `POST` reconfigures each verified reloadable managed owner with its existing tool mode and exposure, which closes its sessions. Busy, non-reloadable or unverifiable owners are returned in `skipped` and are never force-restarted.\n- `POST /api/desktop/mcp-agent-prompt/preview` composes a candidate draft with the canonical protocol and returns `effective` plus lengths; it never persists or reloads anything.\n- `history[]` keeps the full text of the last 10 saved versions, newest first, so the Tray can restore a version into the editor or diff it against the current draft. Restoring only fills the editor; nothing is applied to clients until an explicit save.\n- The Tray labels the version equal to the active prompt as `current` (restore disabled for it), lets the operator diff against either the draft or the active saved prompt, and exports the active prompt plus all retained versions as Markdown.\n- The prompt is guidance only. OAuth scopes, Security Approval grants, project grants and host file rules remain independent authorization gates.\n\n---",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-324227374f2829b2",
     "document": "03-api-and-contracts.md",
     "section": "8. Team Coordination Layer Contracts (MCP + T-Line)",
     "content": "The Team Coordination Layer (TCL) is a durable shared goal plus a claimable task board. Its write path is the agent's `team_*` tools or the MCP tools below; its desktop read path is one T-Line endpoint. `src/core/team/teamStore.ts` stays the single source of truth for claims, leases, dependencies, revisions and event cursors — both exposures are adapters over it and add no new board semantics.",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-246f2de154cfabf3",
     "document": "03-api-and-contracts.md",
     "section": "8.1 MCP team tools",
     "content": "Eight tools live in `src/core/mcp/tools/teamMcpTools.ts` and are classified by `TEAM_MCP_TOOL_CLASSIFICATIONS`, which `mcpToolPolicy` merges into the global MCP classification.\n\n| Tool | Class | Purpose | Key arguments |\n|---|---|---|---|\n| `superagent_team_status` | safe | Read the board: goal, members, task rows, per-status counts, and leases reclaimed by this call. | `teamId?`; `detail` = `summary`, `board` (default) or `full` |\n| `superagent_team_inbox` | safe | Read board events after the caller's stored cursor and advance that cursor. Non-blocking. | `teamId?`; `since?`; `max?` (1–200, default 50); `all?` |\n| `superagent_team_goal_get` | safe | Read the single shared goal: objective, acceptance, non-goals, constraints, revision. | `teamId?` |\n| `superagent_team_task_list` | safe | List task rows with status, assignee, dependencies, file scope, acceptance, evidence, blockers, revision. | `teamId?`; `status?` |\n| `superagent_team_create` | dangerous | Create a team with one goal and an empty board; the caller joins as its lead. | `objective` (required); `acceptance?`; `nonGoals?`; `constraints?` |\n| `superagent_team_task` | dangerous | Board operations: `add`, `add_bulk`, `claim`, `update`, `release`, `remove`, `list`. | `action` (required); `teamId?`; `taskId?`; `title?`; `description?`; `tasks?`; `status?`; `evidence?`; `addEvidence?`; `blockers?`; `addBlockers?`; `dependsOn?`; `fileScope?`; `acceptance?`; `expectedRevision?` |\n| `superagent_team_message` | dangerous | Post a note, blocker, handoff or question to the board log; joins the caller when needed. | `message` (required, at most 500 characters); `teamId?`; `to?`; `kind?` |\n| `superagent_team_close` | dangerous | Close the board; `completed` requires every task to be done or cancelled. | `teamId?`; `outcome` = `completed` (default) or `aborted` |\n\n- **No goal amendment exists.** `superagent_team_goal_amend` is not defined. The goal is read-only over MCP in this version; rewrites remain a local agent action behind the lead gate until an operator-approval path exists.\n- **The existing gates apply unchanged.** The four `safe` tools need read scope. The four `dangerous` tools need the owner's `--allow-dangerous` opt-in **and** write scope; an explicit `allowedTools` allowlist is a hard ceiling that `--allow-dangerous` never widens. A safe-only owner (`lockSafeTools`) does not see the team tools at all.\n- **Flag first, store second.** With `teamCoordination` off, every tool fails closed before any store lookup.\n- **Actor identity.** A team MCP call acts as `mcp:<hash>`: `resolveTeamMcpActor` hashes the verified transport identity (mode plus OAuth subject or credential hash) together with the stable per-session key into a 16-hex-character id. The actor recorded in `team.createdBy` is the lead; every other client is a worker. The actor never comes from `agentLocalStorage` or chat YOLO.\n- **Lead versus worker.** Only the lead (`team.createdBy` equals the caller's actor) may `add`/`add_bulk` or `remove` tasks and close the team. Workers claim, update their own task, release it, and post messages; updating someone else's task is rejected as forbidden.\n- **Board semantics are the store's.** Claim is one conditional `BEGIN IMMEDIATE` update: a lost race returns the winner's assignee as an error, never a second assignment. A claim writes a lease (default 10 minutes, clamped between 30 seconds and the configured maximum) that expired-lease sweeps return to `pending`. Unfinished `dependsOn` entries block a claim. `expectedRevision` is an optimistic-concurrency guard and a mismatch is a conflict. `status` = `done` requires at least one evidence entry. Mutations are rejected once the team is closed.\n- **The MCP path is not workspace-scoped yet.** A team MCP call resolves the board without a workspace key, so it cannot reject a `teamId` that belongs to another workspace; only the T-Line route below constrains which team it reads. Per-workspace boards need the workspace dimension in the store plus the adapters wiring it through.",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-a714c531d45140dd",
     "document": "03-api-and-contracts.md",
     "section": "8.2 T-Line read model: `GET /api/team/state`",
     "content": "The route is read-only and reuses the existing T-Line inspection gate (`resolveWorkspacePath` + `resolveSession`, both validated against trusted roots). It introduces no new auth scheme, and v1 has no mutation endpoint: writes stay in the agent tools or MCP.\n\n| Condition | Result |\n|---|---|\n| Method other than `GET` | **405** `{ \"success\": false, \"error\": \"Read-only endpoint.\" }` |\n| No active session, `clientMode` is not `tline`, or the session workspace differs from the requested workspace | **403** fail closed |\n| `teamId` given but not the active team | **403** validated, not looked up |\n| `teamCoordination` off, no open team, or unreadable store | **200** with the empty payload, never 404 |\n| Otherwise | **200** compact snapshot with `Cache-Control: no-store` |\n\n`teamId` is *validated rather than looked up*: omitted means the newest open team and anything else fails closed, so a client cannot select an arbitrary board. An empty board is an empty payload (not an error), so an older desktop hides the panel instead of erroring.\n\n`TeamStatePayload` — `blockers` is a count, and `counts.claimed` folds `in_progress` in, matching `team_status`:\n\n```json\n{\n  \"team\": { \"id\": \"team-...\", \"status\": \"open\",\n            \"goal\": { \"objective\": \"...\", \"acceptance\": [\"...\"], \"revision\": 1 } },\n  \"members\": [{ \"agentId\": \"...\", \"role\": \"lead\", \"status\": \"active\", \"currentTaskId\": \"t1\" }],\n  \"tasks\": [{ \"id\": \"t1\", \"title\": \"...\", \"status\": \"claimed\", \"assignee\": \"...\",\n              \"leaseExpiresAt\": 1764600000000, \"dependsOn\": [], \"blockers\": 1 }],\n  \"counts\": { \"total\": 1, \"pending\": 0, \"claimed\": 1, \"done\": 0 }\n}\n```\n\n`team: null`, empty `members` and `tasks`, and zeroed `counts` form the empty board. `assignee`, `leaseExpiresAt` and `currentTaskId` are `null` when unset.",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-ff8f61da96b24ac3",
     "document": "03-api-and-contracts.md",
     "section": "8.3 `team_state` capability",
     "content": "`TLINE_HTTP_ACTIONS` declares `{ id: \"team_state\", method: \"GET\", path: \"/api/team/state\", access: \"read\" }`, appended after the existing entries. It is an additive read action, so `TLINE_CAPABILITY_CONTRACT_VERSION` stays **1**: a desktop that does not know the id ignores it and keeps the panel hidden, and no existing action changes shape. `buildTlineCapabilityManifest` emits it in `httpActions`.",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-30c15701c31c6ccd",
     "document": "03-api-and-contracts.md",
     "section": "8.4 Task-runtime boundary",
     "content": "A T-Line task runs as a worker, never as the lead. `TASK_RUNTIME_TEAM_TOOL_NAMES` therefore holds exactly five names — `team_task`, `team_status`, `team_message`, `team_inbox`, `team_leave` — offered only in the `coding` domain and only while `teamCoordination` is on (`taskRuntimeTeamToolNames`). `filterTaskRuntimeTools` applies that same union to the model-facing catalog and the executor allowlist, so the two cannot drift. `team_create`, `team_close` and `team_goal` are absent: a task cannot create, close, or read/rewrite the shared goal.\n\n---",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-856e249eb22d74e0",
     "document": "03-api-and-contracts.md",
     "section": "🌐 Superagent (Interactive Terminal AI Coding Assistant)",
     "content": "| Method | Endpoint Route | Auth Guard | Description | Source File |\n|:---|:---|:---|:---|:---|",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-e3a259821a8f117b",
     "document": "03-api-and-contracts.md",
     "section": "🌐 t-line (Desktop Client for Superagent)",
     "content": "| Method | Endpoint Route | Auth Guard | Description | Source File |\n|:---|:---|:---|:---|:---|\n\n<!-- API_CATALOG_END -->",
-    "updatedAt": "2026-12-06T01:32:34.379Z"
+    "updatedAt": "2026-12-08T14:35:04.500Z"
   },
   {
     "id": "wiki-d26f5281ae3adce9",
@@ -977,70 +977,70 @@
     "document": "08-skills-catalog.md",
     "section": "Skills & Capability Catalog",
     "content": "Superagent ships a skills library under [`.agents/skills/`](../../.agents/skills/): self-contained\n`SKILL.md` packages that declare when an agent should load them and what they contain. This page\nindexes that library so capability changes are visible in review instead of discovered later by an\nagent that silently stopped following a deleted skill.",
-    "updatedAt": "2026-12-05T21:06:53.903Z"
+    "updatedAt": "2026-12-07T06:37:02.455Z"
   },
   {
     "id": "wiki-c5bb7ad123467f0a",
     "document": "08-skills-catalog.md",
     "section": "How Skills Reach an Agent",
     "content": "- **Discovery and filtering** happen at runtime; the primary agent receives skill candidates through\n  the `get_skills` tool and the `/skills` command. The classification and filtering rules are\n  documented in [Features & Core Workflows](04-features-and-workflows.md#5-skill-classification-filtering).\n- **Authoring** follows the same frontmatter contract the catalog reads: `name`, `description`,\n  `when_to_use`, and optional `version` / `category` / `languages`.\n- **Synthesis** can create new skills automatically (`src/core/skills/`); a synthesized skill is not\n  documented until this catalog is regenerated.",
-    "updatedAt": "2026-12-05T21:06:53.903Z"
+    "updatedAt": "2026-12-07T06:37:02.455Z"
   },
   {
     "id": "wiki-38a9cccb5ff767f2",
     "document": "08-skills-catalog.md",
     "section": "Why the Inventory Is Generated",
     "content": "The table below is produced from the live library by\n[`extract-skills-catalog.cjs`](../../.agents/skills/codebase-wiki-generator/scripts/extract-skills-catalog.cjs).\nHand-maintained indexes drift the moment a skill is renamed, so the page is treated as generated\noutput: only the prose outside the markers is editable.\n\n<!-- SKILLS_CATALOG_START -->",
-    "updatedAt": "2026-12-05T21:06:53.903Z"
+    "updatedAt": "2026-12-07T06:37:02.455Z"
   },
   {
     "id": "wiki-de3bd00ec0b2d651",
     "document": "08-skills-catalog.md",
     "section": "Skills & Capability Catalog",
     "content": "Auto-generated from `.agents/skills` — **do not edit by hand**. Regenerate with `node .agents/skills/codebase-wiki-generator/scripts/extract-skills-catalog.cjs --update-wiki`.",
-    "updatedAt": "2026-12-05T21:06:53.903Z"
+    "updatedAt": "2026-12-07T06:37:02.455Z"
   },
   {
-    "id": "wiki-e720e2b2fb824078",
+    "id": "wiki-04f0883fc40c13b0",
     "document": "08-skills-catalog.md",
     "section": "Summary",
-    "content": "| Metric | Value |\n|:---|:---|\n| Skills | 45 |\n| Categories | 2 |\n| Files inside skill folders | 281 |\n| Automation scripts | 28 |\n| Skill content size | 2.29 MB |\n| Missing frontmatter `description` | 0 |\n| Missing frontmatter `when_to_use` | 29 |",
-    "updatedAt": "2026-12-05T21:06:53.903Z"
+    "content": "| Metric | Value |\n|:---|:---|\n| Skills | 44 |\n| Categories | 2 |\n| Files inside skill folders | 282 |\n| Automation scripts | 28 |\n| Skill content size | 2.30 MB |\n| Missing frontmatter `description` | 0 |\n| Missing frontmatter `when_to_use` | 29 |",
+    "updatedAt": "2026-12-07T06:37:02.455Z"
   },
   {
-    "id": "wiki-ba213f89bd7fcf4d",
+    "id": "wiki-57dccddaa9aa409a",
     "document": "08-skills-catalog.md",
     "section": "Category Index",
-    "content": "| Category | Skills |\n|:---|:---|\n| General | 44 |\n| MCP & Tooling | 1 |",
-    "updatedAt": "2026-12-05T21:06:53.903Z"
+    "content": "| Category | Skills |\n|:---|:---|\n| General | 43 |\n| MCP & Tooling | 1 |",
+    "updatedAt": "2026-12-07T06:37:02.455Z"
   },
   {
     "id": "wiki-0eece04cabce606d",
     "document": "08-skills-catalog.md",
     "section": "General",
-    "content": "| Skill | Description | When to Use | Version | Files |\n|:---|:---|:---|:---|:---|\n| `accessibility-compliance` | Implement WCAG 2.2 compliant interfaces with mobile accessibility, inclusive design patterns, and assistive technology support. Use when auditing accessibility, implementing ARIA patterns, building for screen readers, o… | — | — | 5 |\n| `antislop` | Anti Slop: Rules for AI Coding Agents. The core filter. Load always to stop generic AI slop. | — | — | 1 |\n| `api-design-principles` | Master REST and GraphQL API design principles to build intuitive, scalable, and maintainable APIs that delight developers. Use when designing new APIs, reviewing API specifications, or establishing API design standards. | — | — | 6 |\n| `architecture-decision-records` | Write and maintain Architecture Decision Records (ADRs) following best practices for technical decision documentation. Use when documenting significant technical decisions, reviewing past architectural choices, or estab… | — | — | 1 |\n| `architecture-patterns` | Implement proven backend architecture patterns including Clean Architecture, Hexagonal Architecture, and Domain-Driven Design. Use this skill when designing clean architecture for a new microservice, when refactoring a… | — | — | 3 |\n| `cli-bridge` | Delegate tasks and collaborate with external AI CLI assistants (Codex, Claude Code, AGY, or custom binaries) via one-shot execution or persistent multi-turn sessions. | when delegating tasks to external AI CLI assistants, running Codex, Claude Code, or AGY from Superagent, orchestrating multi-CLI workflows, or managing interac… | 1.2.0 | 1 |\n| `codebase-design` | Shared vocabulary for designing deep modules. Use when the user wants to design or improve a module's interface, find deepening opportunities, decide where a seam goes, make code more testable or AI-navigable, or when a… | — | — | 3 |\n| `codebase-wiki-generator` | Triggered when creating, generating, updating, or maintaining a comprehensive, multi-tiered codebase wiki (architecture documentation, C4 system design, domain models & ERD, API catalogs, data flows, deployment runbooks… | — | — | 29 |\n| `diagnosing-bugs` | Diagnosis loop for hard bugs and performance regressions. Use when the user says \"diagnose\"/\"debug this\", or reports something broken/throwing/failing/slow. | — | — | 2 |\n| `e2e-testing-patterns` | Master end-to-end testing with Playwright and Cypress to build reliable test suites that catch bugs, improve confidence, and enable fast deployment. Use when implementing E2E tests, debugging flaky tests, or establishin… | — | — | 2 |\n| `error-handling-patterns` | Master error handling patterns across languages including exceptions, Result types, error propagation, and graceful degradation to build resilient applications. Use when implementing error handling, designing APIs, or i… | — | — | 2 |\n| `executing-plans` | Execute detailed plans in batches with review checkpoints | when partner provides a complete implementation plan to execute in controlled batches with review checkpoints | 2.2.0 | 1 |\n| `frontend-design` | Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making choices that don't read as templated defaults. | — | — | 2 |\n| `git-advanced-workflows` | Master advanced Git workflows including rebasing, cherry-picking, bisect, worktrees, and reflog to maintain clean history and recover from any situation. Use when managing complex Git histories, collaborating on feature… | — | — | 2 |\n| `hallmark` | Anti-AI-slop design skill for greenfield pages, audits, redesigns, and design extraction from URLs or screenshots. Use when the user asks to build a new app or landing page, wants to redesign something, invokes Hallmark… | — | 1.1.0 | 106 |\n| `instruction-fidelity` | Universal execution discipline that ensures AI agents faithfully execute legitimate user instructions from request to verified completion across any workspace, stack, or agent architecture. Enforces mandatory user inten… | mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows | 2.1.0 | 5 |\n| `javascript-testing-patterns` | Implement comprehensive testing strategies using Jest, Vitest, and Testing Library for unit tests, integration tests, and end-to-end testing with mocking, fixtures, and test-driven development. Use when writing JavaScri… | — | — | 2 |\n| `karpathy-guidelines` | Behavioral rules to minimize common LLM coding pitfalls. Applies to all code creation, modification, review, and validation tasks. | — | — | 1 |\n| `llm-evaluation` | Implement comprehensive evaluation strategies for LLM applications using automated metrics, human feedback, and benchmarking. Use when testing LLM performance, measuring AI application quality, or establishing evaluatio… | — | — | 2 |\n| `mcp-builder` | Guide for creating high-quality MCP (Model Context Protocol) servers that enable LLMs to interact with external services through well-designed tools. Use when building MCP servers to integrate external APIs or services,… | — | — | 10 |\n| `modern-javascript-patterns` | Master ES6+ features including async/await, destructuring, spread operators, arrow functions, promises, modules, iterators, generators, and functional programming patterns for writing clean, efficient JavaScript code. U… | — | — | 3 |\n| `nodejs-backend-patterns` | Build production-ready Node.js backend services with Express/Fastify, implementing middleware patterns, error handling, authentication, database integration, and API design best practices. Use when creating Node.js serv… | — | — | 3 |\n| `non-linear-debugging` | Triggered when the agent needs to debug complex errors, analyze obscure runtime failures, find subtle bugs, or trace system anomalies using non-linear, multidimensional hypothesis graphs, backward-forward triangulation,… | when encountering complex bugs, obscure runtime errors, race conditions, async failures, multi-service anomalies, or when traditional linear debugging stalls | 2.0.0 | 4 |\n| `plugin-authoring` | Create, configure, and develop plugins under plugins/ — custom tools, slash commands, event hooks, prompt slots, and packaged skills | when creating, debugging, testing, or updating custom tools, slash commands, or event-driven lifecycles in Superagent | 2.0.0 | 1 |\n| `pragmatic-minimalism` | Enforces lean coding, minimizes codebase footprint, and reviews/audits for over-engineering or complexity. Triggered by topics: - Core Mindset: \"pragmatic minimalism\", \"lean coding\", \"simplify code\", \"zero code\", \"minim… | — | — | 1 |\n| `prompt-engineering-patterns` | This skill should be used when the user asks to \"optimize a prompt\", \"improve prompt performance\", \"design a prompt template\", \"write better prompts\", \"debug prompt issues\", \"use chain-of-thought\", \"structured prompting… | — | — | 10 |\n| `r-ui` | Universal UI/UX Design System, Multi-Theme, Modular Color Accent, 9-Pillar Complete Dashboard Kit Architecture (45+ Production Components), Spatial Harmony & Layout Precision Doctrine, Color Science & Palette Architectu… | Use whenever designing, building, auditing, refactoring, or reviewing user interfaces (UI), user experiences (UX), dashboard kits, admin consoles, SaaS platfor… | 3.5.0 | 23 |\n| `resolving-merge-conflicts` | Use when you need to resolve an in-progress git merge/rebase conflict. | — | — | 1 |\n| `responsive-design` | Implement modern responsive layouts using container queries, fluid typography, CSS Grid, and mobile-first breakpoint strategies. Use when building adaptive interfaces, implementing fluid layouts, or creating component-l… | — | — | 5 |\n| `root-cause-tracing` | Systematically trace bugs backward through call stack to find original trigger | when errors occur deep in execution and you need to trace back to find the original trigger | 1.1.0 | 2 |\n| `scan` | Scans the codebase to generate project-doc.md and AGENTS.md. Use when bootstrapping a new agent-driven repo, refreshing project documentation after architectural changes, or running a delta scan to detect drift. Runs a… | — | — | 1 |\n| `single-agent-cognitive-scaleup` | This skill is triggered when the agent needs to perform deep reasoning, complex refactoring, system-wide bug investigation, multi-hypothesis evaluation, or high-throughput batch resolution (up to 100 problems per round)… | — | — | 1 |\n| `skill-creator` | Create new skills, modify and improve existing skills, and measure skill performance. Use when users want to create a skill from scratch, edit, or optimize an existing skill, run evals to test a skill, benchmark skill p… | — | — | 18 |\n| `superagent-cli` | Guide for AI agents to control, configure, and automate Superagent via non-interactive CLI commands (login, model presets, one-shot prompts, workspaces, and sessions). | when an AI agent (Claude Code, AGY, Codex, CI/CD, or automated script) needs to configure or invoke Superagent non-interactively via shell commands without ter… | 1.0.0 | 1 |\n| `superagent-mcp` | Guide for inspecting, reading, and managing Superagent instances, feature worktrees, live execution logs, and completion reports via Model Context Protocol (MCP). | when interacting with Superagent via MCP tools or resources to inspect running instances, view live logs, read arbitrary files in an instance worktree, or manage worktrees. | 1.1.0 | 1 |\n| `systematic-debugging` | Four-phase debugging framework that ensures root cause investigation before attempting fixes. Never jump to solutions. | when encountering any bug, test failure, or unexpected behavior, before proposing fixes | 2.1.0 | 6 |\n| `tdd` | Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions \"red-green-refactor\", or wants integration tests. | — | — | 4 |\n| `testing-anti-patterns` | Never test mock behavior. Never add test-only methods to production classes. Understand dependencies before mocking. | when writing or changing tests, adding mocks, or tempted to add test-only methods to production code | 1.1.0 | 1 |\n| `track-management` | Use this skill when creating, managing, or working with Conductor tracks - the logical work units for features, bugs, and refactors. Applies to spec.md, plan.md, and track lifecycle operations. | — | 1.0.0 | 2 |\n| `typescript-advanced-types` | Master TypeScript's advanced type system including generics, conditional types, mapped types, template literals, and utility types for building type-safe applications. Use when implementing complex type logic, creating… | — | — | 2 |\n| `using-git-worktrees` | Create isolated git worktrees with smart directory selection and safety verification | when starting feature work that needs isolation from current workspace, before executing implementation plans | 1.1.0 | 1 |\n| `verification-before-completion` | Run verification commands and confirm output before claiming success | when about to claim work is complete, fixed, or passing, before committing or creating PRs | 1.1.0 | 1 |\n| `writing-plans` | Create detailed implementation plans with bite-sized tasks for engineers with zero codebase context | when design is complete and you need detailed implementation tasks for engineers with zero codebase context | 2.1.0 | 1 |",
-    "updatedAt": "2026-12-05T21:06:53.903Z"
+    "content": "| Skill | Description | When to Use | Version | Files |\n|:---|:---|:---|:---|:---|\n| `accessibility-compliance` | Implement WCAG 2.2 compliant interfaces with mobile accessibility, inclusive design patterns, and assistive technology support. Use when auditing accessibility, implementing ARIA patterns, building for screen readers, o… | — | — | 5 |\n| `antislop` | Anti Slop: Rules for AI Coding Agents. The core filter. Load always to stop generic AI slop. | — | — | 1 |\n| `api-design-principles` | Master REST and GraphQL API design principles to build intuitive, scalable, and maintainable APIs that delight developers. Use when designing new APIs, reviewing API specifications, or establishing API design standards. | — | — | 6 |\n| `architecture-decision-records` | Write and maintain Architecture Decision Records (ADRs) following best practices for technical decision documentation. Use when documenting significant technical decisions, reviewing past architectural choices, or estab… | — | — | 1 |\n| `architecture-patterns` | Implement proven backend architecture patterns including Clean Architecture, Hexagonal Architecture, and Domain-Driven Design. Use this skill when designing clean architecture for a new microservice, when refactoring a… | — | — | 3 |\n| `cli-bridge` | Delegate tasks and collaborate with external AI CLI assistants (Codex, Claude Code, AGY, or custom binaries) via one-shot execution or persistent multi-turn sessions. | when delegating tasks to external AI CLI assistants, running Codex, Claude Code, or AGY from Superagent, orchestrating multi-CLI workflows, or managing interac… | 1.2.0 | 1 |\n| `codebase-design` | Shared vocabulary for designing deep modules. Use when the user wants to design or improve a module's interface, find deepening opportunities, decide where a seam goes, make code more testable or AI-navigable, or when a… | — | — | 3 |\n| `codebase-wiki-generator` | Triggered when creating, generating, updating, or maintaining a comprehensive, multi-tiered codebase wiki (architecture documentation, C4 system design, domain models & ERD, API catalogs, data flows, deployment runbooks… | — | — | 29 |\n| `diagnosing-bugs` | Diagnosis loop for hard bugs and performance regressions. Use when the user says \"diagnose\"/\"debug this\", or reports something broken/throwing/failing/slow. | — | — | 2 |\n| `e2e-testing-patterns` | Master end-to-end testing with Playwright and Cypress to build reliable test suites that catch bugs, improve confidence, and enable fast deployment. Use when implementing E2E tests, debugging flaky tests, or establishin… | — | — | 2 |\n| `error-handling-patterns` | Master error handling patterns across languages including exceptions, Result types, error propagation, and graceful degradation to build resilient applications. Use when implementing error handling, designing APIs, or i… | — | — | 2 |\n| `executing-plans` | Execute detailed plans in batches with review checkpoints | when partner provides a complete implementation plan to execute in controlled batches with review checkpoints | 2.2.0 | 1 |\n| `frontend-design` | Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making choices that don't read as templated defaults. | — | — | 2 |\n| `git-advanced-workflows` | Master advanced Git workflows including rebasing, cherry-picking, bisect, worktrees, and reflog to maintain clean history and recover from any situation. Use when managing complex Git histories, collaborating on feature… | — | — | 2 |\n| `hallmark` | Anti-AI-slop design skill for greenfield pages, audits, redesigns, and design extraction from URLs or screenshots. Use when the user asks to build a new app or landing page, wants to redesign something, invokes Hallmark… | — | 1.1.0 | 106 |\n| `instruction-fidelity` | Mandatory execution discipline for EVERY coding, debugging, UI/UX, refactoring, audit, review, or delegation task — apply even when not named explicitly. Enforces scoped intent confirmation, zero shortcuts, zero punting… | mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows | 2.4.0 | 7 |\n| `javascript-testing-patterns` | Implement comprehensive testing strategies using Jest, Vitest, and Testing Library for unit tests, integration tests, and end-to-end testing with mocking, fixtures, and test-driven development. Use when writing JavaScri… | — | — | 2 |\n| `karpathy-guidelines` | Behavioral rules to minimize common LLM coding pitfalls. Applies to all code creation, modification, review, and validation tasks. | — | — | 1 |\n| `llm-evaluation` | Implement comprehensive evaluation strategies for LLM applications using automated metrics, human feedback, and benchmarking. Use when testing LLM performance, measuring AI application quality, or establishing evaluatio… | — | — | 2 |\n| `mcp-builder` | Guide for creating high-quality MCP (Model Context Protocol) servers that enable LLMs to interact with external services through well-designed tools. Use when building MCP servers to integrate external APIs or services,… | — | — | 10 |\n| `modern-javascript-patterns` | Master ES6+ features including async/await, destructuring, spread operators, arrow functions, promises, modules, iterators, generators, and functional programming patterns for writing clean, efficient JavaScript code. U… | — | — | 3 |\n| `nodejs-backend-patterns` | Build production-ready Node.js backend services with Express/Fastify, implementing middleware patterns, error handling, authentication, database integration, and API design best practices. Use when creating Node.js serv… | — | — | 3 |\n| `non-linear-debugging` | Triggered when the agent needs to debug complex errors, analyze obscure runtime failures, find subtle bugs, or trace system anomalies using non-linear, multidimensional hypothesis graphs, backward-forward triangulation,… | when encountering complex bugs, obscure runtime errors, race conditions, async failures, multi-service anomalies, or when traditional linear debugging stalls | 2.0.0 | 4 |\n| `plugin-authoring` | Create, configure, and develop plugins under plugins/ — custom tools, slash commands, event hooks, prompt slots, and packaged skills | when creating, debugging, testing, or updating custom tools, slash commands, or event-driven lifecycles in Superagent | 2.0.0 | 1 |\n| `pragmatic-minimalism` | Enforces lean coding, minimizes codebase footprint, and reviews/audits for over-engineering or complexity. Triggered by topics: - Core Mindset: \"pragmatic minimalism\", \"lean coding\", \"simplify code\", \"zero code\", \"minim… | — | — | 1 |\n| `prompt-engineering-patterns` | This skill should be used when the user asks to \"optimize a prompt\", \"improve prompt performance\", \"design a prompt template\", \"write better prompts\", \"debug prompt issues\", \"use chain-of-thought\", \"structured prompting… | — | — | 10 |\n| `r-ui` | Universal UI/UX Design System, Multi-Theme, Modular Color Accent, 9-Pillar Complete Dashboard Kit Architecture (45+ Production Components), Spatial Harmony & Layout Precision Doctrine, Color Science & Palette Architectu… | Use whenever designing, building, auditing, refactoring, or reviewing user interfaces (UI), user experiences (UX), dashboard kits, admin consoles, SaaS platfor… | 3.5.0 | 23 |\n| `resolving-merge-conflicts` | Use when you need to resolve an in-progress git merge/rebase conflict. | — | — | 1 |\n| `responsive-design` | Implement modern responsive layouts using container queries, fluid typography, CSS Grid, and mobile-first breakpoint strategies. Use when building adaptive interfaces, implementing fluid layouts, or creating component-l… | — | — | 5 |\n| `root-cause-tracing` | Systematically trace bugs backward through call stack to find original trigger | when errors occur deep in execution and you need to trace back to find the original trigger | 1.1.0 | 2 |\n| `scan` | Scans the codebase to generate project-doc.md and AGENTS.md. Use when bootstrapping a new agent-driven repo, refreshing project documentation after architectural changes, or running a delta scan to detect drift. Runs a… | — | — | 1 |\n| `single-agent-cognitive-scaleup` | This skill is triggered when the agent needs to perform deep reasoning, complex refactoring, system-wide bug investigation, multi-hypothesis evaluation, or high-throughput batch resolution (up to 100 problems per round)… | — | — | 1 |\n| `skill-creator` | Create new skills, modify and improve existing skills, and measure skill performance. Use when users want to create a skill from scratch, edit, or optimize an existing skill, run evals to test a skill, benchmark skill p… | — | — | 18 |\n| `superagent-cli` | Guide for AI agents to control, configure, and automate Superagent via non-interactive CLI commands (login, model presets, one-shot prompts, workspaces, and sessions). | when an AI agent (Claude Code, AGY, Codex, CI/CD, or automated script) needs to configure or invoke Superagent non-interactively via shell commands without ter… | 1.0.0 | 1 |\n| `superagent-mcp` | Guide for inspecting, reading, and managing Superagent instances, feature worktrees, live execution logs, and completion reports via Model Context Protocol (MCP). | when interacting with Superagent via MCP tools or resources to inspect running instances, view live logs, read arbitrary files in an instance worktree, or mana… | 1.1.0 | 1 |\n| `systematic-debugging` | Four-phase debugging framework that ensures root cause investigation before attempting fixes. Never jump to solutions. | when encountering any bug, test failure, or unexpected behavior, before proposing fixes | 2.1.0 | 6 |\n| `tdd` | Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions \"red-green-refactor\", or wants integration tests. | — | — | 4 |\n| `testing-anti-patterns` | Never test mock behavior. Never add test-only methods to production classes. Understand dependencies before mocking. | when writing or changing tests, adding mocks, or tempted to add test-only methods to production code | 1.1.0 | 1 |\n| `track-management` | Use this skill when creating, managing, or working with Conductor tracks - the logical work units for features, bugs, and refactors. Applies to spec.md, plan.md, and track lifecycle operations. | — | 1.0.0 | 2 |\n| `typescript-advanced-types` | Master TypeScript's advanced type system including generics, conditional types, mapped types, template literals, and utility types for building type-safe applications. Use when implementing complex type logic, creating… | — | — | 2 |\n| `using-git-worktrees` | Create isolated git worktrees with smart directory selection and safety verification | when starting feature work that needs isolation from current workspace, before executing implementation plans | 1.1.0 | 1 |\n| `verification-before-completion` | Run verification commands and confirm output before claiming success | when about to claim work is complete, fixed, or passing, before committing or creating PRs | 1.1.0 | 1 |\n| `writing-plans` | Create detailed implementation plans with bite-sized tasks for engineers with zero codebase context | when design is complete and you need detailed implementation tasks for engineers with zero codebase context | 2.1.0 | 1 |",
+    "updatedAt": "2026-12-07T06:37:02.455Z"
   },
   {
     "id": "wiki-b840a19b8b7e52a1",
     "document": "08-skills-catalog.md",
     "section": "MCP & Tooling",
     "content": "| Skill | Description | When to Use | Version | Files |\n|:---|:---|:---|:---|:---|\n| `mcp-agentic-tooling` | Enforce autonomous agentic execution and tool-first discipline for ChatGPT and Claude when connected via Model Context Protocol (MCP). Forces tool invocation over speculative text, prevents passive chatbot responses, an… | when configuring or prompting ChatGPT, Claude Desktop, Claude Code, or any external LLM connecting via MCP to Superagent; when forcing models to call MCP tools… | 1.0.0 | 1 |",
-    "updatedAt": "2026-12-05T21:06:53.903Z"
+    "updatedAt": "2026-12-07T06:37:02.455Z"
   },
   {
     "id": "wiki-52b1aed13f219ac1",
     "document": "08-skills-catalog.md",
     "section": "Maintenance Contract",
     "content": "1. Run the extractor after adding, renaming, or re-describing any skill.\n2. Treat this page as generated output: hand edits are overwritten on the next sync.\n3. `validate-wiki-coverage.cjs` fails when this catalog drifts from the live skills directory.\n<!-- SKILLS_CATALOG_END -->",
-    "updatedAt": "2026-12-05T21:06:53.903Z"
+    "updatedAt": "2026-12-07T06:37:02.455Z"
   },
   {
     "id": "wiki-ec331ca1a4dfe576",
     "document": "08-skills-catalog.md",
     "section": "Maintenance",
     "content": "Regenerate after adding, renaming, or re-describing a skill:\n\n```powershell\nnode \".agents/skills/codebase-wiki-generator/scripts/extract-skills-catalog.cjs\" --update-wiki\n```\n\nVerify the page still matches the library (this is a blocking gate, not a hint):\n\n```powershell\nnode \".agents/skills/codebase-wiki-generator/scripts/validate-wiki-coverage.cjs\" --strict\n```\n\nThe full documentation contract lives in\n[`skills-catalog-rules.md`](../../.agents/skills/codebase-wiki-generator/references/skills-catalog-rules.md).",
-    "updatedAt": "2026-12-05T21:06:53.903Z"
+    "updatedAt": "2026-12-07T06:37:02.455Z"
   },
   {
     "id": "wiki-aaea718ead4601ba",

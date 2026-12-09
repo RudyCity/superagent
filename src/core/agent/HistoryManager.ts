@@ -5,6 +5,7 @@ import { contentToString } from "../conversation.js";
 import type { Agent } from "../agent.js";
 import { createBrainSession } from "../brain/brainWorkspace.js";
 import { bindBrainProject } from "../brain/brainProvenance.js";
+import { decideHistoryResume } from "./historyBinding.js";
 
 function bindBrainToSession(agent: Agent): void {
   // Only owner-facing conversation sessions allocate a persistent Brain.
@@ -39,6 +40,15 @@ export class HistoryManager {
 
   public static async loadHistory(agent: Agent, autoResume: boolean | string = false): Promise<void> {
     const resolved = agent.resolveHistoryFilePath(autoResume);
+    // A chat belongs to one workspace. Refuse to open it from another cwd unless
+    // the caller explicitly opted into a move; otherwise the CLI and T-Line
+    // would both write the same transcript from different projects.
+    if (agent.tier === "single" && !agent.allowWorkspaceMove) {
+      const decision = decideHistoryResume({
+        historyFilePath: resolved, targetWorkspace: agent.workingDirectory,
+      });
+      if (!decision.allow) throw new Error(decision.reason);
+    }
     (agent as any).currentHistoryFilePath = resolved;
     if (agent.tier === "single") {
       process.env.SUPERAGENT_SESSION_PATH = resolved;
@@ -56,6 +66,12 @@ export class HistoryManager {
   }
 
   public static async loadHistoryFromPath(agent: Agent, filePath: string): Promise<void> {
+    if (agent.tier === "single" && !agent.allowWorkspaceMove) {
+      const decision = decideHistoryResume({
+        historyFilePath: filePath, targetWorkspace: agent.workingDirectory,
+      });
+      if (!decision.allow) throw new Error(decision.reason);
+    }
     (agent as any).currentHistoryFilePath = filePath;
     if (agent.tier === "single") {
       process.env.SUPERAGENT_SESSION_PATH = filePath;

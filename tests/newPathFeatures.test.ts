@@ -1,3 +1,4 @@
+import "./mocks/optionalEsmSpies.js";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "fs";
 import fsPromises from "fs/promises";

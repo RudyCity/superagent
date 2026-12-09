@@ -17,7 +17,6 @@ import {
   setAllTierModels
 } from "../../core/config.js";
 import { getDefaultModel } from "../../core/slash-commands.js";
-import { allTools } from "../../core/tools.js";
 import type { Agent } from "../../core/agent.js";
 import type { ChatLine } from "../../core/slash-commands.js";
 import { resolveProviderType, buildProviderOptions, getModelOptions, resolveTestModel, resolveTestModelAsync, fetchModelsFromEndpoint, checkEndpointCompatibility, testCustomProviderMessage, fetchModelsForProvider, getFallbackModels, PROVIDER_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS } from "../../core/loginWizardLogic.js";
@@ -376,6 +375,7 @@ export function useLoginWizard(ctx: LoginWizardContext) {
         const gitStatusLabel = data.gitStatus === "ACTIVE" ? "✓ ACTIVE" : data.gitStatus === "INITIALIZED" ? "✓ INITIALIZED (new)" : `✗ ${data.gitStatus}`;
         const modelName = getEffectiveMasterModel("auto") || getDefaultModel();
         const limit = getContextWindowLimit(modelName);
+        const { allTools } = await import("../../core/tools/index.js");
 
         const auditLines = [
           "┌───[ ⚙️ SYSTEM AUDIT & AGENT INITIALIZATION ]",
@@ -483,6 +483,7 @@ Generate ONLY a raw markdown document that maps precisely to this structure:
         const gitStatusLabel = data.gitStatus === "ACTIVE" ? "✓ ACTIVE" : data.gitStatus === "INITIALIZED" ? "✓ INITIALIZED (new)" : `✗ ${data.gitStatus}`;
         const modelName = getEffectiveMasterModel("auto") || getDefaultModel();
         const limit = getContextWindowLimit(modelName);
+        const { allTools } = await import("../../core/tools/index.js");
 
         const auditLines = [
           "┌───[ ⚙️ SYSTEM AUDIT & AGENT INITIALIZATION ]",

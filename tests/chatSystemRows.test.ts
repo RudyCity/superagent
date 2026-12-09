@@ -11,9 +11,9 @@ function flatten(node: unknown): string {
   return "";
 }
 
-function renderSystemLine(content: string, isCollapsed: boolean, hideTimeline = true) {
+function renderSystemLine(content: string, isCollapsed: boolean, hideTimeline = true, dim?: boolean) {
   return wrapChatLineToLines({
-    line: { type: "system", content, timestamp: Date.now() },
+    line: { type: "system", content, timestamp: Date.now(), dim },
     isFirst: false,
     lineIndex: 3,
     tokensUp: 0,
@@ -27,6 +27,21 @@ function renderSystemLine(content: string, isCollapsed: boolean, hideTimeline = 
     hideTimeline,
     isThinkingExpanded: false,
   });
+}
+
+/** Collect the `dimColor` prop of every rendered <Text> node in a row. */
+function collectDimFlags(node: unknown, acc: boolean[] = []): boolean[] {
+  if (node === null || node === undefined || typeof node !== "object") return acc;
+  if (Array.isArray(node)) {
+    for (const child of node) collectDimFlags(child, acc);
+    return acc;
+  }
+  if (React.isValidElement(node)) {
+    const props = node.props as { dimColor?: boolean; children?: unknown };
+    if (props.dimColor !== undefined) acc.push(props.dimColor);
+    collectDimFlags(props.children, acc);
+  }
+  return acc;
 }
 
 describe("system rows render their content without a title heading", () => {
@@ -69,5 +84,21 @@ describe("system rows render their content without a title heading", () => {
     const last = rows[rows.length - 1];
 
     expect(last.isSeparator).toBe(true);
+  });
+
+  it("renders dimmed when the line is flagged as background noise", () => {
+    const rows = renderSystemLine("Auto-checkpoint: Auto: User message [abc123]", true, true, true);
+    const flags = rows.filter((row) => !row.isSeparator).flatMap((row) => collectDimFlags(row.node));
+
+    expect(flags.length).toBeGreaterThan(0);
+    expect(flags.every((flag) => flag === true)).toBe(true);
+  });
+
+  it("renders at full strength when the line is not flagged", () => {
+    const rows = renderSystemLine("Task checklist saved to disk.", true);
+    const flags = rows.filter((row) => !row.isSeparator).flatMap((row) => collectDimFlags(row.node));
+
+    // An unflagged line must never request dimming (the prop is omitted entirely).
+    expect(flags.some((flag) => flag === true)).toBe(false);
   });
 });

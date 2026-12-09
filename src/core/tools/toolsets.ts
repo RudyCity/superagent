@@ -116,6 +116,7 @@ import {
 import { controlChromeCdpTool } from "./chromeCdpTools.js";
 import { lanSupportTool } from "./lanSupportTool.js";
 import { controlChromeVisionTool } from "./chromeVisionTools.js";
+import { visionToCodeTool } from "./visionToCodeTool.js";
 import { desktopUiTool } from "./desktopUiTools.js";
 import { runListTools, runDescribeTool } from "./toolDiscoveryTools.js";
 
@@ -141,6 +142,7 @@ import {
 import { manageMcpTool } from "./mcpTools.js";
 import { manageCoreTool } from "./coreLifecycleTools.js";
 import { manageServicesTool } from "./serviceManagerTools.js";
+import { controlSuperagentTrayTool } from "./trayTools.js";
 import { saveSharedMemoryTool, readSharedMemoryTool } from "./sharedMemoryTools.js";
 import { manageWorkspaceChainTool, crossWorkspaceExecTool } from "../workspace/workspaceChainTools.js";
 import { unlockFileTool, getLockStatsTool, resolveConflictTool, generateLockReportTool } from "./lockTools.js";
@@ -160,6 +162,22 @@ import { getRemoteServiceStatusTool } from "./remoteServiceTools.js";
 import { getMuseDirectChatReadinessTool } from "./remoteChatTools.js";
 import { pluginAuthoringTools } from "./pluginTools.js";
 import { teamTools, teamWorkerTools } from "./teamTools.js";
+
+// ─── Studio Agent Toolset (dedicated editor chat) ───────────────────────────
+// Only the Studio tool family: no shell, filesystem, browser, MCP or delegate
+// tools, so the editor assistant cannot wander outside the canonical project
+// and its schema stays small enough for fast, frequent turns.
+export const studioChatToolset: Tool[] = [
+  studioGenerateTool,
+  studioReviseTool,
+  studioStatusTool,
+  studioUpscaleTool,
+  studioListProjectsTool,
+  studioInspectProjectTool,
+  studioEditProjectTool,
+  studioClipEditTool,
+  studioDesktopFocusTool,
+];
 
 // ─── Single-Agent Toolset (depth 0) ─────────────────────────────────────────
 // Full development toolset for the single agent; scoped to its workspace at runtime via permission layer.
@@ -231,6 +249,7 @@ export const superagentToolset: Tool[] = [
   manageMcpTool,
   manageCoreTool,
   manageServicesTool,
+  controlSuperagentTrayTool,
   defineSubagentTool,    // define specialized subagents
   invokeSubagentTool,    // spawn subagents (depth 2)
   sendMessageTool,
@@ -269,6 +288,7 @@ export const superagentToolset: Tool[] = [
   // ─── Chrome Automation & Browser Control (Extension-Free) ───
   controlChromeCdpTool,    // extension-free native Chrome DevTools Protocol automation (port 9222)
   controlChromeVisionTool, // local UI-DETR-1 vision AI automation (port 8095)
+  visionToCodeTool,        // screenshot -> textual UI spec + React/Tailwind scaffold for text-only models
   desktopUiTool,           // host-local native desktop UI with scoped consent
   listRunningChromeTool,   // inspect running Chrome windows, tabs, and profiles
   closeChromeProfileTool,  // close target Chrome profile window

@@ -11,12 +11,12 @@ import {
   findPreset 
 } from "./types.js";
 import { getGlobalConfigDir, getWorkspaceTasksLogDir } from "../config.js";
-import { 
-  backgroundTasks, 
-  notifyTasksChanged, 
-  BackgroundTask,
+import {
+  backgroundTasks,
+  notifyTasksChanged,
   isTaskInWorkspace
-} from "../tools.js";
+} from "../tools/state.js";
+import type { BackgroundTask } from "../tools/types.js";
 import { killProcessTree } from "../tools/shellTools.js";
 import { workspaceMode } from "../ssh/workspaceMode.js";
 import {

@@ -5,16 +5,15 @@ import { registry } from "./registry.js";
 import { SlashCommand, getDefaultModel, getProviderLabel } from "./types.js";
 import { deleteCheckpointsForSession } from "../checkpoints.js";
 import { getGlobalConfigDir, ensureGlobalConfigDir, getEffectiveMasterModel, getWorkspaceInputHistoryPath, getWorkspaceId, clearInputHistoryInDb } from "../config.js";
-import { 
-  allTools, 
-  subagentInstances, 
-  notifySubagentsChanged, 
+import {
+  subagentInstances,
+  notifySubagentsChanged,
   setHistoricalSuperagentTokens,
   backgroundTasks,
   clearActiveToolOutput,
   scheduledJobs,
-  killProcessTree,
-} from "../tools.js";
+} from "../tools/state.js";
+import { killProcessTree } from "../tools/shellTools.js";
 
 // /new command
 export const newCommand: SlashCommand = {
@@ -449,6 +448,8 @@ export const initCommand: SlashCommand = {
 
     const gitStatusLabel = gitStatus === "ACTIVE" ? "✓ ACTIVE" : gitStatus === "INITIALIZED" ? "✓ INITIALIZED (new)" : `✗ ${gitStatus}`;
 
+    const { allTools } = await import("../tools/index.js");
+
     const auditLines = [
       "┌───[ ⚙️ SYSTEM AUDIT & AGENT INITIALIZATION ]",
       "│ ",
@@ -849,6 +850,7 @@ export const toolsCommand: SlashCommand = {
     const parts = rawTrimmed.split(/\s+/).filter(Boolean);
     const sub = parts[0]?.toLowerCase();
     const now = Date.now();
+    const { allTools } = await import("../tools/index.js");
 
     if (!rawTrimmed || sub === "list") {
       const query = sub === "list" ? parts.slice(1).join(" ").trim() : "";

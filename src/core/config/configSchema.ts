@@ -196,7 +196,7 @@ function validateSettings(input: unknown): ValidationResult<SystemSettings> {
   const boolFields = [
     "forcePromptBasedToolCalling", "enableRmemory", "enableAdvisor",
     "advisorAdaptiveScaling", "advisorPatternMemory", "disableStreaming",
-    "skipStartupPrompt",
+    "skipStartupPrompt", "timeContextEnabled",
   ] as const;
   for (const f of boolFields) {
     if ((input as any)[f] !== undefined && !isBoolean((input as any)[f])) {

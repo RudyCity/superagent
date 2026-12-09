@@ -459,12 +459,14 @@ export const studioDesktopFocusTool: Tool = {
 
     return JSON.stringify({
       success: true,
-      delivery: "dispatched",
+      // The Core only hands the action to the desktop bridge; it cannot prove the
+      // Studio tab applied it. Delivery is acknowledged by the desktop receiver.
+      delivery: "queued",
       workspacePath,
       projectId: projectId || undefined,
       studioId: projectId || undefined,
       action: typedAction,
-      message: `Studio desktop view updated for project ${projectId || "active"}`,
+      message: `Studio desktop action queued for project ${projectId || "active"}`,
     });
   },
 };

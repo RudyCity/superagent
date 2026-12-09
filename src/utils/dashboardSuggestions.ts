@@ -5,7 +5,7 @@ import { filterSuggestions, getActiveCommandContext } from "./text.js";
 import { getCachedModelIds, getInstalledSkills, getModelPresets, listHistorySessions, getTrustedDirectories } from "../core/config.js";
 import { registry } from "../core/commands/registry.js";
 import { loadModelConfig } from "../core/config/jsonConfig.js";
-import { backgroundTasks } from "../core/tools.js";
+import { backgroundTasks } from "../core/tools/state.js";
 import {
   MUSE_TUNNEL_SUGGESTIONS,
   TELEGRAM_SUGGESTIONS,

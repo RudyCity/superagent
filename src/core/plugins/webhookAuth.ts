@@ -47,6 +47,12 @@ export interface WebhookVerificationInput {
 
 const rateBuckets = new Map<string, { windowStart: number; count: number }>();
 
+/**
+ * Upper bound on tracked peers before expired windows are swept. A rotating
+ * source address (or a long-lived process) must not grow this map forever.
+ */
+const RATE_BUCKET_SWEEP_THRESHOLD = 512;
+
 export function getWebhookSecret(pluginId: string): string | null {
   try {
     const config = loadModelConfig() as any;
@@ -114,10 +120,20 @@ export function signWebhookPayload(secret: string, timestamp: string, rawBody: s
   return `sha256=${digest}`;
 }
 
+/** Drop every bucket whose window has already elapsed. */
+function sweepExpiredRateBuckets(now: number): void {
+  for (const [key, bucket] of rateBuckets) {
+    if (now - bucket.windowStart >= RATE_WINDOW_MS) rateBuckets.delete(key);
+  }
+}
+
 function checkRate(pluginId: string, remoteAddress: string, now: number): boolean {
   const key = `${pluginId}:${remoteAddress || "unknown"}`;
   const bucket = rateBuckets.get(key);
   if (!bucket || now - bucket.windowStart >= RATE_WINDOW_MS) {
+    // Sweep before inserting so the map stays bounded by live peers, not by
+    // every address ever seen.
+    if (rateBuckets.size >= RATE_BUCKET_SWEEP_THRESHOLD) sweepExpiredRateBuckets(now);
     rateBuckets.set(key, { windowStart: now, count: 1 });
     return true;
   }

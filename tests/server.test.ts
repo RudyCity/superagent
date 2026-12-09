@@ -11,6 +11,7 @@
  * Part 2 (server2.test.ts) covers browser, workspace, config, and system endpoints.
  */
 
+import "./mocks/optionalEsmSpies.js";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import fs from "fs";
 import path from "path";
@@ -621,6 +622,197 @@ describe("POST /api/init", () => {
     }
   });
 
+  it("returns an actionable binding code and the owning workspace", async () => {
+    const first = await postJSON(port, "/api/init", { workspace: testWorkspace, mode: "single" });
+    const sid = first.body.sessionId;
+    const rogueWorkspace = path.join(os.tmpdir(), `sa-ws-rogue-code-${Date.now()}`);
+    fs.mkdirSync(rogueWorkspace, { recursive: true });
+    try {
+      const second = await postJSON(port, "/api/init", {
+        workspace: rogueWorkspace, mode: "single", sessionId: sid,
+      });
+      expect(second.status).toBe(409);
+      expect(second.body.code).toBe("SESSION_BOUND_ELSEWHERE");
+      expect(second.body.workspace).toBe(path.resolve(testWorkspace));
+    } finally {
+      try { fs.rmSync(rogueWorkspace, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  it("releases an idle session for its owning workspace and only once", async () => {
+    const ws = path.join(os.tmpdir(), `sa-ws-release-${Date.now()}`);
+    fs.mkdirSync(ws, { recursive: true });
+    try {
+      const init = await postJSON(port, "/api/init", { workspace: ws, mode: "single" });
+      const sid = init.body.sessionId;
+      const released = await postJSON(port, "/api/session/release", { sessionId: sid, workspace: ws });
+      expect(released.status).toBe(200);
+      expect(released.body.released).toBe(true);
+      const again = await postJSON(port, "/api/session/release", { sessionId: sid, workspace: ws });
+      expect(again.status).toBe(200);
+      expect(again.body.released).toBe(false);
+      // Release frees the live binding; it never blacklists a session ID.
+      const reinit = await postJSON(port, "/api/init", { workspace: ws, mode: "single", sessionId: sid });
+      expect(reinit.status).toBe(200);
+      await postJSON(port, "/api/session/release", { sessionId: reinit.body.sessionId, workspace: ws });
+    } finally {
+      try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  it("refuses to release a session from a non-owning workspace", async () => {
+    const ws = path.join(os.tmpdir(), `sa-ws-owner-${Date.now()}`);
+    const foreign = path.join(os.tmpdir(), `sa-ws-foreign-${Date.now()}`);
+    fs.mkdirSync(ws, { recursive: true });
+    fs.mkdirSync(foreign, { recursive: true });
+    try {
+      const init = await postJSON(port, "/api/init", { workspace: ws, mode: "single" });
+      const res = await postJSON(port, "/api/session/release", {
+        sessionId: init.body.sessionId, workspace: foreign,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body.code).toBe("SESSION_BOUND_ELSEWHERE");
+      await postJSON(port, "/api/session/release", { sessionId: init.body.sessionId, workspace: ws });
+    } finally {
+      try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(foreign, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  it("runs concurrent sessions in different workspaces without cross-binding", async () => {
+    // Several clients (T-Line, a CLI, an MCP agent) may init at the same time.
+    // Each owns its own workspace-bound session; none may be rejected because
+    // another client happens to be active.
+    const roots = [0, 1, 2].map(i => path.join(os.tmpdir(), `sa-ws-par-${Date.now()}-${i}`));
+    roots.forEach(root => fs.mkdirSync(root, { recursive: true }));
+    try {
+      const inits = await Promise.all(roots.map(workspace =>
+        postJSON(port, "/api/init", { workspace, mode: "single" })));
+      expect(inits.map(r => r.status)).toEqual([200, 200, 200]);
+      expect(new Set(inits.map(r => r.body.sessionId)).size).toBe(3);
+      for (let i = 0; i < roots.length; i++) {
+        const res = await postJSON(port, "/api/init", {
+          workspace: roots[i], mode: "single", sessionId: inits[i].body.sessionId,
+        });
+        expect(res.status).toBe(200);
+        expect(res.body.workspace).toBe(path.resolve(roots[i]));
+      }
+    } finally {
+      for (const root of roots) {
+        try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
+      }
+    }
+  });
+
+  it("keeps a released chat in its workspace using durable history", async () => {
+    // What a real turn leaves behind: a history row owned by the workspace.
+    // Releasing the live binding must not let another workspace adopt the ID.
+    const ownerWorkspace = path.join(os.tmpdir(), `sa-ws-owner-history-${Date.now()}`);
+    const otherWorkspace = path.join(os.tmpdir(), `sa-ws-other-history-${Date.now()}`);
+    fs.mkdirSync(ownerWorkspace, { recursive: true });
+    fs.mkdirSync(otherWorkspace, { recursive: true });
+    try {
+      const init = await postJSON(port, "/api/init", { workspace: ownerWorkspace, mode: "single" });
+      const sid = init.body.sessionId;
+      const saved = await postJSON(port, "/api/history/session", {
+        session: { id: sid, title: "Owner chat", workingDirectory: ownerWorkspace },
+        messages: [{ role: "user", content: "hello from the owner" }],
+      }, { "x-workspace-path": ownerWorkspace });
+      expect(saved.status).toBe(200);
+
+      const released = await postJSON(port, "/api/session/release", {
+        sessionId: sid, workspace: ownerWorkspace,
+      });
+      expect(released.body.released).toBe(true);
+
+      const foreign = await postJSON(port, "/api/init", {
+        workspace: otherWorkspace, mode: "single", sessionId: sid,
+      });
+      expect(foreign.status).toBe(409);
+      expect(foreign.body.code).toBe("SESSION_BOUND_ELSEWHERE");
+      expect(foreign.body.workspace).toBe(path.resolve(ownerWorkspace));
+
+      const reopened = await postJSON(port, "/api/init", {
+        workspace: ownerWorkspace, mode: "single", sessionId: sid,
+      });
+      expect(reopened.status).toBe(200);
+      await postJSON(port, "/api/session/release", { sessionId: sid, workspace: ownerWorkspace });
+    } finally {
+      try { fs.rmSync(ownerWorkspace, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(otherWorkspace, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  it("isolates history between sessions in different workspaces", async () => {
+    const wsA = path.join(os.tmpdir(), `sa-ws-tline-${Date.now()}`);
+    const wsB = path.join(os.tmpdir(), `sa-ws-cli-${Date.now()}`);
+    fs.mkdirSync(wsA, { recursive: true });
+    fs.mkdirSync(wsB, { recursive: true });
+    try {
+      const [a, b] = await Promise.all([
+        postJSON(port, "/api/init", { workspace: wsA, mode: "single" }),
+        postJSON(port, "/api/init", { workspace: wsB, mode: "single" }),
+      ]);
+      expect([a.status, b.status]).toEqual([200, 200]);
+      const sidA = a.body.sessionId;
+      await postJSON(port, "/api/history/session", {
+        session: { id: sidA, title: "T-Line chat", workingDirectory: wsA },
+        messages: [{ role: "user", content: "owned by A" }],
+      }, { "x-workspace-path": wsA });
+
+      const foreignRead = await getJSON(port,
+        `/api/history?sessionId=${encodeURIComponent(sidA)}`,
+        { "x-workspace-path": wsB });
+      expect(foreignRead.status).toBe(403);
+
+      const ownerRead = await getJSON(port,
+        `/api/history?sessionId=${encodeURIComponent(sidA)}`,
+        { "x-workspace-path": wsA });
+      expect(ownerRead.status).toBe(200);
+      expect(ownerRead.body.messages?.[0]?.content).toContain("owned by A");
+      await postJSON(port, "/api/session/release", { sessionId: sidA, workspace: wsA });
+      await postJSON(port, "/api/session/release", { sessionId: b.body.sessionId, workspace: wsB });
+    } finally {
+      try { fs.rmSync(wsA, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(wsB, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  it("refuses a CLI-style local resume of another workspace's chat", async () => {
+    // The CLI and TUI load history directly from disk, bypassing /api/init.
+    // They must obey the same one-workspace rule or they would keep writing a
+    // transcript that T-Line already owns.
+    const ownerWorkspace = path.join(os.tmpdir(), `sa-ws-cli-owner-${Date.now()}`);
+    const cliWorkspace = path.join(os.tmpdir(), `sa-ws-cli-cwd-${Date.now()}`);
+    fs.mkdirSync(ownerWorkspace, { recursive: true });
+    fs.mkdirSync(cliWorkspace, { recursive: true });
+    try {
+      const init = await postJSON(port, "/api/init", { workspace: ownerWorkspace, mode: "single" });
+      const sid = init.body.sessionId;
+      await postJSON(port, "/api/history/session", {
+        session: { id: sid, title: "T-Line owned", workingDirectory: ownerWorkspace },
+        messages: [{ role: "user", content: "owned by the desktop" }],
+      }, { "x-workspace-path": ownerWorkspace });
+
+      const historyPath = path.join(cliWorkspace, `${sid}.json`);
+      fs.writeFileSync(historyPath, "", "utf-8");
+      const { decideHistoryResume } = await import("../src/core/agent/historyBinding.js");
+
+      const foreign = decideHistoryResume({ historyFilePath: historyPath, targetWorkspace: cliWorkspace });
+      expect(foreign.allow).toBe(false);
+      expect(foreign.boundWorkspace).toBe(path.resolve(ownerWorkspace));
+      expect(decideHistoryResume({ historyFilePath: historyPath, targetWorkspace: ownerWorkspace }).allow).toBe(true);
+      expect(decideHistoryResume({
+        historyFilePath: historyPath, targetWorkspace: cliWorkspace, allowWorkspaceMove: true,
+      }).allow).toBe(true);
+
+      await postJSON(port, "/api/session/release", { sessionId: sid, workspace: ownerWorkspace });
+    } finally {
+      try { fs.rmSync(ownerWorkspace, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(cliWorkspace, { recursive: true, force: true }); } catch {}
+    }
+  });
+
   it("accepts a legacy multi mode request and reports single mode", async () => {
     const ws = path.join(os.tmpdir(), `sa-ws-multi-${Date.now()}`);
     fs.mkdirSync(ws, { recursive: true });
@@ -944,5 +1136,67 @@ describe("POST /api/history/session — metadata merge", () => {
     const stored = loadSessionFromDb(sessionId).session;
     expect(stored?.displayName).toBe("Renamed title");
     expect(stored?.activePreset).toBe("audit");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Studio agent profile session
+// ---------------------------------------------------------------------------
+describe("Studio agent profile session", () => {
+  const STUDIO_TOOLS = [
+    "studio_generate",
+    "studio_revise",
+    "studio_status",
+    "studio_upscale",
+    "studio_list_projects",
+    "studio_inspect_project",
+    "studio_edit_project",
+    "studio_clip_edit",
+    "studio_desktop_focus",
+  ];
+
+  it("rejects a studio profile without a studio- session id", async () => {
+    const { status, body } = await postJSON(port, "/api/init", {
+      workspace: testWorkspace,
+      agentProfile: "studio",
+    });
+    expect(status).toBe(400);
+    expect(body.code).toBe("STUDIO_SESSION_ID_REQUIRED");
+  });
+
+  it("creates a studio session with the Studio-only prompt and toolset, and pins its profile", async () => {
+    const sessionId = "studio-" + crypto.randomUUID();
+    const created = await postJSON(port, "/api/init", {
+      workspace: testWorkspace,
+      sessionId,
+      agentProfile: "studio",
+    });
+    expect(created.status).toBe(200);
+    expect(created.body.agentProfile).toBe("studio");
+
+    const { activeSessions } = await import("../src/server.js");
+    const session = [...activeSessions.values()].find((item: any) => item.sessionId === sessionId) as any;
+    expect(session?.agentProfile).toBe("studio");
+    expect((session.agent.customTools ?? []).map((tool: any) => tool.name)).toEqual(STUDIO_TOOLS);
+    expect(session.agent.activeModeOverride).toBe("implement");
+    expect(String(session.agent.customSystemPrompt)).toContain("Studio Editor Agent");
+    expect(String(session.agent.customSystemPrompt)).toContain("expectedRevision");
+
+    const mismatch = await postJSON(port, "/api/init", { workspace: testWorkspace, sessionId });
+    expect(mismatch.status).toBe(409);
+    expect(mismatch.body.code).toBe("SESSION_PROFILE_MISMATCH");
+  });
+
+  it("keeps the general chat profile and full toolset unchanged", async () => {
+    const sessionId = "general-" + crypto.randomUUID();
+    const created = await postJSON(port, "/api/init", { workspace: testWorkspace, sessionId });
+    expect(created.status).toBe(200);
+    expect(created.body.agentProfile).toBeNull();
+
+    const { activeSessions } = await import("../src/server.js");
+    const session = [...activeSessions.values()].find((item: any) => item.sessionId === sessionId) as any;
+    const toolNames = (session.agent.customTools ?? []).map((tool: any) => tool.name);
+    expect(toolNames).toContain("run_command");
+    expect(toolNames).toContain("studio_edit_project");
   });
 });

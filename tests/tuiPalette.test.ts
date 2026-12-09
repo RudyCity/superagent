@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SYSTEM_INFO_PALETTE } from "../src/utils/tuiPalette.js";
+import { FOOTER_PALETTE, SYSTEM_INFO_PALETTE } from "../src/utils/tuiPalette.js";
 
 /**
  * Guards the metadata-card palette against the regression it was written for:
@@ -21,6 +21,13 @@ const XTERM_RGB: Record<string, string> = {
   white: "#e5e5e5",
   gray: "#808080",
   grey: "#808080",
+  redBright: "#ff0000",
+  greenBright: "#00ff00",
+  yellowBright: "#ffff00",
+  blueBright: "#5c5cff",
+  magentaBright: "#ff00ff",
+  cyanBright: "#00ffff",
+  whiteBright: "#ffffff",
 };
 
 const BACKGROUNDS = { dark: "#000000", light: "#ffffff" } as const;
@@ -70,6 +77,40 @@ describe("SYSTEM_INFO_PALETTE", () => {
     for (const [role, value] of ENTRIES) {
       const ratio = contrastRatio(XTERM_RGB[value], BACKGROUNDS.light);
       expect(ratio, `${role} on light background`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+    }
+  });
+});
+
+const FOOTER_ENTRIES = Object.entries(FOOTER_PALETTE);
+
+describe("FOOTER_PALETTE", () => {
+  it("uses ANSI color names rather than hardcoded hex values", () => {
+    for (const [role, value] of FOOTER_ENTRIES) {
+      expect(value, `${role} must not be a hex literal`).not.toMatch(/^#/);
+      expect(XTERM_RGB[value], `${role} must be a known ANSI color name`).toBeDefined();
+    }
+  });
+
+  it("stays legible on a dark terminal", () => {
+    for (const [role, value] of FOOTER_ENTRIES) {
+      const ratio = contrastRatio(XTERM_RGB[value], BACKGROUNDS.dark);
+      expect(ratio, `${role} on dark background`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+    }
+  });
+
+  it("stays legible on a light terminal", () => {
+    for (const [role, value] of FOOTER_ENTRIES) {
+      const ratio = contrastRatio(XTERM_RGB[value], BACKGROUNDS.light);
+      expect(ratio, `${role} on light background`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+    }
+  });
+
+  it("rejects the bright tones that collapse on a light canvas", () => {
+    // Guards the regression this palette replaced: bright yellow/green/cyan
+    // measure 1.07-1.37 against white, so they cannot carry footer text.
+    for (const banned of ["yellowBright", "greenBright", "cyanBright", "whiteBright"]) {
+      const ratio = contrastRatio(XTERM_RGB[banned], BACKGROUNDS.light);
+      expect(ratio, `${banned} must stay below the floor on light`).toBeLessThan(MIN_CONTRAST);
     }
   });
 });

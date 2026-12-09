@@ -1,3 +1,4 @@
+import "./mocks/optionalEsmSpies.js";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { Console } from "node:console";
 import React from "react";

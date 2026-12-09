@@ -1,4 +1,5 @@
 ﻿import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import "./mocks/optionalEsmSpies.js";
 import fs from "fs";
 import os from "os";
 import path from "path";

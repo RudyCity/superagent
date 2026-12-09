@@ -217,7 +217,7 @@ describe('Real Media E2E Pipeline (Multi-track editing, Undo/Redo, Reload, Hando
 
     const handoff = JSON.parse(rawHandoff);
     expect(handoff.success).toBe(true);
-    expect(handoff.delivery).toBe('dispatched');
+    expect(handoff.delivery).toBe('queued');
     expect(handoff.action.type).toBe('select_clip');
     expect(handoff.action.clipId).toBe(secondClipId);
     expect(handoff.action.workspacePath).toBe(tmpWorkspace);

@@ -46,6 +46,32 @@ const DOCUMENT_MEDIA_ACTION = /\b(?:convert(?:ing|sion)?|konversi|ubah(?:kan)?|j
 const MEDIA_FORMAT_DIRECTION = /\b(?:pdf|docx?|xlsx?|pptx?|csv|word|excel|powerpoint|jpe?g|png|webp|gambar|image)\s+(?:ke|to|menjadi|into)\s+(?:pdf|docx?|xlsx?|pptx?|csv|word|excel|powerpoint|jpe?g|png|webp|gambar|image)\b/i;
 const STANDALONE_MEDIA_ACTION = /\b(?:remove\s+(?:the\s+)?background|background\s+removal|hapus(?:kan)?\s+latar(?:\s+belakang)?|hilangkan\s+latar(?:\s+belakang)?|upscal(?:e|ing)\s+ai|ai\s+upscal(?:e|ing))\b/i;
 
+export const VISION_TASK_GUIDANCE = `# VISION-TO-CODE (image -> text -> code; only when relevant)
+- PREFLIGHT: Confirm the source is a rendered UI screenshot (png/jpg/jpeg/webp/bmp), not a photo of a screen; photos OCR badly, so ask for an export. If the user has HTML, Figma or component source, prefer that; pixel reconstruction is the fallback, not the default.
+- CALL: vision_to_code(imagePath, outputPath) once per image set. outputPath writes GeneratedScreen.tsx, ui-spec.md (brief + audit), theme.css and assets/asset-N.png inside the workspace. IF image_missing | no_evidence | unsupported_image: report the code and prerequisite, do NOT retry the same call in a loop.
+- READ THE REPLY: sections, rows, atoms and copy are measured; tokens are named roles; audit lists real findings; scaffold is a starting component. Treat the reply as evidence to verify, never as a finished design.
+- TOKENS: the scaffold uses role classes (bg-surface, text-muted, bg-accent, border-border). Ship theme.css with it or replace classes with literals; never paste a token-class scaffold without its @theme block.
+- ASSETS: <img src="./assets/asset-N.png"> exists only when outputPath produced crops. Without assets the scaffold keeps role="img" placeholders; never invent asset paths or claim images were extracted.
+- VARIANTS: imagePaths adds up to three screenshots as [data-theme="..."] overrides; the first image stays the layout source. Variants are inert until you set data-theme on a container; wire it or say it is unused.
+- AUDIT GATE: fix error findings (contrast < 4.5 for small text, touch target < 16px) before calling the work accessible; warns are sampled-ink leads, re-measure them in the rendered page. Never claim WCAG conformance from this audit alone.
+- FIDELITY GATE: OCR copy, colours, radii, line pitch and spacing are pixel estimates. Render the component and compare screenshots; state residual drift (typography, shadows, hover, breakpoints). Never say "identical" or "pixel-perfect".
+- HANDOFF: edit tokens instead of re-measuring; replace ambiguous copy; add hover/focus/responsive states a static image cannot show; list written files and remaining gaps.
+- MCP/CLI: superagent_vision_to_code (read-only: brief + audit + themeCss + scaffold) for MCP clients; superagent vision-to-code <image> [--out DIR] [--json] for terminals.`;
+
+const VISION_SOURCE = /(?:\b(?:screenshot|screen\s?shot|mockup|mock-up|wireframe|design|figma|ui\s+image|gambar\s+desain|desain\s+ui|tangkapan\s+layar)\b|\.(?:png|jpe?g|webp|bmp)\b)/i;
+const VISION_CODE_TERM = /\b(?:component|react|next\.?js|tailwind|html|css|jsx|tsx|frontend|implement(?:ation|asi)?|recreate|rebuild|convert\s+(?:it\s+)?to\s+code|generate\s+code|jadikan\s+kode|konversi\s+ke\s+kode)\b/i;
+const VISION_CREATE_VERB = /\b(?:buat(?:kan)?|bikin(?:kan)?|kembangkan|create|make|build|generate|convert(?:ing|sion)?|turn\s+into)\b/i;
+const VISION_COMPONENT_NOUN = /\b(?:komponen|component|halaman|page|landing|dashboard|ui|tampilan|layout|screen)\b/i;
+const VISION_TOOL_MENTION = /\bvision[_-]?to[_-]?code\b/i;
+
+function needsVisionGuidance(text: string): boolean {
+  // "Take a screenshot" and image compression must not route here; the module is
+  // only for turning a rendered UI image into code.
+  if (VISION_TOOL_MENTION.test(text)) return true;
+  if (!VISION_SOURCE.test(text)) return false;
+  return VISION_CODE_TERM.test(text) || (VISION_CREATE_VERB.test(text) && VISION_COMPONENT_NOUN.test(text));
+}
+
 const PLUGIN_TERM = /\b(?:plugins?|plug-ins?|hook\s+plugins?)\b/i;
 const PLUGIN_CREATE_ACTION = /\b(?:buat(?:kan)?|bikin(?:kan)?|create|make|build|scaffold|init(?:ialize)?|tambah(?:kan)?|add|generate|kembangkan|develop|refactor|debug|perbaiki|fix|update|ubah)\b/i;
 const PLUGIN_INSTALL_ONLY = /^(?:(?:tolong|please|bisa|could\s+you|can\s+you)\s+)?(?:install|pasang|uninstall|hapus|remove|unpublish|delete)\b/i;
@@ -79,6 +105,8 @@ export function taskPromptModules(
   if (/(?:\b(?:chrome|browser|cdp|delegate|chatgpt|selenium|playwright|puppeteer)\b|\b(?:webpage|website|situs|halaman\s+web|tab\s+chrome|browser\s+automation|reasoning\s+effort|thinking\s+effort|model\s+picker)\b|https?:\/\/)/i.test(relevant))
     modules.push(BROWSER_TASK_GUIDANCE);
   if (needsMediaGuidance(relevant)) modules.push(MEDIA_TASK_GUIDANCE);
+  // vision_to_code is a primary-agent tool; a subagent must not be told to call it.
+  if (options.tier !== "subagent" && needsVisionGuidance(relevant)) modules.push(VISION_TASK_GUIDANCE);
   // Authoring tools are primary-agent-only; a subagent must report plugin work
   // to its parent instead of attempting a tool it cannot call.
   if (options.tier !== "subagent" && needsPluginGuidance(relevant)) modules.push(PLUGIN_AUTHORING_GUIDANCE);

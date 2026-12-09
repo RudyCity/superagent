@@ -1,6 +1,5 @@
 import http from "http";
 import crypto from "node:crypto";
-import net from "net";
 import { URL } from "url";
 import fs from "fs";
 import path from "path";
@@ -9,6 +8,7 @@ import type { AgentEvent } from "./core/agent.js";
 import { getConfig, getSettings, getConfiguredProviders, addTrustedDirectory, ensureDirectoryTrusted, getPresets, getActivePresetId, setActivePresetId, updateSettings, listHistorySessions, getTrustedDirectories, closeHistoryDb, generateSessionId, purgeEmptySessions, getPackageRootDir, getInstalledSkills, getSuperAgentVersion, getRootConfigDir } from "./core/config.js";
 import { subagentInstances, backgroundTasks, scheduledJobs, subscribeToActiveOutput, subscribeToSubagents, registerQuestionHandler } from "./core/tools/state.js";
 import { evaluateCoreDrain } from "./core/runtime/coreDrainInspection.js";
+import { isPortInUse } from "./core/runtime/portProbe.js";
 import { setBrowserControlHandler } from "./core/tools/otherTools.js";
 import { getBrowserMacros, saveBrowserMacro, deleteBrowserMacro } from "./core/config/browserMacros.js";
 import { execSync } from "child_process";
@@ -26,6 +26,8 @@ import {
 import { appendChatEvent, pruneChatRuntimeLedger, recoverInterruptedChatTurns, replayChatEvents } from "./core/utils/chatRuntimeLedger.js";
 import { recordAgentTimeline, projectAgentTimelineEnvelope, bindTlineRootAgent } from "./core/channels/tlineAgentTimeline.js";
 import { registerTlineApproval } from "./core/channels/tlineApprovalRegistry.js";
+import type { StudioAgentProfile } from "./core/studio/studioAgentProfile.js";
+import { isSessionHarvestable } from "./core/runtime/sessionBinding.js";
 
 // Forward lock events to connected t-line desktop clients
 lockEventEmitter.on("tline_bridge_sync", (syncPayload) => {
@@ -63,6 +65,8 @@ interface AgentSession {
   clientMode: ClientMode;
   sessionId: string;
   isCliSession: boolean;
+  /** Dedicated editor profile; normal chats leave this undefined. */
+  agentProfile?: StudioAgentProfile;
   lastActiveTime?: number;
 }
 
@@ -91,10 +95,34 @@ export function resolveClientMode(
 async function createAgentForMode(
   targetWorkspace: string,
   targetMode: "single",
-  targetClientMode: ClientMode
+  targetClientMode: ClientMode,
+  agentProfile?: StudioAgentProfile
 ): Promise<Agent> {
   let customSystemPrompt: string | undefined = undefined;
   let customTools: any[] | undefined = undefined;
+
+  if (agentProfile === "studio") {
+    // Dedicated editor chat: Studio-only prompt and tools, no delegate or
+    // discovery augmentation, so it is isolated from the general chat agent.
+    const { STUDIO_AGENT_SYSTEM_PROMPT } = await import("./core/prompts.js");
+    const { studioChatToolset } = await import("./core/tools/toolsets.js");
+    let studioAgent: Agent;
+    studioAgent = new Agent(
+      (event: AgentEvent) => onEvent(event, studioAgent),
+      (toolCall: any, description: string) => onPermission(toolCall, description, studioAgent),
+      (question: any, options?: string[], isMultiSelect?: boolean, initialCheckedIndices?: number[], inputType?: string) =>
+        onQuestion(question, options, isMultiSelect, initialCheckedIndices, inputType, studioAgent),
+      STUDIO_AGENT_SYSTEM_PROMPT,
+      studioChatToolset,
+      targetWorkspace
+    );
+    studioAgent.tier = "single";
+    // The editor profile always executes edits. Without the explicit implement
+    // mode the request classifier would narrow the tiny Studio toolset away on
+    // conversational prompts, leaving the model with no tool schemas at all.
+    studioAgent.activeModeOverride = "implement";
+    return studioAgent;
+  }
 
   if (targetClientMode === "chrome-extension") {
     const { CHROME_EXTENSION_SYSTEM_PROMPT } = await import("./core/prompts.js");
@@ -696,26 +724,6 @@ const onQuestion = (
   });
 };
 
-function isPortInUse(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = new net.Socket();
-    socket.setTimeout(150);
-    socket.once("connect", () => {
-      socket.destroy();
-      resolve(true);
-    });
-    socket.once("timeout", () => {
-      socket.destroy();
-      resolve(false);
-    });
-    socket.once("error", () => {
-      socket.destroy();
-      resolve(false);
-    });
-    socket.connect(port, "127.0.0.1");
-  });
-}
-
 // Best-effort teardown of an idle harvested session: abort any in-flight agent
 // work and kill background processes owned by its workspace before removal.
 async function teardownIdleSession(session: AgentSession): Promise<void> {
@@ -806,20 +814,23 @@ export async function runServer(port: number, silent = false, defaultClientMode:
   // 30 min of inactivity; CLI-attached sessions get a longer 2h grace window
   // because they may simply be paused by a human at the terminal, but they
   // are still reaped eventually to keep the session map bounded in long-
-  // running server deployments.
-  const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
-  const CLI_IDLE_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+  // running server deployments. A session that is executing, or that is
+  // waiting for an approval or an answer, is never harvested: dropping that
+  // prompt would lose a decision the user has not made yet.
   const harvestTimer = setInterval(() => {
     const now = Date.now();
     for (const [key, session] of activeSessions.entries()) {
-      if (session.agent.isAgentRunning()) continue;
-      const lastActive = session.lastActiveTime || now;
-      const timeout = session.isCliSession ? CLI_IDLE_TIMEOUT_MS : IDLE_TIMEOUT_MS;
-      if (now - lastActive > timeout) {
-        void teardownIdleSession(session).finally(() => {
+      const hasPendingWork = [...pendingPermissions.values()].some(p => p.sessionId === session.sessionId) ||
+        [...pendingQuestions.values()].some(q => q.sessionId === session.sessionId);
+      if (!isSessionHarvestable(session, { now, hasPendingWork })) continue;
+      void teardownIdleSession(session).finally(() => {
+        // Only remove this exact binding: a replacement session may already
+        // own the same key by the time teardown settles.
+        if (activeSessions.get(key) === session) {
           activeSessions.delete(key);
-        });
-      }
+          serverRuntimeLog("info", `[session] reaped idle binding ${session.sessionId} (${session.workspace})`);
+        }
+      });
     }
   }, 5 * 60 * 1000);
 

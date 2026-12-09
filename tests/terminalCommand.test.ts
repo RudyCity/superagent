@@ -1,3 +1,4 @@
+import "./mocks/optionalEsmSpies.js";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { handleSlashCommand, type ChatLine } from "../src/core/slash-commands.js";
 import { registry } from "../src/core/commands/registry.js";

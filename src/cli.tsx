@@ -70,6 +70,11 @@ if (process.argv[2] === "studio" || process.argv[2] === "motion") {
   process.exit(await handleMotionCliCommand(process.argv.slice(3)));
 }
 
+if (process.argv[2] === "vision-to-code") {
+  const { handleVisionToCodeCliCommand } = await import("./core/vision/cli/visionCliCommand.js");
+  process.exit(await handleVisionToCodeCliCommand(process.argv.slice(3), { cwd: process.cwd() }));
+}
+
 if (process.argv[2] === "memory") {
   const { handleMemorySweepCliCommand } = await import("./core/commands/memorySweepCliHandler.js");
   const exitCode = await handleMemorySweepCliCommand(process.argv.slice(3));

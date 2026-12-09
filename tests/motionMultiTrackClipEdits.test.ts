@@ -302,6 +302,57 @@ describe('SuperAgent Core Motion Multi-Track & Clip Editing (AUD-01, AUD-02, AUD
     expect(replay.receipt.operationId).toBe('idem-split-001');
   });
 
+  it('hides a timeline layer after its last clip is deleted and restores it when replaced', async () => {
+    const project = await createMotionProject(tmpDir, 'Delete Last Clip');
+    const layerId = project.composition.layers[0].id;
+    const tracks: MotionMultiTrack[] = [
+      {
+        id: 'track-v1',
+        name: 'Video 1',
+        kind: 'video',
+        muted: false,
+        locked: false,
+        clips: [
+          {
+            id: 'clip-last',
+            trackId: 'track-v1',
+            layerId,
+            name: 'Only Clip',
+            kind: 'text',
+            startFrame: 0,
+            durationFrames: 60,
+            trimInFrames: 0,
+            trimOutFrames: 0,
+          },
+        ],
+      },
+    ];
+
+    const tracked = await updateMotionProject(tmpDir, project.id, 1, [{ type: 'set-tracks', tracks }]);
+    expect(tracked.composition.trackedLayers).toContain(layerId);
+    // The generated layer may carry its own keyframes, so compare against the
+    // untracked baseline instead of assuming full opacity.
+    const baselineOpacity = evaluateFrame(project, 10).layers[0].values.opacity;
+    expect(evaluateFrame(tracked, 10).layers[0].values.opacity).toBeCloseTo(baselineOpacity, 5);
+
+    const deleted = await updateMotionProject(tmpDir, project.id, 2, [
+      { type: 'delete-clip', trackId: 'track-v1', clipId: 'clip-last' },
+    ]);
+    expect(deleted.composition.tracks?.[0].clips).toHaveLength(0);
+    expect(deleted.composition.trackedLayers).toContain(layerId);
+    // Regression: an empty track must not silently restore full-duration rendering.
+    expect(evaluateFrame(deleted, 10).layers[0].values.opacity).toBe(0);
+
+    const restored = await updateMotionProject(tmpDir, project.id, 3, [{ type: 'set-tracks', tracks }]);
+    expect(evaluateFrame(restored, 10).layers[0].values.opacity).toBeCloseTo(baselineOpacity, 5);
+
+    const duplicated = {
+      ...deleted,
+      composition: { ...deleted.composition, trackedLayers: [layerId, layerId] },
+    };
+    expect(() => validateMotionProject(duplicated)).toThrow();
+  });
+
   it('dispatches typed StudioControlAction via studioDesktopFocusTool', async () => {
     const rawResult = await studioDesktopFocusTool.execute({
       workspacePath: tmpDir,
@@ -312,7 +363,7 @@ describe('SuperAgent Core Motion Multi-Track & Clip Editing (AUD-01, AUD-02, AUD
 
     const result = JSON.parse(rawResult);
     expect(result.success).toBe(true);
-    expect(result.delivery).toBe('dispatched');
+    expect(result.delivery).toBe('queued');
     expect(result.projectId).toBe('proj-focus-123');
     expect(result.workspacePath).toBe(tmpDir);
     expect(result.action).toEqual(

@@ -1,3 +1,4 @@
+import "./mocks/optionalEsmSpies.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as execaModule from "execa";
 import { gitWorktreeTool } from "../src/core/tools/otherTools.js";

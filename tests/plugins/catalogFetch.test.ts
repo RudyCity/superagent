@@ -106,7 +106,17 @@ function initGitFixture(repo: string): { url: string; commit: string } {
   runGit(repo, ["init", "--quiet"]);
   runGit(repo, ["add", "-A"]);
   runGit(repo, ["commit", "--quiet", "-m", "fixture"]);
-  return { url: pathToFileURL(repo).href, commit: runGit(repo, ["rev-parse", "HEAD"]) };
+  return { url: gitFileUrl(repo), commit: runGit(repo, ["rev-parse", "HEAD"]) };
+}
+
+/**
+ * Git for Windows rejects the `file:///C:/...` form that `pathToFileURL`
+ * produces (it resolves to `/C:/...` and reports "does not appear to be a git
+ * repository"); it accepts `file://C:/...`. POSIX keeps the standard form.
+ */
+function gitFileUrl(target: string): string {
+  const href = pathToFileURL(target).href;
+  return process.platform === "win32" ? href.replace(/^file:\/\/\//, "file://") : href;
 }
 
 beforeAll(async () => {
@@ -168,7 +178,9 @@ beforeEach(() => {
     const staging = path.join(workspace, "tarball-src");
     writeFixturePlugin(path.join(staging, "echo-0.3.0"), "echo");
     const archive = path.join(workspace, "echo-0.3.0.tgz");
-    execFileSync("tar", ["-czf", archive, "echo-0.3.0"], {
+    // GNU tar reads `C:\...` as a remote host spec, so the archive is written
+    // through a path relative to `cwd` and the folder is archived by name.
+    execFileSync("tar", ["-czf", path.relative(staging, archive), "echo-0.3.0"], {
       cwd: staging,
       stdio: "ignore",
       windowsHide: true,

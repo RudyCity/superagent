@@ -1,5 +1,5 @@
 import type { ToolCall, ToolResult } from "../conversation.js";
-import type { ViolationRecord } from "../tools.js";
+import type { ViolationRecord } from "../tools/types.js";
 import type { OverloadedRetrySource } from "./RetryPolicy.js";
 
 /**
@@ -28,7 +28,14 @@ export type AgentEvent =
   | { type: "goal_done"; goal: string; summary: string; status: "complete" | "aborted" | "maxed" | "error" | "incomplete" }
   | { type: "permission_required"; toolCall: ToolCall; description: string }
   | { type: "illegal_operation"; violation: ViolationRecord }
-  | { type: "token_usage"; promptTokens: number; completionTokens: number; durationMs?: number }
+  | {
+      type: "token_usage";
+      promptTokens: number;
+      completionTokens: number;
+      /** Prompt tokens the provider served from cache; absent when unreported. */
+      cachedPromptTokens?: number;
+      durationMs?: number;
+    }
   | { type: "checkpoint_auto"; name: string; id: string }
   | { type: "tool_progress"; toolCallId: string; message: string }
   | { type: "model_download"; modelName: "classifier" | "embedding"; status: "downloading" | "progress" | "loaded"; progress?: number }

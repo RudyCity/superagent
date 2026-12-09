@@ -289,7 +289,14 @@ async function materializeTarballSource(
   fs.writeFileSync(archivePath, bytes);
   fs.mkdirSync(extractDir, { recursive: true });
 
-  const tarRun = await runTool("tar", ["-xzf", archivePath, "-C", extractDir], { timeoutMs: limits.timeoutMs });
+  // GNU tar parses `C:\...` as a remote `host:path` spec, so an absolute Windows
+  // path fails with "Cannot connect to C: resolve failed". Both the archive and
+  // the target live directly inside `tempDir`, so relative names are portable
+  // across GNU tar, bsdtar and the Windows System32 tar.
+  const tarRun = await runTool("tar", ["-xzf", path.basename(archivePath), "-C", path.basename(extractDir)], {
+    cwd: tempDir,
+    timeoutMs: limits.timeoutMs,
+  });
   if (!tarRun.ok) return fail(`${label}: ${describeToolFailure("tar", tarRun)}`);
 
   const root = locatePluginRoot(extractDir);

@@ -21,6 +21,7 @@ import "./serverCommand.js";
 import "./coreRuntimeCommand.js";
 import "./senopatiRuntimeCommand.js";
 import "./serviceStatusCommand.js";
+import "./trayCommand.js";
 import "./doctorCommand.js";
 import "./toolDoctorCommand.js";
 import "./selfdevCommand.js";

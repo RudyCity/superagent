@@ -14,7 +14,7 @@ import { listCheckpointsForSession, terminateActiveTasksAndSubagents, restoreChe
 import { getToolDescription } from "../core/permissions.js";
 import { shouldInterruptOnEscape } from "./escapeInterrupt.js";
 import { collectSubagentRows } from "../utils/subagentRows.js";
-import { registerSubagentType, allTools, backgroundTasks, subagentInstances, subscribeToTasks, subscribeToSubagents, subscribeToSchedules, subscribeToActiveOutput, registerQuestionHandler, notifySubagentsChanged, isTaskInWorkspace, clearActiveToolOutput } from "../core/tools.js";
+import { registerSubagentType, backgroundTasks, subagentInstances, subscribeToTasks, subscribeToSubagents, subscribeToSchedules, subscribeToActiveOutput, registerQuestionHandler, notifySubagentsChanged, isTaskInWorkspace, clearActiveToolOutput } from "../core/tools/state.js";
 import { isMuseWatcherActive, abortActiveMuseBatch, hasActiveMuseBatch } from "../core/remoteAgent/museWatcher.js";
 import type { ChatLine } from "../core/slash-commands.js";
 import type { ToolCall } from "../core/conversation.js";

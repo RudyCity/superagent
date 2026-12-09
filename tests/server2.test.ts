@@ -16,6 +16,7 @@
  * Both parts share the same server instance via serverTestHelper.ts.
  */
 
+import "./mocks/optionalEsmSpies.js";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import http from "http";
 import fs from "fs";

@@ -75,26 +75,21 @@ export function evaluateFrame(project: MotionProject, frame: number): EvaluatedF
         }
       }
       if (project.composition.tracks && project.composition.tracks.length > 0) {
-        const associatedTracks = project.composition.tracks.filter(t =>
-          t.clips.some(c => c.layerId === layer.id)
-        );
-        if (associatedTracks.length > 0) {
-          const hasActiveClip = associatedTracks.some(t =>
-            !t.muted && t.clips.some(c =>
-              c.layerId === layer.id &&
+        const trackModel = project.composition.tracks;
+        const trackedLayers = project.composition.trackedLayers ?? [];
+        const layerIsTimelineManaged = trackedLayers.includes(layer.id) ||
+          trackModel.some(t => t.clips.some(c => c.layerId === layer.id));
+        if (layerIsTimelineManaged) {
+          const activeClip = trackModel
+            .filter(t => !t.muted)
+            .flatMap(t => t.clips)
+            .find(c => c.layerId === layer.id &&
               frame >= c.startFrame &&
-              frame < c.startFrame + c.durationFrames
-            )
-          );
-          if (!hasActiveClip) {
+              frame < c.startFrame + c.durationFrames);
+          if (!activeClip) {
             values.opacity = 0;
-          } else {
-            const activeClip = associatedTracks
-              .flatMap(t => t.clips)
-              .find(c => c.layerId === layer.id && frame >= c.startFrame && frame < c.startFrame + c.durationFrames);
-            if (activeClip && typeof activeClip.opacity === "number") {
-              values.opacity = values.opacity * activeClip.opacity;
-            }
+          } else if (typeof activeClip.opacity === "number") {
+            values.opacity = values.opacity * activeClip.opacity;
           }
         }
       }

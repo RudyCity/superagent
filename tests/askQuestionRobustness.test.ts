@@ -1,3 +1,4 @@
+import "./mocks/optionalEsmSpies.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Agent } from "../src/core/agent.js";
 import { getToolByName } from "../src/core/tools/index.js";

@@ -170,7 +170,13 @@ function buildTarballFixture(plugin: { id: string; version: string; tool: string
   const staging = path.join(tempRoot, "tarball-staging");
   writePluginFixture(path.join(staging, folderName), plugin);
   const archive = path.join(tempRoot, `${folderName}.tgz`);
-  execFileSync("tar", ["-czf", archive, folderName], { cwd: staging, stdio: "ignore", windowsHide: true });
+  // GNU tar reads `C:\...` as a remote host spec, so the archive is written
+  // through a path relative to `cwd` and the folder is archived by name.
+  execFileSync("tar", ["-czf", path.relative(staging, archive), folderName], {
+    cwd: staging,
+    stdio: "ignore",
+    windowsHide: true,
+  });
   const bytes = fs.readFileSync(archive);
   return { bytes, digest: sha256(bytes), pathname: `/${folderName}.tgz` };
 }

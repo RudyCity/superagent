@@ -387,13 +387,22 @@ export function loadAgentSkills(subagentType?: string, tier?: string, userQuery?
   void subagentType;
   void tier;
   void userQuery;
-  const preloadedExamples = "(e.g. karpathy-guidelines, systematic-debugging, writing-plans, executing-plans, track-management, single-agent-cognitive-scaleup, verification-before-completion)";
+  // Only skills whose full body is actually injected into the prompt may be listed
+  // here. Listing skills that are not loaded gives the model an explicit reason to
+  // skip `get_skills` for exactly the skills it needs most.
+  const preloadedExamples = "(e.g. karpathy-guidelines)";
+  // Skills that are NOT preloaded and therefore must be discovered on demand.
+  // Naming them here keeps the mandatory skills discoverable without falsely
+  // claiming their bodies are already in the prompt.
+  const onDemandSkills =
+    "(e.g. single-agent-cognitive-scaleup, systematic-debugging, writing-plans, executing-plans, track-management, verification-before-completion)";
 
   return `
 
 # SKILL DISCOVERY
 - RULE: call get_skills(query) for actionable tasks when a relevant specialized skill is needed. Select writing, creative, research, productivity, browser, or coding skills according to intent.
-  - EXCEPT: Skip if mode == 'ask' or skill is preloaded in prompt ${preloadedExamples}.
+  - EXCEPT: Skip only if mode == 'ask' or the skill's full body is already present in this prompt ${preloadedExamples}.
+- ON-DEMAND: These are never preloaded, so you MUST call get_skills before relying on them ${onDemandSkills}.
 - QUERY FORMAT: [task_type] + [context] + [goal]. Technology is optional for non-coding requests. Never empty or single-word.
   - Learn/explore: query containing "learn codebase architecture design technology"
   - Debug/fix: query containing "debug diagnose troubleshoot [tech] [issue]"

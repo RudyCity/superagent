@@ -46,13 +46,15 @@ const EXPLICIT_INPUT_READERS: Record<string,readonly string[]> = {
     "expectedInputSha256","maxChars","workspace","projectId"],
   superagent_pdf_verify: ["inputPath","expectedSha256","expectedPageCount","workspace","projectId"],
   superagent_media_inspect: ["inputPath","workspace","projectId"],
+  superagent_vision_to_code: ["imagePath","threshold","skipOcr","workspace","projectId"],
 };
 function certifiedInputReaderArguments(name:string,args:Args|undefined):boolean {
   if(!Object.prototype.hasOwnProperty.call(EXPLICIT_INPUT_READERS,name))return false;
   const allowed=EXPLICIT_INPUT_READERS[name]!;
   if(!args || typeof args!=="object" || Array.isArray(args))return false;
   if(Object.keys(args).some(key=>!allowed.includes(key)))return false;
-  const selected=["superagent_read_document","superagent_muse_send_file",
+  const selected=name==="superagent_vision_to_code"?args.imagePath:
+    ["superagent_read_document","superagent_muse_send_file",
     "superagent_telegram_send_file","superagent_unlock_file"].includes(name)
     ?args.filePath:args.inputPath;
   return typeof selected==="string" && selected.length>0;
@@ -1081,7 +1083,7 @@ function pathsIn(args:Args):string[]|null {
     Array.isArray(args.files)?args.files:
     Array.isArray(args.edits)?args.edits:
     Array.isArray(args.patches)?args.patches:null;
-  const rawPaths=rawEntries || [args.filePath ?? args.inputPath ?? args.path ?? args.file ?? args.targetFile];
+  const rawPaths=rawEntries || [args.filePath ?? args.inputPath ?? args.imagePath ?? args.path ?? args.file ?? args.targetFile];
   if(!rawPaths.length || rawPaths.length>50)return null;
   const paths=rawPaths.map(v=>{
     if(typeof v==="string")return v;

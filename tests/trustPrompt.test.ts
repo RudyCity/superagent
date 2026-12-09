@@ -1,3 +1,4 @@
+import "./mocks/optionalEsmSpies.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as reactModule from "react";
 import * as inkModule from "ink";

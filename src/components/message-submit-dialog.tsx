@@ -1,19 +1,22 @@
 /**
- * MessageSubmitDialog - Shown when the user submits a new message while the AI
- * is still processing. Offers three options:
- *   1. Queue   - Add the message to the agent's pending queue (current run
- *                finishes first, then the new message is processed).
- *   2. Insert  - Stop the current run immediately and start this message now.
- *   3. Back    - Discard the submitted message and restore it to the input.
+ * MessageSubmitDialog — shown when the user submits a message while the agent
+ * is still running.
+ *
+ * v2 design goals:
+ *  - Compact: ~14 rows, so the chat stays readable on a 30-row terminal.
+ *  - Risk-aware: "Insert" aborts the live run, so it needs a second Enter.
+ *  - Contextual: shows what is running and for how long.
+ *  - No nested borders: the preview is a gutter, not a box.
  *
  * Keyboard:
- *   Up/Left   - move selection up
- *   Down/Right- move selection down
- *   Enter     - confirm the highlighted option
- *   Esc       - cancel (= Back)
+ *   Up/Left    - previous option
+ *   Down/Right - next option
+ *   1/2/3      - direct choice
+ *   Enter      - confirm (twice for Insert)
+ *   Esc        - back (also cancels a pending Insert confirmation)
  */
 
-import React, { useState, useRef, useCallback } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 
 export type MessageSubmitChoice = "queue" | "insert" | "back";
@@ -22,92 +25,124 @@ interface MessageSubmitDialogProps {
   messagePreview: string;
   attachmentCount: number;
   queuedCount: number;
+  /** Tool currently executing, if any (falls back to "thinking"). */
+  activeToolName?: string;
+  /** Epoch ms when the current run/tool started, used for the elapsed clock. */
+  startedAt?: number | null;
   onChoose: (choice: MessageSubmitChoice) => void;
 }
 
-const OPTIONS: Array<{ id: MessageSubmitChoice; label: string; hint: string }> = [
-  {
-    id: "queue",
-    label: "Queue",
-    hint: "Wait for the current run to finish, then process this message.",
-  },
-  {
-    id: "insert",
-    label: "Insert",
-    hint: "Stop the current run now and process this message immediately.",
-  },
-  {
-    id: "back",
-    label: "Back",
-    hint: "Discard this message and return to the input.",
-  },
+const OPTIONS: Array<{
+  id: MessageSubmitChoice;
+  label: string;
+  hint: string;
+  danger: boolean;
+}> = [
+  { id: "queue", label: "Queue", hint: "after this run", danger: false },
+  { id: "insert", label: "Insert", hint: "abort & send", danger: true },
+  { id: "back", label: "Back", hint: "edit again", danger: false },
 ];
 
-function buildPreview(text: string, attachmentCount: number): string {
-  const MAX_LINES = 5;
-  const MAX_WIDTH = 60;
-  const normalized = text.replace(/\r\n/g, "\n");
-  const lines = normalized.split("\n");
-  const truncatedByLines = lines.slice(0, MAX_LINES);
-  const moreLines = lines.length > MAX_LINES ? lines.length - MAX_LINES : 0;
-  const truncatedByWidth = truncatedByLines.map((line) =>
-    line.length > MAX_WIDTH ? `${line.slice(0, MAX_WIDTH - 1)}…` : line,
-  );
-  let preview = truncatedByWidth.join("\n");
-  if (moreLines > 0) preview += `\n… (${moreLines} more line${moreLines > 1 ? "s" : ""})`;
+const PREVIEW_LINES = 2;
+const PREVIEW_WIDTH = 56;
+
+function formatElapsed(ms?: number): string {
+  if (ms === undefined || ms < 0) return "";
+  const total = Math.floor(ms / 1000);
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function buildPreview(
+  text: string,
+  attachmentCount: number,
+): { lines: string[]; more: number } {
+  const all = text.replace(/\r\n/g, "\n").split("\n");
+  const lines = all
+    .slice(0, PREVIEW_LINES)
+    .map((line) =>
+      line.length > PREVIEW_WIDTH
+        ? `${line.slice(0, PREVIEW_WIDTH - 1)}…`
+        : line,
+    );
+  const more = all.length > PREVIEW_LINES ? all.length - PREVIEW_LINES : 0;
   if (attachmentCount > 0) {
     const noun = attachmentCount === 1 ? "attachment" : "attachments";
-    preview += `\n[${attachmentCount} ${noun}]`;
+    lines.push(`[${attachmentCount} ${noun}]`);
   }
-  return preview;
+  return { lines, more };
 }
 
 export function MessageSubmitDialog({
   messagePreview,
   attachmentCount,
   queuedCount,
+  activeToolName,
+  startedAt,
   onChoose,
 }: MessageSubmitDialogProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [confirmInsert, setConfirmInsert] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const handlerRef = useRef<(input: string, key: any) => void>();
   const onChooseRef = useRef(onChoose);
   onChooseRef.current = onChoose;
 
+  // Keep the elapsed clock live without depending on parent re-renders.
+  useEffect(() => {
+    if (!startedAt) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+
+  const choose = (choice: MessageSubmitChoice) => {
+    // Keep the highlight in sync when a number shortcut is used, so the
+    // confirmation prompt and the selected row never disagree.
+    const index = OPTIONS.findIndex((opt) => opt.id === choice);
+    if (index >= 0) setSelectedIndex(index);
+
+    // Insert kills the live run: require a second Enter.
+    if (choice === "insert" && !confirmInsert) {
+      setConfirmInsert(true);
+      return;
+    }
+    onChooseRef.current(choice);
+  };
+
+  const move = (delta: number) => {
+    setConfirmInsert(false);
+    setSelectedIndex((idx) => (idx + delta + OPTIONS.length) % OPTIONS.length);
+  };
+
   handlerRef.current = (input, key) => {
-    if (key.upArrow || key.leftArrow) {
-      setSelectedIndex((idx) => (idx - 1 + OPTIONS.length) % OPTIONS.length);
-      return;
-    }
-    if (key.downArrow || key.rightArrow) {
-      setSelectedIndex((idx) => (idx + 1) % OPTIONS.length);
-      return;
-    }
+    if (key.upArrow || key.leftArrow) return move(-1);
+    if (key.downArrow || key.rightArrow) return move(1);
     if (key.escape) {
+      if (confirmInsert) {
+        setConfirmInsert(false);
+        return;
+      }
       onChooseRef.current("back");
       return;
     }
-    if (key.return) {
-      onChooseRef.current(OPTIONS[selectedIndex].id);
-      return;
-    }
-    // Number-key shortcuts: 1 = Queue, 2 = Insert, 3 = Back
-    if (input === "1") {
-      onChooseRef.current("queue");
-      return;
-    }
-    if (input === "2") {
-      onChooseRef.current("insert");
-      return;
-    }
-    if (input === "3") {
-      onChooseRef.current("back");
-      return;
-    }
+    if (key.return) return choose(OPTIONS[selectedIndex].id);
+    if (input === "1") return choose("queue");
+    if (input === "2") return choose("insert");
+    if (input === "3") return choose("back");
   };
 
   useInput((input, key) => {
     handlerRef.current?.(input, key);
   });
+
+  const status = [
+    activeToolName || "thinking",
+    formatElapsed(startedAt ? now - startedAt : undefined),
+    queuedCount > 0 ? `${queuedCount} queued` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const preview = buildPreview(messagePreview, attachmentCount);
 
@@ -115,64 +150,63 @@ export function MessageSubmitDialog({
     <Box
       flexDirection="column"
       borderStyle="round"
-      borderColor="yellow"
+      borderColor={confirmInsert ? "red" : "yellow"}
       paddingX={1}
       marginY={1}
     >
-      <Box marginBottom={1}>
-        <Text bold color="yellow">
-          ⚠  AI is still processing — how should we handle the new message?
-        </Text>
-      </Box>
+      <Text bold color={confirmInsert ? "red" : "yellow"}>
+        {`⏸  Run in progress — ${status}`}
+      </Text>
 
-      <Box flexDirection="column" marginBottom={1}>
+      <Box flexDirection="column" marginTop={1}>
         {OPTIONS.map((opt, idx) => {
           const isSelected = idx === selectedIndex;
-          const cursor = isSelected ? "❯" : " ";
-          const color = isSelected ? "cyan" : "gray";
-          const queuedSuffix =
-            opt.id === "queue" && queuedCount > 0
-              ? ` (${queuedCount} already queued)`
-              : "";
+          const color = isSelected ? (opt.danger ? "red" : "cyan") : "gray";
           return (
-            <Box key={opt.id} flexDirection="column">
-              <Box>
-                <Text color={color}>
-                  {`  ${cursor} `}
-                  <Text bold color={isSelected ? "cyan" : undefined}>
-                    {`${idx + 1}. ${opt.label}`}
-                  </Text>
-                  {queuedSuffix ? <Text color="yellow">{queuedSuffix}</Text> : null}
-                </Text>
-              </Box>
-              {isSelected ? (
-                <Box marginLeft={6}>
-                  <Text color="gray" dimColor>
-                    {opt.hint}
-                  </Text>
-                </Box>
-              ) : null}
+            <Box key={opt.id}>
+              <Text color={color} bold={isSelected}>
+                {`${isSelected ? "❯" : " "} ${idx + 1} ${opt.label.padEnd(7)}`}
+              </Text>
+              <Text color="gray" dimColor>
+                {opt.danger ? `⚡ ${opt.hint}` : opt.hint}
+              </Text>
             </Box>
           );
         })}
       </Box>
 
-      <Box flexDirection="column" marginBottom={1}>
-        <Text color="gray">Message preview:</Text>
-        <Box
-          flexDirection="column"
-          borderStyle="single"
-          borderColor="gray"
-          paddingX={1}
-          marginTop={0}
-        >
-          <Text wrap="wrap">{preview || "(empty)"}</Text>
+      {confirmInsert ? (
+        <Box marginTop={1}>
+          <Text color="red">
+            ⚠ Aborts the current run. Enter again to confirm · Esc to cancel.
+          </Text>
         </Box>
+      ) : null}
+
+      <Box flexDirection="column" marginTop={1}>
+        {preview.lines.map((line, i) => (
+          <Box key={i}>
+            <Text color="gray" dimColor>
+              {"▎ "}
+            </Text>
+            <Text wrap="truncate-end">{line || " "}</Text>
+          </Box>
+        ))}
+        {preview.more > 0 ? (
+          <Box>
+            <Text color="gray" dimColor>
+              {"▎ "}
+            </Text>
+            <Text color="gray" dimColor>
+              {`… ${preview.more} more line${preview.more > 1 ? "s" : ""}`}
+            </Text>
+          </Box>
+        ) : null}
       </Box>
 
-      <Box>
+      <Box marginTop={1}>
         <Text color="gray" dimColor>
-          [↑/↓] select  [1/2/3] shortcut  [Enter] confirm  [Esc] back
+          [↑/↓] move  [1/2/3] shortcut  [Enter] confirm  [Esc] back
         </Text>
       </Box>
     </Box>

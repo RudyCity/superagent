@@ -3,7 +3,7 @@ import { useStdin } from "ink";
 import fs from "fs";
 import path from "path";
 import os from "os";
-import { subagentInstances } from "../core/tools.js";
+import { subagentInstances } from "../core/tools/state.js";
 import { collectSubagentRows, resolveSubagentRowClick } from "../utils/subagentRows.js";
 
 function logMouseDebug(msg: string) {

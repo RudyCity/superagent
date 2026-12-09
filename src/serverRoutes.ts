@@ -28,11 +28,17 @@ import {
   noteCoreAgentSessionTurn, decideExplicitCoreSessionResume,
 } from "./core/runtime/coreAgentSessionCheckpoint.js";
 import { collectSessionOwnedAgents } from "./core/utils/sessionAgentOwnership.js";
+import {
+  SESSION_BOUND_ELSEWHERE,
+  decideSessionBinding, decideSessionRelease, sameChatWorkspace as sameChatWorkspaceShared,
+} from "./core/runtime/sessionBinding.js";
+import { getSessionWorkingDirectoryFromDb } from "./core/storage/historyDb.js";
 import path from "path";
 import fs from "fs";
 import { URL } from "url";
 import { logE2E } from "./core/utils/unifiedLogger.js";
 import type { Agent } from "./core/agent.js";
+import { normalizeClientTimeZone } from "./core/context/timeContext.js";
 import { 
   getSettings,
   getModelPresets, 
@@ -148,10 +154,7 @@ function upsertSharedMemoryEntry(options: { key: string; value: string; source: 
 }
 
 function sameChatWorkspace(a: string, b: string): boolean {
-  const normalize = (value: string) =>
-    /^(?:ssh:|chain:)/i.test(value) ? value.replace(/\\/g, "/").toLowerCase()
-      : path.resolve(value).replace(/\\/g, "/").toLowerCase();
-  return normalize(a) === normalize(b);
+  return sameChatWorkspaceShared(a, b);
 }
 
 function startChatTurnRuntime(session: any, broadcastEvent: (event: any) => void): void {
@@ -291,7 +294,7 @@ export async function handleServerRoute(
     resolveSession: (req: http.IncomingMessage, sessionId?: string, explicitWorkspace?: string) => any;
     resolveWorkspacePath: (req: http.IncomingMessage) => string | null;
     resolveClientMode: (req: http.IncomingMessage, body?: any, defaultMode?: any) => any;
-    createAgentForMode: (targetWorkspace: string, targetMode: "single", targetClientMode: any) => Promise<Agent>;
+    createAgentForMode: (targetWorkspace: string, targetMode: "single", targetClientMode: any, agentProfile?: any) => Promise<Agent>;
     broadcastEvent: (event: any) => void;
     sendJSON: (res: http.ServerResponse, status: number, data: any) => void;
     readBody: (req: http.IncomingMessage, maxBytes?: number) => Promise<string>;
@@ -4522,6 +4525,18 @@ export async function handleServerRoute(
     const bodyStr = await readBody(req);
     const body = JSON.parse(bodyStr || "{}");
     const { workspace, resume, initialPrompt, sessionId: customSessionId } = body;
+    // Same client-zone contract as /api/chat. Storing it at init means a turn
+    // that omits the field (older desktop build, queued retry) still renders
+    // "now" in the zone the user actually reads.
+    const initClientTimeZone = normalizeClientTimeZone(body.browserTimeZone);
+    const { resolveStudioAgentProfile, validateStudioAgentSessionRequest } =
+      await import("./core/studio/studioAgentProfile.js");
+    const agentProfile = resolveStudioAgentProfile(body.agentProfile);
+    const profileError = validateStudioAgentSessionRequest(agentProfile, customSessionId);
+    if (profileError) {
+      sendJSON(res, 400, { error: profileError, code: "STUDIO_SESSION_ID_REQUIRED" });
+      return true;
+    }
 
     const targetWorkspace = workspace
       ? ((workspace.startsWith("ssh:") || workspace.startsWith("ssh://") || workspace.startsWith("chain:"))
@@ -4534,6 +4549,7 @@ export async function handleServerRoute(
     const targetMode = "single";
     const targetClientMode = resolveClientMode(req, body, serverDefaultClientMode);
     const sessionId = customSessionId || resume || generateSessionId();
+    const allowWorkspaceMove = body.allowWorkspaceMove === true;
 
     const sessionKey = `${targetClientMode}:${sessionId}`;
     let existingSession = activeSessions.get(sessionKey);
@@ -4548,28 +4564,69 @@ export async function handleServerRoute(
       }
     }
 
-    if (existingSession) {
-      const sameWorkspace = sameChatWorkspace(existingSession.workspace, targetWorkspace);
-      const sameMode = existingSession.mode === targetMode;
-      const sameClientMode = existingSession.clientMode === targetClientMode;
-      if (!sameWorkspace || !sameMode || !sameClientMode) {
-        sendJSON(res, 409, {
-          error: "Session ID is already bound to a different workspace or mode.",
-          sessionId,
-          workspace: existingSession.workspace,
-          mode: existingSession.mode,
-          clientMode: existingSession.clientMode
-        });
-        return true;
-      }
+    // A session ID keeps the profile it was created with: a Studio editor chat
+    // must never be adopted by the general assistant or vice versa.
+    if (existingSession && (existingSession.agentProfile ?? null) !== (agentProfile ?? null)) {
+      sendJSON(res, 409, {
+        error: "Session already belongs to a different agent profile",
+        code: "SESSION_PROFILE_MISMATCH",
+        sessionId,
+        agentProfile: existingSession.agentProfile ?? null,
+      });
+      return true;
+    }
 
+    // One session ID, one workspace. The live binding is checked first; when the
+    // Core restarted (or an idle binding was released) durable history still
+    // decides, so the first init after a restart can never silently adopt a chat
+    // that belongs to another project. `allowWorkspaceMove` is an explicit,
+    // user-initiated exception for a project that was renamed on disk.
+    let storedHistoryWorkspace: string | null = null;
+    if (!existingSession) {
+      try { storedHistoryWorkspace = getSessionWorkingDirectoryFromDb(sessionId); } catch {}
+    }
+    const binding = decideSessionBinding({
+      existing: existingSession
+        ? {
+            workspace: existingSession.workspace,
+            mode: existingSession.mode,
+            clientMode: existingSession.clientMode,
+          }
+        : null,
+      storedHistoryWorkspace,
+      target: {
+        workspace: targetWorkspace,
+        mode: targetMode,
+        clientMode: targetClientMode,
+      },
+      allowWorkspaceMove,
+    });
+    if (!binding.allow) {
+      // The reason is actionable: the client must open the chat in its own
+      // workspace or start a new session here. It is never retried blindly.
+      sendJSON(res, binding.statusCode, {
+        error: binding.reason,
+        code: binding.code,
+        sessionId,
+        workspace: binding.boundWorkspace,
+        mode: binding.boundMode,
+        clientMode: binding.boundClientMode,
+      });
+      return true;
+    }
+
+    if (existingSession) {
       existingSession.lastActiveTime = Date.now();
+      if (initClientTimeZone && existingSession.agent) {
+        existingSession.agent.browserTimeZone = initClientTimeZone;
+      }
       sendJSON(res, 200, {
         success: true,
         sessionId: existingSession.sessionId,
         workspace: existingSession.workspace,
         mode: existingSession.mode,
-        clientMode: existingSession.clientMode
+        clientMode: existingSession.clientMode,
+        agentProfile: existingSession.agentProfile ?? null,
       });
       return true;
     }
@@ -4608,17 +4665,15 @@ export async function handleServerRoute(
         sendJSON(res, 409, { error: "Session ID already registered; explicit verified resume required" });
         return true;
       }
-    } else if (resume) {
-      const saved = loadSessionFromDb(resume).session;
-      if (saved?.workingDirectory && !sameChatWorkspace(saved.workingDirectory, targetWorkspace)) {
-        sendJSON(res, 409, { error: "Chat history belongs to a different workspace." });
-        return true;
-      }
     }
 
     // Do NOT abort running agents when user switches views in UI.
-    const agent = await createAgentForMode(targetWorkspace, targetMode, targetClientMode);
+    const agent = await createAgentForMode(targetWorkspace, targetMode, targetClientMode, agentProfile);
     agent.sessionId = sessionId;
+    if (initClientTimeZone) agent.browserTimeZone = initClientTimeZone;
+    // The binding decision above already honoured allowWorkspaceMove; carry the
+    // same opt-in into history loading so an explicit move is not rejected twice.
+    agent.allowWorkspaceMove = allowWorkspaceMove;
     (agent as any).currentHistoryFilePath = agent.resolveHistoryFilePath(sessionId);
 
     let resumeWarning: string | undefined;
@@ -4653,6 +4708,7 @@ export async function handleServerRoute(
       clientMode: targetClientMode,
       sessionId,
       isCliSession: false,
+      ...(agentProfile ? { agentProfile } : {}),
       lastActiveTime: Date.now()
     });
     setLastActiveWorkspace(targetWorkspace);
@@ -4663,6 +4719,7 @@ export async function handleServerRoute(
       workspace: targetWorkspace,
       mode: targetMode,
       clientMode: targetClientMode,
+      agentProfile: agentProfile ?? null,
       ...(resumeWarning ? { warning: resumeWarning } : {})
     });
 
@@ -4687,6 +4744,89 @@ export async function handleServerRoute(
         broadcastEvent({ type: "error", message: `Cannot run initial prompt: No active model preset configured for ${targetMode} mode.` });
       }
     }
+    return true;
+  }
+
+  // Release an idle session binding without touching durable history.
+  //
+  // Idle harvesting already frees stale sessions, but it is time-based and a
+  // human should not have to wait (or restart the Core) after a workspace
+  // switch. This is the explicit, owner-matched path: it drops only the live
+  // agent binding, and only when nothing is running and nothing awaits an
+  // approval or an answer. Another client can then bind the same ID in its own
+  // workspace, or a new session can be created there.
+  if (pathname === "/api/session/release" && req.method === "POST") {
+    let body: any;
+    try {
+      body = JSON.parse(await readBody(req) || "{}");
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid JSON object");
+    } catch {
+      sendJSON(res, 400, { error: "Invalid release request body" });
+      return true;
+    }
+    const requestedSessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+    if (!requestedSessionId) {
+      sendJSON(res, 400, { error: "sessionId is required" });
+      return true;
+    }
+    const clientMode = resolveClientMode(req, body, serverDefaultClientMode);
+    const requestedWorkspace = typeof body.workspace === "string" && body.workspace.trim()
+      ? (body.workspace.startsWith("ssh:") || body.workspace.startsWith("ssh://") || body.workspace.startsWith("chain:")
+          ? body.workspace
+          : path.resolve(body.workspace))
+      : null;
+
+    let target: [string, any] | null = null;
+    for (const entry of activeSessions.entries()) {
+      const [, session] = entry;
+      if (session.sessionId !== requestedSessionId || session.clientMode !== clientMode) continue;
+      if (requestedWorkspace && !sameChatWorkspace(session.workspace, requestedWorkspace)) {
+        sendJSON(res, 403, {
+          error: "Only the owning workspace can release this session.",
+          code: SESSION_BOUND_ELSEWHERE,
+          sessionId: requestedSessionId,
+          workspace: session.workspace,
+        });
+        return true;
+      }
+      target = entry;
+      break;
+    }
+
+    if (!target) {
+      sendJSON(res, 200, { success: true, released: false, reason: "not-active", sessionId: requestedSessionId });
+      return true;
+    }
+
+    const [targetKey, session] = target;
+    const hasPendingWork = [...pendingPermissions.values()].some(p => p.sessionId === requestedSessionId) ||
+      [...pendingQuestions.values()].some(q => q.sessionId === requestedSessionId);
+    const release = decideSessionRelease({
+      running: session.agent.isAgentRunning(),
+      hasPendingWork,
+    });
+    if (!release.allow) {
+      sendJSON(res, release.statusCode, {
+        error: release.reason, code: release.code, sessionId: requestedSessionId,
+      });
+      return true;
+    }
+
+    stopSessionTurnWorker(session);
+    // Delete every alias: a CLI/agent session can be reachable through more than
+    // one key, and leaving a half-released entry behind reintroduces the 409.
+    for (const [key, candidate] of activeSessions.entries()) {
+      if (candidate === session) activeSessions.delete(key);
+    }
+    serverRuntimeLog("info", `[session] released idle binding ${requestedSessionId} (${session.workspace})`);
+    sendJSON(res, 200, {
+      success: true,
+      released: true,
+      sessionId: requestedSessionId,
+      workspace: session.workspace,
+      mode: session.mode,
+      clientMode: session.clientMode,
+    });
     return true;
   }
 
@@ -4747,6 +4887,14 @@ export async function handleServerRoute(
 
     if (reqEngine && typeof reqEngine === "string" && typeof session.agent?.setExecutionEngine === "function") {
       session.agent.setExecutionEngine(reqEngine);
+    }
+
+    // Optional IANA zone of the requesting client. Validated, never trusted
+    // verbatim: an invalid value is ignored and the time-context block falls
+    // back to the host zone instead of throwing or echoing junk into the prompt.
+    const clientTimeZone = normalizeClientTimeZone(body.browserTimeZone);
+    if (clientTimeZone && session.agent) {
+      session.agent.browserTimeZone = clientTimeZone;
     }
 
     if (!(typeof message === "string" ? message.trim().length > 0 :

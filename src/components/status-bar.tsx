@@ -1,6 +1,12 @@
-import React, { memo } from "react";
+import React, { memo, useSyncExternalStore } from "react";
 import { Box, Text } from "ink";
 import { SessionSpinner } from "./common/LoadingIndicators.js";
+import { FOOTER_PALETTE } from "../utils/tuiPalette.js";
+import {
+  computeCacheHitRate,
+  getPromptCacheSnapshot,
+  subscribePromptCache,
+} from "../core/telemetry/promptCacheTelemetry.js";
 
 export interface StatusBarProps {
   modelName: string;
@@ -15,7 +21,10 @@ export interface StatusBarProps {
   contextCapActive?: boolean;
   /** Model window, shown next to the working set when a cap is active. */
   modelWindow?: number;
-  messageCount: number;
+  /** User turns accepted in this session. */
+  turnCount: number;
+  /** Model steps executed in the current turn. */
+  stepCount: number;
   runningTasksCount: number;
   runningSubagentsCount: number;
   gitBranch: string;
@@ -48,7 +57,10 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
     contextLimit,
     contextCapActive = false,
     modelWindow,
-    messageCount,
+    tokensUp,
+    tokensDown,
+    turnCount,
+    stepCount,
     runningTasksCount,
     runningSubagentsCount,
     gitBranch,
@@ -64,6 +76,21 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
     isVisionActive,
   } = props;
 
+  // Session prompt-cache accounting lives in core telemetry: only the provider
+  // knows how much of the prompt came from cache, and the footer is where the
+  // operator reads that ratio next to the session token total.
+  const promptCache = useSyncExternalStore(
+    subscribePromptCache,
+    getPromptCacheSnapshot,
+    getPromptCacheSnapshot,
+  );
+  const sessionTokens = tokensUp + tokensDown;
+  const cacheHitRate = computeCacheHitRate(
+    tokensUp,
+    promptCache.cachedPromptTokens,
+    promptCache.cacheReported,
+  );
+
   return (
     <Box flexDirection="column" paddingX={1} marginTop={1}>
       {/* Line 1: Environment & Session */}
@@ -74,7 +101,7 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
           <Text color="gray" bold>● READY</Text>
         )}
         <Text color="gray"> • </Text>
-        <Text color="white" wrap="truncate-end">{modelName}</Text>
+        <Text color={FOOTER_PALETTE.identity} wrap="truncate-end">{modelName}</Text>
         {presetName && (
           <>
             <Text color="gray"> • </Text>
@@ -85,6 +112,17 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
           <>
             <Text color="gray"> • </Text>
             <Text color="gray">🌿 {gitBranch}</Text>
+          </>
+        )}
+        {sessionTokens > 0 && (
+          <>
+            <Text color="gray"> • </Text>
+            <Text color={FOOTER_PALETTE.identity}><Text bold>{formatCompactNumber(sessionTokens)}</Text> tok</Text>
+            {cacheHitRate !== null && (
+              <Text color={FOOTER_PALETTE.accent} wrap="truncate-end">
+                {" "}· Cache hit <Text bold>{Math.round(cacheHitRate * 100)}%</Text>
+              </Text>
+            )}
           </>
         )}
         {activeChainName && (
@@ -109,33 +147,35 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
       {/* Line 2: Metrics & Context */}
       <Box justifyContent="space-between" marginTop={0} flexWrap="nowrap">
         <Box flexWrap="nowrap" flexShrink={1}>
-          <Text color="white">Msg: {messageCount}</Text>
+          <Text color={FOOTER_PALETTE.identity}>Turn: {turnCount}</Text>
+          <Text color="gray"> • </Text>
+          <Text color={FOOTER_PALETTE.identity}>Step: {stepCount}</Text>
           {activeLocks && activeLocks > 0 ? (
             <>
               <Text color="gray"> • </Text>
-              <Text color="yellowBright" bold>🔒 {activeLocks}</Text>
+              <Text color={FOOTER_PALETTE.accent} bold>🔒 {activeLocks}</Text>
             </>
           ) : null}
           <Text color="gray"> • </Text>
-          <Text color={runningTasksCount > 0 ? "yellowBright" : "gray"}>Proc: {runningTasksCount}</Text>
+          <Text color={runningTasksCount > 0 ? FOOTER_PALETTE.accent : FOOTER_PALETTE.muted} bold={runningTasksCount > 0}>Proc: {runningTasksCount}</Text>
           <Text color="gray"> • </Text>
-          <Text color={runningSubagentsCount > 0 ? "cyanBright" : "gray"}>Sub: {runningSubagentsCount}</Text>
+          <Text color={runningSubagentsCount > 0 ? FOOTER_PALETTE.accent : FOOTER_PALETTE.muted} bold={runningSubagentsCount > 0}>Sub: {runningSubagentsCount}</Text>
           {lastSpeed !== null && (
             <>
               <Text color="gray"> • </Text>
-              <Text color="yellowBright" bold>⚡ {lastSpeed.toFixed(1)} t/s</Text>
+              <Text color={FOOTER_PALETTE.accent} bold>⚡ {lastSpeed.toFixed(1)} t/s</Text>
             </>
           )}
           {isVisionActive ? (
             <>
               <Text color="gray"> • </Text>
-              <Text color="greenBright" bold>👁 DETR: ON </Text>
+              <Text color={FOOTER_PALETTE.accent} bold>👁 DETR: ON </Text>
             </>
           ) : null}
           {rmemoryStatus === "online" && (
             <>
               <Text color="gray"> • </Text>
-              <Text color="magenta" bold>🧠 Mem: ON</Text>
+              <Text color={FOOTER_PALETTE.memory} bold>🧠 Mem: ON</Text>
             </>
           )}
           {rmemoryStatus === "offline" && (
@@ -147,18 +187,18 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
           {rmemoryStatus === "ready" && (
             <>
               <Text color="gray"> • </Text>
-              <Text color="cyan" bold>🧠 Mem: READY</Text>
+              <Text color={FOOTER_PALETTE.memory} bold>🧠 Mem: READY</Text>
             </>
           )}
           {(rmemoryStatus === "disabled" || !rmemoryStatus) && (
             <>
               <Text color="gray"> • </Text>
-              <Text color="gray" dimColor>🧠 Mem: OFF</Text>
+              <Text color={FOOTER_PALETTE.muted}>🧠 Mem: OFF</Text>
             </>
           )}
         </Box>
         <Box flexShrink={0}>
-          <Text color="blueBright" bold>
+          <Text color={FOOTER_PALETTE.accent} bold>
             Ctx: {contextPercentage}% ({formatCompactNumber(activeContextUsage)}/{formatCompactNumber(contextLimit)}{contextCapActive ? " cap" : ""}{contextCapActive && modelWindow ? ` · win ${formatCompactNumber(modelWindow)}` : ""})
           </Text>
         </Box>

@@ -462,6 +462,26 @@ describe("Agent loop task outcome classification", () => {
   });
 });
 
+describe("Agent – turn step counter", () => {
+  it("counts one step per loop iteration", async () => {
+    const { LoopIterationProcessor } = await import("../src/core/agent/LoopIterationProcessor.js");
+    let calls = 0;
+    const processIteration = vi.spyOn(LoopIterationProcessor, "processIteration").mockImplementation(async () => {
+      calls++;
+      return { shouldBreak: calls >= 3 } as any;
+    });
+    const { onEvent, onPermission, onQuestion } = makeHandlers();
+    const agent = new Agent(onEvent, onPermission, onQuestion);
+    const loop = agent as unknown as { runAgentLoop(): Promise<"completed" | "incomplete"> };
+    try {
+      await loop.runAgentLoop();
+      expect(agent.stepCount).toBe(3);
+    } finally {
+      processIteration.mockRestore();
+    }
+  });
+});
+
 describe("Agent – goal lifecycle", () => {
   it.each([
     ["complete", { shouldBreak: true, goalStatus: "complete" }],

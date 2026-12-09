@@ -9,6 +9,8 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     contextWindowLimit: 0,
     contextWorkingLimit: 0,
     promptContextBudget: 8000,
+    // The per-step time-context block is ON unless the user turns it off.
+    timeContextEnabled: true,
     // 0 = unlimited: the loop runs until the model stops or the task ends.
     maxIterations: 0,
     simpleTaskFileThreshold: 3,

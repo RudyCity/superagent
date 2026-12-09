@@ -1,7 +1,6 @@
 import path from "path";
 import type { BatchToolCall, BatchToolResult } from "./protocol.js";
 import type { Agent } from "../agent.js";
-import { getToolByName } from "../tools/index.js";
 import {
   MODIFYING_TOOLS,
   getToolDescription,
@@ -417,6 +416,9 @@ async function executeOneCall(
   options.beforeToolInvoke?.(call.id);
   emitStart();
 
+  // Load the catalog on first use: idle Muse watchers import this module but may
+  // never execute a batch, and the registry costs ~132 MB.
+  const { getToolByName } = await import("../tools/index.js");
   let tool = getToolByName(toolName);
   if (!tool) {
     if (toolName === "write") {

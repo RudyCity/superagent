@@ -297,6 +297,13 @@ and `dispose()`; `activate` runs once before the first contribution call and `di
 on reload/shutdown. In-process handlers are allowed for `user` and `bundled` trust only —
 `agent`-authored plugins may not use them, and may not contribute any runtime surface.
 
+**Isolation boundary.** An in-process handler shares the Core process: it is not a sandbox.
+It can read the same memory, environment and filesystem as the Core, and a thrown error or
+an unhandled rejection can destabilise the host. `permissions` are declarative and are
+enforced by the host for *contributed* surfaces (HTTP routes, channels, tools), not by a
+runtime jail around arbitrary module code. Treat `user`/`bundled` in-process plugins as
+fully trusted code, and prefer `run.exec` (child process) when you need a real boundary.
+
 ## Prompt slots
 
 Plugins extend the system prompt through slots, never by replacing core rules:
