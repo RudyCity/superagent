@@ -2,6 +2,11 @@ import { beforeEach, afterEach, mock, vi } from "vitest";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
+import { installFsDeleteGuard } from "./helpers/fsGuard.js";
+
+// Block in-process recursive deletes that would destroy the workspace root or
+// its .git. Shelled-out deletes are not covered; see tests/helpers/fsGuard.ts.
+installFsDeleteGuard();
 
 // Keep an interactive parent session from leaking its task-artifact context into
 // child processes spawned by tests (notably CLI Bridge tests). Tests covering

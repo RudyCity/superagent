@@ -1,3 +1,10 @@
+## [1.28.10] - 2026-12-09
+### Test workers refuse recursive deletes that would destroy the repository
+- **New (`tests/helpers/fsGuard.ts`)**: `assertSafeRecursiveDelete()` rejects the workspace root, its `.git`, the volume root, and any ancestor of the workspace. `installFsDeleteGuard()` wraps in-process `fs.rmSync`/`fs.rm` recursive deletes, so every test file loaded after setup goes through the check; ordinary cleanup under temp directories (including throwaway git repos) is unchanged.
+- **Wired in (`tests/setup.ts`)**: the guard installs once per worker before any test module loads.
+- **Evidence**: `tests/fsGuard.test.ts` 7/7 passed — temp delete allowed, workspace root / `.git` / volume root / ancestor / empty path rejected, guard reported installed. Adjacent suites still pass (`tests/windows-git-action.test.ts` + `tests/workspaceDiscovery.test.ts`, 11/11) and `tsc --noEmit` exits 0.
+- **Why**: the 2026-12-09 `.git` loss happened during a full test sweep. This narrows the blast radius of an in-process recursive cleanup that resolves to the repository root; shelled-out deletes are explicitly out of scope.
+
 ## [1.28.9] - 2026-12-09
 ### Repository recovered after `.git` loss, and durable bundle backups
 - **Incident**: the repository metadata (`.git`) was destroyed on 2026-12-09 between 04:29 and 04:52 (local). Root cause is not yet proven; a full test run plus workspace cleanup activity overlapped the window, and the USN journal no longer covered the deletion.
