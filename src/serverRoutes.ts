@@ -85,7 +85,7 @@ import { getRootConfigDir } from "./core/config/paths.js";
 import { buildCorsHeaders, isPathInsideOrEqual } from "./core/utils/serverSecurity.js";
 import { parseStoredHistoryContent } from "./core/utils/parseStoredHistoryContent.js";
 import { maskApiKey, isMaskedApiKey } from "./core/config.js";
-import { isPendingPromptOwner } from "./core/agent/pendingPromptOwnership.js";
+import { isPendingPromptOwner } from "./core/conversation/promptOwnership.js";
 import { recordAgentTimeline } from "./core/channels/tlineAgentTimeline.js";
 import { readSenopatiReadiness } from "./core/senopatiReadiness.js";
 import { cancelTlineApproval, decideTlineApproval, getTlineApproval, listTlineApprovals } from "./core/channels/tlineApprovalRegistry.js";
