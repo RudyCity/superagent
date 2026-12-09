@@ -16,7 +16,7 @@ interface GitFileDiff {
 
 export type GitSnapshot = Record<string, GitFileDiff>;
 
-export async function captureGitSnapshot(cwd: string): Promise<GitSnapshot | null> {
+export async function captureGitSnapshot(cwd: string, baseRef?: string): Promise<GitSnapshot | null> {
   try {
     const { stdout: isGit } = await execa("git", ["rev-parse", "--is-inside-work-tree"], headlessGitOpts(cwd));
     if (isGit.trim() !== "true") {
@@ -25,9 +25,24 @@ export async function captureGitSnapshot(cwd: string): Promise<GitSnapshot | nul
 
     const snapshot: GitSnapshot = {};
 
-    // Get tracked changes relative to HEAD (or fallback to working/staged diff if no HEAD)
+    // Record the HEAD sha at capture time (non-enumerable so it never counts
+    // as a file). The end-of-turn snapshot reuses it as baseRef so files the
+    // agent committed mid-turn still diff against the turn-start commit
+    // instead of vanishing from `git diff HEAD` and being mislabeled discarded.
+    try {
+      const { stdout: headSha } = await execa("git", ["rev-parse", "HEAD"], headlessGitOpts(cwd));
+      const sha = headSha.trim();
+      if (sha) {
+        Object.defineProperty(snapshot, "__headSha", { value: sha, enumerable: false });
+      }
+    } catch {}
+
+    // Get tracked changes relative to HEAD (or fallback to working/staged diff if no HEAD).
+    // When baseRef is given (end-of-turn snapshot), diff against that fixed ref
+    // so mid-turn commits do not make changed files disappear from the diff.
+    const diffRef = baseRef && /^[0-9a-f]{7,40}$/i.test(baseRef) ? baseRef : "HEAD";
     let numstat = "";
-    const headResult = await execa("git", ["diff", "HEAD", "--numstat"], headlessGitOpts(cwd));
+    const headResult = await execa("git", ["diff", diffRef, "--numstat"], headlessGitOpts(cwd));
     if (headResult.exitCode === 0 && headResult.stdout) {
       numstat = headResult.stdout;
     } else {
@@ -103,6 +118,13 @@ export function getGitDiffSummary(start: GitSnapshot | null, end: GitSnapshot | 
   const startMap = start || {};
   const summaryLines: string[] = [];
 
+  // If HEAD moved during the turn (agent committed mid-turn), files that
+  // vanish from the end snapshot were most likely committed, not discarded.
+  // `__headSha` is a non-enumerable property set by captureGitSnapshot.
+  const startHead = (startMap as any).__headSha as string | undefined;
+  const endHead = (end as any).__headSha as string | undefined;
+  const headMoved = Boolean(startHead && endHead && startHead !== endHead);
+
   const allFiles = new Set([...Object.keys(startMap), ...Object.keys(end)]);
 
   for (const file of allFiles) {
@@ -120,7 +142,7 @@ export function getGitDiffSummary(start: GitSnapshot | null, end: GitSnapshot | 
         if (deletedDiff !== 0) {
           parts.push(deletedDiff > 0 ? `-${deletedDiff}` : `+${-deletedDiff}`);
         }
-        const statusText = chalk.yellow.bold("discarded");
+        const statusText = headMoved ? chalk.green.bold("committed") : chalk.yellow.bold("discarded");
         summaryLines.push(`- ${file}: ${statusText} (${parts.join(", ")})`);
       }
       continue;

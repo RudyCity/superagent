@@ -986,7 +986,7 @@ export class LoopIterationProcessor {
 
         // Git status/diff is only needed for the final answer, not every
         // intermediate planning or checklist continuation.
-        const endSnapshot = await captureGitSnapshot(currentCwd);
+        const endSnapshot = await captureGitSnapshot(currentCwd, (agent.gitStartSnapshot as any)?.__headSha);
         const gitSummary = getGitDiffSummary(agent.gitStartSnapshot, endSnapshot);
         if (gitSummary) {
           const summaryHeader = "\n\nChanges summary:\n" + gitSummary;
