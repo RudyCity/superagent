@@ -9,6 +9,26 @@ import {
 
 const DISCOVERY_TOOL_NAMES = new Set(["list_tools", "describe_tool"]);
 
+/**
+ * Core file/search/shell tools that are always model-visible without a prior
+ * describe_tool call. Visibility only — execution still passes the normal
+ * mode/permission gates, and tools outside the authorized catalog never show.
+ */
+export const PRE_EXPOSED_TOOL_NAMES = new Set([
+  "read",
+  "read_document",
+  "write_to_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "apply_patch",
+  "ripgrep_search",
+  "grep",
+  "glob",
+  "git_action",
+  "run_command",
+  "bash",
+]);
+
 function getToolSignature(tool: Tool): string {
   // Discovery wrappers intentionally replace these two schemas. For other tools,
   // the current parameter schema is part of that tool's discovery identity.
@@ -73,6 +93,7 @@ export class ToolDiscoveryState {
     return authorizedTools.filter(
       (tool) =>
         DISCOVERY_TOOL_NAMES.has(tool.name) ||
+        PRE_EXPOSED_TOOL_NAMES.has(tool.name) ||
         this.discoveredNames.has(tool.name),
     );
   }

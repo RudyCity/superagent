@@ -9,11 +9,18 @@ import {
   subagentToolsets,
 } from "../src/core/tools/toolsets.js";
 import * as rmemoryUtilModule from "../src/core/rmemoryUtil.js";
+import { PRE_EXPOSED_TOOL_NAMES } from "../src/core/tools/toolDiscoveryState.js";
 
 const tempHome = path.join(process.cwd(), "tests", "temp-home-tier-toolset");
 vi.spyOn(os, "homedir").mockReturnValue(tempHome);
 
 const DISCOVERY_NAMES = ["list_tools", "describe_tool"];
+
+function initiallyVisibleNames(authorizedNames: string[]): string[] {
+  return authorizedNames.filter(
+    (name) => DISCOVERY_NAMES.includes(name) || PRE_EXPOSED_TOOL_NAMES.has(name),
+  );
+}
 
 function toolNames(tools: Array<{ name: string }>): string[] {
   return tools.map((tool) => tool.name);
@@ -38,7 +45,7 @@ async function exposeAuthorizedToolset(agent: Agent): Promise<string[]> {
   if (agent.tier === "subagent") return authorizedNames;
 
   const initialVisible = await agent.getModelVisibleTools(authorized);
-  expect(toolNames(initialVisible).sort()).toEqual([...DISCOVERY_NAMES].sort());
+  expect(toolNames(initialVisible).sort()).toEqual(initiallyVisibleNames(authorizedNames).sort());
 
   const describeTool = authorized.find((tool) => tool.name === "describe_tool");
   expect(describeTool).toBeDefined();
@@ -114,7 +121,9 @@ describe("Agent - Tier-Specific Default Toolset Resolution", () => {
     const authorized = await agent.getActiveTools();
     const expectedNames = toolNames(authorized);
     const firstContext = await (await import("../src/core/agent/ContextBuilder.js")).ContextBuilder.buildContext(agent);
-    expect(firstContext.filteredToolDefs.map((tool: any) => tool.name).sort()).toEqual([...DISCOVERY_NAMES].sort());
+    expect(firstContext.filteredToolDefs.map((tool: any) => tool.name).sort()).toEqual(
+      initiallyVisibleNames(expectedNames).sort(),
+    );
 
     const describeTool = authorized.find((tool) => tool.name === "describe_tool");
     expect(describeTool).toBeDefined();

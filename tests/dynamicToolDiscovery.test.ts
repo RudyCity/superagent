@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { Agent } from "../src/core/agent.js";
 import type { Tool } from "../src/core/tools/types.js";
-import { ToolDiscoveryState } from "../src/core/tools/toolDiscoveryState.js";
+import { PRE_EXPOSED_TOOL_NAMES, ToolDiscoveryState } from "../src/core/tools/toolDiscoveryState.js";
 import { listToolsTool, describeToolTool } from "../src/core/tools/toolDiscoveryTools.js";
 
 function fixture(name: string, description = `Tool for ${name}`): Tool {
@@ -24,13 +24,57 @@ function catalog(...tools: Tool[]): Tool[] {
 }
 
 describe("ToolDiscoveryState", () => {
-  it("exposes only discovery schemas before a tool is described", () => {
+  it("exposes discovery schemas plus pre-exposed core tools before any describe", () => {
     const state = new ToolDiscoveryState();
     const authorized = catalog(fixture("read"), fixture("write_to_file"));
 
     const visible = state.getModelVisibleTools(authorized);
 
-    expect(visible.map((tool) => tool.name)).toEqual(["list_tools", "describe_tool"]);
+    expect(visible.map((tool) => tool.name)).toEqual([
+      "list_tools",
+      "describe_tool",
+      "read",
+      "write_to_file",
+    ]);
+  });
+
+  it("pre-exposes the core file/search/shell tool set by default", () => {
+    const state = new ToolDiscoveryState();
+    const authorized = catalog(
+      fixture("read"),
+      fixture("read_document"),
+      fixture("write_to_file"),
+      fixture("replace_file_content"),
+      fixture("multi_replace_file_content"),
+      fixture("apply_patch"),
+      fixture("ripgrep_search"),
+      fixture("grep"),
+      fixture("glob"),
+      fixture("git_action"),
+      fixture("run_command"),
+      fixture("bash"),
+      fixture("fetch_url"),
+    );
+
+    const visible = state.getModelVisibleTools(authorized).map((tool) => tool.name);
+
+    expect(visible).toEqual([
+      "list_tools",
+      "describe_tool",
+      "read",
+      "read_document",
+      "write_to_file",
+      "replace_file_content",
+      "multi_replace_file_content",
+      "apply_patch",
+      "ripgrep_search",
+      "grep",
+      "glob",
+      "git_action",
+      "run_command",
+      "bash",
+    ]);
+    expect(PRE_EXPOSED_TOOL_NAMES.has("fetch_url")).toBe(false);
   });
 
   it("listing a tool does not expose its full schema", async () => {
@@ -44,6 +88,8 @@ describe("ToolDiscoveryState", () => {
     expect(state.getModelVisibleTools(wrapped).map((tool) => tool.name)).toEqual([
       "list_tools",
       "describe_tool",
+      "read",
+      "write_to_file",
     ]);
   });
 
@@ -59,6 +105,7 @@ describe("ToolDiscoveryState", () => {
       "list_tools",
       "describe_tool",
       "read",
+      "write_to_file",
     ]);
   });
 
@@ -77,6 +124,7 @@ describe("ToolDiscoveryState", () => {
     expect(state.getModelVisibleTools(wrapped).map((tool) => tool.name)).toEqual([
       "list_tools",
       "describe_tool",
+      "read",
     ]);
   });
 
@@ -92,6 +140,7 @@ describe("ToolDiscoveryState", () => {
     expect(state.getModelVisibleTools(wrapped).map((tool) => tool.name)).toEqual([
       "list_tools",
       "describe_tool",
+      "read",
     ]);
   });
 
@@ -108,6 +157,12 @@ describe("ToolDiscoveryState", () => {
     expect(state.getModelVisibleTools(changedCatalog).map((tool) => tool.name)).toEqual([
       "list_tools",
       "describe_tool",
+    ]);
+    // Pre-exposed tools stay visible even after the catalog changes.
+    expect(state.getModelVisibleTools(state.wrapTools(catalog(fixture("read")))).map((tool) => tool.name)).toEqual([
+      "list_tools",
+      "describe_tool",
+      "read",
     ]);
   });
 
@@ -154,6 +209,8 @@ describe("ToolDiscoveryState", () => {
       expect((await agent.getModelVisibleTools(activeTools)).map((tool) => tool.name)).toEqual([
         "list_tools",
         "describe_tool",
+        "read",
+        "write_to_file",
       ]);
 
       await activeTools.find((tool) => tool.name === "describe_tool")!.execute(
@@ -165,6 +222,7 @@ describe("ToolDiscoveryState", () => {
         "list_tools",
         "describe_tool",
         "read",
+        "write_to_file",
       ]);
       expect((await agent.getActiveTools()).map((tool) => tool.name)).toContain("write_to_file");
     } finally {
@@ -188,9 +246,12 @@ describe("ToolDiscoveryState", () => {
       agent.setMode("debug");
 
       expect(agent.isToolDiscovered("read")).toBe(false);
+      // read stays model-visible because it is pre-exposed, even though the
+      // discovered-schema activation was cleared by the mode change.
       expect((await agent.getModelVisibleTools(await agent.getActiveTools())).map((tool) => tool.name)).toEqual([
         "list_tools",
         "describe_tool",
+        "read",
       ]);
     } finally {
       agent.dispose();

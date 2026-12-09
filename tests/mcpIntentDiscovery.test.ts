@@ -28,7 +28,13 @@ describe("Intent-aware tool discovery", () => {
     expect(output).toContain("git_action");
     expect(output).toContain("grep");
     expect(output).not.toContain("browser_click");
-    expect(state.getModelVisibleTools(wrapped).map((t) => t.name)).toEqual(["list_tools", "describe_tool"]);
+    expect(state.getModelVisibleTools(wrapped).map((t) => t.name)).toEqual([
+      "list_tools",
+      "describe_tool",
+      "git_action",
+      "grep",
+      "write_to_file",
+    ]);
   });
 
   it("supports keyword discovery unchanged, bounding only when a limit is supplied", async () => {

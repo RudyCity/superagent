@@ -147,6 +147,7 @@ export class ContextBuilder {
         const shouldBypassFilter = isUnlockedMode || agent.tier === "subagent";
         if (!shouldBypassFilter) {
           const { getToolsetForCategory } = await import("../requestClassifier.js");
+          const { PRE_EXPOSED_TOOL_NAMES } = await import("../tools/toolDiscoveryState.js");
           const filteredTools = getToolsetForCategory(agent.currentClassification.category, toolsToUse);
           const discoveryNames = new Set(["list_tools", "describe_tool"]);
           const discoveryTools = toolsToUse.filter((tool) => discoveryNames.has(tool.name));
@@ -154,7 +155,8 @@ export class ContextBuilder {
             ...discoveryTools,
             ...toolsToUse.filter((tool) =>
               !discoveryNames.has(tool.name) &&
-              (filteredTools.some((ft: any) => ft.name === tool.name) ||
+              (PRE_EXPOSED_TOOL_NAMES.has(tool.name) ||
+               filteredTools.some((ft: any) => ft.name === tool.name) ||
                (typeof agent.isToolDiscovered === "function" && agent.isToolDiscovered(tool.name)))
             ),
           ];

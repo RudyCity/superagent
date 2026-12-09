@@ -41,9 +41,11 @@ describe.each([
     agents.push(agent);
 
     const initialAuthorized = await agent.getActiveTools();
+    // glob is pre-exposed, so it is visible before any describe call.
     expect((await agent.getModelVisibleTools(initialAuthorized)).map((tool) => tool.name)).toEqual([
       "list_tools",
       "describe_tool",
+      "glob",
     ]);
 
     const described = await agentLocalStorage.run(agent, () =>

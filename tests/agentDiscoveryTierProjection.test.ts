@@ -9,6 +9,7 @@ import {
   superagentToolset,
   subagentToolsets,
 } from "../src/core/tools/toolsets.js";
+import { PRE_EXPOSED_TOOL_NAMES } from "../src/core/tools/toolDiscoveryState.js";
 
 const tempHome = path.join(process.cwd(), "tests", "temp-home-tool-discovery-tiers");
 vi.spyOn(os, "homedir").mockReturnValue(tempHome);
@@ -55,7 +56,16 @@ describe("Agent tier tool visibility with progressive discovery", () => {
       expect(active.map((tool) => tool.name)).toEqual(
         withoutWorkspaceChainTools(expectedCatalog.map((tool) => tool.name)),
       );
-      expect(visible.map((tool) => tool.name)).toEqual(["list_tools", "describe_tool"]);
+      expect(visible.map((tool) => tool.name)).toEqual(
+        active
+          .map((tool) => tool.name)
+          .filter(
+            (name) =>
+              name === "list_tools" ||
+              name === "describe_tool" ||
+              PRE_EXPOSED_TOOL_NAMES.has(name),
+          ),
+      );
     } finally {
       agent.dispose();
     }
@@ -89,10 +99,16 @@ describe("Agent tier tool visibility with progressive discovery", () => {
     };
     try {
       const active = await agent.getActiveTools();
-      expect((await agent.getModelVisibleTools(active)).map((tool) => tool.name)).toEqual([
-        "list_tools",
-        "describe_tool",
-      ]);
+      expect((await agent.getModelVisibleTools(active)).map((tool) => tool.name)).toEqual(
+        active
+          .map((tool) => tool.name)
+          .filter(
+            (name) =>
+              name === "list_tools" ||
+              name === "describe_tool" ||
+              PRE_EXPOSED_TOOL_NAMES.has(name),
+          ),
+      );
     } finally {
       agent.dispose();
     }
