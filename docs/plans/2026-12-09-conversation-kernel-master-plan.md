@@ -1,4 +1,4 @@
-# Conversation Kernel Master Plan — CLI, T-Line, Chrome, MCP
+# Conversation Kernel Master Plan â CLI, T-Line, Chrome, MCP
 
 Date: 2026-12-09
 Status: plan only (no runtime code changed by this document)
@@ -16,11 +16,11 @@ The Core is **not** missing a kernel. It already has:
 |---|---|
 | Durable turn ledger with idempotent accept | `src/core/utils/chatRuntimeLedger.ts:76-152` |
 | Per-session worker queue (one agent loop per session) | `src/core/utils/chatRuntimeProcessor.ts:25-107` |
-| Turn state machine `accepted → queued → running → completed/failed/cancelled/interrupted` with crash recovery | `chatRuntimeLedger.ts:4,133-152` |
+| Turn state machine `accepted â queued â running â completed/failed/cancelled/interrupted` with crash recovery | `chatRuntimeLedger.ts:4,133-152` |
 | Turn status events | `chatRuntimeProcessor.ts:16-21,54-75` |
 | SSE event stream with journal replay and session scoping | `serverRoutes.ts:799-865`; `core/utils/sessionEventScope.ts:15-33` |
 | Approval/question resolution keyed by id and session owner | `serverRoutes.ts:5007-5061` |
-| Session binding: one session id ≡ one workspace + one client mode | `serverRoutes.ts:4556`; `sessionBinding.ts:84-121` |
+| Session binding: one session id â¡ one workspace + one client mode | `serverRoutes.ts:4556`; `sessionBinding.ts:84-121` |
 | Resume receipts and freshness gate | `serverRoutes.ts:4636-4670`; `coreAgentSessionCheckpoint.ts:121-148` |
 | MCP transport with credential-bound sessions and OAuth scopes | `mcpHttpTransport.ts:608-654,689-743` |
 
@@ -30,7 +30,7 @@ So the target is **consolidation and adapter cleanup**, not a rewrite.
 
 | Surface | Transport | Turn execution | Approval | History |
 |---|---|---|---|---|
-| **T-Line** | renderer WS → T-Line backend → `POST /api/chat` + SSE `/api/events` | Core turn ledger + worker | Core `/api/approve`, T-Line adds its own registry/timeline | Core history + T-Line transcript writeback |
+| **T-Line** | renderer WS â T-Line backend â `POST /api/chat` + SSE `/api/events` | Core turn ledger + worker | Core `/api/approve`, T-Line adds its own registry/timeline | Core history + T-Line transcript writeback |
 | **Chrome sidepanel** | `POST /api/init`, `POST /api/chat`, SSE | Core turn ledger + worker | Core `/api/approve` | Core `/api/history` |
 | **CLI (TTY)** | in-process agent, registered into embedded Core as a *tline* session | own agent loop | Ink promise wizard | local `HistoryManager` |
 | **CLI (piped)** | in-process one-shot agent | own loop | auto/limited | none |
@@ -64,11 +64,11 @@ Corrections to earlier assumptions made in this session:
 ## 2. Target architecture
 
 ```
-             ┌───────────────── Conversation Kernel ─────────────────┐
-Hosts →      │ session binding · turn ledger · worker · approval     │
-(adapters)   │ broker · event stream · history projection           │
-             └──────────────────────────────────────────────────────┘
-                  ▲                ▲                 ▲
+             ââââââââââââââââââ Conversation Kernel ââââââââââââââââââ
+Hosts â      â session binding Â· turn ledger Â· worker Â· approval     â
+(adapters)   â broker Â· event stream Â· history projection           â
+             ââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+                  â²                â²                 â²
         CLI adapter      T-Line adapter      Chrome adapter
         (in-process)     (HTTP+SSE proxy)    (HTTP+SSE)
 
@@ -78,12 +78,12 @@ with an explicit approval policy; never a second agent loop.
 
 ### 2.1 Kernel contract (v1, additive to existing endpoints)
 
-- `POST /api/init` — server mints `sessionId` when absent; responds with binding + capabilities.
-- `POST /api/chat` — unchanged shape; returns `{turnId, state}`; all turns (including `initialPrompt`) go through the ledger.
-- `GET /api/events` — one event envelope: `agent_event`, `chat_turn_status` (always terminal, including `cancelled`), `approval.required`, `question.required`, `plan.required`, `session_lifecycle`.
-- `POST /api/approve`, `/api/answer`, `/api/plan/respond` — one broker, one TTL policy, disconnect sweep.
-- `GET /api/history` — transcript includes `turnId` and projected `blocks`.
-- Surface profile (`src/core/surfaces/`): toolset, prompt policy, capability advert, delivery mode — one source of truth.
+- `POST /api/init` â server mints `sessionId` when absent; responds with binding + capabilities.
+- `POST /api/chat` â unchanged shape; returns `{turnId, state}`; all turns (including `initialPrompt`) go through the ledger.
+- `GET /api/events` â one event envelope: `agent_event`, `chat_turn_status` (always terminal, including `cancelled`), `approval.required`, `question.required`, `plan.required`, `session_lifecycle`.
+- `POST /api/approve`, `/api/answer`, `/api/plan/respond` â one broker, one TTL policy, disconnect sweep.
+- `GET /api/history` â transcript includes `turnId` and projected `blocks`.
+- Surface profile (`src/core/surfaces/`): toolset, prompt policy, capability advert, delivery mode â one source of truth.
 
 ### 2.2 Non-goals
 
@@ -96,7 +96,7 @@ with an explicit approval policy; never a second agent loop.
 
 ## 3. Workstreams
 
-### P0 — Stabilise the current kernel (highest value, lowest risk)
+### P0 â Stabilise the current kernel (highest value, lowest risk)
 
 | Task | Files | Acceptance |
 |---|---|---|
@@ -108,27 +108,27 @@ with an explicit approval policy; never a second agent loop.
 | Delete the dormant MCP auto-approve path; block `full-auto` from MCP callers unless an operator policy enabled it | `executionTools.ts`, `cliBridgeTool.ts`, `mcpToolPolicy.ts` | Unit test: path absent; full-auto rejected by default |
 | Add `turnId` to transcript rows; route `initialPrompt` through the ledger | `historyDb.ts`, `serverRoutes.ts`, `conversation.ts` | Migration-safe read test |
 
-### P1 — Extract the kernel from HTTP routes
+### P1 â Extract the kernel from HTTP routes
 
 - New `src/core/conversation/` module: turn store, worker, approval broker, event emitter, session service. `serverRoutes.ts` becomes thin transport validation.
 - Move T-Line approval registry/timeline calls behind a generic `approvalObserver` hook; Core must not import client-specific logic.
 - Emit the complete envelope (`queued`, `cancelled`, `session_lifecycle`) and delete phantom `text_delta` / duplicate `permission_required` shapes.
 - Acceptance: existing chat/turn/approval/abort/resume suites pass unchanged; one contract suite runs against kernel via a fake transport.
 
-### P2 — Thin the host adapters
+### P2 â Thin the host adapters
 
 | Host | Work |
 |---|---|
-| T-Line | Stop client-side session id minting; stop transcript writeback; approval state from events + ack, not polling; delete duplicate title cleaning; bridge keeps only WS↔HTTP/SSE translation |
+| T-Line | Stop client-side session id minting; stop transcript writeback; approval state from events + ack, not polling; delete duplicate title cleaning; bridge keeps only WSâHTTP/SSE translation |
 | Chrome | Consume the surface profile for prompt/toolset; drop the second answer path; rely on `chat_turn_status` |
 | CLI | TTY registers a kernel session as `clientMode:"cli"` and submits turns through the ledger (or the in-process exception is documented and tested); piped mode uses the same submit path; history via Core |
 | MCP | Document tools-only model; add `notifications/progress` for long tools; bind workspace state to the request identity; if headless chat is ever enabled, it calls the kernel with a fixed approval policy (no `async () => true`) |
 
-### P3 — Contract suite and capabilities
+### P3 â Contract suite and capabilities
 
-- One integration matrix: init → submit → stream → approve → answer → abort → resume, executed for CLI, T-Line, Chrome, MCP (mock transport where needed).
+- One integration matrix: init â submit â stream â approve â answer â abort â resume, executed for CLI, T-Line, Chrome, MCP (mock transport where needed).
 - Visual content fixtures already exist (`tests/fixtures/visual-content-v1/conformance.json`); add session/turn fixtures alongside.
-- Capability advert: T-Line endpoint, Chrome `init` response, MCP `initialize` server capabilities — same descriptor, one source.
+- Capability advert: T-Line endpoint, Chrome `init` response, MCP `initialize` server capabilities â same descriptor, one source.
 
 ---
 
@@ -165,7 +165,7 @@ Key risks: session-binding regressions during kernel extraction; T-Line proxy as
 
 ## 6. Execution status
 
-### P0 � completed (2026-12-09)
+### P0 — completed (2026-12-09)
 
 | Item | Commit |
 |---|---|
@@ -178,13 +178,27 @@ Key risks: session-binding regressions during kernel extraction; T-Line proxy as
 | Chrome shares one `/api/answer` request implementation | `9d0c9953` |
 | Prompt precedence stated once for surfaces with a dedicated prompt | `adc6e34f` |
 
-### P1 � in progress
+### P1 — completed (2026-12-09)
 
-- Done: `src/core/conversation/index.ts` seam; routes and server import turn primitives from it; `tests/conversationKernelSeam.test.ts` locks the contract (`e571fd1b`, `6f6a529f`).
-- Next: move the prompt broker (permission/question/plan registries + expiry), event emission and T-Line observer hooks out of `server.ts`/`serverRoutes.ts`; then delete T-Line-specific branches from Core routes.
+| Item | Evidence |
+|---|---|
+| `src/core/conversation/` now holds the prompt broker, registry, observer seam, event envelope and session service | `promptRegistry.ts`, `observers.ts`, `events.ts`, `sessionService.ts`, `index.ts` |
+| Routes/server no longer own prompt maps or TTL timers | `server.ts` (registry + service instance, no `PendingPrompt` maps), `serverRoutes.ts` (approve/answer/plan/abort/release/harvest read the kernel) |
+| T-Line approval registry/timeline calls moved behind a generic observer; Core routes import no channel module | `src/core/channels/tlineConversationObserver.ts`, `src/core/channels/index.ts` |
+| Complete envelope: `queued`, `cancelled`, `session_lifecycle`; phantom `text_delta` deleted; duplicate prompt shapes unified | `events.ts`, `/api/chat`, `/api/init`, `/api/session/release` |
+| Contract suite over a fake transport covers init → submit → stream → approve → answer → plan → abort → expire → resume | `tests/conversationKernelContract.test.ts` |
 
-### P2/P3 � not started
+### P2 — partial (2026-12-09)
 
-- T-Line: stop minting session ids, stop transcript writeback, read-only history.
-- CLI: submit through the kernel ledger as `clientMode:"cli"`.
-- Contract suite across CLI/T-Line/Chrome/MCP plus one capability descriptor.
+| Host | Done | Remaining |
+|---|---|---|
+| Chrome | Consumes the surface profile for prompt/toolset/surface; `/api/init` advertises `capabilities`; one `/api/answer` transport (P0) | — |
+| MCP | `notifications/progress` heartbeat (`withToolProgress`); workspace bound per transport/request instead of per credential (D14) | — |
+| T-Line | Frontend consumes `permission_expired`/`question_expired` (cards clear instead of going stale); approval polling replaced by one delayed lost-ack reconcile + ack/expiry authority; bridge keeps translation only (P0 `fbe7934`, `8c2dae0`) | Server-minted session id adoption (3 layers: lifecycle `markInitAck`, bridge fresh-chat socket, renderer draft), transcript writeback removal, duplicate title cleaning. Detailed plan in the 2026-12-09 P2 audit; not shipped because rename persistence depends on one headless title path. |
+| CLI | — | Register a `clientMode:"cli"` kernel session and submit TTY/piped prompts through the ledger; requires Ink queue rework, drain-before-exit for one-shot mode, and abort wiring (see P2 audit A7). |
+
+### P3 — completed (2026-12-09)
+
+- One capability descriptor (`src/core/surfaces/capabilities.ts`) is advertised identically by `/api/init`, `GET /api/tline/capabilities` and MCP `initialize` (`capabilities.experimental.superagentConversation`); pinned by `tests/conversationSurfaces.test.ts`, `tests/server.test.ts` and `tests/mcpHttpTransport.test.ts`.
+- The integration matrix runs against the real route layer (`server.test.ts` 70/70, `mcpHttpTransport.test.ts` 24/24) and against the kernel over a fake transport (`conversationKernelContract.test.ts`).
+- Turn/prompt fixture coverage lives in the contract suite: accepted/queued/cancelled/interrupted states, single-resolution decisions, fail-closed expiry, abort settlement and per-session journal scoping.
