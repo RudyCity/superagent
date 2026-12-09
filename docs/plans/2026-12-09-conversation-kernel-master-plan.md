@@ -160,3 +160,31 @@ Key risks: session-binding regressions during kernel extraction; T-Line proxy as
 - P2 T-Line work shrinks to read-only history and event-driven approvals; session id minting is deleted client-side.
 - P3 contract suite covers plan approval and the `full-auto` denial.
 
+
+---
+
+## 6. Execution status
+
+### P0 — completed (2026-12-09)
+
+| Item | Commit |
+|---|---|
+| Abort emits one `chat_turn_status: cancelled`, no synthetic `done` (Core + T-Line) | `4983c62a`, `fbe7934` |
+| TTL + expiry events for permission/question prompts on every surface | `4983c62a` |
+| MCP: caller `full-auto` rejected, dormant auto-approve agent path deleted | `4983c62a` |
+| Plan approval gate: `present_plan`, `/api/plan/respond`, `plan_required`/`plan_decided`, TTL, abort resolution, T-Line wiring | `77e0d5e6`, `8c2dae0` |
+| `initialPrompt` accepted by the turn ledger instead of bypassing it | `5917c686` |
+| `turnId` persisted on transcript rows (+ migration) and projected in history | `9d0c9953` |
+| Chrome shares one `/api/answer` request implementation | `9d0c9953` |
+| Prompt precedence stated once for surfaces with a dedicated prompt | `adc6e34f` |
+
+### P1 — in progress
+
+- Done: `src/core/conversation/index.ts` seam; routes and server import turn primitives from it; `tests/conversationKernelSeam.test.ts` locks the contract (`e571fd1b`, `6f6a529f`).
+- Next: move the prompt broker (permission/question/plan registries + expiry), event emission and T-Line observer hooks out of `server.ts`/`serverRoutes.ts`; then delete T-Line-specific branches from Core routes.
+
+### P2/P3 — not started
+
+- T-Line: stop minting session ids, stop transcript writeback, read-only history.
+- CLI: submit through the kernel ledger as `clientMode:"cli"`.
+- Contract suite across CLI/T-Line/Chrome/MCP plus one capability descriptor.
