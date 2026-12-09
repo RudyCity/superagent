@@ -147,7 +147,7 @@ import { lanSupportTool } from "./lanSupportTool.js";
 import { desktopUiTool } from "./desktopUiTools.js";
 import { transferSshFileTool } from "./sshTransferTools.js";
 import { cliBridgeTool } from "./cliBridgeTool.js";
-import { inspectSessionTool } from "./sessionTools.js";
+import { inspectSessionTool, readToolArchiveTool } from "./sessionTools.js";
 import { manageCoreTool } from "./coreLifecycleTools.js";
 import { manageServicesTool } from "./serviceManagerTools.js";
 import { synthesizeSkillTool } from "./synthesizeSkillTool.js";
@@ -190,6 +190,7 @@ export {
   visionToCodeTool,
   cliBridgeTool,
   inspectSessionTool,
+  readToolArchiveTool,
   synthesizeSkillTool,
   inspectPortTool,
   freePortTool,
@@ -331,6 +332,7 @@ export const allTools: Tool[] = [
   transferSshFileTool,
   cliBridgeTool,
   inspectSessionTool,
+  readToolArchiveTool,
   synthesizeSkillTool,
   inspectPortTool,
   freePortTool,

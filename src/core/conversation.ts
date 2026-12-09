@@ -71,7 +71,13 @@ export class Conversation {
   private messages: Message[] = [];
   /** Turn currently being executed; stamped onto persisted rows. */
   public currentTurnId?: string;
-  private maxHistory = 200;
+  /**
+   * Hard safety cap on retained messages. Token-budget compaction
+   * (HistoryCompactor / ContextManager) is the primary mechanism and runs
+   * well before this; eviction here is only a last-resort fallback so the
+   * array can never grow unbounded if token compaction is unavailable.
+   */
+  private maxHistory = 1000;
   private contextManager: ContextManager | null = null;
   private contextConfig: ContextManagerConfig | null = null;
   private compactLocked = false;
@@ -596,6 +602,23 @@ export class Conversation {
 
     this.messages = [summaryMsg, ...this.messages.slice(windowStart + toEvict)];
     this.evictionSummaryIndex = 0;
+    this.writeWorkLedger(contentToString(summaryMsg.content));
+  }
+
+  /**
+   * Persist a compact work ledger next to the session history file so work
+   * state survives even if the in-context summary is later compacted away.
+   * Best-effort and synchronous; failures are swallowed (hot path).
+   */
+  private writeWorkLedger(summary: string): void {
+    if (!this.sessionHistoryFilePath) return;
+    try {
+      const ledgerPath = `${this.sessionHistoryFilePath}.ledger.md`;
+      const body = `# Work ledger\n\nUpdated: ${new Date().toISOString()}\n\n${summary}\n`;
+      fsSync.writeFileSync(ledgerPath, body, "utf-8");
+    } catch {
+      // Ledger is best-effort continuity; never break eviction.
+    }
   }
 
   /**
@@ -616,23 +639,45 @@ export class Conversation {
     const decisions: string[] = [];
     const files = new Set<string>();
     const failures: string[] = [];
+    // Richer continuity signals (step 2): last error body, files currently
+    // being edited (last write tool per file), and the latest user instruction.
+    let lastError = "";
+    let lastUserInstruction = "";
+    const WRITE_TOOLS = new Set(["write_to_file", "replace_file_content", "multi_replace_file_content", "apply_patch"]);
+    const lastWriteByFile = new Map<string, string>();
 
     for (const m of evicted) {
       const text = contentToString(m.content);
       if (m.role === "user") {
         if (this.isEvictionSummary(m)) continue;
         if (text.startsWith("[RMemory Agent Memory Context]:")) continue;
-        if (text.trim()) requests.push(clip(text, 160));
+        if (text.trim()) {
+          requests.push(clip(text, 160));
+          lastUserInstruction = clip(text, 200);
+        }
       } else if (m.role === "assistant") {
         if (text.trim()) decisions.push(clip(text, 160));
         for (const tc of m.toolCalls || []) {
           const args = tc.args as Record<string, unknown> | undefined;
           const p = args?.path ?? args?.file_path ?? args?.filePath;
-          if (typeof p === "string" && p.trim()) files.add(p.trim());
+          if (typeof p === "string" && p.trim()) {
+            files.add(p.trim());
+            if (WRITE_TOOLS.has(tc.name)) lastWriteByFile.set(p.trim(), tc.name);
+          }
         }
-        for (const tr of m.toolResults || []) if (tr.isError) failures.push(tr.name);
+        for (const tr of m.toolResults || []) {
+          if (tr.isError) {
+            failures.push(tr.name);
+            if (tr.result?.trim()) lastError = `${tr.name}: ${clip(tr.result, 200)}`;
+          }
+        }
       } else if (m.role === "tool") {
-        for (const tr of m.toolResults || []) if (tr.isError) failures.push(tr.name);
+        for (const tr of m.toolResults || []) {
+          if (tr.isError) {
+            failures.push(tr.name);
+            if (tr.result?.trim()) lastError = `${tr.name}: ${clip(tr.result, 200)}`;
+          }
+        }
       }
     }
 
@@ -661,6 +706,16 @@ export class Conversation {
     if (failures.length) {
       lines.push(`Failed tools: ${[...new Set(failures)].slice(0, MAX_ITEMS).join(", ")}`);
     }
+    if (lastError) {
+      lines.push(`Last error: ${lastError}`);
+    }
+    if (lastWriteByFile.size) {
+      const editing = [...lastWriteByFile.entries()].slice(-MAX_ITEMS).map(([f, t]) => `${f} (${t})`);
+      lines.push(`Files being edited: ${editing.join(", ")}`);
+    }
+    if (lastUserInstruction) {
+      lines.push(`Latest user instruction: "${lastUserInstruction}"`);
+    }
     lines.push(`(${evicted.length} older message(s) folded into this summary to stay within the ${this.maxHistory}-message history cap.)`);
 
     const out = lines.join("\n");
@@ -669,10 +724,47 @@ export class Conversation {
 
   addMessage(msg: Message): void {
     this.messages.push(msg);
+    this.autoPinCriticalContext(msg);
     if (this.messages.length > this.maxHistory) {
       this.evictOldestMessages(this.messages.length - this.maxHistory);
     }
     this.stripOldToolResults(2);
+  }
+
+  /**
+   * Auto-pin critical continuity context so it survives compaction/eviction:
+   * - the first user instruction (original task + constraints), pinned once;
+   * - the most recent tool error body, refreshed on each new failure.
+   * No-op when ContextManager is not initialized. Never throws.
+   */
+  private autoPinCriticalContext(msg: Message): void {
+    if (!this.contextManager) return;
+    try {
+      if (msg.role === "user") {
+        const text = contentToString(msg.content).trim();
+        if (text && !this.isEvictionSummary(msg) && !text.startsWith("[RMemory Agent Memory Context]:")) {
+          if (!this.contextManager.getPinnedMessagesFull().has("auto:first-instruction")) {
+            this.contextManager.addPinnedMessage("auto:first-instruction", {
+              role: "user",
+              content: text.slice(0, 2000),
+              tag: "auto-pin",
+            });
+          }
+        }
+      }
+      const results = msg.toolResults || [];
+      for (const tr of results) {
+        if (tr.isError && tr.result?.trim()) {
+          this.contextManager.addPinnedMessage("auto:last-error", {
+            role: "user",
+            content: `[Last tool error] ${tr.name}: ${tr.result.slice(0, 1000)}`,
+            tag: "auto-pin",
+          });
+        }
+      }
+    } catch {
+      // Pinning is best-effort continuity; never break the addMessage hot path.
+    }
   }
 
   addUserMessage(content: MessageContent): void {

@@ -27,6 +27,7 @@ export const PRE_EXPOSED_TOOL_NAMES = new Set([
   "git_action",
   "run_command",
   "bash",
+  "read_tool_archive",
 ]);
 
 function getToolSignature(tool: Tool): string {

@@ -148,7 +148,7 @@ import { manageWorkspaceChainTool, crossWorkspaceExecTool } from "../workspace/w
 import { unlockFileTool, getLockStatsTool, resolveConflictTool, generateLockReportTool } from "./lockTools.js";
 import { transferSshFileTool } from "./sshTransferTools.js";
 import { cliBridgeTool } from "./cliBridgeTool.js";
-import { inspectSessionTool } from "./sessionTools.js";
+import { inspectSessionTool, readToolArchiveTool } from "./sessionTools.js";
 import { synthesizeSkillTool } from "./synthesizeSkillTool.js";
 import { listToolsTool, describeToolTool } from "./toolDiscoveryTools.js";
 import {
@@ -261,6 +261,7 @@ export const superagentToolset: Tool[] = [
   loadPinnedSessionTool,
   searchPinnedKnowledgeTool,
   inspectSessionTool,
+  readToolArchiveTool,
   androidCliTool,
   playwrightScreenshotTool,
   rmemoryStatusTool,
@@ -452,6 +453,7 @@ export const chromeExtensionToolset: Tool[] = [
   loadPinnedSessionTool,
   searchPinnedKnowledgeTool,
   inspectSessionTool,
+  readToolArchiveTool,
   listToolsTool,
   describeToolTool,
   androidCliTool,
@@ -520,6 +522,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     loadPinnedSessionTool,
     searchPinnedKnowledgeTool,
     inspectSessionTool,
+    readToolArchiveTool,
     inspectBackgroundLogTool,
     getRemoteServiceStatusTool,
     getMuseDirectChatReadinessTool,
@@ -847,6 +850,7 @@ export const defaultSubagentToolset: Tool[] = [
   ripgrepSearchTool,
   webSearchTool,
   inspectSessionTool,
+  readToolArchiveTool,
   getRemoteServiceStatusTool,
   askQuestionTool,
   getSkillsTool,

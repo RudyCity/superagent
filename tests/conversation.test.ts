@@ -59,27 +59,28 @@ describe("Conversation", () => {
 
   it("should enforce max history limit", () => {
     const conv = new Conversation();
-    // maxHistory is 200, let's write 205 messages
-    for (let i = 0; i < 205; i++) {
+    // maxHistory is a hard safety cap (1000); token-budget compaction is the
+    // primary mechanism, so eviction only fires past this many messages.
+    for (let i = 0; i < 1005; i++) {
       conv.addUserMessage(`message ${i}`);
     }
     const msgs = conv.getMessages();
-    expect(msgs).toHaveLength(200);
+    expect(msgs).toHaveLength(1000);
     // P2: the cap is enforced by folding the oldest turns into ONE rolling
     // summary at the head instead of silently dropping them. The summary is
     // bookkeeping, so the first real message is the one after the evicted ones.
     expect(msgs[0].content).toContain("[System Conversation Summary]:");
     expect(msgs[1].content).toBe("message 6");
-    expect(msgs[199].content).toBe("message 204");
+    expect(msgs[999].content).toBe("message 1004");
   });
 
   it("should not nest or duplicate the eviction summary across repeated evictions", () => {
     const conv = new Conversation();
-    for (let i = 0; i < 260; i++) {
+    for (let i = 0; i < 1100; i++) {
       conv.addUserMessage(`message ${i}`);
     }
     const msgs = conv.getMessages();
-    expect(msgs).toHaveLength(200);
+    expect(msgs).toHaveLength(1000);
 
     // Exactly one summary message, always at the head.
     const summaries = msgs.filter(

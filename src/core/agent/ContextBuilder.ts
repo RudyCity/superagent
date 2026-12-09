@@ -465,10 +465,28 @@ export class ContextBuilder {
     const surfacePrecedenceNotice = agent.usesCustomSystemPrompt()
       ? "# RULE PRECEDENCE\n- The surface instructions above define identity, formatting, and tool scope. Workspace rules below define project behavior. When they conflict, the stricter rule wins; neither block grants permissions."
       : "";
+    // Work ledger: persisted by Conversation.writeWorkLedger on eviction.
+    // Injected so work state (touched files, last error, latest instruction)
+    // stays visible to the model even after the in-context summary is compacted.
+    let workLedgerBlock = "";
+    try {
+      const sessionPath = agent.getCurrentHistoryFilePath?.() || "";
+      if (sessionPath) {
+        const ledgerPath = `${sessionPath}.ledger.md`;
+        if (fs.existsSync(ledgerPath)) {
+          const ledger = fs.readFileSync(ledgerPath, "utf-8").trim();
+          if (ledger) {
+            workLedgerBlock = `# WORK LEDGER (persisted work state)\n${ledger.slice(0, 4000)}`;
+          }
+        }
+      }
+    } catch {
+      // Ledger injection is best-effort; never break context building.
+    }
     const systemPrompt = [scopedIdentityPrompt, surfacePrecedenceNotice, toolRestrictionNotice, runtimeCapabilitiesText, activeModeNotice,
       taskSpecificGuidance,
       pluginPromptGuidance,
-      toolDiscoveryInstruction, executionDirective, goalModeAddendum, brainWorkspaceNotice, budgetedSystemContext.text]
+      toolDiscoveryInstruction, executionDirective, goalModeAddendum, brainWorkspaceNotice, workLedgerBlock, budgetedSystemContext.text]
       .filter(Boolean).join("\n");
     const stepsRemaining = maxIterations === Infinity ? Infinity : (maxIterations - 1);
     const stepNotice = stepsRemaining <= 5

@@ -286,3 +286,51 @@ export const inspectSessionTool: Tool = {
     }
   },
 };
+
+/**
+ * Read back a full tool output that was archived when its in-context result
+ * was truncated (see stripOldToolResults / compactToolResult). The truncated
+ * result carries a `/compact tool <id> [offset] to inspect original` marker;
+ * pass that id here to page through the original output.
+ */
+export const readToolArchiveTool: Tool = {
+  name: "read_tool_archive",
+  description: "Read the full original output of a truncated tool result. Use the archive id shown in the truncated result marker ('/compact tool <id> [offset] to inspect original'). Pages through the archived output with offset/pageSize.",
+  parameters: {
+    type: "object",
+    properties: {
+      id: {
+        type: "string",
+        description: "24-char hex archive id from the truncated result marker",
+      },
+      offset: {
+        type: "number",
+        description: "Character offset into the archived output (default 0)",
+      },
+      pageSize: {
+        type: "number",
+        description: "Max characters to return (default 3000)",
+      },
+    },
+    required: ["id"],
+  },
+  async execute(args, cwd, signal) {
+    const id = (args.id as string) || "";
+    if (!id) return "Error: The 'id' parameter is required.";
+    const offset = typeof args.offset === "number" ? args.offset : 0;
+    const pageSize = typeof args.pageSize === "number" ? args.pageSize : 3000;
+    try {
+      const { agentLocalStorage } = await import("../agent.js");
+      const activeAgent = agentLocalStorage.getStore();
+      const sessionPath = activeAgent?.getCurrentHistoryFilePath?.() || "";
+      if (!sessionPath) return "Error: No active session history path available.";
+      const { readArchivedToolOutput } = await import("../context/ToolEvidence.js");
+      const page = readArchivedToolOutput(sessionPath, id, offset, pageSize);
+      if (!page) return `Error: Archived tool output "${id}" not found for this session.`;
+      const header = `[tool archive ${id} | ${page.name} | chars ${offset}-${offset + page.text.length} of ${page.totalChars}${page.nextOffset !== null ? ` | more available, next offset ${page.nextOffset}` : ""}]`;
+      return `${header}\n${page.text}`;
+    } catch (err: any) {
+      return `Error reading tool archive "${id}": ${err?.message || String(err)}`;
+    }
+  },
+};
