@@ -1,3 +1,14 @@
+## [1.28.11] - 2026-12-09
+### Portable visual content (charts, cards, diagrams) across every surface
+- **New (`src/core/content/visualBlocks.ts`)**: contract v1 parser/validator for `chart` / `card` / `mermaid` / `sequence` / `svg` fences. Enforces 40 points, 6 series, 24 card items and a 200 KB SVG cap, rejects newer versions, drops unknown keys, rejects `<script>`/`on*` SVG, and never mutates the markdown. `attachVisualBlocks()` adds `blocks[]` at read time.
+- **Surface policy (`src/core/content/visualContentPolicy.ts`)**: rich fences allowed on T-Line and Chrome, forbidden on the CLI plain-text surface, neutral for MCP. `ContextBuilder` appends it from `agent.visualContentSurface` (set by server chat, CLI, MCP execution and T-Line task agents).
+- **Capability advert**: `GET /api/tline/capabilities` gains an additive `render` object (`visualContent:1`, kinds, chart/card types, limits); the manifest `schemaVersion` stays `1`, so older desktops ignore it.
+- **Transport**: `GET /api/history` attaches `blocks` to assistant/user rows without a database migration.
+- **Chrome sidepanel**: renders bar/line/sparkline/kpi charts and stat/progress/facts cards; unsupported types and `v>1` fall back to code fences, and every model string is escaped (`tests/chromeVisualBlocks.test.ts`).
+- **MCP**: new safe read-only `superagent_visual_blocks` returns inert block JSON for hosts that can render; classification and permanent-file certification updated (`tests/visualContentMcpTool.test.ts`).
+- **Docs**: `docs/contracts/visual-content-v1.md` plus the shared conformance fixtures in `tests/fixtures/visual-content-v1/conformance.json`.
+- **Evidence**: `tests/visualBlocks.test.ts` 27/27, `tests/chromeVisualBlocks.test.ts` 5/5, `tests/visualContentMcpTool.test.ts` 4/4, MCP authorization matrix 658/658, `bun run verify:extension-js` OK, `bun run build` exit 0.
+
 ## [1.28.10] - 2026-12-09
 ### Test workers refuse recursive deletes that would destroy the repository
 - **New (`tests/helpers/fsGuard.ts`)**: `assertSafeRecursiveDelete()` rejects the workspace root, its `.git`, the volume root, and any ancestor of the workspace. `installFsDeleteGuard()` wraps in-process `fs.rmSync`/`fs.rm` recursive deletes, so every test file loaded after setup goes through the check; ordinary cleanup under temp directories (including throwaway git repos) is unchanged.
