@@ -1,3 +1,11 @@
+## [1.28.9] - 2026-12-09
+### Repository recovered after `.git` loss, and durable bundle backups
+- **Incident**: the repository metadata (`.git`) was destroyed on 2026-12-09 between 04:29 and 04:52 (local). Root cause is not yet proven; a full test run plus workspace cleanup activity overlapped the window, and the USN journal no longer covered the deletion.
+- **Recovery**: the repository was re-initialized from `origin` (`387f75d7` = 1.23.0) and the 1.28.8 working tree was committed as a single restore commit, so version control and the mandatory pre-flight `git status` check work again. A raw NTFS `$MFT` scan salvaged `.git/config`, `HEAD`, ten refs, and 1,585 valid objects (263 commits, 773 trees, 543 blobs, 6 tags); the archive lives outside the repository at `C:\Users\USER\superagent-git-undelete-20261209`.
+- **New (`scripts/backup-git-bundle.ps1`)**: creates a verified `git bundle --all` snapshot in `~/git-backups` and prunes old bundles, so history can be restored even if `.git` disappears again.
+- **Rules (`.agents/AGENTS.md`)**: destructive recursive cleanup is now restricted to temp directories, and the full test suite must not run with `--isolate off` against the primary working tree.
+- **Note**: `.gitignore` was hardened with the local heavy directories (Rust `target/`, `tmp/`, model caches, pip and torch scratch) that must never be committed.
+
 ## [1.28.8] - 2026-12-08
 ### An idle CLI stops burning CPU on journal bookkeeping and git polling
 - **Change (`src/core/mcp/processJournal.ts`)**: no more O(history) filesystem work on every journal update. Parent-session resolution (231 `existsSync` calls per lookup against this machine's 228 session directories) is cached per session id for 60 seconds, foreign journal rows are no longer re-resolved by every process, identical journal payloads are not rewritten, and activity bursts are coalesced into at most one journal write per second while the 2s heartbeat stays unchanged.

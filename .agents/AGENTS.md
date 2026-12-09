@@ -10,6 +10,13 @@
   - **Preserve Concurrent Work**: Do not refactor, auto-format, or touch files that another agent has modified or is actively working on.
   - **Worktree Isolation**: If your task requires extensive changes, clean builds, or test isolation while another agent is working on the main working tree, use isolated git worktrees (git worktree commands) to prevent collisions.
 
+## Repository Safety & Backups (2026-12-09)
+
+- **Recursive deletes are temp-only**: any `rm -rf`, `fs.rmSync(..., { recursive: true })`, `Remove-Item -Recurse`, or `git clean` MUST resolve inside an OS temp directory. Assert the resolved path starts with the temp root before deleting; never derive it from `process.cwd()`, `__dirname`, or an unset workspace/env fallback.
+- **No full suite with shared state in the primary tree**: a full `vitest` run with `--isolate off` against the primary working tree can reach paths outside the test sandbox. Use an isolated worktree or a dedicated `TMPDIR`, and check `git status` before and after.
+- **Back up before risky operations**: `pwsh scripts/backup-git-bundle.ps1` writes a verified `git bundle --all` snapshot to `~/git-backups`. Run it before long test sweeps, builds, agent batches, or any operation that rewrites the workspace.
+- **Partial `.git` salvage archive**: the 2026-12-09 NTFS recovery (config, refs, 1,585 valid objects) is kept outside the repository at `C:\Users\USER\superagent-git-undelete-20261209`; do not delete it until the incident review closes.
+
 ## Response Formatting
 
 - **Readable & Structured Markdown Formatting**: Use clean GitHub-flavored markdown formatting (including headings `##`/`###`, bold highlights `**text**`, bullet points, code blocks, and tables where appropriate) to make responses well-structured, clear, and easy to read. Avoid plain, unformatted walls of text.
