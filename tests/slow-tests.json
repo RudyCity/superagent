@@ -1,12 +1,16 @@
 {
-  "measuredAt": "2026-12-09",
-  "measuredWith": "bun --bun x vitest run --reporter=json (full suite), two runs on a 16-vCPU Windows host",
+  "measuredAt": "2026-12-09T10:18:00+07:00",
+  "measuredWith": "bun --bun x vitest run --reporter=json (full suite including the tail, 1,276 files, clean tree)",
   "thresholdSeconds": 60,
-  "note": "Files whose single-file test time measured >= 60s and that passed. They dominate the full run's tail. The default `vitest.config.ts` excludes them; `bun scripts/test-full.ts` (or SUPERAGENT_TEST_INCLUDE_SLOW=1) runs every test file. Never list a failing file here: excluding it would hide the failure. Re-measure after large changes; per-file duration varies by run.",
+  "note": "Files whose measured test time was >= 60s and that have passed in a clean full run. The default `vitest.config.ts` excludes them for local speed; `bun scripts/test-full.ts` and CI (SUPERAGENT_TEST_INCLUDE_SLOW=1, sharded) run every file, so a listed file that starts failing is still caught by the full/CI gate. Never add a file that only passes by accident: re-measure after large changes.",
+  "measuredSeconds": {
+    "tests/studioMultiObjectReconstruction.test.ts": 167.9,
+    "tests/lanV2Relay.test.ts": 120.8,
+    "tests/cliBridgeVerifiedCompletionHardening.test.ts": 108.0
+  },
   "files": [
     "tests/studioMultiObjectReconstruction.test.ts",
-    "tests/cliBridgeVerifiedCompletionHardening.test.ts",
     "tests/lanV2Relay.test.ts",
-    "tests/lanV2DuplexE2E.test.ts"
+    "tests/cliBridgeVerifiedCompletionHardening.test.ts"
   ]
 }

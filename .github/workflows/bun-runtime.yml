@@ -35,9 +35,16 @@ jobs:
         if: runner.os == 'Windows'
         run: bun --bun x vitest run --maxWorkers=2 tests/workspaceCatalog.test.ts tests/workspaceCatalogClassifier.test.ts tests/browserRuntimeWindowsRegression.test.ts tests/processSupervisorBatch4Remediation.test.ts tests/processSupervisorBatch5Remediation.test.ts tests/mcpProcessBirthR1.test.ts
   regression:
-    name: Full regression (bounded concurrency)
+    name: Full regression (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-24.04
     timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        # Shards run on separate runners, so the suite's per-file work is split
+        # ~4x while the heavy environment setup below is repeated per shard.
+        # Every test file still runs exactly once across the matrix.
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       # Ubuntu 24.04's chromium-browser apt package is only a Snap bootstrapper.
@@ -136,10 +143,12 @@ jobs:
         run: bun --bun x vitest run tests/delegateMcpPrincipalBinding.test.ts --maxWorkers=2 --reporter=dot
       - name: Verify fast-command output and isolated Vision owner on Linux
         run: bun --bun x vitest run tests/mcpOutputRecovery.test.ts tests/managedVisionControl.test.ts --maxWorkers=2 --reporter=dot
-      - name: Run vitest regression
-        run: bun --bun x vitest run --maxWorkers=2 --reporter=dot
+      - name: Run vitest regression (shard ${{ matrix.shard }}/4, full coverage)
+        run: bun --bun x vitest run --shard=${{ matrix.shard }}/4 --maxWorkers=2 --reporter=dot
         env:
           NODE_OPTIONS: "--max-old-space-size=4096"
+          # CI must cover the slow tail that the local default run excludes.
+          SUPERAGENT_TEST_INCLUDE_SLOW: "1"
   security:
     name: Dependency high-critical release gate
     runs-on: ubuntu-24.04

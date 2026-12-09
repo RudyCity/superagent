@@ -28,6 +28,13 @@ export default defineConfig({
     setupFiles: ["tests/setup.ts"],
     testTimeout: 30000,
     pool: "forks",
+    // Do not run the suite with `--no-isolate`. The suite relies on per-file
+    // module mocks (tests/setup.ts plus tests/mocks/optionalEsmSpies.ts); with a
+    // shared module graph those mocks no longer apply and `vi.spyOn(...)` throws
+    // "Module namespace is not configurable". A full no-isolate run collapsed
+    // after 33 files with 1,239 errors (2026-12-09) and was not faster on a
+    // 200-file sample, so per-file isolation stays on.
+    isolate: true,
     maxWorkers,
     minWorkers: 1,
     // Persist Vite's per-module transform output across workers and runs. On a
