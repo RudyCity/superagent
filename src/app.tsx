@@ -299,19 +299,27 @@ export function App({
   const [tempInput, setTempInput] = useState("");
   const agentRef = useRef<Agent | null>(null);
 
-  // Persist input history to SQLite database
-  useEffect(() => {
+  // Input history (up/down) is scoped per workspace: it is loaded from the
+  // history DB for the active workspace only, and reloaded whenever the
+  // working directory changes. Session/checkpoint restores must not
+  // overwrite it with inputs from another project.
+  const getActiveWorkspaceId = useCallback(async (): Promise<string> => {
+    const { getWorkspaceId } = await import("./core/config/paths.js");
+    return getWorkspaceId(agentRef.current?.workingDirectory || process.cwd());
+  }, []);
+
+  const reloadInputHistoryForWorkspace = useCallback(async () => {
     try {
-      import("./core/config/paths.js").then(({ getWorkspaceId }) => {
-        const wsId = getWorkspaceId();
-        import("./core/storage/historyDb.js").then(({ getInputHistoryFromDb }) => {
-          const dbHistory = getInputHistoryFromDb(wsId);
-          if (dbHistory.length > 0) {
-            setHistory(dbHistory);
-          }
-        }).catch(() => {});
-      }).catch(() => {});
+      const wsId = await getActiveWorkspaceId();
+      const { getInputHistoryFromDb } = await import("./core/storage/historyDb.js");
+      setHistory(getInputHistoryFromDb(wsId));
     } catch {}
+    setHistoryIndex(-1);
+    setLastTabPrefix(null);
+  }, [getActiveWorkspaceId]);
+
+  useEffect(() => {
+    void reloadInputHistoryForWorkspace();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   
@@ -872,6 +880,8 @@ export function App({
       if (!newPath.startsWith("ssh:") && !newPath.startsWith("ssh://")) {
         process.chdir(newPath);
       }
+      // History up/down must follow the new project, not keep the old one.
+      void reloadInputHistoryForWorkspace();
     },
   });
 
@@ -938,12 +948,11 @@ export function App({
           }
           if (trimmed) {
             try {
-              import("./core/config/paths.js").then(({ getWorkspaceId }) => {
-                const wsId = getWorkspaceId();
+              void getActiveWorkspaceId().then((wsId) =>
                 import("./core/storage/historyDb.js").then(({ saveInputHistoryToDb }) => {
                   saveInputHistoryToDb(wsId, trimmed);
-                }).catch(() => {});
-              }).catch(() => {});
+                }).catch(() => {}),
+              ).catch(() => {});
             } catch {}
           }
           return [...prev, trimmed].slice(-200);
@@ -1021,12 +1030,11 @@ export function App({
         }
         if (trimmed) {
           try {
-            import("./core/config/paths.js").then(({ getWorkspaceId }) => {
-              const wsId = getWorkspaceId();
+            void getActiveWorkspaceId().then((wsId) =>
               import("./core/storage/historyDb.js").then(({ saveInputHistoryToDb }) => {
                 saveInputHistoryToDb(wsId, trimmed);
-              }).catch(() => {});
-            }).catch(() => {});
+              }).catch(() => {}),
+            ).catch(() => {});
           } catch {}
         }
         return [...prev, trimmed].slice(-200);
@@ -2035,6 +2043,7 @@ export function App({
     addLine,
     history,
     setHistory,
+    reloadInputHistoryForWorkspace,
     historyIndex,
     setHistoryIndex,
     tempInput,
@@ -2619,6 +2628,7 @@ export function App({
     const agent = new Agent(handleEvent, permissionHandler, questionHandler);
     agent.tier = "single";
     agentRef.current = agent;
+    void reloadInputHistoryForWorkspace();
     try {
       const initPath = agent.getCurrentHistoryFilePath();
       if (initPath) {
@@ -2687,21 +2697,15 @@ export function App({
         setSessionId(path.basename(sessionPath, ".json"));
       }
       const msgs = agent.getHistory().getMessages();
-      const userInputs: string[] = [];
-      for (const m of msgs) {
-        if (m.role === "user") {
-          const str = contentToString(m.content);
-          if (!str.startsWith("[RMemory Agent Memory Context]:")) {
-            userInputs.push(str);
-          }
-        }
-      }
       if (autoResume) {
         setLines(reconstructChatLines(msgs));
       } else {
         agent.getHistory().clear();
       }
-      setHistory(userInputs);
+      // Input history stays scoped to the active workspace (loaded from
+      // the history DB above); never overwrite it with session inputs,
+      // which may belong to a different project.
+      void reloadInputHistoryForWorkspace();
 
       if (initialPrompt && initialPrompt.trim()) {
         const prompt = initialPrompt.trim();
@@ -2759,7 +2763,7 @@ export function App({
       process.off("SIGINT", handleSigint);
       registerQuestionHandler(null);
     };
-  }, [handleEvent, permissionHandler, questionHandler, exit, autoResume, initialPrompt, stopRunningSubagents, onSessionPath]);
+  }, [handleEvent, permissionHandler, questionHandler, exit, autoResume, initialPrompt, stopRunningSubagents, onSessionPath, reloadInputHistoryForWorkspace]);
 
   useEffect(() => {
     const hasMessages = agentRef.current ? agentRef.current.getHistory().getMessages().length > 0 : false;

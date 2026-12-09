@@ -60,6 +60,8 @@ export interface KeyboardHandlerContext {
   addLine: (line: ChatLine) => void;
   history: string[];
   setHistory: React.Dispatch<React.SetStateAction<string[]>>;
+  /** Reload up/down input history for the active workspace (per-project). */
+  reloadInputHistoryForWorkspace?: () => void | Promise<void>;
   historyIndex: number;
   setHistoryIndex: React.Dispatch<React.SetStateAction<number>>;
   tempInput: string;
@@ -155,6 +157,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     addLine,
     history,
     setHistory,
+    reloadInputHistoryForWorkspace,
     historyIndex,
     setHistoryIndex,
     tempInput,
@@ -1425,9 +1428,10 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
               .then(() => {
                 const msgs = agentRef.current!.getHistory().getMessages();
                 const loadedLines = reconstructChatLines(msgs);
-                const userInputs = msgs.filter(m => m.role === "user" && m.content && !contentToString(m.content).startsWith("[RMemory Agent Memory Context]:")).map(m => contentToString(m.content));
                 setLines(loadedLines);
-                setHistory(userInputs);
+                // Keep up/down history scoped to the active workspace; do not
+                // overwrite it with inputs restored from a session/checkpoint.
+                void reloadInputHistoryForWorkspace?.();
                 setScrollOffset(0);
                 const newSessionId = path.basename(chosen.filePath, ".json");
                 setSessionId?.(newSessionId);
@@ -1524,9 +1528,10 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
                     await agentRef.current.loadHistoryFromPath(sessionPath);
                     const msgs = agentRef.current.getHistory().getMessages();
                     const loadedLines = reconstructChatLines(msgs);
-                    const userInputs = msgs.filter(m => m.role === "user" && m.content && !contentToString(m.content).startsWith("[RMemory Agent Memory Context]:")).map(m => contentToString(m.content));
                     setLines(loadedLines);
-                    setHistory(userInputs);
+                    // Keep up/down history scoped to the active workspace; do not
+                    // overwrite it with inputs restored from a session/checkpoint.
+                    void reloadInputHistoryForWorkspace?.();
                     setScrollOffset(0);
                     const newSessionId = path.basename(sessionPath, ".json");
                     setSessionId?.(newSessionId);
@@ -1584,9 +1589,10 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
                   await agentRef.current.loadHistoryFromPath(sessionPath);
                   const msgs = agentRef.current.getHistory().getMessages();
                   const loadedLines = reconstructChatLines(msgs);
-                  const userInputs = msgs.filter(m => m.role === "user" && m.content && !contentToString(m.content).startsWith("[RMemory Agent Memory Context]:")).map(m => contentToString(m.content));
                   setLines(loadedLines);
-                  setHistory(userInputs);
+                  // Keep up/down history scoped to the active workspace; do not
+                  // overwrite it with inputs restored from a session/checkpoint.
+                  void reloadInputHistoryForWorkspace?.();
                   setScrollOffset(0);
                   const newSessionId = path.basename(sessionPath, ".json");
                   setSessionId?.(newSessionId);
@@ -1678,9 +1684,10 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
                 await agentRef.current.loadHistoryFromPath(sessionPath);
                 const msgs = agentRef.current.getHistory().getMessages();
                 const loadedLines = reconstructChatLines(msgs);
-                const userInputs = msgs.filter(m => m.role === "user" && m.content && !contentToString(m.content).startsWith("[RMemory Agent Memory Context]:")).map(m => contentToString(m.content));
                 setLines(loadedLines);
-                setHistory(userInputs);
+                // Keep up/down history scoped to the active workspace; do not
+                // overwrite it with inputs restored from a session/checkpoint.
+                void reloadInputHistoryForWorkspace?.();
                 setScrollOffset(0);
                 const newSessionId = path.basename(sessionPath, ".json");
                 setSessionId?.(newSessionId);
