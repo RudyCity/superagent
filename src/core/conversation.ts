@@ -18,6 +18,7 @@ import { cleanAssistantResponse } from "../utils/text.js";
 import { saveSessionToDb, loadSessionFromDb } from "./storage/historyDb.js";
 import { compactToolResult, transcriptDigest } from "./context/ContextContinuity.js";
 import { archiveToolOutput } from "./context/ToolEvidence.js";
+import { resolveDuplicateNarrationForHistory } from "./agent/ChecklistContinuationGuard.js";
 
 /**
  * Prefix for the rolling eviction summary produced when `maxHistory` is
@@ -91,6 +92,14 @@ export class Conversation {
    * message instead of appending a fresh summary every time.
    */
   private evictionSummaryIndex = -1;
+  /**
+   * Twin-narration dedup state: normalized texts of recent assistant
+   * preambles that carried tool calls, plus the current run of consecutive
+   * duplicates of the same text. History-strip only — display dedup lives in
+   * LoopIterationProcessor. See ChecklistContinuationGuard.
+   */
+  private recentToolCallNarrations: string[] = [];
+  private consecutiveDuplicateNarrations = 0;
 
   async initContextManager(config: ContextManagerConfig): Promise<void> {
     const { ContextManager: CM } = await import("./context/index.js");
@@ -781,7 +790,25 @@ export class Conversation {
     toolResults?: ToolResult[],
     reasoning?: string
   ): void {
-    const cleanedContent = cleanAssistantResponse(content);
+    let cleanedContent = cleanAssistantResponse(content);
+    // Twin-narration history-strip: a preamble repeated verbatim before a
+    // tool call is stored as a short placeholder so the model stops copying
+    // it from history. Only applies when tool calls are present — final
+    // answers without tool calls are never rewritten.
+    if (toolCalls && toolCalls.length > 0 && cleanedContent.trim()) {
+      const resolved = resolveDuplicateNarrationForHistory(
+        cleanedContent,
+        this.recentToolCallNarrations,
+        this.consecutiveDuplicateNarrations,
+      );
+      this.consecutiveDuplicateNarrations = resolved.nextConsecutiveDuplicates;
+      if (resolved.isDuplicate) {
+        cleanedContent = resolved.storedText;
+      } else {
+        this.recentToolCallNarrations.push(cleanedContent);
+        if (this.recentToolCallNarrations.length > 8) this.recentToolCallNarrations.shift();
+      }
+    }
     this.addMessage({
       role: "assistant",
       content: cleanedContent,

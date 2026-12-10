@@ -27,7 +27,7 @@ import {
   discardInterruptedAttemptOutput,
   describeDiscardedOutput,
 } from "./attemptOutputGuard.js";
-import { isInformationalRequest, MAX_TEXT_ONLY_CONTINUATIONS, MAX_AUTONOMOUS_CONTINUATIONS, isNeedsInputOrLimitation, isRepetitiveNarration } from "./ChecklistContinuationGuard.js";
+import { isInformationalRequest, MAX_TEXT_ONLY_CONTINUATIONS, MAX_AUTONOMOUS_CONTINUATIONS, isNeedsInputOrLimitation, isRepetitiveNarration, isDuplicateNarration, couldStillBeDuplicateNarration } from "./ChecklistContinuationGuard.js";
 import { MAX_OVERLOADED_RETRIES, describeOverloadedRetry, planOverloadedRetry, type OverloadedRetryPlan } from "./RetryPolicy.js";
 
 async function handleUnavailableTool(
@@ -144,6 +144,47 @@ export class LoopIterationProcessor {
     let toolCalls: ToolCall[] = [];
     let reasoningContent: string | undefined;
 
+    // Twin-narration display dedup: when the model repeats the exact same
+    // preamble before a tool call, streaming text is held back until the
+    // first tool-call delta (or stream end) reveals whether this step carries
+    // tool calls. Duplicates are shown as a one-line marker instead of the
+    // full text. History-strip lives in Conversation.addAssistantMessage.
+    const previousNarrations: string[] = (agent.conversation.getMessages() || [])
+      .filter((m: any) => m.role === "assistant" && Array.isArray(m.toolCalls) && m.toolCalls.length > 0)
+      .map((m: any) => (typeof m.content === "string" ? m.content : ""))
+      .filter((t: string) => t.trim().length > 0)
+      .slice(-8);
+    let heldText = "";
+    let heldTextFlushed = false;
+    const flushHeldText = () => {
+      if (heldTextFlushed) return;
+      heldTextFlushed = true;
+      if (!heldText) return;
+      // Duplicate preamble: emit nothing. The tool call that follows renders
+      // directly under the previous assistant block, so the repeated text
+      // neither re-renders nor spawns a new numbered step header in the TUI.
+      // History-strip in Conversation.addAssistantMessage still applies.
+      if (!isDuplicateNarration(heldText, previousNarrations)) {
+        agent.onEvent({ type: "text", content: heldText });
+      }
+      heldText = "";
+    };
+    const emitTextDelta = (text: string) => {
+      if (!text) return;
+      if (heldTextFlushed) {
+        agent.onEvent({ type: "text", content: text });
+        return;
+      }
+      heldText += text;
+      // Early release: once the held text can no longer grow into an exact
+      // duplicate of a previous narration, flush now and stream normally.
+      // This keeps long text-only answers flowing per-chunk instead of
+      // appearing all at once at stream end.
+      if (!couldStillBeDuplicateNarration(heldText, previousNarrations)) {
+        flushHeldText();
+      }
+    };
+
     const rateLimitStats = { attempts: 0, waitMs: 0 };
 
     const emitRateLimitRetry = (
@@ -240,7 +281,7 @@ export class LoopIterationProcessor {
               try {
                 const { StreamXmlFilter } = await import("../../utils/xmlToolParser.js");
                 xmlFilter = new StreamXmlFilter((text) => {
-                  agent.onEvent({ type: "text", content: text });
+                  emitTextDelta(text);
                 }, toolDefs);
               } catch (err: any) {
                 agent.writeToLogFile("WARN", `Failed to initialize StreamXmlFilter: ${err.message}`);
@@ -276,7 +317,7 @@ export class LoopIterationProcessor {
                         if (xmlFilter) {
                           xmlFilter.push(textToEmit);
                         } else {
-                          agent.onEvent({ type: "text", content: textToEmit });
+                          emitTextDelta(textToEmit);
                         }
                         streamBuffer = "";
                         break;
@@ -286,7 +327,7 @@ export class LoopIterationProcessor {
                         if (xmlFilter) {
                           xmlFilter.push(textToEmit);
                         } else {
-                          agent.onEvent({ type: "text", content: textToEmit });
+                          emitTextDelta(textToEmit);
                         }
                         streamBuffer = streamBuffer.substring(ltIdx);
                         continue;
@@ -309,7 +350,7 @@ export class LoopIterationProcessor {
                       if (xmlFilter) {
                         xmlFilter.push(char);
                       } else {
-                        agent.onEvent({ type: "text", content: char });
+                        emitTextDelta(char);
                       }
                       streamBuffer = streamBuffer.substring(1);
                     } else {
@@ -362,6 +403,7 @@ export class LoopIterationProcessor {
                     agent.onEvent({ type: "reasoning", content: reasoningText });
                   }
                 } else if (delta.type === "tool-call") {
+                  flushHeldText();
                   const tc: ToolCall = {
                     id: delta.toolCallId,
                     name: delta.toolName,
@@ -383,7 +425,7 @@ export class LoopIterationProcessor {
                   if (xmlFilter) {
                     xmlFilter.push(streamBuffer);
                   } else {
-                    agent.onEvent({ type: "text", content: streamBuffer });
+                    emitTextDelta(streamBuffer);
                   }
                 }
               }
@@ -391,6 +433,7 @@ export class LoopIterationProcessor {
               if (xmlFilter) {
                 xmlFilter.flush();
               }
+              flushHeldText();
 
               try {
                 const usage = await resultStream.usage;
@@ -578,7 +621,13 @@ export class LoopIterationProcessor {
               }
 
               if (displayCleanText) {
-                agent.onEvent({ type: "text", content: displayCleanText });
+                const hasToolCalls = !!(result.toolCalls && result.toolCalls.length > 0);
+                if (hasToolCalls && isDuplicateNarration(displayCleanText, previousNarrations)) {
+                  // Duplicate preamble: emit nothing — the tool call renders
+                  // directly under the previous assistant block.
+                } else {
+                  agent.onEvent({ type: "text", content: displayCleanText });
+                }
               }
               if (reasoningContent) {
                 agent.onEvent({ type: "reasoning", content: reasoningContent });
@@ -761,7 +810,12 @@ export class LoopIterationProcessor {
             } catch {}
 
             if (cleanText) {
-              agent.onEvent({ type: "text", content: cleanText });
+              if (toolCalls.length > 0 && isDuplicateNarration(cleanText, previousNarrations)) {
+                // Duplicate preamble: emit nothing — the tool call renders
+                // directly under the previous assistant block.
+              } else {
+                agent.onEvent({ type: "text", content: cleanText });
+              }
             }
 
             if (!textContent.trim() && toolCalls.length === 0) {
