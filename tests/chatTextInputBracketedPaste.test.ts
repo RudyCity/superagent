@@ -135,4 +135,123 @@ describe("ChatTextInput bracketed-paste (Ctrl+V image paste)", () => {
     expect(onPasteImage).toHaveBeenCalledTimes(1);
     view.unmount();
   });
+
+  it("treats a CSI-u Ctrl+V (Ink-stripped form) as clipboard paste, not text", async () => {
+    const onChange = vi.fn();
+    const onPasteImage = vi.fn();
+    const view = renderInput({ onChange, onPasteImage });
+
+    inputHandler!("[118;5u", {});
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(onPasteImage).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("treats a CSI-u Ctrl+V (full ESC form, ctrl+shift) as clipboard paste", async () => {
+    const onChange = vi.fn();
+    const onPasteImage = vi.fn();
+    const view = renderInput({ onChange, onPasteImage });
+
+    inputHandler!("\x1b[118;6u", {});
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(onPasteImage).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("treats Alt+V as clipboard paste instead of typing a stray v", async () => {
+    const onChange = vi.fn();
+    const onPasteImage = vi.fn();
+    const view = renderInput({ onChange, onPasteImage });
+
+    inputHandler!("v", { meta: true });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(onPasteImage).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("inserts clipboard text resolved by onPasteImage at the cursor", async () => {
+    const onChange = vi.fn();
+    const onPasteImage = vi.fn().mockResolvedValue("hello");
+    const view = renderInput({ onChange, onPasteImage });
+
+    inputHandler!("v", { ctrl: true });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    expect(onChange).toHaveBeenCalledWith("hello");
+    view.unmount();
+  });
+
+  it("throttles repeated Ctrl+V triggers (key repeat / double delivery)", () => {
+    const onPasteImage = vi.fn();
+    const view = renderInput({ onPasteImage });
+
+    inputHandler!("v", { ctrl: true });
+    inputHandler!("v", { ctrl: true });
+    inputHandler!("[118;5u", {});
+
+    expect(onPasteImage).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it("attaches a bracketed paste that is an image file path instead of inserting it", () => {
+    const onChange = vi.fn();
+    const onAttachImage = vi.fn();
+    const view = renderInput({ value: "look: ", onChange, onAttachImage });
+
+    inputHandler!("[200~C:\\pics\\shot.png\x1b[201~", {});
+
+    expect(onAttachImage).toHaveBeenCalledTimes(1);
+    expect(onAttachImage).toHaveBeenCalledWith("C:\\pics\\shot.png");
+    expect(onChange).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("attaches an image path paste split across chunks", async () => {
+    const onChange = vi.fn();
+    const onAttachImage = vi.fn();
+    const view = renderInput({ onChange, onAttachImage });
+
+    inputHandler!("[200~C:\\pics\\", {});
+    expect(onAttachImage).not.toHaveBeenCalled();
+    inputHandler!("shot.png\x1b[201~", {});
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(onAttachImage).toHaveBeenCalledTimes(1);
+    expect(onAttachImage).toHaveBeenCalledWith("C:\\pics\\shot.png");
+    expect(onChange).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("still inserts a bracketed paste that merely contains a path as part of a sentence", async () => {
+    const onChange = vi.fn();
+    const onAttachImage = vi.fn();
+    const view = renderInput({ onChange, onAttachImage });
+
+    inputHandler!("[200~see C:\\pics\\shot.png for details\x1b[201~", {});
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(onAttachImage).not.toHaveBeenCalled();
+    expect(onChange).toHaveBeenCalledWith("see C:\\pics\\shot.png for details");
+    view.unmount();
+  });
+
+  it("flushes buffered paste text when the end marker never arrives", async () => {
+    const onChange = vi.fn();
+    const view = renderInput({ onChange });
+
+    inputHandler!("[200~hel", {});
+    // Simulate the >2s abandonment window passing before the next chunk.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3000);
+    inputHandler!("lo", {});
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(onChange).toHaveBeenCalledWith("hello");
+    view.unmount();
+  });
 });

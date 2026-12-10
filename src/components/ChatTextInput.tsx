@@ -15,8 +15,13 @@
  *     attachments via onAttachImage callback.
  *  8. Ctrl+W with empty input → removes the last attachment.
  *  9. Ctrl+V (paste) triggers clipboard image check via onPasteImage callback.
+ *     Terminals deliver that press as raw ^V, as a kitty-protocol CSI-u
+ *     sequence (ESC[118;5u), or as an empty bracketed paste; Alt+V is also
+ *     accepted as a fallback. If the clipboard holds text instead of an
+ *     image, onPasteImage may resolve to that text and it is inserted.
  * 10. Bracketed-paste (ESC[200~ … ESC[201~) is normalized: markers stripped,
- *     empty paste (clipboard holds an image) triggers onPasteImage.
+ *     empty paste (clipboard holds an image) triggers onPasteImage, and a
+ *     paste whose whole content is an image file path attaches directly.
  */
 
 import React, { useState, useEffect, useRef, forwardRef, useImperativeHandle } from "react";
@@ -41,8 +46,12 @@ type Props = {
   onSubmit?: (value: string) => void;
   /** Called when an image file path is detected in the input text */
   onAttachImage?: (filePath: string) => void;
-  /** Called when Ctrl+V is pressed — parent handles clipboard image detection */
-  onPasteImage?: () => void;
+  /**
+   * Called when Ctrl+V is pressed — parent handles clipboard image detection.
+   * May resolve to clipboard text, which is then inserted at the cursor when
+   * the clipboard held no image (terminals that forward ^V instead of pasting).
+   */
+  onPasteImage?: () => string | void | Promise<string | null>;
   /** Called when Ctrl+W is pressed with empty input — remove last attachment */
   onRemoveLastAttachment?: () => void;
   /** Called when ESC is pressed in the main input (e.g. tunnel menu hook) */
@@ -136,6 +145,10 @@ export const ChatTextInput = forwardRef<ChatTextInputRef, Props>(function ChatTe
   const { stdout } = useStdout();
   const inBracketedPasteRef = useRef(false);
   const bracketedPasteHadContentRef = useRef(false);
+  const bracketedPasteBufferRef = useRef("");
+  const bracketedPasteFlushedRef = useRef(false);
+  const bracketedPasteStartedAtRef = useRef(0);
+  const lastClipboardPasteTriggerAtRef = useRef(0);
 
   // Enable bracketed-paste mode while focused so terminals (Windows
   // Terminal / VS Code) wrap Ctrl+V pastes in ESC[200~ … ESC[201~ instead
@@ -329,6 +342,46 @@ export const ChatTextInput = forwardRef<ChatTextInputRef, Props>(function ChatTe
         }
       };
 
+      // ── Clipboard paste trigger (Ctrl+V in every delivery form) ───────────
+      // Throttled so key repeat and terminals that deliver both ^V and an
+      // empty bracketed paste for one press cannot attach the image twice.
+      // The parent may resolve to clipboard text when no image is present;
+      // that text is inserted at the cursor like a normal paste.
+      const triggerClipboardPaste = (action: string) => {
+        const now = Date.now();
+        if (now - lastClipboardPasteTriggerAtRef.current < 600) return;
+        lastClipboardPasteTriggerAtRef.current = now;
+        const insertPastedText = (text: string) => {
+          const sanitized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+          const nextValue =
+            localValue.slice(0, cursorOffset) + sanitized + localValue.slice(cursorOffset);
+          setCursorOffset(cursorOffset + sanitized.length);
+          handleChange(nextValue);
+        };
+        const result = onPasteImage?.();
+        if (typeof result === "string" && result.length > 0) {
+          insertPastedText(result);
+        } else if (result && typeof (result as Promise<string | null>).then === "function") {
+          (result as Promise<string | null>)
+            .then((text) => {
+              if (typeof text !== "string" || text.length === 0) return;
+              insertPastedText(text);
+            })
+            .catch(() => {});
+        }
+        checkKeyLatency(action);
+      };
+
+      // Kitty-protocol terminals send Ctrl+V as ESC[118;5u (Ink forwards it as
+      // the literal text "[118;5u"). Intercept before it can be inserted.
+      if (
+        input &&
+        (/^(?:\x1b)?\[118;\d+u$/.test(input) || /^\x1b\[118;\d+u$/.test(lastRawKeyRef.current))
+      ) {
+        triggerClipboardPaste("csiu_ctrl_v_paste_image");
+        return;
+      }
+
       // ── Bracketed-paste normalization ─────────────────────────────────────
       // Terminals wrap Ctrl+V pastes in ESC[200~ … ESC[201~. Ink does not
       // recognize the markers: the chunk arrives as "[200~<text>\x1b[201~"
@@ -336,6 +389,10 @@ export const ChatTextInput = forwardRef<ChatTextInputRef, Props>(function ChatTe
       // across chunks. Strip markers and feed cleaned text to the normal
       // insertion path below. An empty paste means the clipboard holds an
       // image (no text), so trigger the clipboard-image check instead.
+      // Short pastes are buffered until the end marker so a paste whose whole
+      // content is an image file path attaches instead of inserting the path
+      // (copying a file in Explorer pastes its path). Long pastes flush and
+      // stream like before.
       if (input) {
         const hasPasteStart = /(?:\x1b)?\[200~/.test(input);
         const hasPasteEnd = /(?:\x1b)?\[201~/.test(input);
@@ -343,6 +400,9 @@ export const ChatTextInput = forwardRef<ChatTextInputRef, Props>(function ChatTe
           if (hasPasteStart) {
             inBracketedPasteRef.current = true;
             bracketedPasteHadContentRef.current = false;
+            bracketedPasteBufferRef.current = "";
+            bracketedPasteFlushedRef.current = false;
+            bracketedPasteStartedAtRef.current = Date.now();
           }
           const cleanedInput = input
             .replace(/(?:\x1b)?\[200~/g, "")
@@ -350,18 +410,56 @@ export const ChatTextInput = forwardRef<ChatTextInputRef, Props>(function ChatTe
           if (cleanedInput.length > 0) {
             bracketedPasteHadContentRef.current = true;
           }
-          if (hasPasteEnd) {
+          const pasteAbandoned =
+            !hasPasteEnd &&
+            !hasPasteStart &&
+            !bracketedPasteFlushedRef.current &&
+            bracketedPasteBufferRef.current.length > 0 &&
+            Date.now() - bracketedPasteStartedAtRef.current > 2000;
+          if (pasteAbandoned) {
+            // End marker never arrived: flush the buffer plus this chunk as
+            // normal input instead of swallowing further typing.
             inBracketedPasteRef.current = false;
-            if (cleanedInput.length === 0 && !bracketedPasteHadContentRef.current) {
-              onPasteImage?.();
-              checkKeyLatency("bracketed_paste_image");
+            input = bracketedPasteBufferRef.current + cleanedInput;
+            bracketedPasteBufferRef.current = "";
+            bracketedPasteFlushedRef.current = false;
+          } else if (!bracketedPasteFlushedRef.current) {
+            bracketedPasteBufferRef.current += cleanedInput;
+            if (hasPasteEnd) {
+              inBracketedPasteRef.current = false;
+              const buffered = bracketedPasteBufferRef.current;
+              bracketedPasteBufferRef.current = "";
+              bracketedPasteFlushedRef.current = false;
+              if (buffered.length === 0 && !bracketedPasteHadContentRef.current) {
+                triggerClipboardPaste("bracketed_paste_image");
+                return;
+              }
+              const trimmed = buffered.trim();
+              if (onAttachImage && isImageFilePath(trimmed)) {
+                onAttachImage(trimmed);
+                checkKeyLatency("bracketed_paste_image_path");
+                return;
+              }
+              if (buffered.length === 0) {
+                return;
+              }
+              input = buffered;
+            } else if (bracketedPasteBufferRef.current.length > 1000) {
+              bracketedPasteFlushedRef.current = true;
+              input = bracketedPasteBufferRef.current;
+              bracketedPasteBufferRef.current = "";
+            } else {
               return;
             }
+          } else {
+            if (hasPasteEnd) {
+              inBracketedPasteRef.current = false;
+            }
+            if (cleanedInput.length === 0) {
+              return;
+            }
+            input = cleanedInput;
           }
-          if (cleanedInput.length === 0) {
-            return;
-          }
-          input = cleanedInput;
         }
       }
 
@@ -432,11 +530,13 @@ export const ChatTextInput = forwardRef<ChatTextInputRef, Props>(function ChatTe
         return;
       }
 
-      // ── Ctrl+V — trigger clipboard image detection ─────────────────────────
-      if (key.ctrl && input === "v") {
-        // Fire the clipboard check in the parent; normal paste still proceeds
-        // through the terminal's own paste mechanism (text arrives via onChange).
-        onPasteImage?.();
+      // ── Ctrl+V / Alt+V — trigger clipboard image detection ─────────────────
+      // Raw ^V reaches the app only on terminals that forward the keypress
+      // instead of pasting; bracketed-paste and CSI-u forms are handled above.
+      // Alt+V is the fallback for terminals that swallow Ctrl+V entirely
+      // (it previously typed a stray "v").
+      if ((key.ctrl && input === "v") || (key.meta && input === "v")) {
+        triggerClipboardPaste("ctrl_v_paste_image");
         return;
       }
 

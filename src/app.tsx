@@ -10,6 +10,8 @@ import ImageAttachmentBar from "./components/ImageAttachmentBar.js";
 import {
   readImageFromPath,
   readImageFromClipboard,
+  readClipboardText,
+  isImageFilePath,
   attachmentToImagePart,
   formatFileSize,
   type ImageAttachment,
@@ -1571,7 +1573,16 @@ export function App({
     }
   }, [addLine]);
 
-  const handlePasteImage = useCallback(async () => {
+  const pasteClipboardInFlightRef = useRef(false);
+
+  // Ctrl+V paste: attach a clipboard image when present. When the clipboard
+  // holds text instead, resolve to that text so ChatTextInput inserts it at
+  // the cursor (terminals that forward ^V never deliver the paste text).
+  // Clipboard text that is an image file path attaches that file instead.
+  // Resolves to null when an image was attached or nothing was pasted.
+  const handlePasteClipboard = useCallback(async (): Promise<string | null> => {
+    if (pasteClipboardInFlightRef.current) return null;
+    pasteClipboardInFlightRef.current = true;
     try {
       const attachment = await readImageFromClipboard();
       if (attachment) {
@@ -1581,21 +1592,46 @@ export function App({
           content: `📎 Clipboard image attached: ${attachment.filename} (${formatFileSize(attachment.sizeBytes)})`,
           timestamp: Date.now(),
         });
-      } else {
-        addLine({
-          type: "system",
-          content: `⚠️ No image found in system clipboard (or clipboard format not supported). Make sure you copied an image or took a screenshot first.`,
-          timestamp: Date.now(),
-        });
+        return null;
       }
+      const text = await readClipboardText();
+      const trimmed = text?.trim() ?? "";
+      if (trimmed && isImageFilePath(trimmed)) {
+        try {
+          const pathAttachment = await readImageFromPath(trimmed);
+          setAttachments((prev) => [...prev, pathAttachment]);
+          addLine({
+            type: "system",
+            content: `📎 Clipboard image attached: ${pathAttachment.filename} (${formatFileSize(pathAttachment.sizeBytes)})`,
+            timestamp: Date.now(),
+          });
+          return null;
+        } catch {
+          // Fall through and insert the path as text.
+        }
+      }
+      if (trimmed) return text;
+      addLine({
+        type: "system",
+        content: `⚠️ No image found in system clipboard (or clipboard format not supported). Make sure you copied an image or took a screenshot first.`,
+        timestamp: Date.now(),
+      });
+      return null;
     } catch (err: any) {
       addLine({
         type: "error",
         content: `Could not read image from clipboard: ${err?.message || err}`,
         timestamp: Date.now(),
       });
+      return null;
+    } finally {
+      pasteClipboardInFlightRef.current = false;
     }
   }, [addLine]);
+
+  const handlePasteImage = useCallback(async () => {
+    await handlePasteClipboard();
+  }, [handlePasteClipboard]);
 
   const handleRemoveLastAttachment = useCallback(() => {
     setAttachments((prev) => prev.slice(0, -1));
@@ -1997,7 +2033,7 @@ export function App({
   };
 
   const getWizardPlaceholder = () => {
-    if (!activeWizard) return "Type a message or /help...";
+    if (!activeWizard) return "Type a message or /help (Ctrl+V: paste image)...";
     if (activeWizard.type === "skills") {
       if (activeWizard.step === 1) return "🔍 Search skills (type to filter, arrows to navigate, Enter to select)...";
       if (activeWizard.step === 2) return "Select action using arrows and Enter (Esc: Back)...";
@@ -3638,7 +3674,7 @@ export function App({
                         : getWizardPlaceholder()
                     }
                     onAttachImage={handleAttachImage}
-                    onPasteImage={handlePasteImage}
+                    onPasteImage={handlePasteClipboard}
                     onRemoveLastAttachment={handleRemoveLastAttachment}
                     attachmentCount={attachments.length}
                     immediate={!!activeWizard}

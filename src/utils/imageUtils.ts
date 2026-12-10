@@ -385,6 +385,66 @@ async function readClipboardLinux(): Promise<ImageAttachment | null> {
 }
 
 // ---------------------------------------------------------------------------
+// readClipboardText — text counterpart of readImageFromClipboard
+// ---------------------------------------------------------------------------
+
+/**
+ * Reads plain text from the system clipboard. Returns `null` when the
+ * clipboard holds no text or no clipboard tool is available. Used so a
+ * Ctrl+V paste that finds no image can still insert the clipboard text.
+ */
+export async function readClipboardText(): Promise<string | null> {
+  const platform = process.platform;
+  try {
+    if (platform === "win32") {
+      return await readClipboardTextWindows();
+    } else if (platform === "darwin") {
+      const { stdout } = await execFileAsync("pbpaste", [], { timeout: 5000, windowsHide: true });
+      return stdout.length > 0 ? stdout : null;
+    } else {
+      return await readClipboardTextLinux();
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function readClipboardTextWindows(): Promise<string | null> {
+  const script = [
+    "Add-Type -AssemblyName System.Windows.Forms;",
+    "if ([System.Windows.Forms.Clipboard]::ContainsText()) {",
+    "  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8;",
+    "  [Console]::Write([System.Windows.Forms.Clipboard]::GetText());",
+    "  exit 0;",
+    "}",
+    "exit 1;",
+  ].join(" ");
+  try {
+    const { stdout } = await execFileAsync("powershell.exe", [
+      "-sta", "-NoProfile", "-NonInteractive", "-Command", script,
+    ], { timeout: 8000, windowsHide: true });
+    return stdout.length > 0 ? stdout : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readClipboardTextLinux(): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("wl-paste", ["--no-newline"], { timeout: 5000, windowsHide: true });
+    if (stdout.length > 0) return stdout;
+  } catch {
+    // wl-paste not available or no text — fall through to xclip
+  }
+  try {
+    const { stdout } = await execFileAsync("xclip", ["-selection", "clipboard", "-o"], { timeout: 5000, windowsHide: true });
+    return stdout.length > 0 ? stdout : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Conversion helper
 // ---------------------------------------------------------------------------
 
