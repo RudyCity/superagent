@@ -1,3 +1,8 @@
+## [1.29.10] - 2026-12-10
+### Footer status follows running subagents (`status-bar.tsx`)
+- **RUNNING while a subagent runs**: the footer's status slot (line 1) now shows `RUNNING` whenever `runningSubagentsCount > 0`, not only while the primary agent is processing (`isProcessing`). A background subagent working between primary turns previously left the footer at `READY` next to a live `Sub: N` counter; both rows now agree. The slot returns to `READY` as soon as the last running/waiting subagent finishes.
+- **Tests**: three cases added to `tests/status-bar-footer.test.ts` (subagent-running shows `RUNNING` and `Sub: 2` with the primary idle, the mark stays on one row, and the footer returns to `READY` at zero subagents); the two footer suites pass 19/19 and `bun run build` is clean.
+
 ## [1.29.9] - 2026-12-10
 ### Reasoning block redesign: borderless expanded view (`chat-thinking.tsx`)
 - **Box frame removed**: the expanded/streaming reasoning view no longer renders the `┌─── [ 🧠 REASONING PROCESS ]` / `└─── [ END REASONING ]` border rows or the trailing spacer row; the `[R]` header (first-paragraph preview + phase suffix) is now the only chrome.

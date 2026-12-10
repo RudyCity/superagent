@@ -90,12 +90,15 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
     promptCache.cachedPromptTokens,
     promptCache.cacheReported,
   );
+  // A running subagent keeps the footer in its RUNNING state even while the
+  // primary agent itself is idle between turns.
+  const isRunning = isProcessing || runningSubagentsCount > 0;
 
   return (
     <Box flexDirection="column" paddingX={1} marginTop={1}>
       {/* Line 1: Environment & Session */}
       <Box flexWrap="nowrap">
-        {isProcessing ? (
+        {isRunning ? (
           <LoadingIndicator />
         ) : (
           <Text color="gray" bold>READY</Text>

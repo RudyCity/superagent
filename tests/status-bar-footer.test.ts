@@ -179,6 +179,43 @@ describe("status bar footer processing row", () => {
     expect(output).not.toContain("RUNNING");
   });
 
+  it("shows RUNNING while a subagent runs even when the primary agent is idle", async () => {
+    const output = await paint(
+      React.createElement(
+        StatusBar,
+        baseProps({ isProcessing: false, runningSubagentsCount: 2 }),
+      ),
+    );
+
+    expect(firstRow(output)).toContain("RUNNING");
+    expect(output).not.toContain("READY");
+    expect(output).toContain("Sub: 2");
+  });
+
+  it("keeps the subagent RUNNING mark on one terminal row", async () => {
+    const output = await paint(
+      React.createElement(
+        StatusBar,
+        baseProps({ isProcessing: false, runningSubagentsCount: 1 }),
+      ),
+    );
+
+    expect(firstRow(output).trim()).toBe("RUNNING • test-model • main");
+  });
+
+  it("returns to READY once no subagent is running", async () => {
+    const output = await paint(
+      React.createElement(
+        StatusBar,
+        baseProps({ isProcessing: false, runningSubagentsCount: 0 }),
+      ),
+    );
+
+    expect(output).toContain("READY");
+    expect(output).not.toContain("RUNNING");
+    expect(output).toContain("Sub: 0");
+  });
+
   it("counts turns and steps instead of raw messages", async () => {
     const output = await paint(
       React.createElement(StatusBar, baseProps({ turnCount: 3, stepCount: 12 })),
