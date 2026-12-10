@@ -85,6 +85,25 @@ describe("cliMain exit wiring", () => {
     expect(cliMain).toContain('exitReason = "Ink app exited normally (waitUntilExit)"');
   });
 
+  it("prints the resume hint on every exit path, not only normal Ink exit", () => {
+    expect(cliMain).toContain("function printResumeHintOnce()");
+    expect(cliMain).toContain("function buildResumeHint()");
+    expect(cliMain).toContain("resumeHintPrinted");
+    expect(cliMain).toContain("You can resume this session later");
+    expect(cliMain).toContain("Specifically for this session");
+    // The synchronous exit handler prints it, so SIGHUP/SIGTERM/fatal/
+    // unknown-drain exits show the hint too — not just waitUntilExit.
+    const exitHandler = cliMain.slice(
+      cliMain.indexOf('process.on("exit"'),
+      cliMain.indexOf('process.on("SIGINT"'),
+    );
+    expect(exitHandler).toContain("printResumeHintOnce()");
+    // Normal Ink exit delegates to the same helper (guarded against doubles).
+    // Normalize CRLF (Windows checkout) so the assertion is line-ending agnostic.
+    const normalized = cliMain.replace(/\r\n/g, "\n");
+    expect(normalized).toContain("waitUntilExit().then(() => {\n        printResumeHintOnce();");
+  });
+
   it("uses the synchronous logger for fatal errors so the record survives exit", () => {
     expect(cliMain).toContain('logCliSync("FATAL ERROR uncaughtException"');
     expect(cliMain).toContain('logCliSync("FATAL ERROR unhandledRejection"');

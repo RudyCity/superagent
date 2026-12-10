@@ -83,6 +83,43 @@ let sigintCount = 0;
 // record *why* this process ended (previously every exit was silent).
 let exitReason: string | undefined;
 
+// Interactive-session state mirrored from the App callbacks so the resume
+// hint can be printed from the synchronous `exit` handler for *every* exit
+// path (normal Ink exit, Ctrl+C, SIGHUP/SIGTERM, fatal errors, unknown
+// event-loop drain) — previously only the normal waitUntilExit path printed
+// it, so a self-exit left the terminal blank with no way to resume.
+let hasCurrentHistory = false;
+let currentSessionPath = "";
+let resumeHintPrinted = false;
+
+function buildResumeHint(): string | null {
+  if (!hasCurrentHistory) return null;
+  let resumeMsg = "\n💡 You can resume this session later by running /resume inside superagent, or by starting with: `superagent --resume` or `superagent -r`";
+  if (currentSessionPath) {
+    const sessionId = path.basename(currentSessionPath, ".json");
+    const parts = sessionId.split("_");
+    const timestamp = parts[parts.length - 1];
+    if (timestamp && /^\d+$/.test(timestamp)) {
+      resumeMsg += `\n   Specifically for this session: \`superagent -r ${timestamp}\``;
+    } else {
+      resumeMsg += `\n   Specifically for this session: \`superagent -r ${sessionId}\``;
+    }
+  }
+  return resumeMsg + "\n";
+}
+
+function printResumeHintOnce(): void {
+  if (resumeHintPrinted) return;
+  resumeHintPrinted = true;
+  const msg = buildResumeHint();
+  if (!msg) return;
+  try {
+    process.stdout.write(msg + "\n");
+  } catch {
+    // Stdout may already be closed (e.g. terminal window gone on SIGHUP).
+  }
+}
+
 export async function runCli() {
   logCli("Superagent CLI runCli starting", {
     pid: process.pid,
@@ -225,6 +262,10 @@ export async function runCli() {
     if (masterAgentRef) {
       try { masterAgentRef.saveHistorySync(); } catch {}
     }
+    // Every exit path funnels through here, so self-exits (SIGHUP, SIGTERM,
+    // fatal errors, unknown drain) show the same resume hint as Ctrl+C /
+    // normal Ink exit. No-op when there is no history yet (non-TTY, startup).
+    printResumeHintOnce();
     cleanupBackgroundTasks();
     restoreTerminal();
     try {
@@ -618,8 +659,6 @@ export async function runCli() {
       }
     }
 
-    let hasCurrentHistory = false;
-    let sessionPath = "";
     console.clear();
     hideCursor();
 
@@ -639,26 +678,13 @@ export async function runCli() {
           onHistoryChange: (exists) => {
             hasCurrentHistory = exists;
           },
-          onSessionPath: (path) => {
-            sessionPath = path;
+          onSessionPath: (filePath) => {
+            currentSessionPath = filePath;
           },
         })
       );
       waitUntilExit().then(() => {
-        if (hasCurrentHistory) {
-          let resumeMsg = "\n💡 You can resume this session later by running /resume inside superagent, or by starting with: `superagent --resume` or `superagent -r`";
-          if (sessionPath) {
-            const sessionId = path.basename(sessionPath, ".json");
-            const parts = sessionId.split("_");
-            const timestamp = parts[parts.length - 1];
-            if (timestamp && /^\d+$/.test(timestamp)) {
-              resumeMsg += `\n   Specifically for this session: \`superagent -r ${timestamp}\``;
-            } else {
-              resumeMsg += `\n   Specifically for this session: \`superagent -r ${sessionId}\``;
-            }
-          }
-          console.log(resumeMsg + "\n");
-        }
+        printResumeHintOnce();
         exitReason = "Ink app exited normally (waitUntilExit)";
         process.exit(0);
       });
