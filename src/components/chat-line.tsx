@@ -225,8 +225,8 @@ export function renderMarkdown(content: string, themeColor: string = "blue", sho
           return (
             <Box key={idx} flexDirection="row">
               <Text color="gray" dimColor>│    </Text>
-              <Text bold color="blueBright">{l.slice(4)}</Text>
-              {showCursor && idx === processedLines.length - 1 && <Text bold color="blueBright">█</Text>}
+              <Text bold color="#ffa500">{l.slice(4)}</Text>
+              {showCursor && idx === processedLines.length - 1 && <Text bold color="#ffa500">█</Text>}
             </Box>
           );
         }
@@ -386,7 +386,7 @@ export function renderMarkdown(content: string, themeColor: string = "blue", sho
                 {listPrefix}
               </Text>
             ) : listPrefix ? (
-              <Text color="blueBright" bold>{listPrefix}</Text>
+              <Text color="#ffa500" bold>{listPrefix}</Text>
             ) : null}
             <Box flexShrink={1}>
               <Text>
