@@ -14,12 +14,56 @@ import { notifySubagentsChanged, subagentInstances } from "./state.js";
 import type { SubagentInstance } from "./types.js";
 
 /** Statuses that still own work a human can cancel. */
-const CANCELLABLE: ReadonlyArray<SubagentInstance["status"]> = ["running", "waiting"];
+const CANCELLABLE: ReadonlyArray<SubagentInstance["status"]> = ["running", "waiting", "paused"];
 
 /**
  * Cancel one worker. Returns false when it is unknown or already cancelled, so
  * pressing Esc twice cannot leave a second `member.left` event on the board.
  */
+export type SubagentPauseResult = { ok: true } | { ok: false; reason: string };
+
+export function pauseSubagent(id: string, now: number = Date.now()): SubagentPauseResult {
+  const inst = subagentInstances.get(id);
+  if (!inst) return { ok: false, reason: "not found" };
+  if (inst.status === "paused") return { ok: false, reason: "already paused" };
+  if (inst.status !== "running" && inst.status !== "waiting") {
+    return { ok: false, reason: `not active (status: ${inst.status})` };
+  }
+  inst.prePauseStatus = inst.status;
+  inst.pausedAt = now;
+  inst.status = "paused";
+  try {
+    inst.agent?.pause?.();
+  } catch {
+    /* cooperative pause is best-effort; the status above is the source of truth */
+  }
+  notifySubagentsChanged();
+  return { ok: true };
+}
+
+export function resumeSubagent(id: string, now: number = Date.now()): SubagentPauseResult {
+  const inst = subagentInstances.get(id);
+  if (!inst) return { ok: false, reason: "not found" };
+  if (inst.status !== "paused") return { ok: false, reason: `not paused (status: ${inst.status})` };
+  if (inst.pausedAt !== undefined) {
+    inst.pausedTotalMs = (inst.pausedTotalMs ?? 0) + Math.max(0, now - inst.pausedAt);
+    inst.pausedAt = undefined;
+  }
+  inst.status = inst.prePauseStatus ?? "running";
+  inst.prePauseStatus = undefined;
+  try {
+    inst.agent?.resume?.();
+  } catch {
+    /* status above is the source of truth */
+  }
+  notifySubagentsChanged();
+  return { ok: true };
+}
+
+export function isSubagentPaused(id: string): boolean {
+  return subagentInstances.get(id)?.status === "paused";
+}
+
 export function cancelSubagent(id: string, reason: string, now: number = Date.now()): boolean {
   const inst = subagentInstances.get(id);
   if (!inst || inst.cancelledAt) return false;
@@ -51,6 +95,8 @@ export function cancelSubagent(id: string, reason: string, now: number = Date.no
   }
 
   inst.status = "terminated";
+  inst.pausedAt = undefined;
+  inst.prePauseStatus = undefined;
   inst.result = `[Cancelled by user (${reason})]`;
   inst.completedAt = now;
   try {

@@ -7,7 +7,7 @@
  * It keeps the star topology; it is NOT the retired 3-tier orchestration.
  */
 
-export type TeamStatus = "open" | "closed";
+export type TeamStatus = "open" | "paused" | "closed";
 
 export type TeamMemberStatus = "active" | "idle" | "left" | "failed";
 
@@ -23,6 +23,8 @@ export type TeamTaskStatus =
 export type TeamEventKind =
   | "team.created"
   | "team.closed"
+  | "team.paused"
+  | "team.resumed"
   | "goal.updated"
   | "task.added"
   | "task.claimed"

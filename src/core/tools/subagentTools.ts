@@ -598,6 +598,7 @@ export const invokeSubagentTool: Tool = {
           if (!team) {
             return `Error: team "${resolvedTeamId}" not found for this workspace.`;
           }
+          if (team.status === "paused") return `Error: team "${resolvedTeamId}" is paused. Resume it with team_resume before spawning.`;
           if (team.status !== "open") return `Error: team "${resolvedTeamId}" is closed.`;
           const maxMembers = teamCtx.getTeamMaxMembers();
           const joined = teamStore.joinTeam(
@@ -939,6 +940,7 @@ export const invokeSubagentTool: Tool = {
       fileScope: fileScopeList,
     };
 
+    instance.startedAt ??= Date.now();
     subagentInstances.set(subagentId, instance);
     notifySubagentsChanged();
     appendMasterLog(`[INFO] Spawning Subagent "${typeName}" (Role: ${role}) [ID: ${subagentId}]...`);
@@ -952,6 +954,13 @@ export const invokeSubagentTool: Tool = {
       stopStallWatchdog();
       stallWatchdog = setInterval(() => {
         if (stallAbortReason) return;
+        if (subagentInstances.get(subagentId)?.status === "paused") {
+          // Paused time is excluded from stall detection: restart the clocks
+          // (only ones actually running) so resume inherits no idle time.
+          lastActivityAt = Date.now();
+          if (pendingToolStartedAt !== undefined) pendingToolStartedAt = Date.now();
+          return;
+        }
         const verdict = evaluateSubagentStall({ lastActivityAt, pendingToolStartedAt });
         if (verdict.state === "warn" && !stallNudgeSent) {
           stallNudgeSent = true;
@@ -983,6 +992,7 @@ export const invokeSubagentTool: Tool = {
       let waitTimedOut = false;
       let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
       let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+      let syncPoll: ReturnType<typeof setInterval> | undefined;
       const clearWaitTimers = () => {
         if (deadlineTimer !== undefined) {
           clearTimeout(deadlineTimer);
@@ -992,6 +1002,10 @@ export const invokeSubagentTool: Tool = {
           clearTimeout(timeoutTimer);
           timeoutTimer = undefined;
         }
+        if (syncPoll !== undefined) {
+          clearInterval(syncPoll);
+          syncPoll = undefined;
+        }
       };
       let timeoutPromise: Promise<never> | undefined;
       if (timeoutMs !== undefined) {
@@ -999,6 +1013,7 @@ export const invokeSubagentTool: Tool = {
         // Warn the worker before the hard abort so it can still emit a partial
         // report instead of losing every finding it collected.
         deadlineTimer = setTimeout(() => {
+          if (subagentInstances.get(subagentId)?.status === "paused") return;
           const nudge = buildDeadlineNudge({ typeName, role, budgetMs });
           try {
             agentInstance.getHistory().addMessage({ role: "system", content: nudge, timestamp: Date.now() });
@@ -1009,6 +1024,26 @@ export const invokeSubagentTool: Tool = {
         deadlineTimer.unref?.();
         timeoutPromise = new Promise<never>((_, reject) => {
           timeoutTimer = setTimeout(() => {
+            const syncInst = subagentInstances.get(subagentId);
+            const syncEffective = Date.now() - (syncInst?.startedAt ?? Date.now()) - (syncInst?.pausedTotalMs ?? 0);
+            if (syncInst?.status === "paused" || syncEffective < budgetMs) {
+              syncPoll = setInterval(() => {
+                const cur = subagentInstances.get(subagentId);
+                if (!cur) { if (syncPoll !== undefined) clearInterval(syncPoll); syncPoll = undefined; return; }
+                if (cur.status === "paused") return;
+                if (cur.cancelledAt || cur.status === "completed" || cur.status === "error" || cur.status === "terminated") { if (syncPoll !== undefined) clearInterval(syncPoll); syncPoll = undefined; return; }
+                const eff = Date.now() - (cur.startedAt ?? Date.now()) - (cur.pausedTotalMs ?? 0);
+                if (eff >= budgetMs) {
+                  if (syncPoll !== undefined) clearInterval(syncPoll);
+                  syncPoll = undefined;
+                  waitTimedOut = true;
+                  agentInstance.abort("subagent timeout");
+                  reject(new Error(`Subagent timed out after ${budgetMs}ms`));
+                }
+              }, 1000);
+              syncPoll.unref?.();
+              return;
+            }
             waitTimedOut = true;
             agentInstance.abort("subagent timeout");
             reject(new Error(`Subagent timed out after ${budgetMs}ms`));
@@ -1096,11 +1131,16 @@ export const invokeSubagentTool: Tool = {
       let settled = false;
       let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
       let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      let bgPoll: ReturnType<typeof setInterval> | undefined;
 
       const clearTimer = () => {
         if (timeoutTimer !== undefined) {
           clearTimeout(timeoutTimer);
           timeoutTimer = undefined;
+        }
+        if (bgPoll !== undefined) {
+          clearInterval(bgPoll);
+          bgPoll = undefined;
         }
       };
 
@@ -1190,6 +1230,7 @@ export const invokeSubagentTool: Tool = {
         // Warn the worker before the hard abort so it can still emit a partial
         // report instead of losing every finding it collected.
         deadlineTimer = setTimeout(() => {
+          if (subagentInstances.get(subagentId)?.status === "paused") return;
           const nudge = buildDeadlineNudge({ typeName, role, budgetMs: limit });
           try {
             agentInstance.getHistory().addMessage({ role: "system", content: nudge, timestamp: Date.now() });
@@ -1199,6 +1240,32 @@ export const invokeSubagentTool: Tool = {
         }, Math.max(1, Math.floor(limit * SUBAGENT_DEADLINE_NUDGE_RATIO)));
         deadlineTimer.unref?.();
         timeoutTimer = setTimeout(() => {
+          const bgInst = subagentInstances.get(subagentId);
+          const bgEffective = Date.now() - (bgInst?.startedAt ?? Date.now()) - (bgInst?.pausedTotalMs ?? 0);
+          if (bgInst?.status === "paused" || bgEffective < timeoutMs) {
+            bgPoll = setInterval(() => {
+              const cur = subagentInstances.get(subagentId);
+              if (!cur) { if (bgPoll !== undefined) clearInterval(bgPoll); bgPoll = undefined; return; }
+              if (cur.status === "paused") return;
+              if (cur.cancelledAt || cur.status === "completed" || cur.status === "error" || cur.status === "terminated") { if (bgPoll !== undefined) clearInterval(bgPoll); bgPoll = undefined; return; }
+              const eff = Date.now() - (cur.startedAt ?? Date.now()) - (cur.pausedTotalMs ?? 0);
+              if (eff >= timeoutMs) {
+                if (bgPoll !== undefined) clearInterval(bgPoll);
+                bgPoll = undefined;
+                try { agentInstance.abort("subagent timeout"); } catch {}
+                finalizeError(buildSubagentTimeoutMessage({
+                  typeName,
+                  role,
+                  subagentId,
+                  budgetMs: limit,
+                  partialReport: extractSubagentReport(agentInstance, subagentId),
+                  retryTimeoutMs: resolveSubagentTimeoutMs(limit * 2),
+                }));
+              }
+            }, 1000);
+            bgPoll.unref?.();
+            return;
+          }
           try { agentInstance.abort("subagent timeout"); } catch {}
           finalizeError(buildSubagentTimeoutMessage({
             typeName,
@@ -1619,7 +1686,7 @@ export const manageSubagentsTool: Tool = {
     properties: {
       action: {
         type: "string",
-        enum: ["list", "status", "logs", "report", "violations", "team", "kill", "kill_all"],
+        enum: ["list", "status", "logs", "report", "violations", "team", "kill", "kill_all", "pause", "resume", "start"],
         description: "Action to perform",
       },
       conversationIds: {
@@ -1737,6 +1804,30 @@ export const manageSubagentsTool: Tool = {
       return lines.join("\n");
     }
 
+        if (action === "pause" || action === "resume" || action === "start") {
+      if (!conversationIds || conversationIds.length === 0) {
+        return `Error: conversationIds is required for ${action} action.`;
+      }
+      const { pauseSubagent, resumeSubagent } = await import("./subagentCancel.js");
+      const done: string[] = [];
+      const errors: string[] = [];
+      for (const id of conversationIds) {
+        const inst = resolveSubagentInstance(id);
+        if (!inst) {
+          errors.push(`"${id}" not found`);
+          continue;
+        }
+        const res = action === "pause" ? pauseSubagent(inst.id) : resumeSubagent(inst.id);
+        if (res.ok) done.push(inst.id);
+        else errors.push(`"${inst.id}" ${res.reason}`);
+      }
+      const verb = action === "pause" ? "Paused" : "Resumed";
+      const parts: string[] = [];
+      if (done.length > 0) parts.push(`${verb} subagents: ${done.join(", ")}`);
+      if (errors.length > 0) parts.push(`Errors: ${errors.join("; ")}`);
+      return parts.length > 0 ? `${parts.join(". ")}.` : `No subagent matched: ${conversationIds.join(", ")}.`;
+    }
+
     if (action === "kill") {
       if (!conversationIds || conversationIds.length === 0) {
         return "Error: conversationIds is required for kill action.";
@@ -1787,7 +1878,7 @@ export const manageSubagentsTool: Tool = {
       return lines.join("\n");
     }
 
-    return formatUnknownActionError(action, ["list", "status", "logs", "report", "violations", "team", "kill", "kill_all"], "Use \"report\" (singular), not \"reports\".");
+    return formatUnknownActionError(action, ["list", "status", "logs", "report", "violations", "team", "kill", "kill_all", "pause", "resume", "start"], "Use \"report\" (singular), not \"reports\".");
   },
 };
 

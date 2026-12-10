@@ -44,7 +44,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS teams (
   id         TEXT PRIMARY KEY,
   goal_json  TEXT NOT NULL,
   revision   INTEGER NOT NULL DEFAULT 1,
-  status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+  status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','paused','closed')),
   created_by TEXT NOT NULL,
   workspace  TEXT,
   last_lead_seen_at INTEGER,
@@ -150,6 +150,44 @@ function migrateCoordinationColumns(db: any): void {
   ensureColumn(db, "team_tasks", "verified_at", "verified_at INTEGER");
 }
 
+/**
+ * Rebuild `teams` when its CHECK constraint predates the `paused` status.
+ * SQLite cannot alter a CHECK in place, so the table is recreated with the
+ * same columns (migrations above have already added workspace/last_lead_seen_at)
+ * and every row copied over. Idempotent: a no-op once the sql mentions 'paused'.
+ */
+function migrateTeamsStatusCheck(db: any): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'teams'").get();
+  const sql = String(row?.sql ?? "");
+  if (!sql || sql.includes("'paused'")) return;
+  db.exec("PRAGMA foreign_keys = OFF;");
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    db.exec("DROP TABLE IF EXISTS teams_new");
+    db.exec(`CREATE TABLE teams_new (
+  id         TEXT PRIMARY KEY,
+  goal_json  TEXT NOT NULL,
+  revision   INTEGER NOT NULL DEFAULT 1,
+  status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','paused','closed')),
+  created_by TEXT NOT NULL,
+  workspace  TEXT,
+  last_lead_seen_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+)`);
+    db.exec("INSERT INTO teams_new (id, goal_json, revision, status, created_by, workspace, last_lead_seen_at, created_at, updated_at) SELECT id, goal_json, revision, status, created_by, workspace, last_lead_seen_at, created_at, updated_at FROM teams");
+    db.exec("DROP TABLE teams");
+    db.exec("ALTER TABLE teams_new RENAME TO teams");
+    db.exec("COMMIT");
+  } catch (err) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw err;
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON;");
+  }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_teams_workspace ON teams(workspace COLLATE NOCASE);"); } catch {}
+}
+
 export function getTeamDb(dbPath: string = getTeamDbPath()): any {
   if (dbInstance && dbInstancePath === dbPath) return dbInstance;
   try {
@@ -166,6 +204,7 @@ export function getTeamDb(dbPath: string = getTeamDbPath()): any {
   db.exec(SCHEMA);
   migrateTeamsWorkspace(db);
   migrateCoordinationColumns(db);
+  migrateTeamsStatusCheck(db);
   dbInstance = db;
   dbInstancePath = dbPath;
   return db;
@@ -450,7 +489,7 @@ export function listTeams(workspace?: string): TeamSummary[] {
 
 export interface GoalAmendResult {
   ok: boolean;
-  reason?: "not_found" | "conflict" | "closed" | "empty";
+  reason?: "not_found" | "conflict" | "closed" | "paused" | "empty";
   revision?: number;
   currentRevision?: number;
 }
@@ -465,6 +504,7 @@ export function amendGoal(
   const db = getTeamDb();
   const row = db.prepare("SELECT * FROM teams WHERE id = ?").get(teamId);
   if (!row) return { ok: false, reason: "not_found" };
+  if (String(row.status) === "paused") return { ok: false, reason: "paused" };
   if (String(row.status) !== "open") return { ok: false, reason: "closed" };
   const current = toGoal(row.goal_json, Number(row.created_at), String(row.created_by));
   if (expectedRevision !== undefined && expectedRevision !== current.revision) {
@@ -494,6 +534,22 @@ export function amendGoal(
   return { ok: true, revision: next.revision };
 }
 
+export function pauseTeam(teamId: string, agentId: string, now: number = Date.now()): boolean {
+  const db = getTeamDb();
+  const res = db.prepare("UPDATE teams SET status = 'paused', updated_at = ? WHERE id = ? AND status = 'open'").run(now, teamId);
+  if (Number(res.changes) === 0) return false;
+  appendEvent(db, teamId, "team.paused", agentId, {}, now);
+  return true;
+}
+
+export function resumeTeam(teamId: string, agentId: string, now: number = Date.now()): boolean {
+  const db = getTeamDb();
+  const res = db.prepare("UPDATE teams SET status = 'open', updated_at = ? WHERE id = ? AND status = 'paused'").run(now, teamId);
+  if (Number(res.changes) === 0) return false;
+  appendEvent(db, teamId, "team.resumed", agentId, {}, now);
+  return true;
+}
+
 export function closeTeam(
   teamId: string,
   agentId: string,
@@ -502,7 +558,7 @@ export function closeTeam(
 ): boolean {
   const db = getTeamDb();
   const res = db
-    .prepare("UPDATE teams SET status = 'closed', updated_at = ? WHERE id = ? AND status = 'open'")
+    .prepare("UPDATE teams SET status = 'closed', updated_at = ? WHERE id = ? AND status IN ('open', 'paused')")
     .run(now, teamId);
   if (Number(res.changes) === 0) return false;
   appendEvent(db, teamId, "team.closed", agentId, { outcome }, now);
@@ -541,6 +597,7 @@ export function addTasks(
   const db = getTeamDb();
   const team = db.prepare("SELECT status FROM teams WHERE id = ?").get(teamId);
   if (!team) throw new Error(`Team "${teamId}" not found.`);
+  if (String(team.status) === "paused") throw new Error(`Team "${teamId}" is paused.`);
   if (String(team.status) !== "open") throw new Error(`Team "${teamId}" is closed.`);
   const created: TeamTask[] = [];
   const createdIds: string[] = [];
@@ -616,7 +673,7 @@ export function listTasks(teamId: string): TeamTask[] {
 
 export interface ClaimResult {
   ok: boolean;
-  reason?: "not_found" | "closed" | "taken" | "dependency" | "terminal" | "not_member" | "scope_conflict" | "claim_cap" | "exhausted";
+  reason?: "not_found" | "closed" | "paused" | "taken" | "dependency" | "terminal" | "not_member" | "scope_conflict" | "claim_cap" | "exhausted";
   task?: TeamTask;
   assignee?: string;
   blockingDeps?: string[];
@@ -643,6 +700,10 @@ export function claimTask(
     if (!team) {
       db.exec("ROLLBACK");
       return { ok: false, reason: "not_found" };
+    }
+    if (String(team.status) === "paused") {
+      db.exec("ROLLBACK");
+      return { ok: false, reason: "paused" };
     }
     if (String(team.status) !== "open") {
       db.exec("ROLLBACK");
@@ -945,6 +1006,8 @@ export function removeTask(teamId: string, taskId: string, agentId: string, now:
 // ─── Leases ──────────────────────────────────────────────────────────────────
 
 function sweepExpiredLeasesLocked(db: any, teamId: string, now: number, actor: string): string[] {
+  const teamRow = db.prepare("SELECT status FROM teams WHERE id = ?").get(teamId);
+  if (teamRow && String(teamRow.status) === "paused") return [];
   const expired = db
     .prepare(
       "SELECT id, assignee FROM team_tasks WHERE team_id = ? AND status IN ('claimed','in_progress') " +

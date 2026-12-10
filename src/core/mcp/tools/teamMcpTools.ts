@@ -419,6 +419,9 @@ function resolveTeamForCall(
         : `Team "${teamId}" not found.`,
     };
   }
+  if (options.mutation && team.status === "paused") {
+    return { error: `Team "${teamId}" is paused; board mutations are rejected. Resume it with team_resume first.` };
+  }
   if (options.mutation && team.status !== "open") {
     return { error: `Team "${teamId}" is closed; board mutations are rejected.` };
   }
@@ -662,6 +665,7 @@ export async function dispatchTeamMcpTool(
                 `Task ${taskId} hit its attempt limit and is parked for the lead; do not retry it.`,
               );
             }
+            if (claimed.reason === "paused") return fail(`Team "${teamId}" is paused; board mutations are rejected. Resume it with team_resume first.`);
             if (claimed.reason === "closed") return fail(`Team "${teamId}" is closed; board mutations are rejected.`);
             if (claimed.reason === "not_member") return fail("You are not a member of this team.");
             return fail(`Task ${taskId} not found.`);

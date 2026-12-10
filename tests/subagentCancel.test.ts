@@ -18,10 +18,18 @@ import {
   getTeamDb,
   getTeamDbPath,
   joinTeam,
+  pauseTeam,
   resetTeamStoreForTests,
+  resumeTeam,
 } from "../src/core/team/teamStore.js";
 import { subagentInstances } from "../src/core/tools/state.js";
-import { cancelAllSubagents, cancelSubagent } from "../src/core/tools/subagentCancel.js";
+import {
+  cancelAllSubagents,
+  cancelSubagent,
+  isSubagentPaused,
+  pauseSubagent,
+  resumeSubagent,
+} from "../src/core/tools/subagentCancel.js";
 import {
   startTeamHeartbeat,
   stopAllTeamHeartbeats,
@@ -162,5 +170,107 @@ describe("cancelSubagent", () => {
     expect(cancelAllSubagents("Esc")).toBe(1);
     expect(inst.status).toBe("terminated");
     expect(subagentInstances.size).toBe(0);
+  });
+});
+
+describe("pauseSubagent / resumeSubagent", () => {
+  it("pauses a running worker cooperatively and records pause metadata", () => {
+    const teamId = seedBoard();
+    const inst = fakeInstance("running", teamId);
+    const pause = vi.fn();
+    (inst.agent as any).pause = pause;
+    subagentInstances.set("worker-1", inst);
+
+    expect(pauseSubagent("worker-1", 2_000)).toEqual({ ok: true });
+    expect(inst.status).toBe("paused");
+    expect(inst.prePauseStatus).toBe("running");
+    expect(inst.pausedAt).toBe(2_000);
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(isSubagentPaused("worker-1")).toBe(true);
+  });
+
+  it("rejects double-pause and pausing a completed worker", () => {
+    const teamId = seedBoard();
+    const inst = fakeInstance("running", teamId);
+    subagentInstances.set("worker-1", inst);
+    expect(pauseSubagent("worker-1", 2_000).ok).toBe(true);
+    expect(pauseSubagent("worker-1", 2_100)).toEqual({ ok: false, reason: "already paused" });
+
+    const done = fakeInstance("completed", teamId);
+    subagentInstances.set("worker-2", { ...done, id: "worker-2" });
+    expect(pauseSubagent("worker-2", 2_200)).toEqual({
+      ok: false,
+      reason: "not active (status: completed)",
+    });
+    expect(pauseSubagent("missing", 2_200)).toEqual({ ok: false, reason: "not found" });
+  });
+
+  it("resumes a paused worker, restores status, and accumulates paused duration", () => {
+    const teamId = seedBoard();
+    const inst = fakeInstance("waiting", teamId);
+    const resume = vi.fn();
+    (inst.agent as any).resume = resume;
+    subagentInstances.set("worker-1", inst);
+
+    expect(pauseSubagent("worker-1", 2_000).ok).toBe(true);
+    expect(resumeSubagent("worker-1", 5_500)).toEqual({ ok: true });
+    expect(inst.status).toBe("waiting");
+    expect(inst.prePauseStatus).toBeUndefined();
+    expect(inst.pausedAt).toBeUndefined();
+    expect(inst.pausedTotalMs).toBe(3_500);
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(isSubagentPaused("worker-1")).toBe(false);
+  });
+
+  it("rejects resuming a worker that is not paused", () => {
+    const teamId = seedBoard();
+    subagentInstances.set("worker-1", fakeInstance("running", teamId));
+    expect(resumeSubagent("worker-1", 2_000)).toEqual({
+      ok: false,
+      reason: "not paused (status: running)",
+    });
+    expect(resumeSubagent("missing", 2_000)).toEqual({ ok: false, reason: "not found" });
+  });
+
+  it("still cancels a paused worker", () => {
+    const teamId = seedBoard();
+    const inst = fakeInstance("running", teamId);
+    subagentInstances.set("worker-1", inst);
+    expect(pauseSubagent("worker-1", 2_000).ok).toBe(true);
+    expect(cancelSubagent("worker-1", "Esc", 3_000)).toBe(true);
+    expect(inst.status).toBe("terminated");
+  });
+});
+
+describe("pauseTeam / resumeTeam", () => {
+  it("pauses and resumes a team, gating claims and task creation while paused", () => {
+    const teamId = seedBoard();
+    expect(pauseTeam(teamId, "lead", 2_000)).toBe(true);
+    expect(getTeam(teamId)?.status).toBe("paused");
+    expect(pauseTeam(teamId, "lead", 2_100)).toBe(false);
+
+    expect(claimTask(teamId, "t1", "worker-1", 60_000, 2_200)).toEqual({
+      ok: false,
+      reason: "paused",
+    });
+    expect(() => addTasks(teamId, [{ title: "Blocked while paused" }], "lead", 2_300)).toThrow(
+      /is paused/,
+    );
+
+    expect(resumeTeam(teamId, "lead", 3_000)).toBe(true);
+    expect(getTeam(teamId)?.status).toBe("open");
+    expect(resumeTeam(teamId, "lead", 3_100)).toBe(false);
+    const [task] = addTasks(teamId, [{ title: "After resume" }], "lead", 3_200);
+    expect(task.title).toBe("After resume");
+  });
+
+  it("records team.paused and team.resumed events", () => {
+    const teamId = seedBoard();
+    expect(pauseTeam(teamId, "lead", 2_000)).toBe(true);
+    expect(resumeTeam(teamId, "lead", 3_000)).toBe(true);
+    const rows = getTeamDb()
+      .prepare("SELECT kind FROM team_events WHERE team_id = ? AND kind IN ('team.paused','team.resumed') ORDER BY seq")
+      .all(teamId) as Array<{ kind: string }>;
+    expect(rows.map((r) => r.kind)).toEqual(["team.paused", "team.resumed"]);
   });
 });

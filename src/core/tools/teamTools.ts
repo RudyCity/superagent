@@ -17,6 +17,8 @@ import {
   appendMessage,
   claimTask,
   closeTeam,
+  pauseTeam,
+  resumeTeam,
   createTeam,
   getInboxCursor,
   getTask,
@@ -299,6 +301,7 @@ export const teamGoalTool: Tool = {
       if (result.reason === "conflict") {
         return `Error: goal revision conflict (expected ${expected}, current ${result.currentRevision}). Re-read with team_goal(action:'get') and retry.`;
       }
+      if (result.reason === "paused") return "Error: team is paused. Resume it with team_resume first.";
       if (result.reason === "closed") return "Error: team is closed.";
       if (result.reason === "empty") return "Error: objective cannot be empty.";
       return `Error: cannot amend goal (${result.reason}).`;
@@ -442,6 +445,7 @@ export const teamTaskTool: Tool = {
             return `Error: task ${taskId} writes ${result.conflictPath ?? "a path"} that task ${result.conflictTaskId ?? "(in progress)"} is already working in. Pick a task with a disjoint fileScope or wait for that one to finish.`;
           }
           if (result.reason === "not_member") return "Error: you are not a member of this team.";
+          if (result.reason === "paused") return "Error: team is paused. Resume it with team_resume first.";
           if (result.reason === "closed") return "Error: team is closed.";
           return `Error: task ${taskId} not found.`;
         }
@@ -748,6 +752,80 @@ export const teamCloseTool: Tool = {
   },
 };
 
+async function executeTeamResume(args: any, cwd: string): Promise<string> {
+  if (!isLead()) return "Error: only the lead resumes the team.";
+  const workspace = callerWorkspace(cwd);
+  const explicit = typeof args.teamId === "string" ? args.teamId.trim() : "";
+  const teamId = explicit || listTeams(workspace).find((t) => t.status === "paused")?.id;
+  if (!teamId) return "Error: No paused team to resume.";
+  const team = getTeamForWorkspace(teamId, workspace);
+  if (!team) return `Error: Team "${teamId}" not found${workspace ? " for this workspace" : ""}.`;
+  if (team.status === "open") return `Team ${teamId} is not paused (already open).`;
+  if (team.status !== "paused") return `Error: Team "${teamId}" is closed.`;
+  const ok = resumeTeam(teamId, callerId());
+  if (!ok) return "Error: team not found or not paused.";
+  return `Team ${teamId} resumed.`;
+}
+
+export const teamPauseTool: Tool = {
+  name: "team_pause",
+  description:
+    "Pause the team board (lead only). Claims and leases are preserved; spawning, claiming and board mutations are rejected until team_resume.",
+  parameters: {
+    type: "object",
+    properties: {
+      teamId: { type: "string", description: "Optional; defaults to the active open team." },
+    },
+    required: [],
+  },
+  async execute(args, cwd) {
+    if (!isLead()) return "Error: only the lead pauses the team.";
+    const workspace = callerWorkspace(cwd);
+    const explicit = typeof args.teamId === "string" ? args.teamId.trim() : "";
+    const teamId = explicit || resolveActiveTeamId(undefined, workspace);
+    if (!teamId) return "Error: No open team to pause. Create one with team_create(objective:'...') first.";
+    const team = getTeamForWorkspace(teamId, workspace);
+    if (!team) return `Error: Team "${teamId}" not found${workspace ? " for this workspace" : ""}.`;
+    if (team.status === "paused") return `Team ${teamId} is already paused.`;
+    if (team.status !== "open") return `Error: Team "${teamId}" is closed.`;
+    const ok = pauseTeam(teamId, callerId());
+    if (!ok) return "Error: team not found or not open.";
+    return `Team ${teamId} paused. Workers keep their claims; resume with team_resume.`;
+  },
+};
+
+export const teamResumeTool: Tool = {
+  name: "team_resume",
+  description:
+    "Resume a paused team board (lead only), returning it to open so spawning and claiming work again.",
+  parameters: {
+    type: "object",
+    properties: {
+      teamId: { type: "string", description: "Optional; defaults to the paused team." },
+    },
+    required: [],
+  },
+  async execute(args, cwd) {
+    return executeTeamResume(args, cwd);
+  },
+};
+
+export const teamStartTool: Tool = {
+  name: "team_start",
+  description:
+    "Start/resume a paused team board (lead only). Alias of team_resume: returns the board to open.",
+  parameters: {
+    type: "object",
+    properties: {
+      teamId: { type: "string", description: "Optional; defaults to the paused team." },
+    },
+    required: [],
+  },
+  async execute(args, cwd) {
+    return executeTeamResume(args, cwd);
+  },
+};
+
 export const teamTools: Tool[] = [
   teamCreateTool,
   teamGoalTool,
@@ -757,6 +835,9 @@ export const teamTools: Tool[] = [
   teamInboxTool,
   teamLeaveTool,
   teamCloseTool,
+  teamPauseTool,
+  teamResumeTool,
+  teamStartTool,
 ];
 
 /**

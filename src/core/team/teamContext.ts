@@ -115,7 +115,8 @@ export function buildTeamSnapshot(state: TeamState, agentId?: string, taskId?: s
       lines.push(`Your task: ${current.id} | ${current.title} | status ${current.status}`);
     }
   }
-  lines.push(`Board: ${pending} pending, ${claimed} claimed, ${done}/${total} done`);
+  const boardStatus = state.status === "paused" ? "PAUSED \u2014 resume with team_resume. " : state.status === "closed" ? "CLOSED. " : "";
+  lines.push(`${boardStatus}Board: ${pending} pending, ${claimed} claimed, ${done}/${total} done`);
   const blockerCount = state.tasks.reduce((sum, t) => sum + t.blockers.length, 0);
   if (blockerCount > 0) lines.push(`Blockers on board: ${blockerCount}`);
   const text = lines.join("\n");

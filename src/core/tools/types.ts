@@ -72,6 +72,14 @@ export interface SubagentInstance {
    * terminated status or re-join the board.
    */
   cancelledAt?: number;
+  /** Wall-clock start of the current run; pause-aware deadlines subtract pausedTotalMs. */
+  startedAt?: number;
+  /** Set while cooperatively paused via manage_subagents pause; cleared on resume. */
+  pausedAt?: number;
+  /** Accumulated paused duration (ms) excluded from deadline/stall budgets. */
+  pausedTotalMs?: number;
+  /** Status to restore on resume. */
+  prePauseStatus?: "running" | "waiting";
   tokenUsage?: { prompt: number; completion: number };
   parentId?: string;
   /** Chat session id of the primary agent that spawned this worker; scopes disk transcripts to that session. */
