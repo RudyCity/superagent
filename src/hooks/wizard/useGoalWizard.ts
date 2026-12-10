@@ -55,6 +55,8 @@ export function useGoalWizard(ctx: GoalWizardContext) {
     agentRef.current?.sendMessage(
       `GOAL MODE: Your primary objective is to achieve the following goal completely and verifiably:\n\n"${goalArg}"\n\nBegin immediately. Plan thoroughly, execute step by step, verify completion, and report back with GOAL_COMPLETE or GOAL_PARTIAL.`
     ).catch((err: any) => {
+      if (agentRef.current) agentRef.current.goalMode = null;
+      setGoalMode(null);
       addLine({ type: "error", content: `Goal mode error: ${err.message}`, timestamp: Date.now() });
     });
   }, [

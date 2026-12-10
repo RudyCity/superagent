@@ -137,6 +137,7 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
   const {
     activeWizard,
     setActiveWizard,
+    setGoalMode,
     wizardOptions,
     setWizardOptions,
     wizardSelectedIndex,
@@ -457,6 +458,7 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
             agentRef.current.resetInternalState();
             await agentRef.current.clearHistory();
             agentRef.current.goalMode = null;
+            setGoalMode(null);
           }
           if (clearLines) clearLines();
 
@@ -642,6 +644,7 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
               });
             }
             agentRef.current.goalMode = null;
+            setGoalMode(null);
           }
           if (clearLines) clearLines();
 
@@ -1609,6 +1612,7 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
               agentRef.current.resetInternalState();
               await agentRef.current.clearHistory();
               agentRef.current.goalMode = null;
+              setGoalMode(null);
             }
             if (clearLines) clearLines();
 

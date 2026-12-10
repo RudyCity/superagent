@@ -1067,8 +1067,8 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
         {goalMode && !activeWizard && (
           <Box marginBottom={1} flexDirection="column" borderStyle="round" borderColor="yellow" paddingX={1}>
             <Text bold color="yellow">🎯 GOAL MODE ACTIVE ─────────────────────────────────────</Text>
-            <Text color="yellow">  Target: <Text bold color="white">{goalMode.goal.length > 80 ? goalMode.goal.slice(0, 77) + "..." : goalMode.goal}</Text></Text>
-            <Text color="yellow" dimColor>  Running... (Ctrl+C to abort)</Text>
+            <Text color="yellow">🎯 Goal sedang berjalan — Target: <Text bold color="white">{goalMode.goal}</Text></Text>
+            <Text color="gray">⏱ Berjalan sejak {new Date(goalMode.startedAt).toLocaleTimeString()} · tekan Ctrl+C untuk berhenti</Text>
           </Box>
         )}
 

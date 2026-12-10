@@ -443,6 +443,23 @@ describe("Goal completion response recognition", () => {
   });
 });
 
+describe("Goal partial response recognition", () => {
+  it.each([
+    ["GOAL_PARTIAL: blocked", true],
+    ["TASK_PARTIAL: blocked", true],
+    ["Summary\nGOAL_PARTIAL: blocked on dependency", true],
+    ["GOAL_COMPLETE: done\nGOAL_PARTIAL: blocked", true],
+    ["GOAL_COMPLETE: done", false],
+    ["```text\nGOAL_PARTIAL: example\n```", false],
+    ["~~~text\nGOAL_PARTIAL: example\n~~~", false],
+    ["All done", false],
+    ["", false],
+  ])("recognizes %j as partial=%s", async (text, expected) => {
+    const { isGoalPartialResponse } = await import("../src/core/agent/LoopIterationProcessor.js");
+    expect(isGoalPartialResponse(text as string)).toBe(expected);
+  });
+});
+
 describe("Agent loop task outcome classification", () => {
   it.each([
     { name: "ordinary final answer", iteration: { shouldBreak: true, goalStatus: "incomplete" as const }, expected: "completed" },

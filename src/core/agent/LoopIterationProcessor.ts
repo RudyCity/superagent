@@ -71,8 +71,8 @@ async function handleUnavailableTool(
   return true;
 }
 
-import { isGoalCompleteResponse } from "./GoalCompletion.js";
-export { isGoalCompleteResponse } from "./GoalCompletion.js";
+import { isGoalCompleteResponse, isGoalPartialResponse } from "./GoalCompletion.js";
+export { isGoalCompleteResponse, isGoalPartialResponse } from "./GoalCompletion.js";
 
 export class LoopIterationProcessor {
   public static async processIteration(
@@ -972,6 +972,7 @@ export class LoopIterationProcessor {
 
     if (toolCalls.length === 0) {
       const goalComplete = isGoalCompleteResponse(textContent);
+      const goalPartial = !goalComplete && isGoalPartialResponse(textContent);
       const isAutonomous = Boolean(agent.goalMode || (agent as any).isAutonomous);
       const latestUserMessage = [...agent.getConversationMessages()].reverse().find((message) => message.role === "user");
       const latestUserText = latestUserMessage ? contentToString(latestUserMessage.content) : "";
@@ -996,7 +997,7 @@ export class LoopIterationProcessor {
           textContent.trim().length < 600 &&
           !/\?$/.test(textContent.trim());
 
-        if (isPlanningText && !(isAutonomous && goalComplete) && agent.textOnlyContinuationNudges < allowedTextOnlyNudges) {
+        if (isPlanningText && !(isAutonomous && (goalComplete || goalPartial)) && agent.textOnlyContinuationNudges < allowedTextOnlyNudges) {
           agent.textOnlyContinuationNudges++;
           agent.writeToLogFile(
             "INFO",
@@ -1018,6 +1019,7 @@ export class LoopIterationProcessor {
         if (
           isAutonomous &&
           !goalComplete &&
+          !goalPartial &&
           !needsInputOrBlocked &&
           !isRepetitive &&
           agent.textOnlyContinuationNudges < allowedTextOnlyNudges &&
@@ -1066,6 +1068,9 @@ export class LoopIterationProcessor {
         }
         agent.conversation.addAssistantMessage(textContent || "Completed task.", undefined, undefined, reasoningContent);
         await agent.saveHistory();
+      }
+      if (goalPartial) {
+        agent.writeToLogFile("INFO", "Goal reported GOAL_PARTIAL (blocked/partial); ending autonomous loop.");
       }
       const goalStatus = goalComplete ? "complete" : "incomplete";
       return { shouldBreak: true, goalStatus };
