@@ -43,7 +43,30 @@ export class ContextBuilder {
     const allMessages = agent.conversation.getMessages();
     const queryStr = getCurrentSkillQuery(allMessages);
 
-    const guidelinesText = (agent as any).buildGuidelinesText(queryStr);
+    // Per-turn cache for disk-backed prompt blocks (guidelines, brain
+    // notices, pinned knowledge, shared-memory file, work ledger). These
+    // were re-read from disk on every loop iteration although they cannot
+    // change mid-turn except through the agent's own memory tools; their
+    // refreshed values apply from the next turn. The key (session + last
+    // user timestamp + tier) invalidates on every new user turn, and also
+    // when compaction inserts a fresh summary message.
+    let lastUserTs = 0;
+    for (let idx = allMessages.length - 1; idx >= 0; idx--) {
+      if ((allMessages[idx] as any).role === "user") { lastUserTs = (allMessages[idx] as any).timestamp || 0; break; }
+    }
+    const turnCacheKey = `${(agent as any).sessionId || ""}|${lastUserTs}|${agent.tier}`;
+    const turnCache: any = ((agent as any)._cbTurnCache && (agent as any)._cbTurnCache.key === turnCacheKey)
+      ? (agent as any)._cbTurnCache
+      : ((agent as any)._cbTurnCache = { key: turnCacheKey });
+
+    let guidelinesText: string;
+    if (turnCache.guidelinesText !== undefined && turnCache.guidelinesQuery === queryStr) {
+      guidelinesText = turnCache.guidelinesText;
+    } else {
+      guidelinesText = (agent as any).buildGuidelinesText(queryStr);
+      turnCache.guidelinesText = guidelinesText;
+      turnCache.guidelinesQuery = queryStr;
+    }
 
     if (!baseSystemPrompt.includes("INSTALLED AGENT SKILLS:")) {
       const skillsPrompt = loadAgentSkills(agent.subagentType, agent.tier, queryStr);
@@ -59,7 +82,11 @@ export class ContextBuilder {
     let scratchpadText = "";
     let brainWorkspaceNotice = "";
     let brainResumeNotice = "";
-    if (agent.tier === "single") {
+    if (agent.tier === "single" && turnCache.brain) {
+      scratchpadText = turnCache.brain.scratchpadText;
+      brainWorkspaceNotice = turnCache.brain.brainWorkspaceNotice;
+      brainResumeNotice = turnCache.brain.brainResumeNotice;
+    } else if (agent.tier === "single") {
       try {
         const { createBrainSession, readBrainFile } = await import("../brain/brainWorkspace.js");
         const sessionId = agent.getSessionId();
@@ -97,6 +124,7 @@ export class ContextBuilder {
       } catch (error: any) {
         agent.writeToLogFile("WARN", `Brain context unavailable: ${error?.message || String(error)}`);
       }
+      turnCache.brain = { scratchpadText, brainWorkspaceNotice, brainResumeNotice };
     }
 
     const goalModeAddendum = isGoalMode ? String.fromCharCode(10) + 'GOAL: ' + agent.goalMode : "";
@@ -126,7 +154,10 @@ export class ContextBuilder {
       }
     }
 
-    let messages = (agent as any).buildMessages(supportsNativeTools);
+    // NOTE: no buildMessages() pass here. Its only consumer was the
+    // last-user-message lookup further below, which now scans the raw
+    // conversation. The real messages are built once, after compaction
+    // checks, further below.
     const authorizedTools = await agent.getActiveTools();
     const toolsToUse = await agent.getModelVisibleTools(authorizedTools);
     const authorizedToolDefs = authorizedTools.map((t) => ({
@@ -181,13 +212,18 @@ export class ContextBuilder {
       : "";
 
     let pinnedKnowledgeNotice = "";
-    try {
-      const { getAllKnowledge, formatKnowledgeForPrompt } = await import("../pinnedKnowledge.js");
-      const knowledgeEntries = getAllKnowledge({ limit: 10 });
-      if (knowledgeEntries.length > 0) {
-        pinnedKnowledgeNotice = "\n\n" + formatKnowledgeForPrompt(knowledgeEntries, 8, 1500);
-      }
-    } catch {}
+    if (turnCache.pinnedKnowledgeNotice !== undefined) {
+      pinnedKnowledgeNotice = turnCache.pinnedKnowledgeNotice;
+    } else {
+      try {
+        const { getAllKnowledge, formatKnowledgeForPrompt } = await import("../pinnedKnowledge.js");
+        const knowledgeEntries = getAllKnowledge({ limit: 10 });
+        if (knowledgeEntries.length > 0) {
+          pinnedKnowledgeNotice = "\n\n" + formatKnowledgeForPrompt(knowledgeEntries, 8, 1500);
+        }
+      } catch {}
+      turnCache.pinnedKnowledgeNotice = pinnedKnowledgeNotice;
+    }
 
     let activeSystemPrompt = baseSystemPrompt;
     if (agent.workspaceCache) {
@@ -237,7 +273,13 @@ export class ContextBuilder {
         const { getRootConfigDir } = await import("../config/paths.js");
         const sharedMemPath = path.join(getRootConfigDir(), "shared-memory.json");
         if (fs.existsSync(sharedMemPath)) {
-          const raw = fs.readFileSync(sharedMemPath, "utf-8");
+          let raw: string;
+          if (turnCache.sharedMemoryRaw !== undefined) {
+            raw = turnCache.sharedMemoryRaw;
+          } else {
+            raw = fs.readFileSync(sharedMemPath, "utf-8");
+            turnCache.sharedMemoryRaw = raw;
+          }
           const memories = JSON.parse(raw);
           if (Array.isArray(memories) && memories.length > 0) {
             const currentWorkspace = path.resolve(agent.worktreePath || agent.workingDirectory || process.cwd());
@@ -335,7 +377,10 @@ export class ContextBuilder {
 
     const runtimeCapabilitiesText = `\n# RUNTIME\n- Workspace: ${workspaceDir || process.cwd()}\n- Shell: ${hasShell ? "enabled" : "disabled"} | Write: ${hasWrite ? "enabled" : "disabled"} | Network: ${hasNetwork ? "enabled" : "disabled"} | Subagents: ${hasSubagents ? "enabled" : "disabled"}\n- Verification: ${verificationStatus} | Platform: ${activeShellType} | Separator: ${shellSep}${projectRuntimeHint ? `\n- ${projectRuntimeHint}` : ""}\n`;
 
-    const lastUserMessage = messages.slice().reverse().find((m: any) => m.role === "user");
+    let lastUserMessage: any;
+    for (let idx = allMessages.length - 1; idx >= 0; idx--) {
+      if ((allMessages[idx] as any).role === "user") { lastUserMessage = allMessages[idx]; break; }
+    }
     const userInputText = lastUserMessage ? (typeof lastUserMessage.content === "string" ? lastUserMessage.content : "") : "";
     const recentUserTurns = allMessages.filter((m: any) => m.role === "user");
     const previousUserContext = recentUserTurns.slice(-3, -1)
@@ -443,19 +488,24 @@ export class ContextBuilder {
     // Injected so work state (touched files, last error, latest instruction)
     // stays visible to the model even after the in-context summary is compacted.
     let workLedgerBlock = "";
-    try {
-      const sessionPath = agent.getCurrentHistoryFilePath?.() || "";
-      if (sessionPath) {
-        const ledgerPath = `${sessionPath}.ledger.md`;
-        if (fs.existsSync(ledgerPath)) {
-          const ledger = fs.readFileSync(ledgerPath, "utf-8").trim();
-          if (ledger) {
-            workLedgerBlock = `# WORK LEDGER (persisted work state)\n${ledger.slice(0, 4000)}`;
+    if (turnCache.workLedgerBlock !== undefined) {
+      workLedgerBlock = turnCache.workLedgerBlock;
+    } else {
+      try {
+        const sessionPath = agent.getCurrentHistoryFilePath?.() || "";
+        if (sessionPath) {
+          const ledgerPath = `${sessionPath}.ledger.md`;
+          if (fs.existsSync(ledgerPath)) {
+            const ledger = fs.readFileSync(ledgerPath, "utf-8").trim();
+            if (ledger) {
+              workLedgerBlock = `# WORK LEDGER (persisted work state)\n${ledger.slice(0, 4000)}`;
+            }
           }
         }
+      } catch {
+        // Ledger injection is best-effort; never break context building.
       }
-    } catch {
-      // Ledger injection is best-effort; never break context building.
+      turnCache.workLedgerBlock = workLedgerBlock;
     }
     const systemPrompt = [scopedIdentityPrompt, surfacePrecedenceNotice, toolRestrictionNotice, runtimeCapabilitiesText, activeModeNotice,
       taskSpecificGuidance,
@@ -539,12 +589,15 @@ ${budgetedDynamicContext.text}
       });
     };
 
-    messages = (agent as any).buildMessages(supportsNativeTools);
+    let messages = (agent as any).buildMessages(supportsNativeTools);
     injectDynamicContext(messages);
 
+    // Serialized once and reused: the payload pre-flight and the token
+    // pre-flight both need the tool schemas as JSON.
+    const toolsJson = JSON.stringify(filteredToolDefs);
     {
       const systemSize = systemPrompt ? Buffer.byteLength(systemPrompt, "utf-8") : 0;
-      const toolsSize = supportsNativeTools ? Buffer.byteLength(JSON.stringify(filteredToolDefs), "utf-8") : 0;
+      const toolsSize = supportsNativeTools ? Buffer.byteLength(toolsJson, "utf-8") : 0;
       const payloadJson = JSON.stringify(messages);
       const payloadBytes = Buffer.byteLength(payloadJson, "utf-8") + systemSize + toolsSize + 5000;
       const maxPayloadBytes = agent.detectedPayloadLimitBytes
@@ -580,7 +633,7 @@ ${budgetedDynamicContext.text}
       let estTotal = 0;
 
       const ctxMgr = agent.conversation.getContextManager();
-      const toolsJson = JSON.stringify(filteredToolDefs);
+      // toolsJson reused from the payload pre-flight above.
 
       if (ctxMgr) {
         const tracker = ctxMgr.getTokenTracker();
