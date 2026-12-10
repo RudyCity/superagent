@@ -1243,7 +1243,9 @@ export function computeWrappedLines({
       : (isCollapsibleType(lines[idx].type) && !expandedLines.has(idx));
     const childSet = expandedChildren.get(idx) || new Set<number>();
     const isLastAssistant = idx === lastAssistantIdx;
-    const isThinkingExpanded = expandedThinking ? expandedThinking.has(idx) : false;
+    // Thinking is expanded by default; `expandedThinking` now lists the
+    // indices the user manually collapsed (click / Ctrl+O toggles membership).
+    const isThinkingExpanded = expandedThinking ? !expandedThinking.has(idx) : true;
 
     const cacheKey = getLineCacheKey(lines[idx], idx, chatWidth, isCollapsed, childSet, isLastAssistant, hideTimeline, isThinkingExpanded);
     let wrapped = lineWrapCache.get(cacheKey);
@@ -1291,7 +1293,9 @@ export function computeWrappedLines({
     result.push({ node: headerNode, lineIndex: -1, type: "assistant", isHeader: true });
 
     if (hasReasoning) {
-      const isLiveThinkingExpanded = expandedThinking ? expandedThinking.has(-1) : false;
+      // Live thinking follows the same default-expanded rule; -1 in the set
+      // means the user manually collapsed the live block.
+      const isLiveThinkingExpanded = expandedThinking ? !expandedThinking.has(-1) : true;
       const thinkingLines = wrapThinkingToLines({
         reasoning: reasoningDisplay!.trim(),
         isExpanded: isLiveThinkingExpanded,

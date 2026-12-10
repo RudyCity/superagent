@@ -375,10 +375,55 @@ describe("chat-area reasoning integration", () => {
       formatCompactNumber: (n) => String(n),
     });
 
-    // Both streaming header and thinking preview should be present
+    // Both streaming header and thinking box should be present.
+    // Thinking is expanded by default, so the live reasoning renders as a
+    // multi-line box (header + body + footer) instead of a 1-line preview.
     expect(wrapped.length).toBeGreaterThan(2);
     const thinkingNodes = wrapped.filter((l) => l.isThinking);
-    expect(thinkingNodes.length).toBe(1);
+    expect(thinkingNodes.length).toBeGreaterThan(1);
+    // Expanded box nodes carry no plain-text `content` (they are React nodes);
+    // the collapsed 1-line preview is the only thinking node shape with text.
+    expect(thinkingNodes.every((l) => l.content === undefined)).toBe(true);
+  });
+
+  it("should expand history thinking by default and collapse only manually toggled indices", () => {
+    const line = {
+      type: "assistant" as const,
+      content: "Final answer",
+      reasoning: "First thinking paragraph.\n\nSecond thinking paragraph.",
+      timestamp: Date.now(),
+    };
+    const base = {
+      lines: [line],
+      chatWidth: 80,
+      maxAssistantResponseLines: 12,
+      expandedLines: new Set<number>(),
+      expandedChildren: new Map<number, Set<number>>(),
+      tokensUp: 0,
+      tokensDown: 0,
+      modelName: "deepseek-r1",
+      isProcessing: false,
+      streamDisplay: "",
+      reasoningDisplay: "",
+      isExecutingTool: false,
+      activeToolOutput: "",
+      timeLeft: null,
+      formatCompactNumber: (n: number) => String(n),
+    };
+
+    // Default (empty set): thinking box is expanded.
+    const expanded = computeWrappedLines({ ...base, expandedThinking: new Set<number>() });
+    const expandedThinking = expanded.filter((l) => l.isThinking);
+    expect(expandedThinking.length).toBeGreaterThan(1);
+    expect(expandedThinking.every((l) => l.content === undefined)).toBe(true);
+
+    // Manually collapsed (index in set): single-line preview.
+    const collapsed = computeWrappedLines({ ...base, expandedThinking: new Set([0]) });
+    const collapsedThinking = collapsed.filter((l) => l.isThinking);
+    expect(collapsedThinking.length).toBe(1);
+    // Collapsed preview is a single React node row (no plain-text content).
+    expect(collapsedThinking[0].content).toBeUndefined();
+    expect(collapsedThinking[0].isCollapsible).toBe(true);
   });
 
   it("should render active thinking stream when streamDisplay is empty", () => {
