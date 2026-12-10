@@ -37,7 +37,11 @@ export function pauseSubagent(id: string, now: number = Date.now()): SubagentPau
   } catch {
     /* cooperative pause is best-effort; the status above is the source of truth */
   }
-  notifySubagentsChanged();
+  try {
+    notifySubagentsChanged();
+  } catch {
+    /* the status above is the source of truth; listener faults must not fail the pause */
+  }
   return { ok: true };
 }
 
@@ -56,7 +60,11 @@ export function resumeSubagent(id: string, now: number = Date.now()): SubagentPa
   } catch {
     /* status above is the source of truth */
   }
-  notifySubagentsChanged();
+  try {
+    notifySubagentsChanged();
+  } catch {
+    /* the status above is the source of truth; listener faults must not fail the resume */
+  }
   return { ok: true };
 }
 

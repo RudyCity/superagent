@@ -1,6 +1,7 @@
 import type { Tool } from "./types.js";
 import {
   describeToolTool,
+  extractToolNames,
   listToolsTool,
   runDescribeTool,
   runListTools,
@@ -150,6 +151,24 @@ export class ToolDiscoveryState {
           ...describeToolTool,
           execute: async (args, _cwd, _signal) => {
             this.synchronizeCatalog(authorizedTools);
+            // Re-describing an already-discovered tool whose schema is
+            // unchanged must not burn a step returning the full schema again:
+            // the model already has it in context and in the visible catalog.
+            const requestedNames = extractToolNames(args);
+            if (
+              requestedNames.length > 0 &&
+              requestedNames.every((name) => this.discoveredNames.has(name))
+            ) {
+              return JSON.stringify(
+                requestedNames.map((name) => ({
+                  name,
+                  alreadyDescribed: true,
+                  note: "Schema already described earlier this session and unchanged; the tool remains in the authorized catalog — call it directly.",
+                })),
+                null,
+                2,
+              );
+            }
             const output = await runDescribeTool(catalog, args, {
               unavailableMessage,
             });

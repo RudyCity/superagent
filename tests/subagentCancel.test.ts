@@ -22,7 +22,7 @@ import {
   resetTeamStoreForTests,
   resumeTeam,
 } from "../src/core/team/teamStore.js";
-import { subagentInstances } from "../src/core/tools/state.js";
+import { subagentInstances, subscribeToSubagents } from "../src/core/tools/state.js";
 import {
   cancelAllSubagents,
   cancelSubagent,
@@ -220,6 +220,31 @@ describe("pauseSubagent / resumeSubagent", () => {
     expect(inst.pausedTotalMs).toBe(3_500);
     expect(resume).toHaveBeenCalledTimes(1);
     expect(isSubagentPaused("worker-1")).toBe(false);
+  });
+
+  it("does not fail pause/resume when a change listener throws", () => {
+    const teamId = seedBoard();
+    const inst = fakeInstance("running", teamId);
+    subagentInstances.set("worker-1", inst);
+    const healthy = vi.fn();
+    const unsubThrowing = subscribeToSubagents(() => {
+      throw new Error("listener boom");
+    });
+    const unsubHealthy = subscribeToSubagents(healthy);
+    try {
+      // Regression: a throwing subscriber (e.g. a server bridge resolving a
+      // path from a missing workingDirectory) used to surface as a tool
+      // error even though the status transition had already applied, so
+      // callers retried resume and polled status after every attempt.
+      expect(pauseSubagent("worker-1", 2_000)).toEqual({ ok: true });
+      expect(inst.status).toBe("paused");
+      expect(resumeSubagent("worker-1", 3_000)).toEqual({ ok: true });
+      expect(inst.status).toBe("running");
+      expect(healthy).toHaveBeenCalled();
+    } finally {
+      unsubThrowing();
+      unsubHealthy();
+    }
   });
 
   it("rejects resuming a worker that is not paused", () => {

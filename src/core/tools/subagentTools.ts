@@ -1817,9 +1817,16 @@ export const manageSubagentsTool: Tool = {
           errors.push(`"${id}" not found`);
           continue;
         }
-        const res = action === "pause" ? pauseSubagent(inst.id) : resumeSubagent(inst.id);
-        if (res.ok) done.push(inst.id);
-        else errors.push(`"${inst.id}" ${res.reason}`);
+        try {
+          const res = action === "pause" ? pauseSubagent(inst.id) : resumeSubagent(inst.id);
+          // Report the resulting status per ID so one batch call is
+          // self-verifying; callers must not need a follow-up status poll.
+          if (res.ok) done.push(`${inst.id} (${inst.status})`);
+          else errors.push(`"${inst.id}" ${res.reason}`);
+        } catch (err) {
+          // One failing ID must not abort the rest of the batch.
+          errors.push(`"${inst.id}" ${(err as Error)?.message ?? String(err)}`);
+        }
       }
       const verb = action === "pause" ? "Paused" : "Resumed";
       const parts: string[] = [];

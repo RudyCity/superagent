@@ -261,6 +261,20 @@ export function loadAndSyncPersistedTasks(): void {
   }
 }
 
+/**
+ * Runs one change listener in isolation: a faulty UI/server listener must
+ * never abort the state transition that triggered the notification (e.g. a
+ * subagent resume whose status already changed would otherwise surface as a
+ * tool error and make callers retry the transition).
+ */
+function notifyListenerSafely(invoke: () => void): void {
+  try {
+    invoke();
+  } catch {
+    /* listener faults are contained; the state change above stands */
+  }
+}
+
 export function subscribeToTasks(listener: TaskChangeListener) {
   taskChangeListeners.add(listener);
   return () => {
@@ -273,7 +287,7 @@ export function notifyTasksChanged() {
     savePersistedTasks();
   }
   for (const listener of taskChangeListeners) {
-    listener();
+    notifyListenerSafely(listener);
   }
 }
 
@@ -296,7 +310,7 @@ export function clearActiveToolOutput() {
     activeOutputThrottleTimer = null;
   }
   for (const listener of activeOutputListeners) {
-    listener("");
+    notifyListenerSafely(() => listener(""));
   }
 }
 
@@ -314,7 +328,7 @@ export function appendActiveToolOutput(text: string) {
     activeOutputThrottleTimer = setTimeout(() => {
       activeOutputThrottleTimer = null;
       for (const listener of activeOutputListeners) {
-        listener(activeToolOutput);
+        notifyListenerSafely(() => listener(activeToolOutput));
       }
     }, ACTIVE_OUTPUT_THROTTLE_MS);
   }
@@ -333,7 +347,7 @@ export function subscribeToSchedules(listener: ScheduleChangeListener) {
 
 export function notifyScheduleTriggered(jobId: string, prompt: string) {
   for (const listener of scheduleChangeListeners) {
-    listener(jobId, prompt);
+    notifyListenerSafely(() => listener(jobId, prompt));
   }
 }
 
@@ -352,7 +366,7 @@ export function subscribeToSubagents(listener: SubagentChangeListener) {
 
 export function notifySubagentsChanged() {
   for (const listener of subagentChangeListeners) {
-    listener();
+    notifyListenerSafely(listener);
   }
 }
 

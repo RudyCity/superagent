@@ -611,9 +611,11 @@ subscribeToSubagents(() => {
 
   // Subagent results and prompts are private to the owning workspace/session.
   for (const session of activeSessions.values()) {
-    const owned = activeList.filter((inst) => inst.parentAgent
-      ? inst.parentAgent === session.agent
-      : path.resolve(inst.agent.workingDirectory) === path.resolve(session.workspace));
+    const owned = activeList.filter((inst) => {
+      if (inst.parentAgent) return inst.parentAgent === session.agent;
+      const wd = inst.agent?.workingDirectory;
+      return !!wd && !!session.workspace && path.resolve(wd) === path.resolve(session.workspace);
+    });
     if (!owned.length) continue;
     broadcastEvent({
       type: "subagents_update",
@@ -640,9 +642,10 @@ subscribeToSubagents(() => {
       // The matching session receives this notification below.
 
       for (const session of activeSessions.values()) {
+        const instWd = inst.agent?.workingDirectory;
         const isMatch = inst.parentAgent
           ? session.agent === inst.parentAgent
-          : path.resolve(session.workspace) === path.resolve(inst.agent.workingDirectory);
+          : !!instWd && !!session.workspace && path.resolve(session.workspace) === path.resolve(instWd);
         if (!isMatch) continue;
         broadcastEvent({
           type: "agent_event",

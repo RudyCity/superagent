@@ -141,6 +141,21 @@ describe("ToolDiscoveryState", () => {
     ]);
   });
 
+  it("returns a compact already-described note instead of the full schema on re-describe", async () => {
+    const state = new ToolDiscoveryState();
+    const authorized = catalog(fixture("read"), fixture("write_to_file"));
+    const wrapped = state.wrapTools(authorized);
+    const describe = wrapped.find((tool) => tool.name === "describe_tool")!;
+
+    const first = await describe.execute({ tool: "read" }, process.cwd());
+    expect(String(first)).not.toContain("alreadyDescribed");
+
+    const second = await describe.execute({ tool: "read" }, process.cwd());
+    const parsed = JSON.parse(String(second));
+    expect(parsed[0].alreadyDescribed).toBe(true);
+    expect(parsed[0].name).toBe("read");
+  });
+
   it("can reset discovered schemas between independent tasks", async () => {
     const state = new ToolDiscoveryState();
     const authorized = catalog(fixture("read"));
