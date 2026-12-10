@@ -772,6 +772,8 @@ export function getSettings(): SystemSettings {
       simpleTaskKeywords: s.simpleTaskKeywords ?? ['lanjut', 'coba', 'go ahead', 'proceed', 'try', 'run', 'execute', 'ok', 'yes', 'y'],
       classifierEnabled: s.classifierEnabled ?? true,
       classifierConfidenceThreshold: s.classifierConfidenceThreshold ?? "high",
+      modeRouterEnabled: s.modeRouterEnabled ?? true,
+      modeRouterModelTier: s.modeRouterModelTier ?? undefined,
       classifierKeywords: s.classifierKeywords ?? {},
       rmemoryGatewayUrl: s.rmemoryGatewayUrl ?? "http://127.0.0.1:8420",
       rmemoryGatewayApiKey: s.rmemoryGatewayApiKey ?? "",

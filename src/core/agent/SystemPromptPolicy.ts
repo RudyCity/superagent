@@ -12,7 +12,12 @@ export function getCurrentSkillQuery(messages: Message[]): string {
 }
 
 /** Keep operational instructions focused on the active mode. */
-export function getModeGuidance(mode: string, canSwitchMode: boolean): string {
+export function getModeGuidance(
+  mode: string,
+  canSwitchMode: boolean,
+  modeSource?: "model" | "heuristic" | "override",
+  modeReason?: string
+): string {
   const descriptions: Record<string, string> = {
     ask: "Answer directly. Inspect files/search only when evidence is needed. Do not edit or execute mutating commands.",
     assist: "Complete the requested general-purpose task with appropriate skills and authorized tools. Do not start a software engineering workflow unless code is explicitly involved.",
@@ -26,14 +31,16 @@ export function getModeGuidance(mode: string, canSwitchMode: boolean): string {
   const switchNotice = canSwitchMode
     ? "\n- If the selected mode blocks a user-requested action, use switch_mode; permissions still apply."
     : "";
-  return "\n# ACTIVE MODE: " + mode + "\n" + (descriptions[mode] || descriptions.implement) + switchNotice;
+  const sourceSuffix = modeSource ? ` (source: ${modeSource})` : "";
+  const reasonLine = modeReason ? `\nMode reason: ${modeReason}` : "";
+  return "\n# ACTIVE MODE: " + mode + sourceSuffix + reasonLine + "\n" + (descriptions[mode] || descriptions.implement) + switchNotice;
 }
 
 /** Discovery is conditional: never tell the model to call tools it cannot see. */
 export function getToolDiscoveryGuidance(tier: string, toolNames: string[], mode = "implement", discoveredNames: string[] = []): string {
   if (tier !== "single" || !toolNames.includes("describe_tool")) return "";
   const discoveredNote = discoveredNames.length > 0
-    ? ` Tools already described and visible in this session: ${discoveredNames.join(", ")} — call them directly, do not describe them again.`
+    ? ` Tools already described and visible in this session: ${[...discoveredNames].sort().join(", ")} — call them directly, do not describe them again.`
     : "";
   if (mode === "ask") return ["# TOOL ACCESS", "- If evidence needs tools, describe_tool known names first." + (toolNames.includes("list_tools") ? " Otherwise infer intent with list_tools({intent}) or one keyword." : "") + " Only authorized tools; avoid unnecessary calls." + discoveredNote].join(String.fromCharCode(10));
   const listNotice = toolNames.includes("list_tools")

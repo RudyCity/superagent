@@ -3,6 +3,7 @@ import {
   categoryForMode,
   determineInitialMode,
   heuristicMode,
+  parseModeDecision,
   parseModeResponse,
 } from "../src/core/agent/ModeRouter.js";
 import type { ClassificationResult, RequestCategory } from "../src/core/requestClassifier.js";
@@ -109,5 +110,30 @@ describe("ModeRouter", () => {
     expect(categoryForMode("ask", heuristic("question"))).toBe("question");
     expect(categoryForMode("plan", heuristic("complex_task"))).toBe("complex_task");
     expect(categoryForMode("review", heuristic("simple_edit"))).toBe("complex_task");
+  });
+
+  it("parseModeDecision parses JSON output and code fences", () => {
+    expect(parseModeDecision('{"mode":"debug","reason":"fix bug"}')).toEqual({ mode: "debug", reason: "fix bug" });
+    expect(parseModeDecision('```json {"mode":"plan","reason":"big change"} ```')).toEqual({ mode: "plan", reason: "big change" });
+    expect(parseModeDecision('{"mode":"banana"}')).toBeNull();
+    expect(parseModeDecision("debug")).toEqual({ mode: "debug", reason: "" });
+  });
+
+  it("skips the model call for high-confidence conversation/question", async () => {
+    const generate = vi.fn(async () => ({ text: "implement" }));
+    const decision = await determineInitialMode({}, "halo", heuristic("conversation", { confidence: "high" }), { generate });
+    expect(decision.source).toBe("heuristic");
+    expect(decision.mode).toBe("ask");
+    expect(decision.reason).toContain("Skipped model call");
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it("uses the model-provided reason from JSON output", async () => {
+    const decision = await determineInitialMode({}, "fix the login bug", heuristic("complex_task"), {
+      generate: async () => ({ text: '{"mode":"debug","reason":"login bug"}' }),
+    });
+    expect(decision.mode).toBe("debug");
+    expect(decision.source).toBe("model");
+    expect(decision.reason).toContain("login bug");
   });
 });

@@ -13,6 +13,10 @@ export class RequestProcessor {
     userInput: string | import("../conversation.js").MessageContent
   ): Promise<boolean> {
     const currentCwd = agent.workingDirectory;
+    // Reset per-turn mode state so a previous turn's mode never leaks.
+    agent.initialMode = undefined;
+    agent.initialModeSource = undefined;
+    agent.initialModeReason = undefined;
     // Remove turn-scoped self-nudges before classification or context-building.
     // Preserve all user messages, tool results, and advisor diagnostics.
     const previousMessages = agent.conversation.getMessages();
@@ -34,7 +38,7 @@ export class RequestProcessor {
       (agent as any).__badgeListenerAttached = true;
     }
 
-    const isTestEnv = process.env.VITEST && process.env.SUPERAGENT_TEST_SIMPLE_TASK !== "true";
+    const isTestEnv = process.env.VITEST && process.env.SUPERAGENT_TEST_SIMPLE_TASK !== "true" && !process.env.MODE_ROUTER_FORCE_MODEL;
     if (!isTestEnv) {
       const settings = getSettings();
       const { classifyHeuristic } = await import("../requestClassifier.js");
@@ -51,12 +55,14 @@ export class RequestProcessor {
 
       const modeSwitchMatch = lowerInput.match(/^(?:ganti\s+mode|ubah\s+mode|switch\s+mode|change\s+mode|pindah\s+mode)(?:\s+(?:ke\s+|to\s+)?([a-z_]+))?$/i);
       if (modeSwitchMatch) {
-        let targetMode: "implement" | "debug" | "research" | "review" | "ask" = "implement";
+        let targetMode: "implement" | "debug" | "research" | "review" | "ask" | "assist" | "plan" = "implement";
         const rawTarget = (modeSwitchMatch[1] || "").toLowerCase();
         if (rawTarget === "debug" || rawTarget === "fix") targetMode = "debug";
         else if (rawTarget === "research" || rawTarget === "explore") targetMode = "research";
         else if (rawTarget === "review") targetMode = "review";
         else if (rawTarget === "ask" || rawTarget === "qna" || rawTarget === "tanya") targetMode = "ask";
+        else if (rawTarget === "assist" || rawTarget === "writing") targetMode = "assist";
+        else if (rawTarget === "plan") targetMode = "plan";
         else targetMode = "implement";
 
         agent.setMode(targetMode, `User requested mode switch via message: "${textInput}"`);
@@ -72,6 +78,8 @@ export class RequestProcessor {
         agent.writeToLogFile("INFO", `Request classified (continuation): category=${classification.category}, confidence=${classification.confidence}, reason=${classification.reason}`);
 
         agent.initialMode = agent.initialMode || "implement";
+        agent.initialModeSource = "heuristic";
+        agent.initialModeReason = "Continuation turn";
         agent.isSimpleTask = true;
         agent.simpleTaskApproved = true;
       } else {
@@ -80,9 +88,12 @@ export class RequestProcessor {
           // (ModeRouter); the heuristic result is only a fallback.
           const { determineInitialMode } = await import("./ModeRouter.js");
           const decision = await determineInitialMode(agent, textInput, heuristicResult, {
-            skipModel: settings.classifierEnabled === false,
+            skipModel: settings.classifierEnabled === false || settings.modeRouterEnabled === false,
+            modelTier: settings.modeRouterModelTier,
           });
           agent.initialMode = decision.mode;
+          agent.initialModeSource = decision.source;
+          agent.initialModeReason = decision.reason;
           agent.currentClassification = {
             category: decision.category,
             confidence: decision.source === "heuristic" ? heuristicResult.confidence : "high",
@@ -127,6 +138,8 @@ export class RequestProcessor {
           try {
             const { heuristicMode } = await import("./ModeRouter.js");
             agent.initialMode = heuristicMode(textInput, heuristicResult);
+            agent.initialModeSource = "heuristic";
+            agent.initialModeReason = `Heuristic fallback (category=${heuristicResult.category})`;
           } catch {}
           const skipPlanningCategories = ["conversation", "question", "research"];
           if (skipPlanningCategories.includes(heuristicResult.category)) {

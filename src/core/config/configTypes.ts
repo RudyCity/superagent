@@ -54,6 +54,10 @@ export interface SystemSettings {
   classifierEnabled?: boolean;
   /** Minimum heuristic confidence to skip LLM classification phase (default: "high") */
   classifierConfidenceThreshold?: "high" | "medium" | "low";
+  /** Enable the ModeRouter model call for initial mode selection (default: true). */
+  modeRouterEnabled?: boolean;
+  /** Model tier used by the ModeRouter model call; undefined = default tier. */
+  modeRouterModelTier?: string;
   /** Custom keyword overrides per request category */
   classifierKeywords?: Record<string, string[]>;
   rmemoryGatewayUrl?: string;

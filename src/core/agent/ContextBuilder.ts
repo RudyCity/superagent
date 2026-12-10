@@ -358,7 +358,7 @@ export class ContextBuilder {
     // (ModeRouter); a manual override always wins. No category mapping here.
     const activeMode = agent.activeModeOverride || agent.initialMode || "implement";
 
-    const activeModeNotice = getModeGuidance(activeMode, authorizedToolDefs.some((t: any) => t.name === "switch_mode"));
+    const activeModeNotice = getModeGuidance(activeMode, authorizedToolDefs.some((t: any) => t.name === "switch_mode"), agent.initialModeSource, agent.initialModeReason);
 
     let toolRestrictionNotice = "";
     if (!hasShell) {

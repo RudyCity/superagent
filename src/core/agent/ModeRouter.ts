@@ -52,6 +52,7 @@ export interface ModeDecision {
 export interface ModeRouterAgent {
   activeModeOverride?: string;
   getModel?: () => any;
+  getModelForTier?: (tier: string) => any;
 }
 
 export type ModeGenerateFn = (prompt: string) => Promise<{
@@ -73,12 +74,39 @@ You are the main agent about to handle a user request. Choose the single operati
 - plan: produce a concrete plan first (goal, constraints, affected files/interfaces, steps, verification); do not modify files yet.
 
 # OUTPUT REQUIREMENT
-Reply with EXACTLY one mode word only: ask, assist, research, implement, debug, review, or plan.`;
+Reply with ONLY a JSON object: {"mode":"<mode>","reason":"<short reason, max 120 chars>"}.`;
 
 /** Extract the first valid mode word from a model response, or null. */
-export function parseModeResponse(text: string): AgentMode | null {
+function parseModeWord(text: string): AgentMode | null {
   const match = text.toLowerCase().match(/\b(ask|assist|research|implement|debug|review|plan)\b/);
   return match ? (match[1] as AgentMode) : null;
+}
+
+/**
+ * Parse a model response into a mode decision. Accepts the structured JSON
+ * form {"mode":"debug","reason":"..."} (optionally code-fenced) and falls
+ * back to the legacy single-mode-word form for robustness.
+ */
+export function parseModeDecision(text: string): { mode: AgentMode; reason: string } | null {
+  const cleaned = text.replace(/```(?:json)?/gi, "").trim();
+  const jsonMatch = cleaned.match(/\{[\s\S]*?\}/);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]);
+      const rawMode = typeof parsed?.mode === "string" ? parsed.mode.toLowerCase() : "";
+      if ((AGENT_MODES as readonly string[]).includes(rawMode)) {
+        const reason = typeof parsed.reason === "string" ? parsed.reason.trim().slice(0, 200) : "";
+        return { mode: rawMode as AgentMode, reason };
+      }
+    } catch {}
+  }
+  const mode = parseModeWord(text);
+  return mode ? { mode, reason: "" } : null;
+}
+
+/** Extract the mode from a model response (JSON or plain word), or null. */
+export function parseModeResponse(text: string): AgentMode | null {
+  return parseModeDecision(text)?.mode ?? null;
 }
 
 /**
@@ -132,12 +160,12 @@ export function categoryForMode(mode: AgentMode, heuristic: ClassificationResult
   }
 }
 
-function heuristicDecision(text: string, heuristic: ClassificationResult): ModeDecision {
+function heuristicDecision(text: string, heuristic: ClassificationResult, reasonOverride?: string): ModeDecision {
   const mode = heuristicMode(text, heuristic);
   return {
     mode,
     source: "heuristic",
-    reason: `Heuristic fallback selected mode '${mode}' (category=${heuristic.category})`,
+    reason: reasonOverride ?? `Heuristic fallback selected mode '${mode}' (category=${heuristic.category})`,
     category: categoryForMode(mode, heuristic),
     classificationTokens: 0,
     isDestructive: hasExplicitDestructiveIntent(text),
@@ -154,7 +182,7 @@ export async function determineInitialMode(
   agent: ModeRouterAgent,
   text: string,
   heuristic: ClassificationResult,
-  options?: { skipModel?: boolean; generate?: ModeGenerateFn }
+  options?: { skipModel?: boolean; generate?: ModeGenerateFn; modelTier?: string; forceModel?: boolean }
 ): Promise<ModeDecision> {
   if (agent.activeModeOverride) {
     const mode = agent.activeModeOverride as AgentMode;
@@ -169,28 +197,47 @@ export async function determineInitialMode(
     };
   }
 
+  // Clear-cut cases (high-confidence conversation/question) never need a
+  // model call: the heuristic mode is already unambiguous.
+  if (
+    (heuristic.category === "conversation" || heuristic.category === "question") &&
+    heuristic.confidence === "high"
+  ) {
+    return heuristicDecision(text, heuristic, `Skipped model call: heuristic ${heuristic.category} with high confidence`);
+  }
+
   // In tests without an injected generator, never touch the network:
   // the heuristic fallback keeps classification deterministic.
-  const skipModel = options?.skipModel || (!options?.generate && !!process.env.VITEST);
+  // MODE_ROUTER_FORCE_MODEL=1 (integration tests) opts back into the model.
+  const skipModel =
+    options?.skipModel ||
+    (!options?.forceModel && !options?.generate && !!process.env.VITEST && !process.env.MODE_ROUTER_FORCE_MODEL);
   if (!skipModel) {
     try {
       const generate: ModeGenerateFn = options?.generate || (async (prompt: string) => {
-        const model = agent.getModel?.();
+        const model = options?.modelTier ? agent.getModelForTier?.(options.modelTier) : agent.getModel?.();
         if (!model) throw new Error("Main agent model unavailable for mode determination");
-        const response = await generateText({ model, prompt });
-        return {
-          text: response.text,
-          promptTokens: response.usage?.promptTokens || 0,
-          completionTokens: response.usage?.completionTokens || 0,
-        };
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          const response = await generateText({ model, prompt, abortSignal: controller.signal, maxTokens: 64 });
+          return {
+            text: response.text,
+            promptTokens: response.usage?.promptTokens || 0,
+            completionTokens: response.usage?.completionTokens || 0,
+          };
+        } finally {
+          clearTimeout(timer);
+        }
       });
       const result = await generate(`${MODE_PROMPT}\n\n# USER REQUEST\n"${text}"`);
-      const mode = parseModeResponse(result.text || "");
-      if (mode) {
+      const parsed = parseModeDecision(result.text || "");
+      if (parsed) {
+        const mode = parsed.mode;
         return {
           mode,
           source: "model",
-          reason: `Main agent selected mode '${mode}'`,
+          reason: parsed.reason ? `Main agent selected mode '${mode}': ${parsed.reason}` : `Main agent selected mode '${mode}'`,
           category: categoryForMode(mode, heuristic),
           classificationTokens: (result.promptTokens || 0) + (result.completionTokens || 0),
           isDestructive: hasExplicitDestructiveIntent(text),

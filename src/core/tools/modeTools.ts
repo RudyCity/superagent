@@ -3,15 +3,15 @@ import { Tool } from "./types.js";
 export const switchModeTool: Tool = {
   name: "switch_mode",
   description:
-    "Switch the agent's active operational mode. When in 'ask' mode (or other restricted modes) and the task requires modifying files, running commands, or fixing bugs (due to classifier misclassification or user request), call this tool immediately to switch to 'implement', 'debug', 'research', 'review', or 'ask'. Switching to 'implement' or 'debug' immediately unlocks all file modification tools (write_to_file, replace_file_content) and terminal execution tools (run_command, bash).",
+    "Switch the agent's active operational mode. When in 'ask' mode (or other restricted modes) and the task requires modifying files, running commands, or fixing bugs (due to classifier misclassification or user request), call this tool immediately to switch to 'implement', 'debug', 'research', 'review', 'ask', 'assist', or 'plan'. Switching to 'implement' or 'debug' immediately unlocks all file modification tools (write_to_file, replace_file_content) and terminal execution tools (run_command, bash).",
   parameters: {
     type: "object",
     properties: {
       mode: {
         type: "string",
-        enum: ["implement", "debug", "research", "review", "ask"],
+        enum: ["implement", "debug", "research", "review", "ask", "assist", "plan"],
         description:
-          "Target mode to switch to. 'implement' unlocks all file write and shell tools for writing code and completing tasks; 'debug' unlocks all tools for fixing errors; 'research' for read-only exploration; 'review' for code quality review; 'ask' for Q&A.",
+          "Target mode to switch to. 'implement' unlocks all file write and shell tools for writing code and completing tasks; 'debug' unlocks all tools for fixing errors; 'research' for read-only exploration; 'review' for code quality review; 'ask' for Q&A; 'assist' for writing/creative/productivity assistance; 'plan' for plan-first work before any modification.",
       },
       reason: {
         type: "string",
@@ -29,10 +29,12 @@ export const switchModeTool: Tool = {
       | "debug"
       | "research"
       | "review"
-      | "ask";
+      | "ask"
+      | "assist"
+      | "plan";
     const reason = typeof args.reason === "string" ? args.reason : "Mode switched by agent";
 
-    const validModes = ["implement", "debug", "research", "review", "ask"];
+    const validModes = ["implement", "debug", "research", "review", "ask", "assist", "plan"];
     if (!validModes.includes(targetMode)) {
       return `Error: Invalid mode '${targetMode}'. Available modes: ${validModes.join(", ")}`;
     }

@@ -111,10 +111,14 @@ export class Agent {
   public simpleTaskApproved: boolean = false;
   /** Multi-category classification result from the request classifier */
   public currentClassification: import("./requestClassifier.js").ClassificationResult | null = null;
-  /** Manual operational mode override: implement | debug | research | review | ask */
-  public activeModeOverride?: "implement" | "debug" | "research" | "review" | "ask";
+  /** Manual operational mode override (any AgentMode, incl. assist/plan). */
+  public activeModeOverride?: import("./agent/ModeRouter.js").AgentMode;
   /** Initial mode for the current turn, determined by the main agent in RequestProcessor (ModeRouter). */
   public initialMode?: import("./agent/ModeRouter.js").AgentMode;
+  /** How initialMode was chosen: model router, heuristic fallback, or manual override. */
+  public initialModeSource?: "model" | "heuristic" | "override";
+  /** Human-readable reason behind initialMode (shown in /mode and the system prompt). */
+  public initialModeReason?: string;
   public lastSpeed: number | null = null;
   /** Model steps (agent-loop iterations) within the current turn; CLI footer count. */
   public stepCount: number = 0;
@@ -534,7 +538,7 @@ export class Agent {
   }
 
   public setMode(
-    mode: "implement" | "debug" | "research" | "review" | "ask",
+    mode: import("./agent/ModeRouter.js").AgentMode,
     reason?: string
   ): { success: boolean; message: string; previousMode: string; newMode: string } {
     const previousMode = this.activeModeOverride || (
@@ -544,6 +548,8 @@ export class Agent {
     );
     this.activeModeOverride = mode;
     this.initialMode = mode;
+    this.initialModeSource = "override";
+    this.initialModeReason = reason ?? "Manual mode override";
     this._activeToolsCache = null;
     this.toolDiscoveryState.reset();
 

@@ -1,7 +1,7 @@
 import { registry } from "./registry.js";
 import { SlashCommand } from "./types.js";
 
-const VALID_MODES = ["implement", "debug", "research", "review", "ask"] as const;
+const VALID_MODES = ["implement", "debug", "research", "review", "ask", "assist", "plan"] as const;
 type OperationalMode = typeof VALID_MODES[number];
 
 const MODE_DESCRIPTIONS: Record<OperationalMode, string> = {
@@ -10,6 +10,8 @@ const MODE_DESCRIPTIONS: Record<OperationalMode, string> = {
   debug: "Bug investigation and repair mode. Terminal debugging and file repair enabled.",
   research: "Read-only exploration and code investigation.",
   review: "Code quality and security review mode.",
+  assist: "Writing/creative/productivity assistance. No software engineering mutations unless asked.",
+  plan: "Plan-first mode: produce a concrete plan before any modification.",
 };
 
 export const modeCommand: SlashCommand = {
@@ -20,10 +22,17 @@ export const modeCommand: SlashCommand = {
     const rawInput = args.trim().toLowerCase();
 
     if (!rawInput) {
-      const activeMode = ctx.agent?.activeModeOverride || ctx.agent?.initialMode || "auto (main agent determined)";
+      const agent = ctx.agent;
+      const activeMode = agent?.activeModeOverride
+        ? agent.activeModeOverride
+        : agent?.initialMode
+          ? `${agent.initialMode} (source: ${agent.initialModeSource ?? "model"})`
+          : "auto (main agent determined)";
+      const modeReason = !agent?.activeModeOverride && agent?.initialModeReason ? agent.initialModeReason : undefined;
       const lines = [
         `Operational Mode Status:`,
         `  Active Mode: ${activeMode}`,
+        ...(modeReason ? [`  Mode Reason: ${modeReason}`] : []),
         ``,
         `Available Modes:`,
         ...VALID_MODES.map((m) => `  - ${m.padEnd(10)}: ${MODE_DESCRIPTIONS[m]}`),
