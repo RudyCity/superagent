@@ -402,8 +402,15 @@ function withLock<T>(fn: () => T): T {
 
   let acquired = false;
   const start = Date.now();
+  // 500ms was routinely exhausted when several SuperAgent processes (CLI
+  // windows, Core, MCP owners) contend for this one lock file; the throw
+  // then escaped timer callbacks (recovery daemon) as an uncaughtException
+  // and killed the host process. Wait longer, back off instead of spinning
+  // 1ms against the same file from every contender at once.
+  const TIMEOUT_MS = 2000;
+  let sleepMs = 1;
 
-  while (!acquired && Date.now() - start < 500) {
+  while (!acquired && Date.now() - start < TIMEOUT_MS) {
     try {
       fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, time: Date.now() }), { flag: "wx" });
       acquired = true;
@@ -411,12 +418,26 @@ function withLock<T>(fn: () => T): T {
       try {
         if (fs.existsSync(lockFile)) {
           const stat = fs.statSync(lockFile);
-          if (Date.now() - stat.mtimeMs > 2000) {
+          const ageMs = Date.now() - stat.mtimeMs;
+          // Steal only a lock whose holder is provably gone. The lock file
+          // carries the holder PID: a dead PID can be stolen immediately,
+          // a live holder keeps its lock unless it has been frozen >10s.
+          // (The old mtime-only >2s steal let waiters unlink a live
+          // holder's lock mid-critical-section, breaking mutual exclusion
+          // and losing updates.) Unparsable/legacy files keep the mtime
+          // rule; our own PID is never stolen from under ourselves.
+          let holderPid: number | undefined;
+          try { holderPid = JSON.parse(fs.readFileSync(lockFile, "utf-8"))?.pid; } catch {}
+          const steal = holderPid === undefined
+            ? ageMs > 2000
+            : holderPid !== process.pid && (!isProcessAlive(holderPid) || ageMs > 10_000);
+          if (steal) {
             fs.unlinkSync(lockFile);
           }
         }
       } catch {}
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs);
+      sleepMs = Math.min(sleepMs * 2, 25);
     }
   }
 
@@ -435,6 +456,11 @@ function withLock<T>(fn: () => T): T {
       } catch {}
     }
   }
+}
+
+/** True for the lock-contention timeout thrown by `withLock` (vs real errors callers must not swallow silently). */
+function isLockTimeoutError(err: unknown): boolean {
+  return err instanceof Error && err.message === "Failed to acquire lock";
 }
 
 function isOverlappingRange(r1?: LineRange, r2?: LineRange): boolean {
@@ -462,6 +488,7 @@ export function lockFile(
   const absPath = path.resolve(cwd || process.cwd(), filePath);
   const now = Date.now();
 
+  try {
   return withLock(() => {
     let locks = loadLocksFromDisk();
     // Drop expired locks (TTL) AND locks held by dead processes (liveness)
@@ -597,6 +624,13 @@ export function lockFile(
 
     return { success: true, owner: newLock };
   });
+  } catch (err) {
+    // Contention is a retryable outcome for tool callers, not a crash:
+    // surface it through the normal result object instead of throwing
+    // into the agent loop / event loop.
+    if (isLockTimeoutError(err)) return { success: false, message: "File lock temporarily unavailable (contention) — retry" };
+    throw err;
+  }
 }
 
 /**
@@ -662,7 +696,9 @@ export function startLockHeartbeat(
     const listLengthHint = (sessionLocksByKey.get(sessionKey) || []).length + 1;
     const adaptiveInterval = computeAdaptiveInterval(listLengthHint, intervalMs);
     const timer = setInterval(() => {
-      refreshSessionLocks(sessionKey, adaptiveInterval);
+      try {
+        refreshSessionLocks(sessionKey, adaptiveInterval);
+      } catch { /* heartbeat failures are non-fatal; the next tick retries */ }
     }, adaptiveInterval);
     // `unref()` so the heartbeat cannot keep the Node event loop
     // alive on its own. If every other ref'd handle goes away the
@@ -844,6 +880,7 @@ export function releaseFile(
 
   stopLockHeartbeat(filePath, forceUnlock ? undefined : sessionId, cwd, lineRange);
 
+  try {
   return withLock(() => {
     const now = Date.now();
     let locks = loadLocksFromDisk();
@@ -935,6 +972,10 @@ export function releaseFile(
     });
     return { success: true };
   });
+  } catch (err) {
+    if (isLockTimeoutError(err)) return { success: false, message: "File lock temporarily unavailable (contention) — retry" };
+    throw err;
+  }
 }
 
 export function releaseAllSessionLocks(sessionId: string, cwd?: string): number {
@@ -947,6 +988,7 @@ export function releaseAllSessionLocks(sessionId: string, cwd?: string): number 
     }
   }
 
+  try {
   return withLock(() => {
     let locks = loadLocksFromDisk();
     const initialCount = locks.length;
@@ -981,6 +1023,12 @@ export function releaseAllSessionLocks(sessionId: string, cwd?: string): number 
     });
     return initialCount - filtered.length;
   });
+  } catch (err) {
+    // Session cleanup must not fail (or crash its caller) on contention:
+    // report "released none this time"; a later sweep retries.
+    if (isLockTimeoutError(err)) return 0;
+    throw err;
+  }
 }
 
 export function checkFileLock(
@@ -1028,6 +1076,11 @@ export function startDeadlockRecoveryDaemon(checkIntervalMs: number = 5000) {
   if (recoveryDaemonTimer) return;
 
   recoveryDaemonTimer = setInterval(() => {
+    // A recovery sweep must never kill its host process: lock contention
+    // (or any persist failure) skips this cycle instead of escaping the
+    // timer as an uncaughtException. This exact escape used to terminate
+    // CLI/Core processes seconds-to-minutes after startup under load.
+    try {
     withLock(() => {
       const now = Date.now();
       let locks = loadLocksFromDisk();
@@ -1077,6 +1130,11 @@ export function startDeadlockRecoveryDaemon(checkIntervalMs: number = 5000) {
         safeEmit("deadlock_recovered", { count: staleCount });
       }
     });
+    } catch (err) {
+      if (!isLockTimeoutError(err)) {
+        try { console.error(`[sharedMemory] deadlock recovery sweep failed: ${err instanceof Error ? err.message : String(err)}`); } catch {}
+      }
+    }
   }, checkIntervalMs);
   if (typeof (recoveryDaemonTimer as any)?.unref === "function") {
     (recoveryDaemonTimer as any).unref();
