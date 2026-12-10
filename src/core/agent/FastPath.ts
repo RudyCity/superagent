@@ -159,8 +159,15 @@ export class FastPath {
           const convSystemPrompt = `${conversationalIdentity}
 
 ${workspaceContext}
-${timeContextText ? `\n${timeContextText}` : ""}
 CLASSIFICATION: Conversational message. Respond naturally and concisely. No tools needed.`;
+          // Volatile per-step time context goes in the append-only tail, never the
+          // system prefix, so the cached prefix stays byte-stable across steps.
+          if (timeContextText) {
+            coreMessages.push({
+              role: "user",
+              content: `<system_context_do_not_echo_or_repeat>\n${timeContextText}\n</system_context_do_not_echo_or_repeat>`,
+            });
+          }
 
           const startTime = Date.now();
           const useStreaming = !(agent as any).config.disableStreaming;

@@ -99,31 +99,14 @@ export class LoopIterationProcessor {
     const dynamicContext = builderDynamicContext;
 
     const injectDynamicContext = (msgs: CoreMessage[]) => {
-      if (msgs.length > 0) {
-        const lastMsg = msgs[msgs.length - 1];
-        if (lastMsg.role === "user") {
-          if (typeof lastMsg.content === "string") {
-            lastMsg.content += dynamicContext;
-          } else if (Array.isArray(lastMsg.content)) {
-            const lastPart = lastMsg.content[lastMsg.content.length - 1];
-            if (lastPart && lastPart.type === "text") {
-              lastPart.text += dynamicContext;
-            } else {
-              lastMsg.content.push({ type: "text", text: dynamicContext });
-            }
-          }
-        } else if (lastMsg.role === "tool") {
-          msgs.push({
-            role: "user",
-            content: dynamicContext,
-          });
-        }
-      } else {
-        msgs.push({
-          role: "user",
-          content: dynamicContext,
-        });
-      }
+      if (!dynamicContext) return;
+      // Append-only: never mutate an existing message (see ContextBuilder).
+      // Mutating the last user/tool message rewrites cached-prefix bytes and
+      // busts prefix-cache hits on every step.
+      msgs.push({
+        role: "user",
+        content: dynamicContext,
+      });
     };
 
     const modelInstance = agent.getModel();
@@ -224,7 +207,10 @@ export class LoopIterationProcessor {
       if (supportsNativeTools) {
         const system = finalSystemPrompt;
         const modelTools: Record<string, any> = {};
-        for (const t of activeTools) {
+        // Deterministic insertion order: Object.keys order is sent to the
+        // provider, so sort by tool name to keep the tools prefix byte-stable
+        // across steps and tool-discovery changes.
+        for (const t of [...activeTools].sort((a, b) => String(a.name).localeCompare(String(b.name)))) {
           const category = agent.currentClassification?.category;
           const isUnlockedMode = agent.activeModeOverride === "implement" || agent.activeModeOverride === "debug";
           const shouldBypassFilter = isUnlockedMode || agent.tier === "subagent";

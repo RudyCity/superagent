@@ -463,6 +463,9 @@ export class MessageBuilder {
           coreMessages.push({
             role: "system",
             content: rawContent,
+            experimental_providerMetadata: {
+              anthropic: { cacheControl: { type: "ephemeral" } },
+            },
           });
         } else if (isRuntimeNotice(rawContent) && retainedNotices.has(index)) {
           coreMessages.push({

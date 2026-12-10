@@ -428,8 +428,6 @@ export class ContextBuilder {
       { id: "workspace-chain", content: workspaceChainNotice, maxTokens: 900 },
       { id: "pinned-knowledge", content: pinnedKnowledgeNotice, maxTokens: 700 },
       { id: "shared-memory", content: sharedMemoryNotice, maxTokens: 500 },
-      { id: "running-processes", content: processNotice, maxTokens: 300 },
-      { id: "remote-services", content: remoteServicesNotice, maxTokens: 400 },
       { id: "developer-hook", content: devHookNotice, maxTokens: 150 },
       { id: "selfdev-lessons", content: selfdevLessonsText, maxTokens: 400 },
     ], systemContextBudget);
@@ -517,6 +515,8 @@ export class ContextBuilder {
       { id: "classifier", content: `${stepNotice}${classifierPromptAddendum}`, maxTokens: 250 },
       { id: "scratchpad", content: scratchpadText ? `SCRATCHPAD:\n${scratchpadText}` : "", maxTokens: 300 },
       { id: "brain-artifact-resume", content: brainResumeNotice, maxTokens: 230 },
+      { id: "running-processes", content: processNotice, maxTokens: 300 },
+      { id: "remote-services", content: remoteServicesNotice, maxTokens: 400 },
     ], Math.max(0, dynamicContextBudget - 20));
     const dynamicContext = budgetedDynamicContext.text
       ? `
@@ -528,44 +528,15 @@ ${budgetedDynamicContext.text}
 
     const injectDynamicContext = (msgs: CoreMessage[]) => {
       if (!dynamicContext) return;
-      if (msgs.length > 0) {
-        // Find the actual last user message (skip any non-user or system context blocks)
-        let targetMsg: CoreMessage | undefined;
-        for (let i = msgs.length - 1; i >= 0; i--) {
-          if (msgs[i].role === "user") {
-            const raw = typeof msgs[i].content === "string" ? (msgs[i].content as string) : "";
-            if (!raw.startsWith("[RMemory Agent Memory Context]:")) {
-              targetMsg = msgs[i];
-              break;
-            }
-          }
-        }
-
-        if (targetMsg) {
-          if (typeof targetMsg.content === "string") {
-            targetMsg.content += dynamicContext;
-          } else if (Array.isArray(targetMsg.content)) {
-            const arr = targetMsg.content as any[];
-            const lastPart = arr[arr.length - 1];
-            if (lastPart && lastPart.type === "text") {
-              lastPart.text += dynamicContext;
-            } else {
-              arr.push({ type: "text", text: dynamicContext });
-            }
-          }
-        } else {
-          // Fallback: append dynamic context as a standard user message
-          msgs.push({
-            role: "user",
-            content: dynamicContext,
-          });
-        }
-      } else {
-        msgs.push({
-          role: "user",
-          content: dynamicContext,
-        });
-      }
+      // Append-only: never mutate an existing message. Mutating the last user
+      // message rewrites bytes inside the cached prefix and busts prefix-cache
+      // hits (DeepSeek/OpenAI/Google/Anthropic) on every step. A trailing user
+      // message keeps system+tools+history byte-identical; Anthropic merges
+      // consecutive user turns (groupIntoBlocks), so this is safe there too.
+      msgs.push({
+        role: "user",
+        content: dynamicContext,
+      });
     };
 
     messages = (agent as any).buildMessages(supportsNativeTools);
