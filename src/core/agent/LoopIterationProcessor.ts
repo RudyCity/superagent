@@ -19,6 +19,9 @@ import {
   isImageUnsupportedError,
   stripImagesFromCoreMessages,
   extractErrorStatusCode,
+  isInvalidToolArgumentsError,
+  extractInvalidToolCallInfo,
+  repairTruncatedToolCall,
 } from "./AgentUtils.js";
 import { cleanThinkingTags } from "./FastPath.js";
 import { readCachedPromptTokens, resolveCachedPromptTokens } from "./promptCacheUsage.js";
@@ -58,6 +61,45 @@ async function handleUnavailableTool(
     // P0-1: tool results are stored ONCE, on the role:"tool" message below.
     // Passing them here too duplicated every result in the transcript (and in
     // history.db) while MessageBuilder only ever reads the role:"tool" copy.
+    undefined,
+    reasoningContent
+  );
+  agent.conversation.addMessage({
+    role: "tool",
+    content: "",
+    toolResults: [mockToolResult],
+    timestamp: Date.now(),
+  });
+  await agent.saveHistory();
+  return true;
+}
+
+async function handleInvalidToolArguments(
+  err: unknown,
+  rawMsg: string,
+  activeTools: any[],
+  agent: Agent,
+  textContent: string,
+  reasoningContent?: string
+): Promise<boolean> {
+  if (!isInvalidToolArgumentsError(err) && !rawMsg.toLowerCase().includes("invalid arguments for tool")) return false;
+
+  let toolName = extractInvalidToolCallInfo(err).toolName;
+  if (!toolName) {
+    const match = rawMsg.match(/Invalid arguments for tool ([^:]+):/i);
+    toolName = match ? match[1].trim() : "unknown";
+  }
+  const toolCallId = "call_invalid_" + Math.random().toString(36).substring(2, 11);
+  const mockToolCall = { id: toolCallId, name: toolName, args: {} };
+  const mockToolResult = {
+    toolCallId,
+    name: toolName,
+    result: `Error: Invalid arguments for tool "${toolName}". The arguments were truncated or malformed and could not be parsed. Please re-issue the tool call with complete, valid JSON arguments. Available tools: ${activeTools.map((t: any) => t.name).join(", ")}.`,
+    isError: true,
+  };
+  agent.conversation.addAssistantMessage(
+    textContent || `Attempted to call tool "${toolName}" with invalid arguments`,
+    [mockToolCall],
     undefined,
     reasoningContent
   );
@@ -266,6 +308,7 @@ export class LoopIterationProcessor {
                 // SDK to a single step instead of relying on its default.
                 maxSteps: 1,
                 maxRetries: 0,
+                experimental_repairToolCall: repairTruncatedToolCall,
                 ...(isAnthropic && {
                   experimental_providerMetadata: {
                     anthropic: { cacheControl: { type: "ephemeral" } },
@@ -467,6 +510,9 @@ export class LoopIterationProcessor {
               if (await handleUnavailableTool(rawMsg, activeTools, agent, textContent, reasoningContent)) {
                 return { shouldBreak: false };
               }
+              if (await handleInvalidToolArguments(err, rawMsg, activeTools, agent, textContent, reasoningContent)) {
+                return { shouldBreak: false };
+              }
               const isRetryable = isRetryableError(err);
               const isPayloadTooLarge = statusCode === 413 || err.status === 413 || /payload too large/i.test(rawMsg) || /request entity too large/i.test(rawMsg);
               const isContextOverflow = isContextLengthExceeded(err);
@@ -596,6 +642,7 @@ export class LoopIterationProcessor {
                 maxSteps: 1,
                 abortSignal: signal,
                 maxRetries: 0,
+                experimental_repairToolCall: repairTruncatedToolCall,
                 ...(isAnthropic && {
                   experimental_providerMetadata: {
                     anthropic: { cacheControl: { type: "ephemeral" } },
@@ -670,6 +717,9 @@ export class LoopIterationProcessor {
                 rawMsg = `Cannot connect to API (${err.name || "ConnectionFailed"})`;
               }
               if (await handleUnavailableTool(rawMsg, activeTools, agent, textContent, reasoningContent)) {
+                return { shouldBreak: false };
+              }
+              if (await handleInvalidToolArguments(err, rawMsg, activeTools, agent, textContent, reasoningContent)) {
                 return { shouldBreak: false };
               }
               const isRetryable = isRetryableError(err) || rawMsg.toLowerCase().includes("empty response");

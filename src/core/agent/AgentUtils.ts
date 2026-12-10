@@ -1,4 +1,4 @@
-import { generateText } from "ai";
+import { generateText, InvalidToolArgumentsError, type ToolCallRepairFunction } from "ai";
 import fs from "fs";
 import { rateLimiter } from "../rateLimiter.js";
 import { getModelInstanceForTier, getModelConnectionDetailsForTier, getConfig } from "../config.js";
@@ -335,6 +335,97 @@ export function extractRetryAfterMs(err: unknown): number | undefined {
   return undefined;
 }
 
+/**
+ * True when `err` is (or wraps) the AI SDK's InvalidToolArgumentsError —
+ * i.e. the model emitted a tool call whose arguments failed JSON/schema
+ * parsing (typically truncated mid-stream, e.g. `{"action":"add_bulk"`).
+ */
+export function isInvalidToolArgumentsError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  if (InvalidToolArgumentsError.isInstance(err as any)) return true;
+  const e = err as any;
+  if (e.name === "AI_InvalidToolArgumentsError") return true;
+  if (typeof e.message === "string" && e.message.includes("Invalid arguments for tool")) return true;
+  if (e.lastError) return isInvalidToolArgumentsError(e.lastError);
+  if (Array.isArray(e.errors) && e.errors.length > 0) return e.errors.some(isInvalidToolArgumentsError);
+  return false;
+}
+
+/** Extracts toolName/toolArgs from an InvalidToolArgumentsError (possibly wrapped). */
+export function extractInvalidToolCallInfo(err: unknown): { toolName?: string; toolArgs?: string } {
+  if (!err || typeof err !== "object") return {};
+  const e = err as any;
+  if (typeof e.toolName === "string" || typeof e.toolArgs === "string") {
+    return { toolName: e.toolName, toolArgs: e.toolArgs };
+  }
+  if (e.lastError) return extractInvalidToolCallInfo(e.lastError);
+  if (Array.isArray(e.errors)) {
+    for (const sub of e.errors) {
+      const info = extractInvalidToolCallInfo(sub);
+      if (info.toolName || info.toolArgs) return info;
+    }
+  }
+  return {};
+}
+
+/**
+ * Repairs tool-call argument JSON truncated at a token boundary by closing
+ * any open objects/arrays (e.g. `{"action":"add_bulk"` -> `{"action":"add_bulk"}`).
+ * Returns null when the text was cut mid-string (partial values must not be
+ * executed), is already valid JSON, or still does not parse after closing —
+ * in those cases the caller should surface the error back to the model.
+ */
+export function repairTruncatedToolArgs(args: string): string | null {
+  if (typeof args !== "string") return null;
+  const text = args.trim();
+  if (!text.startsWith("{")) return null;
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (const ch of text) {
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[") stack.push(ch);
+    else if (ch === "}" || ch === "]") {
+      const open = stack.pop();
+      if ((ch === "}" && open !== "{") || (ch === "]" && open !== "[")) return null;
+    }
+  }
+  if (inString) return null;
+  let repaired = text;
+  while (stack.length > 0) repaired += stack.pop() === "{" ? "}" : "]";
+  if (repaired === text) return null;
+  try {
+    JSON.parse(repaired);
+  } catch {
+    return null;
+  }
+  return repaired;
+}
+
+/**
+ * AI SDK `experimental_repairToolCall` hook: salvages tool calls whose
+ * arguments were truncated at a token boundary. Returns null (SDK rethrows
+ * the original error) for mid-string truncation, schema-only failures, and
+ * unavailable-tool errors.
+ */
+export const repairTruncatedToolCall: ToolCallRepairFunction<any> = async ({ toolCall, error }) => {
+  try {
+    const errName = (error as any)?.name;
+    if (errName === "AI_NoSuchToolError") return null;
+    const repaired = repairTruncatedToolArgs(toolCall.args);
+    if (!repaired) return null;
+    return { ...toolCall, args: repaired };
+  } catch {
+    return null;
+  }
+};
+
 export function isRetryableError(err: unknown): boolean {
   if (!err) return false;
 
@@ -404,7 +495,8 @@ export function isRetryableError(err: unknown): boolean {
     msg.includes("invalid model") ||
     msg.includes("model not found") ||
     msg.includes("tried to call unavailable tool") ||
-    msg.includes("tried to call tool that is not available")
+    msg.includes("tried to call tool that is not available") ||
+    msg.includes("invalid arguments for tool")
   ) {
     return false;
   }
