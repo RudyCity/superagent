@@ -186,9 +186,7 @@ export class Agent {
   /** Minimum interval between auto-checkpoints in ms */
   private static readonly AUTO_CHECKPOINT_COOLDOWN_MS = 10_000;
   /** Cached active tools to avoid repeated dynamic imports */
-  private _activeToolsCache: { tools: Tool[]; cachedAt: number; registryVersion: number } | null = null;
-  /** TTL for active tools cache */
-  private static readonly ACTIVE_TOOLS_CACHE_TTL = 5_000;
+  private _activeToolsCache: { tools: Tool[]; cachedAt: number; registryVersion: number; turnKey: string } | null = null;
   /** Per-agent progressive schema exposure; execution authorization remains in getActiveTools(). */
   private readonly toolDiscoveryState = new ToolDiscoveryState();
   private skillContentCache: Map<string, string> = new Map();
@@ -439,9 +437,24 @@ export class Agent {
   private currentHistoryFilePath: string | null = null;
   private contextManagerInitFailed = false;
 
+  /** Identity of the current user turn, for turn-scoped catalog caching. */
+  private currentTurnKey(): string {
+    const msgs = this.conversation.getMessages();
+    for (let idx = msgs.length - 1; idx >= 0; idx--) {
+      if (msgs[idx].role === "user") {
+        return `${this.sessionId || ""}|${msgs[idx].timestamp || 0}`;
+      }
+    }
+    return `${this.sessionId || ""}|none`;
+  }
+
   public async getActiveTools(): Promise<Tool[]> {
-    // A dynamic-hook refresh invalidates active catalogs immediately, regardless of TTL.
-    const now = Date.now();
+    // A dynamic-hook refresh invalidates active catalogs immediately.
+    // Otherwise the authorized catalog is cached for the whole user turn:
+    // eligibility inputs (settings toggles, workspace-chain activation) are
+    // re-evaluated on the next turn, while the previous 5s TTL expired
+    // between almost every pair of loop iterations (one model call alone
+    // takes longer), forcing a full catalog rebuild per iteration.
     const registryVersion = getToolRegistryVersion();
     if (this._activeToolsCache && this._activeToolsCache.registryVersion !== registryVersion) {
       // Dynamic hooks may replace a tool without changing its name. Discovery is
@@ -449,9 +462,10 @@ export class Agent {
       // current authorized tool definition below.
       this.toolDiscoveryState.reset();
     }
+    const turnKey = this.currentTurnKey();
     if (this._activeToolsCache
       && this._activeToolsCache.registryVersion === registryVersion
-      && (now - this._activeToolsCache.cachedAt) < Agent.ACTIVE_TOOLS_CACHE_TTL) {
+      && this._activeToolsCache.turnKey === turnKey) {
       return [...this._activeToolsCache.tools];
     }
 
@@ -514,7 +528,7 @@ export class Agent {
     }
 
     // Cache the complete authorized tool catalog, including agent-scoped discovery wrappers.
-    this._activeToolsCache = { tools: [...tools], cachedAt: Date.now(), registryVersion };
+    this._activeToolsCache = { tools: [...tools], cachedAt: Date.now(), registryVersion, turnKey };
     return tools;
   }
 
@@ -918,7 +932,7 @@ export class Agent {
         this.goalMaxIterations = DEFAULT_GOAL_MAX_ITERATIONS;
       }
       let finalSummary = "Agent has finished executing. Check the output above for GOAL_COMPLETE or GOAL_PARTIAL status.";
-      if (!process.env.VITEST && !signal?.aborted && goalStatus !== "aborted" && goalStatus !== "error") {
+      if (!process.env.VITEST && getSettings().enablePostTurnSummary === true && !signal?.aborted && goalStatus !== "aborted" && goalStatus !== "error") {
         try {
           const messages = this.conversation.getMessages();
           if (messages.length > 0) {

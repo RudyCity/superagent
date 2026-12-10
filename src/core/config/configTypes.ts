@@ -88,6 +88,12 @@ export interface SystemSettings {
   /** Log level for prompt logging: off | metadata (no messages) | full (all content) */
   promptLogLevel?: "off" | "metadata" | "full";
   /**
+   * Generate the detached post-turn execution-summary LLM call for the log
+   * (default: false — it costs one extra model call per tool-using turn and
+   * only writes to the log file).
+   */
+  enablePostTurnSummary?: boolean;
+  /**
    * Legacy single-agent suppression flag. Retiring the multi-agent mode made
    * this setting meaningless: single-agent is now the only execution mode.
    * It is still declared so existing `~/.superagent-r/model-config.json`

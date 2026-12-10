@@ -790,6 +790,8 @@ export function getSettings(): SystemSettings {
     teamLeaseMs: s.teamLeaseMs ?? 600000,
     teamMaxMembers: s.teamMaxMembers ?? 6,
     enableAdvisor: s.enableAdvisor ?? true,
+    promptLogLevel: s.promptLogLevel,
+    enablePostTurnSummary: s.enablePostTurnSummary ?? false,
     advisorWarningThreshold: s.advisorWarningThreshold ?? 3,
     advisorPauseThreshold: s.advisorPauseThreshold ?? 5,
     advisorErrorThreshold: s.advisorErrorThreshold ?? 5,
