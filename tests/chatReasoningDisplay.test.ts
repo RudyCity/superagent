@@ -56,7 +56,7 @@ describe("chat-thinking", () => {
       expect(result[0].isThinking).toBe(true);
     });
 
-    it("should render expanded box with borders when isExpanded is true", () => {
+    it("should render a borderless expanded block when isExpanded is true", () => {
       const result = wrapThinkingToLines({
         reasoning: "Analyzing architecture\nChecking components",
         isExpanded: true,
@@ -65,14 +65,14 @@ describe("chat-thinking", () => {
         hideTimeline: false,
       });
 
-      // Expect toggle header, top box border, body lines, bottom box border, spacer
-      expect(result.length).toBeGreaterThan(4);
+      // Header row plus one body row per reasoning line; no box borders or spacer.
+      expect(result.length).toBe(3);
       expect(result[0].isCollapsible).toBe(true);
       expect(result[0].isThinking).toBe(true);
       expect(result.some((r) => r.isThinking)).toBe(true);
     });
 
-    it("should render streaming indicator when isStreaming is true", () => {
+    it("should render header and body only when isStreaming is true", () => {
       const result = wrapThinkingToLines({
         reasoning: "Thinking on the fly",
         isExpanded: true,
@@ -82,7 +82,7 @@ describe("chat-thinking", () => {
         isStreaming: true,
       });
 
-      expect(result.length).toBeGreaterThan(3);
+      expect(result.length).toBe(2);
       expect(result[0].isCollapsible).toBe(false); // not collapsible while actively streaming
       expect(result[0].isThinking).toBe(true);
     });
@@ -132,7 +132,7 @@ describe("collapsed thinking preview", () => {
     expect(row.length).toBeLessThanOrEqual(60);
   });
 
-  it("keeps the expanded view unchanged", () => {
+  it("renders the expanded view without box borders", () => {
     const result = wrapThinkingToLines({
       reasoning: "Step 1\nStep 2",
       isExpanded: true,
@@ -142,9 +142,26 @@ describe("collapsed thinking preview", () => {
     });
 
     const text = result.map((line) => collectText(line.node)).join("\n");
-    expect(text).toContain("REASONING PROCESS");
+    expect(text).not.toContain("REASONING PROCESS");
+    expect(text).not.toContain("END REASONING");
+    expect(text).not.toContain("🧠");
     expect(text).toContain("Step 1");
-    expect(text).toContain("END REASONING");
+    expect(text).toContain("Step 2");
+  });
+
+  it("aligns expanded body lines under the header text", () => {
+    const result = wrapThinkingToLines({
+      reasoning: "Analyzing architecture\nChecking components",
+      isExpanded: true,
+      lineIndex: 7,
+      chatWidth: 100,
+      hideTimeline: false,
+    });
+
+    const header = collectText(result[0].node);
+    const body = collectText(result[1].node);
+    expect(body.indexOf("Analyzing architecture")).toBe(header.indexOf("Analyzing architecture"));
+    expect(body).not.toContain("│ Analyzing");
   });
 });
 

@@ -1,3 +1,10 @@
+## [1.29.9] - 2026-12-10
+### Reasoning block redesign: borderless expanded view (`chat-thinking.tsx`)
+- **Box frame removed**: the expanded/streaming reasoning view no longer renders the `┌─── [ 🧠 REASONING PROCESS ]` / `└─── [ END REASONING ]` border rows or the trailing spacer row; the `[R]` header (first-paragraph preview + phase suffix) is now the only chrome.
+- **Body alignment**: body lines indent by the `[R] ` mark width so reasoning text aligns under the header preview, replacing the second inner `│` rail (the timeline margin remains the single rail).
+- **Duplicate loading word removed**: the in-box `ThinkingWord` row (`THINKING:.`) is gone — the header's `(streaming...)` suffix already states the phase, and the extra animated row only duplicated it.
+- **Tests**: `tests/chatReasoningDisplay.test.ts` updated to the borderless contract (exact header+body row counts, no border/brain glyph, body-to-header alignment); 25/25 pass, `bun run build` clean.
+
 ## [1.29.8] - 2026-12-10
 ### Compaction audit round 2: budget-aware strategies, XML parity, estimator/cap rationalization
 - **RMemory + recovery budgets (`RMemoryStrategy.ts`, `ContextManager.ts`)**: the RMemory keep-window now honors tokenBudget (raw-aware via stripped tokens, recall charged against the keep limit) instead of verbatim-20 regardless of budget; emergency `recover()` pruning is budget-aware (60% of threshold) instead of unbounded keep-20.

@@ -1,6 +1,5 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { ThinkingWord } from "./common/LoadingIndicators.js";
 import { wrapTextForDisplay } from "../utils/responseScroll.js";
 import { displayWidth, resolveCarriageReturns, truncateForRow } from "../utils/text.js";
 import type { WrappedChatLine } from "./chat-area.js";
@@ -65,8 +64,10 @@ export interface WrapThinkingOptions {
 }
 
 /**
- * Wraps reasoning / thinking process into cyberpunk styled WrappedChatLine objects
- * with support for collapsed and expanded views.
+ * Wraps reasoning / thinking process into WrappedChatLine objects with
+ * support for collapsed and expanded views. The expanded view is a flat,
+ * borderless block: one `[R]` header row, then body lines indented to align
+ * under the header text (the timeline margin is the only rail).
  */
 export function wrapThinkingToLines({
   reasoning,
@@ -120,7 +121,9 @@ export function wrapThinkingToLines({
 
   // Expanded or actively streaming view. The row leads with the first paragraph
   // of the reasoning instead of a generic title, mirroring the `[R]` mark the
-  // loading row uses before any reasoning text exists.
+  // loading row uses before any reasoning text exists. No box borders or
+  // trailing loading word: the header suffix already states the phase, and
+  // the body below repeats nothing the header did not introduce.
   const toggleSuffix = isStreaming ? " (streaming...)" : " [click or Ctrl+O to collapse]";
   const toggleBudget = Math.max(12, chatWidth - displayWidth(marginSpaces) - 4 - displayWidth(toggleSuffix) - 1);
   const togglePreview = truncateForRow(firstThinkingParagraph(cleanReasoning), toggleBudget);
@@ -142,57 +145,22 @@ export function wrapThinkingToLines({
     length: displayWidth(marginSpaces + toggleLabel),
   });
 
-  // Top border of thinking box
-  const topBoxNode = (
-    <Box flexDirection="row">
-      <Text color="gray" dimColor>{marginSpaces}</Text>
-      <Text color="gray" dimColor>┌─── [ 🧠 REASONING PROCESS ]</Text>
-    </Box>
-  );
-  result.push({ node: topBoxNode, lineIndex, type: "thinking", isThinking: true });
-
-  // Body lines
-  const innerWidth = Math.max(10, chatWidth - marginSpaces.length - 4);
+  // Body lines: indented by the width of the "[R] " mark so the text aligns
+  // under the header preview, with no second rail inside the timeline margin.
+  const bodyIndent = `${marginSpaces}    `;
+  const innerWidth = Math.max(10, chatWidth - displayWidth(bodyIndent));
   for (const rLine of rLines) {
     const subLines = wrapTextForDisplay(rLine, innerWidth);
     for (const subLine of subLines) {
       const lineNode = (
         <Box flexDirection="row">
-          <Text color="gray" dimColor>{marginSpaces}│ </Text>
+          <Text color="gray" dimColor>{bodyIndent}</Text>
           <Text color="gray" dimColor italic>{subLine || " "}</Text>
         </Box>
       );
       result.push({ node: lineNode, lineIndex, type: "thinking", isThinking: true });
     }
   }
-
-  // If currently streaming thinking, append a loading indicator inside the box
-  if (isStreaming) {
-    const streamingNode = (
-      <Box flexDirection="row">
-        <Text color="gray" dimColor>{marginSpaces}│ </Text>
-        <ThinkingWord brightColor="yellow" />
-      </Box>
-    );
-    result.push({ node: streamingNode, lineIndex, type: "thinking", isThinking: true });
-  }
-
-  // Bottom border of thinking box
-  const bottomBoxNode = (
-    <Box flexDirection="row">
-      <Text color="gray" dimColor>{marginSpaces}</Text>
-      <Text color="gray" dimColor>└─── [ END REASONING ]</Text>
-    </Box>
-  );
-  result.push({ node: bottomBoxNode, lineIndex, type: "thinking", isThinking: true });
-
-  // Spacer line
-  const spacerNode = (
-    <Box flexDirection="row">
-      <Text color="gray" dimColor>{marginSpaces}</Text>
-    </Box>
-  );
-  result.push({ node: spacerNode, lineIndex, type: "thinking", isThinking: true });
 
   return result;
 }
