@@ -17,6 +17,7 @@ import {
   generateRecoverySuggestion,
   detectCycle,
   extractCycleTargetDetails,
+  isReadOnlyResearchTool,
 } from "./advisorHelpers.js";
 
 export type { HistoryEntry, ReadTarget };
@@ -493,55 +494,81 @@ export class RealtimeAdvisor {
 
       const cycle = detectCycle(state.callHistory, warningThreshold, pauseThreshold);
       if (cycle && state.consecutiveSameCallCount < cycle.occurrences) {
-        state.cycleWarningHits++;
         const toolNamesList = cycle.toolNames;
-        const toolNames = toolNamesList.join(", ");
-        const suggestion = generateCycleSuggestion(toolNamesList, cycle.targetDetails);
-
-        if (cycle.isPause) {
-          const message = `Advisor detected an alternating loop repeating the same tool actions (${toolNames}) ${cycle.occurrences} times. Pausing execution. Suggestion: ${suggestion}`;
-          const autoCorrectionHint = this.getAutoCorrectionSkillHint({ action: "pause_execution" }, toolNamesList, cycle.targetDetails);
-
-          if (this.enableLogging) {
+        // Progress-aware classification: a cycle made up solely of read-only
+        // research tools (read/grep/glob/list_dir/...) is re-inspection, not
+        // stagnation — the agent is cross-checking findings, and identical
+        // results are expected when re-opening the same targets. Record
+        // telemetry only: no model-facing warning, no health penalty, no
+        // pause. LoopProgressGuard remains the hard stop for true loops.
+        const isResearchCycle =
+          toolNamesList.length > 0 &&
+          toolNamesList.every(isReadOnlyResearchTool) &&
+          !state.callHistory.some(
+            entry => entry.isMutating && entry.toolNames.some(name => toolNamesList.includes(name))
+          );
+        if (isResearchCycle) {
+          state.cycleWarningHits = 0;
+          if (this.enableLogging && cycle.occurrences === warningThreshold) {
             logAdvisorEvent({
               agentId,
-              action: "pause_execution",
-              reason: "alternating_loop_pause",
+              action: "telemetry",
+              reason: "alternating_research_telemetry",
               toolNames: toolNamesList,
               consecutiveCount: cycle.occurrences,
-              message,
-              suggestion,
+              message: `Advisor telemetry: read-only research cycle (${toolNamesList.join(", ")}) repeated ${cycle.occurrences} times with identical results (soft signal, no enforcement).`,
             });
           }
-          return {
-            action: "pause_execution",
-            message,
-            suggestion,
-            healthScore: this.getHealthScore(agentId),
-            autoCorrectionHint,
-          };
         } else {
-          const message = `ADVISOR WARNING: You are cycling between repeated tool actions (${toolNames}) across recent steps. Suggestion: ${suggestion}`;
-          const autoCorrectionHint = this.getAutoCorrectionSkillHint({ action: "warn_agent" }, toolNamesList, cycle.targetDetails);
+          state.cycleWarningHits++;
+          const toolNames = toolNamesList.join(", ");
+          const suggestion = generateCycleSuggestion(toolNamesList, cycle.targetDetails);
 
-          if (this.enableLogging) {
-            logAdvisorEvent({
-              agentId,
-              action: "warn_agent",
-              reason: "alternating_loop_warning",
-              toolNames: toolNamesList,
-              consecutiveCount: cycle.occurrences,
+          if (cycle.isPause) {
+            const message = `Advisor detected an alternating loop repeating the same tool actions (${toolNames}) ${cycle.occurrences} times. Pausing execution. Suggestion: ${suggestion}`;
+            const autoCorrectionHint = this.getAutoCorrectionSkillHint({ action: "pause_execution" }, toolNamesList, cycle.targetDetails);
+
+            if (this.enableLogging) {
+              logAdvisorEvent({
+                agentId,
+                action: "pause_execution",
+                reason: "alternating_loop_pause",
+                toolNames: toolNamesList,
+                consecutiveCount: cycle.occurrences,
+                message,
+                suggestion,
+              });
+            }
+            return {
+              action: "pause_execution",
               message,
               suggestion,
-            });
+              healthScore: this.getHealthScore(agentId),
+              autoCorrectionHint,
+            };
+          } else {
+            const message = `ADVISOR WARNING: You are cycling between repeated tool actions (${toolNames}) across recent steps. Suggestion: ${suggestion}`;
+            const autoCorrectionHint = this.getAutoCorrectionSkillHint({ action: "warn_agent" }, toolNamesList, cycle.targetDetails);
+
+            if (this.enableLogging) {
+              logAdvisorEvent({
+                agentId,
+                action: "warn_agent",
+                reason: "alternating_loop_warning",
+                toolNames: toolNamesList,
+                consecutiveCount: cycle.occurrences,
+                message,
+                suggestion,
+              });
+            }
+            return {
+              action: "warn_agent",
+              message,
+              suggestion,
+              healthScore: this.getHealthScore(agentId),
+              autoCorrectionHint,
+            };
           }
-          return {
-            action: "warn_agent",
-            message,
-            suggestion,
-            healthScore: this.getHealthScore(agentId),
-            autoCorrectionHint,
-          };
         }
       } else {
         state.cycleWarningHits = 0;

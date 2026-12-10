@@ -14,7 +14,8 @@ export type AdvisorReason =
   | "repeated_read_warning"
   | "repeated_read_loop"
   | "alternating_loop_warning"
-  | "alternating_loop_pause";
+  | "alternating_loop_pause"
+  | "alternating_research_telemetry";
 
 export interface AdvisorEvent {
   timestamp: string;

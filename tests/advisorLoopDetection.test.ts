@@ -187,7 +187,7 @@ describe("RealtimeAdvisor - Loop Detection & Read Telemetry", () => {
     expect(afterEdit2.action).toBe("pass");
   });
 
-  it("detects alternating cycling loops across a sliding window", () => {
+  it("treats read-only research cycles as telemetry, not warnings", () => {
     const callA: ToolCall[] = [{ id: "a", name: "list_dir", args: { path: "src" } }];
     const resA: ToolResult[] = [{ toolCallId: "a", name: "list_dir", result: "files" }];
 
@@ -199,10 +199,29 @@ describe("RealtimeAdvisor - Loop Detection & Read Telemetry", () => {
     advisor.evaluateStep(callA, resA);
     advisor.evaluateStep(callB, resB);
 
+    // Identical read-only research calls alternating is re-inspection, not
+    // stagnation: no model-facing warning and no health penalty. The hard
+    // stop for true loops lives in LoopProgressGuard.
     const resA3 = advisor.evaluateStep(callA, resA);
-    expect(resA3.action).toBe("warn_agent");
-    expect(resA3.message).toContain("cycling between repeated tool actions");
-    expect(resA3.healthScore).toBeLessThan(100);
+    expect(resA3.action).toBe("pass");
+    expect(resA3.healthScore).toBe(100);
+  });
+
+  it("still warns on alternating cycles involving mutating tools", () => {
+    const writeCall: ToolCall[] = [{ id: "w", name: "write_to_file", args: { filePath: "src/x.ts", content: "a" } }];
+    const writeRes: ToolResult[] = [{ toolCallId: "w", name: "write_to_file", result: "ok" }];
+
+    const readCall: ToolCall[] = [{ id: "r", name: "read", args: { filePath: "src/x.ts" } }];
+    const readRes: ToolResult[] = [{ toolCallId: "r", name: "read", result: "content" }];
+
+    advisor.evaluateStep(writeCall, writeRes);
+    advisor.evaluateStep(readCall, readRes);
+    advisor.evaluateStep(writeCall, writeRes);
+    advisor.evaluateStep(readCall, readRes);
+
+    const res = advisor.evaluateStep(writeCall, writeRes);
+    expect(res.action).toBe("warn_agent");
+    expect(res.message).toContain("cycling between repeated tool actions");
   });
 
   it("does not falsely trigger cycling warning during sequential Chrome page audits", () => {

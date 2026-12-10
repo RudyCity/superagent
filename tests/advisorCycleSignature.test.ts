@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { RealtimeAdvisor } from "../src/core/advisor.js";
-import { computeResultSignature, detectCycle, buildCallKey } from "../src/core/advisorHelpers.js";
+import { computeResultSignature, detectCycle, buildCallKey, extractCycleTargetDetails } from "../src/core/advisorHelpers.js";
 import type { ToolCall, ToolResult } from "../src/core/conversation.js";
 
 /**
@@ -95,5 +95,12 @@ describe("advisor cycle signature on recorded Chrome payloads", () => {
     const hashSignature = (value: string) =>
       computeResultSignature([asResult(SNAPSHOT, value, "h")]);
     expect(detectCycle(history(hashSignature), 3, 5)).toBeNull();
+  });
+
+  it("extracts the first filePaths element instead of '[' for batch reads", () => {
+    const key = buildCallKey([
+      { id: "x", name: "read", args: { filePaths: ["src/core/advisor.ts", "src/core/advisorHelpers.ts"] } },
+    ]);
+    expect(extractCycleTargetDetails([key])).toBe("file 'advisor.ts'");
   });
 });

@@ -41,6 +41,31 @@ export const READ_TOOLS = new Set([
 ]);
 
 /**
+ * Read-only research/discovery tools. An alternating cycle made up solely of
+ * these tools is re-inspection (read -> grep -> read), not stagnation: the
+ * advisor records telemetry only and never warns/pauses or lowers health for
+ * it. LoopProgressGuard remains the hard stop for true period-2 loops.
+ */
+export const READ_ONLY_RESEARCH_TOOLS = new Set([
+  ...READ_TOOLS,
+  "grep",
+  "grep_search",
+  "ripgrep_search",
+  "glob",
+  "list_dir",
+  "list_directory",
+  "read_document",
+  "get_skills",
+  "list_tools",
+  "describe_tool",
+]);
+
+export function isReadOnlyResearchTool(name: string): boolean {
+  const normalized = name.toLowerCase().replace(/^default_api:/, "");
+  return READ_ONLY_RESEARCH_TOOLS.has(normalized);
+}
+
+/**
  * Tools that run shell commands. A command that failed twice within the pattern
  * TTL is usually an expected failure the agent is fixing (a red test), not a
  * misuse of the tool signature, so pattern memory must not pre-warn on them.
@@ -371,6 +396,12 @@ export function extractCycleTargetDetails(callKeys: string[]): string | undefine
     const urlMatch = ck.match(/\\*"?url\\*"?\s*:\s*\\*"?([^"\\{}]+)\\*"?/i);
     if (urlMatch) {
       return `url '${urlMatch[1].trim()}'`;
+    }
+    // Check for filePaths array (batch read): report the first element, not '['
+    const filePathsMatch = ck.match(/\\*"?filePaths\\*"?\s*:\s*\[\s*\\*"?([^"\\{}[\]]+)/i);
+    if (filePathsMatch) {
+      const parts = filePathsMatch[1].trim().replace(/\\/g, "/").split("/");
+      return `file '${parts[parts.length - 1]}'`;
     }
     // Check for filePath, TargetFile, path, or filePaths
     const fileMatch = ck.match(/\\*"?(?:filePath|TargetFile|path|filePaths)\\*"?\s*:\s*\\*"?([^"\\{}]+)\\*"?/i);
