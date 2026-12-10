@@ -161,8 +161,10 @@ export async function searchHistory(
   query: string,
   isMulti = false,
   crossSession = false,
-  onDebug?: (msg: string) => void
+  onDebug?: (msg: string) => void,
+  workspaceDir?: string
 ): Promise<string> {
+  const effectiveWorkspaceDir = workspaceDir || process.cwd();
   if (onDebug) {
     onDebug(`[DEBUG] Starting history search for query: "${query}" (isMulti: ${isMulti}, crossSession: ${crossSession})`);
   }
@@ -176,7 +178,7 @@ export async function searchHistory(
       const { getRMemoryClient, getRMemoryProjectId, getRMemorySessionKey } = await import("./rmemoryUtil.js");
       const client = getRMemoryClient(3000);
       // crossSession broadens sessions within the workspace, not project authorization.
-      const res = await client.searchConversation({ query, limit: 30, projectId: getRMemoryProjectId(process.cwd()) });
+      const res = await client.searchConversation({ query, limit: 30, projectId: getRMemoryProjectId(effectiveWorkspaceDir) });
       const messages = res.messages || [];
       if (messages.length > 0) {
         const grouped = new Map<string, typeof messages>();
@@ -189,7 +191,7 @@ export async function searchHistory(
           }
         }
 
-        const sessions = listHistorySessions(isMulti, crossSession);
+        const sessions = listHistorySessions(isMulti, crossSession, effectiveWorkspaceDir);
         const sessionMap = new Map(sessions.flatMap(s => [
           [s.id, s], [getRMemorySessionKey(s.filePath), s],
         ] as const));
@@ -269,7 +271,7 @@ export async function searchHistory(
         if (lines.length > 3) {
           const finalResult = lines.join("\n").trim();
           const config = getConfig();
-          const cacheKey = `${query}:${isMulti}:${crossSession}:${config.model || ""}:${config.provider || ""}`;
+          const cacheKey = `${query}:${isMulti}:${crossSession}:${effectiveWorkspaceDir}:${config.model || ""}:${config.provider || ""}`;
           semanticSearchCache.set(cacheKey, { sig: "rmemory", result: finalResult });
           return finalResult;
         }
@@ -281,7 +283,7 @@ export async function searchHistory(
     }
   }
 
-  const sessions = listHistorySessions(isMulti, crossSession);
+  const sessions = listHistorySessions(isMulti, crossSession, effectiveWorkspaceDir);
   if (onDebug) {
     onDebug(`[DEBUG] Found ${sessions.length} total history sessions.`);
   }
@@ -297,7 +299,7 @@ export async function searchHistory(
   const sig = sessions
     .map((s) => `${s.filePath}:${s.lastModified.getTime()}`)
     .join("|");
-  const cacheKey = `${query}:${isMulti}:${crossSession}:${config.model || ""}:${config.provider || ""}`;
+  const cacheKey = `${query}:${isMulti}:${crossSession}:${effectiveWorkspaceDir}:${config.model || ""}:${config.provider || ""}`;
   const cachedEntry = semanticSearchCache.get(cacheKey);
   if (cachedEntry && cachedEntry.sig === sig) {
     if (onDebug) {

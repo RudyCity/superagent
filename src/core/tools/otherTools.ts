@@ -485,7 +485,7 @@ export const searchHistoryTool: Tool = {
           });
         }
       };
-      const result = await searchHistory(query, isMulti, crossSession, onDebug);
+      const result = await searchHistory(query, isMulti, crossSession, onDebug, cwd);
       if (debug && debugLogs.length > 0) {
         return `[DEBUG LOGS]\n${debugLogs.join("\n")}\n\n${result}`;
       }
@@ -608,7 +608,7 @@ export const searchPinnedKnowledgeTool: Tool = {
     try {
       const { searchKnowledge } = await import("../pinnedKnowledge.js");
       const results = await searchKnowledge(query, {
-        workingDirectory: args.working_directory as string | undefined,
+        workingDirectory: (args.working_directory as string | undefined) || cwd,
         tag: args.tag as string | undefined,
         limit: (args.limit as number) || 20,
       });

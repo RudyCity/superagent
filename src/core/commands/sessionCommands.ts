@@ -134,7 +134,7 @@ export const searchHistoryCommand: SlashCommand = {
 
     ctx.setIsProcessing?.(true);
     try {
-      const result = await searchHistory(query, false, hasAllFlag, onDebug);
+      const result = await searchHistory(query, false, hasAllFlag, onDebug, process.cwd());
       ctx.addLine({
         type: "system",
         content: result,
@@ -600,7 +600,7 @@ export const sessionSlashCommand: SlashCommand = {
         return;
       }
       const { inspectSession } = await import("../tools/sessionTools.js");
-      const result = await inspectSession(sessionId, { includeMessages: true, messageLimit: 8 });
+      const result = await inspectSession(sessionId, { includeMessages: true, messageLimit: 8, cwd: process.cwd() });
       ctx.addLine({ type: "system", content: result.formattedReport, timestamp: now });
       return;
     }
@@ -647,7 +647,7 @@ export const peerCommand: SlashCommand = {
       content: `Inspecting peer session "${sessionId}"...`,
       timestamp: now,
     });
-    const result = await inspectSession(sessionId, { includeMessages: true, messageLimit: 8 });
+    const result = await inspectSession(sessionId, { includeMessages: true, messageLimit: 8, cwd: process.cwd() });
     ctx.addLine({
       type: "system",
       content: result.formattedReport,

@@ -35,7 +35,7 @@ describe("getCurrentWorkspaceIdentifier & normalizeAndCheckSubpath tests", () =>
       expect(id).toBe("ssh://testuser@remote-host:2222/var/www/app");
     });
 
-    it("should return chain target in workspace chain mode", () => {
+    it("should NOT return chain target implicitly in workspace chain mode", () => {
       vi.spyOn(workspaceChainManager, "getActiveChain").mockReturnValue({
         id: "project-chain-xyz",
         name: "My project chain",
@@ -45,8 +45,10 @@ describe("getCurrentWorkspaceIdentifier & normalizeAndCheckSubpath tests", () =>
         updatedAt: Date.now()
       });
 
+      // Without an explicit workingDir, scope must be the process cwd,
+      // never the active chain (which would leak sibling-node sessions).
       const id = getCurrentWorkspaceIdentifier();
-      expect(id).toBe("chain:project-chain-xyz");
+      expect(id).toBe(path.resolve(process.cwd()));
     });
   });
 
@@ -57,7 +59,8 @@ describe("getCurrentWorkspaceIdentifier & normalizeAndCheckSubpath tests", () =>
       const other = path.resolve("/tmp/baz");
 
       expect(normalizeAndCheckSubpath(sub, main)).toBe(true);
-      expect(normalizeAndCheckSubpath(main, sub)).toBe(true);
+      // One-directional: a parent workspace must NOT match a child session path.
+      expect(normalizeAndCheckSubpath(main, sub)).toBe(false);
       expect(normalizeAndCheckSubpath(other, main)).toBe(false);
     });
 
@@ -74,7 +77,8 @@ describe("getCurrentWorkspaceIdentifier & normalizeAndCheckSubpath tests", () =>
       const sDiffUser = "ssh://otheruser@host:22/remote/path";
 
       expect(normalizeAndCheckSubpath(s1Sub, s1)).toBe(true);
-      expect(normalizeAndCheckSubpath(s1, s1Sub)).toBe(true);
+      // One-directional: parent SSH target must NOT match child session path.
+      expect(normalizeAndCheckSubpath(s1, s1Sub)).toBe(false);
       expect(normalizeAndCheckSubpath(s2, s1)).toBe(false);
       expect(normalizeAndCheckSubpath(sDiffUser, s1)).toBe(false);
     });

@@ -129,9 +129,14 @@ describe("Session Inspection and Peer Terminal Collaboration", () => {
       expect(res.found).toBe(true);
       expect(res.sessionId).toBe(testSessionId);
 
-      const res2 = await inspectSession("cek sesi");
+      const res2 = await inspectSession("cek sesi", { cwd: testHistoryDir });
       expect(res2.found).toBe(true);
       expect(res2.sessionId).toBe(testSessionId);
+    });
+
+    it("should scope 'recent' lookup to cwd when provided", async () => {
+      const res = await inspectSession("cek sesi", { cwd: path.join(getRootConfigDir(), "history", "single", "nonexistent-scope") });
+      expect(res.found).toBe(false);
     });
 
     it("should classify session inspection queries into research category with inspect_session tool", () => {

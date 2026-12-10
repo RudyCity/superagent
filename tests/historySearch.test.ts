@@ -468,7 +468,7 @@ describe("historySearch", () => {
       });
 
       // Single-agent is the only mode, so history is always queried unfiltered.
-      expect(listSpy).toHaveBeenCalledWith(false, false);
+      expect(listSpy).toHaveBeenCalledWith(false, false, process.cwd());
       expect(toolResult).toContain("Multi Session");
     });
   });

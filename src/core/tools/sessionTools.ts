@@ -66,13 +66,14 @@ export function extractSessionId(raw: string): string {
  */
 export async function inspectSession(
   rawQuery: string,
-  options: { messageLimit?: number; includeMessages?: boolean; forceFresh?: boolean } = {}
+  options: { messageLimit?: number; includeMessages?: boolean; forceFresh?: boolean; cwd?: string } = {}
 ): Promise<SessionInspectionResult> {
   const messageLimit = options.messageLimit ?? 8;
   const includeMessages = options.includeMessages ?? true;
   const forceFresh = options.forceFresh ?? false;
+  const scopeCwd = options.cwd;
 
-  const cacheKey = `${rawQuery.trim()}|${messageLimit}|${includeMessages}`;
+  const cacheKey = `${rawQuery.trim()}|${messageLimit}|${includeMessages}|${scopeCwd || ""}`;
   const now = Date.now();
 
   // Return cached result if fresh and within TTL
@@ -95,13 +96,22 @@ export async function inspectSession(
   if (isGenericRecent) {
     try {
       const db = getHistoryDb();
-      const latest = db.prepare(`
-        SELECT id, file_path as filePath, display_name as displayName, message_count as messageCount,
-               last_modified as lastModified, preview, working_directory as workingDirectory,
-               active_preset as activePreset
-        FROM sessions
-        ORDER BY last_modified DESC LIMIT 1
-      `).get() as SessionRecord | undefined;
+      const latest = (scopeCwd
+        ? db.prepare(`
+            SELECT id, file_path as filePath, display_name as displayName, message_count as messageCount,
+                   last_modified as lastModified, preview, working_directory as workingDirectory,
+                   active_preset as activePreset
+            FROM sessions
+            WHERE working_directory = ?
+            ORDER BY last_modified DESC LIMIT 1
+          `).get(scopeCwd)
+        : db.prepare(`
+            SELECT id, file_path as filePath, display_name as displayName, message_count as messageCount,
+                   last_modified as lastModified, preview, working_directory as workingDirectory,
+                   active_preset as activePreset
+            FROM sessions
+            ORDER BY last_modified DESC LIMIT 1
+          `).get()) as SessionRecord | undefined;
       if (latest) {
         targetId = latest.id;
         const loaded = loadSessionFromDb(targetId);
@@ -125,7 +135,14 @@ export async function inspectSession(
     try {
       const db = getHistoryDb();
       const query = targetId || rawQuery.trim();
-      const stmt = db.prepare(`
+      const stmt = db.prepare(scopeCwd ? `
+        SELECT id, file_path as filePath, display_name as displayName, message_count as messageCount,
+               last_modified as lastModified, preview, working_directory as workingDirectory,
+               active_preset as activePreset
+        FROM sessions
+        WHERE working_directory = ? AND (id = ? OR id LIKE ? OR display_name LIKE ? OR file_path LIKE ?)
+        ORDER BY last_modified DESC LIMIT 1
+      ` : `
         SELECT id, file_path as filePath, display_name as displayName, message_count as messageCount,
                last_modified as lastModified, preview, working_directory as workingDirectory,
                active_preset as activePreset
@@ -133,7 +150,9 @@ export async function inspectSession(
         WHERE id = ? OR id LIKE ? OR display_name LIKE ? OR file_path LIKE ?
         ORDER BY last_modified DESC LIMIT 1
       `);
-      const matched = stmt.get(query, `%${query}%`, `%${query}%`, `%${query}%`) as SessionRecord | undefined;
+      const matched = (scopeCwd
+        ? stmt.get(scopeCwd, query, `%${query}%`, `%${query}%`, `%${query}%`)
+        : stmt.get(query, `%${query}%`, `%${query}%`, `%${query}%`)) as SessionRecord | undefined;
       if (matched) {
         targetId = matched.id;
         const loaded = loadSessionFromDb(targetId);
@@ -148,7 +167,9 @@ export async function inspectSession(
     let recentListStr = "";
     try {
       const db = getHistoryDb();
-      const recents = db.prepare("SELECT id, display_name as displayName, last_modified as lastModified, working_directory as workingDirectory FROM sessions ORDER BY last_modified DESC LIMIT 5").all() as any[];
+      const recents = (scopeCwd
+        ? db.prepare("SELECT id, display_name as displayName, last_modified as lastModified, working_directory as workingDirectory FROM sessions WHERE working_directory = ? ORDER BY last_modified DESC LIMIT 5").all(scopeCwd)
+        : db.prepare("SELECT id, display_name as displayName, last_modified as lastModified, working_directory as workingDirectory FROM sessions ORDER BY last_modified DESC LIMIT 5").all()) as any[];
       if (recents.length > 0) {
         recentListStr = "\n\nRecent active sessions available:\n" + recents.map((r) => `- ${r.id} (${r.displayName || "Untitled"} | ${r.workingDirectory || "N/A"})`).join("\n");
       }
@@ -279,6 +300,7 @@ export const inspectSessionTool: Tool = {
       const result = await inspectSession(rawSession, {
         includeMessages,
         messageLimit,
+        cwd,
       });
       return result.formattedReport;
     } catch (err: any) {

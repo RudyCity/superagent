@@ -52,15 +52,10 @@ export function getCurrentWorkspaceIdentifier(workingDir?: string): string {
     return path.resolve(trimmed);
   }
 
-  try {
-    const activeChain = workspaceChainManager.getActiveChain();
-    if (activeChain) {
-      return `chain:${activeChain.id}`;
-    }
-  } catch {}
-
-  const raw = workingDir || process.cwd();
-  return path.resolve(raw);
+  // No explicit workingDir: scope to the current process directory.
+  // Workspace chains are only used when the caller explicitly passes a
+  // "chain:<id>" identifier (handled above), never implicitly.
+  return path.resolve(process.cwd());
 }
 
 export function normalizeAndCheckSubpath(childPath: string, parentPath: string): boolean {
@@ -74,7 +69,7 @@ export function normalizeAndCheckSubpath(childPath: string, parentPath: string):
           if (!n.path) return false;
           const resolvedNode = path.resolve(n.path).toLowerCase();
           const resolvedPhys = path.resolve(physPath).toLowerCase();
-          return resolvedPhys === resolvedNode || resolvedPhys.startsWith(resolvedNode + path.sep) || resolvedNode.startsWith(resolvedPhys + path.sep);
+          return resolvedPhys === resolvedNode || resolvedPhys.startsWith(resolvedNode + path.sep);
         });
       }
     } catch {}
@@ -87,13 +82,13 @@ export function normalizeAndCheckSubpath(childPath: string, parentPath: string):
     if (childSsh.prefix !== parentSsh.prefix) return false;
     const cPath = childSsh.path.replace(/\/+$/, "") || "/";
     const pPath = parentSsh.path.replace(/\/+$/, "") || "/";
-    return cPath === pPath || cPath.startsWith(pPath + "/") || pPath.startsWith(cPath + "/");
+    return cPath === pPath || cPath.startsWith(pPath + "/");
   }
   if (childSsh && !parentSsh) {
     if (workspaceMode.isSsh()) {
       const cPath = childSsh.path.replace(/\/+$/, "") || "/";
       const pPath = parentPath.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
-      return cPath === pPath || cPath.startsWith(pPath + "/") || pPath.startsWith(cPath + "/");
+      return cPath === pPath || cPath.startsWith(pPath + "/");
     }
     return false;
   }
@@ -101,7 +96,7 @@ export function normalizeAndCheckSubpath(childPath: string, parentPath: string):
     if (workspaceMode.isSsh()) {
       const pPath = parentSsh.path.replace(/\/+$/, "") || "/";
       const cPath = childPath.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
-      return cPath === pPath || cPath.startsWith(pPath + "/") || pPath.startsWith(cPath + "/");
+      return cPath === pPath || cPath.startsWith(pPath + "/");
     }
     return false;
   }
@@ -115,35 +110,17 @@ export function normalizeAndCheckSubpath(childPath: string, parentPath: string):
   }
   const childSlash = resolvedChild.replace(/\\/g, "/");
   const parentSlash = resolvedParent.replace(/\\/g, "/");
+  // One-directional: the session path must be the workspace itself or a
+  // descendant of it. A parent workspace must NOT match a child session
+  // path, and sibling chain nodes must never match each other.
   if (
-    resolvedChild.startsWith(resolvedParent + path.sep) || 
-    resolvedChild === resolvedParent || 
-    childSlash.startsWith(parentSlash + "/") || 
-    childSlash === parentSlash ||
-    resolvedParent.startsWith(resolvedChild + path.sep) ||
-    parentSlash.startsWith(childSlash + "/")
+    resolvedChild.startsWith(resolvedParent + path.sep) ||
+    resolvedChild === resolvedParent ||
+    childSlash.startsWith(parentSlash + "/") ||
+    childSlash === parentSlash
   ) {
     return true;
   }
-
-  try {
-    const activeChain = workspaceChainManager.getActiveChain();
-    if (activeChain && activeChain.nodes && activeChain.nodes.length > 0) {
-      const isChildInChain = activeChain.nodes.some((n: { path?: string }) => {
-        if (!n.path) return false;
-        const resN = path.resolve(n.path).toLowerCase();
-        const resC = path.resolve(childPath).toLowerCase();
-        return resC === resN || resC.startsWith(resN + path.sep) || resN.startsWith(resC + path.sep);
-      });
-      const isParentInChain = activeChain.nodes.some((n: { path?: string }) => {
-        if (!n.path) return false;
-        const resN = path.resolve(n.path).toLowerCase();
-        const resP = path.resolve(parentPath).toLowerCase();
-        return resP === resN || resP.startsWith(resN + path.sep) || resN.startsWith(resP + path.sep);
-      });
-      if (isChildInChain && isParentInChain) return true;
-    }
-  } catch {}
 
   return false;
 }
