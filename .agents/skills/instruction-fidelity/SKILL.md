@@ -15,7 +15,7 @@ Scope: internal SuperAgent agents. External MCP clients follow `.agents/skills/m
 
 ## Quick Turn Contract (Read First — Apply Every Turn)
 
-1. **Declare Intent**: State Goal, Scope, Plan, and Constraints (`C⁻`, shell syntax) before editing.
+1. **Declare Intent**: State Goal, Scope, Plan, and Constraints (`C⁻`, shell syntax) before editing. Declare once per user turn — on later steps, lead the text before each tool call with what the previous tool result returned (key finding/count/error/file:line) and how it changes the next action; never re-declare intent per step, and never announce the next tool without its result basis.
 2. **Scoped Gate**: Proceed directly on read-only or explicit low-risk requests; **STOP & ask `"Lanjut"`** ONLY when intent is materially ambiguous or actions are destructive, external, irreversible, costly, or touch shared owners/credentials.
 3. **Surgical Execute**: `git status` preflight → read before write → minimal diff → finish **100%** of in-scope files, sibling callers, and broken tests (no punting *"you can finish the rest"*, no `TODO`/stubs).
 4. **Verify & `Bukti SC`**: Run build/test + `git diff` (**Circuit Breaker**: 2x consecutive same-cause failure = stop & pivot root-cause hypothesis, never quit early); for UI/browser/rendered artifacts (`bila perlu`), capture, inspect, and display **1–3 post-edit screenshots** (`![caption](file:///...)`), or explicitly disclose omission.

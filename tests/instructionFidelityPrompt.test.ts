@@ -40,6 +40,31 @@ describe("instruction-fidelity execution contract", () => {
   });
 });
 
+describe("result-first narration before tool calls", () => {
+  const prompt = getSystemPrompt();
+
+  it("requires pre-tool text to lead with the previous tool result in the primary prompt", () => {
+    expect(prompt).toContain("must lead with the previous tool result (key finding/count/error/file:line)");
+    expect(prompt).toContain("how it changes the next action");
+    expect(prompt).toContain("Never restate intent/scope/plan per step");
+    expect(prompt).toContain("audit result → decision from the text alone");
+  });
+
+  it("carries RESULT_FIRST_NARRATION in every subagent prompt that uses EXECUTION_ORDER", () => {
+    for (const [name, body] of Object.entries(SUBAGENT_SYSTEM_PROMPTS)) {
+      if (body.includes("EXECUTION_ORDER:")) {
+        expect(body, name).toContain("RESULT_FIRST_NARRATION");
+        expect(body, name).toContain("what the PREVIOUS tool result returned");
+      }
+    }
+    // Roles routed through READ_ONLY_GATEWAY_RULES get the result-led
+    // progress-update wording instead of the EXECUTION_ORDER bullet.
+    expect(SUBAGENT_SYSTEM_PROMPTS.researcher).toContain(
+      "led by what the previous tool result returned (key finding/count/error/file:line)",
+    );
+  });
+});
+
 describe("subagent execution contract", () => {
   const entries = Object.entries(SUBAGENT_SYSTEM_PROMPTS);
 

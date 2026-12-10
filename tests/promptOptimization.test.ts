@@ -21,7 +21,11 @@ import { SUBAGENT_SYSTEM_PROMPTS } from "../src/core/prompts.js";
 // researcher/coder: raised for READ_BUDGET/FINDINGS_AS_YOU_GO, which stop a
 // worker from re-reading one range until its budget expires without a report,
 // and for the narration/answer-depth relaxation in promptRules.ts.
-const baselines = { base: 16400, researcher: 7234, coder: 15008 };
+// base/researcher/coder: raised for RESULT_FIRST_NARRATION (promptRules.ts)
+// and the result-led TOOL_FIRST / progress-update wording (base.ts,
+// READ_ONLY_GATEWAY_RULES), so pre-tool text audits the previous tool result
+// instead of restating intent/scope per step.
+const baselines = { base: 17000, researcher: 7400, coder: 15750 };
 const prompts = {
   base: getSystemPrompt(),
   researcher: SUBAGENT_SYSTEM_PROMPTS.researcher,
@@ -68,10 +72,11 @@ describe("prompt optimization", () => {
     for (const prompt of Object.values(prompts)) {
       expect(prompt).toContain("unresolved_material_ambiguity_after_available_evidence");
       expect(prompt).not.toContain("if decision_point:");
-      // Narration stays subordinate to tool use. The base prompt keeps the long
-      // form; the orchestration prompts state the same guarantee in the compact
-      // form introduced with the v1.14.154 prompt rewrite.
-      expect(prompt).toMatch(/narration is allowed alongside tool use|narration supplements tool use/);
+      // Narration stays subordinate to tool use and is result-led: pre-tool
+      // text opens with what the previous tool result returned. The base
+      // prompt keeps the long form; the orchestration prompts state the same
+      // guarantee in the compact form.
+      expect(prompt).toMatch(/[Nn]arration alongside tool use|narration supplements tool use/);
     }
     expect(prompts.coder).toContain("DESTRUCTIVE: Confirm irreversible or externally consequential operations");
   });
