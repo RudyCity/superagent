@@ -224,7 +224,7 @@ export const PLAN_SKILLS_MCP_TOOL_DEFS = [
         workspace: { type: "string", description: "Optional workspace path within the selected project." },
         projectId: { type: "string", description: "Stable ID of a registered project." },
       },
-      required: ["filePath", "targetContent", "replacementContent", "startLine", "endLine"],
+      required: ["filePath", "targetContent", "replacementContent"],
     },
   },
   {

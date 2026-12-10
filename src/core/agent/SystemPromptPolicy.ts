@@ -44,7 +44,7 @@ export function getToolDiscoveryGuidance(tier: string, toolNames: string[], mode
   return "\n# TOOL DISCOVERY"
     + "\n- Call describe_tool({names:[\"tool1\",\"tool2\"]}) once for known tools. Invoke only authorized/described tools; discovery is not permission."
     + listNotice
-    + "\n- File calls require arrays, even for one item: read({filePaths:[\"path\"]}), write_to_file({files:[{filePath,content}]}), replace_file_content({edits:[{filePath,targetContent,replacementContent,startLine,endLine}]}), apply_patch({patches:[{filePath,patchContent}]})."
+    + "\n- File calls require arrays, even for one item: read({filePaths:[\"path\"]}) or read({filePaths:[{path:\"path\",offset:1,limit:800}]}), write_to_file({files:[{filePath,content}]}), replace_file_content({edits:[{filePath,targetContent,replacementContent,startLine,endLine}]}), multi_replace_file_content({files:[{filePath,chunks:[{targetContent,replacementContent,startLine,endLine}]}]}), apply_patch({patches:[{filePath,patchContent}]})."
     + `\n- Batch independent operations; serialize stateful and conflicting edits. Do not rediscover an already described tool.${discoveredNote}`;
 }
 

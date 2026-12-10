@@ -133,16 +133,89 @@ export class ToolExecutor {
       apply_patch: "patches",
     };
     const batchField = requiredBatchField[tc.name];
-    if (batchField && tc.args[batchField] !== undefined) {
-      let normalized = normalizeBatchArg(tc.args[batchField]);
-      if (batchField === "filePaths" && Array.isArray(normalized)) {
-        normalized = normalized
-          .map((entry) => extractFilePath(entry))
-          .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
+    if (!batchField) return;
+    const isReadTool = tc.name === "read" || tc.name === "read_file";
+    let rawBatch = tc.args[batchField];
+    if (rawBatch === undefined) {
+      // Rescue the common singular shapes models emit by wrapping them into
+      // the required batch array instead of hard-failing at the gate below.
+      // read: {filePath}/{path}/{file}; write_to_file: {filePath, content};
+      // replace_file_content: {filePath, targetContent, ...};
+      // multi_replace_file_content: {filePath, chunks};
+      // apply_patch: {filePath, patchContent}.
+      if (isReadTool) {
+        rawBatch = tc.args.filePath ?? tc.args.path ?? tc.args.file ?? tc.args.file_path;
+      } else if (tc.name === "write_to_file" || tc.name === "write_file") {
+        if (typeof tc.args.filePath === "string" && typeof tc.args.content === "string") {
+          rawBatch = [{ filePath: tc.args.filePath, content: tc.args.content, ...(typeof tc.args.overwrite === "boolean" ? { overwrite: tc.args.overwrite } : {}) }];
+        }
+      } else if (tc.name === "replace_file_content") {
+        const fp = tc.args.filePath ?? tc.args.path ?? tc.args.file;
+        const target = tc.args.targetContent ?? tc.args.oldString ?? tc.args.target;
+        const replacement = tc.args.replacementContent ?? tc.args.newString ?? tc.args.replacement;
+        if (typeof fp === "string" && typeof target === "string" && typeof replacement === "string") {
+          rawBatch = [{
+            filePath: fp,
+            targetContent: target,
+            replacementContent: replacement,
+            ...(typeof tc.args.startLine === "number" ? { startLine: tc.args.startLine } : {}),
+            ...(typeof tc.args.endLine === "number" ? { endLine: tc.args.endLine } : {}),
+            ...(typeof tc.args.allowMultiple === "boolean" ? { allowMultiple: tc.args.allowMultiple } : {}),
+          }];
+        }
+      } else if (tc.name === "multi_replace_file_content") {
+        const fp = tc.args.filePath ?? tc.args.path ?? tc.args.file;
+        const chunks = tc.args.chunks ?? tc.args.Chunks ?? tc.args.replacements;
+        if (typeof fp === "string" && chunks !== undefined) {
+          rawBatch = [{ filePath: fp, chunks }];
+        }
+      } else if (tc.name === "apply_patch") {
+        const fp = tc.args.filePath ?? tc.args.path ?? tc.args.file;
+        const patchContent = tc.args.patchContent ?? tc.args.patch ?? tc.args.content;
+        if (typeof fp === "string" && typeof patchContent === "string") {
+          rawBatch = [{ filePath: fp, patchContent }];
+        }
       }
-      if (normalized.length > 0) {
-        tc.args[batchField] = normalized;
+    }
+    if (rawBatch === undefined) return;
+    let normalized = normalizeBatchArg(rawBatch);
+    if (batchField === "filePaths" && Array.isArray(normalized)) {
+      // Preserve per-file {path, offset, limit} entries: collapsing them to bare
+      // strings here silently dropped the requested line ranges before the
+      // read tool (which already honors them) ever saw the call.
+      const cleaned: Array<string | { path: string; offset?: number; limit?: number }> = [];
+      for (const entry of normalized) {
+        if (typeof entry === "string") {
+          const trimmed = entry.trim();
+          if (trimmed.length > 0) cleaned.push(trimmed);
+          continue;
+        }
+        if (entry && typeof entry === "object") {
+          const entryPath = extractFilePath(entry);
+          if (!entryPath) continue;
+          const obj = entry as Record<string, unknown>;
+          const entryOffset = typeof obj.offset === "number" && Number.isFinite(obj.offset) ? obj.offset : undefined;
+          const entryLimit = typeof obj.limit === "number" && Number.isFinite(obj.limit) ? obj.limit : undefined;
+          if (entryOffset !== undefined || entryLimit !== undefined) {
+            cleaned.push({
+              path: entryPath,
+              ...(entryOffset !== undefined ? { offset: entryOffset } : {}),
+              ...(entryLimit !== undefined ? { limit: entryLimit } : {}),
+            });
+          } else {
+            cleaned.push(entryPath);
+          }
+        }
       }
+      normalized = cleaned;
+    }
+    if (isReadTool && normalized.length === 0) {
+      const singular = tc.args.filePath ?? tc.args.path ?? tc.args.file ?? tc.args.file_path;
+      const singularPath = typeof singular === "string" ? singular.trim() : extractFilePath(singular);
+      if (singularPath) normalized = [singularPath];
+    }
+    if (normalized.length > 0) {
+      tc.args[batchField] = normalized;
     }
   }
 

@@ -746,6 +746,10 @@ export const writeToFileTool: Tool = {
         args.files = normalized;
       }
     }
+    if ((!Array.isArray(args.files) || args.files.length === 0) && typeof args?.filePath === "string" && typeof args?.content === "string") {
+      // Rescue singular {filePath, content} that bypassed ToolExecutor normalization.
+      args.files = [{ filePath: args.filePath, content: args.content, ...(typeof args.overwrite === "boolean" ? { overwrite: args.overwrite } : {}) }];
+    }
     if (!Array.isArray(args.files) || args.files.length === 0) {
       return "Error: Single-file write is disabled in both single and multi modes. Always pass files as an array, including for one file: { files: [{ filePath, content, overwrite? }] }.";
     }
@@ -943,7 +947,7 @@ export const writeToFileTool: Tool = {
 
 export const replaceFileContentTool: Tool = {
   name: "replace_file_content",
-  description: "Batch-edit contiguous file blocks. REQUIRED: use 'edits' array even when modifying one file; single-edit arguments are disabled in both single and multi modes.",
+  description: "Batch-edit contiguous file blocks. Use the 'edits' array even when modifying one file (singular {filePath,targetContent,replacementContent} shapes are auto-wrapped). startLine/endLine are optional: omit them to search the whole file.",
   parameters: {
     type: "object",
     properties: {
@@ -971,11 +975,11 @@ export const replaceFileContentTool: Tool = {
             },
             startLine: {
               type: "number",
-              description: "Start line number (1-indexed)",
+                description: "Optional start line number (1-indexed). Omit to search the whole file.",
             },
             endLine: {
               type: "number",
-              description: "End line number (1-indexed)",
+                description: "Optional end line number (1-indexed). Omit to search the whole file.",
             },
             allowMultiple: {
               type: "boolean",
@@ -983,7 +987,7 @@ export const replaceFileContentTool: Tool = {
             },
 
           },
-          required: ["filePath", "targetContent", "replacementContent", "startLine", "endLine"],
+          required: ["filePath", "targetContent", "replacementContent"],
         },
       },
     },
@@ -994,6 +998,23 @@ export const replaceFileContentTool: Tool = {
       const normalized = normalizeBatchArg(args.edits);
       if (normalized.length > 0) {
         args.edits = normalized;
+      }
+    }
+    if (!Array.isArray(args.edits) || args.edits.length === 0) {
+      // Rescue singular {filePath, targetContent, replacementContent} that
+      // bypassed ToolExecutor normalization (direct tool/MCP calls).
+      const fp = args?.filePath ?? args?.path ?? args?.file;
+      const target = args?.targetContent ?? args?.oldString ?? args?.target;
+      const replacement = args?.replacementContent ?? args?.newString ?? args?.replacement;
+      if (typeof fp === "string" && typeof target === "string" && typeof replacement === "string") {
+        args.edits = [{
+          filePath: fp,
+          targetContent: target,
+          replacementContent: replacement,
+          ...(typeof args.startLine === "number" ? { startLine: args.startLine } : {}),
+          ...(typeof args.endLine === "number" ? { endLine: args.endLine } : {}),
+          ...(typeof args.allowMultiple === "boolean" ? { allowMultiple: args.allowMultiple } : {}),
+        }];
       }
     }
     if (!Array.isArray(args.edits) || args.edits.length === 0) {
@@ -1098,8 +1119,13 @@ export const replaceFileContentTool: Tool = {
                  throw new Error(`Missing required parameter 'replacementContent' for ${edit.filePath}`);
                }
 
-               let startLine = Math.max(1, Number(edit.startLine));
-               let endLine = Math.max(startLine, Number(edit.endLine));
+               // startLine/endLine are optional: when omitted (or non-finite),
+               // search the whole file and let autoLocateTargetContent narrow
+               // the range instead of failing with a NaN range error.
+               const hasStart = typeof edit.startLine === "number" && Number.isFinite(edit.startLine);
+               const hasEnd = typeof edit.endLine === "number" && Number.isFinite(edit.endLine);
+               let startLine = hasStart ? Math.max(1, Number(edit.startLine)) : 1;
+               let endLine = hasEnd ? Math.max(startLine, Number(edit.endLine)) : lines.length;
                const allowMultiple = !!(edit.allowMultiple ?? edit.AllowMultiple);
 
                if (startLine < 1 || startLine > lines.length || endLine < startLine || endLine > lines.length) {
@@ -1322,7 +1348,7 @@ export const replaceFileContentTool: Tool = {
 
 export const multiReplaceFileContentTool: Tool = {
   name: "multi_replace_file_content",
-  description: "Perform multiple non-contiguous edits in a file. PREFER 'files' array to batch multi-chunk edits across files in ONE call.",
+  description: "Perform multiple non-contiguous edits in a file. PREFER 'files' array to batch multi-chunk edits across files in ONE call (singular {filePath,chunks} shapes are auto-wrapped). Chunk startLine/endLine are optional: omit them to search the whole file.",
   parameters: {
     type: "object",
     properties: {
@@ -1355,11 +1381,11 @@ export const multiReplaceFileContentTool: Tool = {
                   },
                   startLine: {
                     type: "number",
-                    description: "Start line number of the block to replace (1-indexed)",
+                      description: "Optional start line number of the block to replace (1-indexed). Omit to search the whole file.",
                   },
                   endLine: {
                     type: "number",
-                    description: "End line number of the block to replace (1-indexed)",
+                      description: "Optional end line number of the block to replace (1-indexed). Omit to search the whole file.",
                   },
                   allowMultiple: {
                     type: "boolean",
@@ -1367,7 +1393,7 @@ export const multiReplaceFileContentTool: Tool = {
                   },
 
                 },
-                required: ["targetContent", "replacementContent", "startLine", "endLine"],
+                  required: ["targetContent", "replacementContent"],
               },
             },
           },
@@ -1382,6 +1408,14 @@ export const multiReplaceFileContentTool: Tool = {
       const normalized = normalizeBatchArg(args.files);
       if (normalized.length > 0) {
         args.files = normalized;
+      }
+    }
+    if (!Array.isArray(args.edits) || args.edits.length === 0) {
+      // Rescue singular {filePath, chunks} that bypassed ToolExecutor normalization.
+      const fp = args?.filePath ?? args?.path ?? args?.file;
+      const chunks = args?.chunks ?? args?.Chunks ?? args?.replacements;
+      if (typeof fp === "string" && chunks !== undefined) {
+        args.files = [{ filePath: fp, chunks }];
       }
     }
     if (!Array.isArray(args.files) || args.files.length === 0) {
@@ -1530,19 +1564,15 @@ export const multiReplaceFileContentTool: Tool = {
               if (!targetContent) {
                 throw new Error("targetContent in chunk cannot be empty.");
               }
+              // startLine/endLine are optional: when omitted (or non-finite),
+              // default to the whole file and let autoLocateTargetContent
+              // narrow the range instead of failing.
               const startLineVal = c.startLine ?? c.StartLine ?? c.start_line;
               const endLineVal = c.endLine ?? c.EndLine ?? c.end_line;
-              if (startLineVal === undefined || startLineVal === null) {
-                throw new Error("Missing required parameter 'startLine' in chunk.");
-              }
-              if (endLineVal === undefined || endLineVal === null) {
-                throw new Error("Missing required parameter 'endLine' in chunk.");
-              }
-              const sl = Number(startLineVal);
-              const el = Number(endLineVal);
-              if (isNaN(sl) || isNaN(el)) {
-                throw new Error("'startLine' and 'endLine' must be valid numbers in chunk.");
-              }
+              const slRaw = startLineVal === undefined || startLineVal === null ? NaN : Number(startLineVal);
+              const elRaw = endLineVal === undefined || endLineVal === null ? NaN : Number(endLineVal);
+              const sl = Number.isFinite(slRaw) ? slRaw : 1;
+              const el = Number.isFinite(elRaw) ? elRaw : Number.MAX_SAFE_INTEGER;
               const allowMultiple = !!(c.allowMultiple ?? c.AllowMultiple);
               chunks.push({
                 targetContent,
@@ -1772,19 +1802,15 @@ export const multiReplaceFileContentTool: Tool = {
       if (!targetContent) {
         return "Error: targetContent in chunk cannot be empty.";
       }
+      // startLine/endLine are optional: when omitted (or non-finite),
+      // default to the whole file and let autoLocateTargetContent narrow
+      // the range instead of failing.
       const startLineVal = c.startLine ?? c.StartLine;
       const endLineVal = c.endLine ?? c.EndLine;
-      if (startLineVal === undefined || startLineVal === null) {
-        return "Error: Missing required parameter 'startLine' in chunk.";
-      }
-      if (endLineVal === undefined || endLineVal === null) {
-        return "Error: Missing required parameter 'endLine' in chunk.";
-      }
-      const sl = Number(startLineVal);
-      const el = Number(endLineVal);
-      if (isNaN(sl) || isNaN(el)) {
-        return "Error: 'startLine' and 'endLine' must be valid numbers in chunk.";
-      }
+      const slRaw = startLineVal === undefined || startLineVal === null ? NaN : Number(startLineVal);
+      const elRaw = endLineVal === undefined || endLineVal === null ? NaN : Number(endLineVal);
+      const sl = Number.isFinite(slRaw) ? slRaw : 1;
+      const el = Number.isFinite(elRaw) ? elRaw : Number.MAX_SAFE_INTEGER;
       const allowMultiple = !!(c.allowMultiple ?? c.AllowMultiple);
       chunks.push({
         targetContent,
@@ -2169,6 +2195,14 @@ export const applyPatchTool: Tool = {
       const normalized = normalizeBatchArg(args.patches);
       if (normalized.length > 0) {
         args.patches = normalized;
+      }
+    }
+    if (!Array.isArray(args.patches) || args.patches.length === 0) {
+      // Rescue singular {filePath, patchContent} that bypassed ToolExecutor normalization.
+      const fp = args?.filePath ?? args?.path ?? args?.file;
+      const patchContent = args?.patchContent ?? args?.patch ?? args?.content;
+      if (typeof fp === "string" && typeof patchContent === "string") {
+        args.patches = [{ filePath: fp, patchContent }];
       }
     }
     if (!Array.isArray(args.patches) || args.patches.length === 0) {

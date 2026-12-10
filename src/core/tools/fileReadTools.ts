@@ -19,7 +19,7 @@ import { formatReadTruncationNotice } from "./readTruncation.js";
 
 export const readTool: Tool = {
   name: "read",
-  description: "Read file contents concurrently. REQUIRED: use filePaths array even for one file; single-file invocation is disabled in single and multi modes. Each entry can be a string (uses global offset/limit) or {path, offset?, limit?} for per-file ranges.",
+  description: "Read file contents concurrently. Use the filePaths array even for one file (singular {filePath}/{path} shapes are auto-wrapped into a batch). Each entry can be a string (uses global offset/limit) or {path, offset?, limit?} for per-file ranges.",
   parameters: {
     type: "object",
     properties: {
@@ -63,7 +63,18 @@ export const readTool: Tool = {
       }
     }
     if (!Array.isArray(args.filePaths) || args.filePaths.length === 0) {
-      return "Error: Single-file read is disabled in both single and multi modes. Always pass filePaths as an array, including for one file: { filePaths: [\"path/to/file\"] }.";
+      // Rescue singular shapes ({filePath} / {path} / {file}) that bypassed
+      // ToolExecutor normalization (direct tool/MCP calls) instead of failing.
+      const singular = args?.filePath ?? args?.path ?? args?.file ?? args?.file_path;
+      const singularPath = typeof singular === "string" ? singular.trim() : extractFilePath(singular);
+      if (singular && typeof singular === "object" && singularPath) {
+        args.filePaths = [singular];
+      } else if (singularPath) {
+        args.filePaths = [singularPath];
+      }
+    }
+    if (!Array.isArray(args.filePaths) || args.filePaths.length === 0) {
+      return "Error: Single-file read is disabled in both single and multi modes. Always pass filePaths as an array, including for one file: { filePaths: [\"path/to/file\"] } or { filePaths: [{ path: \"path/to/file\", offset: 1, limit: 800 }] }.";
     }
     if (args.filePaths.length > 50) return "Error: read accepts at most 50 files per batch.";
     const offset = Math.max(1, (args.offset as number) || 1);
@@ -434,11 +445,13 @@ export const ripgrepSearchTool: Tool = {
     required: ["pattern"],
   },
   async execute(args, cwd, signal) {
+    // Accept the same `query` alias as the grep tool for consistency.
+    const effectivePattern = (args.pattern ?? args.query) as string | undefined;
     if (workspaceMode.isSsh()) {
-      sshLogger.toolUse("ripgrep_search", "routing ripgrep_search tool to SSH remote (fallback to grep)", { meta: { pattern: args.pattern } });
-      return await sshGrepToolExecute(args.pattern as string, undefined, signal);
+      sshLogger.toolUse("ripgrep_search", "routing ripgrep_search tool to SSH remote (fallback to grep)", { meta: { pattern: effectivePattern } });
+      return await sshGrepToolExecute(effectivePattern as string, undefined, signal);
     }
-    const pattern = args.pattern as string;
+    const pattern = effectivePattern as string;
     const rawPath = args.path as string | undefined;
 
     const activeChain = workspaceChainManager.isChainActive(cwd)
