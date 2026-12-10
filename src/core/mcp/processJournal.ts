@@ -202,8 +202,14 @@ export function registerCurrentProcess(mode: "single" | "multi" | "server" | "mc
   const pid = process.pid;
   const cwd = getMcpWorkspacePath();
   const startedAt = Date.now();
+  // Idle heartbeat economy: readers drop rows whose heartbeat is >20s old,
+  // so a heartbeat tick whose payload (ignoring lastHeartbeat) is unchanged
+  // only needs a real journal write every 5th tick (~10s) instead of every
+  // 2s. Activity-triggered updates always write immediately.
+  let lastHeartbeatSignature = "";
+  let idleHeartbeatTicks = 0;
 
-  const runUpdate = () => {
+  const runUpdate = (trigger: "activity" | "heartbeat" = "activity") => {
     lastUpdateAt = Date.now();
     try {
       // The 3-tier registry is retired; the field stays in the journal shape so
@@ -246,6 +252,12 @@ export function registerCurrentProcess(mode: "single" | "multi" | "server" | "mc
       };
 
       const { entry: normalizedEntry } = normalizeProcessSession(entry);
+      const signature = JSON.stringify({ ...normalizedEntry, lastHeartbeat: 0 });
+      if (trigger === "heartbeat" && signature === lastHeartbeatSignature && ++idleHeartbeatTicks < 5) {
+        return;
+      }
+      idleHeartbeatTicks = 0;
+      lastHeartbeatSignature = signature;
       const currentList = loadActiveProcesses().filter((p) => p.pid !== pid);
       currentList.push(normalizedEntry);
       saveActiveProcesses(currentList);
@@ -277,7 +289,7 @@ export function registerCurrentProcess(mode: "single" | "multi" | "server" | "mc
   subscribeToProcessActivity(() => requestUpdate());
 
   if (!heartbeatTimer) {
-    heartbeatTimer = setInterval(runUpdate, 2000);
+    heartbeatTimer = setInterval(() => runUpdate("heartbeat"), 2000);
     heartbeatTimer.unref();
   }
 

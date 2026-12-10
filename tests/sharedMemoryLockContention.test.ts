@@ -19,7 +19,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { lockFile, releaseFile } from "../src/core/storage/sharedMemory.js";
+import { lockFile, lockFileAsync, releaseFile } from "../src/core/storage/sharedMemory.js";
 import { getRootConfigDir } from "../src/core/config/paths.js";
 
 const LOCK_FILE = path.join(getRootConfigDir(), "file-locks.json") + ".lock";
@@ -65,5 +65,28 @@ describe("sharedMemory withLock contention", () => {
     const result = lockFile(testFile, SESSION, "cli", 30_000);
     expect(result.success).toBe(true);
     expect(Date.now() - started).toBeLessThan(1500);
+  }, 20_000);
+
+  it("lockFileAsync acquires after a dead holder, like the sync path", async () => {
+    writeHolderLock(await deadPid());
+    const result = await lockFileAsync(testFile, SESSION, "cli", 30_000);
+    expect(result.success).toBe(true);
+  }, 20_000);
+
+  it("lockFileAsync waits without blocking the event loop", async () => {
+    // The sync path waits via Atomics.wait, freezing timers/input for up to
+    // the timeout. The async path must let a 50ms timer fire long before
+    // the ~2s contention timeout resolves.
+    writeHolderLock(process.pid);
+    const order: string[] = [];
+    const pending = lockFileAsync(testFile, SESSION, "cli", 30_000).then((r) => {
+      order.push("lock");
+      return r;
+    });
+    setTimeout(() => order.push("timer"), 50);
+    const result = await pending;
+    expect(result.success).toBe(false);
+    expect(order[0]).toBe("timer");
+    expect(order).toContain("lock");
   }, 20_000);
 });

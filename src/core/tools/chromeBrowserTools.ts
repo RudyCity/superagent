@@ -223,7 +223,11 @@ export const getActiveBrowserTabsTool: Tool = {
   },
   execute: async () => {
     const bridge = await getRemoteBridge();
-    await bridge.ensureRemoteChromeBridge();
+    try {
+      await withTimeout(bridge.ensureRemoteChromeBridge(), 5000, "bridge-start");
+    } catch (err: any) {
+      return `Failed to start the remote Chrome bridge: ${err.message || String(err)}`;
+    }
     // NOTE: read the handler AFTER ensureRemoteChromeBridge() — ensure installs it.
     const { browserControlHandler } = await getBrowserMacro();
     if (!browserControlHandler) {
@@ -259,7 +263,7 @@ export const chromeExtensionStatusTool: Tool = {
 
     if (isSidepanelClient) {
       try {
-        const instances = await browserControlHandler!("list_instances", "");
+        const instances = await withTimeout(browserControlHandler!("list_instances", ""), 12000, "list_instances");
         return [
           "### Superagent Chrome Extension Sidepanel Status",
           "**Status**: 🟢 Connected (Direct Sidepanel UI Client Mode)",
@@ -272,7 +276,9 @@ export const chromeExtensionStatusTool: Tool = {
       }
     }
 
-    await ensureRemoteChromeBridge();
+    try {
+      await withTimeout(ensureRemoteChromeBridge(), 5000, "bridge-start");
+    } catch { /* fall through: the connection check below reports disconnected */ }
 
     let connected = isRemoteChromeConnected();
     if (!connected) {
@@ -298,7 +304,7 @@ export const chromeExtensionStatusTool: Tool = {
     }
 
     try {
-      const instances = await browserControlHandler!("list_instances", "");
+      const instances = await withTimeout(browserControlHandler!("list_instances", ""), 12000, "list_instances");
       const meta = getRemoteChromeClientMetadata();
       const metaLines: string[] = [];
 

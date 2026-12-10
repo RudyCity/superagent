@@ -410,33 +410,14 @@ function withLock<T>(fn: () => T): T {
   const TIMEOUT_MS = 2000;
   let sleepMs = 1;
 
+  const waitArray = new Int32Array(new SharedArrayBuffer(4));
   while (!acquired && Date.now() - start < TIMEOUT_MS) {
     try {
       fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, time: Date.now() }), { flag: "wx" });
       acquired = true;
     } catch {
-      try {
-        if (fs.existsSync(lockFile)) {
-          const stat = fs.statSync(lockFile);
-          const ageMs = Date.now() - stat.mtimeMs;
-          // Steal only a lock whose holder is provably gone. The lock file
-          // carries the holder PID: a dead PID can be stolen immediately,
-          // a live holder keeps its lock unless it has been frozen >10s.
-          // (The old mtime-only >2s steal let waiters unlink a live
-          // holder's lock mid-critical-section, breaking mutual exclusion
-          // and losing updates.) Unparsable/legacy files keep the mtime
-          // rule; our own PID is never stolen from under ourselves.
-          let holderPid: number | undefined;
-          try { holderPid = JSON.parse(fs.readFileSync(lockFile, "utf-8"))?.pid; } catch {}
-          const steal = holderPid === undefined
-            ? ageMs > 2000
-            : holderPid !== process.pid && (!isProcessAlive(holderPid) || ageMs > 10_000);
-          if (steal) {
-            fs.unlinkSync(lockFile);
-          }
-        }
-      } catch {}
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs);
+      tryStealStaleLock(lockFile);
+      Atomics.wait(waitArray, 0, 0, sleepMs);
       sleepMs = Math.min(sleepMs * 2, 25);
     }
   }
@@ -458,6 +439,64 @@ function withLock<T>(fn: () => T): T {
   }
 }
 
+/**
+ * Remove `lockFile` only when its holder is provably gone. The lock file
+ * carries the holder PID: a dead PID can be stolen immediately, a live
+ * holder keeps its lock unless frozen >10s. (The old mtime-only >2s steal
+ * let waiters unlink a live holder mid-critical-section, breaking mutual
+ * exclusion.) Unparsable/legacy files keep the mtime rule; our own PID is
+ * never stolen from under ourselves. Shared by the sync and async waits.
+ */
+function tryStealStaleLock(lockFile: string): void {
+  try {
+    if (!fs.existsSync(lockFile)) return;
+    const stat = fs.statSync(lockFile);
+    const ageMs = Date.now() - stat.mtimeMs;
+    let holderPid: number | undefined;
+    try { holderPid = JSON.parse(fs.readFileSync(lockFile, "utf-8"))?.pid; } catch {}
+    const steal = holderPid === undefined
+      ? ageMs > 2000
+      : holderPid !== process.pid && (!isProcessAlive(holderPid) || ageMs > 10_000);
+    if (steal) fs.unlinkSync(lockFile);
+  } catch {}
+}
+
+/**
+ * Async twin of `withLock`: same acquisition/steal/timeout semantics, but
+ * waits with a timer instead of `Atomics.wait`, so contended acquisition
+ * never blocks the caller's event loop (TUI input, timers, streaming).
+ */
+async function withLockAsync<T>(fn: () => T): Promise<T> {
+  const locksFile = getLocksFilePath();
+  const lockFile = locksFile + ".lock";
+  const TIMEOUT_MS = 2000;
+  let sleepMs = 1;
+  let acquired = false;
+  const start = Date.now();
+  while (!acquired && Date.now() - start < TIMEOUT_MS) {
+    try {
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, time: Date.now() }), { flag: "wx" });
+      acquired = true;
+    } catch {
+      tryStealStaleLock(lockFile);
+      await new Promise((resolve) => setTimeout(resolve, sleepMs));
+      sleepMs = Math.min(sleepMs * 2, 25);
+    }
+  }
+  if (!acquired) {
+    throw new Error("Failed to acquire lock");
+  }
+  try {
+    return fn();
+  } finally {
+    if (acquired) {
+      try {
+        if (fs.existsSync(lockFile)) fs.unlinkSync(lockFile);
+      } catch {}
+    }
+  }
+}
+
 /** True for the lock-contention timeout thrown by `withLock` (vs real errors callers must not swallow silently). */
 function isLockTimeoutError(err: unknown): boolean {
   return err instanceof Error && err.message === "Failed to acquire lock";
@@ -468,7 +507,12 @@ function isOverlappingRange(r1?: LineRange, r2?: LineRange): boolean {
   return r1.startLine <= r2.endLine && r2.startLine <= r1.endLine;
 }
 
-export function lockFile(
+/**
+ * The lockFile critical section, shared by the sync (`lockFile`) and async
+ * (`lockFileAsync`) acquisition paths so their semantics cannot drift.
+ * Callers must already hold the sharedMemory lock (see wrappers below).
+ */
+function lockFileCriticalSection(
   filePath: string,
   sessionId: string,
   terminalType: string = "cli",
@@ -488,8 +532,6 @@ export function lockFile(
   const absPath = path.resolve(cwd || process.cwd(), filePath);
   const now = Date.now();
 
-  try {
-  return withLock(() => {
     let locks = loadLocksFromDisk();
     // Drop expired locks (TTL) AND locks held by dead processes (liveness)
     // AND locks whose heartbeat stopped pinging. This prevents the "false
@@ -623,11 +665,49 @@ export function lockFile(
     }
 
     return { success: true, owner: newLock };
-  });
+}
+
+export function lockFile(
+  filePath: string,
+  sessionId: string,
+  terminalType: string = "cli",
+  ttlMs: number = DEFAULT_TTL_MS,
+  cwd?: string,
+  isIntentSoftLock?: boolean,
+  lineRange?: LineRange,
+  remoteNodeId?: string,
+  intervalMs: number = 10000
+): { success: boolean; owner?: FileLockEntry; message?: string } {
+  try {
+    return withLock(() => lockFileCriticalSection(filePath, sessionId, terminalType, ttlMs, cwd, isIntentSoftLock, lineRange, remoteNodeId, intervalMs));
   } catch (err) {
     // Contention is a retryable outcome for tool callers, not a crash:
     // surface it through the normal result object instead of throwing
     // into the agent loop / event loop.
+    if (isLockTimeoutError(err)) return { success: false, message: "File lock temporarily unavailable (contention) — retry" };
+    throw err;
+  }
+}
+
+/**
+ * Async twin of `lockFile`: identical result semantics, but contended
+ * acquisition waits on timers instead of blocking the event loop with
+ * `Atomics.wait`. Prefer this from timers and async tool paths.
+ */
+export async function lockFileAsync(
+  filePath: string,
+  sessionId: string,
+  terminalType: string = "cli",
+  ttlMs: number = DEFAULT_TTL_MS,
+  cwd?: string,
+  isIntentSoftLock?: boolean,
+  lineRange?: LineRange,
+  remoteNodeId?: string,
+  intervalMs: number = 10000
+): Promise<{ success: boolean; owner?: FileLockEntry; message?: string }> {
+  try {
+    return await withLockAsync(() => lockFileCriticalSection(filePath, sessionId, terminalType, ttlMs, cwd, isIntentSoftLock, lineRange, remoteNodeId, intervalMs));
+  } catch (err) {
     if (isLockTimeoutError(err)) return { success: false, message: "File lock temporarily unavailable (contention) — retry" };
     throw err;
   }
@@ -696,9 +776,10 @@ export function startLockHeartbeat(
     const listLengthHint = (sessionLocksByKey.get(sessionKey) || []).length + 1;
     const adaptiveInterval = computeAdaptiveInterval(listLengthHint, intervalMs);
     const timer = setInterval(() => {
-      try {
-        refreshSessionLocks(sessionKey, adaptiveInterval);
-      } catch { /* heartbeat failures are non-fatal; the next tick retries */ }
+      // Async refresh: waiting for the file lock must not block the TUI
+      // event loop (the sync path waited via Atomics.wait). Failures are
+      // non-fatal here; the next tick retries.
+      void refreshSessionLocks(sessionKey, adaptiveInterval).catch(() => {});
     }, adaptiveInterval);
     // `unref()` so the heartbeat cannot keep the Node event loop
     // alive on its own. If every other ref'd handle goes away the
@@ -778,7 +859,14 @@ function unregisterLockFromSession(
  */
 let isRefreshingLocks = false;
 
-function refreshSessionLocks(sessionKey: string, _intervalMs: number) {
+let refreshInFlight = false;
+
+async function refreshSessionLocks(sessionKey: string, _intervalMs: number) {
+  // Single-flight: the queue/flush below is module-global, and an async
+  // tick must never overlap another tick (its own or a sibling session's).
+  if (refreshInFlight) return;
+  refreshInFlight = true;
+  try {
   const list = sessionLocksByKey.get(sessionKey);
   if (!list || list.length === 0) return;
   // Bump the heartbeat in memory and let the mtime cache decide
@@ -798,7 +886,9 @@ function refreshSessionLocks(sessionKey: string, _intervalMs: number) {
   try {
     for (const lock of list) {
       try {
-        lockFile(lock.filePath, lock.sessionId, lock.terminalType, DEFAULT_TTL_MS,
+        // Async acquisition: contended waits yield to the event loop
+        // instead of freezing the TUI for up to the lock timeout.
+        await lockFileAsync(lock.filePath, lock.sessionId, lock.terminalType, DEFAULT_TTL_MS,
           lock.cwd, false, lock.lineRange, undefined, lock.intervalMs);
       } catch { /* individual failures are non-fatal */ }
     }
@@ -807,7 +897,12 @@ function refreshSessionLocks(sessionKey: string, _intervalMs: number) {
   }
   // Single transaction flush of all accumulated lock events.
   if (lockEventQueue.length > 0) {
-    recordLockEventBatch(lockEventQueue.splice(0));
+    try {
+      recordLockEventBatch(lockEventQueue.splice(0));
+    } catch { /* flush failures are non-fatal; next tick re-queues */ }
+  }
+  } finally {
+    refreshInFlight = false;
   }
 }
 
@@ -1072,10 +1167,10 @@ export function checkFileLock(
   return { locked: false };
 }
 
-export function startDeadlockRecoveryDaemon(checkIntervalMs: number = 5000) {
+export function startDeadlockRecoveryDaemon(checkIntervalMs: number = 10000) {
   if (recoveryDaemonTimer) return;
 
-  recoveryDaemonTimer = setInterval(() => {
+  const sweep = () => {
     // A recovery sweep must never kill its host process: lock contention
     // (or any persist failure) skips this cycle instead of escaping the
     // timer as an uncaughtException. This exact escape used to terminate
@@ -1135,7 +1230,17 @@ export function startDeadlockRecoveryDaemon(checkIntervalMs: number = 5000) {
         try { console.error(`[sharedMemory] deadlock recovery sweep failed: ${err instanceof Error ? err.message : String(err)}`); } catch {}
       }
     }
-  }, checkIntervalMs);
+  };
+  // Jitter the first sweep per process so processes started together do
+  // not all contend for file-locks.json.lock on the same phase boundary.
+  const jitterMs = Math.floor(Math.random() * Math.min(5000, checkIntervalMs));
+  recoveryDaemonTimer = setTimeout(() => {
+    sweep();
+    recoveryDaemonTimer = setInterval(sweep, checkIntervalMs);
+    if (typeof (recoveryDaemonTimer as any)?.unref === "function") {
+      (recoveryDaemonTimer as any).unref();
+    }
+  }, jitterMs);
   if (typeof (recoveryDaemonTimer as any)?.unref === "function") {
     (recoveryDaemonTimer as any).unref();
   }
@@ -1174,5 +1279,5 @@ export function getLockStats(cwd?: string): LockStats {
 }
 
 if (typeof process !== 'undefined' && !process.env.VITEST) {
-  startDeadlockRecoveryDaemon(5000);
+  startDeadlockRecoveryDaemon(10000);
 }
