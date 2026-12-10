@@ -285,6 +285,9 @@ export function App({
   const [sessionId, setSessionId] = useState<string>("");
   
   const streamBufferRef = useRef("");
+  // Last prompt sent by the user; re-shown at the end of each turn so it
+  // stays visible without scrolling back up the chat.
+  const lastUserPromptRef = useRef("");
   const lastStreamUpdateRef = useRef<number>(0);
   const streamTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const deferredStreamTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -615,6 +618,9 @@ export function App({
       ...line,
       content: typeof line.content === "string" ? line.content.replace(/\r\n/g, "\n").replace(/\r/g, "") : "",
     };
+    if (cleanLine.type === "user" && cleanLine.content.trim()) {
+      lastUserPromptRef.current = cleanLine.content;
+    }
     setLines((prev) => {
       const nextIdx = prev.length;
       setExpandedLines((expanded) => {
@@ -625,6 +631,21 @@ export function App({
       return [...prev, cleanLine];
     });
   }, []);
+
+  // Append a recap of the last user prompt at the end of a turn (done/error/
+  // abort) so the user can see what they asked without scrolling up.
+  const appendLastPromptRecap = useCallback(() => {
+    const prompt = lastUserPromptRef.current.trim();
+    if (!prompt) return;
+    // Clear so a second terminal event for the same turn (e.g. abort followed
+    // by done) does not append the recap twice. The next user line re-fills it.
+    lastUserPromptRef.current = "";
+    addLine({
+      type: "system",
+      content: `↩ Prompt terakhir: ${prompt}`,
+      timestamp: Date.now(),
+    });
+  }, [addLine]);
 
 // Subscribe to real-time MCP activity (tool calls & results) from local or cross-process MCP servers.
   // Hidden by default: every event is still journaled to ~/.superagent-r/mcp-activity.jsonl.
@@ -2437,6 +2458,7 @@ export function App({
             content: `Error: ${event.message}`,
             timestamp: Date.now(),
           });
+          appendLastPromptRecap();
           break;
         case "done":
           if (streamTimeoutRef.current) {
@@ -2455,6 +2477,7 @@ export function App({
           setToolStartTime(null);
           setTimeLeft(null);
           setIsProcessing(false);
+          appendLastPromptRecap();
           break;
         case "goal_done":
           setGoalMode(null);
@@ -2663,6 +2686,7 @@ export function App({
     const handleSigint = () => {
       if (stopRunningSubagents() > 0) {
         agent.abort();
+        appendLastPromptRecap();
         setIsProcessing(false);
         setIsExecutingTool(false);
         setActiveToolName("");
@@ -2678,6 +2702,7 @@ export function App({
       }
       if (agent.isAgentRunning() || agent.wasRunningBeforeAbort || isProcessingRef.current || isExecutingToolRef.current) {
         agent.abort();
+        appendLastPromptRecap();
         setIsProcessing(false);
         setIsExecutingTool(false);
         setActiveToolName("");
