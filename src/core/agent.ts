@@ -42,6 +42,12 @@ import { LoopIterationProcessor } from "./agent/LoopIterationProcessor.js";
 import { LoopProgressGuard } from "./agent/LoopProgressGuard.js";
 import { MessageBuilder } from "./agent/MessageBuilder.js";
 import { HistoryCompactor } from "./agent/HistoryCompactor.js";
+import {
+  shouldInjectParallelNudge,
+  shouldInjectCircuitBreakerNudge,
+  PARALLEL_NUDGE_MESSAGE,
+  CIRCUIT_BREAKER_NUDGE_MESSAGE,
+} from "./agent/ParallelNudgePolicy.js";
 import { recordPromptCacheUsage } from "./telemetry/promptCacheTelemetry.js";
 import {
   AgentEvent,
@@ -119,6 +125,20 @@ export class Agent {
   public initialModeSource?: "model" | "heuristic" | "override";
   /** Human-readable reason behind initialMode (shown in /mode and the system prompt). */
   public initialModeReason?: string;
+  /** Classifier signal: prefer parallel subagent/team execution over solo sequential work this turn. */
+  public initialPreferParallel?: boolean;
+  /** Deterministic reason behind initialPreferParallel (shown in /mode and the system prompt). */
+  public initialPreferParallelReason?: string;
+  /** Lifetime counter: turns classified prefer-parallel. */
+  public preferParallelTurns = 0;
+  /** Lifetime counter: prefer-parallel turns that delegated at least once. */
+  public parallelDelegatedTurns = 0;
+  /** Per-turn runtime nudge tracking (reset in sendMessage). */
+  public hasDelegatedThisTurn = false;
+  public parallelNudgeInjectedThisTurn = false;
+  public lastFailureSignature = "";
+  public consecutiveSameFailureCount = 0;
+  public circuitBreakerNudgedSignatures = new Set<string>();
   public lastSpeed: number | null = null;
   /** Model steps (agent-loop iterations) within the current turn; CLI footer count. */
   public stepCount: number = 0;
@@ -552,6 +572,8 @@ export class Agent {
     this.initialMode = mode;
     this.initialModeSource = "override";
     this.initialModeReason = reason ?? "Manual mode override";
+    this.initialPreferParallel = false;
+    this.initialPreferParallelReason = "none";
     this._activeToolsCache = null;
     this.toolDiscoveryState.reset();
 
@@ -627,6 +649,11 @@ export class Agent {
     // A new user turn starts here; steps are counted inside the turn (loop
     // iterations or the single fast-path model call).
     this.stepCount = 0;
+    this.hasDelegatedThisTurn = false;
+    this.parallelNudgeInjectedThisTurn = false;
+    this.lastFailureSignature = "";
+    this.consecutiveSameFailureCount = 0;
+    this.circuitBreakerNudgedSignatures.clear();
     this.preparingMessage = true;
     const generation = this.abortGeneration;
     let proceed: boolean;
@@ -859,6 +886,31 @@ export class Agent {
         }
 
         this.stepCount++;
+        // Runtime preferParallel nudges: transient system messages appended to
+        // the conversation (never the stable system-prompt prefix), discarded
+        // by RequestProcessor at the next user turn. At most once per turn each.
+        if (
+          shouldInjectParallelNudge({
+            preferParallel: this.initialPreferParallel ?? false,
+            stepsThisTurn: this.stepCount,
+            hasDelegatedThisTurn: this.hasDelegatedThisTurn,
+            alreadyNudged: this.parallelNudgeInjectedThisTurn,
+          })
+        ) {
+          this.parallelNudgeInjectedThisTurn = true;
+          this.conversation.addMessage({ role: "system", content: PARALLEL_NUDGE_MESSAGE, timestamp: Date.now() });
+          this.writeToLogFile("INFO", "Injected parallel-execution nudge (preferParallel turn, no delegation yet).");
+        }
+        if (
+          shouldInjectCircuitBreakerNudge({
+            consecutiveSameFailureCount: this.consecutiveSameFailureCount,
+            alreadyNudgedForSignature: this.circuitBreakerNudgedSignatures.has(this.lastFailureSignature),
+          })
+        ) {
+          this.circuitBreakerNudgedSignatures.add(this.lastFailureSignature);
+          this.conversation.addMessage({ role: "system", content: CIRCUIT_BREAKER_NUDGE_MESSAGE, timestamp: Date.now() });
+          this.writeToLogFile("INFO", `Injected circuit-breaker nudge (repeated failure: ${this.lastFailureSignature}).`);
+        }
         const iteration = await LoopIterationProcessor.processIteration(this, i, maxIterations, signal);
         if (iteration.shouldBreak) {
           goalStatus = iteration.goalStatus ?? "incomplete";

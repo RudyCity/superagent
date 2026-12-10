@@ -175,6 +175,72 @@ describe("Model Presets", () => {
     expect(updatedDiskConfig.activePresetId.single).toBe("openai-session");
   });
 
+  it("should not leak cross-provider preset to disk when persist is false", () => {
+    const testConfig = {
+      settings: { concurrencyLimit: 0, rateLimitRpm: 60, rateLimitCapacity: 60 },
+      providers: [
+        { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" },
+        { id: "anthropic", name: "Anthropic", provider: "anthropic", apiKey: "sk-ant-test", baseUrl: "" }
+      ],
+      presets: {
+        single: [{
+          id: "test-single",
+          name: "Test Single",
+          description: "Test",
+          models: {
+            superagent: { providerProfileId: "openai", model: "gpt-4o" },
+            subagentDefault: { providerProfileId: "openai", model: "gpt-4o-mini" },
+            subagentDetails: {}
+          }
+        }]
+      },
+      activePresetId: { single: "test-single" }
+    };
+    fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
+    clearModelConfigCache();
+    clearSessionActivePreset();
+
+    saveModelPreset("openai-preset", "OpenAI stack", {
+      MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o",
+      MODEL_SINGLE_SUBAGENT: "openai:gpt-4o-mini",
+    });
+    saveModelPreset("anthropic-preset", "Anthropic stack", {
+      MODEL_SINGLE_SUPERAGENT: "anthropic:claude-sonnet-4",
+      MODEL_SINGLE_SUBAGENT: "anthropic:claude-haiku-4",
+    });
+
+    // Session-only apply of the other-provider preset
+    applyModelPreset("anthropic-preset", "single", false);
+
+    // (a) Session reflects the new preset, including per-tier providerProfileId
+    expect(getActivePresetId("single")).toBe("anthropic-preset");
+    const sessionPreset = getActivePreset<any>("single");
+    expect(sessionPreset.models.superagent.providerProfileId).toBe("anthropic");
+    expect(sessionPreset.models.superagent.model).toBe("claude-sonnet-4");
+    expect(sessionPreset.models.subagentDefault.providerProfileId).toBe("anthropic");
+
+    // (b) Disk is unchanged: still old active preset with old providerProfileId
+    const diskAfterSessionApply = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    expect(diskAfterSessionApply.activePresetId.single).toBe("test-single");
+    const diskActivePreset = diskAfterSessionApply.presets.single.find((p: any) => p.id === diskAfterSessionApply.activePresetId.single);
+    expect(diskActivePreset.models.superagent.providerProfileId).toBe("openai");
+    expect(diskActivePreset.models.superagent.model).toBe("gpt-4o");
+
+    // (c) Fresh reload (simulating another terminal) still sees the old disk preset
+    clearSessionActivePreset();
+    clearModelConfigCache();
+    expect(getActivePresetId("single")).toBe("test-single");
+    expect(getActivePreset<any>("single")?.models.superagent.providerProfileId).toBe("openai");
+
+    // persist=true DOES update disk (explicit save path preserved)
+    applyModelPreset("anthropic-preset", "single", true);
+    const diskAfterPersist = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    expect(diskAfterPersist.activePresetId.single).toBe("anthropic-preset");
+    const persistedActivePreset = diskAfterPersist.presets.single.find((p: any) => p.id === diskAfterPersist.activePresetId.single);
+    expect(persistedActivePreset.models.superagent.providerProfileId).toBe("anthropic");
+    expect(persistedActivePreset.models.superagent.model).toBe("claude-sonnet-4");
+  });
+
   it("should execute slash commands for listing, saving and loading presets", () => {
     // Tulis config tiruan dengan provider 'openai' dan active preset
     const testConfig = {

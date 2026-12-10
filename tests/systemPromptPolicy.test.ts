@@ -74,4 +74,73 @@ describe("system prompt runtime policy", () => {
     expect(question).not.toContain("Delegate");
     expect(question).toContain("Stop when the request is answered");
   });
+
+  it("prioritizes parallel team execution and anti-loop circuit breaker when preferParallel is set", () => {
+    const parallel = getExecutionGuidance("500", true, false, true);
+    expect(parallel).toContain("PARALLEL TEAM FIRST");
+    expect(parallel).toContain("disjoint fileScope");
+    expect(parallel).toContain("invoke_subagent");
+    expect(parallel).toContain("CIRCUIT BREAKER");
+    expect(parallel).toContain("same approach fails twice");
+    // without delegation tools the parallel directive must not be advertised
+    const noDelegate = getExecutionGuidance("500", false, false, true);
+    expect(noDelegate).not.toContain("PARALLEL TEAM FIRST");
+    expect(noDelegate).toContain("CIRCUIT BREAKER");
+    // default (solo) path keeps the softer delegation hint, still anti-loop
+    const solo = getExecutionGuidance("500", true, false);
+    expect(solo).not.toContain("PARALLEL TEAM FIRST");
+    expect(solo).toContain("Delegate independent substantial work when useful");
+    expect(solo).toContain("CIRCUIT BREAKER");
+  });
+
+  it("surfaces parallel preference in mode guidance only when requested", () => {
+    expect(getModeGuidance("implement", true, "heuristic", "complex task", true)).toContain("Parallel team execution preferred");
+    expect(getModeGuidance("implement", true, "heuristic", "complex task")).not.toContain("Parallel team execution preferred");
+    expect(getModeGuidance("ask", true, "heuristic", "question", false)).not.toContain("Parallel team execution preferred");
+  });
+
+  it("includes the delegation template and reviewer pipeline only on the parallel+delegate path", () => {
+    const parallel = getExecutionGuidance("500", true, false, true);
+    expect(parallel).toContain("Delegation template");
+    expect(parallel).toContain("role/typeName");
+    expect(parallel).toContain("objective=");
+    expect(parallel).toContain("deliverable=");
+    expect(parallel).toContain("verification=");
+    expect(parallel).toContain("report=");
+    expect(parallel).toContain("Coder->reviewer pipeline");
+    expect(parallel).toContain("independent reviewer (or tester) subagent must verify");
+    expect(parallel).toContain("cross-check subagent evidence");
+    const solo = getExecutionGuidance("500", true, false);
+    expect(solo).not.toContain("PARALLEL TEAM FIRST");
+    expect(solo).not.toContain("Delegation template");
+    expect(solo).not.toContain("Coder->reviewer pipeline");
+    const noDelegate = getExecutionGuidance("500", false, false, true);
+    expect(noDelegate).not.toContain("Delegation template");
+    expect(noDelegate).not.toContain("Coder->reviewer pipeline");
+  });
+
+  it("circuit breaker mentions obeying a runtime mid-turn nudge", () => {
+    for (const guidance of [
+      getExecutionGuidance("500", true, false, true),
+      getExecutionGuidance("500", true, false),
+      getExecutionGuidance("500", false, false),
+    ]) {
+      expect(guidance).toContain("same approach fails twice");
+      expect(guidance).toContain("runtime nudge");
+      expect(guidance).toContain("mid-turn");
+      expect(guidance).toContain("rather than arguing with it");
+    }
+  });
+
+  it("shows preferParallelReason only when preferParallel is true", () => {
+    const withReason = getModeGuidance("implement", true, "heuristic", "complex task", true, "decomposable across 3 files");
+    expect(withReason).toContain("Parallel team execution preferred");
+    expect(withReason).toContain("(reason: decomposable across 3 files)");
+    const noReason = getModeGuidance("implement", true, "heuristic", "complex task", true);
+    expect(noReason).toContain("Parallel team execution preferred");
+    expect(noReason).not.toContain("(reason:");
+    const soloWithReason = getModeGuidance("implement", true, "heuristic", "complex task", false, "decomposable across 3 files");
+    expect(soloWithReason).not.toContain("Parallel team execution preferred");
+    expect(soloWithReason).not.toContain("(reason: decomposable across 3 files)");
+  });
 });

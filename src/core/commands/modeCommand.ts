@@ -33,18 +33,43 @@ export const modeCommand: SlashCommand = {
         `Operational Mode Status:`,
         `  Active Mode: ${activeMode}`,
         ...(modeReason ? [`  Mode Reason: ${modeReason}`] : []),
+        `  Prefer Parallel: ${agent?.initialPreferParallel ? "yes" : "no"} (reason: ${agent?.initialPreferParallelReason ?? "none"})`,
+        `  Parallel counters: preferParallelTurns=${agent?.preferParallelTurns ?? 0}, parallelDelegatedTurns=${agent?.parallelDelegatedTurns ?? 0}`, 
         ``,
         `Available Modes:`,
         ...VALID_MODES.map((m) => `  - ${m.padEnd(10)}: ${MODE_DESCRIPTIONS[m]}`),
         ``,
         `Usage: /mode <mode-name>`,
         `Example: /mode implement`,
+        `Parallel toggle: /mode parallel | /mode solo (does not change active mode)`, 
       ];
       ctx.addLine({
         type: "system",
         content: lines.join("\n"),
         timestamp: now,
       });
+      return;
+    }
+
+    // Parallel/solo toggles: handled before VALID_MODES validation; they set
+    // the preferParallel signal only and never change the active mode.
+    if (rawInput === "parallel" || rawInput === "solo") {
+      const preferParallel = rawInput === "parallel";
+      if (ctx.agent) {
+        ctx.agent.initialPreferParallel = preferParallel;
+        ctx.agent.initialPreferParallelReason = "user-toggle";
+        ctx.addLine({
+          type: "system",
+          content: `Prefer parallel ${preferParallel ? "enabled" : "disabled"} (reason: user-toggle). Active mode unchanged. Use /mode to view counters.`,
+          timestamp: now,
+        });
+      } else {
+        ctx.addLine({
+          type: "system",
+          content: `Prefer parallel ${preferParallel ? "enabled" : "disabled"} (reason: user-toggle). (Will take effect when agent initializes)`,
+          timestamp: now,
+        });
+      }
       return;
     }
 

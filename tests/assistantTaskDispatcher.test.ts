@@ -83,4 +83,40 @@ describe("persistent assistant task dispatcher", () => {
     expect(JSON.stringify(await store.eventsAfter())).not.toContain("untrusted worker secret");
     expect(() => dispatcher.submit(persisted, [], async () => {})).toThrow("not eligible");
   }));
+
+  it("starts higher-priority queued tasks first, FIFO within same priority", async () => fixture(async store => {
+    const blocker = await store.create({ goalId: "goal", title: "Blocker", idempotencyKey: "ord_blocker" });
+    const low = await store.create({ goalId: "goal", title: "Low", idempotencyKey: "ord_low", priority: "low" });
+    const normal = await store.create({ goalId: "goal", title: "Normal", idempotencyKey: "ord_normal" });
+    const urgent = await store.create({ goalId: "goal", title: "Urgent", idempotencyKey: "ord_urgent", priority: "urgent" });
+    const urgent2 = await store.create({ goalId: "goal", title: "Urgent2", idempotencyKey: "ord_urgent2", priority: "urgent" });
+    const dispatcher = new AssistantTaskDispatcher(store, 1);
+    const order: string[] = [];
+    let releaseBlocker!: () => void;
+    const blockerGate = new Promise<void>(resolve => { releaseBlocker = resolve; });
+    const blockerRun = dispatcher.submit(blocker, [], async () => { await blockerGate; });
+    const runs = [low, normal, urgent, urgent2].map(task => dispatcher.submit(task, [], async () => {
+      order.push(task.title);
+      await sleep(5);
+    }));
+    expect(dispatcher.pendingCount).toBe(4);
+    expect(dispatcher.activeCount).toBe(1);
+    releaseBlocker();
+    await Promise.all([blockerRun, ...runs]);
+    expect(order).toEqual(["Urgent", "Urgent2", "Normal", "Low"]);
+    expect(dispatcher.pendingCount).toBe(0);
+    expect(dispatcher.activeCount).toBe(0);
+  }));
+
+  it("whenIdle resolves for concurrent waiters without polling", async () => fixture(async store => {
+    const task = await store.create({ goalId: "goal", title: "Idle", idempotencyKey: "idle1" });
+    const dispatcher = new AssistantTaskDispatcher(store, 1);
+    await dispatcher.whenIdle();
+    const run = dispatcher.submit(task, [], async () => { await sleep(30); });
+    const w1 = dispatcher.whenIdle();
+    const w2 = dispatcher.whenIdle();
+    await Promise.all([run, w1, w2]);
+    expect(dispatcher.pendingCount).toBe(0);
+    expect(dispatcher.activeCount).toBe(0);
+  }));
 });

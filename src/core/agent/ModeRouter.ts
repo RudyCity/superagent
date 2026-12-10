@@ -37,6 +37,15 @@ export const AGENT_MODES: readonly AgentMode[] = [
   "plan",
 ];
 
+export type PreferParallelReason =
+  | "user-negated"
+  | "explicit-request"
+  | "complex-task"
+  | "complex-keyword"
+  | "long-multi-step"
+  | "model-decision"
+  | "none";
+
 export interface ModeDecision {
   mode: AgentMode;
   source: "override" | "model" | "heuristic";
@@ -45,6 +54,10 @@ export interface ModeDecision {
   category: RequestCategory;
   classificationTokens: number;
   isDestructive: boolean;
+  /** True when the task should be split into parallel subagent/team work instead of solo sequential execution. */
+  preferParallel: boolean;
+  /** Deterministic reason behind preferParallel (see inferPreferParallelDetailed). */
+  preferParallelReason: PreferParallelReason;
   domain?: ClassificationResult["domain"];
 }
 
@@ -73,8 +86,11 @@ You are the main agent about to handle a user request. Choose the single operati
 - review: review code/changes with severity and file:line evidence; edit only if asked.
 - plan: produce a concrete plan first (goal, constraints, affected files/interfaces, steps, verification); do not modify files yet.
 
+# PARALLEL WORK
+Set "preferParallel":true when the request can be split into independent subtasks that subagents can run concurrently (broad research + implementation + review/test, multiple files/modules, or multi-step work); set false for trivial single-file or single-step tasks and for ask/assist.
+
 # OUTPUT REQUIREMENT
-Reply with ONLY a JSON object: {"mode":"<mode>","reason":"<short reason, max 120 chars>"}.`;
+Reply with ONLY a JSON object: {"mode":"<mode>","preferParallel":<true|false>,"reason":"<short reason, max 120 chars>"}.`;
 
 /** Extract the first valid mode word from a model response, or null. */
 function parseModeWord(text: string): AgentMode | null {
@@ -87,7 +103,7 @@ function parseModeWord(text: string): AgentMode | null {
  * form {"mode":"debug","reason":"..."} (optionally code-fenced) and falls
  * back to the legacy single-mode-word form for robustness.
  */
-export function parseModeDecision(text: string): { mode: AgentMode; reason: string } | null {
+export function parseModeDecision(text: string): { mode: AgentMode; reason: string; preferParallel: boolean; preferParallelExplicit?: boolean } | null {
   const cleaned = text.replace(/```(?:json)?/gi, "").trim();
   const jsonMatch = cleaned.match(/\{[\s\S]*?\}/);
   if (jsonMatch) {
@@ -96,12 +112,14 @@ export function parseModeDecision(text: string): { mode: AgentMode; reason: stri
       const rawMode = typeof parsed?.mode === "string" ? parsed.mode.toLowerCase() : "";
       if ((AGENT_MODES as readonly string[]).includes(rawMode)) {
         const reason = typeof parsed.reason === "string" ? parsed.reason.trim().slice(0, 200) : "";
-        return { mode: rawMode as AgentMode, reason };
+        const preferParallelExplicit = Object.prototype.hasOwnProperty.call(parsed, "preferParallel");
+        const preferParallel = parsed?.preferParallel === true;
+        return { mode: rawMode as AgentMode, reason, preferParallel, preferParallelExplicit };
       }
     } catch {}
   }
   const mode = parseModeWord(text);
-  return mode ? { mode, reason: "" } : null;
+  return mode ? { mode, reason: "", preferParallel: false, preferParallelExplicit: false } : null;
 }
 
 /** Extract the mode from a model response (JSON or plain word), or null. */
@@ -160,8 +178,90 @@ export function categoryForMode(mode: AgentMode, heuristic: ClassificationResult
   }
 }
 
+/**
+ * True when the user explicitly negates delegation or asks to work solo.
+ * The negation must bind to a delegation noun within a short filler
+ * window, so "jangan loop, pakai tim paralel" and "jangan lupa pakai
+ * subagent" are NOT negations: "loop"/"lupa" are not filler words.
+ */
+const USER_NEGATED_PARALLEL_RE =
+  /\b(?:jangan|tidak|tak|bukan|no|not|never|without|tanpa|don't|dont|do\s+not|doesn't|does\s+not|cannot|can\s+not)\b(?:\s+(?:pakai|memakai|gunakan|menggunakan|dengan|use|using|any|the|a|an|to|for|usah|perlu|need|needs|please|tolong|pernah|just|bantuan|help|assistance))*\s+(?:sub-?agents?(?:nya)?|sub\s+agen(?:nya)?|delegasi(?:nya)?|delegasikan|delegation|delegates?|delegating|multi-agents?|parallel\s+teams?|tim\s+paralel|tim\s+kerja|teamwork|parallel|paralel|tim(?:nya)?|teams?)\b/i;
+
+const USER_SOLO_REQUEST_RE =
+  /\b(?:do\s+it\s+yourself|by\s+yourself|on\s+your\s+own|handle\s+it\s+yourself|do\s+it\s+alone|just\s+solo|work\s+solo|go\s+solo|sendirian|solo\s+(?:saja|aja|please)|sendiri\s+(?:saja|aja))\b|\b(?:kerjakan|selesaikan|erjakan|tangani|work|do|handle)\s+(?:sendiri|solo|alone)\b/i;
+
+export function hasUserNegatedParallel(text: string): boolean {
+  return USER_NEGATED_PARALLEL_RE.test(text) || USER_SOLO_REQUEST_RE.test(text);
+}
+
+/** Broad-scope wording (whole codebase/project, all modules, end-to-end audit). */
+const BROAD_SCOPE_RE =
+  /\b(?:audit\s+semua|cek\s+semua|cek\s+seluruh|audit\s+seluruh|review\s+seluruh|review\s+semua|periksa\s+seluruh|seluruh\s+(?:proyek|project|codebase|modul|module|files?|aplikasi|repo|repository)|semua\s+(?:modul|module|files?|proyek|project|codebase)|across\s+(?:all\s+)?(?:modules?|files?|areas?|the\s+codebase|the\s+project)|whole\s+(?:codebase|project|repo|repository)|end-to-end\s+(?:audit|review|check|pemeriksaan))\b/i;
+
+/** Broad-scope signals that make a debug request multi-area instead of a single bug. */
+const DEBUG_BROAD_SCOPE_RE =
+  /\b(?:multiple|several|banyak|beberapa|berbagai)\s+(?:errors?|bugs?|issues?|failures?|kesalahan|masalah|kegagalan)\b|\b(?:errors?|bugs?|issues?|failures?)\s+(?:di|in|across)\s+(?:banyak|beberapa|multiple|several|semua|all|berbagai)\b|\bacross\s+(?:modules?|areas?|files?|services?|the\s+codebase|multiple|several|banyak|beberapa|semua|all)\b|\b(?:flaky|intermittent)\b[^.]{0,40}\b(?:across|multiple|several|banyak|beberapa|semua|berbagai|modules?|areas?|services?)\b|\bsemua\s+(?:modul|module|files?|areas?|bagian)\b/i;
+
+function hasDebugBroadScope(text: string): boolean {
+  return DEBUG_BROAD_SCOPE_RE.test(text) || BROAD_SCOPE_RE.test(text);
+}
+
+/**
+ * Deterministic floor for parallel/team execution: true when the request is
+ * decomposable into independent subtasks (complex_task, long multi-step
+ * request, complex keywords, or an explicit team/parallel ask). User
+ * negation wins before every other rule. The model router may only add to
+ * this signal, except that an explicit model false may soften a pure
+ * long-multi-step floor (see determineInitialMode). Trivial single-file
+ * or single-step tasks (simple_edit/command, short ask/assist) stay solo.
+ * A single specific debug bug stays solo even when long, unless
+ * broad-scope signals show the problem spans multiple areas.
+ */
+export function inferPreferParallelDetailed(
+  text: string,
+  heuristic: ClassificationResult,
+  mode: AgentMode
+): { preferParallel: boolean; reason: PreferParallelReason } {
+  if (hasUserNegatedParallel(text)) return { preferParallel: false, reason: "user-negated" };
+  if (mode === "ask" || mode === "assist") return { preferParallel: false, reason: "none" };
+  if (/\b(parallel|paralel|subagent|multi-agent|teamwork|concurrent|simultaneously|serentak|bersama-sama)\b/i.test(text)) {
+    return { preferParallel: true, reason: "explicit-request" };
+  }
+  if (/\b(tim|team)\b/i.test(text) && /\b(kerja|work|kerjakan|bangun|build|implement|buat|review|audit|riset|research)\b/i.test(text)) {
+    return { preferParallel: true, reason: "explicit-request" };
+  }
+  if (heuristic.category === "complex_task") return { preferParallel: true, reason: "complex-task" };
+  if ((mode === "research" || mode === "review" || mode === "implement") && BROAD_SCOPE_RE.test(text)) {
+    return { preferParallel: true, reason: "complex-keyword" };
+  }
+  const wordCount = text.trim().split(/\s+/).filter(Boolean).length;
+  const complexKeyword = /refactor|rewrite|redesign|architecture|arsitektur|design|desain|feature|fitur|migration|migrasi|oauth|database|schema|skema|multi-file|multi file|end-to-end|full-stack|seluruh codebase|across the codebase/i.test(text);
+  const debugBroad = mode === "debug" && hasDebugBroadScope(text);
+  if (complexKeyword) {
+    if (mode === "implement" || mode === "plan") return { preferParallel: true, reason: "complex-keyword" };
+    if (mode === "debug" && debugBroad) return { preferParallel: true, reason: "complex-keyword" };
+    if (mode === "research" && /seluruh|across|banyak|multi/i.test(text)) return { preferParallel: true, reason: "complex-keyword" };
+  }
+  if (mode === "debug" && debugBroad) return { preferParallel: true, reason: "complex-keyword" };
+  if (wordCount > 25 && (mode === "implement" || mode === "research" || mode === "review" || mode === "plan")) {
+    return { preferParallel: true, reason: "long-multi-step" };
+  }
+  if (wordCount > 25 && mode === "debug" && debugBroad) return { preferParallel: true, reason: "long-multi-step" };
+  return { preferParallel: false, reason: "none" };
+}
+
+/** Deterministic reason behind inferPreferParallelDetailed. */
+export function inferPreferParallelReason(text: string, heuristic: ClassificationResult, mode: AgentMode): PreferParallelReason {
+  return inferPreferParallelDetailed(text, heuristic, mode).reason;
+}
+
+export function inferPreferParallel(text: string, heuristic: ClassificationResult, mode: AgentMode): boolean {
+  return inferPreferParallelDetailed(text, heuristic, mode).preferParallel;
+}
+
 function heuristicDecision(text: string, heuristic: ClassificationResult, reasonOverride?: string): ModeDecision {
   const mode = heuristicMode(text, heuristic);
+  const parallel = inferPreferParallelDetailed(text, heuristic, mode);
   return {
     mode,
     source: "heuristic",
@@ -169,6 +269,8 @@ function heuristicDecision(text: string, heuristic: ClassificationResult, reason
     category: categoryForMode(mode, heuristic),
     classificationTokens: 0,
     isDestructive: hasExplicitDestructiveIntent(text),
+    preferParallel: parallel.preferParallel,
+    preferParallelReason: parallel.reason,
     domain: heuristic.domain || inferAssistantDomain(text)?.domain,
   };
 }
@@ -186,6 +288,7 @@ export async function determineInitialMode(
 ): Promise<ModeDecision> {
   if (agent.activeModeOverride) {
     const mode = agent.activeModeOverride as AgentMode;
+    const parallel = inferPreferParallelDetailed(text, heuristic, mode);
     return {
       mode,
       source: "override",
@@ -193,6 +296,8 @@ export async function determineInitialMode(
       category: categoryForMode(mode, heuristic),
       classificationTokens: 0,
       isDestructive: hasExplicitDestructiveIntent(text),
+      preferParallel: parallel.preferParallel,
+      preferParallelReason: parallel.reason,
       domain: heuristic.domain,
     };
   }
@@ -234,6 +339,23 @@ export async function determineInitialMode(
       const parsed = parseModeDecision(result.text || "");
       if (parsed) {
         const mode = parsed.mode;
+        const floor = inferPreferParallelDetailed(text, heuristic, mode);
+        let preferParallel = floor.preferParallel;
+        let preferParallelReason: PreferParallelReason = floor.reason;
+        if (floor.reason === "user-negated") {
+          preferParallel = false;
+          preferParallelReason = "user-negated";
+        } else if (parsed.preferParallelExplicit && parsed.preferParallel === false && floor.reason === "long-multi-step") {
+          // The model may only soften the weakest floor: a pure long-multi-step signal.
+          preferParallel = false;
+          preferParallelReason = "model-decision";
+        } else if (floor.preferParallel) {
+          preferParallel = true;
+          preferParallelReason = floor.reason;
+        } else if (parsed.preferParallel) {
+          preferParallel = true;
+          preferParallelReason = "model-decision";
+        }
         return {
           mode,
           source: "model",
@@ -241,6 +363,8 @@ export async function determineInitialMode(
           category: categoryForMode(mode, heuristic),
           classificationTokens: (result.promptTokens || 0) + (result.completionTokens || 0),
           isDestructive: hasExplicitDestructiveIntent(text),
+          preferParallel,
+          preferParallelReason,
           domain: heuristic.domain || inferAssistantDomain(text)?.domain,
         };
       }

@@ -271,4 +271,52 @@ describe("Operational Mode Switching Feature", () => {
       expect(context.filteredToolDefs.some((tool: any) => tool.name === "web_search")).toBe(true);
     });
   });
+
+  describe("preferParallel toggle and status", () => {
+    const makeCtx = () => {
+      const lines: any[] = [];
+      return { lines, ctx: { agent: mockAgent, addLine: (l: any) => lines.push(l) } };
+    };
+
+    it("/mode parallel enables preferParallel with user-toggle reason without changing active mode", () => {
+      mockAgent.setMode("implement", "setup");
+      const { lines, ctx } = makeCtx();
+      modeCommand.execute("parallel", ctx);
+      expect(mockAgent.initialPreferParallel).toBe(true);
+      expect(mockAgent.initialPreferParallelReason).toBe("user-toggle");
+      expect(mockAgent.activeModeOverride).toBe("implement");
+      expect(lines[0].content).toContain("Prefer parallel enabled");
+    });
+
+    it("/mode solo disables preferParallel with user-toggle reason without changing active mode", () => {
+      mockAgent.setMode("debug", "setup");
+      mockAgent.initialPreferParallel = true;
+      const { lines, ctx } = makeCtx();
+      modeCommand.execute("solo", ctx);
+      expect(mockAgent.initialPreferParallel).toBe(false);
+      expect(mockAgent.initialPreferParallelReason).toBe("user-toggle");
+      expect(mockAgent.activeModeOverride).toBe("debug");
+      expect(lines[0].content).toContain("Prefer parallel disabled");
+    });
+
+    it("/mode status shows preferParallel reason and counters", () => {
+      mockAgent.initialPreferParallel = true;
+      mockAgent.initialPreferParallelReason = "complex-task";
+      mockAgent.preferParallelTurns = 3;
+      mockAgent.parallelDelegatedTurns = 2;
+      const { lines, ctx } = makeCtx();
+      modeCommand.execute("", ctx);
+      expect(lines[0].content).toContain("Prefer Parallel: yes (reason: complex-task)");
+      expect(lines[0].content).toContain("preferParallelTurns=3");
+      expect(lines[0].content).toContain("parallelDelegatedTurns=2");
+    });
+
+    it("setMode resets preferParallel reason to none", () => {
+      mockAgent.initialPreferParallel = true;
+      mockAgent.initialPreferParallelReason = "user-toggle";
+      mockAgent.setMode("implement", "reset check");
+      expect(mockAgent.initialPreferParallel).toBe(false);
+      expect(mockAgent.initialPreferParallelReason).toBe("none");
+    });
+  });
 });

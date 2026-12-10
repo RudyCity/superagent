@@ -207,23 +207,30 @@ export class LoopIterationProcessor {
       if (supportsNativeTools) {
         const system = finalSystemPrompt;
         const modelTools: Record<string, any> = {};
+        // Compute the category-visible name set ONCE per iteration. The
+        // previous code re-imported requestClassifier and re-evaluated the
+        // full filter for every tool (~150x per iteration) with an identical
+        // result every time.
+        const category = agent.currentClassification?.category;
+        const isUnlockedMode = agent.activeModeOverride === "implement" || agent.activeModeOverride === "debug";
+        const shouldBypassFilter = isUnlockedMode || agent.tier === "subagent";
+        let categoryVisibleNames: Set<string> | null = null;
+        if (category && !shouldBypassFilter) {
+          const { getToolsetForCategory } = await import("../requestClassifier.js");
+          categoryVisibleNames = new Set(
+            getToolsetForCategory(category, activeTools).map((ft: any) => ft.name)
+          );
+        }
         // Deterministic insertion order: Object.keys order is sent to the
         // provider, so sort by tool name to keep the tools prefix byte-stable
         // across steps and tool-discovery changes.
         for (const t of [...activeTools].sort((a, b) => String(a.name).localeCompare(String(b.name)))) {
-          const category = agent.currentClassification?.category;
-          const isUnlockedMode = agent.activeModeOverride === "implement" || agent.activeModeOverride === "debug";
-          const shouldBypassFilter = isUnlockedMode || agent.tier === "subagent";
-          if (category && !shouldBypassFilter) {
-            const { getToolsetForCategory } = await import("../requestClassifier.js");
-            const filtered = getToolsetForCategory(category, activeTools);
-            // Discovery entry points must remain callable even when the request
-            // classifier narrows the ordinary tool schemas for this category.
-            if (!filtered.some((ft: any) => ft.name === t.name) &&
-                t.name !== "list_tools" && t.name !== "describe_tool" &&
-                !(typeof agent.isToolDiscovered === "function" && agent.isToolDiscovered(t.name))) {
-              continue;
-            }
+          // Discovery entry points must remain callable even when the request
+          // classifier narrows the ordinary tool schemas for this category.
+          if (categoryVisibleNames && !categoryVisibleNames.has(t.name) &&
+              t.name !== "list_tools" && t.name !== "describe_tool" &&
+              !(typeof agent.isToolDiscovered === "function" && agent.isToolDiscovered(t.name))) {
+            continue;
           }
           modelTools[t.name] = {
             description: t.description,
@@ -255,6 +262,9 @@ export class LoopIterationProcessor {
                 messages: callMessages,
                 ...(Object.keys(modelTools).length > 0 && { tools: modelTools }),
                 abortSignal: signal,
+                // The outer manual loop drives multi-step tool use; pin the
+                // SDK to a single step instead of relying on its default.
+                maxSteps: 1,
                 maxRetries: 0,
                 ...(isAnthropic && {
                   experimental_providerMetadata: {
@@ -1145,7 +1155,10 @@ export class LoopIterationProcessor {
           content: warningContent,
           timestamp: Date.now(),
         });
-        await agent.saveHistory();
+        // No saveHistory() here: the warning is already in the in-memory
+        // transcript and persists on the next iteration's save (or the
+        // turn-end flush). A dedicated save here rewrote the whole
+        // transcript to SQLite a second time within one iteration.
 
         // Apply transient-error backoff if advisor recommends it
         if (advisorResult.recommendedBackoffMs && advisorResult.recommendedBackoffMs > 0) {
@@ -1188,21 +1201,10 @@ export class LoopIterationProcessor {
       }
     }
 
-    {
-      const ctxMgr = agent.conversation.getContextManager();
-      if (ctxMgr) {
-        const postMessages = agent.conversation.getMessages();
-        if (postMessages.length === 0) return { shouldBreak: false };
-        const postDecision = ctxMgr.shouldCompact(postMessages);
-        if (postDecision.shouldCompact) {
-          agent.writeToLogFile(
-            "INFO",
-            `Post-iteration compaction triggered: ${postDecision.reason}`
-          );
-          await agent.compactHistoryIfNeeded(signal);
-        }
-      }
-    }
+    // No post-iteration compaction check here: ContextBuilder runs the same
+    // shouldCompact scan as a pre-flight at the start of the next iteration,
+    // before the next model call. Checking twice scanned the full token
+    // breakdown twice per iteration boundary for one compaction decision.
 
     return { shouldBreak: false };
   }

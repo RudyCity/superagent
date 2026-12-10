@@ -15,10 +15,12 @@
  *     attachments via onAttachImage callback.
  *  8. Ctrl+W with empty input → removes the last attachment.
  *  9. Ctrl+V (paste) triggers clipboard image check via onPasteImage callback.
+ * 10. Bracketed-paste (ESC[200~ … ESC[201~) is normalized: markers stripped,
+ *     empty paste (clipboard holds an image) triggers onPasteImage.
  */
 
 import React, { useState, useEffect, useRef, forwardRef, useImperativeHandle } from "react";
-import { Text, useInput, useStdin } from "ink";
+import { Text, useInput, useStdin, useStdout } from "ink";
 import chalk from "chalk";
 import type { ImageAttachment } from "../utils/imageUtils.js";
 import { isImageFilePath } from "../utils/imageUtils.js";
@@ -131,6 +133,21 @@ export const ChatTextInput = forwardRef<ChatTextInputRef, Props>(function ChatTe
 
   const { internal_eventEmitter } = useStdin();
   const lastRawKeyRef = useRef("");
+  const { stdout } = useStdout();
+  const inBracketedPasteRef = useRef(false);
+  const bracketedPasteHadContentRef = useRef(false);
+
+  // Enable bracketed-paste mode while focused so terminals (Windows
+  // Terminal / VS Code) wrap Ctrl+V pastes in ESC[200~ … ESC[201~ instead
+  // of dropping the keypress. An empty bracketed paste is the signal that
+  // the clipboard holds an image rather than text.
+  useEffect(() => {
+    if (!focus || !stdout) return;
+    stdout.write("\x1b[?2004h");
+    return () => {
+      stdout.write("\x1b[?2004l");
+    };
+  }, [focus, stdout]);
 
   useEffect(() => {
     if (!internal_eventEmitter) return;
@@ -311,6 +328,42 @@ export const ChatTextInput = forwardRef<ChatTextInputRef, Props>(function ChatTe
           });
         }
       };
+
+      // ── Bracketed-paste normalization ─────────────────────────────────────
+      // Terminals wrap Ctrl+V pastes in ESC[200~ … ESC[201~. Ink does not
+      // recognize the markers: the chunk arrives as "[200~<text>\x1b[201~"
+      // (leading ESC stripped) or with full ESC sequences, possibly split
+      // across chunks. Strip markers and feed cleaned text to the normal
+      // insertion path below. An empty paste means the clipboard holds an
+      // image (no text), so trigger the clipboard-image check instead.
+      if (input) {
+        const hasPasteStart = /(?:\x1b)?\[200~/.test(input);
+        const hasPasteEnd = /(?:\x1b)?\[201~/.test(input);
+        if (hasPasteStart || hasPasteEnd || inBracketedPasteRef.current) {
+          if (hasPasteStart) {
+            inBracketedPasteRef.current = true;
+            bracketedPasteHadContentRef.current = false;
+          }
+          const cleanedInput = input
+            .replace(/(?:\x1b)?\[200~/g, "")
+            .replace(/(?:\x1b)?\[201~/g, "");
+          if (cleanedInput.length > 0) {
+            bracketedPasteHadContentRef.current = true;
+          }
+          if (hasPasteEnd) {
+            inBracketedPasteRef.current = false;
+            if (cleanedInput.length === 0 && !bracketedPasteHadContentRef.current) {
+              onPasteImage?.();
+              checkKeyLatency("bracketed_paste_image");
+              return;
+            }
+          }
+          if (cleanedInput.length === 0) {
+            return;
+          }
+          input = cleanedInput;
+        }
+      }
 
       const isInternalCtrl = key.ctrl && (
         input === "v" ||

@@ -13,6 +13,21 @@ export const TASK_STATES = [
 ] as const;
 export type AssistantTaskState = typeof TASK_STATES[number];
 
+export type AssistantTaskPriority = "low" | "normal" | "high" | "urgent";
+export const ASSISTANT_TASK_PRIORITIES: readonly AssistantTaskPriority[] = ["low", "normal", "high", "urgent"];
+export const DEFAULT_ASSISTANT_TASK_PRIORITY: AssistantTaskPriority = "normal";
+export function validAssistantTaskPriority(value: unknown): value is AssistantTaskPriority {
+  return value === "low" || value === "normal" || value === "high" || value === "urgent";
+}
+export function priorityRank(priority: AssistantTaskPriority | undefined | null): number {
+  switch (priority) {
+    case "urgent": return 3;
+    case "high": return 2;
+    case "low": return 0;
+    default: return 1;
+  }
+}
+
 const transitions: Record<AssistantTaskState, readonly AssistantTaskState[]> = {
   queued: ["paused", "planning", "cancelled"],
   paused: ["queued", "cancelled"],
@@ -33,6 +48,8 @@ export interface AssistantTaskRecord {
   workspaceId: string;
   title: string;
   domain: AssistantTaskDomain;
+  priority: AssistantTaskPriority;
+  tags: string[];
   idempotencyKey: string;
   status: AssistantTaskState;
   revision: number;
@@ -59,6 +76,24 @@ export interface TaskOwnerScope {
   ownerId: string;
   workspaceId: string;
 }
+export interface AssistantTaskListFilter {
+  status?: AssistantTaskState | AssistantTaskState[];
+  domain?: AssistantTaskDomain;
+  priority?: AssistantTaskPriority;
+  tag?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+export interface AssistantTaskStats {
+  total: number;
+  byStatus: Record<string, number>;
+  byDomain: Record<string, number>;
+  byPriority: Record<string, number>;
+  events: number;
+  nextEventSeq: number;
+  capacity: { tasks: number; events: number };
+}
 
 const emptySnapshot = (): TaskSnapshot => ({
   schemaVersion: 1, nextEventSeq: 1, tasks: [], events: [],
@@ -71,6 +106,24 @@ function validTitle(value: string): string {
   if (typeof value !== "string" || value.trim().length < 1 || value.length > 2048 ||
       /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value)) throw new Error("Invalid task title");
   return value.trim();
+}
+function normalizeTags(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > 16) return null;
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "string") return null;
+    const tag = raw.trim();
+    if (tag.length < 1 || tag.length > 32 || /[\x00-\x1f\x7f]/.test(tag)) return null;
+    if (!seen.has(tag)) { seen.add(tag); tags.push(tag); }
+  }
+  return tags;
+}
+function normalizeLimit(value: number): number {
+  return Number.isFinite(value) ? Math.max(1, Math.min(500, Math.trunc(value))) : 100;
+}
+function normalizeOffset(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
 }
 function copy<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
 
@@ -107,10 +160,14 @@ export class AssistantTaskStore {
           !ID_PATTERN.test(task.taskId) || !TASK_STATES.includes(task.status) ||
           !Number.isSafeInteger(task.revision) || task.revision < 1 ||
           (task.retryOfTaskId !== undefined && !ID_PATTERN.test(task.retryOfTaskId)) ||
-          (task.domain !== undefined && !validAssistantTaskDomain(task.domain))) {
+          (task.domain !== undefined && !validAssistantTaskDomain(task.domain)) ||
+          (task.priority !== undefined && !validAssistantTaskPriority(task.priority)) ||
+          (task.tags !== undefined && normalizeTags(task.tags) === null)) {
         throw new Error("Task journal scope or schema mismatch");
       }
       task.domain ??= DEFAULT_ASSISTANT_TASK_DOMAIN;
+      task.priority ??= DEFAULT_ASSISTANT_TASK_PRIORITY;
+      task.tags = normalizeTags(task.tags) ?? [];
     }
     return value;
   }
@@ -162,16 +219,23 @@ export class AssistantTaskStore {
 
   async create(input: {
     goalId: string; title: string; idempotencyKey: string; domain?: AssistantTaskDomain;
+    priority?: AssistantTaskPriority; tags?: string[];
   }): Promise<AssistantTaskRecord> {
     validId(input.goalId, "goalId");
     validId(input.idempotencyKey, "idempotencyKey");
     const title = validTitle(input.title);
     const domain = input.domain ?? DEFAULT_ASSISTANT_TASK_DOMAIN;
     if (!validAssistantTaskDomain(domain)) throw new Error("Invalid assistant task domain");
+    const priority = input.priority === undefined ? DEFAULT_ASSISTANT_TASK_PRIORITY : input.priority;
+    if (!validAssistantTaskPriority(priority)) throw new Error("Invalid task priority");
+    const tags = input.tags === undefined ? [] : normalizeTags(input.tags);
+    if (tags === null) throw new Error("Invalid task tags");
     return this.mutate(snapshot => {
       const existing = snapshot.tasks.find(t => t.idempotencyKey === input.idempotencyKey);
       if (existing) {
-        if (existing.goalId !== input.goalId || existing.title !== title || existing.domain !== domain) {
+        if (existing.goalId !== input.goalId || existing.title !== title || existing.domain !== domain ||
+            existing.priority !== priority || existing.tags.length !== tags.length ||
+            existing.tags.some((tag, index) => tag !== tags[index])) {
           throw new Error("Idempotency key reused with conflicting task parameters");
         }
         return existing;
@@ -180,7 +244,7 @@ export class AssistantTaskStore {
       const now = Date.now();
       const task: AssistantTaskRecord = {
         taskId: randomUUID(), goalId: input.goalId, ownerId: this.scope.ownerId,
-        workspaceId: this.scope.workspaceId, title, domain,
+        workspaceId: this.scope.workspaceId, title, domain, priority, tags,
         idempotencyKey: input.idempotencyKey, status: "queued",
         revision: 1, createdAt: now, updatedAt: now, evidenceIds: [],
       };
@@ -217,7 +281,8 @@ export class AssistantTaskStore {
       const task: AssistantTaskRecord = {
         taskId: randomUUID(), goalId: source.goalId, ownerId: this.scope.ownerId,
         workspaceId: this.scope.workspaceId, title: source.title,
-        domain: source.domain, idempotencyKey: input.idempotencyKey,
+        domain: source.domain, priority: source.priority, tags: [...source.tags],
+        idempotencyKey: input.idempotencyKey,
         status: "queued", revision: 1, createdAt: now, updatedAt: now,
         evidenceIds: [], retryOfTaskId: source.taskId,
       };
@@ -261,9 +326,64 @@ export class AssistantTaskStore {
     return task ? copy(task) : null;
   }
 
-  async list(limit = 100): Promise<AssistantTaskRecord[]> {
+  async list(filter?: AssistantTaskListFilter | number): Promise<AssistantTaskRecord[]> {
     const snapshot = await this.load();
-    return copy(snapshot.tasks.slice(-Math.max(1, Math.min(100, limit))).reverse());
+    let limit = 100;
+    let offset = 0;
+    let tasks = snapshot.tasks;
+    if (typeof filter === "number") {
+      limit = normalizeLimit(filter);
+    } else if (filter) {
+      if (filter.limit !== undefined) limit = normalizeLimit(filter.limit);
+      if (filter.offset !== undefined) offset = normalizeOffset(filter.offset);
+      if (filter.status !== undefined) {
+        const statuses = Array.isArray(filter.status) ? filter.status : [filter.status];
+        tasks = tasks.filter(t => statuses.includes(t.status));
+      }
+      if (filter.domain !== undefined) tasks = tasks.filter(t => t.domain === filter.domain);
+      if (filter.priority !== undefined) tasks = tasks.filter(t => t.priority === filter.priority);
+      if (filter.tag !== undefined) { const tag = filter.tag; tasks = tasks.filter(t => t.tags.includes(tag)); }
+      if (filter.q !== undefined) {
+        const needle = filter.q.toLowerCase();
+        tasks = tasks.filter(t => t.title.toLowerCase().includes(needle));
+      }
+    }
+    return copy(tasks.slice().reverse().slice(offset, offset + limit));
+  }
+
+  async stats(): Promise<AssistantTaskStats> {
+    const snapshot = await this.load();
+    const byStatus: Record<string, number> = {};
+    for (const state of TASK_STATES) byStatus[state] = 0;
+    const byPriority: Record<string, number> = {};
+    for (const priority of ASSISTANT_TASK_PRIORITIES) byPriority[priority] = 0;
+    const byDomain: Record<string, number> = {};
+    for (const task of snapshot.tasks) {
+      byStatus[task.status] = (byStatus[task.status] ?? 0) + 1;
+      byPriority[task.priority] = (byPriority[task.priority] ?? 0) + 1;
+      byDomain[task.domain] = (byDomain[task.domain] ?? 0) + 1;
+    }
+    return {
+      total: snapshot.tasks.length, byStatus, byDomain, byPriority,
+      events: snapshot.events.length, nextEventSeq: snapshot.nextEventSeq,
+      capacity: { tasks: MAX_TASKS, events: MAX_EVENTS },
+    };
+  }
+
+  async compactEvents(keepLast = 1000): Promise<{ removed: number; remaining: number }> {
+    if (!Number.isSafeInteger(keepLast) || keepLast < 0 || keepLast > MAX_EVENTS)
+      throw new Error("Invalid keepLast");
+    const current = await this.load();
+    if (current.events.length <= keepLast)
+      return { removed: 0, remaining: current.events.length };
+    return this.mutate(snapshot => {
+      if (snapshot.events.length <= keepLast)
+        return { removed: 0, remaining: snapshot.events.length };
+      const kept = keepLast === 0 ? [] : snapshot.events.slice(-keepLast);
+      const removed = snapshot.events.length - kept.length;
+      snapshot.events = kept;
+      return { removed, remaining: kept.length };
+    });
   }
 
   async eventsAfter(cursor = 0, limit = 100): Promise<{

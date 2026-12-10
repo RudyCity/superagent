@@ -427,12 +427,20 @@ export function applyModelPreset(name: string, mode?: PresetMode, persist: boole
     setActivePreset(targetMode, jsonPreset);
   }
 
-  // Switch active provider if model has a provider prefix
+  // Switch active provider if model has a provider prefix.
+  // Only persist=true may write to disk: switchActiveProvider mutates
+  // model-config.json, which would leak a session-only apply to other
+  // terminals/processes. Session presets already carry providerProfileId
+  // per tier (see convertModelPresetToStructured), so runtime resolution
+  // in this session is unaffected; for persist=false we only check
+  // existence (read-only) to preserve the missing-provider warning.
   const mainModel = preset.models.MODEL_SINGLE_SUPERAGENT || preset.models.MODEL_MULTI_SUPERAGENT || "";
   if (mainModel) {
     const providerId = mainModel.includes("@") ? mainModel.split("@")[0].toLowerCase() : mainModel.includes(":") ? mainModel.split(":")[0].toLowerCase() : "";
     if (providerId) {
-      const switched = switchActiveProvider(providerId);
+      const switched = shouldPersist
+        ? switchActiveProvider(providerId)
+        : loadModelConfig().providers.some((p: ProviderProfile) => p.id === providerId);
       if (!switched) {
         // Provider not found — collect all referenced provider IDs for a helpful warning
         const referencedIds = new Set<string>();

@@ -9,9 +9,10 @@ import { getSettings } from "../config/jsonConfig.js";
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50 MB
 const MAX_ROTATED_FILES = 5;
 const COMPRESS_AFTER_MS = 24 * 60 * 60 * 1000; // 24h
-const DEDUP_WINDOW_MS = 5000; // 5s dedup window for FastPath double-calls
+const DEDUP_WINDOW_MS = 120_000; // identical consecutive prompts (retries / double-calls) within 2m are logged once
 
 let writeStream: fs.WriteStream | null = null;
+let writeStreamPath: string | null = null;
 let lastRotateCheck = 0;
 let lastEntryHash = "";
 let lastEntryTime = 0;
@@ -49,11 +50,12 @@ function getFallbackFile(): string {
 }
 
 function getStream(filePath: string): fs.WriteStream {
-  if (writeStream) {
-    // Close old stream if path changed (session switch)
-    // We only lazy-close on rotate or new file
+  if (writeStream && writeStreamPath === filePath) {
     return writeStream;
   }
+  // Session switch or rotation: close the previous file's stream first.
+  closeStream();
+  writeStreamPath = filePath;
   writeStream = fs.createWriteStream(filePath, { flags: "a" });
   writeStream.on("error", () => {});
   return writeStream;
@@ -64,6 +66,7 @@ function closeStream(): void {
     try { writeStream.end(); } catch {}
     writeStream = null;
   }
+  writeStreamPath = null;
 }
 
 function rotateIfNeeded(filePath: string): void {
@@ -167,7 +170,7 @@ export function logPrompt(
 ): void {
   try {
     const settings = getSettings();
-    const level = settings.promptLogLevel ?? "full";
+    const level = settings.promptLogLevel ?? "metadata";
 
     // OFF mode — skip entirely
     if (level === "off") return;
@@ -212,12 +215,19 @@ export function logPrompt(
       logEntry.messages = messages;
     }
 
-    // ── Dedup (FastPath double-call prevention) ──
-    const entryStr = JSON.stringify({ label, model: modelName || "-", sessionId, ...logEntry.messages ? { msgCount: Array.isArray(messages) ? messages.length : 1 } : {} });
-    const entryHash = hashContent(entryStr);
+    // ── Dedup identical consecutive prompts (retries / double-calls, all labels) ──
+    // Hash covers system + message count + tail of the last message, so a
+    // retry of the same prompt dedups while a grown transcript never does.
+    const lastMsg = Array.isArray(messages) ? messages[messages.length - 1] : undefined;
+    const lastMsgStr = lastMsg
+      ? (typeof lastMsg.content === "string" ? lastMsg.content : JSON.stringify(lastMsg.content ?? ""))
+      : "";
+    const entryHash = hashContent(
+      `${label}|${modelName || "-"}|${sessionId}|${hashContent(system || "")}|${Array.isArray(messages) ? messages.length : 1}|${lastMsgStr.slice(0, 4096)}`
+    );
     const now = Date.now();
-    if (label.startsWith("FastPath:") && entryHash === lastEntryHash && now - lastEntryTime < DEDUP_WINDOW_MS) {
-      return; // skip duplicate FastPath log
+    if (entryHash === lastEntryHash && now - lastEntryTime < DEDUP_WINDOW_MS) {
+      return; // skip duplicate prompt log
     }
     lastEntryHash = entryHash;
     lastEntryTime = now;
@@ -228,13 +238,10 @@ export function logPrompt(
     // Rotate if needed
     rotateIfNeeded(filePath);
 
-    // Write asynchronously
+    // Write asynchronously through the pooled stream (one open handle per
+    // session file instead of open/write/end per prompt).
     const line = JSON.stringify(logEntry) + "\n";
-    const stream = fs.createWriteStream(filePath, { flags: "a" });
-    stream.on("error", () => {});
-    stream.write(line, "utf-8", () => {
-      stream.end();
-    });
+    getStream(filePath).write(line, "utf-8");
   } catch (err) {
     // Ignore logging errors to prevent crashing the agent
   }

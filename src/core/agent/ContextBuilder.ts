@@ -358,7 +358,7 @@ export class ContextBuilder {
     // (ModeRouter); a manual override always wins. No category mapping here.
     const activeMode = agent.activeModeOverride || agent.initialMode || "implement";
 
-    const activeModeNotice = getModeGuidance(activeMode, authorizedToolDefs.some((t: any) => t.name === "switch_mode"), agent.initialModeSource, agent.initialModeReason);
+    const activeModeNotice = getModeGuidance(activeMode, authorizedToolDefs.some((t: any) => t.name === "switch_mode"), agent.initialModeSource, agent.initialModeReason, agent.initialPreferParallel ?? false, agent.initialPreferParallelReason);
 
     let toolRestrictionNotice = "";
     if (!hasShell) {
@@ -432,7 +432,7 @@ export class ContextBuilder {
       { id: "selfdev-lessons", content: selfdevLessonsText, maxTokens: 400 },
     ], systemContextBudget);
     const toolDiscoveryInstruction = getToolDiscoveryGuidance(agent.tier, authorizedToolDefs.map((t: any) => t.name), activeMode, agent.getDiscoveredToolNames());
-    const executionDirective = getExecutionGuidance(maxIterationsStr, hasSubagents && !skipHeavyContext, isGoalMode);
+    const executionDirective = getExecutionGuidance(maxIterationsStr, hasSubagents && !skipHeavyContext, isGoalMode, agent.initialPreferParallel ?? false);
     const scopedIdentityPrompt = scopeSystemPromptForDomain(activeSystemPrompt, agent.currentClassification?.domain);
     // Chrome ships a dedicated surface prompt AND workspace rules. State the
     // precedence once instead of letting two rule blocks contradict silently.

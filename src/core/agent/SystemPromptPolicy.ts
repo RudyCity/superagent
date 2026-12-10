@@ -16,7 +16,9 @@ export function getModeGuidance(
   mode: string,
   canSwitchMode: boolean,
   modeSource?: "model" | "heuristic" | "override",
-  modeReason?: string
+  modeReason?: string,
+  preferParallel = false,
+  preferParallelReason?: string
 ): string {
   const descriptions: Record<string, string> = {
     ask: "Answer directly. Inspect files/search only when evidence is needed. Do not edit or execute mutating commands.",
@@ -33,7 +35,8 @@ export function getModeGuidance(
     : "";
   const sourceSuffix = modeSource ? ` (source: ${modeSource})` : "";
   const reasonLine = modeReason ? `\nMode reason: ${modeReason}` : "";
-  return "\n# ACTIVE MODE: " + mode + sourceSuffix + reasonLine + "\n" + (descriptions[mode] || descriptions.implement) + switchNotice;
+  const parallelLine = preferParallel ? "\nParallel team execution preferred for this turn: split decomposable work into parallel subagents with disjoint fileScope before solo sequential work." + (preferParallelReason ? ` (reason: ${preferParallelReason})` : "") : "";
+  return "\n# ACTIVE MODE: " + mode + sourceSuffix + reasonLine + "\n" + (descriptions[mode] || descriptions.implement) + switchNotice + parallelLine;
 }
 
 /** Discovery is conditional: never tell the model to call tools it cannot see. */
@@ -53,12 +56,14 @@ export function getToolDiscoveryGuidance(tier: string, toolNames: string[], mode
     + `\n- Batch independent operations; serialize stateful and conflicting edits. Do not rediscover an already described tool.${discoveredNote}`;
 }
 
-export function getExecutionGuidance(maxIterations: string, canDelegate: boolean, goalMode: boolean): string {
+export function getExecutionGuidance(maxIterations: string, canDelegate: boolean, goalMode: boolean, preferParallel = false): string {
   let text = "\n# EXECUTION AND STOP"
     + "\n- Iteration limit: " + maxIterations + ". Stop when the request is answered or the result verified; a synthetic task marker alone is not an unfinished objective."
     + "\n- Do not repeat unchanged tool calls or answers. If blocked or the loop guard stops execution, report incomplete with evidence."
+    + "\n- CIRCUIT BREAKER (anti-loop): if the same approach fails twice with the same cause, STOP retrying it — state a new root-cause hypothesis, then pivot (delegate an independent reviewer/researcher subagent or change strategy). Never loop patch-test-patch on the same hypothesis. A runtime nudge may be injected mid-turn on repeated same-cause failures; obey it (pivot or delegate) rather than arguing with it."
     + "\n- Never claim edits, tests, external actions, or builds succeeded without observed results.";
-  if (canDelegate) text += "\n- Delegate independent substantial work when useful; verify subagent results before completion.";
+  if (canDelegate && preferParallel) text += "\n- PARALLEL TEAM FIRST: this turn was classified as decomposable/complex. Before solo sequential work, split it into independent subtasks and spawn subagents in parallel in ONE turn with disjoint fileScope (researcher for broad discovery, coder for disjoint implementation slices, reviewer/tester for independent verification). Issue all independent invoke_subagent calls in the same turn, inspect their raw output/diff before accepting, and work solo only on the remaining sequential glue. Solo is reserved for trivial single-file/single-step work." + "\n- Delegation template (fill per subagent): role/typeName=<researcher|coder|reviewer|tester>; objective=<one concrete outcome>; fileScope=<disjoint paths, no overlap>; deliverable=<diff/report + evidence required>; verification=<exact test/command to run>; report=<status, file:line evidence, blockers>." + "\n- Coder->reviewer pipeline: parent must inspect each implementation subagent's raw diff/report before accepting it; for implementation work an independent reviewer (or tester) subagent must verify the result before completion is claimed, and for research work the parent must synthesize and cross-check subagent evidence before concluding.";
+  else if (canDelegate) text += "\n- Delegate independent substantial work when useful; verify subagent results before completion.";
   if (goalMode) text += "\n- GOAL MODE: Verify success and emit GOAL_COMPLETE; when blocked or safety-limited, emit GOAL_PARTIAL with evidence. Never override loop guards.";
   return text;
 }

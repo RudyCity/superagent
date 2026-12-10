@@ -3,7 +3,7 @@
  * trusted runtime code, not directly by an HTTP or MCP request. The persisted
  * journal is authoritative; callback execution is never automatically replayed.
  */
-import { AssistantTaskStore, type AssistantTaskRecord } from "./assistantTaskStore.js";
+import { AssistantTaskStore, priorityRank, type AssistantTaskRecord } from "./assistantTaskStore.js";
 
 export type ResourceAccess = { key: string; mode: "read" | "write" };
 export type TrustedTaskWorker = (context: {
@@ -28,6 +28,7 @@ export class AssistantTaskDispatcher {
   private readonly active = new Map<string, ActiveEntry>();
   private readonly pendingIds = new Set<string>();
   private draining = false;
+  private readonly idleWaiters: Array<() => void> = [];
 
   constructor(private readonly journal: AssistantTaskStore, private readonly limit = 3) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 6) {
@@ -37,6 +38,14 @@ export class AssistantTaskDispatcher {
 
   get status() {
     return { queued: this.queued.length, running: this.active.size, capacity: this.limit };
+  }
+
+  get pendingCount(): number {
+    return this.queued.length;
+  }
+
+  get activeCount(): number {
+    return this.active.size;
   }
 
   submit(task: AssistantTaskRecord, resources: readonly ResourceAccess[], run: TrustedTaskWorker):
@@ -78,9 +87,17 @@ export class AssistantTaskDispatcher {
   private dispatch(): void {
     if (this.draining) return;
     while (this.active.size < this.limit) {
-      // First eligible task can proceed past a blocked queue item, without
-      // violating a resource lock owned by a currently executing worker.
-      const index = this.queued.findIndex(entry => !this.conflicts(entry.resources));
+      // Highest-priority runnable task first (FIFO within a priority); a
+      // resource-blocked entry never head-of-line blocks runnable ones, and
+      // no resource lock owned by a currently executing worker is violated.
+      let index = -1;
+      let bestRank = -Infinity;
+      for (let i = 0; i < this.queued.length; i++) {
+        const candidate = this.queued[i];
+        if (this.conflicts(candidate.resources)) continue;
+        const rank = priorityRank(candidate.task.priority);
+        if (rank > bestRank) { bestRank = rank; index = i; }
+      }
       if (index < 0) break;
       const [entry] = this.queued.splice(index, 1);
       const controller = new AbortController();
@@ -89,6 +106,7 @@ export class AssistantTaskDispatcher {
         this.active.delete(entry.task.taskId);
         this.pendingIds.delete(entry.task.taskId);
         this.dispatch();
+        this.notifyIdleWaiters();
       });
     }
   }
@@ -117,7 +135,7 @@ export class AssistantTaskDispatcher {
       });
     } catch (error) {
       // No raw exception text, secrets, prompts, or tool output in the journal.
-      const current = (await this.journal.list(100)).find(t => t.taskId === running.taskId);
+      const current = await this.journal.get(running.taskId);
       if (current?.status === "running" && current.revision === running.revision) {
         await this.journal.transition({
           taskId: running.taskId, expectedRevision: running.revision,
@@ -133,13 +151,22 @@ export class AssistantTaskDispatcher {
     const active = this.active.get(taskId);
     if (!active) return false;
     active.controller.abort();
+    this.notifyIdleWaiters();
     return true;
   }
 
   /** Drain does not cancel already running jobs or discard queued tasks. */
   async whenIdle(): Promise<void> {
     while (this.queued.length > 0 || this.active.size > 0) {
-      await new Promise(resolve => setTimeout(resolve, 20));
+      // The idle check above and waiter registration here are synchronous
+      // (the Promise executor runs immediately), so no wakeup can be lost.
+      await new Promise<void>(resolve => { this.idleWaiters.push(resolve); });
     }
+  }
+
+  private notifyIdleWaiters(): void {
+    if (this.queued.length > 0 || this.active.size > 0) return;
+    const waiters = this.idleWaiters.splice(0, this.idleWaiters.length);
+    for (const resolve of waiters) resolve();
   }
 }

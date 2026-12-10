@@ -37,6 +37,8 @@ export class HistoryManager {
    */
   private static inFlightSaves = new WeakMap<Agent, Promise<void>>();
   private static pendingSaves = new WeakSet<Agent>();
+  /** Last successfully persisted transcript per agent, for dirty-checking. */
+  private static lastSavedDigests = new WeakMap<Agent, { path: string; digest: string }>();
 
   public static async loadHistory(agent: Agent, autoResume: boolean | string = false): Promise<void> {
     const resolved = agent.resolveHistoryFilePath(autoResume);
@@ -131,15 +133,35 @@ export class HistoryManager {
     }
     bindBrainToSession(agent);
 
+    // Dirty-check: callers save after almost every mutation, including
+    // retries that restore the exact prior transcript. If the digest matches
+    // the last successful save for this path, the SQLite rewrite (and the
+    // RMemory rescan over the whole transcript) would only re-persist the
+    // same bytes. Digest computation is one JSON pass vs. the save's
+    // per-message stringify + DB writes + anchor truncate.
+    const digest = agent.conversation.getTranscriptDigest();
+    const lastSaved = this.lastSavedDigests.get(agent);
+    if (lastSaved && lastSaved.path === historyPath && lastSaved.digest === digest) {
+      return;
+    }
+
+    let rmemorySynced = true;
     try {
       await this.syncConversationToRmemory(agent);
     } catch (err: any) {
+      rmemorySynced = false;
       agent.writeToLogFile("WARN", `Failed to incrementally sync conversation to RMemory: ${err.message}`);
     }
 
     const wsIdentifier = getCurrentWorkspaceIdentifier(agent.workingDirectory);
     await agent.conversation.saveToFile(historyPath, wsIdentifier);
     clearHistoryCache();
+    // Only mark clean when the RMemory sync also succeeded (or is inactive);
+    // a failed sync must retry on the next save even if the transcript is
+    // unchanged since this write.
+    if (rmemorySynced) {
+      this.lastSavedDigests.set(agent, { path: historyPath, digest });
+    }
   }
 
   public static saveHistorySync(agent: Agent): void {

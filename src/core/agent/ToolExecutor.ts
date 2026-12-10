@@ -16,6 +16,7 @@ import {
 } from "../permissions.js";
 import type { ToolCall, ToolResult } from "../conversation.js";
 import type { QuestionItem } from "./AgentEvents.js";
+import { failureSignature } from "./ParallelNudgePolicy.js";
 import type { Agent } from "../agent.js";
 import { mapConcurrentOrdered } from "../concurrency.js";
 import { registeredFileToolGate } from "../tools/registeredFileToolGate.js";
@@ -673,6 +674,28 @@ export class ToolExecutor {
         throw err;
       }
       toolResults.push(toolResult);
+      // Runtime tracking for preferParallel counters + circuit breaker.
+      // Delegation: first invoke_subagent on a prefer-parallel turn counts once.
+      if (tc.name === "invoke_subagent") {
+        if (!agent.hasDelegatedThisTurn && agent.initialPreferParallel) {
+          agent.parallelDelegatedTurns++;
+        }
+        agent.hasDelegatedThisTurn = true;
+      }
+      // Circuit breaker: track consecutive identical failures.
+      if (toolResult.isError) {
+        const resultText = typeof toolResult.result === "string" ? toolResult.result : JSON.stringify(toolResult.result ?? "");
+        const signature = failureSignature(tc.name, resultText);
+        if (signature === agent.lastFailureSignature) {
+          agent.consecutiveSameFailureCount++;
+        } else {
+          agent.lastFailureSignature = signature;
+          agent.consecutiveSameFailureCount = 1;
+        }
+      } else {
+        agent.lastFailureSignature = "";
+        agent.consecutiveSameFailureCount = 0;
+      }
       agent.onEvent({ type: "tool_end", toolResult, description, toolCall: tc });
     }
 

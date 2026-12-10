@@ -2,6 +2,7 @@ import { getSettings } from "../config.js";
 import { captureGitSnapshot } from "./GitUtils.js";
 import { contentToString } from "../conversation.js";
 import { isTransientContinuationNudge } from "./ChecklistContinuationGuard.js";
+import { isParallelNudgeMessage } from "./ParallelNudgePolicy.js";
 import type { Agent } from "../agent.js";
 import { isExactContinuation } from "./ApprovalIntent.js";
 
@@ -13,15 +14,22 @@ export class RequestProcessor {
     userInput: string | import("../conversation.js").MessageContent
   ): Promise<boolean> {
     const currentCwd = agent.workingDirectory;
+    // Capture previous turn's preferParallel before the per-turn reset so
+    // continuation turns inherit it instead of hardcoding true.
+    const previousPreferParallel = agent.initialPreferParallel;
+    const previousPreferParallelReason = agent.initialPreferParallelReason;
     // Reset per-turn mode state so a previous turn's mode never leaks.
     agent.initialMode = undefined;
     agent.initialModeSource = undefined;
     agent.initialModeReason = undefined;
+    agent.initialPreferParallel = undefined;
+    agent.initialPreferParallelReason = undefined;
     // Remove turn-scoped self-nudges before classification or context-building.
     // Preserve all user messages, tool results, and advisor diagnostics.
     const previousMessages = agent.conversation.getMessages();
     const durableMessages = previousMessages.filter((message) =>
-      !isTransientContinuationNudge(message.role, contentToString(message.content))
+      !isTransientContinuationNudge(message.role, contentToString(message.content)) &&
+      !isParallelNudgeMessage(message.role, contentToString(message.content))
     );
     if (durableMessages.length !== previousMessages.length) {
       agent.conversation.replaceMessages(durableMessages);
@@ -80,6 +88,8 @@ export class RequestProcessor {
         agent.initialMode = agent.initialMode || "implement";
         agent.initialModeSource = "heuristic";
         agent.initialModeReason = "Continuation turn";
+        agent.initialPreferParallel = previousPreferParallel ?? false;
+        agent.initialPreferParallelReason = previousPreferParallelReason ?? "none";
         agent.isSimpleTask = true;
         agent.simpleTaskApproved = true;
       } else {
@@ -94,6 +104,9 @@ export class RequestProcessor {
           agent.initialMode = decision.mode;
           agent.initialModeSource = decision.source;
           agent.initialModeReason = decision.reason;
+          agent.initialPreferParallel = decision.preferParallel;
+          agent.initialPreferParallelReason = decision.preferParallelReason ?? "none";
+          if (decision.preferParallel) agent.preferParallelTurns++;
           agent.currentClassification = {
             category: decision.category,
             confidence: decision.source === "heuristic" ? heuristicResult.confidence : "high",
@@ -103,7 +116,7 @@ export class RequestProcessor {
             isDestructive: decision.isDestructive,
             domain: decision.domain,
           };
-          agent.writeToLogFile("INFO", `Initial mode determined: mode=${decision.mode}, source=${decision.source}, category=${decision.category}, reason=${decision.reason}`);
+          agent.writeToLogFile("INFO", `Initial mode determined: mode=${decision.mode}, source=${decision.source}, category=${decision.category}, preferParallel=${decision.preferParallel}, reason=${decision.reason}`);
 
           if (decision.classificationTokens > 0) {
             try {
@@ -136,10 +149,13 @@ export class RequestProcessor {
           agent.writeToLogFile("WARN", `Mode determination failed, using heuristic fallback (category=${heuristicResult.category}, confidence=${heuristicResult.confidence}): ${err.message}`);
           agent.currentClassification = { ...heuristicResult, heuristicOnly: true };
           try {
-            const { heuristicMode } = await import("./ModeRouter.js");
+            const { heuristicMode, inferPreferParallel, inferPreferParallelReason } = await import("./ModeRouter.js");
             agent.initialMode = heuristicMode(textInput, heuristicResult);
             agent.initialModeSource = "heuristic";
             agent.initialModeReason = `Heuristic fallback (category=${heuristicResult.category})`;
+            agent.initialPreferParallel = inferPreferParallel(textInput, heuristicResult, agent.initialMode);
+            agent.initialPreferParallelReason = inferPreferParallelReason(textInput, heuristicResult, agent.initialMode);
+            if (agent.initialPreferParallel) agent.preferParallelTurns++;
           } catch {}
           const skipPlanningCategories = ["conversation", "question", "research"];
           if (skipPlanningCategories.includes(heuristicResult.category)) {

@@ -2,7 +2,8 @@ import type http from "node:http";
 import { createHash } from "node:crypto";
 import type { URL } from "node:url";
 import { getRootConfigDir } from "../config/paths.js";
-import { AssistantTaskStore } from "./assistantTaskStore.js";
+import { AssistantTaskStore, TASK_STATES, validAssistantTaskPriority,
+  type AssistantTaskListFilter, type AssistantTaskPriority, type AssistantTaskState } from "./assistantTaskStore.js";
 import { getDetachedTaskRuntime, executeDetachedReadOnlyAgent, type DetachedTaskWorker } from "./assistantTaskRuntime.js";
 import { readDetachedTaskResult } from "./assistantTaskResults.js";
 import { readExecutionCheckpoint } from "./assistantExecutionSteps.js";
@@ -32,6 +33,7 @@ export async function handleAssistantTaskHttpRoute(
 ): Promise<boolean> {
   if (pathname !== "/api/assistant/tasks" &&
       pathname !== "/api/assistant/tasks/events" &&
+      pathname !== "/api/assistant/tasks/stats" &&
       !/^\/api\/assistant\/tasks\/[a-f\d-]{36}(?:\/(?:cancel|run|result|prepare|patch|reconcile|pause|resume|retry|checkpoint))?$/.test(pathname)) return false;
   const { sendJSON } = dependencies;
   const respond = (status: number, data: unknown) => {
@@ -68,8 +70,46 @@ export async function handleAssistantTaskHttpRoute(
   const runtime = getDetachedTaskRuntime(store, scope);
   const suffix = pathname.slice("/api/assistant/tasks".length);
   try {
+    if (req.method === "GET" && suffix === "/stats") {
+      respond(200, { success: true, sessionId, stats: await store.stats() });
+      return true;
+    }
     if (req.method === "GET" && suffix === "") {
-      const tasks = await store.list(100);
+      const filter: AssistantTaskListFilter = {};
+      const status = url.searchParams.get("status");
+      if (status !== null) {
+        if (!(TASK_STATES as readonly string[]).includes(status)) {
+          respond(400, { error: "Invalid status filter" }); return true;
+        }
+        filter.status = status as AssistantTaskState;
+      }
+      const domain = url.searchParams.get("domain");
+      if (domain !== null) {
+        if (!validAssistantTaskDomain(domain)) {
+          respond(400, { error: "Invalid domain filter" }); return true;
+        }
+        filter.domain = domain;
+      }
+      const priority = url.searchParams.get("priority");
+      if (priority !== null) {
+        if (!validAssistantTaskPriority(priority)) {
+          respond(400, { error: "Invalid priority filter" }); return true;
+        }
+        filter.priority = priority as AssistantTaskPriority;
+      }
+      const tag = url.searchParams.get("tag");
+      if (tag !== null) filter.tag = tag;
+      const q = url.searchParams.get("q");
+      if (q !== null) filter.q = q;
+      const rawLimit = url.searchParams.get("limit");
+      const rawOffset = url.searchParams.get("offset");
+      if ((rawLimit !== null && !/^\d{1,6}$/.test(rawLimit)) ||
+          (rawOffset !== null && !/^\d{1,15}$/.test(rawOffset))) {
+        respond(400, { error: "Invalid pagination" }); return true;
+      }
+      if (rawLimit !== null) filter.limit = Number(rawLimit);
+      if (rawOffset !== null) filter.offset = Number(rawOffset);
+      const tasks = await store.list(filter);
       const liveTaskIds = runtime.liveIds;
       respond(200, { success: true, sessionId, tasks, executionEnabled: true,
         executionPolicy: "read-only-explicit-run", supportedModes: ["analysis", "patch-preview", "draft-checkpoint", "execution-step-observation"],
@@ -153,8 +193,16 @@ export async function handleAssistantTaskHttpRoute(
           respond(400, { error: "Unsupported assistant task domain" });
           return true;
         }
+        if (body.priority !== undefined && !validAssistantTaskPriority(body.priority)) {
+          respond(400, { error: "Invalid task priority" }); return true;
+        }
+        if (body.tags !== undefined && !Array.isArray(body.tags)) {
+          respond(400, { error: "Invalid task tags" }); return true;
+        }
         const task = await store.create({
           goalId: body.goalId, title: body.title, idempotencyKey: body.idempotencyKey, domain,
+          priority: body.priority as AssistantTaskPriority | undefined,
+          tags: body.tags as string[] | undefined,
         });
         respond(200, { success: true, task, executionEnabled: true,
           executionPolicy: "read-only-explicit-run" });
