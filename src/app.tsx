@@ -642,7 +642,7 @@ export function App({
     lastUserPromptRef.current = "";
     addLine({
       type: "system",
-      content: `↩ Prompt terakhir: ${prompt}`,
+      content: `↩ Last prompt: ${prompt}`,
       timestamp: Date.now(),
     });
   }, [addLine]);
