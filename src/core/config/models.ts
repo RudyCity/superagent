@@ -487,7 +487,12 @@ export function getModelInstanceForString(modelStr: string) {
           }
         }
 
-        if (typeLower === "openrouter") {
+        if (typeLower === "chatgpt" || (baseUrl || "").toLowerCase().includes("chatgpt.com")) {
+          // ChatGPT OAuth: a chatgpt.com baseUrl means the Codex backend even
+          // if the profile was saved as provider "openai"/"custom".
+          provider = "chatgpt";
+          baseUrl = CHATGPT_BASE_URL;
+        } else if (typeLower === "openrouter") {
           provider = "custom";
           if (!baseUrl) {
             baseUrl = "https://openrouter.ai/api/v1";
@@ -603,6 +608,15 @@ export function getModelInstanceForString(modelStr: string) {
           apiKey = anthropicProfile.apiKey;
           modelName = rest;
         }
+      } else if (prefix.startsWith("chatgpt")) {
+        // ChatGPT OAuth (Codex backend): no static API key; token is injected
+        // per-request by createChatGPTFetch. Handle the prefix even when no
+        // profile id/name matches, so "chatgpt@gpt-5-codex" never falls
+        // through to the generic OpenAI missing-key guard.
+        provider = "chatgpt";
+        baseUrl = CHATGPT_BASE_URL;
+        apiKey = "";
+        modelName = rest;
       } else if (prefix.startsWith("openai")) {
         // Find openai provider in JSON config
         const openaiProfile = modelConfig.providers.find(
@@ -626,6 +640,23 @@ export function getModelInstanceForString(modelStr: string) {
           modelName = rest;
         }
       }
+    }
+  }
+
+  // ChatGPT OAuth normalization: a chatgpt.com baseUrl (or a chatgpt@ model
+  // string) always means the OAuth Codex backend, even if the active profile
+  // was saved as provider "openai"/"custom" with a bare model such as
+  // "gpt-5-codex". Without this, bare models fall through to the generic
+  // OpenAI path and trip the missing-API-key guard below.
+  if (
+    provider === "chatgpt" ||
+    (baseUrl || "").toLowerCase().includes("chatgpt.com") ||
+    /^chatgpt[@:]/i.test(modelStr)
+  ) {
+    provider = "chatgpt";
+    baseUrl = CHATGPT_BASE_URL;
+    if (/^chatgpt[@:]/i.test(modelName)) {
+      modelName = modelName.replace(/^chatgpt[@:]/i, "");
     }
   }
 

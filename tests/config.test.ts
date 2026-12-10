@@ -824,5 +824,37 @@ describe("config", () => {
       expect(isAnthropicCompatible("https://api.litellm.ai", "claude-3-haiku")).toBe(false);
       expect(isAnthropicCompatible("http://localhost:9000", "server_antigravity_preset_antigravity/gemini-3.6-flash-high")).toBe(true);
     });
+
+    it("should resolve ChatGPT OAuth without an API key (chatgpt.com baseUrl and chatgpt@ prefix)", () => {
+      const testConfig = {
+        settings: { concurrencyLimit: 0, rateLimitRpm: 60, rateLimitCapacity: 60 },
+        providers: [
+          { id: "mycodex", name: "MyCodex", provider: "openai", apiKey: "", baseUrl: "https://chatgpt.com/backend-api/codex" }
+        ],
+        presets: {
+          single: []
+        },
+        activePresetId: { single: "" }
+      };
+      fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
+      clearModelConfigCache();
+
+      // Force the production missing-key guard on (bypass the test exemption)
+      // to prove ChatGPT OAuth never trips it.
+      process.env.SUPERAGENT_FORCE_VAL_CHECK = "1";
+      try {
+        // Profile saved as provider "openai" but pointing at chatgpt.com:
+        // must resolve as ChatGPT OAuth with no static API key.
+        const byProfile: any = getModelInstanceForString("mycodex:gpt-5-codex");
+        expect(byProfile.modelId).toBe("gpt-5-codex");
+
+        // Bare chatgpt@ prefix with no matching profile id/name:
+        // must also resolve as ChatGPT OAuth without asking for a key.
+        const byPrefix: any = getModelInstanceForString("chatgpt@gpt-5-codex");
+        expect(byPrefix.modelId).toBe("gpt-5-codex");
+      } finally {
+        delete process.env.SUPERAGENT_FORCE_VAL_CHECK;
+      }
+    });
   });
 });
