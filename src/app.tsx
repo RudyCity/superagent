@@ -2028,6 +2028,9 @@ export function App({
       if (activeWizard.step === 2) return "Type custom answer and press Enter...";
       return "Select option using arrows and Enter, or choose Custom...";
     }
+    if (activeWizard.type === "resume") {
+      return "🔍 Search sessions (type to filter by keyword or session ID, arrows to navigate, Enter to load)...";
+    }
     return "Enter value...";
   };
 

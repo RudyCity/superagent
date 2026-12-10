@@ -710,16 +710,28 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
           />
         )}
 
-        {activeWizard && activeWizard.type === "resume" && wizardOptions.length > 0 && (
-          <WizardDialog
-            title="📚 RESUME SESSION — Select session to resume (↑/↓ Navigate, Enter: Load, Esc: Cancel):"
-            description="Sessions sorted by most recent:"
-            borderColor="blue"
-            options={wizardOptions}
-            selectedIndex={wizardSelectedIndex}
-            maxVisible={10}
-          />
-        )}
+        {activeWizard && activeWizard.type === "resume" && wizardOptions.length > 0 && (() => {
+          const searchQuery = input.trim();
+          const filteredOptions = searchQuery
+            ? filterSuggestions(wizardOptions, searchQuery)
+            : wizardOptions;
+          const clampedIndex = Math.min(wizardSelectedIndex, Math.max(0, filteredOptions.length - 1));
+          const resumeTitle = searchQuery
+            ? `📚 RESUME SESSION — 🔍 "${searchQuery}" (${filteredOptions.length}/${wizardOptions.length} results, ↑/↓ Navigate, Enter: Load, Esc: Cancel):`
+            : "📚 RESUME SESSION — Select session to resume (type to search by keyword or session ID, ↑/↓ Navigate, Enter: Load, Esc: Cancel):";
+          return (
+            <WizardDialog
+              title={resumeTitle}
+              description="Sessions sorted by most recent:"
+              borderColor="blue"
+              options={filteredOptions.length > 0 ? filteredOptions : ["(no results)"]}
+              selectedIndex={clampedIndex}
+              maxVisible={10}
+              searchQuery={searchQuery}
+              searchPlaceholder="Search by keyword or session ID..."
+            />
+          );
+        })()}
 
         {activeWizard && activeWizard.type === "skills" && wizardOptions.length > 0 && (() => {
           const installedSkills = getInstalledSkills();

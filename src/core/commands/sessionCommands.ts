@@ -72,7 +72,7 @@ export const resumeCommand: SlashCommand = {
       return `${Math.floor(diff / 86400)}d ago`;
     };
     const sessionOptions = sessions.map(
-      (s) => `📁 ${formatSessionLabel(s)}  |  ${s.messageCount} msgs  |  ${relTime(s.lastModified)}`
+      (s) => `📁 ${formatSessionLabel(s)}  |  ${s.messageCount} msgs  |  ${relTime(s.lastModified)}  |  [${s.id}]`
     );
     ctx.setActiveWizard?.({
       type: "resume",

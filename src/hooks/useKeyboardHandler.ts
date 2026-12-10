@@ -1407,17 +1407,27 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
           return;
         }
       } else if (activeWizard.type === "resume" && wizardOptions.length > 0) {
+        // Search/filter: typing filters options by keyword or session ID
+        // (options include [session-id]). Mirrors the skills wizard.
+        const searchQuery = input.trim();
+        const filteredOptions = searchQuery
+          ? filterSuggestions(wizardOptions, searchQuery)
+          : wizardOptions;
         if (key.upArrow) {
           setWizardSelectedIndex((prev) => Math.max(0, prev - 1));
           return;
         }
         if (key.downArrow) {
-          setWizardSelectedIndex((prev) => Math.min(Math.max(0, wizardOptions.length - 1), prev + 1));
+          setWizardSelectedIndex((prev) => Math.min(Math.max(0, filteredOptions.length - 1), prev + 1));
           return;
         }
         if (key.return) {
+          if (filteredOptions.length === 0) return;
+          const clamped = Math.min(wizardSelectedIndex, filteredOptions.length - 1);
+          const chosenLabel = filteredOptions[clamped];
+          const originalIndex = wizardOptions.indexOf(chosenLabel);
           const sessions = listHistorySessions(false, false, agentRef.current?.workingDirectory, 20).slice(0, 10);
-          const chosen = sessions[wizardSelectedIndex];
+          const chosen = sessions[originalIndex];
           if (!chosen) return;
           const now = Date.now();
           setActiveWizard(null);
