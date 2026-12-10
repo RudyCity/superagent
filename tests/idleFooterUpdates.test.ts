@@ -60,7 +60,7 @@ describe("idle CPU fix keeps the footer alive", () => {
       React.createElement(StatusBar, { ...baseProps, isProcessing: true })
     );
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("[R]");
+    expect(frame).toContain("RUNNING");
     expect(frame).not.toContain("READY");
     unmount();
   });

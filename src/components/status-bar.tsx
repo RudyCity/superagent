@@ -98,20 +98,20 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
         {isProcessing ? (
           <LoadingIndicator />
         ) : (
-          <Text color="gray" bold>● READY</Text>
+          <Text color="gray" bold>READY</Text>
         )}
         <Text color="gray"> • </Text>
         <Text color={FOOTER_PALETTE.identity} wrap="truncate-end">{modelName}</Text>
         {presetName && (
           <>
             <Text color="gray"> • </Text>
-            <Text color="gray">◆ {presetName}</Text>
+            <Text color="gray">{presetName}</Text>
           </>
         )}
         {gitBranch && (
           <>
             <Text color="gray"> • </Text>
-            <Text color="gray">🌿 {gitBranch}</Text>
+            <Text color="gray">{gitBranch}</Text>
           </>
         )}
         {sessionTokens > 0 && (
@@ -131,18 +131,18 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
         {activeChainName && (
           <>
             <Text color="gray"> • </Text>
-            <Text color="gray" wrap="truncate-end">🔗 Chain: {activeChainName}{activeChainNodeCount ? ` (${activeChainNodeCount} nodes)` : ""}</Text>
+            <Text color="gray" wrap="truncate-end">Chain: {activeChainName}{activeChainNodeCount ? ` (${activeChainNodeCount} nodes)` : ""}</Text>
           </>
         )}
         {fullYoloMode ? (
           <>
             <Text color="gray"> • </Text>
-            <Text color="redBright" bold>⚡ YOLO FULL</Text>
+            <Text color={FOOTER_PALETTE.danger} bold>YOLO FULL</Text>
           </>
         ) : yoloMode ? (
           <>
             <Text color="gray"> • </Text>
-            <Text color="redBright" bold>🔥 YOLO</Text>
+            <Text color={FOOTER_PALETTE.danger} bold>YOLO</Text>
           </>
         ) : null}
       </Box>
@@ -156,7 +156,7 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
           {activeLocks && activeLocks > 0 ? (
             <>
               <Text color="gray"> • </Text>
-              <Text color={FOOTER_PALETTE.accent} bold>🔒 {activeLocks}</Text>
+              <Text color={FOOTER_PALETTE.accent} bold>{activeLocks}</Text>
             </>
           ) : null}
           <Text color="gray"> • </Text>
@@ -166,37 +166,37 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
           {lastSpeed !== null && (
             <>
               <Text color="gray"> • </Text>
-              <Text color={FOOTER_PALETTE.accent} bold>⚡ {lastSpeed.toFixed(1)} t/s</Text>
+              <Text color={FOOTER_PALETTE.accent} bold>{lastSpeed.toFixed(1)} t/s</Text>
             </>
           )}
           {isVisionActive ? (
             <>
               <Text color="gray"> • </Text>
-              <Text color={FOOTER_PALETTE.accent} bold>👁 DETR: ON </Text>
+              <Text color={FOOTER_PALETTE.accent} bold>DETR: ON </Text>
             </>
           ) : null}
           {rmemoryStatus === "online" && (
             <>
               <Text color="gray"> • </Text>
-              <Text color={FOOTER_PALETTE.memory} bold>🧠 Mem: ON</Text>
+              <Text color={FOOTER_PALETTE.memory} bold>Mem: ON</Text>
             </>
           )}
           {rmemoryStatus === "offline" && (
             <>
               <Text color="gray"> • </Text>
-              <Text color="red" bold>🧠 Mem: OFFLINE</Text>
+              <Text color={FOOTER_PALETTE.danger} bold>Mem: OFFLINE</Text>
             </>
           )}
           {rmemoryStatus === "ready" && (
             <>
               <Text color="gray"> • </Text>
-              <Text color={FOOTER_PALETTE.memory} bold>🧠 Mem: READY</Text>
+              <Text color={FOOTER_PALETTE.memory} bold>Mem: READY</Text>
             </>
           )}
           {(rmemoryStatus === "disabled" || !rmemoryStatus) && (
             <>
               <Text color="gray"> • </Text>
-              <Text color={FOOTER_PALETTE.muted}>🧠 Mem: OFF</Text>
+              <Text color={FOOTER_PALETTE.muted}>Mem: OFF</Text>
             </>
           )}
         </Box>

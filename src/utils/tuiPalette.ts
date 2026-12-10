@@ -46,9 +46,9 @@ export const FOOTER_PALETTE = {
   /** Neutral separators and idle counters. */
   muted: "gray",
   /** Running work and telemetry: tasks, subagents, locks, throughput, vision. */
-  accent: "blueBright",
+  accent: "gray",
   /** Memory service state. */
-  memory: "magenta",
+  memory: "gray",
   /** Safety-critical warnings such as YOLO mode. */
-  danger: "redBright",
+  danger: "gray",
 } as const;

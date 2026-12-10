@@ -105,6 +105,12 @@ describe("FOOTER_PALETTE", () => {
     }
   });
 
+  it("uses a single uniform dark tone for all footer text and icons", () => {
+    for (const [role, value] of FOOTER_ENTRIES) {
+      expect(value, `${role} must be uniform dark gray`).toBe("gray");
+    }
+  });
+
   it("rejects the bright tones that collapse on a light canvas", () => {
     // Guards the regression this palette replaced: bright yellow/green/cyan
     // measure 1.07-1.37 against white, so they cannot carry footer text.

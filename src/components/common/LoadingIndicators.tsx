@@ -223,20 +223,10 @@ export function BlinkingCursor() {
 }
 
 export function SessionSpinner() {
-  const [frame, setFrame] = useState(0);
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setFrame((prev) => (prev + 1) % 6);
-    }, 240);
-    return () => clearInterval(timer);
-  }, []);
-
-  const rColor = rPulseColors[frame % rPulseColors.length];
-
+  // Footer processing mark: plain text, uniform dark gray to match the status bar palette.
   return (
-    <Text color="yellow" bold>
-      <Text color={rColor}>[R]</Text>
+    <Text color="gray" bold>
+      RUNNING
     </Text>
   );
 }

@@ -160,14 +160,14 @@ function firstRow(output: string): string {
 }
 
 describe("status bar footer processing row", () => {
-  it("renders the pulsing [R] mark instead of the animated THINKING word", async () => {
+  it("renders the RUNNING mark instead of the animated THINKING word", async () => {
     const output = await paint(
       React.createElement(StatusBar, baseProps({ isProcessing: true })),
     );
 
-    expect(firstRow(output)).toContain("[R]");
+    expect(firstRow(output)).toContain("RUNNING");
     expect(output).not.toContain("THINKING");
-    expect(output).not.toContain("● READY");
+    expect(output).not.toContain("READY");
   });
 
   it("keeps the idle row unchanged", async () => {
@@ -175,8 +175,8 @@ describe("status bar footer processing row", () => {
       React.createElement(StatusBar, baseProps({ isProcessing: false })),
     );
 
-    expect(output).toContain("● READY");
-    expect(output).not.toContain("[R]");
+    expect(output).toContain("READY");
+    expect(output).not.toContain("RUNNING");
   });
 
   it("counts turns and steps instead of raw messages", async () => {
@@ -189,12 +189,12 @@ describe("status bar footer processing row", () => {
     expect(output).not.toContain("Msg:");
   });
 
-  it("keeps the [R] mark on one terminal row", async () => {
+  it("keeps the RUNNING mark on one terminal row", async () => {
     const output = await paint(
       React.createElement(StatusBar, baseProps({ isProcessing: true })),
     );
 
-    expect(firstRow(output).trim()).toBe("[R] • test-model • 🌿 main");
+    expect(firstRow(output).trim()).toBe("RUNNING • test-model • main");
   });
 
   it("labels the working set and keeps the model window visible", async () => {
@@ -230,9 +230,9 @@ describe("status bar footer processing row", () => {
       expect(isDimmed(raw, label), `${label} must not be dimmed`).toBe(false);
     }
 
-    // Hierarchy still exists: identity is muted gray, live telemetry is accent.
+    // Uniform dark footer: identity and live telemetry share the same gray.
     expect(colorSgrFor(raw, "test-model")).toBe("\u001b[90m");
-    expect(colorSgrFor(raw, "42.5 t/s")).toBe("\u001b[94m");
+    expect(colorSgrFor(raw, "42.5 t/s")).toBe("\u001b[90m");
   });
 
   it("keeps safety-critical warnings at full strength", async () => {
