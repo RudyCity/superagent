@@ -203,6 +203,9 @@ describe("Operational Mode Switching Feature", () => {
         heuristicOnly: true,
         classificationTokens: 0,
       };
+      // Initial mode is determined by the main agent in RequestProcessor
+      // (ModeRouter); ContextBuilder no longer maps category -> mode.
+      mockAgent.initialMode = "ask";
 
       const ctx = await ContextBuilder.buildContext(mockAgent);
       expect(ctx.finalSystemPrompt).toContain("# ACTIVE MODE: ask");

@@ -113,6 +113,8 @@ export class Agent {
   public currentClassification: import("./requestClassifier.js").ClassificationResult | null = null;
   /** Manual operational mode override: implement | debug | research | review | ask */
   public activeModeOverride?: "implement" | "debug" | "research" | "review" | "ask";
+  /** Initial mode for the current turn, determined by the main agent in RequestProcessor (ModeRouter). */
+  public initialMode?: import("./agent/ModeRouter.js").AgentMode;
   public lastSpeed: number | null = null;
   /** Model steps (agent-loop iterations) within the current turn; CLI footer count. */
   public stepCount: number = 0;
@@ -541,6 +543,7 @@ export class Agent {
         : "implement"
     );
     this.activeModeOverride = mode;
+    this.initialMode = mode;
     this._activeToolsCache = null;
     this.toolDiscoveryState.reset();
 

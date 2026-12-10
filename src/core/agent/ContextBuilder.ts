@@ -337,7 +337,6 @@ export class ContextBuilder {
 
     const lastUserMessage = messages.slice().reverse().find((m: any) => m.role === "user");
     const userInputText = lastUserMessage ? (typeof lastUserMessage.content === "string" ? lastUserMessage.content : "") : "";
-    const lowerInput = userInputText.toLowerCase();
     const recentUserTurns = allMessages.filter((m: any) => m.role === "user");
     const previousUserContext = recentUserTurns.slice(-3, -1)
       .map((m: any) => typeof m.content === "string" ? m.content : "")
@@ -355,32 +354,9 @@ export class ContextBuilder {
       subagentType: agent.subagentType,
     });
 
-    let activeMode = "implement";
-    if (agent.activeModeOverride) {
-      activeMode = agent.activeModeOverride;
-    } else {
-      if (["writing", "creative", "productivity"].includes(agent.currentClassification?.domain || "")) {
-        activeMode = "assist";
-      } else if (category === "conversation" || category === "question") {
-        activeMode = "ask";
-      } else if (category === "research") {
-        activeMode = "research";
-      } else if (category === "debug") {
-        activeMode = "debug";
-      } else if (category === "complex_task") {
-        if (/plan|design|architecture/i.test(lowerInput)) {
-          activeMode = "plan";
-        } else {
-          activeMode = "implement";
-        }
-      } else if (category === "simple_edit" || category === "command") {
-        activeMode = "implement";
-      }
-
-      if (/review|audit|diff\b/i.test(lowerInput)) {
-        activeMode = "review";
-      }
-    }
+    // Initial mode is determined by the main agent in RequestProcessor
+    // (ModeRouter); a manual override always wins. No category mapping here.
+    const activeMode = agent.activeModeOverride || agent.initialMode || "implement";
 
     const activeModeNotice = getModeGuidance(activeMode, authorizedToolDefs.some((t: any) => t.name === "switch_mode"));
 

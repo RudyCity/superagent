@@ -20,7 +20,7 @@ export const modeCommand: SlashCommand = {
     const rawInput = args.trim().toLowerCase();
 
     if (!rawInput) {
-      const activeMode = ctx.agent?.activeModeOverride || "auto (based on classification)";
+      const activeMode = ctx.agent?.activeModeOverride || ctx.agent?.initialMode || "auto (main agent determined)";
       const lines = [
         `Operational Mode Status:`,
         `  Active Mode: ${activeMode}`,

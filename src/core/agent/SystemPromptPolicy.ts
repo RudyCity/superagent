@@ -20,9 +20,7 @@ export function getModeGuidance(mode: string, canSwitchMode: boolean): string {
     implement: "Implement authorized changes; validate affected code and report evidence and remaining issues.",
     debug: "Investigate root cause, apply the smallest safe fix, test impacted paths, and report findings.",
     review: "Review with severity and file:line evidence; edit only if the user requests changes.",
-    // `plan` is auto-assigned by ContextBuilder for design/architecture requests.
-    // Without an entry here it silently fell back to the `implement` description,
-    // so the header announced "plan" while the body instructed implementation.
+    // `plan` is determined by the main agent in RequestProcessor (ModeRouter).
     plan: "Produce a concrete plan before editing: state the goal, constraints, affected files and interfaces, ordered steps, and verification. Do not modify files until the plan is confirmed or the user asks to proceed.",
   };
   const switchNotice = canSwitchMode
