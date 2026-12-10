@@ -1,0 +1,5 @@
+# Real mode only. Mock mode needs nothing beyond the Python 3.11+ stdlib.
+# Install inside a venv:
+#   python -m venv .venv && .venv\Scripts\activate   (Windows)
+#   pip install -r requirements.txt
+google-antigravity>=0.1.24

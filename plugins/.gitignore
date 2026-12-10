@@ -3,3 +3,7 @@
 
 # Except this .gitignore file itself
 !.gitignore
+
+# Bundled Antigravity SDK sidecar provider plugin (spike, Option C)
+!antigravity/
+!antigravity/plugin.json

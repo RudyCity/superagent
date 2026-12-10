@@ -1,0 +1,39 @@
+{
+  "$schema": "superagent.plugin/2",
+  "id": "antigravity",
+  "name": "antigravity",
+  "version": "0.1.0",
+  "description": "Spike: Antigravity SDK (Python) exposed as an OpenAI-compatible provider via a local sidecar. See integrations/antigravity-sidecar/README.md.",
+  "kind": [
+    "provider"
+  ],
+  "engine": {
+    "superagent": ">=1.14.0",
+    "runtime": "bun"
+  },
+  "permissions": {
+    "fs": {
+      "read": [
+        "workspace"
+      ],
+      "write": []
+    },
+    "net": true,
+    "exec": [],
+    "env": {
+      "read": []
+    }
+  },
+  "contributes": {
+    "providers": [
+      {
+        "id": "antigravity",
+        "label": "Antigravity (SDK sidecar)",
+        "description": "Google Antigravity Python SDK behind a local OpenAI-compatible sidecar (integrations/antigravity-sidecar). Spike: text bridge only, SuperAgent tool calls are not forwarded into the SDK agent.",
+        "baseUrl": "http://127.0.0.1:8765/v1",
+        "envKeys": [],
+        "headers": {}
+      }
+    ]
+  }
+}
