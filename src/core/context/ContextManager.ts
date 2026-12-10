@@ -103,6 +103,13 @@ export class ContextManager {
   /** Live override set by /setting-context-working; 0 falls back to config. */
   private workingLimitOverride = 0;
   private lastCompactionInfo: CompactionTelemetry | null = null;
+  /**
+   * Raw-size fingerprint (live + stripped, calibrated) of the transcript
+   * right after the last successful compaction. Prevents re-fire loops when
+   * stripped previews kept in the window keep the raw decision size above
+   * the fire point although the live prompt is already small.
+   */
+  private lastCompactionFingerprint: { rawTotal: number; messageCount: number } | null = null;
 
   constructor(config: ContextManagerConfig) {
     this.config = config;
@@ -176,6 +183,7 @@ export class ContextManager {
   /** Live working-set override; 0 restores config/settings/auto behaviour. */
   setWorkingLimit(tokens: number): void {
     this.workingLimitOverride = tokens > 0 ? Math.floor(tokens) : 0;
+    this.lastCompactionFingerprint = null;
   }
 
   setLLMModel(model: any, abortSignal?: AbortSignal): void {
@@ -203,6 +211,22 @@ export class ContextManager {
     const totalTokens = Math.round((breakdown.total + breakdown.strippedTokens) * this.calibrationRatio);
     const toolHeavy = messages.some((m) => m.toolResults?.some((t) => t.result.length > 16000));
     const threshold = Math.floor(this.calculateThreshold() * (toolHeavy ? 0.85 : 1));
+
+    // Re-fire guard: strategies size their keep-window on live tokens, so
+    // stripped previews retained after a compaction can keep the raw
+    // decision size pinned above the fire point and re-trigger compaction
+    // on every iteration. If barely anything was added since the last
+    // successful compaction and the raw size did not materially grow past
+    // it, treat the transcript as already compacted. Explicit
+    // force/tokenBudget callers (overflow retries, pre-flights) bypass
+    // this decision entirely, so provider-overflow recovery is unaffected.
+    if (this.lastCompactionFingerprint) {
+      const fp = this.lastCompactionFingerprint;
+      const barelyGrown = messages.length <= fp.messageCount + 2;
+      if (barelyGrown && totalTokens <= Math.round(fp.rawTotal * 1.02)) {
+        return { shouldCompact: false, reason: "post-compaction-unchanged" };
+      }
+    }
 
     if (totalTokens < threshold * 0.8) {
       return { shouldCompact: false, reason: "below-threshold" };
@@ -352,9 +376,8 @@ export class ContextManager {
       result.metadata.checkpoint = this.continuity.preview(messages).checkpoint;
 
       const tokensBefore = this.tokenTracker.estimateTokensForAll(messages).total;
-      const tokensAfter = this.tokenTracker.estimateTokensForAll(
-        result.messages
-      ).total;
+      const breakdownAfter = this.tokenTracker.estimateTokensForAll(result.messages);
+      const tokensAfter = breakdownAfter.total;
 
       const snapshot = this.continuity.capture(messages, tokensBefore);
       result.metadata.snapshotId = snapshot.messages.length ? snapshot.id : undefined;
@@ -371,6 +394,10 @@ export class ContextManager {
         summaryMs:
           typeof result.metadata.summaryMs === "number" ? result.metadata.summaryMs : undefined,
         usedFallback: !!result.metadata.usedFallback,
+      };
+      this.lastCompactionFingerprint = {
+        rawTotal: Math.round((breakdownAfter.total + breakdownAfter.strippedTokens) * this.calibrationRatio),
+        messageCount: result.messages.length,
       };
       result.metadata.pendingPersistence = {
         event: {
@@ -406,7 +433,8 @@ export class ContextManager {
       recovered.metadata.quality = quality;
       this.lastQualityScore = quality.score;
       const recoveredBefore = this.estimateTokensForAll(messages).total;
-      const recoveredAfter = this.estimateTokensForAll(recovered.messages).total;
+      const recoveredBreakdown = this.estimateTokensForAll(recovered.messages);
+      const recoveredAfter = recoveredBreakdown.total;
       this.lastCompactionInfo = {
         strategy: recovered.metadata.strategy,
         at: Date.now(),
@@ -421,6 +449,10 @@ export class ContextManager {
           typeof recovered.metadata.summaryMs === "number" ? recovered.metadata.summaryMs : undefined,
         usedFallback: true,
         emergency: true,
+      };
+      this.lastCompactionFingerprint = {
+        rawTotal: Math.round((recoveredBreakdown.total + recoveredBreakdown.strippedTokens) * this.calibrationRatio),
+        messageCount: recovered.messages.length,
       };
       const snapshot = this.continuity.capture(messages, recoveredBefore);
       recovered.metadata.snapshotId = snapshot.messages.length ? snapshot.id : undefined;
@@ -499,6 +531,7 @@ export class ContextManager {
       // A different tokenizer invalidates the learned ratio.
       this.calibrationRatio = 1;
       this.lastPromptEstimateTokens = 0;
+      this.lastCompactionFingerprint = null;
     }
     this.config.model = model;
     this.tokenTracker.setModel(model);

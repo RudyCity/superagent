@@ -468,25 +468,11 @@ export class ContextBuilder {
     sharedMemoryNotice = capMemoryTier(sharedMemoryNotice, 800);
     selfdevLessonsText = capMemoryTier(selfdevLessonsText, remainingMemoryChars);
 
-    const budgetedSystemContext = buildBudgetedPromptContext([
-      { id: "guidelines", content: guidelinesText, maxTokens: 3_200 },
-      { id: "workspace-chain", content: workspaceChainNotice, maxTokens: 900 },
-      { id: "pinned-knowledge", content: pinnedKnowledgeNotice, maxTokens: 700 },
-      { id: "shared-memory", content: sharedMemoryNotice, maxTokens: 500 },
-      { id: "developer-hook", content: devHookNotice, maxTokens: 150 },
-      { id: "selfdev-lessons", content: selfdevLessonsText, maxTokens: 400 },
-    ], systemContextBudget);
-    const toolDiscoveryInstruction = getToolDiscoveryGuidance(agent.tier, authorizedToolDefs.map((t: any) => t.name), activeMode, agent.getDiscoveredToolNames());
-    const executionDirective = getExecutionGuidance(maxIterationsStr, hasSubagents && !skipHeavyContext, isGoalMode, agent.initialPreferParallel ?? false);
-    const scopedIdentityPrompt = scopeSystemPromptForDomain(activeSystemPrompt, agent.currentClassification?.domain);
-    // Chrome ships a dedicated surface prompt AND workspace rules. State the
-    // precedence once instead of letting two rule blocks contradict silently.
-    const surfacePrecedenceNotice = agent.usesCustomSystemPrompt()
-      ? "# RULE PRECEDENCE\n- The surface instructions above define identity, formatting, and tool scope. Workspace rules below define project behavior. When they conflict, the stricter rule wins; neither block grants permissions."
-      : "";
     // Work ledger: persisted by Conversation.writeWorkLedger on eviction.
     // Injected so work state (touched files, last error, latest instruction)
     // stays visible to the model even after the in-context summary is compacted.
+    // Computed here so it can join the budgeted sections below instead of
+    // bypassing the system budget as a raw append.
     let workLedgerBlock = "";
     if (turnCache.workLedgerBlock !== undefined) {
       workLedgerBlock = turnCache.workLedgerBlock;
@@ -507,10 +493,29 @@ export class ContextBuilder {
       }
       turnCache.workLedgerBlock = workLedgerBlock;
     }
+
+    const budgetedSystemContext = buildBudgetedPromptContext([
+      { id: "guidelines", content: guidelinesText, maxTokens: 3_200 },
+      { id: "work-ledger", content: workLedgerBlock, maxTokens: 1_000 },
+      { id: "workspace-chain", content: workspaceChainNotice, maxTokens: 900 },
+      { id: "pinned-knowledge", content: pinnedKnowledgeNotice, maxTokens: 700 },
+      { id: "shared-memory", content: sharedMemoryNotice, maxTokens: 500 },
+      { id: "developer-hook", content: devHookNotice, maxTokens: 150 },
+      { id: "selfdev-lessons", content: selfdevLessonsText, maxTokens: 400 },
+    ], systemContextBudget);
+    const toolDiscoveryInstruction = getToolDiscoveryGuidance(agent.tier, authorizedToolDefs.map((t: any) => t.name), activeMode, agent.getDiscoveredToolNames());
+    const executionDirective = getExecutionGuidance(maxIterationsStr, hasSubagents && !skipHeavyContext, isGoalMode, agent.initialPreferParallel ?? false);
+    const scopedIdentityPrompt = scopeSystemPromptForDomain(activeSystemPrompt, agent.currentClassification?.domain);
+    // Chrome ships a dedicated surface prompt AND workspace rules. State the
+    // precedence once instead of letting two rule blocks contradict silently.
+    const surfacePrecedenceNotice = agent.usesCustomSystemPrompt()
+      ? "# RULE PRECEDENCE\n- The surface instructions above define identity, formatting, and tool scope. Workspace rules below define project behavior. When they conflict, the stricter rule wins; neither block grants permissions."
+      : "";
+    // Work ledger now travels inside budgetedSystemContext above.
     const systemPrompt = [scopedIdentityPrompt, surfacePrecedenceNotice, toolRestrictionNotice, runtimeCapabilitiesText, activeModeNotice,
       taskSpecificGuidance,
       pluginPromptGuidance,
-      toolDiscoveryInstruction, executionDirective, goalModeAddendum, brainWorkspaceNotice, workLedgerBlock, budgetedSystemContext.text]
+      toolDiscoveryInstruction, executionDirective, goalModeAddendum, brainWorkspaceNotice, budgetedSystemContext.text]
       .filter(Boolean).join("\n");
     const stepsRemaining = maxIterations === Infinity ? Infinity : (maxIterations - 1);
     const stepNotice = stepsRemaining <= 5
@@ -625,7 +630,7 @@ ${budgetedDynamicContext.text}
                           (typeof provider === "string" && provider.includes("anthropic")) ||
                           activeModelName.toLowerCase().includes("antigravity") ||
                           activeModelName.toLowerCase().includes("claude");
-      const safetyMax = Math.floor(modelLimit * (isAnthropic || modelLimit >= 100000 ? 0.80 : 0.70));
+      const windowSafetyMax = Math.floor(modelLimit * (isAnthropic || modelLimit >= 100000 ? 0.80 : 0.70));
       
       let estSysTokens = 0;
       let estMsgTokens = 0;
@@ -634,17 +639,24 @@ ${budgetedDynamicContext.text}
 
       const ctxMgr = agent.conversation.getContextManager();
       // toolsJson reused from the payload pre-flight above.
+      // freshMessages is re-read below: allMessages is a snapshot from the
+      // top of buildContext and predates the compaction at build start, so
+      // measuring it here would double-compact in the same turn.
+      let freshMessages = allMessages;
+      let dynamicTokensForLimit = Math.ceil(dynamicContext.length / 3);
 
       if (ctxMgr) {
         const tracker = ctxMgr.getTokenTracker();
         await tracker.ensureEncoder();
-        const breakdown = tracker.getBreakdown(allMessages, systemPrompt);
+        freshMessages = agent.conversation.getMessages();
+        const breakdown = tracker.getBreakdown(freshMessages, systemPrompt);
         const dynamicContextTokens = tracker.estimateTokens({
           role: "user",
           content: dynamicContext,
           timestamp: Date.now(),
         });
         estToolTokens = tracker.estimateText(toolsJson);
+        dynamicTokensForLimit = dynamicContextTokens;
         estSysTokens = breakdown.systemPrompt;
         estMsgTokens = breakdown.messages + breakdown.toolCalls + breakdown.toolResults + dynamicContextTokens;
         estTotal = breakdown.total + dynamicContextTokens + estToolTokens;
@@ -659,11 +671,21 @@ ${budgetedDynamicContext.text}
       // drifts from non-OpenAI tokenizers and the drift grows with the window.
       const calibrationRatio = ctxMgr ? ctxMgr.getCalibrationRatio() : 1;
       const calibratedTotal = Math.round(estTotal * calibrationRatio);
+      // Unify with the compaction decision layer: the pre-flight may not
+      // allow more history than the ContextManager working threshold plus
+      // the fixed prompt overhead (system + tools + dynamic context).
+      // Without this, the window-ratio safetyMax alone ignores the working
+      // set (e.g. 300k) and the setting/reserve inputs entirely.
+      const adaptiveThreshold = ctxMgr ? ctxMgr.getAdaptiveThreshold() : 0;
+      const overheadTokens = estSysTokens + estToolTokens + dynamicTokensForLimit;
+      const safetyMax = adaptiveThreshold > 0
+        ? Math.min(windowSafetyMax, adaptiveThreshold + overheadTokens)
+        : windowSafetyMax;
       // Recorded after any compaction below: the usage sample must be compared
       // against the prompt that was actually sent, not the one we avoided.
       let finalPromptEstimate = estTotal;
 
-      if (calibratedTotal > safetyMax && allMessages.length >= 8) {
+      if (calibratedTotal > safetyMax && freshMessages.length >= 8) {
         const overshootPct = Math.round((calibratedTotal / modelLimit) * 100);
         agent.writeToLogFile(
           "WARN",
@@ -686,7 +708,7 @@ ${budgetedDynamicContext.text}
           (afterEstMsgTokens + estSysTokens + estToolTokens) * calibrationRatio
         );
 
-        if (afterEstTotal > safetyMax && allMessages.length >= 8) {
+        if (afterEstTotal > safetyMax && freshMessages.length >= 8) {
           agent.writeToLogFile(
             "WARN",
             `Post-compaction estimated total (~${afterEstTotal.toLocaleString()}) still exceeds safety threshold (${safetyMax.toLocaleString()}). Applying hard pruning.`
@@ -702,10 +724,10 @@ ${budgetedDynamicContext.text}
 
         agent.writeToLogFile("INFO", `Post-compaction estimated total: ~${afterEstTotal.toLocaleString()} tokens.`);
         finalPromptEstimate = Math.round(afterEstTotal / calibrationRatio);
-      } else if (calibratedTotal > safetyMax && allMessages.length < 8) {
+      } else if (calibratedTotal > safetyMax && freshMessages.length < 8) {
         agent.writeToLogFile(
           "INFO",
-          `Pre-flight context check (${activeModelName}): estimated ~${calibratedTotal.toLocaleString()} tokens exceeds threshold (${safetyMax.toLocaleString()}), but conversation is short (${allMessages.length} msgs). Preserving recent turns and skipping premature compaction.`
+          `Pre-flight context check (${activeModelName}): estimated ~${calibratedTotal.toLocaleString()} tokens exceeds threshold (${safetyMax.toLocaleString()}), but conversation is short (${freshMessages.length} msgs). Preserving recent turns and skipping premature compaction.`
         );
       }
       if (ctxMgr) ctxMgr.recordPromptEstimate(finalPromptEstimate);

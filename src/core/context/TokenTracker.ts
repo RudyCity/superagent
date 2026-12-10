@@ -240,6 +240,25 @@ export class TokenTracker {
     };
   }
 
+  /**
+   * Stripped-token equivalent for a single message: tokens removed from its
+   * tool results by stripOldToolResults, recovered from the preview marker.
+   * Retention budgeting uses live + stripped so a kept window full of
+   * previews cannot look artificially small to compaction strategies.
+   */
+  estimateStrippedTokens(message: Message): number {
+    if (message.role !== "tool" || !message.toolResults) return 0;
+    let strippedChars = 0;
+    for (const result of message.toolResults) {
+      if (typeof result.result !== "string") continue;
+      const marker = STRIPPED_RESULT_MARKER.exec(result.result);
+      if (marker) {
+        strippedChars += Math.max(0, Number(marker[1]) - result.result.length);
+      }
+    }
+    return Math.ceil(strippedChars / STRIPPED_CHARS_PER_TOKEN);
+  }
+
   getBreakdown(messages: Message[], systemPrompt?: string): TokenBreakdown {
     const breakdown = this.estimateTokensForAll(messages);
 

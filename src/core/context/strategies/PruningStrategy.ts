@@ -53,11 +53,14 @@ export class PruningStrategy implements CompactionStrategy {
       const modelName = options.modelName || "";
       const tracker = new TokenTracker(modelName);
       let keepTokens = 0;
-      for (const m of toKeep) keepTokens += tracker.estimateTokens(m);
+      // Count stripped (previewed-away) tokens too, matching the raw
+      // decision size shouldCompact uses.
+      const estRaw = (m: Message) => tracker.estimateTokens(m) + tracker.estimateStrippedTokens(m);
+      for (const m of toKeep) keepTokens += estRaw(m);
       while (keepTokens > keepBudget && toKeep.length > 0) {
         const moved = toKeep.shift()!;
         toPrune.push(moved);
-        keepTokens -= tracker.estimateTokens(moved);
+        keepTokens -= estRaw(moved);
       }
       // Ensure token-budget pruning does not leave an orphaned "tool" message at the start
       while (toKeep.length > 0 && toKeep[0].role === "tool") {

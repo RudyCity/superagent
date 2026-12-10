@@ -90,18 +90,23 @@ export class PinningStrategy implements CompactionStrategy {
       pinned.sort((a, b) => a.index - b.index);
     }
 
+    // Retention budgets count stripped (previewed-away) tokens too, so a
+    // kept window of tool previews cannot look artificially small next to
+    // the raw decision size shouldCompact uses.
+    const estRaw = (m: Message) => tracker ? tracker.estimateTokens(m) + tracker.estimateStrippedTokens(m) : 0;
+
     let keepIndex: number;
     if (tracker) {
       // Keep as much recent raw history as the budget affords instead of a
       // fixed 20 messages, so a large window is not compacted down to a stub.
-      const totalTokens = messages.reduce((sum, m) => sum + tracker.estimateTokens(m), 0);
+      const totalTokens = messages.reduce((sum, m) => sum + estRaw(m), 0);
       const summaryOverhead = 4000;
       const keepBudget = Math.max(0, Math.floor(tokenBudget * 0.75) - summaryOverhead);
       const keepCount =
         totalTokens > tokenBudget
           ? selectRecentKeepCount(
               unpinned,
-              (m) => tracker.estimateTokens(m),
+              estRaw,
               preserveRecent,
               keepBudget
             )
@@ -134,7 +139,7 @@ export class PinningStrategy implements CompactionStrategy {
       // Cap pinned messages if they consume too much of the context window:
       // Keep initial user prompt and latest plan/state, evicting older intermediate pinned messages.
       const maxPinnedBudget = Math.floor(tokenBudget * 0.4);
-      let pinnedTokens = pinned.reduce((s, p) => s + tracker.estimateTokens(p.msg), 0);
+      let pinnedTokens = pinned.reduce((s, p) => s + estRaw(p.msg), 0);
       if (pinnedTokens > maxPinnedBudget && pinned.length > 2) {
         const keptPinned = [pinned[0], pinned[pinned.length - 1]];
         const evictedPinned = pinned.slice(1, -1);
@@ -143,16 +148,16 @@ export class PinningStrategy implements CompactionStrategy {
         }
         pinned.length = 0;
         pinned.push(...keptPinned);
-        pinnedTokens = pinned.reduce((s, p) => s + tracker.estimateTokens(p.msg), 0);
+        pinnedTokens = pinned.reduce((s, p) => s + estRaw(p.msg), 0);
       }
 
       const keepBudget = Math.max(1000, Math.floor(tokenBudget * 0.75) - summaryOverhead - pinnedTokens);
       let keepTokens = 0;
-      for (const m of toKeep) keepTokens += tracker.estimateTokens(m);
+      for (const m of toKeep) keepTokens += estRaw(m);
       while (keepTokens > keepBudget && toKeep.length > 0) {
         const moved = toKeep.shift()!;
         toSummarize.push(moved);
-        keepTokens -= tracker.estimateTokens(moved);
+        keepTokens -= estRaw(moved);
       }
 
       // Guarantee forward progress: if over 75% budget, force prune at least some unpinned messages
@@ -237,10 +242,13 @@ export class PinningStrategy implements CompactionStrategy {
       (sum, m) => sum + Math.ceil(contentToString(m.content).length / 4),
       0
     );
+    // Chunked map-reduce (40k-token chunks): N map calls + 1 reduce call.
+    const chunks = inputTokens > 0 ? Math.ceil(inputTokens / 40_000) : 0;
+    const apiCalls = this.config?.model ? (chunks <= 1 ? chunks : chunks + 1) : 0;
     return {
       tokens: inputTokens + 500,
-      time: 2000,
-      apiCalls: this.config?.model ? 1 : 0,
+      time: 2000 * Math.max(1, apiCalls),
+      apiCalls,
     };
   }
 

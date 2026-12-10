@@ -7226,22 +7226,38 @@ export async function handleServerRoute(
     try {
       const conversation = session.agent.getHistory();
       const cm = conversation?.getContextManager?.();
-      if (!cm) {
+      if (!cm || typeof session.agent?.compactHistoryIfNeeded !== "function") {
         sendJSON(res, 400, { error: "ContextManager not initialized" });
         return true;
       }
       const messages = conversation.getMessages();
+      if (messages.length < 2) {
+        sendJSON(res, 400, { error: "Conversation too short to compact" });
+        return true;
+      }
       const tokensBefore = cm.estimateTokensForAll(messages).total;
-      const result = await cm.compact(messages);
-      conversation.replaceMessages(result.messages);
-      const tokensAfter = cm.estimateTokensForAll(result.messages).total;
+      const messagesBefore = messages.length;
+      // Route through the same orchestrated path as in-loop compaction
+      // (conversation lock, transcript digest, model injection, saveHistory,
+      // snapshot commit) instead of calling cm.compact() directly, which
+      // bypassed persistence and lost the result on restart. A tokenBudget
+      // (the adaptive threshold) selects the auto strategy instead of the
+      // forced-pruning byte path.
+      await session.agent.compactHistoryIfNeeded(undefined, false, cm.getAdaptiveThreshold());
+      const after = conversation.getMessages();
+      const tokensAfter = cm.estimateTokensForAll(after).total;
+      if (tokensAfter === tokensBefore && after.length === messagesBefore) {
+        sendJSON(res, 409, { error: "Compaction busy or already compacted; transcript unchanged" });
+        return true;
+      }
+      const telemetry = typeof cm.getLastCompactionTelemetry === "function" ? cm.getLastCompactionTelemetry() : null;
       sendJSON(res, 200, {
         success: true,
-        strategy: result.metadata.strategy,
+        strategy: telemetry?.strategy ?? "auto",
         tokensBefore,
         tokensAfter,
-        messagesBefore: messages.length,
-        messagesAfter: result.messages.length
+        messagesBefore,
+        messagesAfter: after.length
       });
     } catch (err: any) {
       sendJSON(res, 500, { error: err.message });

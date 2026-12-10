@@ -510,7 +510,7 @@ export class Conversation {
     const ERROR_CHARS = 300;
 
     const truncateResult = (tr: ToolResult): ToolResult => {
-      if (tr.result.includes("[truncated â€”") || tr.result.includes("[Error truncated]")) {
+      if (tr.result.includes("[truncated —") || tr.result.includes("[Error truncated]")) {
         return tr;
       }
       if (tr.result.length <= (tr.isError ? ERROR_CHARS : 1200)) return tr;
@@ -871,6 +871,22 @@ export class Conversation {
       !contentToString(m.content).startsWith("[RMemory Agent Memory Context]")
     );
 
+    // Capture any existing rolling summary before splicing shifts indexes,
+    // so the ledger write below can fold it forward like eviction does.
+    let previousSummary = "";
+    const summaryCandidate = this.evictionSummaryIndex >= 0 && this.evictionSummaryIndex < this.messages.length
+      ? this.messages[this.evictionSummaryIndex]
+      : undefined;
+    if (summaryCandidate && this.isEvictionSummary(summaryCandidate)) {
+      previousSummary = contentToString(summaryCandidate.content);
+    } else {
+      const head = this.messages[0];
+      if (head && head.role === "user" && contentToString(head.content).startsWith("[System Conversation Summary")) {
+        previousSummary = contentToString(head.content);
+      }
+    }
+
+    const evicted: Message[] = [];
     while (this.messages.length > 2 && this.getTokenEstimate() > maxTokens) {
       // Keep the final two messages and the active request. Drop the oldest
       // unprotected turn, including its immediately-following tool result.
@@ -879,9 +895,11 @@ export class Conversation {
       );
       if (index < 0) break;
       const removed = this.messages.splice(index, 1)[0];
+      if (removed) evicted.push(removed);
       if (removed.role === "assistant" && removed.toolCalls?.length &&
           this.messages[index]?.role === "tool" && this.messages[index] !== activeRequest) {
-        this.messages.splice(index, 1);
+        const removedTool = this.messages.splice(index, 1)[0];
+        if (removedTool) evicted.push(removedTool);
       }
       // Recalculate the full token estimate: getMessageTokenEstimate excludes
       // tool arguments/results in the legacy path, so delta subtraction could
@@ -890,6 +908,13 @@ export class Conversation {
 
     // Splicing shifted every index: re-derive the summary pointer.
     this.evictionSummaryIndex = -1;
+
+    // Hard pruning injects no summary message (by design, last resort), but
+    // what was dropped must not vanish silently: persist it to the work
+    // ledger so the next prompt still carries the state.
+    if (evicted.length > 0) {
+      this.writeWorkLedger(this.buildEvictionSummary(previousSummary, evicted));
+    }
   }
 
   replaceOldMessagesWithSummary(count: number, summaryText: string): void {

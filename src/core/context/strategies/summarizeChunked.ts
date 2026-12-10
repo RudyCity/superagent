@@ -170,6 +170,9 @@ async function requestSummary(
         model: opts.model,
         system: SUMMARY_SYSTEM_PROMPT,
         prompt,
+        // Summaries are budget-assumed at ~4k tokens of overhead downstream;
+        // cap generation so an unbounded reply cannot blow the keep-math.
+        maxTokens: 4096,
         abortSignal: opts.abortSignal,
       });
       return result.text;
