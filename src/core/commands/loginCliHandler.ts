@@ -7,6 +7,7 @@ import {
   closeHistoryDb,
   setAllTierModels
 } from "../config.js";
+import { CHATGPT_BASE_URL, loginWithChatGPT } from "../chatgptAuth.js";
 
 export function printLoginHelp(): void {
   console.log(`
@@ -16,6 +17,8 @@ Commands:
   list, ls                                List configured provider profiles
   add <provider> <api_key> [base_url]     Add or update a provider profile
   add <api_key>                           Add with auto-detected provider
+  add chatgpt                             Log in with ChatGPT via OAuth (opens browser)
+  chatgpt                                 Alias for 'add chatgpt'
   add custom <base_url> <api_key>         Add custom OpenAI/Anthropic endpoint
   use, switch <provider_id>               Switch active provider profile
   remove, rm <provider_id>                Remove a provider profile
@@ -129,6 +132,29 @@ export async function handleLoginCliCommand(args: string[]): Promise<void> {
     }
   }
 
+  if (subcommand === "chatgpt") {
+    try {
+      console.log("Opening your browser for ChatGPT login...");
+      await loginWithChatGPT();
+      addProvider({
+        id: "chatgpt",
+        name: "ChatGPT",
+        provider: "chatgpt",
+        apiKey: "",
+        baseUrl: CHATGPT_BASE_URL,
+      });
+      switchActiveProvider("chatgpt");
+      try { setAllTierModels("single", "gpt-5-codex", "chatgpt"); } catch {}
+      console.log("✅ ChatGPT login successful. Provider 'chatgpt' configured and activated.");
+      try { closeHistoryDb(); } catch {}
+      process.exit(0);
+    } catch (err: any) {
+      console.error(`❌ ChatGPT login failed: ${err.message}`);
+      try { closeHistoryDb(); } catch {}
+      process.exit(1);
+    }
+  }
+
   if (subcommand === "add") {
     const subArgs = args.slice(1);
     if (subArgs.length === 0) {
@@ -143,6 +169,29 @@ export async function handleLoginCliCommand(args: string[]): Promise<void> {
     let provider = "";
     let apiKey = "";
     let baseUrl = "";
+
+    if (subArgs[0].toLowerCase() === "chatgpt") {
+      try {
+        console.log("Opening your browser for ChatGPT login...");
+        await loginWithChatGPT();
+        addProvider({
+          id: "chatgpt",
+          name: "ChatGPT",
+          provider: "chatgpt",
+          apiKey: "",
+          baseUrl: CHATGPT_BASE_URL,
+        });
+        switchActiveProvider("chatgpt");
+        try { setAllTierModels("single", "gpt-5-codex", "chatgpt"); } catch {}
+        console.log("✅ ChatGPT login successful. Provider 'chatgpt' configured and activated.");
+        try { closeHistoryDb(); } catch {}
+        process.exit(0);
+      } catch (err: any) {
+        console.error(`❌ ChatGPT login failed: ${err.message}`);
+        try { closeHistoryDb(); } catch {}
+        process.exit(1);
+      }
+    }
 
     if (subArgs[0].toLowerCase() === "custom") {
       if (subArgs.length < 3) {

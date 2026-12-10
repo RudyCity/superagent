@@ -17,6 +17,7 @@ import {
   setAllTierModels
 } from "../../core/config.js";
 import { getDefaultModel } from "../../core/slash-commands.js";
+import { loginWithChatGPT } from "../../core/chatgptAuth.js";
 import type { Agent } from "../../core/agent.js";
 import type { ChatLine } from "../../core/slash-commands.js";
 import { resolveProviderType, buildProviderOptions, getModelOptions, resolveTestModel, resolveTestModelAsync, fetchModelsFromEndpoint, checkEndpointCompatibility, testCustomProviderMessage, fetchModelsForProvider, getFallbackModels, PROVIDER_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS } from "../../core/loginWizardLogic.js";
@@ -200,7 +201,7 @@ export function useLoginWizard(ctx: LoginWizardContext) {
       // Azure has no useful default — require an explicit URL.
       const effectiveBaseUrl =
         baseUrl ||
-        (provider === "ollama" || provider === "lmstudio"
+        (provider === "ollama" || provider === "lmstudio" || provider === "chatgpt"
           ? PROVIDER_DEFAULT_BASE_URLS[provider] || ""
           : "");
       if (!effectiveBaseUrl) {
@@ -227,11 +228,33 @@ export function useLoginWizard(ctx: LoginWizardContext) {
       const provider = data.provider;
       const profileName = data.name;
       const baseUrl = data.baseUrl;
-      const apiKey = value;
+      let apiKey = value;
+
+      // ChatGPT logs in via OAuth (browser) instead of a pasted API key.
+      // The session is persisted by chatgptAuth; the provider profile below
+      // intentionally stores an empty key (see isProviderSelfContained).
+      if (provider === "chatgpt") {
+        try {
+          addLine({
+            type: "system",
+            content: "Opening your browser for ChatGPT login...",
+            timestamp: now,
+          });
+          await loginWithChatGPT();
+          apiKey = "";
+        } catch (err: any) {
+          addLine({
+            type: "error",
+            content: `ChatGPT login failed: ${err.message}`,
+            timestamp: now,
+          });
+          return;
+        }
+      }
 
       // ollama / lmstudio usually run without auth; allow empty apiKey.
       // Cloud providers require a key (or Azure's resource endpoint API key).
-      const isLocal = provider === "ollama" || provider === "lmstudio";
+      const isLocal = provider === "ollama" || provider === "lmstudio" || provider === "chatgpt";
       if (!isLocal && !apiKey.trim()) {
         addLine({
           type: "error",

@@ -10,6 +10,7 @@ import {
   removeProvider,
   setAllTierModels
 } from "../config.js";
+import { CHATGPT_BASE_URL, loginWithChatGPT } from "../chatgptAuth.js";
 
 export const loginCommand: SlashCommand = {
   name: "login",
@@ -282,6 +283,39 @@ export const loginCommand: SlashCommand = {
       let provider = "";
       let apiKey = "";
       let baseUrl = "";
+
+      if (subParts[0].toLowerCase() === "chatgpt") {
+        try {
+          ctx.addLine({
+            type: "system",
+            content: "Opening your browser for ChatGPT login...",
+            timestamp: now,
+          });
+          await loginWithChatGPT();
+          addProvider({
+            id: "chatgpt",
+            name: "ChatGPT",
+            provider: "chatgpt",
+            apiKey: "",
+            baseUrl: CHATGPT_BASE_URL,
+          });
+          switchActiveProvider("chatgpt");
+          try { setAllTierModels("single", "gpt-5-codex", "chatgpt"); } catch {}
+          ctx.addLine({
+            type: "system",
+            content: `Successfully configured provider profile: chatgpt (chatgpt)\nBase URL: ${CHATGPT_BASE_URL}\nSaved to model-config.json\nNote: Use /model to configure tier-specific models.`,
+            timestamp: now,
+          });
+          if (ctx.setActiveModel) ctx.setActiveModel("gpt-5-codex");
+        } catch (err: any) {
+          ctx.addLine({
+            type: "error",
+            content: `ChatGPT login failed: ${err.message}`,
+            timestamp: now,
+          });
+        }
+        return;
+      }
 
       if (subParts[0].toLowerCase() === "custom") {
         if (subParts.length < 3) {

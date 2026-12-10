@@ -25,6 +25,7 @@ export type Provider =
   | "commandcode"
   | "zenmux"
   | "kilo"
+  | "chatgpt"
   | "custom";
 
 export interface Config {

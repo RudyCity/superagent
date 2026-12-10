@@ -13,6 +13,7 @@ import { getRootConfigDir, ensureProtocol } from "./paths.js";
 import { getConfig, type Config } from "./base.js";
 import { pluginProviderRegistry } from "./pluginProviders.js";
 import { getConfiguredProviders, getEffectiveMasterModel, isProviderSelfContained } from "./providers.js";
+import { CHATGPT_BASE_URL, createChatGPTFetch } from "../chatgptAuth.js";
 import { loadModelConfig, getActivePreset, TierModelConfig, getSettings } from "./jsonConfig.js";
 import { saveModelCachesToDb, getModelCachesFromDb } from "../storage/historyDb.js";
 import { createRetryingFetch, setProviderTransportLogSink } from "../net/retryingFetch.js";
@@ -516,6 +517,9 @@ export function getModelInstanceForString(modelStr: string) {
             else if (typeLower === "zenmux") baseUrl = "https://zenmux.ai/api/v1";
             else baseUrl = "https://api.kilo.ai/api/gateway";
           }
+        } else if (typeLower === "chatgpt") {
+          provider = "chatgpt";
+          baseUrl = CHATGPT_BASE_URL;
         } else if (typeLower === "deepseek") {
           provider = "deepseek";
           baseUrl = undefined;
@@ -654,8 +658,9 @@ export function getModelInstanceForString(modelStr: string) {
     || baseUrl.includes("tokenrouter.me")
     || baseUrl.includes("commandcode.ai")
     || baseUrl.includes("zenmux.ai")
-    || baseUrl.includes("kilo.ai")) && !isFreeModel;
-  const isMissingKey = !apiKey || apiKey.trim() === "" || apiKey === "dummy";
+    || baseUrl.includes("kilo.ai")
+    || baseUrl.includes("chatgpt.com")) && !isFreeModel;
+  const isMissingKey = provider !== "chatgpt" && (!apiKey || apiKey.trim() === "" || apiKey === "dummy");
   const isTest = (process.env.VITEST || process.env.NODE_ENV === "test") && !process.env.SUPERAGENT_FORCE_VAL_CHECK;
   if (!isTest && isCloud && isMissingKey) {
     throw new Error(`API key is missing or not configured. Please configure it using the /login command.`);
@@ -679,6 +684,17 @@ export function getModelInstanceForString(modelStr: string) {
       modelStr.toLowerCase().includes("antigravity")
     )
   );
+
+  // ChatGPT OAuth (Codex backend): Responses API with a refreshed access token
+  // injected per-request by createChatGPTFetch; no static API key is used.
+  if (provider === "chatgpt") {
+    const oa = createOpenAI({
+      apiKey: "chatgpt-oauth",
+      baseURL: CHATGPT_BASE_URL,
+      fetch: createChatGPTFetch(providerFetch as any),
+    });
+    return oa.responses(modelName as any);
+  }
 
   if (isAnthropic) {
     const anthropic = createAnthropic({

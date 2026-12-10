@@ -58,7 +58,7 @@ export function getConfiguredProviders(): ConfiguredProvider[] {
 export function isProviderSelfContained(profile?: { provider?: string; baseUrl?: string } | null): boolean {
   if (!profile) return false;
   const pType = (profile.provider || "").toLowerCase();
-  if (pType === "custom" || pType === "ollama" || pType === "lmstudio") return true;
+  if (pType === "custom" || pType === "ollama" || pType === "lmstudio" || pType === "chatgpt") return true;
   if (profile.baseUrl && (profile.baseUrl.includes("localhost") || profile.baseUrl.includes("127.0.0.1"))) return true;
   return false;
 }
