@@ -35,6 +35,8 @@ export interface CompactionSnapshot {
   messages: Message[];
   checkpoint: ContextCheckpoint;
   compactedDigest?: string;
+  /** True when only a head+tail slice fits the byte budget (never undoable). */
+  partial?: boolean;
 }
 
 export interface CompactionMetrics {
@@ -215,12 +217,41 @@ export class ContextContinuityStore {
     const checkpoint = buildContextCheckpoint(messages);
     const bytes = Buffer.byteLength(JSON.stringify(messages));
     const id = "compact-" + Date.now() + "-" + createHash("sha256").update(JSON.stringify(checkpoint)).digest("hex").slice(0, 10);
+    const oversized = bytes > MAX_SNAPSHOT_BYTES;
+    let storedMessages: Message[];
+    if (!oversized) {
+      storedMessages = structuredClone(messages);
+    } else {
+      // Oversized transcripts keep a head+tail slice within the byte budget
+      // for visibility (listSnapshots/checkpoint) instead of vanishing.
+      // Partial snapshots are never undoable (see canUndo): restoring a
+      // truncated transcript as if complete would silently lose the middle.
+      storedMessages = [];
+      let remaining = MAX_SNAPSHOT_BYTES;
+      let headCount = 0;
+      for (let i = 0; i < messages.length; i++) {
+        const size = Buffer.byteLength(JSON.stringify(messages[i])) + 1;
+        if (size > remaining) break;
+        storedMessages.push(structuredClone(messages[i]));
+        remaining -= size;
+        headCount++;
+      }
+      const tail: Message[] = [];
+      for (let i = messages.length - 1; i >= headCount && remaining > 0; i--) {
+        const size = Buffer.byteLength(JSON.stringify(messages[i])) + 1;
+        if (size > remaining) break;
+        tail.unshift(structuredClone(messages[i]));
+        remaining -= size;
+      }
+      storedMessages = [...storedMessages, ...tail];
+    }
     const snapshot: CompactionSnapshot = {
       id, createdAt: Date.now(), beforeTokens,
-      messages: bytes <= MAX_SNAPSHOT_BYTES ? structuredClone(messages) : [],
+      messages: storedMessages,
       checkpoint,
+      ...(oversized ? { partial: true } : {}),
     };
-    if (bytes <= MAX_SNAPSHOT_BYTES) {
+    if (storedMessages.length > 0) {
       this.snapshots.push(snapshot);
       this.snapshots = this.snapshots.slice(-KEEP_SNAPSHOTS);
       this.save();
@@ -241,7 +272,7 @@ export class ContextContinuityStore {
   }
   canUndo(snapshotId: string | undefined, current: Message[]): boolean {
     const found = snapshotId ? this.snapshots.find((s) => s.id === snapshotId) : this.snapshots.at(-1);
-    return !!found && !!found.compactedDigest && found.compactedDigest === transcriptDigest(current);
+    return !!found && !found.partial && !!found.compactedDigest && found.compactedDigest === transcriptDigest(current);
   }
   discard(snapshotId: string): void {
     this.snapshots = this.snapshots.filter((s) => s.id !== snapshotId);

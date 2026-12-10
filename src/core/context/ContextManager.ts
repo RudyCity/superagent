@@ -11,7 +11,6 @@ import { SummarizationStrategy } from "./strategies/SummarizationStrategy.js";
 import { PruningStrategy } from "./strategies/PruningStrategy.js";
 import { PinningStrategy } from "./strategies/PinningStrategy.js";
 import { RMemoryStrategy } from "./strategies/RMemoryStrategy.js";
-import { BudgetedPruningStrategy } from "./strategies/BudgetedPruningStrategy.js";
 import { SemanticAnalyzer } from "./SemanticAnalyzer.js";
 import { CompactionHistory } from "./CompactionHistory.js";
 import { getSettings } from "../config/jsonConfig.js";
@@ -91,7 +90,8 @@ export class ContextManager {
   private semanticAnalyzer: SemanticAnalyzer;
   private history: CompactionHistory;
   private eventEmitter: EventEmitter;
-  private budgetedPruningStrategy: BudgetedPruningStrategy;
+  // BudgetedPruningStrategy removed: implemented and instantiated here but
+  // never selectable by any caller (dead code); see git history.
   private config: ContextManagerConfig;
   private pinnedMessages: Map<string, PinnedMessage> = new Map();
   private readonly continuity: ContextContinuityStore;
@@ -141,11 +141,7 @@ export class ContextManager {
       new PruningStrategy(),
     ];
 
-    // Pre-emptive budgeted pruning (GraphSentry): prunes lowest-importance
-    // messages within a token budget before the compaction threshold is hit.
-    this.budgetedPruningStrategy = new BudgetedPruningStrategy({
-      contextWindowLimit: config.contextWindowLimit,
-    });
+    // (Budgeted pruning was removed: it was never reachable from any caller.)
   }
 
   getContinuity(): ContextContinuityStore { return this.continuity; }
@@ -209,7 +205,10 @@ export class ContextManager {
     // estimate below every threshold and disable compaction for the whole
     // session (the prompt sent stays stripped — only the decision uses raw).
     const totalTokens = Math.round((breakdown.total + breakdown.strippedTokens) * this.calibrationRatio);
-    const toolHeavy = messages.some((m) => m.toolResults?.some((t) => t.result.length > 16000));
+    // Only role:"tool" messages own their results (TokenTracker dedups the
+    // legacy assistant-role copies); counting those here fired the 0.85x
+    // cut on content the token accounting ignores.
+    const toolHeavy = messages.some((m) => m.role === "tool" && m.toolResults?.some((t) => t.result.length > 16000));
     const threshold = Math.floor(this.calculateThreshold() * (toolHeavy ? 0.85 : 1));
 
     // Re-fire guard: strategies size their keep-window on live tokens, so
@@ -342,12 +341,7 @@ export class ContextManager {
       this.setState("COMPACTING");
       this.emit("compaction:start", { strategy: selectedStrategy.name });
 
-      const isBudgetedPruning =
-        selectedStrategy === this.budgetedPruningStrategy ||
-        selectedStrategy.name === "budgeted-pruning";
-      const defaultBudget = isBudgetedPruning
-        ? Math.floor(this.calculateThreshold() * 0.6)
-        : this.calculateThreshold();
+      const defaultBudget = this.calculateThreshold();
 
       const result = await selectedStrategy.execute(messages, {
         tokenBudget: options?.tokenBudget ?? defaultBudget,
@@ -399,6 +393,17 @@ export class ContextManager {
         rawTotal: Math.round((breakdownAfter.total + breakdownAfter.strippedTokens) * this.calibrationRatio),
         messageCount: result.messages.length,
       };
+      // Post-condition: keep-math targets ~75% of budget, but summary
+      // overshoot or fact appends can still leave the raw decision size
+      // above threshold. Surface it instead of silently re-firing.
+      if (this.lastCompactionFingerprint.rawTotal > this.calculateThreshold()) {
+        result.metadata.postCompactionRawOverThreshold = true;
+        this.emit("compaction:oversized", {
+          strategy: selectedStrategy.name,
+          rawTotal: this.lastCompactionFingerprint.rawTotal,
+          threshold: this.calculateThreshold(),
+        });
+      }
       result.metadata.pendingPersistence = {
         event: {
           id: this.generateId(),
@@ -454,6 +459,14 @@ export class ContextManager {
         rawTotal: Math.round((recoveredBreakdown.total + recoveredBreakdown.strippedTokens) * this.calibrationRatio),
         messageCount: recovered.messages.length,
       };
+      if (this.lastCompactionFingerprint.rawTotal > this.calculateThreshold()) {
+        recovered.metadata.postCompactionRawOverThreshold = true;
+        this.emit("compaction:oversized", {
+          strategy: recovered.metadata.strategy,
+          rawTotal: this.lastCompactionFingerprint.rawTotal,
+          threshold: this.calculateThreshold(),
+        });
+      }
       const snapshot = this.continuity.capture(messages, recoveredBefore);
       recovered.metadata.snapshotId = snapshot.messages.length ? snapshot.id : undefined;
       recovered.metadata.pendingPersistence = {
@@ -517,12 +530,6 @@ export class ContextManager {
   setThreshold(threshold: number | "auto"): void {
     if (threshold !== "auto") {
       this.config.contextWindowLimit = threshold;
-      // Keep budgeted pruning's derived budget in sync with live limit
-      if (this.budgetedPruningStrategy && typeof (this.budgetedPruningStrategy as any).setContextWindowLimit === "function") {
-        (this.budgetedPruningStrategy as any).setContextWindowLimit(threshold);
-      } else if (this.budgetedPruningStrategy) {
-        (this.budgetedPruningStrategy as any).contextWindowLimit = threshold;
-      }
     }
   }
 
@@ -653,11 +660,8 @@ export class ContextManager {
   private selectStrategy(messages: Message[]): CompactionStrategy {
     const context = this.buildCompactionContext(messages);
 
-    // Budgeted pruning is opt-in only: callers that pass it explicitly still
-    // get it, while the automatic path always prefers AI summarization. The
-    // former 0.85-1.0 auto band could never fire through shouldCompact(), which
-    // returns false below the threshold, so it was removed instead of pretending
-    // to be reachable.
+    // Automatic path prefers AI summarization (Pinning first, see the
+    // strategies array order). Budgeted pruning was removed as unreachable.
     for (const strategy of this.strategies) {
       if (strategy.canHandle(context)) {
         return strategy;
@@ -697,6 +701,9 @@ export class ContextManager {
       const pruningStrategy = new PruningStrategy();
       return await pruningStrategy.execute(messages, {
         preserveRecent: 20,
+        // Budget-aware recovery: an unbounded keep-20 could still exceed
+        // the provider limit and loop straight back into overflow.
+        tokenBudget: Math.floor(this.calculateThreshold() * 0.6),
       });
     } catch (recoveryError) {
       console.error("Recovery failed:", recoveryError);

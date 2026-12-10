@@ -30,8 +30,13 @@ import {
   discardInterruptedAttemptOutput,
   describeDiscardedOutput,
 } from "./attemptOutputGuard.js";
-import { isInformationalRequest, MAX_TEXT_ONLY_CONTINUATIONS, MAX_AUTONOMOUS_CONTINUATIONS, isNeedsInputOrLimitation, isRepetitiveNarration, isDuplicateNarration, couldStillBeDuplicateNarration } from "./ChecklistContinuationGuard.js";
+import { isInformationalRequest, MAX_TEXT_ONLY_CONTINUATIONS, MAX_AUTONOMOUS_CONTINUATIONS, isNeedsInputOrLimitation, isRepetitiveNarration, isDuplicateNarration, couldStillBeDuplicateNarration, isTruncatedOutput, shouldRetryTruncatedOutput, MAX_TRUNCATED_OUTPUT_RETRIES, TRUNCATED_OUTPUT_NUDGE, TRUNCATED_OUTPUT_EXHAUSTED_TEXT } from "./ChecklistContinuationGuard.js";
 import { MAX_OVERLOADED_RETRIES, describeOverloadedRetry, planOverloadedRetry, type OverloadedRetryPlan } from "./RetryPolicy.js";
+
+// Per-agent truncated-output retry budget. Kept module-side (WeakMap) so the
+// counter needs no new Agent field; reset at turn start (iteration 0) and on
+// real progress (mutating tool or changed tool signature further below).
+const truncatedRetryCounts = new WeakMap<object, number>();
 
 async function handleUnavailableTool(
   rawMsg: string,
@@ -123,6 +128,7 @@ export class LoopIterationProcessor {
     maxIterations: number,
     signal?: AbortSignal
   ): Promise<{ shouldBreak: boolean; goalStatus?: "complete" | "aborted" | "error" | "incomplete"; taskIncomplete?: boolean }> {
+    if (i === 0) truncatedRetryCounts.delete(agent);
     await renewTeamWorkerLease(agent);
     const {
       finalSystemPrompt: builderSystemPrompt,
@@ -168,6 +174,9 @@ export class LoopIterationProcessor {
     let textContent = "";
     let toolCalls: ToolCall[] = [];
     let reasoningContent: string | undefined;
+    // Captured from whichever generation path ran so a token-cap cutoff
+    // ("length") is distinguishable from a genuine final text answer below.
+    let finishReason: string | undefined;
 
     // Twin-narration display dedup: when the model repeats the exact same
     // preamble before a tool call, streaming text is held back until the
@@ -491,6 +500,10 @@ export class LoopIterationProcessor {
                 }
               } catch {}
 
+              try {
+                finishReason = await resultStream.finishReason;
+              } catch {}
+
               if (!textContent.trim() && toolCalls.length === 0) {
                 if (reasoningContent && reasoningContent.trim()) {
                   textContent = reasoningContent.trim();
@@ -700,6 +713,8 @@ export class LoopIterationProcessor {
                 });
               }
 
+              finishReason = result.finishReason;
+
               if (!textContent.trim() && toolCalls.length === 0) {
                 if (reasoningContent && reasoningContent.trim()) {
                   textContent = reasoningContent.trim();
@@ -809,6 +824,7 @@ export class LoopIterationProcessor {
         const baseDelay = 5000;
         let currentByteBudget = 3 * 1024 * 1024;
         let payload413Count = 0;
+        let contextOverflowCount = 0;
 
         while (true) {
           try {
@@ -834,6 +850,7 @@ export class LoopIterationProcessor {
              const cleaned = cleanThinkingTags(result.text || "", (result as any).reasoning || "");
             textContent = cleaned.cleanText;
             reasoningContent = cleaned.reasoning;
+            finishReason = result.finishReason;
 
             if (reasoningContent) {
               agent.onEvent({ type: "reasoning", content: reasoningContent });
@@ -912,13 +929,17 @@ export class LoopIterationProcessor {
             }
             const isRetryable = isRetryableError(err) || rawMsg.toLowerCase().includes("empty response");
             const isPayloadTooLarge = statusCode === 413 || err.status === 413 || /payload too large/i.test(rawMsg) || /request entity too large/i.test(rawMsg);
+            const isContextOverflow = isContextLengthExceeded(err);
             const isOverloaded = statusCode === 429 || statusCode === 503 || err.status === 429 || err.status === 503 || /overloaded/i.test(rawMsg) || /rate limit/i.test(rawMsg);
 
             attempt++;
             const currentMaxRetries = isOverloaded ? MAX_OVERLOADED_RETRIES : maxRetries;
-            if (attempt > currentMaxRetries || !isRetryable) {
+            if (attempt > currentMaxRetries || (!isRetryable && !isContextOverflow)) {
               if (rawMsg.toLowerCase().includes("empty response")) {
                 throw new Error("Empty response from model. Check your endpoint/model config.");
+              }
+              if (isContextOverflow) {
+                throw new Error(`Context length limit exceeded (${rawMsg}). Prompt and history exceed model context limit.`);
               }
               if (!isRetryable) {
                 throw err;
@@ -926,33 +947,36 @@ export class LoopIterationProcessor {
               throw new Error(`preset stream failed after ${attempt} attempts: ${rawMsg}`);
             }
 
+            if (isContextOverflow) {
+              contextOverflowCount++;
+              const res = await HistoryCompactor.handleContextOverflow({
+                agent,
+                signal,
+                rawMsg,
+                contextOverflowCount,
+                supportsNativeTools,
+                injectDynamicContext,
+              });
+              messages = res.messages;
+              continue;
+            }
+
             if (isPayloadTooLarge) {
               payload413Count++;
-              const parsedLimit = parsePayloadLimitBytes(rawMsg);
-              if (parsedLimit) {
-                agent.detectedPayloadLimitBytes = parsedLimit;
-              }
-              const limitToUse = agent.detectedPayloadLimitBytes || parsedLimit || 4 * 1024 * 1024;
-              const maxPayloadBytes = Math.floor(limitToUse * 0.9);
-              const systemSize = finalSystemPrompt ? Buffer.byteLength(finalSystemPrompt, "utf-8") : 0;
-              const toolsSize = 0;
-
-              if (payload413Count > 3) {
-                throw new Error(`Payload size limit exceeded repeatedly.`);
-              }
-
-              const reductionFactor = Math.pow(0.5, payload413Count - 1);
-              const allowedHeadroom = maxPayloadBytes - systemSize - toolsSize - 5000;
-              currentByteBudget = Math.max(1024 * 20, Math.floor(allowedHeadroom * reductionFactor));
-
-              const beforePayloadBytes = Buffer.byteLength(JSON.stringify(messages), "utf-8") + systemSize + toolsSize + 5000;
-              agent.writeToLogFile("INFO", `413 Compaction (xml-fallback): attempt ${payload413Count}. Before size: ${(beforePayloadBytes / 1024).toFixed(1)} KB, Budget target: ${(currentByteBudget / 1024).toFixed(1)} KB`);
-              await agent.compactHistoryIfNeeded(signal, true, undefined, currentByteBudget);
-
-              messages = agent.buildMessages(supportsNativeTools);
-              injectDynamicContext(messages);
-              agent.onEvent({ type: "text", content: `\n[SYS] Payload limit exceeded (413). Retrying compaction...\n` });
-              await agent.delayWithCountdown(1, 1000, signal);
+              const res = await HistoryCompactor.handlePayload413({
+                agent,
+                signal,
+                rawMsg,
+                payload413Count,
+                finalSystemPrompt,
+                modelTools: {},
+                supportsNativeTools,
+                injectDynamicContext,
+                mode: "xml-fallback",
+                toolsSizeOverride: Buffer.byteLength(JSON.stringify(toolDefs), "utf-8"),
+              });
+              messages = res.messages;
+              currentByteBudget = res.newByteBudget;
               continue;
             }
 
@@ -1025,6 +1049,37 @@ export class LoopIterationProcessor {
       const isInformational = !isAutonomous && isInformationalRequest(latestUserText, agent.currentClassification?.category);
       const currentCwd = agent.workingDirectory;
       const allowedTextOnlyNudges = isAutonomous ? MAX_AUTONOMOUS_CONTINUATIONS : MAX_TEXT_ONLY_CONTINUATIONS;
+      // Token-cap truncation is not a final answer: the provider cut the
+      // generation mid-stream (finishReason "length"), often before any tool
+      // call was emitted. Nudge-continue within budget instead of breaking as
+      // if the model chose to stop; informational requests keep the plain
+      // text-only path (a long answer has no tool call to recover).
+      if (!isInformational && isTruncatedOutput(finishReason, toolCalls.length)) {
+        const truncatedRetries = truncatedRetryCounts.get(agent) ?? 0;
+        if (shouldRetryTruncatedOutput(truncatedRetries)) {
+          truncatedRetryCounts.set(agent, truncatedRetries + 1);
+          agent.writeToLogFile(
+            "WARN",
+            `[OUTPUT_TRUNCATED] finishReason=length with no complete tool call (retry ${truncatedRetries + 1}/${MAX_TRUNCATED_OUTPUT_RETRIES}). Auto-continuing with nudge.`,
+          );
+          agent.conversation.addAssistantMessage(textContent, undefined, undefined, reasoningContent);
+          agent.conversation.addMessage({
+            role: "system",
+            content: TRUNCATED_OUTPUT_NUDGE,
+            timestamp: Date.now(),
+          });
+          await agent.saveHistory();
+          return { shouldBreak: false };
+        }
+        agent.writeToLogFile(
+          "WARN",
+          `[OUTPUT_TRUNCATED] finishReason=length persisted after ${truncatedRetries} retries; stopping as incomplete.`,
+        );
+        agent.onEvent({ type: "text", content: TRUNCATED_OUTPUT_EXHAUSTED_TEXT });
+        agent.conversation.addAssistantMessage(textContent, undefined, undefined, reasoningContent);
+        await agent.saveHistory();
+        return { shouldBreak: true, goalStatus: "incomplete", taskIncomplete: true };
+      }
       if (textContent.trim()) {
         const isEarlyIteration = i < 3;
         const hasActionNarration = /\b(let me|i will|i'll|going to|will check|will search|will look|will inspect|will find|checking|searching|inspecting|examining|scanning|investigating|mencari|memeriksa|mengecek|saya akan|mari kita|mari periksa|sedang mencari)\b/i.test(textContent);
@@ -1122,7 +1177,7 @@ export class LoopIterationProcessor {
       return { shouldBreak: true, goalStatus };
     }
 
-    const toolResults = await ToolExecutor.executeTools(
+    const rawToolResults = await ToolExecutor.executeTools(
       agent,
       toolCalls,
       toolDefs,
@@ -1131,6 +1186,19 @@ export class LoopIterationProcessor {
       finalSystemPrompt,
       signal
     );
+    // Executor safety cap: per-tool line caps cannot bound single-line
+    // outputs, so bound each result before it enters the transcript and
+    // poisons every later prompt. The marker matches the stripped-token
+    // accounting format so the removed size stays visible to compaction.
+    const MAX_TOOL_RESULT_CHARS = 200_000;
+    const toolResults = rawToolResults.map((r) => {
+      if (typeof r.result !== "string" || r.result.length <= MAX_TOOL_RESULT_CHARS) return r;
+      const originalLength = r.result.length;
+      return {
+        ...r,
+        result: `${r.result.slice(0, 150_000)}\n...\n[truncated — structured tool result: ${originalLength} characters; executor safety cap]\n...\n${r.result.slice(-30_000)}`,
+      };
+    });
     // A tool batch can outlive the lease on its own: renew again before the next
     // model step so the claim never expires under an active worker.
     await renewTeamWorkerLease(agent);
@@ -1149,9 +1217,19 @@ export class LoopIterationProcessor {
         signature !== agent.lastToolProgressSignature;
       if (madeProgress) {
         agent.textOnlyContinuationNudges = 0;
+        truncatedRetryCounts.delete(agent);
       }
       agent.lastToolProgressSignature = signature;
     }
+
+    // Computed before the current assistant message is stored, so the
+    // comparison is against genuinely previous narrations only.
+    const narrationRepeated = isDuplicateNarration(
+      textContent,
+      (agent.conversation.getMessages() || [])
+        .filter((m: any) => m.role === "assistant")
+        .map((m: any) => contentToString(m.content)),
+    );
 
     agent.conversation.addAssistantMessage(
       textContent,
@@ -1170,11 +1248,13 @@ export class LoopIterationProcessor {
 
     // Run the hard progress boundary before optional advisor analysis.
     // It also detects unchanged status polling, which advisor deliberately excludes.
-    const loopDecision = agent.loopProgressGuard.recordToolStep(toolCalls, toolResults);
+    const loopDecision = agent.loopProgressGuard.recordToolStep(toolCalls, toolResults, { narrationRepeated });
     if (loopDecision.action === "stop") {
       const reason = loopDecision.reason === "alternating_tools"
         ? "alternating tool calls"
-        : "repeated identical tool calls and results";
+        : loopDecision.reason === "read_stagnation"
+          ? `read-only stagnation (${loopDecision.repeated} consecutive non-mutating steps after a hint, with repeated narration)`
+          : "repeated identical tool calls and results";
       const message = `Loop guard stopped after ${loopDecision.repeated} unchanged steps (${reason}). Work may be incomplete; use /resume after reviewing the last output.`;
       agent.writeToLogFile("WARN", `LOOP_GUARD: ${message}`);
       agent.onEvent({ type: "text", content: `
@@ -1182,6 +1262,16 @@ export class LoopIterationProcessor {
 ⚠️ ${message}
 ` });
       return { shouldBreak: true, goalStatus: "incomplete", taskIncomplete: true };
+    }
+    if (loopDecision.action === "continue" && loopDecision.hint) {
+      agent.writeToLogFile("WARN", `READ_STAGNATION: ${loopDecision.hint}`);
+      // No saveHistory() here (same pattern as the advisor warning below):
+      // the message persists with the next iteration's save.
+      agent.conversation.addMessage({
+        role: "system",
+        content: loopDecision.hint,
+        timestamp: Date.now(),
+      });
     }
     if (loopDecision.backoffMs > 0) {
       await agent.delayWithCountdown(1, loopDecision.backoffMs, signal);

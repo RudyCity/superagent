@@ -85,6 +85,17 @@ export class FastPath {
 
       agent.conversation.addUserMessage(userInput);
       await agent.compactHistoryIfNeeded();
+      // Payload safety net for short-but-huge transcripts (single giant
+      // tool result / image set) that token-threshold compaction cannot
+      // shrink: field-level pruning before the prompt is built.
+      try {
+        const rawPayloadBytes = Buffer.byteLength(JSON.stringify(agent.conversation.getMessages()), "utf-8");
+        if (rawPayloadBytes > 4 * 1024 * 1024) {
+          const ctxMgr = agent.conversation.getContextManager();
+          const pruneBudget = ctxMgr ? Math.floor(ctxMgr.getAdaptiveThreshold() * 0.6) : 100_000;
+          agent.conversation.pruneToTokenLimit(pruneBudget);
+        }
+      } catch {}
       await agent.saveHistory();
       (agent as any).autoCheckpoint("User message");
 
@@ -168,6 +179,18 @@ CLASSIFICATION: Conversational message. Respond naturally and concisely. No tool
               content: `<system_context_do_not_echo_or_repeat>\n${timeContextText}\n</system_context_do_not_echo_or_repeat>`,
             });
           }
+
+          // Feed the calibration learner like the main loop does; without a
+          // recorded estimate the next usage sample matches a stale one.
+          try {
+            const ctxMgr = agent.conversation.getContextManager();
+            if (ctxMgr) {
+              const tracker = ctxMgr.getTokenTracker();
+              await tracker.ensureEncoder();
+              const estimate = tracker.getBreakdown(agent.conversation.getMessages(), convSystemPrompt).total;
+              ctxMgr.recordPromptEstimate(estimate);
+            }
+          } catch {}
 
           const startTime = Date.now();
           const useStreaming = !(agent as any).config.disableStreaming;

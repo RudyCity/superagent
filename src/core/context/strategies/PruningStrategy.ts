@@ -88,7 +88,11 @@ export class PruningStrategy implements CompactionStrategy {
           if (msg.toolResults) {
             for (const tr of msg.toolResults) {
               if (typeof tr.result === "string" && tr.result.length > maxContentLen) {
-                tr.result = tr.result.slice(0, maxContentLen) + "\n\n[... TRUNCATED DUE TO PAYLOAD SIZE LIMITS ...]";
+                // Structured marker (same format stripOldToolResults emits)
+                // so TokenTracker stripped-token accounting recovers the
+                // original size instead of counting this truncation as 0.
+                const originalLength = tr.result.length;
+                tr.result = tr.result.slice(0, maxContentLen) + `\n\n[truncated \u2014 structured tool result: ${originalLength} characters; pruned to fit payload budget]`;
               }
             }
           }

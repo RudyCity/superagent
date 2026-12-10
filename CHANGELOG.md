@@ -1,3 +1,21 @@
+## [1.29.8] - 2026-12-10
+### Compaction audit round 2: budget-aware strategies, XML parity, estimator/cap rationalization
+- **RMemory + recovery budgets (`RMemoryStrategy.ts`, `ContextManager.ts`)**: the RMemory keep-window now honors tokenBudget (raw-aware via stripped tokens, recall charged against the keep limit) instead of verbatim-20 regardless of budget; emergency `recover()` pruning is budget-aware (60% of threshold) instead of unbounded keep-20.
+- **XML-fallback parity (`LoopIterationProcessor.ts`, `HistoryCompactor.ts`)**: the XML branch now uses the shared `handleContextOverflow`/`handlePayload413` helpers (correct tool-schema byte size via override instead of `toolsSize = 0`, plus the missing context-overflow branch); the 413 helper's mode type gains `xml-fallback`.
+- **FastPath calibration + payload net (`FastPath.ts`)**: records the prompt estimate for tokenizer calibration like the main loop, and field-prunes transcripts over 4 MiB before prompt build.
+- **Single-message overflow (`conversation.ts`, `ContextBuilder.ts`)**: `pruneToTokenLimit` now preview-truncates the largest surviving tool results (structured markers, archived) when splicing cannot shrink further; the calibrated pre-flight short-conversation branch applies it instead of skipping into a provider overflow.
+- **Dead code removed**: `BudgetedPruningStrategy` (implemented and instantiated but never selectable) deleted with its test; ContextManager wiring simplified.
+- **MCP compaction (`configTools.ts`, `superagentMcpServer.ts`)**: `superagent_compact_context` no longer reports a fake status — it triggers the background server's orchestrated compaction route and reports before/after, falling back to an honest status report when the server is unavailable.
+- **Estimator alignment (`ContextBuilder.ts`, `TokenTracker.ts`)**: pre-flight fallbacks use the same bytes/4 estimator as the prompt budget (were chars/3); the token-tracker message hash now includes a middle slice so same-length center edits cannot hit stale cache entries.
+- **Cap rationalization (`ContextBuilder.ts`)**: system section caps rebalance to sum exactly to the default system budget (guidelines 2800, ledger 800, workspace-chain 700, pinned 250, shared 250, hook 150, selfdev 250); brain resume/hint JSON slices shrink (850→500, 1000→400 chars) to fit their 230-token section instead of being cut mid-JSON by the budgeter.
+- **Stripped accounting completeness (`PruningStrategy.ts`, `ContextManager.ts`)**: byte-budget field truncation of tool results now emits the structured stripped marker with the original length (was an unaccounted generic marker); `toolHeavy` only counts role:"tool" messages, matching tracker dedup.
+- **Summary post-condition (`ContextManager.ts`, `PinningStrategy.ts`)**: compaction emits `compaction:oversized` and flags metadata when the raw post-compaction size still exceeds threshold; Pinning's active-request annotation is capped at 2.000 chars.
+- **Summarizer timeout (`summarizeChunked.ts`)**: per-attempt 120s timeout combined with the caller signal; timeouts fail fast to heuristic fallback.
+- **Partial undo snapshots (`ContextContinuity.ts`)**: transcripts over the 12 MiB snapshot cap now store a head+tail slice marked `partial` (listed/checkpoint-visible, never undoable) instead of vanishing — and can no longer fall back to an older snapshot in `canUndo`.
+- **Tool-result safety cap (`LoopIterationProcessor.ts`)**: results over 200.000 chars are head/tail-truncated at transcript ingestion with a structured marker (per-tool line caps cannot bound single-line outputs).
+- **Log label (`HistoryCompactor.ts`)**: trigger label only claims forced-413/pruning when no tokenBudget is present.
+- **Tests**: new `tests/compactionAuditFixes.test.ts` (field truncation, prune ledger, raw-aware retention); focused compaction/context suites pass (121 tests; the 5 `toolExecutorParallel` failures are pre-existing on HEAD).
+
 ## [1.29.7] - 2026-12-10
 ### Compaction audit fixes: stale-snapshot double-compaction, re-fire guard, unified threshold, budgeted ledger
 - **Stale snapshot (`src/core/agent/ContextBuilder.ts`)**: the calibrated token pre-flight re-reads the transcript after the build-start compaction instead of measuring the pre-compaction `allMessages` snapshot, which could double-compact (summary-of-summary) in the same turn.

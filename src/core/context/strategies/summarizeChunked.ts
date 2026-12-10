@@ -166,6 +166,11 @@ async function requestSummary(
       } catch {
         // Prompt logging is best-effort.
       }
+      // Per-attempt timeout so one hung chunk cannot stall compaction
+      // indefinitely; the caller's signal still wins via AbortSignal.any.
+      const timeoutSignal = AbortSignal.timeout(120_000);
+      const anyFn = (AbortSignal as any).any?.bind(AbortSignal);
+      const attemptSignal = opts.abortSignal && anyFn ? anyFn([opts.abortSignal, timeoutSignal]) : (opts.abortSignal ?? timeoutSignal);
       const result = await generateText({
         model: opts.model,
         system: SUMMARY_SYSTEM_PROMPT,
@@ -173,11 +178,13 @@ async function requestSummary(
         // Summaries are budget-assumed at ~4k tokens of overhead downstream;
         // cap generation so an unbounded reply cannot blow the keep-math.
         maxTokens: 4096,
-        abortSignal: opts.abortSignal,
+        abortSignal: attemptSignal,
       });
       return result.text;
     } catch (err: unknown) {
-      if (err instanceof Error && err.name === "AbortError") throw err;
+      // Caller aborts and per-attempt timeouts fail fast to the heuristic
+      // fallback instead of burning all retries on a hung endpoint.
+      if (err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError")) throw err;
       attempt++;
       if (attempt > maxRetries) throw err;
       if (opts.abortSignal?.aborted) throw err as Error;

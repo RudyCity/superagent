@@ -12,6 +12,7 @@ import { getRMemoryClient, getRMemoryProjectId, getRMemorySessionKey, isRmemoryA
 import { assessMemoryFreshness, detectScopedMemoryConflicts, redactMemorySecrets } from "../../memoryLifecycle.js";
 import { ContextContinuityStore, formatCheckpointMemory, activeUserRequest } from "../ContextContinuity.js";
 import { calculateRecallBudget } from "../../memoryBudget.js";
+import { TokenTracker } from "../TokenTracker.js";
 import { recordMemoryCacheHit } from "../../memoryTelemetry.js";
 
 export interface RMemoryConfig {
@@ -224,13 +225,31 @@ export class RMemoryStrategy implements CompactionStrategy {
         ? rawSummaryText.slice(0, maxRecallChars - 16) + "… [truncated]"
         : rawSummaryText;
 
-      // 4. Construct compacted messages
+      // 4. Construct compacted messages. The keep window honors the token
+      // budget (raw-aware, like the other strategies): verbatim-20 regardless
+      // of budget could still overflow on the halving retry budgets.
       const preserveRecent = options.preserveRecent || 20;
       let keepIndex = Math.max(0, messages.length - preserveRecent);
       while (keepIndex < messages.length && messages[keepIndex]?.role === "tool") {
         keepIndex++;
       }
-      const toKeep = messages.slice(keepIndex);
+      let toKeep = messages.slice(keepIndex);
+      const tokenBudget = options.tokenBudget || 0;
+      if (tokenBudget > 0) {
+        const tracker = new TokenTracker(options.modelName || "");
+        await tracker.ensureEncoder();
+        const estRaw = (m: Message) => tracker.estimateTokens(m) + tracker.estimateStrippedTokens(m);
+        const recallTokens = Math.ceil(summaryText.length / 4);
+        const keepLimit = Math.max(1000, Math.floor(tokenBudget * 0.75) - recallTokens);
+        let keepTokens = toKeep.reduce((s, m) => s + estRaw(m), 0);
+        while (keepTokens > keepLimit && toKeep.length > 2) {
+          const moved = toKeep.shift()!;
+          keepTokens -= estRaw(moved);
+        }
+        while (toKeep.length > 0 && toKeep[0].role === "tool") {
+          toKeep.shift();
+        }
+      }
 
       // Check if we are in a brand new session (e.g. current messages count is small, e.g. <= 2)
       const isNewSession = messages.length <= 2;

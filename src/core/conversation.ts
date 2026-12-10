@@ -906,6 +906,29 @@ export class Conversation {
       // incorrectly report that we were under budget.
     }
 
+    // Field-level truncation: splicing cannot shrink a surviving huge
+    // tool result (protected tail, or short transcripts where nothing is
+    // spliceable). Preview-shrink the largest results until under budget.
+    while (this.getTokenEstimate() > maxTokens) {
+      let worst: { msg: Message; resultIndex: number; len: number } | null = null;
+      for (const msg of this.messages) {
+        if (msg.role !== "tool" || !msg.toolResults) continue;
+        for (let j = 0; j < msg.toolResults.length; j++) {
+          const result = msg.toolResults[j].result;
+          if (typeof result === "string" && result.length > 1200 && (!worst || result.length > worst.len)) {
+            worst = { msg, resultIndex: j, len: result.length };
+          }
+        }
+      }
+      if (!worst) break;
+      const tr = worst.msg.toolResults![worst.resultIndex];
+      const original = tr.result as string;
+      const archiveId = this.sessionHistoryFilePath
+        ? archiveToolOutput(this.sessionHistoryFilePath, original, tr.name, !!tr.isError)
+        : undefined;
+      tr.result = compactToolResult(original, tr.name, !!tr.isError, 1200, archiveId);
+    }
+
     // Splicing shifted every index: re-derive the summary pointer.
     this.evictionSummaryIndex = -1;
 

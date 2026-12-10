@@ -75,7 +75,9 @@ export class HistoryCompactor {
     modelTools: Record<string, any>;
     supportsNativeTools: boolean;
     injectDynamicContext: (msgs: any[]) => void;
-    mode: "stream" | "non-stream";
+    mode: "stream" | "non-stream" | "xml-fallback";
+    /** Precomputed schema bytes for branches without a modelTools map (XML). */
+    toolsSizeOverride?: number;
   }): Promise<{ messages: any[]; newByteBudget: number }> {
     const { agent, signal, rawMsg, payload413Count, finalSystemPrompt, modelTools, supportsNativeTools, injectDynamicContext, mode } = params;
     if (payload413Count > 3) {
@@ -89,7 +91,7 @@ export class HistoryCompactor {
     const limitToUse = agent.detectedPayloadLimitBytes || parsedLimit || 4 * 1024 * 1024;
     const maxPayloadBytes = Math.floor(limitToUse * 0.9);
     const systemSize = finalSystemPrompt ? Buffer.byteLength(finalSystemPrompt, "utf-8") : 0;
-    const toolsSize = Object.keys(modelTools).length > 0 ? Buffer.byteLength(JSON.stringify(modelTools), "utf-8") : 0;
+    const toolsSize = params.toolsSizeOverride ?? (Object.keys(modelTools).length > 0 ? Buffer.byteLength(JSON.stringify(modelTools), "utf-8") : 0);
 
     const reductionFactor = Math.pow(0.5, payload413Count - 1);
     const allowedHeadroom = maxPayloadBytes - systemSize - toolsSize - 5000;
@@ -141,7 +143,7 @@ export class HistoryCompactor {
       await agent.conversation.updateContextManagerLLM(agent.getModel(), signal);
       agent.writeToLogFile(
         "INFO",
-        `Context compaction triggered: ${force ? "forced-413" : (tokenBudget ? "forced-token-limit" : decision.reason)} (strategy: ${force ? "pruning" : (decision.recommendedStrategy?.name || "auto")})`
+        `Context compaction triggered: ${force && !tokenBudget ? "forced-413" : (tokenBudget ? "forced-token-limit" : decision.reason)} (strategy: ${force && !tokenBudget ? "pruning" : (decision.recommendedStrategy?.name || "auto")})`
       );
 
       let strategy;

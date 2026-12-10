@@ -204,7 +204,7 @@ export class PinningStrategy implements CompactionStrategy {
     if (latestUserMsgIndex >= 0) {
       const activeText = contentToString(messages[latestUserMsgIndex].content).trim();
       if (activeText && !summary.includes(activeText.slice(0, 40))) {
-        activeTaskAnnotation = `\n\n### ⚡ Current Active User Request:\n${activeText}`;
+        activeTaskAnnotation = `\n\n### ⚡ Current Active User Request:\n${activeText.length > 2000 ? activeText.slice(0, 2000) + "… [truncated]" : activeText}`;
       }
     }
 

@@ -398,23 +398,37 @@ export async function handleExportSession(args: any): Promise<McpToolResult> {
 }
 
 export async function handleCompactContext(args: any): Promise<McpToolResult> {
-  const strategy = String(args.strategy || "auto");
-  const maxTokens = typeof args.maxTokens === "number" ? args.maxTokens : 4000;
   const settings = getSettings();
   const windowLimit = settings.contextWindowLimit || "auto";
   const totalUsed = masterPromptTokens + masterCompletionTokens;
 
-  const lines = [
-    "Context Compaction Status:",
-    `  - Strategy: ${strategy}`,
-    `  - Target Token Budget: ${maxTokens.toLocaleString()}`,
-    `  - Current Usage: ${totalUsed.toLocaleString()} / ${windowLimit}`,
-    `  - Available Strategies: SummarizationStrategy, PruningStrategy, PinningStrategy`,
-    `  - Status: ContextManager is active and manages compaction automatically.`,
-    strategy !== "auto" ? `  - Manual ${strategy} strategy will be prioritized at next overflow.` : "",
-  ].filter(Boolean);
+  // Deliver a real trigger through the background server's orchestrated
+  // compaction route (lock, digest, saveHistory, snapshot commit). The
+  // route always uses the adaptive threshold with auto strategy selection;
+  // there is no manual strategy preference to honor.
+  try {
+    const { callServerApi } = await import("./processTools.js");
+    const ping = await callServerApi("/api/ping", "GET", undefined, 2000);
+    if (ping.success) {
+      const res = await callServerApi("/api/history/compaction/compact", "POST", {}, 30_000);
+      if (res.success && res.data?.success) {
+        return { content: [{ type: "text", text: [
+          "Context compaction completed:",
+          `  - Strategy: ${res.data.strategy}`,
+          `  - Tokens: ${res.data.tokensBefore} -> ${res.data.tokensAfter}`,
+          `  - Messages: ${res.data.messagesBefore} -> ${res.data.messagesAfter}`,
+        ].join("\n") }] };
+      }
+      return { content: [{ type: "text", text: `Context compaction not applied: ${res.data?.error || res.error || "server returned no success"} (status ${res.status ?? "?"}). Automatic in-loop compaction remains active.` }] };
+    }
+  } catch { /* fall through to the honest status report */ }
 
-  return { content: [{ type: "text", text: lines.join("\n") }] };
+  return { content: [{ type: "text", text: [
+    "Context compaction is handled automatically by the agent loop (threshold-triggered).",
+    `  - Current Usage (this MCP process): ${totalUsed.toLocaleString()} tokens / window ${windowLimit}`,
+    "  - Background compaction server (port 7888) is unavailable, so a manual trigger could not be delivered.",
+    "  - Manual strategy selection is not supported; the server route uses the adaptive threshold with auto strategy selection.",
+  ].join("\n") }] };
 }
 
 export async function handleServerHealth(): Promise<McpToolResult> {

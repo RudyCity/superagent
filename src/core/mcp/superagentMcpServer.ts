@@ -482,7 +482,7 @@ export const MCP_TOOL_DEFINITIONS = [
     },
     {
       name: "superagent_compact_context",
-      description: "Trigger or simulate context compaction and review context optimization status.",
+      description: "Trigger context compaction via the background server (adaptive threshold, auto strategy selection) and review context optimization status. Falls back to a status report when the server is unavailable.",
       inputSchema: { type: "object", properties: { strategy: { type: "string" }, maxTokens: { type: "number" } } },
     },
     {

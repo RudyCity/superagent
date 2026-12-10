@@ -342,6 +342,24 @@ export class TokenTracker {
       contentLen += seg.length;
       if (head.length < 64) head += seg.slice(0, 64 - head.length);
     }
+    // Middle slice: head/tail alone miss same-length edits in the center.
+    let mid = "";
+    {
+      let offset = 0;
+      const midStart = Math.floor(contentLen / 2);
+      let foundMid = false;
+      for (let i = 0; i < segments.length && !foundMid; i++) {
+        const segWithSep = i > 0 ? " " + segments[i] : segments[i];
+        if (midStart >= offset && midStart < offset + segWithSep.length) {
+          mid = segWithSep.slice(midStart - offset, midStart - offset + 64);
+          for (let j = i + 1; j < segments.length && mid.length < 64; j++) {
+            mid += " " + segments[j].slice(0, 64 - mid.length - 1);
+          }
+          foundMid = true;
+        }
+        offset += segWithSep.length;
+      }
+    }
     let remaining = 64;
     for (let i = segments.length - 1; i >= 0 && remaining > 0; i--) {
       const seg = segments[i];
@@ -355,8 +373,9 @@ export class TokenTracker {
     }
 
     const normalizedHead = head.replace(/\s+/g, " ");
+    const normalizedMid = mid.replace(/\s+/g, " ");
     const normalizedTail = tail.replace(/\s+/g, " ");
-    return `${message.role}:${contentLen}:${message.timestamp || 0}:${message.toolCalls?.length || 0}:${message.toolResults?.length || 0}:${normalizedHead}:${normalizedTail}`;
+    return `${message.role}:${contentLen}:${message.timestamp || 0}:${message.toolCalls?.length || 0}:${message.toolResults?.length || 0}:${normalizedHead}:${normalizedMid}:${normalizedTail}`;
   }
 }
 
