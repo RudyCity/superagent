@@ -302,6 +302,18 @@ export function App({
   const [tempInput, setTempInput] = useState("");
   const agentRef = useRef<Agent | null>(null);
 
+  // Footer counters are session-scoped: /new resets them via the slash
+  // command context so token/step/cache stats start from zero.
+  const resetFooterStats = useCallback(() => {
+    setTokensUp(0);
+    setTokensDown(0);
+    setLastPromptTokens(0);
+    setLastSpeed(null);
+    if (agentRef.current) {
+      agentRef.current.stepCount = 0;
+    }
+  }, []);
+
   // Input history (up/down) is scoped per workspace: it is loaded from the
   // history DB for the active workspace only, and reloaded whenever the
   // working directory changes. Session/checkpoint restores must not
@@ -1160,6 +1172,7 @@ export function App({
           clearLines: () => {
             setLines([]);
           },
+          resetFooterStats,
           runInteractiveProcess,
           attachImage: handleAttachImage,
           pasteImage: handlePasteImage,
@@ -1227,6 +1240,7 @@ export function App({
           clearLines: () => {
             setLines([]);
           },
+          resetFooterStats,
           runInteractiveProcess,
           attachImage: handleAttachImage,
           pasteImage: handlePasteImage,
@@ -1329,6 +1343,7 @@ export function App({
           clearLines: () => {
             setLines([]);
           },
+          resetFooterStats,
           runInteractiveProcess,
           attachImage: handleAttachImage,
           pasteImage: handlePasteImage,
@@ -2777,6 +2792,7 @@ export function App({
               clearLines: () => {
                 setLines([]);
               },
+              resetFooterStats,
               attachImage: handleAttachImage,
               pasteImage: handlePasteImage,
               setSessionId,

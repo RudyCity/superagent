@@ -31,6 +31,8 @@ export interface SlashCommandContext {
   /** Open the interactive subagent transcript view for a worker id. */
   onOpenSubagent?: (id: string) => void;
   clearLines?: () => void;
+  /** Reset footer token/step counters for a fresh session (used by /new). */
+  resetFooterStats?: () => void;
   setContextLimit?: (limit: number) => void;
   setActiveModel?: (model: string) => void;
   setActiveWizard?: (val: { type: "login" | "model" | "permission" | "question" | "resume" | "goal" | "checkpoint" | "skills" | "workspace"; step: number; data: Record<string, string> } | null) => void;

@@ -4,6 +4,7 @@ import { execa } from "execa";
 import { registry } from "./registry.js";
 import { SlashCommand, getDefaultModel, getProviderLabel } from "./types.js";
 import { deleteCheckpointsForSession } from "../checkpoints.js";
+import { resetPromptCacheTelemetry } from "../telemetry/promptCacheTelemetry.js";
 import { getGlobalConfigDir, ensureGlobalConfigDir, getEffectiveMasterModel, getWorkspaceInputHistoryPath, getWorkspaceId, clearInputHistoryInDb } from "../config.js";
 import {
   subagentInstances,
@@ -41,6 +42,7 @@ export const newCommand: SlashCommand = {
     // ── 4. Clear conversation history & agent state ───────
     if (ctx.agent) {
       ctx.agent.resetInternalState();
+      ctx.agent.stepCount = 0;
       await ctx.agent.clearHistory();
       ctx.agent.goalMode = null;
       if (ctx.agent.sessionId) {
@@ -94,6 +96,8 @@ export const newCommand: SlashCommand = {
     // ── 8. Reset UI state ─────────────────────────────────
     ctx.setGoalMode?.(null);
     ctx.clearLines?.();
+    ctx.resetFooterStats?.();
+    resetPromptCacheTelemetry();
 
     // ── 9. Clear arrow-key input history ──────────────────
     ctx.setInputHistory?.([]);
