@@ -990,7 +990,10 @@ export class LoopIterationProcessor {
         const gitSummary = getGitDiffSummary(agent.gitStartSnapshot, endSnapshot);
         if (gitSummary) {
           const summaryHeader = "\n\nChanges summary:\n" + gitSummary;
-          textContent += summaryHeader;
+          // Emit only — do NOT append to textContent. The summary is a
+          // display-only footer: appending it to the stored assistant
+          // message made it render twice (once from the live stream buffer,
+          // once from the persisted conversation message).
           agent.onEvent({ type: "text", content: summaryHeader });
         }
         agent.conversation.addAssistantMessage(textContent, undefined, undefined, reasoningContent);

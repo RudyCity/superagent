@@ -296,7 +296,7 @@ export function wrapMarkdownToLines(
         const node = (
           <Box flexDirection="row">
             <Text color="gray" dimColor>{marginSpaces}</Text>
-            <Text bold color="blue">{subLine}</Text>
+            <Text bold color="blueBright">{subLine}</Text>
           </Box>
         );
         lineResult.push({ node, lineIndex, type: "assistant" });
@@ -342,7 +342,7 @@ export function wrapMarkdownToLines(
               )
             ) : listPrefix ? (
               isFirstSubLine ? (
-                <Text color="blue" bold>{listPrefix}</Text>
+                <Text color="blueBright" bold>{listPrefix}</Text>
               ) : (
                 <Text>{" ".repeat(listPrefix.length)}</Text>
               )
