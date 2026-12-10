@@ -13,6 +13,8 @@ export type AdvisorReason =
   | "repeated_read_telemetry"
   | "repeated_read_warning"
   | "repeated_read_loop"
+  | "repeated_command_warning"
+  | "repeated_command_pause"
   | "alternating_loop_warning"
   | "alternating_loop_pause"
   | "alternating_research_telemetry";

@@ -196,7 +196,11 @@ export class ContextManager {
     const breakdown = this.tokenTracker.estimateTokensForAll(messages);
     // Estimator drift is applied here so a model whose tokenizer differs from
     // cl100k_base compacts on the calibrated size, not the optimistic one.
-    const totalTokens = Math.round(breakdown.total * this.calibrationRatio);
+    // Stripped tokens count toward the decision size: Conversation truncates
+    // aging tool results to previews, which would otherwise pin the live
+    // estimate below every threshold and disable compaction for the whole
+    // session (the prompt sent stays stripped — only the decision uses raw).
+    const totalTokens = Math.round((breakdown.total + breakdown.strippedTokens) * this.calibrationRatio);
     const toolHeavy = messages.some((m) => m.toolResults?.some((t) => t.result.length > 16000));
     const threshold = Math.floor(this.calculateThreshold() * (toolHeavy ? 0.85 : 1));
 

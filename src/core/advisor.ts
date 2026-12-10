@@ -43,9 +43,20 @@ export interface AdvisorOptions {
 }
 
 interface ReadTracker {
+  /** Count within the configured (narrow) telemetry window. */
   count: number;
   stepIndex: number;
   reported?: boolean;
+  /** Count within the wide enforcement window (warn/pause thresholds). */
+  wideCount: number;
+  wideStepIndex: number;
+  warned?: boolean;
+}
+
+interface CommandFormTracker {
+  count: number;
+  stepIndex: number;
+  warned?: boolean;
 }
 
 interface AgentState {
@@ -56,6 +67,7 @@ interface AgentState {
   successStreak: number;
   cycleWarningHits: number;
   recentReads: Map<string, ReadTracker>;
+  commandFormCounts: Map<string, CommandFormTracker>;
   reportedPatterns: Set<string>;
   callHistory: HistoryEntry[];
   stepIndex: number;
@@ -69,6 +81,14 @@ const MAX_CALL_HISTORY_STEPS = 12;
 const READ_REPEAT_WINDOW_STEPS = 4;
 const MIN_READ_REPEAT_WINDOW = 2;
 const MAX_READ_REPEAT_WINDOW = 50;
+// Enforcement windows are deliberately wider than the telemetry window: the
+// pathological pattern is re-reads spaced far apart (each old enough to have
+// been stripped to a preview), which a 4-step window counted as unrelated.
+const READ_ENFORCEMENT_MIN_WINDOW_STEPS = 24;
+const COMMAND_FORM_WINDOW_STEPS = 25;
+const COMMAND_FORM_WARN_THRESHOLD = 6;
+const COMMAND_FORM_PAUSE_THRESHOLD = 12;
+const MAX_COMMAND_FORMS_PER_AGENT = 100;
 
 function clampReadRepeatWindow(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return READ_REPEAT_WINDOW_STEPS;
@@ -164,6 +184,7 @@ export class RealtimeAdvisor {
         successStreak: 0,
         cycleWarningHits: 0,
         recentReads: new Map(),
+        commandFormCounts: new Map(),
         reportedPatterns: new Set(),
         callHistory: [],
         stepIndex: 0,
@@ -171,6 +192,7 @@ export class RealtimeAdvisor {
       this.agentStates.set(agentId, state);
     }
     if (!state.recentReads) state.recentReads = new Map();
+    if (!state.commandFormCounts) state.commandFormCounts = new Map();
     if (!state.reportedPatterns) state.reportedPatterns = new Set();
     if (!state.callHistory) state.callHistory = [];
     return state;
@@ -423,21 +445,43 @@ export class RealtimeAdvisor {
         };
       }
 
-      // Soft signal only: repeated file reads are recorded for telemetry and are
-      // never enforced. Reading is the research activity itself, and re-opening a
-      // file between greps is not a loop. Hard evidence lives in the identical-call,
-      // cycle and error checks below (and in LoopProgressGuard).
+      // Repeated reads of the same path+range: telemetry at the threshold,
+      // warn two reads later, pause three reads after that. Counts persist
+      // over a wide step window (not just consecutive steps) because the
+      // pathological pattern is re-reading a file whose earlier result has
+      // aged into a truncated preview — spaced far apart, between other work.
+      // Any write batch clears the counters: editing the file legitimises
+      // reading it again. Shell-mediated reads (sed/cat/head/tail via bash)
+      // count too, via extractReadTargets' command parsing.
       const hasWriteTool = toolCalls.some(tc => WRITE_TOOLS.has(tc.name.toLowerCase()));
       if (hasWriteTool) {
         state.recentReads.clear();
       } else {
-        const readCalls = toolCalls.filter(tc => READ_TOOLS.has(tc.name.toLowerCase()));
-        if (readCalls.length > 0) {
+        const readCallTargets: Array<{ tc: ToolCall; targets: ReadTarget[] }> = [];
+        for (const tc of toolCalls) {
+          const isReadTool = READ_TOOLS.has(tc.name.toLowerCase());
+          const targets = isReadTool
+            ? extractReadTargets(tc)
+            : isCommandRunnerTool(tc.name)
+              ? extractReadTargets(tc)
+              : [];
+          if (targets.length > 0) readCallTargets.push({ tc, targets });
+        }
+        if (readCallTargets.length > 0) {
           const telemetryThreshold = Math.max(3, warningThreshold);
+          const warnAtReadCount = telemetryThreshold + 2;
+          const pauseAtReadCount = warnAtReadCount + 3;
+          // Telemetry keeps the configured narrow window exactly; enforcement
+          // uses its own wide window so spaced re-reads still accumulate.
           const readWindowSteps = Math.max(this.readRepeatWindow, warningThreshold);
+          const enforcementWindowSteps = Math.max(
+            READ_ENFORCEMENT_MIN_WINDOW_STEPS,
+            this.readRepeatWindow * 6,
+            warningThreshold * 3
+          );
           const seenThisStep = new Set<string>();
-          for (const rc of readCalls) {
-            for (const target of extractReadTargets(rc)) {
+          for (const { tc: rc, targets } of readCallTargets) {
+            for (const target of targets) {
               const norm = target.filePath.trim().toLowerCase();
               const targetKey = `${norm}::${target.rangeKey}`;
               // A batch may list the same path twice; count it once.
@@ -449,6 +493,10 @@ export class RealtimeAdvisor {
                 previous !== undefined && state.stepIndex - previous.stepIndex <= readWindowSteps;
               const readCount = (stillInsideWindow && previous ? previous.count : 0) + 1;
               const alreadyReported = stillInsideWindow && previous ? previous.reported === true : false;
+              const wideStillInside =
+                previous !== undefined && state.stepIndex - previous.wideStepIndex <= enforcementWindowSteps;
+              const wideReadCount = (wideStillInside && previous ? previous.wideCount : 0) + 1;
+              const alreadyWarned = wideStillInside && previous ? previous.warned === true : false;
 
               // Bound recentReads map size
               if (state.recentReads.size >= MAX_RECENT_READS_PER_AGENT) {
@@ -456,10 +504,11 @@ export class RealtimeAdvisor {
                 if (oldest) state.recentReads.delete(oldest);
               }
 
+              const baseName = target.filePath.split(/[\/\\]/).pop() || target.filePath;
+              const rangeDesc = target.isChunk ? ` (${target.rangeLabel})` : "";
+              let reported = alreadyReported;
               if (readCount >= telemetryThreshold && !alreadyReported) {
-                state.recentReads.set(targetKey, { count: readCount, stepIndex: state.stepIndex, reported: true });
-                const baseName = target.filePath.split(/[\/\\]/).pop() || target.filePath;
-                const rangeDesc = target.isChunk ? ` (${target.rangeLabel})` : "";
+                reported = true;
                 if (this.enableLogging) {
                   logAdvisorEvent({
                     agentId,
@@ -467,14 +516,138 @@ export class RealtimeAdvisor {
                     reason: "repeated_read_telemetry",
                     toolNames: [rc.name],
                     consecutiveCount: readCount,
-                    message: `Advisor telemetry: '${baseName}'${rangeDesc} read ${readCount} times within ${readWindowSteps} steps (soft signal, no enforcement).`,
+                    message: `Advisor telemetry: '${baseName}'${rangeDesc} read ${readCount} times within ${readWindowSteps} steps.`,
                   });
                 }
-              } else {
-                state.recentReads.set(targetKey, { count: readCount, stepIndex: state.stepIndex, reported: alreadyReported });
               }
+
+              if (wideReadCount >= pauseAtReadCount) {
+                state.recentReads.set(targetKey, { count: readCount, stepIndex: state.stepIndex, reported, wideCount: wideReadCount, wideStepIndex: state.stepIndex, warned: true });
+                const suggestion = "Stop re-reading the same target. Work from the content already retrieved, fetch the archived original referenced by a truncated preview marker, or move on to a different target.";
+                const message = `Advisor detected a repeated-read loop: '${baseName}'${rangeDesc} was read ${wideReadCount} times without intervening edits. Pausing execution. Suggestion: ${suggestion}`;
+                if (this.enableLogging) {
+                  logAdvisorEvent({
+                    agentId,
+                    action: "pause_execution",
+                    reason: "repeated_read_loop",
+                    toolNames: [rc.name],
+                    consecutiveCount: wideReadCount,
+                    message,
+                    suggestion,
+                  });
+                }
+                return {
+                  action: "pause_execution",
+                  message,
+                  suggestion,
+                  healthScore: this.getHealthScore(agentId),
+                  autoCorrectionHint: this.getAutoCorrectionSkillHint({ action: "pause_execution" }, [rc.name]),
+                };
+              }
+
+              if (wideReadCount >= warnAtReadCount && !alreadyWarned) {
+                state.recentReads.set(targetKey, { count: readCount, stepIndex: state.stepIndex, reported, wideCount: wideReadCount, wideStepIndex: state.stepIndex, warned: true });
+                const suggestion = "Use the content you already retrieved instead of re-reading the same range; if the earlier result arrived as a truncated preview, inspect the archived original it references.";
+                const message = `ADVISOR WARNING: You have read '${baseName}'${rangeDesc} ${wideReadCount} times without modifying it. Suggestion: ${suggestion}`;
+                if (this.enableLogging) {
+                  logAdvisorEvent({
+                    agentId,
+                    action: "warn_agent",
+                    reason: "repeated_read_warning",
+                    toolNames: [rc.name],
+                    consecutiveCount: wideReadCount,
+                    message,
+                    suggestion,
+                  });
+                }
+                return {
+                  action: "warn_agent",
+                  message,
+                  suggestion,
+                  healthScore: this.getHealthScore(agentId),
+                  autoCorrectionHint: this.getAutoCorrectionSkillHint({ action: "warn_agent" }, [rc.name]),
+                };
+              }
+
+              state.recentReads.set(targetKey, { count: readCount, stepIndex: state.stepIndex, reported, wideCount: wideReadCount, wideStepIndex: state.stepIndex, warned: alreadyWarned });
             }
           }
+        }
+      }
+
+      // Repeated identical shell command forms (e.g. `git status --short`)
+      // count even when the output changes between runs. The identical-call
+      // check above resets to 1 whenever the result signature changes, which
+      // is exactly what happens while the agent itself edits files — so
+      // status polling through bash was previously invisible to every guard.
+      // A write batch legitimises the next check, so writes reset the counts.
+      if (hasWriteTool) {
+        state.commandFormCounts.clear();
+      } else {
+        for (const tc of toolCalls) {
+          if (!isCommandRunnerTool(tc.name)) continue;
+          const rawCommand = (tc.args as Record<string, unknown> | null)?.command;
+          if (typeof rawCommand !== "string" || !rawCommand.trim()) continue;
+          const formKey = rawCommand.trim().replace(/\s+/g, " ").slice(0, 200);
+          const previous = state.commandFormCounts.get(formKey);
+          const stillInsideWindow =
+            previous !== undefined && state.stepIndex - previous.stepIndex <= COMMAND_FORM_WINDOW_STEPS;
+          const count = (stillInsideWindow && previous ? previous.count : 0) + 1;
+          const alreadyWarned = stillInsideWindow && previous ? previous.warned === true : false;
+
+          if (state.commandFormCounts.size >= MAX_COMMAND_FORMS_PER_AGENT) {
+            const oldest = state.commandFormCounts.keys().next().value;
+            if (oldest) state.commandFormCounts.delete(oldest);
+          }
+
+          const suggestion = "Stop re-running this command. Reuse the last output, make the specific change you are waiting to observe, then check once.";
+          if (count >= COMMAND_FORM_PAUSE_THRESHOLD) {
+            state.commandFormCounts.set(formKey, { count, stepIndex: state.stepIndex, warned: true });
+            const message = `Advisor detected a repeated-command loop: '${formKey.slice(0, 120)}' ran ${count} times without intervening file writes. Pausing execution. Suggestion: ${suggestion}`;
+            if (this.enableLogging) {
+              logAdvisorEvent({
+                agentId,
+                action: "pause_execution",
+                reason: "repeated_command_pause",
+                toolNames: [tc.name],
+                consecutiveCount: count,
+                message,
+                suggestion,
+              });
+            }
+            return {
+              action: "pause_execution",
+              message,
+              suggestion,
+              healthScore: this.getHealthScore(agentId),
+              autoCorrectionHint: this.getAutoCorrectionSkillHint({ action: "pause_execution" }, [tc.name]),
+            };
+          }
+
+          if (count >= COMMAND_FORM_WARN_THRESHOLD && !alreadyWarned) {
+            state.commandFormCounts.set(formKey, { count, stepIndex: state.stepIndex, warned: true });
+            const message = `ADVISOR WARNING: You have run the same shell command ${count} times without modifying any files: '${formKey.slice(0, 120)}'. Reuse the last output instead of re-running it. Suggestion: ${suggestion}`;
+            if (this.enableLogging) {
+              logAdvisorEvent({
+                agentId,
+                action: "warn_agent",
+                reason: "repeated_command_warning",
+                toolNames: [tc.name],
+                consecutiveCount: count,
+                message,
+                suggestion,
+              });
+            }
+            return {
+              action: "warn_agent",
+              message,
+              suggestion,
+              healthScore: this.getHealthScore(agentId),
+              autoCorrectionHint: this.getAutoCorrectionSkillHint({ action: "warn_agent" }, [tc.name]),
+            };
+          }
+
+          state.commandFormCounts.set(formKey, { count, stepIndex: state.stepIndex, warned: alreadyWarned });
         }
       }
 

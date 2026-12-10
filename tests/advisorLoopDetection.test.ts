@@ -50,7 +50,11 @@ describe("RealtimeAdvisor - Loop Detection & Read Telemetry", () => {
     expect(loggingAdvisor.getHealthScore()).toBe(100);
   });
 
-  it("never pauses for repeated reads, even past the old pause threshold", () => {
+  it("warns (once) on spaced repeated chunk reads past the warning threshold", () => {
+    // Policy changed after sess_1796877108058_btqhay: spaced re-reads of the
+    // same range used to be telemetry-only forever. They now warn at the 5th
+    // wide-window read and pause at the 8th (pause covered in
+    // advisorReadLoopEnforcement.test.ts); telemetry firing stays unchanged.
     const loggingAdvisor = new RealtimeAdvisor({
       enableLogging: true,
       enableAdaptiveScaling: false,
@@ -67,15 +71,20 @@ describe("RealtimeAdvisor - Loop Detection & Read Telemetry", () => {
       { toolCallId: "read", name: "read", result: "content" },
     ];
 
+    const actions: string[] = [];
     for (let i = 1; i <= 6; i++) {
       // Vary the filler so the hard alternating-cycle guard cannot fire: this
       // test isolates read behaviour, not a genuine cycle.
       const filler: ToolCall[] = [{ id: `f-${i}`, name: "glob", args: { pattern: `*.${i}` } }];
       const fillerResult: ToolResult[] = [{ toolCallId: `f-${i}`, name: "glob", result: `hit ${i}` }];
 
-      expect(loggingAdvisor.evaluateStep(chunkCall, chunkResult).action).toBe("pass");
+      actions.push(loggingAdvisor.evaluateStep(chunkCall, chunkResult).action);
       loggingAdvisor.evaluateStep(filler, fillerResult);
     }
+
+    // Telemetry at the 3rd read stays silent; enforcement warns once at the
+    // 5th wide-window read and does not re-warn on the 6th (pause is at 8).
+    expect(actions).toEqual(["pass", "pass", "pass", "pass", "warn_agent", "pass"]);
 
     expect(loggingAdvisor.getHealthScore()).toBe(100);
     expect(getAdvisorEvents(20).filter(e => e.reason === "repeated_read_telemetry")).toHaveLength(1);

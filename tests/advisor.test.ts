@@ -181,7 +181,10 @@ describe("Real-Time Execution Advisor", () => {
     for (let i = 13; i <= 18; i++) loggingAdvisor.evaluateStep(filler(i), fillerResult(i));
     expect(loggingAdvisor.evaluateStep(readCall, readResult).action).toBe("pass");
     for (let i = 19; i <= 24; i++) loggingAdvisor.evaluateStep(filler(i), fillerResult(i));
-    expect(loggingAdvisor.evaluateStep(readCall, readResult).action).toBe("pass");
+    // 5th read overall: telemetry fires (above) and the wide-window repeated
+    // read enforcement warns once. Telemetry/health assertions below are
+    // unaffected — warns do not change the health score formula.
+    expect(loggingAdvisor.evaluateStep(readCall, readResult).action).toBe("warn_agent");
 
     expect(telemetry()).toHaveLength(1);
     expect(telemetry()[0].action).toBe("telemetry");

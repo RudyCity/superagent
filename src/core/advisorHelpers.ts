@@ -292,6 +292,78 @@ export function extractReadTargets(tc: ToolCall): ReadTarget[] {
     if (p) addPath(p);
   }
 
+  // Shell-mediated reads (`sed -n 'A,Bp' file`, `cat file`, `head`/`tail`)
+  // were invisible to read-repeat tracking: the model could re-read the same
+  // slice through bash forever without ever touching the `read` tool.
+  if (isCommandRunnerTool(tc.name)) {
+    const command = typeof args.command === "string" ? args.command : "";
+    if (command) targets.push(...extractShellReadTargets(command));
+  }
+
+  return targets;
+}
+
+const stripShellQuotes = (token: string): string => token.replace(/^['"]+|['"]+$/g, "");
+
+/**
+ * Extract file read targets from simple shell read commands. Conservative by
+ * design: only `sed` (quoted script or numeric address), `cat`, `head`, and
+ * `tail` segments are recognised, redirections cut the segment, and unknown
+ * shapes contribute nothing rather than guessing.
+ */
+export function extractShellReadTargets(command: string): ReadTarget[] {
+  const targets: ReadTarget[] = [];
+  for (const rawSegment of command.split(/&&|\|\||;|\|/)) {
+    const segment = rawSegment.split(">")[0].trim();
+    if (!segment) continue;
+
+    const sed = /^sed\s+(?:-\S+\s+)*['"]([^'"]+)['"]\s+(.+)$/.exec(segment)
+      ?? /^sed\s+(?:-\S+\s+)*([0-9,/+$]+)\s+(.+)$/.exec(segment);
+    if (sed) {
+      for (const tok of sed[2].split(/\s+/).filter((t) => t && !t.startsWith("-"))) {
+        targets.push({
+          filePath: stripShellQuotes(tok),
+          rangeKey: `sed:${sed[1]}`,
+          rangeLabel: `lines ${sed[1]}`,
+          isChunk: true,
+        });
+      }
+      continue;
+    }
+
+    const cat = /^cat\s+(.+)$/.exec(segment);
+    if (cat) {
+      for (const tok of cat[1].split(/\s+/).filter((t) => t && !t.startsWith("-"))) {
+        targets.push({
+          filePath: stripShellQuotes(tok),
+          rangeKey: "full",
+          rangeLabel: "entire file",
+          isChunk: false,
+        });
+      }
+      continue;
+    }
+
+    const headTail = /^(head|tail)\s+(.*)$/.exec(segment);
+    if (headTail) {
+      const tool = headTail[1];
+      let rest = headTail[2];
+      let countSpec = "default";
+      const countFlag = /(?:^|\s)(?:-n\s*(\d+)|--lines[=\s](\d+)|-(\d+))(?=\s|$)/.exec(rest);
+      if (countFlag) {
+        countSpec = countFlag[1] ?? countFlag[2] ?? countFlag[3] ?? countSpec;
+        rest = `${rest.slice(0, countFlag.index)} ${rest.slice(countFlag.index + countFlag[0].length)}`;
+      }
+      for (const tok of rest.split(/\s+/).filter((t) => t && !t.startsWith("-"))) {
+        targets.push({
+          filePath: stripShellQuotes(tok),
+          rangeKey: `${tool}:${countSpec}`,
+          rangeLabel: `${tool} ${countSpec}`,
+          isChunk: true,
+        });
+      }
+    }
+  }
   return targets;
 }
 

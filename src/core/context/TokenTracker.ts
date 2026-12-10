@@ -7,7 +7,19 @@ export interface TokenBreakdown {
   toolCalls: number;
   toolResults: number;
   total: number;
+  /**
+   * Tokens removed from tool-role results by Conversation.stripOldToolResults,
+   * recovered from the "[truncated — structured tool result: N characters]"
+   * marker embedded in each preview. `total` deliberately excludes these (it
+   * measures what will actually be sent), but compaction decisions must use
+   * total + strippedTokens: otherwise the stripper keeps the live estimate
+   * permanently below the compaction threshold and summarization never runs.
+   */
+  strippedTokens: number;
 }
+
+const STRIPPED_RESULT_MARKER = /\[truncated \u2014 structured tool result: (\d+) characters/;
+const STRIPPED_CHARS_PER_TOKEN = 4;
 
 const MAX_CACHE_SIZE = 500;
 
@@ -169,6 +181,7 @@ export class TokenTracker {
     let messagesTokens = 0;
     let toolCalls = 0;
     let toolResults = 0;
+    let strippedChars = 0;
 
     for (const msg of messages) {
       const hash = this.hashMessage(msg);
@@ -202,6 +215,19 @@ export class TokenTracker {
       }
       toolCalls += cached.toolCalls;
       toolResults += cached.toolResults;
+
+      // Stripped-token accounting is intentionally NOT cached with the
+      // breakdown: it is derived from the preview marker on the live string,
+      // so it stays correct after truncation, pruning, or message replacement.
+      if (msg.role === "tool" && msg.toolResults) {
+        for (const result of msg.toolResults) {
+          if (typeof result.result !== "string") continue;
+          const marker = STRIPPED_RESULT_MARKER.exec(result.result);
+          if (marker) {
+            strippedChars += Math.max(0, Number(marker[1]) - result.result.length);
+          }
+        }
+      }
     }
 
     return {
@@ -210,6 +236,7 @@ export class TokenTracker {
       toolCalls,
       toolResults,
       total: systemPrompt + messagesTokens + toolCalls + toolResults,
+      strippedTokens: Math.ceil(strippedChars / STRIPPED_CHARS_PER_TOKEN),
     };
   }
 
