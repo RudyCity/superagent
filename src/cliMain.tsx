@@ -73,7 +73,7 @@ function abortAllAgents() {
   cancelAllSubagents("SIGINT");
   // Abort master agent
   if (masterAgentRef && masterAgentRef.isAgentRunning && masterAgentRef.isAgentRunning()) {
-    try { masterAgentRef.abort(); } catch {}
+    try { masterAgentRef.abort("SIGINT"); } catch {}
     try { masterAgentRef.saveHistorySync(); } catch {}
   }
 }

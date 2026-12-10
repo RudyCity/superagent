@@ -176,6 +176,8 @@ export class Agent {
   public lastTaskOutcome: "task_completed" | "task_incomplete" | "task_failed" | "task_aborted" | null = null;
   private preparingMessage = false;
   private abortGeneration = 0;
+  /** Why the current/last turn was aborted (Esc, insert, watchdog, ...); null outside an aborted turn. */
+  public lastAbortReason: string | null = null;
   private readonly maxPendingMessages = 32;
   private pendingMessagesQueue: (string | import("./conversation.js").MessageContent)[] = [];
   private textLogBuffer = "";
@@ -648,6 +650,7 @@ export class Agent {
       // Stop may arrive during classifier/preprocessing, before the model loop
       // exists. The UI still requires an explicit terminal lifecycle event.
       this.lastTaskOutcome = "task_aborted";
+      this.writeToLogFile("INFO", `Turn aborted during preprocessing (${this.lastAbortReason ?? "unspecified"}).`);
       this.onEvent({ type: "text", content: "\n\n[Interrupted]" });
       this.onEvent({ type: "done" });
       return;
@@ -670,9 +673,13 @@ export class Agent {
 
     this.isRunning = true;
     this.lastTaskOutcome = null;
+    this.lastAbortReason = null;
     const messageAbortController = new AbortController();
     this.abortController = messageAbortController;
-    const forwardExternalAbort = () => messageAbortController.abort();
+    const forwardExternalAbort = () => {
+      this.lastAbortReason ??= "external abort signal";
+      messageAbortController.abort();
+    };
     if (externalSignal) {
       if (externalSignal.aborted) forwardExternalAbort();
       else externalSignal.addEventListener("abort", forwardExternalAbort, { once: true });
@@ -784,7 +791,7 @@ export class Agent {
                 : `Task interrupted: ${taskSummary.slice(0, 200)}`,
           tags: [this.tier, "single", taskOutcome],
           evidence: evidenceIds,
-          payload: { taskId: taskEvidenceContext.taskId, outcome: taskOutcome },
+          payload: { taskId: taskEvidenceContext.taskId, outcome: taskOutcome, ...(taskOutcome === "task_aborted" ? { abortReason: this.lastAbortReason ?? "unspecified" } : {}) },
         });
         if (terminalRecorded && taskOutcome === "task_completed") {
           void maybeAutoDistill(ws).catch(() => {});
@@ -1051,8 +1058,12 @@ export class Agent {
     this.updateRootProcessActivity({ currentStatus: "Active" });
   }
 
-  abort(): void {
+  abort(reason?: string): void {
     this.isPaused = false;
+    this.lastAbortReason = reason ?? "unspecified";
+    if (this.isRunning || this.preparingMessage) {
+      this.writeToLogFile("INFO", `Turn aborted (${this.lastAbortReason}).`);
+    }
     this.abortGeneration++;
     if (this.isRunning) {
       this.wasRunningBeforeAbort = true;

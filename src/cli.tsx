@@ -42,12 +42,14 @@ process.emitWarning = (warning: any, ...args: any[]) => {
 
 process.once("uncaughtException", (err) => {
   emergencyRestoreTerminal();
-  console.error("\n[FATAL ERROR]:", err);
+  // Print the stack as a string: passing the Error object loses it in log
+  // mirrors that JSON-format arguments (non-enumerable props serialise to {}).
+  console.error(`\n[FATAL ERROR]: ${err?.stack ?? String(err)}`);
   process.exit(1);
 });
 process.once("unhandledRejection", (reason) => {
   emergencyRestoreTerminal();
-  console.error("\n[FATAL REJECTION]:", reason);
+  console.error(`\n[FATAL REJECTION]: ${(reason as Error)?.stack ?? String(reason)}`);
   process.exit(1);
 });
 

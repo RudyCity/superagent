@@ -4375,7 +4375,7 @@ export async function handleServerRoute(
       for (const [key, session] of activeSessions.entries()) {
         if (session.sessionId === sessionId) {
           stopSessionTurnWorker(session);
-          if (session.agent.isAgentRunning()) session.agent.abort();
+          if (session.agent.isAgentRunning()) session.agent.abort("session deleted");
           activeSessions.delete(key);
         }
       }
@@ -5345,7 +5345,7 @@ export async function handleServerRoute(
       for (const s of activeSessions.values()) {
         stopSessionTurnWorker(s);
         const cancelledTurnIds = cancelChatSessionTurns(s.sessionId);
-        s.agent.abort();
+        s.agent.abort("server /api/abort (all)");
         for (const turnId of cancelledTurnIds) {
           broadcastEvent({
             type: "chat_turn_status", sessionId: s.sessionId, workspace: s.workspace,
@@ -5371,7 +5371,7 @@ export async function handleServerRoute(
     }
     stopSessionTurnWorker(session);
     const cancelledTurnIds = cancelChatSessionTurns(session.sessionId);
-    session.agent.abort();
+    session.agent.abort("server /api/abort (session)");
 
     // Only terminate exact child agents of this chat. A shared workspace is
     // never proof of ownership: independent sessions often run in the same cwd.
@@ -5379,7 +5379,7 @@ export async function handleServerRoute(
       [...subagentInstances.values()]);
     for (const sub of subagentInstances.values()) {
       if (sub.status === "running" && sub.agent && ownedAgents.has(sub.agent)) {
-        if (sub.agent !== session.agent) sub.agent.abort();
+        if (sub.agent !== session.agent) sub.agent.abort("server /api/abort (session owner)");
         sub.status = "error";
       }
     }
@@ -7307,7 +7307,7 @@ export async function handleServerRoute(
       return true;
     }
     session.agent.goalMode = null;
-    session.agent.abort();
+    session.agent.abort("goal cleared via API");
     sendJSON(res, 200, { success: true });
     return true;
   }

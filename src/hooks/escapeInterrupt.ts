@@ -9,6 +9,12 @@ export interface EscapeInterruptContext {
   isEscape: boolean;
   /** An open dialog or wizard owns Esc; it must not abort the turn. */
   wizardActive: boolean;
+  /**
+   * The queue/insert submit dialog is open. It has its own useInput listener
+   * (Ink fires every mounted handler), so the global Esc-to-abort must defer
+   * to it — otherwise dismissing the dialog also kills the running turn.
+   */
+  submitDialogOpen?: boolean;
   isProcessing: boolean;
   isExecutingTool: boolean;
   leadRunning: boolean;
@@ -17,7 +23,7 @@ export interface EscapeInterruptContext {
 }
 
 export function shouldInterruptOnEscape(context: EscapeInterruptContext): boolean {
-  if (!context.isEscape || context.wizardActive) return false;
+  if (!context.isEscape || context.wizardActive || context.submitDialogOpen) return false;
   return context.isProcessing ||
     context.isExecutingTool ||
     context.leadRunning ||

@@ -120,7 +120,7 @@ describe("Keyboard Abort Interrupt Tests", () => {
       cb("", { escape: true } as any);
     }
 
-    expect(abortMock).toHaveBeenCalled();
+    expect(abortMock).toHaveBeenCalledWith("user Esc");
     expect(setIsProcessingMock).toHaveBeenCalledWith(false);
   });
 
@@ -212,7 +212,7 @@ describe("Keyboard Abort Interrupt Tests", () => {
       cb("c", { ctrl: true } as any);
     }
 
-    expect(abortMock).toHaveBeenCalled();
+    expect(abortMock).toHaveBeenCalledWith("user Ctrl+C");
     expect(setIsProcessingMock).toHaveBeenCalledWith(false);
   });
 
@@ -308,5 +308,99 @@ describe("Keyboard Abort Interrupt Tests", () => {
     expect(setScrollOffsetMock).toHaveBeenCalledWith(0);
     expect(abortMock).toHaveBeenCalled();
     expect(setIsProcessingMock).toHaveBeenCalledWith(false);
+  });
+
+  it("should NOT abort on ESC while the queue/insert submit dialog is open during processing", () => {
+    // Regression: the dialog owns Esc via its own useInput, but Ink fires every
+    // mounted handler. The global handler used to abort the run anyway, so
+    // merely dismissing the dialog cancelled the turn "by itself".
+    const setIsProcessingMock = vi.fn();
+    const abortMock = vi.fn();
+    const agentRef = {
+      current: {
+        abort: abortMock,
+        isAgentRunning: () => true,
+        wasRunningBeforeAbort: false,
+      }
+    };
+
+    useKeyboardHandler({
+      input: "",
+      setInput: vi.fn(),
+      isProcessing: true,
+      setIsProcessing: setIsProcessingMock,
+      activeWizard: null,
+      setActiveWizard: vi.fn(),
+      wizardOptions: [],
+      setWizardOptions: vi.fn(),
+      wizardSelectedIndex: 0,
+      setWizardSelectedIndex: vi.fn(),
+      wizardSelectedSet: new Set(),
+      setWizardSelectedSet: vi.fn(),
+      checkpointsList: [],
+      setCheckpointsList: vi.fn(),
+      lines: [],
+      setLines: vi.fn(),
+      addLine: vi.fn(),
+      history: [],
+      setHistory: vi.fn(),
+      historyIndex: -1,
+      setHistoryIndex: vi.fn(),
+      tempInput: "",
+      setTempInput: vi.fn(),
+      scrollOffset: 0,
+      setScrollOffset: vi.fn(),
+      focusedResponseIndex: null,
+      setFocusedResponseIndex: vi.fn(),
+      focusedResponseOffset: 0,
+      setFocusedResponseOffset: vi.fn(),
+      focusMode: "input",
+      setFocusMode: vi.fn(),
+      historySelectedIndex: 0,
+      setHistorySelectedIndex: vi.fn(),
+      checklistScrollOffset: 0,
+      setChecklistScrollOffset: vi.fn(),
+      superagentsScrollOffset: 0,
+      setSuperagentsScrollOffset: vi.fn(),
+      subagentsScrollOffset: 0,
+      setSubagentsScrollOffset: vi.fn(),
+      procsScrollOffset: 0,
+      setProcsScrollOffset: vi.fn(),
+      terminalHeight: 30,
+      terminalWidth: 80,
+      checklistTasks: [],
+      agentRef,
+      pendingPermission: null,
+      setPendingPermission: vi.fn(),
+      pendingQuestion: null,
+      setPendingQuestion: vi.fn(),
+      handleWizardSubmit: vi.fn(),
+      handleSubmit: vi.fn(),
+      handlePermissionResponse: vi.fn(),
+      openLatestTruncatedResponse: vi.fn(),
+      stopRunningSubagents: vi.fn().mockReturnValue(0),
+      scrollChat: vi.fn(),
+      setContextLimit: vi.fn(),
+      setActiveModel: vi.fn(),
+      exit: vi.fn(),
+      isPasted: false,
+      setIsPasted: vi.fn(),
+      pastePrefixLength: 0,
+      pasteSuffixLength: 0,
+      lastTabPrefix: null,
+      setLastTabPrefix: vi.fn(),
+      commands: [],
+      suggestions: [],
+      submitDialogOpen: true,
+    } as any);
+
+    expect(inputCallbacks.length).toBeGreaterThan(0);
+
+    for (const cb of inputCallbacks) {
+      cb("", { escape: true } as any);
+    }
+
+    expect(abortMock).not.toHaveBeenCalled();
+    expect(setIsProcessingMock).not.toHaveBeenCalledWith(false);
   });
 });

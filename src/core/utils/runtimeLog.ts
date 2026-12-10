@@ -156,6 +156,9 @@ export const serverRuntimeLog: RuntimeLogger = createRuntimeLogger({
 });
 
 function stringifyArgument(value: unknown): string {
+  // Errors JSON-stringify to "{}" (their props are non-enumerable), which made
+  // fatal crashes unreadable in the durable server log. Always keep the stack.
+  if (value instanceof Error) return value.stack ?? String(value);
   if (typeof value !== "object" || value === null) return String(value);
   try {
     return JSON.stringify(value);

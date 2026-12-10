@@ -968,7 +968,7 @@ export const invokeSubagentTool: Tool = {
           stallIdleMs = verdict.idleMs;
           stopStallWatchdog();
           appendMasterLog(`[ERROR] Subagent "${typeName}" [ID: ${subagentId}] aborted by progress watchdog: ${verdict.reason}.`);
-          try { (agentInstance as any).abortController?.abort(); } catch {}
+          try { agentInstance.abort("subagent stall watchdog"); } catch {}
           onAbort();
         }
       }, SUBAGENT_STALL_POLL_MS);
@@ -1010,7 +1010,7 @@ export const invokeSubagentTool: Tool = {
         timeoutPromise = new Promise<never>((_, reject) => {
           timeoutTimer = setTimeout(() => {
             waitTimedOut = true;
-            (agentInstance as any).abortController?.abort();
+            agentInstance.abort("subagent timeout");
             reject(new Error(`Subagent timed out after ${budgetMs}ms`));
           }, budgetMs);
           timeoutTimer.unref?.();
@@ -1199,7 +1199,7 @@ export const invokeSubagentTool: Tool = {
         }, Math.max(1, Math.floor(limit * SUBAGENT_DEADLINE_NUDGE_RATIO)));
         deadlineTimer.unref?.();
         timeoutTimer = setTimeout(() => {
-          try { (agentInstance as any).abortController?.abort(); } catch {}
+          try { agentInstance.abort("subagent timeout"); } catch {}
           finalizeError(buildSubagentTimeoutMessage({
             typeName,
             role,

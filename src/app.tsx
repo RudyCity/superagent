@@ -1519,7 +1519,7 @@ export function App({
         // Stop the current run first, then enqueue the new message so it runs
         // immediately after abort. abort() no longer clears the queue, but
         // enqueue-after-abort keeps the ordering explicit.
-        agentRef.current.abort();
+        agentRef.current.abort("insert message while running");
         agentRef.current.queueMessage(messageContent);
         addLine({ type: "system", content: "⚡ Interrupted — inserted message will run next.", timestamp: Date.now() });
         return;
@@ -2142,6 +2142,7 @@ export function App({
     expandCursorRef,
     setSessionId,
     onSessionPath,
+    submitDialogOpen: !!pendingSubmitMessage,
   });
 
   // Handle active outputs
@@ -2685,7 +2686,7 @@ export function App({
 
     const handleSigint = () => {
       if (stopRunningSubagents() > 0) {
-        agent.abort();
+        agent.abort("SIGINT");
         appendLastPromptRecap();
         setIsProcessing(false);
         setIsExecutingTool(false);
@@ -2701,7 +2702,7 @@ export function App({
         return;
       }
       if (agent.isAgentRunning() || agent.wasRunningBeforeAbort || isProcessingRef.current || isExecutingToolRef.current) {
-        agent.abort();
+        agent.abort("SIGINT");
         appendLastPromptRecap();
         setIsProcessing(false);
         setIsExecutingTool(false);

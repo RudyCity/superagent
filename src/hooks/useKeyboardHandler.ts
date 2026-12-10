@@ -87,6 +87,11 @@ export interface KeyboardHandlerContext {
   /** Lines scrolled up inside an open subagent transcript (0 = follow the tail). */
   subagentViewScroll?: number;
   setSubagentViewScroll?: React.Dispatch<React.SetStateAction<number>>;
+  /**
+   * The queue/insert submit dialog is open. It owns Esc/Enter/arrows/1-3 via
+   * its own useInput; the global handler must defer (Ink fires every handler).
+   */
+  submitDialogOpen?: boolean;
   /** Transcript ids on disk so finished workers stay selectable by keyboard. */
   persistedSubagentIds?: string[];
   procsScrollOffset: number;
@@ -180,6 +185,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     setViewedSubagentId,
     subagentViewScroll = 0,
     setSubagentViewScroll,
+    submitDialogOpen = false,
     persistedSubagentIds = [],
     procsScrollOffset,
     setProcsScrollOffset,
@@ -287,6 +293,17 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
       return;
     }
 
+    // The queue/insert submit dialog owns Esc/Enter/arrows/1-3 while open. Ink
+    // fires every mounted useInput handler, so without this guard the global
+    // Esc-to-abort below kills the run the user only meant to keep (dismissing
+    // the dialog). Ctrl+C keeps its global abort meaning.
+    if (submitDialogOpen && !isCtrlC) {
+      const dialogOwnsKey =
+        isEscape || key?.return || key?.upArrow || key?.downArrow || key?.leftArrow || key?.rightArrow ||
+        inputChar === "1" || inputChar === "2" || inputChar === "3";
+      if (dialogOwnsKey) return;
+    }
+
     // Ctrl+C when wizard is active: always cancel wizard first, never exit app.
     // This check must be BEFORE focusedResponseIndex and focusMode checks
     // so Ctrl+C always works to cancel the wizard regardless of UI state.
@@ -314,7 +331,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
       });
       if (needsAbort) {
         stopRunningSubagents();
-        agentRef.current?.abort();
+        agentRef.current?.abort("user Ctrl+C (wizard)");
         setIsProcessing(false);
       }
       return;
@@ -326,6 +343,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     const escapeInterrupt = shouldInterruptOnEscape({
       isEscape,
       wizardActive: !!activeWizard,
+      submitDialogOpen,
       isProcessing: !!isProcessing,
       isExecutingTool: !!isExecutingTool,
       leadRunning: !!agentRef.current?.isAgentRunning(),
@@ -335,7 +353,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     });
     if (escapeInterrupt) {
       stopRunningSubagents();
-      agentRef.current?.abort();
+      agentRef.current?.abort("user Esc");
       setIsProcessing(false);
       setIsExecutingTool?.(false);
       clearActiveToolOutput();
@@ -1843,14 +1861,14 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
       let didAbort = false;
 
       if (stopRunningSubagents() > 0) {
-        agentRef.current?.abort();
+        agentRef.current?.abort("user Ctrl+C");
         setIsProcessing(false);
         setIsExecutingTool?.(false);
         didAbort = true;
       }
 
       if (isProcessing || isExecutingTool || agentRef.current?.isAgentRunning() || agentRef.current?.wasRunningBeforeAbort) {
-        agentRef.current?.abort();
+        agentRef.current?.abort("user Ctrl+C");
         setIsProcessing(false);
         setIsExecutingTool?.(false);
         didAbort = true;
@@ -2263,16 +2281,16 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         });
         if (needsAbort) {
           stopRunningSubagents();
-          agentRef.current?.abort();
+          agentRef.current?.abort("user Esc (wizard)");
           setIsProcessing(false);
         }
       } else if (isProcessing || agentRef.current?.isAgentRunning() || agentRef.current?.wasRunningBeforeAbort) {
         if (stopRunningSubagents() > 0) {
-          agentRef.current?.abort();
+          agentRef.current?.abort("user Esc");
           setIsProcessing(false);
           return;
         }
-        agentRef.current?.abort();
+        agentRef.current?.abort("user Esc");
         setIsProcessing(false);
       } else {
         setInput("");

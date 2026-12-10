@@ -65,6 +65,15 @@ describe("runtime log capture contract", () => {
     expect(formatRuntimeLogArgs([null, undefined, ["a"]])).toBe('null undefined ["a"]');
   });
 
+  it("keeps the Error stack instead of serialising to {}", () => {
+    // Regression: JSON.stringify(new Error()) is "{}" (non-enumerable props),
+    // which erased fatal crash stacks from the durable server log.
+    const text = formatRuntimeLogArgs([new Error("boom")]);
+    expect(text).toContain("Error: boom");
+    expect(text).not.toBe("{}");
+    expect(text.split("\n").length).toBeGreaterThan(1);
+  });
+
   it("honours a per-logger echo override instead of the process policy", () => {
     setRuntimeLogTerminalEcho(true);
     const append = vi.fn();
