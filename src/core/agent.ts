@@ -1055,7 +1055,9 @@ export class Agent {
       }, 200);
     }
     // Preserve the busy flag until this turn's finally block finishes.
-    this.pendingMessagesQueue = [];
+    // NOTE: do NOT clear pendingMessagesQueue here. The insert flow queues the
+    // new message first and then aborts the current run so it can be picked up
+    // by the finally-block drain; clearing the queue would silently drop it.
     this.abortController?.abort();
     // Global remote-task and Muse cancellation belong to their own owner-aware
     // controllers; aborting one chat must not terminate another chat's tasks.

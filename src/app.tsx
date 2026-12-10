@@ -1495,16 +1495,19 @@ export function App({
       if (!agentRef.current) return;
 
       if (choice === "insert") {
-        // Stop the current run first (this also clears the pending queue),
-        // then enqueue the new message so it runs immediately after abort.
+        // Stop the current run first, then enqueue the new message so it runs
+        // immediately after abort. abort() no longer clears the queue, but
+        // enqueue-after-abort keeps the ordering explicit.
         agentRef.current.abort();
         agentRef.current.queueMessage(messageContent);
+        addLine({ type: "system", content: "⚡ Interrupted — inserted message will run next.", timestamp: Date.now() });
         return;
       }
 
       // choice === "queue": enqueue without aborting; the agent will drain the
       // queue automatically when the current run finishes.
       agentRef.current.queueMessage(messageContent);
+      addLine({ type: "system", content: "⏳ Message queued — will be sent after the current run finishes.", timestamp: Date.now() });
     },
     [pendingSubmitMessage, addLine]
   );
