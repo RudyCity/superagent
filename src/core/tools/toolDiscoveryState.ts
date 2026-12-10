@@ -10,9 +10,10 @@ import {
 const DISCOVERY_TOOL_NAMES = new Set(["list_tools", "describe_tool"]);
 
 /**
- * Core file/search/shell tools that are always model-visible without a prior
- * describe_tool call. Visibility only — execution still passes the normal
- * mode/permission gates, and tools outside the authorized catalog never show.
+ * Core file/search/shell and memory tools that are always model-visible
+ * without a prior describe_tool call. Visibility only — execution still
+ * passes the normal mode/permission gates, and tools outside the
+ * authorized catalog never show.
  */
 export const PRE_EXPOSED_TOOL_NAMES = new Set([
   "read",
@@ -28,6 +29,26 @@ export const PRE_EXPOSED_TOOL_NAMES = new Set([
   "run_command",
   "bash",
   "read_tool_archive",
+  // Memory tools (RMemory + shared memory) — always visible so the model
+  // can recall/save context without a discovery round-trip.
+  "rmemory_archive_recovery",
+  "rmemory_conversation_add",
+  "rmemory_conversation_search",
+  "rmemory_delete",
+  "rmemory_export",
+  "rmemory_inspect",
+  "rmemory_migrate_legacy",
+  "rmemory_read_cos",
+  "rmemory_retention_review",
+  "rmemory_review",
+  "rmemory_revise",
+  "rmemory_save",
+  "rmemory_search",
+  "rmemory_status",
+  "rmemory_suggest",
+  "rmemory_task_summary",
+  "save_shared_memory",
+  "read_shared_memory",
 ]);
 
 function getToolSignature(tool: Tool): string {
@@ -77,6 +98,11 @@ export class ToolDiscoveryState {
 
   public hasDiscovered(name: string): boolean {
     return this.discoveredNames.has(name);
+  }
+
+  /** Names of tools successfully described in this session (still authorized). */
+  public getDiscoveredNames(): string[] {
+    return [...this.discoveredNames].filter((name) => this.authorizedNames.has(name));
   }
 
   /**

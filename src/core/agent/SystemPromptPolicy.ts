@@ -32,9 +32,12 @@ export function getModeGuidance(mode: string, canSwitchMode: boolean): string {
 }
 
 /** Discovery is conditional: never tell the model to call tools it cannot see. */
-export function getToolDiscoveryGuidance(tier: string, toolNames: string[], mode = "implement"): string {
+export function getToolDiscoveryGuidance(tier: string, toolNames: string[], mode = "implement", discoveredNames: string[] = []): string {
   if (tier !== "single" || !toolNames.includes("describe_tool")) return "";
-  if (mode === "ask") return ["# TOOL ACCESS", "- If evidence needs tools, describe_tool known names first." + (toolNames.includes("list_tools") ? " Otherwise infer intent with list_tools({intent}) or one keyword." : "") + " Only authorized tools; avoid unnecessary calls."].join(String.fromCharCode(10));
+  const discoveredNote = discoveredNames.length > 0
+    ? ` Tools already described and visible in this session: ${discoveredNames.join(", ")} — call them directly, do not describe them again.`
+    : "";
+  if (mode === "ask") return ["# TOOL ACCESS", "- If evidence needs tools, describe_tool known names first." + (toolNames.includes("list_tools") ? " Otherwise infer intent with list_tools({intent}) or one keyword." : "") + " Only authorized tools; avoid unnecessary calls." + discoveredNote].join(String.fromCharCode(10));
   const listNotice = toolNames.includes("list_tools")
     ? "\n- Infer user intent automatically without waiting for explicit tool names: call list_tools({intent: task_summary}) for unknown capabilities (or query for one keyword / omit for catalog), then describe_tool({names:[...]})."
     : "";
@@ -42,7 +45,7 @@ export function getToolDiscoveryGuidance(tier: string, toolNames: string[], mode
     + "\n- Call describe_tool({names:[\"tool1\",\"tool2\"]}) once for known tools. Invoke only authorized/described tools; discovery is not permission."
     + listNotice
     + "\n- File calls require arrays, even for one item: read({filePaths:[\"path\"]}), write_to_file({files:[{filePath,content}]}), replace_file_content({edits:[{filePath,targetContent,replacementContent,startLine,endLine}]}), apply_patch({patches:[{filePath,patchContent}]})."
-    + "\n- Batch independent operations; serialize stateful and conflicting edits. Do not rediscover an already described tool.";
+    + `\n- Batch independent operations; serialize stateful and conflicting edits. Do not rediscover an already described tool.${discoveredNote}`;
 }
 
 export function getExecutionGuidance(maxIterations: string, canDelegate: boolean, goalMode: boolean): string {

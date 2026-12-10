@@ -457,7 +457,7 @@ export class ContextBuilder {
       { id: "developer-hook", content: devHookNotice, maxTokens: 150 },
       { id: "selfdev-lessons", content: selfdevLessonsText, maxTokens: 400 },
     ], systemContextBudget);
-    const toolDiscoveryInstruction = getToolDiscoveryGuidance(agent.tier, authorizedToolDefs.map((t: any) => t.name), activeMode);
+    const toolDiscoveryInstruction = getToolDiscoveryGuidance(agent.tier, authorizedToolDefs.map((t: any) => t.name), activeMode, agent.getDiscoveredToolNames());
     const executionDirective = getExecutionGuidance(maxIterationsStr, hasSubagents && !skipHeavyContext, isGoalMode);
     const scopedIdentityPrompt = scopeSystemPromptForDomain(activeSystemPrompt, agent.currentClassification?.domain);
     // Chrome ships a dedicated surface prompt AND workspace rules. State the

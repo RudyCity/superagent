@@ -77,6 +77,38 @@ describe("ToolDiscoveryState", () => {
     expect(PRE_EXPOSED_TOOL_NAMES.has("fetch_url")).toBe(false);
   });
 
+  it("pre-exposes the memory tool set by default", () => {
+    const state = new ToolDiscoveryState();
+    const memoryTools = [
+      "rmemory_archive_recovery",
+      "rmemory_conversation_add",
+      "rmemory_conversation_search",
+      "rmemory_delete",
+      "rmemory_export",
+      "rmemory_inspect",
+      "rmemory_migrate_legacy",
+      "rmemory_read_cos",
+      "rmemory_retention_review",
+      "rmemory_review",
+      "rmemory_revise",
+      "rmemory_save",
+      "rmemory_search",
+      "rmemory_status",
+      "rmemory_suggest",
+      "rmemory_task_summary",
+      "save_shared_memory",
+      "read_shared_memory",
+    ];
+    const authorized = catalog(...memoryTools.map((name) => fixture(name)));
+
+    const visible = state.getModelVisibleTools(authorized).map((tool) => tool.name);
+
+    expect(visible).toEqual(["list_tools", "describe_tool", ...memoryTools]);
+    for (const name of memoryTools) {
+      expect(PRE_EXPOSED_TOOL_NAMES.has(name)).toBe(true);
+    }
+  });
+
   it("listing a tool does not expose its full schema", async () => {
     const state = new ToolDiscoveryState();
     const authorized = catalog(fixture("read"), fixture("write_to_file"));
@@ -126,6 +158,23 @@ describe("ToolDiscoveryState", () => {
       "describe_tool",
       "read",
     ]);
+  });
+
+  it("keeps discovered schemas visible across turns until an explicit reset", async () => {
+    const state = new ToolDiscoveryState();
+    const authorized = catalog(fixture("fetch_url"));
+    const wrapped = state.wrapTools(authorized);
+
+    await wrapped.find((tool) => tool.name === "describe_tool")!.execute(
+      { tool: "fetch_url" },
+      process.cwd(),
+    );
+
+    // A later turn reuses the same state without reset: the tool stays visible
+    // and is reported as discovered, so the model need not describe it again.
+    expect(state.getModelVisibleTools(wrapped).map((tool) => tool.name)).toContain("fetch_url");
+    expect(state.getDiscoveredNames()).toEqual(["fetch_url"]);
+    expect(state.hasDiscovered("fetch_url")).toBe(true);
   });
 
   it("does not activate tools outside the agent's authorized catalog", async () => {

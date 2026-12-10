@@ -526,6 +526,11 @@ export class Agent {
     return this.toolDiscoveryState.hasDiscovered(name);
   }
 
+  /** Names of tools successfully described in this session (still authorized). */
+  public getDiscoveredToolNames(): string[] {
+    return this.toolDiscoveryState.getDiscoveredNames();
+  }
+
   public setMode(
     mode: "implement" | "debug" | "research" | "review" | "ask",
     reason?: string
@@ -648,8 +653,11 @@ export class Agent {
     // Keep described schemas for a continuation, but start independent tasks with
     // discovery-only visibility. RequestProcessor is the source of truth for its
     // existing continuation classification.
-    const isTaskContinuation = this.currentClassification?.reason.includes("User requested continuation of task") ?? false;
-    if (!isTaskContinuation) this.toolDiscoveryState.reset();
+    // Discovered tool schemas persist for the lifetime of this Agent session.
+    // Resetting per turn forced the model to re-describe tools it already had
+    // visible. State is still cleared on dispose, registry change, and mode
+    // change (see setMode), and pruned automatically when a tool leaves the
+    // authorized catalog or its schema changes.
 
     this.isRunning = true;
     this.lastTaskOutcome = null;
