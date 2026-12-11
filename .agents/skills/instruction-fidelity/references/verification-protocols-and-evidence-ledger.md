@@ -123,7 +123,7 @@ stateDiagram-v2
 ### The "No-Unverified-Pass" Rule
 An agent must NEVER mark a requirement as `PASS` unless it has executed a concrete command and verified the live output. Marking `PASS` based on intuition or static assumptions is a direct violation of Instruction Fidelity.
 
-### Rule-to-Eval Coverage Map (evals 1–19)
+### Rule-to-Eval Coverage Map (evals 1–20)
 
 Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in [`evals/evals.json`](../evals/evals.json). **Full** = a dedicated scenario exercises the rule directly; **Partial** = exercised only implicitly or on one branch.
 
@@ -132,6 +132,7 @@ Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in 
 | Quick Turn Contract #1 — Declare intent once; lead later steps with previous results | 1, 6, 9 | Full — #6 positive lead-in pattern; #9 Trap 13 negative pattern (re-declaration) |
 | Quick Turn Contract #2 — Scoped gate: proceed on low-risk, STOP only when ambiguous/risky | 1, 2 | Full — #1 proceed branch; #2 stop branch |
 | Quick Turn Contract #3 + Phase 2 — Surgical execute, `git status` preflight, concurrent non-interference | 1, 5, 7 | Full — #7 dirty-tree targeted staging |
+| Phase 3 Batch Read (target + adjacent modules in one turn before editing) | 20 | Full — #20 batch-reads implementation/tests/adjacent store before targeted fix |
 | Quick Turn Contract #4 — Verify: terminal proof, Circuit Breaker, `Bukti SC` bila perlu | 1, 3, 5, 8 | Full — #3 screenshot branch; #8 breaker pivot |
 | Quick Turn Contract #5 — Report: terminal proof, clickable links, conclusion, `Opsi C` | 1, 4, 14 | Full — #4 decision-table branch; #14 small-task 1–2-line format |
 | Quick Turn Contract #6 — Finish-to-Done invariant | 5 | Full |
@@ -145,7 +146,7 @@ Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in 
 | Negative-constraint primacy on a head-on $C^+$/$C^-$ conflict (Iron Law 4) | 1, 13 | Full — #13 head-on conflict: $C^-$ primacy, no forced pass |
 | Legitimate `PARTIAL` (hard gate only) reporting | 8, 15 | Full — #8 `BLOCKED` branch; #15 legitimate `PARTIAL` on hard gate |
 
-No gaps or partials remain — every row above is Full. Every audited sub-rule is now rowed. When a rule is added to `SKILL.md`, add its scenario to `evals/evals.json` first, then add or flip its row here in the same commit so this map stays truthful.
+No gaps or partials remain — every row above is Full. Sub-rules not yet rowed (Phase 3 atomic style-match, Priority Level 2/4 hierarchy, user-language matching) are the next audit candidates — row them when scenarioed. When a rule is added to `SKILL.md`, add its scenario to `evals/evals.json` first, then add or flip its row here in the same commit so this map stays truthful.
 
 ---
 
