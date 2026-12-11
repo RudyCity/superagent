@@ -1167,6 +1167,9 @@ export function App({
           setWizardSelectedIndex,
           setCheckpointsList,
           setIsProcessing,
+          setGoalMode: (val: { goal: string; startedAt: number } | null) => {
+            setGoalMode(val);
+          },
           setLines,
           setHistory,
           setContextLimit,
