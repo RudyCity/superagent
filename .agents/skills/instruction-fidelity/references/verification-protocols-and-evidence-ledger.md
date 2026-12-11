@@ -115,7 +115,7 @@ stateDiagram-v2
 
 - **`PENDING`**: Requirement extracted from user prompt; preflight not yet completed.
 - **`IN_PROGRESS`**: Actively inspecting or implementing changes.
-- **`VERIFYING`**: Edits completed; actively executing Tier 1–4 verification checks.
+- **`VERIFYING`** (transient): Edits completed; actively executing Tier 1–4 verification checks. Not a final report status — rows resolve to `PASS`/`FAIL`/`BLOCKED` when checks finish (see SKILL.md Phase 4 valid-status list).
 - **`PASS`**: Requirement empirically confirmed with terminal command output or observable artifacts.
 - **`FAIL`**: Verification failed; agent must re-diagnose and pivot without masking symptoms.
 - **`BLOCKED`**: Progress halted due to external hard dependency (e.g. missing API keys, user approval required for destructive operation).

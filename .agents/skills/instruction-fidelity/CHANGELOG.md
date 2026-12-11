@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.57] - 2026-12-11
+
+### Fixed
+
+- Verification ledger state machine now marks `VERIFYING` as transient (not a final report status), reconciling it with SKILL.md Phase 4's valid-status list.
+
 ## [2.5.56] - 2026-12-11
 
 ### Fixed
