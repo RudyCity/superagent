@@ -26,6 +26,7 @@ const READ_ONLY_RMEMORY = new Set([
 // writes remain refused — pinned by the runtime test below).
 const WRITE_RMEMORY = new Set([
   "rmemory_save",
+  "rmemory_retry",
   "rmemory_conversation_add",
 ]);
 
