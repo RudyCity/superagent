@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.75] - 2026-12-11
+
+### Fixed
+
+- README validation summary now scopes the local-link check to the files the validator actually scans (SKILL.md, README.md, references/*.md).
+
 ## [2.5.74] - 2026-12-11
 
 ### Fixed
