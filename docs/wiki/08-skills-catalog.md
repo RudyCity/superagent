@@ -33,9 +33,9 @@ Auto-generated from `.agents/skills` — **do not edit by hand**. Regenerate wit
 |:---|:---|
 | Skills | 44 |
 | Categories | 2 |
-| Files inside skill folders | 494 |
+| Files inside skill folders | 508 |
 | Automation scripts | 30 |
-| Skill content size | 2.58 MB |
+| Skill content size | 2.60 MB |
 | Missing frontmatter `description` | 0 |
 | Missing frontmatter `when_to_use` | 28 |
 
@@ -65,7 +65,7 @@ Auto-generated from `.agents/skills` — **do not edit by hand**. Regenerate wit
 | `frontend-design` | Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making choices that don't read as templated defaults. | — | — | 2 |
 | `git-advanced-workflows` | Master advanced Git workflows including rebasing, cherry-picking, bisect, worktrees, and reflog to maintain clean history and recover from any situation. Use when managing complex Git histories, collaborating on feature… | — | — | 2 |
 | `hallmark` | Anti-AI-slop design skill for greenfield pages, audits, redesigns, and design extraction from URLs or screenshots. Use when the user asks to build a new app or landing page, wants to redesign something, invokes Hallmark… | — | 1.1.0 | 106 |
-| `instruction-fidelity` | Mandatory execution discipline for EVERY coding, debugging, UI/UX, refactoring, audit, review, or delegation task — apply even when not named explicitly. Enforces scoped intent confirmation, zero shortcuts, zero punting… | mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows | 2.5.25 | 10 |
+| `instruction-fidelity` | Mandatory execution discipline for EVERY coding, debugging, UI/UX, refactoring, audit, review, or delegation task — apply even when not named explicitly. Enforces scoped intent confirmation, zero shortcuts, zero punting… | mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows | 2.5.27 | 11 |
 | `javascript-testing-patterns` | Implement comprehensive testing strategies using Jest, Vitest, and Testing Library for unit tests, integration tests, and end-to-end testing with mocking, fixtures, and test-driven development. Use when writing JavaScri… | — | — | 2 |
 | `karpathy-guidelines` | Behavioral rules to minimize common LLM coding pitfalls. Applies to all code creation, modification, review, and validation tasks. | — | — | 1 |
 | `llm-evaluation` | Implement comprehensive evaluation strategies for LLM applications using automated metrics, human feedback, and benchmarking. Use when testing LLM performance, measuring AI application quality, or establishing evaluatio… | — | — | 2 |
@@ -75,7 +75,7 @@ Auto-generated from `.agents/skills` — **do not edit by hand**. Regenerate wit
 | `non-linear-debugging` | Triggered when the agent needs to debug complex errors, analyze obscure runtime failures, find subtle bugs, or trace system anomalies using non-linear, multidimensional hypothesis graphs, backward-forward triangulation,… | when encountering complex bugs, obscure runtime errors, race conditions, async failures, multi-service anomalies, or when traditional linear debugging stalls | 2.0.0 | 4 |
 | `plugin-authoring` | Create, configure, and develop plugins under plugins/ — custom tools, slash commands, event hooks, prompt slots, and packaged skills | when creating, debugging, testing, or updating custom tools, slash commands, or event-driven lifecycles in Superagent | 2.0.0 | 1 |
 | `prompt-engineering-patterns` | This skill should be used when the user asks to "optimize a prompt", "improve prompt performance", "design a prompt template", "write better prompts", "debug prompt issues", "use chain-of-thought", "structured prompting… | — | — | 10 |
-| `r-rewrite` | Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, r… | Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on t… | 3.1.0 | 210 |
+| `r-rewrite` | Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, r… | Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on t… | 3.2.0 | 223 |
 | `r-ui` | Universal UI/UX Design System, Multi-Theme, Modular Color Accent, 9-Pillar Complete Dashboard Kit Architecture (45+ Production Components), Spatial Harmony & Layout Precision Doctrine, Color Science & Palette Architectu… | Use whenever designing, building, auditing, refactoring, or reviewing user interfaces (UI), user experiences (UX), dashboard kits, admin consoles, SaaS platfor… | 3.5.0 | 23 |
 | `resolving-merge-conflicts` | Use when you need to resolve an in-progress git merge/rebase conflict. | — | — | 1 |
 | `responsive-design` | Implement modern responsive layouts using container queries, fluid typography, CSS Grid, and mobile-first breakpoint strategies. Use when building adaptive interfaces, implementing fluid layouts, or creating component-l… | — | — | 5 |

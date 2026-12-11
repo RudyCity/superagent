@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 3.1.0
+version: 3.2.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -269,6 +269,7 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [evals/fixture-registry/](evals/fixture-registry/) · [evals/iteration-17-results.md](evals/iteration-17-results.md) · [evals/iteration-18-results.md](evals/iteration-18-results.md) | External-registry version-conflict reproduction | Vendored money-lib v1/v2 tarball fixture; iteration-17 grading (runtime matrix) + iteration-18 grading (pnpm-workspace.yaml + local registry-server leg, all cells green both conditions) |
 | [evals/fixture-public/](evals/fixture-public/) · [evals/iteration-19-results.md](evals/iteration-19-results.md) | Public-registry negotiation reproduction | Real registry.npmjs.org fixture (uuid pin vs loose range → newest major crash) + iteration-19 grading (v3.0.0; both converged @9.0.1) |
 | [evals/fixture-proxy/](evals/fixture-proxy/) · [evals/iteration-20-results.md](evals/iteration-20-results.md) | Partitioning-proxy reproduction | Two-node fixture with proxy-enforced partition/delay/drop + clock skew (both-visible 0/60 → 60/60 converged, skew-invariant) + iteration-20 grading |
+| [evals/fixture-time/](evals/fixture-time/) · [evals/iteration-21-results.md](evals/iteration-21-results.md) | Multi-day temporal reproduction | Injected-clock day-boundary fixture (expiry ignored/resurrected → fail-closed unified expiry; grader-verified day1→day3 both conditions) |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
 reference only when its phase arrives. Do not load both references up front
@@ -391,9 +392,12 @@ Iteration 20 hardened the partition surrogate further: all inter-node
 traffic forced through a proxy that blocks sync during partition, then
 delays (250ms) and drops the first sync POSTs at heal — both conditions
 converged via retry with skew-invariant winners (grader-verified ±60s;
-`evals/iteration-20-results.md`). Those two limits (true multi-machine
-partitions beyond the same-host proxy surrogate, multi-day wall-clock
-duration) are now the only recorded unclosed items — iteration 19 closed the
+`evals/iteration-20-results.md`). Iteration 21 closed the multi-day limit
+as a *surrogate*: injected-clock day boundaries across separate processes
+(TTL expiry ignored by legacy cache and resurrected by legacy sync flush
+→ unified fail-closed expiry, grader-verified day1→day3;
+`evals/iteration-21-results.md`). One recorded limit now remains: true
+multi-machine partitions beyond same-host surrogates. (Iteration 19 closed the
 external public-registry leg (real registry.npmjs.org negotiation:
 consumer-b `>=9.0.0` resolved uuid@14.0.3 and crashed → both consumers
 pinned canonical 9.0.1, grader-verified clean installs;
