@@ -112,7 +112,8 @@ else:
 eval_ids: list[int] = []
 evals_path = ROOT / "evals" / "evals.json"
 try:
-    data = json.loads(read(evals_path))
+    raw_evals = read(evals_path)
+    data = {} if evals_path in _failed_reads else json.loads(raw_evals)
 except Exception as exc:  # noqa: BLE001 - report any parse failure as FAIL
     fail(f"evals/evals.json invalid JSON: {exc}")
     data = {}
