@@ -42,6 +42,7 @@ import {
   SUBAGENT_STALL_POLL_MS,
 } from "./subagentBudget.js";
 import { isSimpleTaskModifyConfirm, subagentInheritsAmbientYolo } from "./subagentYoloPolicy.js";
+import { surfaceSubagentMemoryCandidates } from "./subagentMemoryCandidates.js";
 
 /** Directory where subagent JSON reports are persisted. */
 const SUBAGENT_REPORTS_DIR = path.join(os.homedir(), ".superagent-r", "subagents");
@@ -1165,7 +1166,7 @@ export const invokeSubagentTool: Tool = {
         instance.agent = undefined;
         notifySubagentsChanged();
         appendMasterLog(`[INFO] Subagent "${typeName}" [ID: ${subagentId}] reported outcome: ${outcome}.`);
-        return `Subagent "${typeName}" (Role: ${role}) reported outcome: ${outcome}. Report:\n\n${instance.result || "(no report)"}`;
+        return `Subagent "${typeName}" (Role: ${role}) reported outcome: ${outcome}. Report:\n\n${surfaceSubagentMemoryCandidates(instance.result || "(no report)")}`;
       } catch (err: any) {
         clearWaitTimers();
         stopStallWatchdog();
@@ -1749,7 +1750,7 @@ export const sendMessageTool: Tool = {
         instance.reportOutcome = outcome;
         instance.agent = undefined;
         notifySubagentsChanged();
-        return `Subagent "${recipientId}" finished execution; reported outcome: ${outcome}. Report:\n\n${result || "(no report)"}`;
+        return `Subagent "${recipientId}" finished execution; reported outcome: ${outcome}. Report:\n\n${surfaceSubagentMemoryCandidates(result || "(no report)")}`;
       } catch (err: any) {
         instance.status = "error";
         instance.result = extractSubagentReport(agentInstance, recipientId) || instance.result;
@@ -1917,7 +1918,7 @@ export const manageSubagentsTool: Tool = {
       if (!inst) {
         return `Error: Subagent instance "${id}" not found. Use 'list' action to see available IDs and role names.`;
       }
-      return `Report for Subagent ${inst.id} (${inst.role}):\n\n${inst.result || "No report available yet."}`;
+      return `Report for Subagent ${inst.id} (${inst.role}):\n\n${surfaceSubagentMemoryCandidates(inst.result || "No report available yet.")}`;
     }
 
     if (action === "violations") {

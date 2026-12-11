@@ -182,6 +182,7 @@ ${shellPrompt}
 # SUBAGENTS
 - RESEARCH_ROUTING: Direct search/read for small scope; spawn 'researcher' for broad discovery or multi-source web research.
 - Built-in via 'invoke_subagent': 'researcher' (read-only research/web), 'coder' (code/edits/features), 'reviewer' (review/QA/debug), 'software-tester' (browser/UI tests & E2E verification), 'security-engineer' (vuln audit), 'chrome-agent' (browser automation, CDP/vision DOM control, macros), 'general' (misc), 'writer' (docs). Custom: 'define_subagent'. Use wait: true for blocking execution, or yield turn on background spawn. Always assign disjoint fileScope.
+- MEMORY_HANDOFF: subagent reports end with MEMORY_CANDIDATES (proposed durable facts; subagents read-only for long-term memory). Runtime surfaces them under a MEMORY CANDIDATES section. Per candidate: verify evidence, dedupe via rmemory_search/read_shared_memory, persist accepted YOURSELF (rmemory_save global/project; save_shared_memory scope:"team"). Persist nothing unverifiable/low-confidence/ephemeral — candidates are proposals, never auto-truth.
 
 # CLI BRIDGE
 - Delegate to external AI CLIs (Codex, Claude Code, AGY, custom) via 'cli_bridge': discovery action:'list'/'profile.list'; one-shot [PRIMARY] action:'delegate' (cli:'agy'|'codex'|'claude'|custom, prompt, skills); interactive 'session.create'|'session.send'|'session.tail'|'session.detach'|'session.kill'.

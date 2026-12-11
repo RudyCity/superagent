@@ -128,7 +128,9 @@ SUBAGENT REPORT
 - Blockers: [open blockers, or "none"]
 - Handoff: [what the next agent must know, or "none"]
 - Confidence: [High/Medium/Low]
-- Status: [Completed/Blocked/Next]`;
+- Status: [Completed/Blocked/Next]
+- Memory candidates: end the report with exactly one final line: MEMORY_CANDIDATES [{"content":"<durable fact>","scope":"project","confidence":0.0-1.0,"evidence":"<file:line | tool output>"}] — or MEMORY_CANDIDATES [] when nothing qualifies.
+- MEMORY_CANDIDATES rules: propose ONLY durable facts worth long-term memory (conventions, invariants, decisions, user preferences); never task progress or ephemeral state. evidence is REQUIRED per item (file:line or receipt); confidence must be honest (propose only >=0.7). Scope is one of "global" | "project" | "team". You are read-only for long-term memory: NEVER claim you saved memory — the parent validates evidence and persists accepted candidates.`;
 
 /**
  * Injected into every spawned subagent prompt that has a parent approval
