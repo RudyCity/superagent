@@ -20,7 +20,7 @@ import { getDefaultModel } from "../../core/slash-commands.js";
 import { loginWithChatGPT } from "../../core/chatgptAuth.js";
 import type { Agent } from "../../core/agent.js";
 import type { ChatLine } from "../../core/slash-commands.js";
-import { resolveProviderType, buildProviderOptions, getModelOptions, resolveTestModel, resolveTestModelAsync, fetchModelsFromEndpoint, checkEndpointCompatibility, testCustomProviderMessage, fetchModelsForProvider, getFallbackModels, PROVIDER_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS, providerUsesOAuthLogin } from "../../core/loginWizardLogic.js";
+import { resolveProviderType, buildProviderOptions, getModelOptions, resolveTestModel, resolveTestModelAsync, fetchModelsFromEndpoint, checkEndpointCompatibility, testCustomProviderMessage, fetchModelsForProvider, getFallbackModels, PROVIDER_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS, providerUsesOAuthLogin, pickChatGPTTestModel } from "../../core/loginWizardLogic.js";
 import {
   handleDeleteProviderStep14,
   handleDeleteProviderStep15,
@@ -692,7 +692,17 @@ Generate ONLY a raw markdown document that maps precisely to this structure:
         } else {
           // Standard providers: test via dummy message
           const { generateText } = await import("ai");
-          const testModelName = resolveTestModel(pType, pBaseUrl);
+          let testModelName = resolveTestModel(pType, pBaseUrl);
+          if (providerUsesOAuthLogin(pType)) {
+            // ChatGPT accounts reject static slugs (e.g. gpt-5-codex): test
+            // with the first model from the account's live Codex catalog
+            // and reuse that list for the model picker below.
+            const liveModels = await fetchModelsForProvider(pType, pApiKey, pBaseUrl).catch(() => [] as string[]);
+            if (liveModels.length > 0) {
+              fetchedModelsList = liveModels;
+              testModelName = pickChatGPTTestModel(liveModels, pBaseUrl);
+            }
+          }
           const testModel = getModelInstanceForString(testModelName);
           const result = await generateText({
             model: testModel,

@@ -1,3 +1,5 @@
+import { fetchChatGPTModels } from "./chatgptAuth.js";
+
 export type ProviderType =
   | "openrouter"
   | "openai"
@@ -345,7 +347,10 @@ export function getFallbackModels(providerType: ProviderType): string[] {
     case "openai":
       return ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo"];
     case "chatgpt":
-      return ["gpt-5-codex", "gpt-5", "gpt-4o"];
+      // Offline last resort only — the live list comes from the Codex
+      // backend /models endpoint (plan-specific slugs). "gpt-5-codex" is
+      // rejected by the backend for ChatGPT accounts, so it is not listed.
+      return ["gpt-6-luna", "gpt-5.6-luna", "gpt-5.6-terra", "codex-auto-review"];
     case "gemini":
       return [
         "gemini-2.5-flash",
@@ -508,9 +513,16 @@ export async function fetchModelsForProvider(
   apiKey: string,
   baseUrl: string
 ): Promise<string[]> {
-  // ChatGPT OAuth uses the Codex backend (no public /models endpoint);
-  // serve the static fallback list instead of issuing an HTTP request.
+  // ChatGPT OAuth: the Codex backend serves a plan-specific model catalog
+  // at GET /models (OAuth-authenticated, client_version required). Fetch
+  // it live; the static list is only the offline/not-logged-in fallback.
   if (providerType === "chatgpt") {
+    try {
+      const live = await fetchChatGPTModels();
+      if (live.length > 0) return live;
+    } catch {
+      // fall through to the static fallback below
+    }
     return getFallbackModels("chatgpt") ?? [];
   }
   let url = "";
@@ -645,7 +657,7 @@ export function resolveTestModel(providerType: string, baseUrl: string): string 
     case "commandcode":
     case "zenmux": return "gpt-4o-mini";
     case "kilo": return "openai/gpt-4o-mini";
-    case "chatgpt": return "gpt-5-codex";
+    case "chatgpt": return "gpt-6-luna";
     case "ollama": return "llama3.2";
     case "lmstudio": return "llama-3.1-8b-instruct";
     default:
@@ -655,6 +667,16 @@ export function resolveTestModel(providerType: string, baseUrl: string): string 
     return "openai/gpt-4o-mini";
   }
   return "gpt-4o-mini";
+}
+
+/**
+ * Connection-test / default model for ChatGPT OAuth: the first slug from
+ * the account's live Codex catalog when available, otherwise the static
+ * test model resolved above. The live catalog is plan-specific, so test
+ * and default flows must prefer it over any hardcoded slug.
+ */
+export function pickChatGPTTestModel(liveModels: string[], baseUrl = ""): string {
+  return liveModels.length > 0 ? liveModels[0] : resolveTestModel("chatgpt", baseUrl);
 }
 
 /**

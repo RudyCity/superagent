@@ -10,7 +10,8 @@ import {
   removeProvider,
   setAllTierModels
 } from "../config.js";
-import { CHATGPT_BASE_URL, loginWithChatGPT } from "../chatgptAuth.js";
+import { CHATGPT_BASE_URL, fetchChatGPTModels, loginWithChatGPT } from "../chatgptAuth.js";
+import { pickChatGPTTestModel } from "../loginWizardLogic.js";
 
 export const loginCommand: SlashCommand = {
   name: "login",
@@ -308,13 +309,15 @@ export const loginCommand: SlashCommand = {
             baseUrl: CHATGPT_BASE_URL,
           });
           switchActiveProvider("chatgpt");
-          try { setAllTierModels("single", "gpt-5-codex", "chatgpt"); } catch {}
+          const liveModels = await fetchChatGPTModels().catch(() => [] as string[]);
+          const defaultChatGPTModel = pickChatGPTTestModel(liveModels);
+          try { setAllTierModels("single", defaultChatGPTModel, "chatgpt"); } catch {}
           ctx.addLine({
             type: "system",
             content: `Successfully configured provider profile: chatgpt (chatgpt)\nBase URL: ${CHATGPT_BASE_URL}\nSaved to model-config.json\nNote: Use /model to configure tier-specific models.`,
             timestamp: now,
           });
-          if (ctx.setActiveModel) ctx.setActiveModel("gpt-5-codex");
+          if (ctx.setActiveModel) ctx.setActiveModel(defaultChatGPTModel);
         } catch (err: any) {
           ctx.addLine({
             type: "error",

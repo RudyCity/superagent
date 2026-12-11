@@ -6,6 +6,8 @@ import {
   decodeJwtPayload,
   exchangeCodeForTokens,
   extractChatGPTAccountId,
+  fetchChatGPTModelCatalog,
+  fetchChatGPTModels,
   generateCodeChallenge,
   generateCodeVerifier,
   generateState,
@@ -14,7 +16,7 @@ import {
   saveChatGPTSession,
   type ChatGPTSession,
 } from "../src/core/chatgptAuth.js";
-import { fetchModelsForProvider, resolveTestModel } from "../src/core/loginWizardLogic.js";
+import { fetchModelsForProvider, getFallbackModels, resolveTestModel } from "../src/core/loginWizardLogic.js";
 
 function b64url(input: string): string {
   return Buffer.from(input, "utf-8")
@@ -152,12 +154,174 @@ describe("ChatGPT token exchange / refresh", () => {
     expect(seenHeaders?.get("ChatGPT-Account-Id")).toBe("acct-123");
     expect(seenHeaders?.get("originator")).toBe("superagent");
   });
+
+  it("createChatGPTFetch forces store:false on Responses JSON bodies (Codex backend requirement)", async () => {
+    saveChatGPTSession({
+      accessToken: "cached-token",
+      refreshToken: "rt-1",
+      accountId: "acct-123",
+      expiresAt: Date.now() + 3600_000,
+    });
+    let seenBody: any;
+    const inner = (async (_input: any, init: any) => {
+      seenBody = init?.body;
+      return { ok: true };
+    }) as any;
+    const payload = JSON.stringify({ model: "gpt-6-luna", input: "hi", max_output_tokens: 10, temperature: 0, top_p: 1 });
+    await createChatGPTFetch(inner)("https://chatgpt.com/backend-api/codex/responses", { method: "POST", body: payload });
+    const parsed = JSON.parse(seenBody);
+    expect(parsed.store).toBe(false);
+    expect(parsed.model).toBe("gpt-6-luna");
+    expect(parsed.temperature).toBeUndefined();
+    expect(parsed.top_p).toBeUndefined();
+    expect(parsed.max_output_tokens).toBe(16);
+  });
+
+  it("createChatGPTFetch forces stream:true on Responses bodies and aggregates SSE back to JSON for non-streaming callers", async () => {
+    saveChatGPTSession({
+      accessToken: "cached-token",
+      refreshToken: "rt-1",
+      accountId: "acct-123",
+      expiresAt: Date.now() + 3600_000,
+    });
+    let seenBody: any;
+    const completedResponse = {
+      id: "resp_1",
+      object: "response",
+      model: "gpt-6-luna",
+      status: "completed",
+      output: [{ type: "message", content: [{ type: "output_text", text: "OK" }] }],
+      output_text: "OK",
+      usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+    };
+    const sse = [
+      `data: ${JSON.stringify({ type: "response.created", response: { id: "resp_1" } })}`,
+      `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "OK" })}`,
+      `data: ${JSON.stringify({ type: "response.completed", response: completedResponse })}`,
+      "data: [DONE]",
+      "",
+    ].join("\n");
+    const inner = (async (_input: any, init: any) => {
+      seenBody = init?.body;
+      return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+    }) as any;
+    const payload = JSON.stringify({ model: "gpt-6-luna", input: "hi", max_output_tokens: 10 });
+    const res = await createChatGPTFetch(inner)("https://chatgpt.com/backend-api/codex/responses", { method: "POST", body: payload });
+    const sent = JSON.parse(seenBody);
+    expect(sent.store).toBe(false);
+    expect(sent.stream).toBe(true);
+    const json = await res.json();
+    expect(json.output_text).toBe("OK");
+    expect(json.id).toBe("resp_1");
+  });
+
+  it("createChatGPTFetch passes streaming responses through untouched for stream:true callers", async () => {
+    saveChatGPTSession({
+      accessToken: "cached-token",
+      refreshToken: "rt-1",
+      accountId: "acct-123",
+      expiresAt: Date.now() + 3600_000,
+    });
+    const sse = `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "OK" })}\n\n`;
+    const inner = (async () => new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })) as any;
+    const payload = JSON.stringify({ model: "gpt-6-luna", input: "hi", stream: true });
+    const res = await createChatGPTFetch(inner)("https://chatgpt.com/backend-api/codex/responses", { method: "POST", body: payload });
+    expect(await res.text()).toBe(sse);
+  });
+
+  it("createChatGPTFetch leaves non-Responses bodies untouched", async () => {
+    saveChatGPTSession({
+      accessToken: "cached-token",
+      refreshToken: "rt-1",
+      accountId: "acct-123",
+      expiresAt: Date.now() + 3600_000,
+    });
+    let seenBody: any;
+    const inner = (async (_input: any, init: any) => {
+      seenBody = init?.body;
+      return { ok: true };
+    }) as any;
+    await createChatGPTFetch(inner)("https://chatgpt.com/backend-api/codex/models?client_version=1.0.0", { method: "GET" });
+    expect(seenBody).toBeUndefined();
+  });
 });
 
 describe("ChatGPT provider wiring", () => {
-  it("uses gpt-5-codex as the test model and serves static fallback models", async () => {
-    expect(resolveTestModel("chatgpt")).toBe("gpt-5-codex");
+  it("test model tracks the first fallback model, and the fallback list is served when the endpoint is unavailable", async () => {
+    expect(resolveTestModel("chatgpt", "")).toBe(getFallbackModels("chatgpt")[0]);
     const models = await fetchModelsForProvider("chatgpt", "", "");
-    expect(models).toContain("gpt-5-codex");
+    expect(models).toEqual(getFallbackModels("chatgpt"));
+    expect(models).not.toContain("gpt-5-codex");
+  });
+});
+
+describe("ChatGPT models endpoint", () => {
+  function saveTokenSession() {
+    saveChatGPTSession({
+      accessToken: "cached-token",
+      refreshToken: "rt-1",
+      accountId: "acct-123",
+      expiresAt: Date.now() + 3600_000,
+    });
+  }
+
+  function catalogFetch(models: any[], capture?: { url?: string }) {
+    return (async (input: any) => {
+      if (capture) capture.url = String(input);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ models }),
+      };
+    }) as any;
+  }
+
+  it("fetchChatGPTModels returns list-visible supported slugs sorted by priority, with client_version param", async () => {
+    saveTokenSession();
+    const capture: { url?: string } = {};
+    const fetchFn = catalogFetch([
+      { slug: "b-hidden", visibility: "hide", supported_in_api: true, priority: 1 },
+      { slug: "a-list", visibility: "list", supported_in_api: true, priority: 3 },
+      { slug: "c-list", visibility: "list", supported_in_api: true, priority: 2 },
+      { slug: "d-unsupported", visibility: "list", supported_in_api: false, priority: 0 },
+    ], capture);
+
+    await expect(fetchChatGPTModels(fetchFn)).resolves.toEqual(["c-list", "a-list"]);
+    expect(capture.url).toContain("/backend-api/codex/models?");
+    expect(capture.url).toContain("client_version=");
+  });
+
+  it("fetchChatGPTModels falls back to all supported models when none are list-visible", async () => {
+    saveTokenSession();
+    const fetchFn = catalogFetch([
+      { slug: "b-hidden", visibility: "hide", supported_in_api: true, priority: 2 },
+      { slug: "a-hidden", visibility: "hide", supported_in_api: true, priority: 1 },
+      { slug: "off", visibility: "hide", supported_in_api: false, priority: 0 },
+    ]);
+
+    await expect(fetchChatGPTModels(fetchFn)).resolves.toEqual(["a-hidden", "b-hidden"]);
+  });
+
+  it("fetchChatGPTModelCatalog carries context_window through", async () => {
+    saveTokenSession();
+    const fetchFn = catalogFetch([
+      { slug: "gpt-6-luna", visibility: "list", supported_in_api: true, priority: 2, context_window: 272000 },
+    ]);
+
+    const catalog = await fetchChatGPTModelCatalog(fetchFn);
+    expect(catalog).toHaveLength(1);
+    expect(catalog[0].slug).toBe("gpt-6-luna");
+    expect(catalog[0].contextWindow).toBe(272000);
+  });
+
+  it("fetchChatGPTModels rejects on HTTP error so callers can fall back", async () => {
+    saveTokenSession();
+    const fetchFn = (async () => ({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: { message: "bad request" } }),
+    })) as any;
+
+    await expect(fetchChatGPTModels(fetchFn)).rejects.toThrow(/HTTP 400/);
   });
 });

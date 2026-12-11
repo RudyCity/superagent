@@ -7,7 +7,8 @@ import {
   closeHistoryDb,
   setAllTierModels
 } from "../config.js";
-import { CHATGPT_BASE_URL, loginWithChatGPT } from "../chatgptAuth.js";
+import { CHATGPT_BASE_URL, fetchChatGPTModels, loginWithChatGPT } from "../chatgptAuth.js";
+import { pickChatGPTTestModel } from "../loginWizardLogic.js";
 
 const TERMINAL_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -56,7 +57,8 @@ async function runChatGPTLoginCli(): Promise<never> {
       baseUrl: CHATGPT_BASE_URL,
     });
     switchActiveProvider("chatgpt");
-    try { setAllTierModels("single", "gpt-5-codex", "chatgpt"); } catch {}
+    const liveModels = await fetchChatGPTModels().catch(() => [] as string[]);
+    try { setAllTierModels("single", pickChatGPTTestModel(liveModels), "chatgpt"); } catch {}
     console.log("✅ ChatGPT login successful. Provider 'chatgpt' configured and activated.");
     try { closeHistoryDb(); } catch {}
     process.exit(0);

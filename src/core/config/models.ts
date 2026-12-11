@@ -13,7 +13,7 @@ import { getRootConfigDir, ensureProtocol } from "./paths.js";
 import { getConfig, type Config } from "./base.js";
 import { pluginProviderRegistry } from "./pluginProviders.js";
 import { getConfiguredProviders, getEffectiveMasterModel, isProviderSelfContained } from "./providers.js";
-import { CHATGPT_BASE_URL, createChatGPTFetch } from "../chatgptAuth.js";
+import { CHATGPT_BASE_URL, createChatGPTFetch, fetchChatGPTModelCatalog } from "../chatgptAuth.js";
 import { loadModelConfig, getActivePreset, TierModelConfig, getSettings } from "./jsonConfig.js";
 import { saveModelCachesToDb, getModelCachesFromDb } from "../storage/historyDb.js";
 import { createRetryingFetch, setProviderTransportLogSink } from "../net/retryingFetch.js";
@@ -138,6 +138,7 @@ function collectModelLimits(json: any, cache: Record<string, number>): void {
     if (!rawId) continue;
     const limit =
       m.context_length ||
+      m.context_window ||
       m.max_model_len ||
       m.max_position_embeddings ||
       m.inputTokenLimit ||
@@ -165,6 +166,20 @@ export async function fetchAndCacheModels(): Promise<void> {
     };
     const apiKey = provider.apiKey || "";
     const baseUrl = ensureProtocol(provider.baseUrl || "");
+
+    if (provider.type === "chatgpt") {
+      // Codex backend catalog (OAuth-authenticated): record context windows
+      // so picker limits match the account's live models.
+      try {
+        const catalog = await fetchChatGPTModelCatalog(providerFetch as any);
+        for (const m of catalog) {
+          if (m.contextWindow) cache[m.slug] = m.contextWindow;
+        }
+      } catch {
+        // Ignore fetch errors (not logged in, offline)
+      }
+      return;
+    }
 
     if (provider.type === "openrouter") {
       url = "https://openrouter.ai/api/v1/models";

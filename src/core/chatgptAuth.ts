@@ -354,6 +354,74 @@ export async function loginWithChatGPT(
 }
 
 // ---------------------------------------------------------------------------
+// Live model catalog (Codex backend GET /models)
+// ---------------------------------------------------------------------------
+
+/** Query value the Codex backend requires on GET /models (client version gate). */
+export const CHATGPT_MODELS_CLIENT_VERSION = "1.0.0";
+
+export interface ChatGPTModelInfo {
+  slug: string;
+  displayName?: string;
+  /** Codex visibility: "list" models are user-selectable, "hide" are internal. */
+  visibility?: string;
+  supportedInApi: boolean;
+  priority: number;
+  contextWindow?: number;
+}
+
+/**
+ * Fetch the account's model catalog from the Codex backend
+ * (`GET {CHATGPT_BASE_URL}/models?client_version=…`, OAuth-authenticated).
+ * The supported set is plan/account-specific — callers must not hardcode
+ * model slugs for ChatGPT accounts. Throws on HTTP/network failure so
+ * callers can fall back explicitly.
+ */
+export async function fetchChatGPTModelCatalog(
+  fetchFn: FetchFn = fetch,
+): Promise<ChatGPTModelInfo[]> {
+  const authedFetch = createChatGPTFetch(fetchFn);
+  const url = `${CHATGPT_BASE_URL}/models?client_version=${encodeURIComponent(CHATGPT_MODELS_CLIENT_VERSION)}`;
+  const res = await authedFetch(url, { method: "GET" });
+  if (!res.ok) {
+    throw new Error(`ChatGPT models endpoint returned HTTP ${res.status}.`);
+  }
+  const json = (await res.json()) as any;
+  const arr: any[] = Array.isArray(json?.models)
+    ? json.models
+    : Array.isArray(json?.data)
+      ? json.data
+      : [];
+  return arr
+    .map((m: any): ChatGPTModelInfo | null => {
+      const slug = typeof m?.slug === "string" ? m.slug : typeof m?.id === "string" ? m.id : null;
+      if (!slug) return null;
+      return {
+        slug,
+        displayName: typeof m?.display_name === "string" ? m.display_name : undefined,
+        visibility: typeof m?.visibility === "string" ? m.visibility : undefined,
+        supportedInApi: m?.supported_in_api !== false,
+        priority: typeof m?.priority === "number" ? m.priority : Number.MAX_SAFE_INTEGER,
+        contextWindow: typeof m?.context_window === "number" ? m.context_window : undefined,
+      };
+    })
+    .filter((m): m is ChatGPTModelInfo => m !== null)
+    .sort((a, b) => a.priority - b.priority);
+}
+
+/**
+ * User-selectable model slugs for this ChatGPT account, in picker order:
+ * API-supported models with visibility "list" first (by priority); when the
+ * account exposes none as listed, all API-supported models by priority.
+ */
+export async function fetchChatGPTModels(fetchFn: FetchFn = fetch): Promise<string[]> {
+  const catalog = await fetchChatGPTModelCatalog(fetchFn);
+  const listed = catalog.filter((m) => m.supportedInApi && m.visibility === "list");
+  const pool = listed.length > 0 ? listed : catalog.filter((m) => m.supportedInApi);
+  return pool.map((m) => m.slug);
+}
+
+// ---------------------------------------------------------------------------
 // Fetch wrapper for the AI SDK (injects a fresh token + account headers)
 // ---------------------------------------------------------------------------
 
@@ -366,6 +434,80 @@ export function createChatGPTFetch(fetchFn: FetchFn = fetch): FetchFn {
     if (session?.accountId) headers.set("ChatGPT-Account-Id", session.accountId);
     headers.set("originator", "superagent");
     headers.set("OpenAI-Beta", "responses=experimental");
-    return fetchFn(input, { ...(init || {}), headers });
+    // The Codex backend is streaming-only: it rejects Responses requests
+    // without store:false ("Store must be set to false") and stream:true
+    // ("Stream must be set to true"); the AI SDK leaves both unset unless
+    // the caller streams. Force both on JSON Responses bodies, and for
+    // non-streaming callers aggregate the SSE stream back into the final
+    // Responses JSON (the response.completed event carries the full object).
+    let body = init?.body;
+    let rewroteBody = false;
+    let callerWantsStream = false;
+    if (typeof body === "string" && body) {
+      try {
+        const parsed = JSON.parse(body);
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          ("input" in parsed || "model" in parsed)
+        ) {
+          callerWantsStream = parsed.stream === true;
+          parsed.store = false;
+          parsed.stream = true;
+          // Codex backend rejects sampling params the AI SDK sends by default.
+          delete parsed.temperature;
+          delete parsed.top_p;
+          // ...and enforces a minimum output-token budget.
+          if (typeof parsed.max_output_tokens === "number" && parsed.max_output_tokens < 16) {
+            parsed.max_output_tokens = 16;
+          }
+          body = JSON.stringify(parsed);
+          rewroteBody = true;
+        }
+      } catch {
+        // Non-JSON body: leave untouched.
+      }
+    }
+    const res = await fetchFn(input, { ...(init || {}), headers, body });
+    if (!rewroteBody || callerWantsStream || !res || !res.ok || typeof res.text !== "function") {
+      return res;
+    }
+    const sseText = await res.text();
+    let completed: any;
+    let deltaText = "";
+    for (const line of sseText.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) continue;
+      const data = trimmed.slice(5).trim();
+      if (!data || data === "[DONE]") continue;
+      try {
+        const event = JSON.parse(data);
+        if (event?.type === "response.completed" && event.response) {
+          completed = event.response;
+        } else if (event?.type === "response.output_text.delta" && typeof event.delta === "string") {
+          deltaText += event.delta;
+        }
+      } catch {
+        // ignore malformed SSE lines
+      }
+    }
+    if (completed) {
+      return new Response(JSON.stringify(completed), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        error: {
+          message: deltaText
+            ? `ChatGPT stream ended without a completed response (partial text: ${deltaText.slice(0, 200)})`
+            : "ChatGPT stream ended without a completed response.",
+          type: "server_error",
+        },
+      }),
+      { status: 502, headers: { "content-type": "application/json" } },
+    );
   }) as FetchFn;
 }

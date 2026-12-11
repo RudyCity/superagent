@@ -9,6 +9,7 @@ import * as inkModule from "ink";
 
 const mocks = vi.hoisted(() => ({
   loginWithChatGPT: vi.fn(),
+  fetchChatGPTModels: vi.fn(),
 }));
 
 vi.mock("../src/core/chatgptAuth.js", async (importOriginal) => {
@@ -16,6 +17,7 @@ vi.mock("../src/core/chatgptAuth.js", async (importOriginal) => {
   return {
     ...actual,
     loginWithChatGPT: mocks.loginWithChatGPT,
+    fetchChatGPTModels: mocks.fetchChatGPTModels,
   };
 });
 
@@ -89,6 +91,8 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
       accessToken: "oauth-token",
       expiresAt: Date.now() + 3600_000,
     });
+    mocks.fetchChatGPTModels.mockReset();
+    mocks.fetchChatGPTModels.mockResolvedValue(["gpt-6-luna", "gpt-5.6-luna"]);
 
     originalEnv = { ...process.env };
     tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "sa-chatgpt-wizard-"));
@@ -584,5 +588,38 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
     expect(logSpy.mock.calls.some((c) => String(c[0]).includes("ChatGPT login successful"))).toBe(true);
     expect(exitSpy).toHaveBeenCalledWith(0);
     expect(getProviders().some((p) => p.id === "chatgpt")).toBe(true);
+  });
+
+  it("CLI login sets the tier model from the live endpoint list, not a hardcoded slug", async () => {
+    const { handleLoginCliCommand } = await import("../src/core/commands/loginCliHandler.js");
+    const config = await import("../src/core/config.js");
+    const setAllSpy = vi.spyOn(config, "setAllTierModels").mockImplementation(() => {});
+    vi.spyOn(process, "exit").mockImplementation((() => {}) as any);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(process.stdout, "write").mockImplementation((() => true) as any);
+
+    await handleLoginCliCommand(["chatgpt"]);
+
+    expect(mocks.fetchChatGPTModels).toHaveBeenCalled();
+    expect(setAllSpy).toHaveBeenCalledWith("single", "gpt-6-luna", "chatgpt");
+  });
+
+  it("fetchModelsForProvider returns the live ChatGPT endpoint list", async () => {
+    const { fetchModelsForProvider } = await import("../src/core/loginWizardLogic.js");
+    await expect(fetchModelsForProvider("chatgpt", "", "")).resolves.toEqual(["gpt-6-luna", "gpt-5.6-luna"]);
+  });
+
+  it("fetchModelsForProvider falls back to the static list when the ChatGPT endpoint fails", async () => {
+    mocks.fetchChatGPTModels.mockRejectedValue(new Error("HTTP 401"));
+    const { fetchModelsForProvider, getFallbackModels } = await import("../src/core/loginWizardLogic.js");
+    await expect(fetchModelsForProvider("chatgpt", "", "")).resolves.toEqual(getFallbackModels("chatgpt"));
+    expect(getFallbackModels("chatgpt")).not.toContain("gpt-5-codex");
+  });
+
+  it("pickChatGPTTestModel prefers the first live model and falls back to the static test model", async () => {
+    const { pickChatGPTTestModel, resolveTestModel } = await import("../src/core/loginWizardLogic.js");
+    expect(pickChatGPTTestModel(["gpt-6-luna", "gpt-5.6-luna"], "")).toBe("gpt-6-luna");
+    expect(pickChatGPTTestModel([], "")).toBe(resolveTestModel("chatgpt", ""));
+    expect(resolveTestModel("chatgpt", "")).not.toBe("gpt-5-codex");
   });
 });
