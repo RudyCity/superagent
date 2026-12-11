@@ -9,7 +9,8 @@ import { Message, contentToString } from "../../conversation.js";
 import { getSettings } from "../../config.js";
 import { SummarizationStrategy } from "./SummarizationStrategy.js";
 import { getRMemoryClient, getRMemoryProjectId, getRMemorySessionKey, isRmemoryActiveSync } from "../../rmemoryUtil.js";
-import { assessMemoryFreshness, detectScopedMemoryConflicts, redactMemorySecrets } from "../../memoryLifecycle.js";
+import { redactMemorySecrets } from "../../memoryLifecycle.js";
+import { recallService } from "../../recallService.js";
 import { ContextContinuityStore, formatCheckpointMemory, activeUserRequest } from "../ContextContinuity.js";
 import { calculateRecallBudget } from "../../memoryBudget.js";
 import { TokenTracker } from "../TokenTracker.js";
@@ -117,38 +118,28 @@ export class RMemoryStrategy implements CompactionStrategy {
         recordMemoryCacheHit();
       } else {
         [searchResult, persona, scenarios] = await Promise.allSettled([
-          client.searchAtomic({ query, limit: Math.min(10, Math.ceil((options.tokenBudget || 8000) / 2000)), projectId }),
+          recallService.fetchAtomic(client, query, { projectId, limit: Math.min(10, Math.ceil((options.tokenBudget || 8000) / 2000)) }),
           client.readCore(),
           client.listScenarios({}),
         ]);
         this.recallCache = { key: recallKey, ts: nowTs, value: { searchResult, persona, scenarios } };
       }
 
-      const retrievedItems = searchResult.status === "fulfilled" ? (searchResult.value?.items ?? []) : [];
-      const scopedItems = retrievedItems.filter((item: any) => {
-        const metadata = item.metadata || {};
-        const content = String(item.content || "");
-        if (metadata.scope === "global" || (!metadata.scope && content.startsWith("[global]"))) return true;
-        if (metadata.scope === "project" && metadata.projectId === projectId) return true;
-        return !metadata.scope && content.startsWith(`[project:${projectId}]`);
-      });
-      const candidateConflicts = detectScopedMemoryConflicts(scopedItems
-        .filter((item: any) => item.metadata?.type !== "message" && !item.metadata?.session)
-        .map((item: any) => ({ id: String(item.id || ""), content: String(item.content || ""), scope: item.metadata?.scope, metadata: item.metadata || {} })));
-      const conflictingMemoryIds = new Set(candidateConflicts.flatMap(conflict => conflict.memoryIds));
-      const l1Items = scopedItems.filter((item: any) => {
-        const metadata = item.metadata || {};
-        // Conversation episodes follow session recency, not atomic-memory TTLs.
-        if (metadata.type === "message" || metadata.session) return true;
-        if (conflictingMemoryIds.has(String(item.id || ""))) return false;
-        return assessMemoryFreshness({ id: String(item.id || ""), content: String(item.content || ""), metadata }).shouldInject;
-      });
-      const excludedMemoryCount = scopedItems.length - l1Items.length;
+      const retrievedItems = searchResult.status === "fulfilled" ? (searchResult.value ?? []) : [];
+      // Single recall governance (Phase D-4): RecallService delegates to the
+      // canonical memoryLifecycle filter — the same scope/conflict/freshness
+      // rules bootstrap recall uses, replacing the hand-copied subset that
+      // lived here. (Conversation episodes still bypass freshness inside
+      // the canonical filter, by design.)
+      const governance = recallService.applyGovernance(retrievedItems, { projectId, scope: "all" });
+      const scopedCount = governance.scopedCount;
+      const l1Items = governance.items;
+      const excludedMemoryCount = governance.withheldCount;
       const recallDurationMs = Math.max(0, Date.now() - recallStartedAt);
       const estimatedRecallCharacters = l1Items.reduce((total: number, item: any) => total + Math.min(800, String(item.content || "").length), 0);
       const memoryRecallStatus = searchResult.status === "rejected" ? "unavailable"
-        : scopedItems.length === 0 ? "empty"
-        : candidateConflicts.length > 0 ? "conflict"
+        : scopedCount === 0 ? "empty"
+        : governance.conflictPairCount > 0 ? "conflict"
         : excludedMemoryCount > 0 ? "partial" : "ok";
       const personaContent = persona.status === "fulfilled" && persona.value ? persona.value.content : null;
       const sceneEntries = scenarios.status === "fulfilled" && scenarios.value ? (scenarios.value.entries ?? []) : [];
@@ -184,7 +175,7 @@ export class RMemoryStrategy implements CompactionStrategy {
         formattedMemories.push("\n<relevant-memories>");
         for (const item of l1Items) {
           const meta = item.metadata && typeof item.metadata === "object" ? item.metadata as Record<string, any> : {};
-          let memoryType = String(item.type || "memory");
+          let memoryType = String((item as any).type || "memory");
           if (meta.session) {
             memoryType = meta.session === sessionKey
               ? `current session ${meta.role || "message"}`
@@ -210,7 +201,7 @@ export class RMemoryStrategy implements CompactionStrategy {
       if (searchResult.status === "rejected") {
         formattedMemories.push("## Memory recall status");
         formattedMemories.push("- Long-term memory search was unavailable for this compaction. Treat missing memories as unknown, not as proof that no prior memory exists.");
-      } else if (scopedItems.length === 0) {
+      } else if (scopedCount === 0) {
         formattedMemories.push("## Memory recall status");
         formattedMemories.push("- Long-term memory search completed successfully and returned no records eligible for this project/global scope.");
       } else if (excludedMemoryCount > 0) {
@@ -291,12 +282,12 @@ Do NOT automatically resume or reference these past sessions, previous code modi
           usedLLM: false,
           memoryRecallStatus,
           memoryRecallRetrievedRecordCount: retrievedItems.length,
-          memoryRecallCrossScopeRejectedCount: retrievedItems.length - scopedItems.length,
-          memoryRecallScopedRecordCount: scopedItems.length,
+          memoryRecallCrossScopeRejectedCount: governance.crossScopeRejectedCount,
+          memoryRecallScopedRecordCount: scopedCount,
           memoryRecallInjectedCount: l1Items.length,
           memoryRecallWithheldCount: excludedMemoryCount,
-          memoryRecallConflictPairCount: candidateConflicts.length,
-          memoryRecallConflictingRecordCount: conflictingMemoryIds.size,
+          memoryRecallConflictPairCount: governance.conflictPairCount,
+          memoryRecallConflictingRecordCount: governance.conflictingRecordCount,
           memoryRecallEstimatedCharacters: estimatedRecallCharacters,
           memoryRecallEstimatedTokens: Math.ceil(estimatedRecallCharacters / 4),
           memoryRecallDurationMs: recallDurationMs,

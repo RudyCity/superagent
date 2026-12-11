@@ -127,12 +127,23 @@ T-Line verified read-only afterwards: backend is an HTTP proxy to Core :7888
   Tests rewritten to DB-backed contracts (dagAndMemoryCompaction, workspaceMemory, memoryRoutes,
   pinnedKnowledge) + new `memoryRepoCharacterization` (migration/rename/idempotency). Build exit 0;
   targeted 87/87; broad 701/708 with same 7 pre-existing HEAD failures.
-- **Phase D-4**: recall pipeline unification (`HistoryCompactor` prepopulate vs `RMemoryStrategy`).
+- **Phase D-4**: ✅ DONE (v1.29.35). `src/core/recallService.ts`: one RecallService over the
+  canonical `filterEligibleMemoryRecords` governance. Bootstrap (`HistoryCompactor.
+  prepopulateRmemoryContext`) now calls `recallAtomic` (fetch+govern); compaction
+  (`RMemoryStrategy`) calls `fetchAtomic` (raw, preserving its 60s settled-result cache) +
+  `applyGovernance` per execute — the hand-copied scope/conflict/freshness subset in the
+  strategy is deleted. Counts/status metadata map 1:1 from the canonical result
+  (scoped/withheld/cross-scope/conflict/conflicting). New `tests/recallService.test.ts` pins
+  governance parity vs the canonical filter + fetch+govern composition. Targeted 25/25;
+  broad 703/710 with same 7 pre-existing HEAD failures. Build exit 0.
 - Merge policy: branch merges to main only when main tree is clean of other agents' work;
   no hot-switch of Core/T-Line owners; roll back by discarding branch (DB schema changes are additive:
   one trigger + backfill only, backward compatible).
 
 ## Status
 
-**SHIP (slices 1–5 + Phase D-1 on branch)** — overall rewrite **PARTIAL**: structural core done and proven,
-barrel deleted; SearchService unified; MemoryRepo unified; Phase D-4 remains with named expiry. Next session starts at Phase D-4 from this file.
+**SHIP (slices 1–5 + Phase D-1–D-4 on branch)** — all planned rewrite phases executed and proven:
+barrel deleted, SearchService unified, MemoryRepo unified, RecallService unified. Remaining
+operational step: merge `rewrite/history-memory-shared` to main when the main tree is clean of
+other agents' work (no hot-switch of Core/T-Line owners), then smoke-test incl. T-Line panel
+history/memory endpoints. Optional future work: delegate index storage fold, U1/U2 field evidence.
