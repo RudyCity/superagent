@@ -31,19 +31,19 @@ Auto-generated from `.agents/skills` — **do not edit by hand**. Regenerate wit
 
 | Metric | Value |
 |:---|:---|
-| Skills | 44 |
+| Skills | 43 |
 | Categories | 2 |
-| Files inside skill folders | 282 |
+| Files inside skill folders | 281 |
 | Automation scripts | 28 |
 | Skill content size | 2.30 MB |
 | Missing frontmatter `description` | 0 |
-| Missing frontmatter `when_to_use` | 29 |
+| Missing frontmatter `when_to_use` | 28 |
 
 ## Category Index
 
 | Category | Skills |
 |:---|:---|
-| General | 43 |
+| General | 42 |
 | MCP & Tooling | 1 |
 
 ## General
@@ -74,7 +74,6 @@ Auto-generated from `.agents/skills` — **do not edit by hand**. Regenerate wit
 | `nodejs-backend-patterns` | Build production-ready Node.js backend services with Express/Fastify, implementing middleware patterns, error handling, authentication, database integration, and API design best practices. Use when creating Node.js serv… | — | — | 3 |
 | `non-linear-debugging` | Triggered when the agent needs to debug complex errors, analyze obscure runtime failures, find subtle bugs, or trace system anomalies using non-linear, multidimensional hypothesis graphs, backward-forward triangulation,… | when encountering complex bugs, obscure runtime errors, race conditions, async failures, multi-service anomalies, or when traditional linear debugging stalls | 2.0.0 | 4 |
 | `plugin-authoring` | Create, configure, and develop plugins under plugins/ — custom tools, slash commands, event hooks, prompt slots, and packaged skills | when creating, debugging, testing, or updating custom tools, slash commands, or event-driven lifecycles in Superagent | 2.0.0 | 1 |
-| `pragmatic-minimalism` | Enforces lean coding, minimizes codebase footprint, and reviews/audits for over-engineering or complexity. Triggered by topics: - Core Mindset: "pragmatic minimalism", "lean coding", "simplify code", "zero code", "minim… | — | — | 1 |
 | `prompt-engineering-patterns` | This skill should be used when the user asks to "optimize a prompt", "improve prompt performance", "design a prompt template", "write better prompts", "debug prompt issues", "use chain-of-thought", "structured prompting… | — | — | 10 |
 | `r-ui` | Universal UI/UX Design System, Multi-Theme, Modular Color Accent, 9-Pillar Complete Dashboard Kit Architecture (45+ Production Components), Spatial Harmony & Layout Precision Doctrine, Color Science & Palette Architectu… | Use whenever designing, building, auditing, refactoring, or reviewing user interfaces (UI), user experiences (UX), dashboard kits, admin consoles, SaaS platfor… | 3.5.0 | 23 |
 | `resolving-merge-conflicts` | Use when you need to resolve an in-progress git merge/rebase conflict. | — | — | 1 |

@@ -8,7 +8,7 @@ description: >-
 
 # Single-Agent Cognitive Scale-Up (Non-Human Cognition & 100-Problem Throughput)
 
-Enables a single agent to scale reasoning density equivalent to 100 parallel thinkers using non-human, symbolic representation techniques and ultra-dense batching protocols to solve up to 100 problems in a single reasoning pass while strictly adhering to `pragmatic-minimalism`.
+Enables a single agent to scale reasoning density equivalent to 100 parallel thinkers using non-human, symbolic representation techniques and ultra-dense batching protocols to solve up to 100 problems in a single reasoning pass.
 
 ## When to Use This Skill
 
@@ -96,7 +96,7 @@ Generate multiple candidate batch solutions, cross them to form hybrid approache
 ### 8. Constraint-Satisfaction Propagation (CSP)
 Identify all hard boundaries and invariants first. Eliminate impossible combinations and propagate valid options to automatically isolate the optimal single-pass fix.
 
-### 9. Entropy Minimization & Pragmatic Minimalism
+### 9. Entropy Minimization & Lean Execution
 Analyze structural entropy. Select the solution that reduces code lines, nesting levels, or runtime overhead while preserving 100% of required functionality. Code is liability—minimize additions, eliminate dead code, and reuse standard runtime APIs.
 
 ---
