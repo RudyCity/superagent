@@ -251,22 +251,28 @@ else:
     fail("README version tokens unchecked: frontmatter version missing")
 
 # --- Trap catalog count consistency ------------------------------------------
-trap_text = read(ROOT / "references" / "rationalization-defense-and-failure-modes.md")
+tpath = ROOT / "references" / "rationalization-defense-and-failure-modes.md"
+trap_text = read(tpath)
+t_ok = tpath not in _failed_reads
 trap_nums = [int(x) for x in re.findall(r"^### Trap (\d+):", trap_text, re.MULTILINE)]
-if trap_nums and trap_nums == list(range(1, len(trap_nums) + 1)):
+if not t_ok:
+    pass
+elif trap_nums and trap_nums == list(range(1, len(trap_nums) + 1)):
     ok(f"trap headings exactly 1..{len(trap_nums)} contiguous/unique")
 else:
     fail(f"trap heading numbers {trap_nums} are not exactly 1..{len(trap_nums)} contiguous/unique")
 trap_n = len(trap_nums)
 rm = re.search(r"(\d+) common AI rationalization traps", readme_text)
-if rm and int(rm.group(1)) == trap_n:
+if not t_ok:
+    pass
+elif rm and int(rm.group(1)) == trap_n:
     ok(f"README trap count matches headings ({trap_n})")
 else:
     fail(f"README trap count claim {rm.group(1) if rm else None!r} != trap headings {trap_n}")
 map_refs = [int(x) for x in re.findall(r"Trap (\d+)", vtext[s:e])] if s != -1 and e > s else []
 if trap_n in map_refs:
     ok(f"coverage map references Trap {trap_n}")
-elif v_ok:
+elif v_ok and t_ok:
     fail(f"coverage map does not reference Trap {trap_n} (refs={map_refs})")
 
 # --- Changelog current-version heading ---------------------------------------

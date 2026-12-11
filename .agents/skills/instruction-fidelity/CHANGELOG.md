@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.96] - 2026-12-11
+
+### Fixed
+
+- Validator no longer cascades trap-section failures when the rationalization reference is missing/unreadable; the single read failure stands.
+
 ## [2.5.95] - 2026-12-11
 
 ### Fixed
