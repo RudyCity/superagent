@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 2.4.0
+version: 2.5.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -263,6 +263,7 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [evals/fixture-httpstore/](evals/fixture-httpstore/) · [evals/iteration-10-results.md](evals/iteration-10-results.md) | Network-IO contention reproduction | HTTP KV server fixture (15/72 → 72/72) + iteration-10 grading; playbook §6 concurrency evidence rule (≥5 runs, report minimum) |
 | [evals/fixture-multinode/](evals/fixture-multinode/) · [evals/iteration-11-results.md](evals/iteration-11-results.md) | Multi-node surrogate reproduction | Two-server divergent-DB fixture (both-visible 0/72 → 72/72 ×5) + iteration-11 grading (MiMo leg cancelled by user; Muse Ember baseline converged 6/8) |
 | [evals/fixture-partition/](evals/fixture-partition/) · [evals/iteration-13-results.md](evals/iteration-13-results.md) | Partitioned replication reproduction | Two-node partition/heal fixture (both-visible 0/60 → 60/60 converged) + iteration-13 grading (Ember with-skill delegated 7/8 vs Ember baseline converged) |
+| [evals/fixture-skew/](evals/fixture-skew/) · [evals/iteration-14-results.md](evals/iteration-14-results.md) | Partition + clock-skew + dropped-heal reproduction | Skew-invariance fixture (winner identical at ±60s; grader-verified both conditions) + iteration-14 grading |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
 reference only when its phase arrives. Do not load both references up front
@@ -357,6 +358,10 @@ partition, gossip heal with deterministic LWW convergence:
 both-visible 0/60 → 60/60; Ember baseline converged again, 0/8 artifact
 vocabulary vs with-skill 7/8; `evals/iteration-13-results.md`). Remaining limits:
 true multi-machine partitions/clock skew (fixture is a same-host surrogate,
-labeled), multi-day wall-clock duration, production dependency graphs. Re-run
+labeled), multi-day wall-clock duration, production dependency graphs.
+Iteration 14 hardened the surrogate: partition + injected clock skew
+(±60s) + dropped first heal message — contended-key winner verified
+identical across skew signs on both conditions (logical-merge designs;
+`evals/iteration-14-results.md`). Re-run
 `evals/evals.json` assertions after any change to §2/§4/§5 before claiming
 this section holds.
