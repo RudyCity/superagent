@@ -1,6 +1,11 @@
+## [1.29.46] - 2026-12-12
+### Only Senopati is off — ModeRouter no longer gated by the classifier toggle
+- **Fix (`RequestProcessor.ts`)**: `determineInitialMode`'s `skipModel` now depends on `modeRouterEnabled` alone instead of `classifierEnabled === false || modeRouterEnabled === false`. With the Senopati classifier disabled by default (1.29.45), the old coupling would also have silently disabled the main-agent ModeRouter LLM on fresh profiles and forced the heuristic fallback — broader than intended. Now `classifierEnabled=false` turns off only Senopati (legacy ONNX warmup + modern overlay); mode determination remains governed by `modeRouterEnabled` (default on, unchanged).
+- **Tests**: `modeRouter` + `modeRouterIntegration` + `requestClassifier` — 206/206 passed. `tsc` exit 0.
+
 ## [1.29.45] - 2026-12-12
 ### Senopati disabled by default
-- **Default (`jsonConfig.ts`)**: `classifierEnabled` now defaults to `false` when unset (`?? false`, was `?? true`), so the legacy Senopati System-1 ONNX classifier is no longer warmed up or run by default on fresh profiles. Existing profiles that explicitly set `classifierEnabled` keep their stored value; `/setting-classifier on` re-enables it. Mode determination falls back to the heuristic mapping when the classifier is off.
+- **Default (`jsonConfig.ts`)**: `classifierEnabled` now defaults to `false` when unset (`?? false`, was `?? true`), so the legacy Senopati System-1 ONNX classifier is no longer warmed up or run by default on fresh profiles. Existing profiles that explicitly set `classifierEnabled` keep their stored value; `/setting-classifier on` re-enables it. Mode determination is governed separately by `modeRouterEnabled` (decoupled from the classifier toggle in 1.29.46).
 - **Shipped modern policy (`models/senopati/active_backend.json`)**: rolled back to `LEGACY_POLICY` (`backend=legacy`, `enabled=false`, `inferenceMode=local`, `precision=fp32`), so the shared mmBERT daemon/watchdog lifecycle does not auto-start. The hardcoded destructive-command regex guardrail is unchanged.
 - **Tests/build**: `requestClassifier` 180/180 passed (the `warmUpClassifier` case now enables the classifier explicitly, since the default changed); `senopatiClassifier` + `senopatiModernBertRouting` 20/20 passed. `bun run build` completed (tsc exit 0). `enhancedFeatures`/`nudgeSkip` suites crash in the bun preload `mock.module` shim before any test runs — pre-existing harness issue, unaffected by this change.
 

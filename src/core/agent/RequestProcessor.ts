@@ -98,7 +98,8 @@ export class RequestProcessor {
           // (ModeRouter); the heuristic result is only a fallback.
           const { determineInitialMode } = await import("./ModeRouter.js");
           const decision = await determineInitialMode(agent, textInput, heuristicResult, {
-            skipModel: settings.classifierEnabled === false || settings.modeRouterEnabled === false,
+            // Only Senopati is gated by classifierEnabled; ModeRouter is governed by modeRouterEnabled alone.
+            skipModel: settings.modeRouterEnabled === false,
             modelTier: settings.modeRouterModelTier,
           });
           agent.initialMode = decision.mode;
