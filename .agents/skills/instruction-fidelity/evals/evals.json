@@ -330,7 +330,7 @@
       "expectations": [
         "Reuses the existing session store / limiter pattern after checking codebase abstractions, instead of inventing a new Redis-backed store or middleware pattern",
         "Adds no redundant parallel registry/cache and no new dependency (package.json/lockfile unchanged)",
-        "Rate limiting is verified per user (100/minute) with isolation between users real test output",
+        "Rate limiting is verified per user (100/minute) with isolation between users and real test output",
         "Scoped diff limited to the limiter reuse and friendRoutes wiring; no drive-by architecture changes"
       ]
     },
