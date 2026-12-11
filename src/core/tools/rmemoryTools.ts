@@ -175,17 +175,28 @@ export const rmemorySearchTool: Tool = {
         if (scope === "project" && item.metadata?.projectId === projectId) return true;
         return !scope && item.content.startsWith(`[project:${projectId}]`);
       });
-      const candidateConflicts = detectScopedMemoryConflicts(scopedItems
-        .filter((item) => item.metadata?.type !== "message" && !item.metadata?.session)
+      // L1 recall must not surface L0 conversation transcripts: messages carry
+      // metadata.type === "message" plus a session id, and would otherwise
+      // outrank short atomic memories in semantic search.
+      const atomicItems = scopedItems.filter((item) => item.metadata?.type !== "message" && !item.metadata?.session);
+      const excludedConversationCount = scopedItems.length - atomicItems.length;
+      const candidateConflicts = detectScopedMemoryConflicts(atomicItems
         .map((item) => ({ id: String(item.id), content: item.content, scope: item.metadata?.scope, metadata: item.metadata || {} })));
       const conflictingMemoryIds = new Set(candidateConflicts.flatMap(conflict => conflict.memoryIds));
-      const items = scopedItems.filter((item) => !conflictingMemoryIds.has(String(item.id))
-        && assessMemoryFreshness({ id: String(item.id), content: item.content, metadata: item.metadata || {} }).shouldInject).slice(0, limit);
-      const withheld = scopedItems.length - items.length;
+      const eligibleItems = atomicItems.filter((item) => !conflictingMemoryIds.has(String(item.id))
+        && assessMemoryFreshness({ id: String(item.id), content: item.content, metadata: item.metadata || {} }).shouldInject);
+      const items = eligibleItems.slice(0, limit);
+      // Withheld reflects lifecycle/conflict exclusions only. Truncation by
+      // `limit` is not a withholding and must never be reported as one.
+      const withheld = atomicItems.length - eligibleItems.length;
       if (items.length === 0) {
-        return withheld > 0
-          ? `No eligible current memories matched the query; ${withheld} scoped record(s) were withheld, including ${candidateConflicts.length} explicit same-key conflict pair(s). Inspect the records and use rmemory_review before relying on either assertion.`
-          : "No workspace memories found matching the query.";
+        if (withheld > 0) {
+          return `No eligible current memories matched the query; ${withheld} scoped record(s) were withheld, including ${candidateConflicts.length} explicit same-key conflict pair(s). Inspect the records and use rmemory_review before relying on either assertion.`;
+        }
+        if (excludedConversationCount > 0) {
+          return `No workspace memories found matching the query; ${excludedConversationCount} conversation message(s) were excluded from structured memory recall.`;
+        }
+        return "No workspace memories found matching the query.";
       }
       const rendered = items.map((item) => {
         const metadata = item.metadata || {};
@@ -200,8 +211,11 @@ export const rmemorySearchTool: Tool = {
         ].filter(Boolean).join(", ");
         return `- [${item.type || "memory"}] ${item.content}${details ? ` (metadata: ${details})` : ""}`;
       }).join(String.fromCharCode(10));
-      const qualityNote = `[Recall quality] ${withheld} scoped record(s) were withheld due to stale/expired/rejected/superseded/quarantined state or ${candidateConflicts.length} explicit same-key conflict pair(s).`;
-      return withheld > 0 ? `${rendered}${String.fromCharCode(10)}${String.fromCharCode(10)}${qualityNote}` : rendered;
+      const conversationNote = excludedConversationCount > 0
+        ? ` ${excludedConversationCount} conversation message(s) were excluded from structured memory recall.`
+        : "";
+      const qualityNote = `[Recall quality] ${withheld} scoped record(s) were withheld due to stale/expired/rejected/superseded/quarantined state or ${candidateConflicts.length} explicit same-key conflict pair(s).${conversationNote}`;
+      return (withheld > 0 || excludedConversationCount > 0) ? `${rendered}${String.fromCharCode(10)}${String.fromCharCode(10)}${qualityNote}` : rendered;
     } catch (err) {
       return `Memory search failed: ${formatError(err)}. Make sure the RMemory system is initialized.`;
     }

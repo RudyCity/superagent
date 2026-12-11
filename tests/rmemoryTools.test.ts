@@ -318,6 +318,31 @@ describe("RMemory Tools", () => {
       expect(result).toContain("1 explicit same-key conflict pair");
     });
 
+    it("excludes L0 conversation messages from structured memory recall", async () => {
+      const projectId = rmemoryUtilModule.getRMemoryProjectId(".");
+      mockSearchAtomic.mockResolvedValue({ items: [
+        { id: "conv-1", content: "assistant transcript chunk", type: "message", metadata: { scope: "project", projectId, session: "sess_other", role: "assistant" } },
+        { id: "atomic-1", content: `[project:${projectId}] Marker ZQ-SELFTEST-7731`, type: "context", metadata: { scope: "project", projectId, validationStatus: "unverified" } },
+      ] });
+      const result = await rmemorySearchTool.execute({ query: "ZQ-SELFTEST-7731" }, ".");
+      expect(result).toContain("Marker ZQ-SELFTEST-7731");
+      expect(result).not.toContain("assistant transcript chunk");
+      expect(result).toContain("1 conversation message(s) were excluded");
+    });
+
+    it("does not report limit truncation as withheld records", async () => {
+      const projectId = rmemoryUtilModule.getRMemoryProjectId(".");
+      const manyItems = Array.from({ length: 12 }, (_, i) => ({
+        id: `m-${i}`,
+        content: `[project:${projectId}] fact ${i}`,
+        type: "context",
+        metadata: { scope: "project", projectId, validationStatus: "unverified" },
+      }));
+      mockSearchAtomic.mockResolvedValue({ items: manyItems });
+      const result = await rmemorySearchTool.execute({ query: "fact" }, ".");
+      expect(result).not.toContain("were withheld");
+    });
+
     it("should return fallback message if no memories found", async () => {
       mockSearchAtomic.mockResolvedValue({ items: [] });
       const result = await rmemorySearchTool.execute({ query: "preferences" }, ".");
