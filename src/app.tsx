@@ -52,6 +52,7 @@ import { logCli, logInput, logDispatch, logHang } from "./core/utils/unifiedLogg
 import { StatusBar } from "./components/status-bar.js";
 import { WizardPanels } from "./components/wizard-panels.js";
 import { MessageSubmitDialog, type MessageSubmitChoice } from "./components/message-submit-dialog.js";
+import { QueuedMessagesPreview } from "./components/queued-messages-preview.js";
 import { TunnelMenuDialog, type TunnelMenuChoice } from "./components/tunnel-menu-dialog.js";
 import { ChatArea, computeWrappedLines } from "./components/chat-area.js";
 import { WizardHeaderRowsContext } from "./components/wizard-dialog.js";
@@ -3664,6 +3665,18 @@ export function App({
                 activeToolName={activeToolName || undefined}
                 startedAt={runStartedAt}
                 onChoose={handleMessageSubmitChoice}
+              />
+            )}
+
+            {/* QueuedMessagesPreview — persistent preview of messages waiting
+                in the agent queue (Queue/Insert choices) above the input.
+                Hidden while the submit dialog is open: the dialog itself
+                previews the about-to-be-queued message. */}
+            {!pendingSubmitMessage && (
+              <QueuedMessagesPreview
+                queued={
+                  ((agentRef.current as any)?.pendingMessagesQueue as unknown[] | undefined) ?? []
+                }
               />
             )}
 
