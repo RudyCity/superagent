@@ -108,6 +108,8 @@ flowchart TD
     E --> F{"Any Forbidden or Unrelated Files Modified?"}
     F -- Yes --> G["Revert Out-of-Scope Files / Flag Deviation"]
     F -- No --> H["Step 3: Independent Sanity Verification"]
+    G --> B
+    D --> A
     H --> I["Accept & Proceed"]
 ```
 

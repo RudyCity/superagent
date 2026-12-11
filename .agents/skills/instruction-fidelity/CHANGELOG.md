@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.59] - 2026-12-11
+
+### Fixed
+
+- Delegation §4 receipt flowchart: added loop-back edges from Reject (re-execute → report again) and Revert (re-audit from Step 1) instead of leaving them as dead ends.
+
 ## [2.5.58] - 2026-12-11
 
 ### Fixed
