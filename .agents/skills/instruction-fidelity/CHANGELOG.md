@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.56] - 2026-12-11
+
+### Fixed
+
+- Verification §3.3 file-list sentence aligned with Phase 5 item 4: created, modified, and deleted files (not only modified).
+
 ## [2.5.55] - 2026-12-11
 
 ### Fixed

@@ -188,7 +188,7 @@ When presenting verification evidence in the final response:
    > *"Unit tests passed (14/14). Note: Live cloud deployment smoke test was omitted as cloud credentials are not configured in this offline sandbox."*
 
 3. **Verify File Diffs**:
-   Always list the exact modified files and summary of changes:
+   Always list the exact created, modified, and deleted files and a summary of each change:
    ```markdown
    **Files Changed:**
    - [`src/core/context.ts`](file:///d:/path/to/src/core/context.ts): Added retry logic to `fetchContext` (Lines 45-62).
