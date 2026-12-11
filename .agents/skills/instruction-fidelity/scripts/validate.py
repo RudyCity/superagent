@@ -15,8 +15,8 @@ Hard failures (exit 1):
   no unclassified coverage rows, and the coverage section must exist
   before the Evidence section
 - README version tokens (vX.Y.Z), if any, match the frontmatter version
-- Tier 1 section of the verification-protocols reference references
-  scripts/validate.py (validator self-guard)
+- Tier 1 section of the verification-protocols reference exists before
+  Tier 2 and references scripts/validate.py (validator self-guard)
 - Trap headings in the rationalization reference are exactly 1..N
   contiguous/unique, their count matches the README claim, and the
   coverage map references the last trap

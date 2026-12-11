@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.71] - 2026-12-11
+
+### Fixed
+
+- Validator docstring Tier 1 bullet now names the Tier 1 section-existence/order hard failure the checker enforces.
+
 ## [2.5.70] - 2026-12-11
 
 ### Fixed
