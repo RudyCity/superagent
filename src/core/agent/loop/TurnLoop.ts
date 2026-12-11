@@ -1,8 +1,7 @@
-import { getSettings } from "../../config.js";
+﻿import { getSettings } from "../../config.js";
 import { contentToString } from "../../conversation.js";
 import type { CoreMessage } from "ai";
 import { ContextBuilder } from "../ContextBuilder.js";
-import { ToolExecutor } from "../ToolExecutor.js";
 import { captureGitSnapshot, getGitDiffSummary } from "../GitUtils.js";
 import { isGoalCompleteResponse, isGoalPartialResponse } from "../GoalCompletion.js";
 import type { Agent } from "../../agent.js";
@@ -21,7 +20,7 @@ import {
 import { ProgressLedger } from "./ProgressLedger.js";
 import { appendChatEvent } from "../../utils/chatRuntimeLedger.js";
 import { runGeneration } from "./Generation.js";
-import { isDuplicateNarration } from "./narrationDedup.js";
+import { executeToolPhase, renewTeamWorkerLease } from "./ToolPhase.js";
 import {
   shouldInjectParallelNudge,
   shouldInjectCircuitBreakerNudge,
@@ -40,10 +39,25 @@ export interface TurnLoopRunResult {
   goalStatus: "complete" | "incomplete" | "aborted" | "error" | "maxed";
 }
 
+interface NarrationEntry {
+  text: string;
+  hasToolCalls: boolean;
+}
+
 interface TurnState {
   ledger: ProgressLedger;
   truncatedRetries: number;
   textOnlyNudges: number;
+  /**
+   * Incremental cache of assistant narration texts for this turn. Seeded
+   * from the conversation on first use and extended by appending only the
+   * messages added since the last sync, so per-step duplicate/repetition
+   * checks stay O(new messages) instead of rescanning the whole transcript.
+   * `narrationConvLen` is the conversation length the cache is synced to;
+   * a shrink (compaction/eviction) forces a reseed.
+   */
+  narrationCache: NarrationEntry[];
+  narrationConvLen: number;
 }
 
 const turnStates = new WeakMap<object, TurnState>();
@@ -55,6 +69,8 @@ function stateFor(agent: Agent): TurnState {
       ledger: new ProgressLedger(),
       truncatedRetries: 0,
       textOnlyNudges: agent.textOnlyContinuationNudges ?? 0,
+      narrationCache: [],
+      narrationConvLen: -1,
     };
     turnStates.set(agent, state);
   }
@@ -74,9 +90,45 @@ function syncTextOnlyNudges(agent: Agent, state: TurnState): void {
 export function resetTurnState(agent: Agent): void {
   const state = stateFor(agent);
   state.ledger.reset();
+  const settings = getSettings() as any;
+  state.ledger.setThresholds({
+    stagnationHintAt: settings.loopStagnationHintAt,
+    stagnationStopAt: settings.loopStagnationStopAt,
+    resultClassLimit: settings.loopResultClassLimit,
+  });
   state.truncatedRetries = 0;
   state.textOnlyNudges = 0;
+  state.narrationCache = [];
+  state.narrationConvLen = -1;
   agent.textOnlyContinuationNudges = 0;
+}
+
+/**
+ * Assistant narration entries synced with the conversation (see TurnState).
+ * Returns the live cache array — callers must not mutate it.
+ */
+function assistantNarrationEntries(agent: Agent, state: TurnState): NarrationEntry[] {
+  const msgs = agent.conversation.getMessages() || [];
+  if (state.narrationConvLen === msgs.length) return state.narrationCache;
+  const collect = (from: number) => {
+    for (let idx = from; idx < msgs.length; idx++) {
+      const m: any = msgs[idx];
+      if (m.role === "assistant") {
+        state.narrationCache.push({
+          text: contentToString(m.content),
+          hasToolCalls: Array.isArray(m.toolCalls) && m.toolCalls.length > 0,
+        });
+      }
+    }
+  };
+  if (state.narrationConvLen < 0 || state.narrationConvLen > msgs.length) {
+    state.narrationCache = [];
+    collect(0);
+  } else {
+    collect(state.narrationConvLen);
+  }
+  state.narrationConvLen = msgs.length;
+  return state.narrationCache;
 }
 
 /** The single application site for turn-scoped transient system nudges. */
@@ -116,24 +168,6 @@ function journalTurnEnd(
   } catch {}
 }
 
-/**
- * A worker that spends longer than one lease inside a single step (a long build,
- * a big audit) must not lose its board claim to the sweep while it is still
- * working — a second worker could then claim the same task. Renewal is
- * best-effort: a session without a board pays nothing and never fails a step.
- */
-async function renewTeamWorkerLease(agent: Agent): Promise<void> {
-  if (agent.tier !== "subagent" || !agent.teamId || !agent.agentId) return;
-  try {
-    const { getTeamLeaseMs, isTeamCoordinationEnabled } = await import("../../team/teamContext.js");
-    if (!isTeamCoordinationEnabled()) return;
-    const { renewLease } = await import("../../team/teamStore.js");
-    renewLease(agent.teamId, agent.agentId, getTeamLeaseMs());
-  } catch {
-    /* a missing or locked board must not fail the step */
-  }
-}
-
 export class TurnLoop {
   public static async processIteration(
     agent: Agent,
@@ -166,7 +200,17 @@ export class TurnLoop {
 
     const outcome = await runGeneration(
       agent,
-      { finalSystemPrompt, messages, toolDefs, supportsNativeTools, injectDynamicContext },
+      {
+        finalSystemPrompt,
+        messages,
+        toolDefs,
+        supportsNativeTools,
+        injectDynamicContext,
+        previousNarrations: assistantNarrationEntries(agent, state)
+          .filter((e) => e.hasToolCalls && e.text.trim().length > 0)
+          .slice(-8)
+          .map((e) => e.text),
+      },
       signal,
     );
     if (outcome.handled) {
@@ -183,9 +227,7 @@ export class TurnLoop {
       const latestUserText = latestUserMessage ? contentToString(latestUserMessage.content) : "";
       const isInformational = !isAutonomous && isInformationalRequest(latestUserText, agent.currentClassification?.category);
       const previousAssistantTexts = textContent.trim()
-        ? (agent.getConversationMessages ? agent.getConversationMessages() : agent.conversation.getMessages())
-            .filter((message: any) => message.role === "assistant")
-            .map((message: any) => contentToString(message.content))
+        ? assistantNarrationEntries(agent, state).map((e) => e.text)
         : [];
       const pendingApproval = (agent as any).pendingParentApprovalContinuation as
         | import("../parentApproval.js").PendingParentApprovalContinuation
@@ -322,177 +364,34 @@ export class TurnLoop {
       return { shouldBreak: true, goalStatus: decision.goalStatus };
     }
 
-    // The subagent resumed work with tool calls: any parent-approval
-    // continuation pending flag has served its purpose.
-    if ((agent as any).pendingParentApprovalContinuation) {
-      (agent as any).pendingParentApprovalContinuation = null;
-    }
-
-    const rawToolResults = await ToolExecutor.executeTools(
+    const phase = await executeToolPhase({
       agent,
+      iteration: i,
+      textContent,
+      reasoningContent,
+      finishReason,
       toolCalls,
       toolDefs,
       filteredToolDefs,
       supportsNativeTools,
       finalSystemPrompt,
-      signal
-    );
-    // Executor safety cap: per-tool line caps cannot bound single-line
-    // outputs, so bound each result before it enters the transcript and
-    // poisons every later prompt. The marker matches the stripped-token
-    // accounting format so the removed size stays visible to compaction.
-    const MAX_TOOL_RESULT_CHARS = 200_000;
-    const toolResults = rawToolResults.map((r) => {
-      if (typeof r.result !== "string" || r.result.length <= MAX_TOOL_RESULT_CHARS) return r;
-      const originalLength = r.result.length;
-      return {
-        ...r,
-        result: `${r.result.slice(0, 150_000)}\n...\n[truncated — structured tool result: ${originalLength} characters; executor safety cap]\n...\n${r.result.slice(-30_000)}`,
-      };
-    });
-    // A tool batch can outlive the lease on its own: renew again before the next
-    // model step so the claim never expires under an active worker.
-    await renewTeamWorkerLease(agent);
-    // Reset the text-only nudge counter only on real progress: a mutating
-    // tool ran, or this batch returned information different from the
-    // previous batch. Repeating the same successful read must not erase
-    // the nudge budget — that pattern (1 successful read -> narration ->
-    // repeat) previously looped forever in goal mode.
-    if (toolResults.length > 0 && !toolResults.every(r => r.isError)) {
-      const MUTATING_TOOLS = new Set(["write_to_file", "replace_file_content", "apply_patch", "run_command"]);
-      const signature = toolResults
-        .map(r => `${r.name}:${String(r.result ?? "").slice(0, 200)}`)
-        .join("\n");
-      const madeProgress =
-        toolResults.some(r => MUTATING_TOOLS.has(r.name)) ||
-        signature !== agent.lastToolProgressSignature;
-      if (madeProgress) {
+      signal,
+      ledger: state.ledger,
+      previousNarrationTexts: assistantNarrationEntries(agent, state).map((e) => e.text),
+      onProgressMade: () => {
         state.textOnlyNudges = 0;
         syncTextOnlyNudges(agent, state);
         state.truncatedRetries = 0;
-      }
-      agent.lastToolProgressSignature = signature;
-    }
-
-    // Computed before the current assistant message is stored, so the
-    // comparison is against genuinely previous narrations only.
-    const narrationRepeated = isDuplicateNarration(
-      textContent,
-      (agent.conversation.getMessages() || [])
-        .filter((m: any) => m.role === "assistant")
-        .map((m: any) => contentToString(m.content)),
-    );
-
-    agent.conversation.addAssistantMessage(
-      textContent,
-      toolCalls,
-      toolResults,
-      reasoningContent
-    );
-
-    agent.conversation.addMessage({
-      role: "tool",
-      content: "",
-      toolResults,
-      timestamp: Date.now(),
+      },
+      applyNudge: (content) => applyNudge(agent, content),
+      journal: (decision) => journalTurnEnd(agent, i, finishReason, toolCalls.length, decision),
     });
-    await agent.saveHistory();
-
-    // Run the hard progress boundary before optional advisor analysis.
-    // It also detects unchanged status polling, which advisor deliberately excludes.
-    const loopDecision = state.ledger.recordToolStep(toolCalls, toolResults, { narrationRepeated });
-    if (loopDecision.action === "stop") {
-      journalTurnEnd(agent, i, finishReason, toolCalls.length, `loopStop:${loopDecision.reason}`);
-      const reason = loopDecision.reason === "alternating_tools"
-        ? "alternating tool calls"
-        : loopDecision.reason === "read_stagnation"
-          ? `read-only stagnation (${loopDecision.repeated} consecutive non-mutating steps after a hint, with repeated narration)`
-          : loopDecision.reason === "result_class_repeat"
-            ? `repeated identical tool outcomes (${loopDecision.repeated} times, no new information)`
-            : "repeated identical tool calls and results";
-      const message = `Loop guard stopped after ${loopDecision.repeated} unchanged steps (${reason}). Work may be incomplete; use /resume after reviewing the last output.`;
-      agent.writeToLogFile("WARN", `LOOP_GUARD: ${message}`);
-      agent.onEvent({ type: "text", content: `
-
-⚠️ ${message}
-` });
+    if (phase.kind === "stopIncomplete") {
       return { shouldBreak: true, goalStatus: "incomplete", taskIncomplete: true };
     }
-    if (loopDecision.action === "continue" && loopDecision.hint) {
-      agent.writeToLogFile("WARN", `READ_STAGNATION: ${loopDecision.hint}`);
-      // No saveHistory() here (same pattern as the advisor warning below):
-      // the message persists with the next iteration's save.
-      applyNudge(agent, loopDecision.hint);
+    if (phase.kind === "advisorError") {
+      return { shouldBreak: true, goalStatus: "error" };
     }
-    if (loopDecision.backoffMs > 0) {
-      await agent.delayWithCountdown(1, loopDecision.backoffMs, signal);
-    }
-
-    if (getSettings().enableAdvisor ?? true) {
-      const advisorResult = agent.advisor.evaluateStep(toolCalls, toolResults, agent.tier);
-      const healthScore = advisorResult.healthScore ?? 100;
-
-      if (advisorResult.action === "warn_agent" && advisorResult.message) {
-        const warningContent = `${advisorResult.message}\n[Advisor Health Score: ${healthScore}%]${advisorResult.autoCorrectionHint ? `\n${advisorResult.autoCorrectionHint}` : ""}`;
-        agent.onEvent({
-          type: "advisor_warning",
-          action: "warn_agent",
-          message: advisorResult.message,
-          healthScore,
-          autoCorrectionHint: advisorResult.autoCorrectionHint,
-        });
-        applyNudge(agent, warningContent);
-        // No saveHistory() here: the warning is already in the in-memory
-        // transcript and persists on the next iteration's save (or the
-        // turn-end flush). A dedicated save here rewrote the whole
-        // transcript to SQLite a second time within one iteration.
-
-        // Apply transient-error backoff if advisor recommends it
-        if (advisorResult.recommendedBackoffMs && advisorResult.recommendedBackoffMs > 0) {
-          const backoffSec = Math.round(advisorResult.recommendedBackoffMs / 1000);
-          agent.onEvent({
-            type: "text",
-            content: `\n[Advisor] Applying transient-error backoff: ${backoffSec}s before retry...\n`,
-          });
-          await agent.delayWithCountdown(1, advisorResult.recommendedBackoffMs, signal);
-        }
-      } else if (advisorResult.action === "pause_execution" && advisorResult.message) {
-        journalTurnEnd(agent, i, finishReason, toolCalls.length, "advisorPause");
-        const pauseContent = `${advisorResult.message}\n[Advisor Health Score: ${healthScore}%]${advisorResult.autoCorrectionHint ? `\n${advisorResult.autoCorrectionHint}` : ""}`;
-        agent.onEvent({
-          type: "advisor_warning",
-          action: "pause_execution",
-          message: advisorResult.message,
-          healthScore,
-          autoCorrectionHint: advisorResult.autoCorrectionHint,
-        });
-        agent.onEvent({
-          type: "error",
-          message: pauseContent,
-        });
-
-        // Auto-quarantine subagent if this agent is a subagent instance
-        try {
-          const { subagentInstances } = await import("../../tools/state.js");
-          for (const [id, instance] of subagentInstances.entries()) {
-            if (instance.agent === agent) {
-              instance.status = "quarantined";
-              instance.completedAt = Date.now();
-              instance.result = `[AUTO-QUARANTINED BY ADVISOR]: Subagent loop/error threshold exceeded. Execution safely terminated without freezing parent agent. Health Score: ${healthScore}%. Details: ${advisorResult.message}`;
-              agent.writeToLogFile("WARN", `Subagent ${id} (${instance.role}) auto-quarantined by RealtimeAdvisor.`);
-              break;
-            }
-          }
-        } catch {}
-
-        return { shouldBreak: true, goalStatus: "error" };
-      }
-    }
-
-    // No post-iteration compaction check here: ContextBuilder runs the same
-    // shouldCompact scan as a pre-flight at the start of the next iteration,
-    // before the next model call. Checking twice scanned the full token
-    // breakdown twice per iteration boundary for one compaction decision.
 
     journalTurnEnd(agent, i, finishReason, toolCalls.length, "executeTools");
     return { shouldBreak: false };

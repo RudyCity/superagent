@@ -48,6 +48,12 @@ export interface SystemSettings {
    */
   timeContextEnabled?: boolean;
   maxIterations: number;
+  /** TurnLoop ProgressLedger: non-mutating steps before the one-time stagnation hint (default 8). */
+  loopStagnationHintAt?: number;
+  /** TurnLoop ProgressLedger: non-mutating steps before the stagnation hard stop (default 16). */
+  loopStagnationStopAt?: number;
+  /** TurnLoop ProgressLedger: identical tool outcomes before the result-class stop (default 6). */
+  loopResultClassLimit?: number;
   simpleTaskFileThreshold?: number;
   simpleTaskKeywords?: string[];
   /** Enable multi-category request classifier for token optimization (default: true) */

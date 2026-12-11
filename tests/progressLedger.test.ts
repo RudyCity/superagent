@@ -123,4 +123,27 @@ describe("ProgressLedger", () => {
     }
     expect(decision).toMatchObject({ action: "stop", reason: "result_class_repeat", repeated: 6 });
   });
+
+  it("honors custom stagnation thresholds from settings", () => {
+    const guard = new ProgressLedger({ stagnationHintAt: 2, stagnationStopAt: 4, resultClassLimit: 99 });
+    const decisions = [];
+    for (let i = 0; i < 4; i++) {
+      const { calls, results } = step("read", { path: `f${i}.ts` }, `content ${i}`);
+      decisions.push(guard.recordToolStep(calls, results, { narrationRepeated: true }));
+    }
+    // Hint on the 2nd non-mutating step, hard stop on the 4th.
+    expect((decisions[1] as any).hint).toContain("Read-stagnation guard");
+    expect(decisions[3]).toMatchObject({ action: "stop", reason: "read_stagnation", repeated: 4 });
+  });
+
+  it("falls back to default thresholds for invalid custom values", () => {
+    const guard = new ProgressLedger({ stagnationHintAt: 0, stagnationStopAt: -5, resultClassLimit: Number.NaN });
+    for (let i = 0; i < 7; i++) {
+      const { calls, results } = step("read", { path: `g${i}.ts` }, `other ${i}`);
+      const decision: any = guard.recordToolStep(calls, results);
+      expect(decision.hint).toBeUndefined();
+    }
+    const { calls, results } = step("read", { path: "g7.ts" }, "other 7");
+    expect((guard.recordToolStep(calls, results) as any).hint).toContain("Read-stagnation guard");
+  });
 });

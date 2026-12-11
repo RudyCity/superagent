@@ -31,6 +31,12 @@ export interface GenerationContext {
   toolDefs: any[];
   supportsNativeTools: boolean;
   injectDynamicContext: (msgs: CoreMessage[]) => void;
+  /**
+   * Tool-call narration texts of previous assistant steps (last 8), supplied
+   * by TurnLoop from its incremental narration cache. When omitted,
+   * Generation derives them by scanning the conversation itself.
+   */
+  previousNarrations?: string[];
 }
 
 export interface GenerationResult {
@@ -49,9 +55,44 @@ export type GenerationOutcome =
   | { handled: true }
   | { handled: false; result: GenerationResult };
 
+/** Emit the token_usage event and speed estimate for a finished generation. */
+function emitTokenUsage(agent: Agent, usage: any, cachedPromptTokens: number | undefined, startTime: number): void {
+  const durationMs = Date.now() - startTime;
+  if (durationMs > 0 && usage.completionTokens > 0) {
+    agent.lastSpeed = usage.completionTokens / (durationMs / 1000);
+  }
+  agent.onEvent({
+    type: "token_usage",
+    promptTokens: usage.promptTokens || 0,
+    completionTokens: usage.completionTokens || 0,
+    cachedPromptTokens,
+    durationMs,
+  });
+}
+
+/**
+ * Empty-generation fallback shared by all provider paths: a generation with
+ * no text and no tool calls surfaces its reasoning as text; if there is no
+ * reasoning either, the generation is unusable and throws.
+ */
+function emptyResponseFallbackText(
+  agent: Agent,
+  textContent: string,
+  reasoningContent: string | undefined,
+  toolCallCount: number,
+): string {
+  if (textContent.trim() || toolCallCount > 0) return textContent;
+  if (reasoningContent && reasoningContent.trim()) {
+    const fallback = reasoningContent.trim();
+    agent.onEvent({ type: "text", content: fallback });
+    return fallback;
+  }
+  throw new Error("Empty response from model. Check your endpoint/model config.");
+}
+
 type GenerationErrorMode = "stream" | "non-stream" | "xml-fallback";
 
-interface GenerationRetryState {
+export interface GenerationRetryState {
   attempt: number;
   payload413Count: number;
   contextOverflowCount: number;
@@ -59,7 +100,7 @@ interface GenerationRetryState {
   messages: CoreMessage[];
 }
 
-interface GenerationErrorContext {
+export interface GenerationErrorContext {
   err: any;
   mode: GenerationErrorMode;
   agent: Agent;
@@ -93,7 +134,7 @@ type GenerationErrorOutcome =
  * here exactly once. Throws on terminal errors, exactly as the inline
  * catch blocks did.
  */
-async function handleGenerationError(ctx: GenerationErrorContext): Promise<GenerationErrorOutcome> {
+export async function handleGenerationError(ctx: GenerationErrorContext): Promise<GenerationErrorOutcome> {
   const { agent, signal, state, mode } = ctx;
   const statusCode = extractErrorStatusCode(ctx.err);
   let rawMsg = formatError(ctx.err);
@@ -263,7 +304,7 @@ export async function runGeneration(
     // first tool-call delta (or stream end) reveals whether this step carries
     // tool calls. Duplicates are shown as a one-line marker instead of the
     // full text. History-strip lives in Conversation.addAssistantMessage.
-    const previousNarrations: string[] = (agent.conversation.getMessages() || [])
+    const previousNarrations: string[] = ctx.previousNarrations ?? (agent.conversation.getMessages() || [])
       .filter((m: any) => m.role === "assistant" && Array.isArray(m.toolCalls) && m.toolCalls.length > 0)
       .map((m: any) => (typeof m.content === "string" ? m.content : ""))
       .filter((t: string) => t.trim().length > 0)
@@ -563,17 +604,7 @@ export async function runGeneration(
               try {
                 const usage = await resultStream.usage;
                 if (usage) {
-                  const durationMs = Date.now() - startTime;
-                  if (durationMs > 0 && usage.completionTokens > 0) {
-                    agent.lastSpeed = usage.completionTokens / (durationMs / 1000);
-                  }
-                  agent.onEvent({
-                    type: "token_usage",
-                    promptTokens: usage.promptTokens || 0,
-                    completionTokens: usage.completionTokens || 0,
-                    cachedPromptTokens: await resolveCachedPromptTokens(resultStream.providerMetadata),
-                    durationMs,
-                  });
+                  emitTokenUsage(agent, usage, await resolveCachedPromptTokens(resultStream.providerMetadata), startTime);
                 }
               } catch {}
 
@@ -581,14 +612,7 @@ export async function runGeneration(
                 finishReason = await resultStream.finishReason;
               } catch {}
 
-              if (!textContent.trim() && toolCalls.length === 0) {
-                if (reasoningContent && reasoningContent.trim()) {
-                  textContent = reasoningContent.trim();
-                  agent.onEvent({ type: "text", content: textContent });
-                } else {
-                  throw new Error("Empty response from model. Check your endpoint/model config.");
-                }
-              }
+              textContent = emptyResponseFallbackText(agent, textContent, reasoningContent, toolCalls.length);
 
               break; // Success
             } catch (err: any) {
@@ -686,29 +710,12 @@ export async function runGeneration(
               }
 
               if (result.usage) {
-                const durationMs = Date.now() - startTime;
-                if (durationMs > 0 && result.usage.completionTokens > 0) {
-                  agent.lastSpeed = result.usage.completionTokens / (durationMs / 1000);
-                }
-                agent.onEvent({
-                  type: "token_usage",
-                  promptTokens: result.usage.promptTokens || 0,
-                  completionTokens: result.usage.completionTokens || 0,
-                  cachedPromptTokens: readCachedPromptTokens(result.providerMetadata),
-                  durationMs,
-                });
+                emitTokenUsage(agent, result.usage, readCachedPromptTokens(result.providerMetadata), startTime);
               }
 
               finishReason = result.finishReason;
 
-              if (!textContent.trim() && toolCalls.length === 0) {
-                if (reasoningContent && reasoningContent.trim()) {
-                  textContent = reasoningContent.trim();
-                  agent.onEvent({ type: "text", content: textContent });
-                } else {
-                  throw new Error("Empty response from model. Check your endpoint/model config.");
-                }
-              }
+              textContent = emptyResponseFallbackText(agent, textContent, reasoningContent, toolCalls.length);
 
               break;
             } catch (err: any) {
@@ -801,14 +808,7 @@ export async function runGeneration(
               }
             }
 
-            if (!textContent.trim() && toolCalls.length === 0) {
-              if (reasoningContent && reasoningContent.trim()) {
-                textContent = reasoningContent.trim();
-                agent.onEvent({ type: "text", content: textContent });
-              } else {
-                throw new Error("Empty response from model. Check your endpoint/model config.");
-              }
-            }
+            textContent = emptyResponseFallbackText(agent, textContent, reasoningContent, toolCalls.length);
 
             break;
             } catch (err: any) {

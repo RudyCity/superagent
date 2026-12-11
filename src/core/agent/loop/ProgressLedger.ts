@@ -23,6 +23,25 @@ const HISTORY_LIMIT = 10;
 const READ_STAGNATION_HINT_AT = 8;
 const READ_STAGNATION_STOP_AT = 16;
 
+/**
+ * Tunable stagnation thresholds. Defaults preserve the historical constants
+ * exactly; TurnLoop refreshes them per turn from JSON settings
+ * (`loopStagnationHintAt`, `loopStagnationStopAt`, `loopResultClassLimit`)
+ * via setThresholds(). Non-positive or non-finite values fall back to the
+ * defaults so a bad config can never disable the hard stop accidentally
+ * with a huge number — values are also clamped to sane upper bounds.
+ */
+export interface ProgressLedgerOptions {
+  stagnationHintAt?: number;
+  stagnationStopAt?: number;
+  resultClassLimit?: number;
+}
+
+function saneThreshold(value: number | undefined, fallback: number, max: number): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return fallback;
+  return Math.min(Math.floor(value), max);
+}
+
 export const READ_STAGNATION_HINT =
   "[SYS] Read-stagnation guard: many consecutive steps only read/searched without any mutation. Stop re-reading chunks of the same files. Synthesize what you have already seen and take the next mutating action now, or write the final answer if the task is read-only.";
 
@@ -43,6 +62,21 @@ export const READ_STAGNATION_HINT =
  *    non-mutating streak stop as result_class_repeat.
  */
 export class ProgressLedger {
+  private hintAt = READ_STAGNATION_HINT_AT;
+  private stopAt = READ_STAGNATION_STOP_AT;
+  private resultClassLimit = REPEATED_RESULT_CLASS_LIMIT;
+
+  constructor(options: ProgressLedgerOptions = {}) {
+    this.setThresholds(options);
+  }
+
+  setThresholds(options: ProgressLedgerOptions): void {
+    this.hintAt = saneThreshold(options.stagnationHintAt, READ_STAGNATION_HINT_AT, 200);
+    this.stopAt = saneThreshold(options.stagnationStopAt, READ_STAGNATION_STOP_AT, 500);
+    if (this.stopAt <= this.hintAt) this.stopAt = this.hintAt + 1;
+    this.resultClassLimit = saneThreshold(options.resultClassLimit, REPEATED_RESULT_CLASS_LIMIT, 200);
+  }
+
   private readonly history: string[] = [];
   private previous = "";
   private repeated = 0;
@@ -131,17 +165,17 @@ export class ProgressLedger {
       this.stagnationOutcomes.add(outcomeClass);
       const outcomeCount = (this.resultClassCounts.get(outcomeClass) ?? 0) + 1;
       this.resultClassCounts.set(outcomeClass, outcomeCount);
-      if (!polling && outcomeCount >= REPEATED_RESULT_CLASS_LIMIT) {
+      if (!polling && outcomeCount >= this.resultClassLimit) {
         return { action: "stop", reason: "result_class_repeat", repeated: outcomeCount, backoffMs: 0 };
       }
       if (
-        this.readStagnation >= READ_STAGNATION_STOP_AT &&
+        this.readStagnation >= this.stopAt &&
         this.stagnationHintIssued &&
         (opts?.narrationRepeated || this.stagnationOutcomes.size <= 2)
       ) {
         return { action: "stop", reason: "read_stagnation", repeated: this.readStagnation, backoffMs: 0 };
       }
-      if (!this.stagnationHintIssued && this.readStagnation >= READ_STAGNATION_HINT_AT) {
+      if (!this.stagnationHintIssued && this.readStagnation >= this.hintAt) {
         this.stagnationHintIssued = true;
         hint = READ_STAGNATION_HINT;
       }
