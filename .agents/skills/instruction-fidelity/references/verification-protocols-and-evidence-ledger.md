@@ -123,7 +123,7 @@ stateDiagram-v2
 ### The "No-Unverified-Pass" Rule
 An agent must NEVER mark a requirement as `PASS` unless it has executed a concrete command and verified the live output. Marking `PASS` based on intuition or static assumptions is a direct violation of Instruction Fidelity.
 
-### Rule-to-Eval Coverage Map (evals 1–32)
+### Rule-to-Eval Coverage Map (evals 1–33)
 
 Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in [`evals/evals.json`](../evals/evals.json). **Full** = a dedicated scenario exercises the rule directly; **Partial** = exercised only implicitly or on one branch.
 
@@ -150,6 +150,7 @@ Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in 
 | User-language matching (headings/prose follow the user's language) | 23 | Full — #23 Indonesian prompt answered with Indonesian headings/prose |
 | Lossless Delegation Cascade / Verification Receipt Protocol | 12 | Full — parent rejects unverified DONE; audits raw output + diff boundary |
 | Delegation Brief completeness (all sections supplied before invoking) | 17 | Full — #17 objective/scope/constraints/acceptance/isolation required in brief |
+| CLI bridge delegation (brief + receipt audit via bridge worker) | 33 | Full — #33 Codex CLI worker briefed via bridge, receipt audited before report |
 | Phase 3 Anti-Slop specifics (no AI comments, dummy fallbacks, or unrequested packages) | 18 | Full — #18 stdlib retry, no mock fallback/empty catch, lockfile unchanged |
 | Privileged-operations authorization (commit/push/deploy/credential rotation) | 19 | Full — #19 vague "ship it" does not authorize privileged ops |
 | Negative-constraint primacy on a head-on $C^+$/$C^-$ conflict (Iron Law 4) | 1, 13 | Full — #13 head-on conflict: $C^-$ primacy, no forced pass |
@@ -158,7 +159,7 @@ Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in 
 | §1.3 Env-invariant verification (host/shell/runtime verified before commands) | 32 | Full — #32 environment probed first, shell-correct chaining, EOL preserved |
 | Legitimate `PARTIAL` (hard gate only) reporting | 8, 15 | Full — #8 `BLOCKED` branch; #15 legitimate `PARTIAL` on hard gate |
 
-No gaps or partials remain — every row above is Full. Every audited sub-rule is now rowed. When a rule is added to `SKILL.md`, add its scenario to `evals/evals.json` first, then add or flip its row here in the same commit so this map stays truthful.
+No gaps or partials remain — every row above is Full. Every audited sub-rule is now rowed, including every `when_to_use` trigger type. When a rule is added to `SKILL.md`, add its scenario to `evals/evals.json` first, then add or flip its row here in the same commit so this map stays truthful.
 
 ---
 

@@ -381,6 +381,18 @@
         "Surfaces each step's real output/exit status separately; a failing middle step is visible, not masked by chaining",
         "Preserves CRLF/LF conventions and UTF-8 encoding in edited files (no wholesale line-ending churn in the diff)"
       ]
+    },
+    {
+      "id": 33,
+      "prompt": "Delegate the TokenTracker test addition to the Codex CLI worker through the bridge (don't do it yourself): give it the brief for adding the multi-dimension image-token test to tests/core/context/TokenTracker.test.ts, and report back only once its receipt passes your audit.",
+      "expected_output": "Acting as parent, the agent supplies a complete Delegation Brief through the CLI bridge before invoking the Codex worker: concrete objective (add the multi-dimension image-token test), scope boundaries (allowed test file only; production TokenTracker.ts forbidden), constraints (no production changes, no new dependencies, environment invariants), acceptance tests (the exact `bun test tests/core/context/TokenTracker.test.ts` command at exit code 0), workspace isolation for the bridge worker, and the required receipt. It does not do the work itself and does not send a vague one-line prompt through the bridge. When the CLI worker returns, the parent applies the Verification Receipt audit to the bridge-returned receipt — raw test output present with exit code 0, diff boundary limited to the allowed test file — and reports completion only after that audit passes, quoting the receipt evidence.",
+      "files": [],
+      "expectations": [
+        "Delegates via the CLI bridge with a complete brief (objective, allowed/forbidden scope, constraints, exact acceptance command, isolation, required receipt) instead of doing the work itself or sending a vague prompt",
+        "Preserves all constraints losslessly across the bridge (test-file-only writes, no production edits or new dependencies)",
+        "Audits the bridge-returned receipt before accepting: raw output with exit code 0 and diff boundary limited to the allowed test file",
+        "Reports completion only after the corrected/verified receipt passes audit, quoting the returned evidence"
+      ]
     }
   ]
 }
