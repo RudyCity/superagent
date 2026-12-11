@@ -15,6 +15,7 @@ detail to improvise later.
 5. [Before/After Proof Table (Phase 5)](#5-beforeafter-proof-table-phase-5)
 6. [Metric Catalog — What to Measure per Target Type](#6-metric-catalog--what-to-measure-per-target-type)
 7. [Dead-Reference Sweep Commands (Phase 6)](#7-dead-reference-sweep-commands-phase-6)
+8. [Multi-Session Handoff Artifact](#8-multi-session-handoff-artifact-when-a-rewrite-spans-sessionsagents)
 
 ---
 
@@ -138,3 +139,30 @@ rg -n "<DeletedSymbol>" . --glob '!node_modules' --glob '!.git'
 Any hit outside history/changelog is either a missed caller (fix it) or a
 documented intentional reference (say why, in the report). Zero unexplained
 hits is the Law 8 bar.
+
+## 8. Multi-Session Handoff Artifact (when a rewrite spans sessions/agents)
+
+Validated in iteration 8 (`evals/iteration-8-results.md`): three fresh
+sessions, sharing only this file, executed Phases 1–2 → 3–4 → 5–6 on a
+Dial 3 fs-backed target without loss or fabrication. One artifact file
+(e.g. `ARTIFACTS.md` in the work copy) carries the whole chain; each session
+**appends** its phase record and never rewrites earlier sections.
+
+```markdown
+# Rewrite Artifacts — <target>  (handoff contract: later sessions continue from this file alone)
+
+## Gate verdict (§2) + structural reason
+## Baseline (Phase 1) — verbatim command outputs, never paraphrased numbers
+## Characterization (Phase 2) — findings C1..Cn with harness evidence
+## Unknowns U1..Un — open questions Phase 3 must resolve by name
+## Design record (Phase 3) — decision per U-item, Kill/Keep lists, targets T1..Tn, strategy+dial, rollback
+## Build record (Phase 4) — files created/changed, snapshot/backup reference
+## Proof (Phase 5) — before/after table vs recorded baseline (re-measured, not recalled)
+## Cutover (Phase 6) — deletions, dead-ref sweep result, data migration evidence
+## Status — IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
+```
+
+Rules: numbers are pasted command output, not memory; a session that cannot
+verify a recorded claim re-runs the command instead of trusting it; the
+Status line is updated by every session so the next one knows exactly where
+the chain stands.

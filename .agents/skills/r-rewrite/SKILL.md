@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 1.8.0
+version: 1.9.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -186,6 +186,7 @@ A correct verdict delivered without its mode's artifact set is a **partial** exe
 3. **Quantified targets** (Phase 3) — written before building.
 4. **Before/after proof table** (Phase 5) — the ship/revert decision record.
 5. **Rollback path** — branch/worktree + backup bundle reference, named before Phase 4.
+6. **Handoff artifact** (only when the rewrite spans sessions/agents) — one persisted file carrying gate, verbatim baseline outputs, characterization findings + numbered unknowns, design decisions, build record, proof table, cutover record; each session appends its phase and updates Status. Template: [references/rewrite-playbook.md](references/rewrite-playbook.md) §8. Validated across a 3-session Dial 3 chain in iteration 8.
 
 ---
 
@@ -257,6 +258,7 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [evals/fixture-config/](evals/fixture-config/) · [evals/iteration-5-results.md](evals/iteration-5-results.md) | Second-domain reproduction | 3 divergent config parsers fixture + iteration-5 grading (second weak model, adapter-forever replicated) |
 | [evals/fixture-dispatch/](evals/fixture-dispatch/) · [evals/iteration-6-results.md](evals/iteration-6-results.md) | Dial 2 (subsystem) reproduction | Notification subsystem across 3 feature modules/callers + iteration-6 grading (Dial 2 end-to-end) |
 | [evals/fixture-storage/](evals/fixture-storage/) · [evals/iteration-7-results.md](evals/iteration-7-results.md) | Dial 3 (system) reproduction | Cross-cutting storage layer fixture + iteration-7 grading (Dial 3; baseline matched — delta downgraded to probabilistic floor) |
+| [evals/fixture-fsstore/](evals/fixture-fsstore/) · [evals/iteration-8-results.md](evals/iteration-8-results.md) | Production-scale + multi-session reproduction | Real-fs storage fixture (restart harness) + iteration-8 grading (3-session artifact chain end-to-end) |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
 reference only when its phase arrives. Do not load both references up front
@@ -311,7 +313,13 @@ iterations 4–6 reliably stopped at adapters with thin artifacts (2/8, 3/8,
 0/8); iteration 7's baseline spontaneously produced the full workflow.
 This skill therefore guarantees a **raised, reproducible floor** — same gate,
 artifacts, and proof bar regardless of agent/session — it does not promise
-superiority over any given strong execution. Remaining limits: multi-session
-/long-duration rewrites and production-scale fixtures (real IO); all fixtures
-so far are in-memory simulations, labeled as such. Re-run `evals/evals.json`
-assertions after any change to §2/§4/§5 before claiming this section holds.
+superiority over any given strong execution. Iteration 8 closed two more
+limits: a **real-fs production-shaped fixture** (restart-surviving stores,
+data stranded in an on-disk queue) and a **3-session execution chain**
+linked only by a persisted handoff artifact (`evals/iteration-8-results.md`;
+handoff template now in playbook §8) — its single-session baseline again
+matched artifacts/completion, but the multi-session claim rests on verified
+chain completion, not delta. Remaining limits: multi-day duration,
+concurrency/network IO, and fixture scale (all fixtures <10 files; labeled
+simulations where in-memory). Re-run `evals/evals.json` assertions after any
+change to §2/§4/§5 before claiming this section holds.
