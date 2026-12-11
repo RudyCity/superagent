@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.55] - 2026-12-11
+
+### Fixed
+
+- Verification Tier 1 validator bullet now names the sub-checks and the `--embedded`/`--release` drift modes the validator actually enforces.
+
 ## [2.5.54] - 2026-12-11
 
 ### Fixed

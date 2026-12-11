@@ -34,7 +34,7 @@ To prove that a software task is faithfully completed, verification must progres
     - `python -m py_compile <file>`
     - `mypy <target_directory>`
     - `ruff check <target_directory>`
-    - This skill's own repo: `python scripts/validate.py` from the repo root (frontmatter, eval JSON, local links, coverage-map consistency)
+    - This skill's own repo: `python scripts/validate.py` from the repo root (frontmatter name/version, eval JSON incl. ID contiguity/required fields, local links, coverage-map consistency incl. heading range, trap-count, changelog heading, ASCII box widths, Tier 1 self-reference); add `--embedded <path>` or `--release` (sibling superagent copy) for the drift-check
   - **Go**: `go vet ./...`
   - **Rust**: `cargo check`
 
