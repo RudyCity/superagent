@@ -1,4 +1,5 @@
 import { fetchChatGPTModels } from "./chatgptAuth.js";
+import { ANTIGRAVITY_BASE_URL, fetchAntigravityModels } from "./antigravityAuth.js";
 
 export type ProviderType =
   | "openrouter"
@@ -24,7 +25,8 @@ export type ProviderType =
   | "commandcode"
   | "zenmux"
   | "kilo"
-  | "chatgpt";
+  | "chatgpt"
+  | "antigravity";
 
 // User-facing list shown in the provider picker (CLI wizard + dashboard wizard).
 // Adding a provider here is a single-source-of-truth change; the UI sites
@@ -59,6 +61,7 @@ export const PROVIDER_TEMPLATE_OPTIONS: ReadonlyArray<{
   { key: "22", label: "ZenMux",                      type: "zenmux" },
   { key: "23", label: "Kilo Code",                   type: "kilo" },
   { key: "24", label: "ChatGPT (OAuth)",               type: "chatgpt" },
+  { key: "25", label: "Antigravity (OAuth)",           type: "antigravity" },
 ];
 
 export const PROVIDER_TEMPLATE_OPTION_KEYS: ReadonlySet<string> = new Set(
@@ -133,16 +136,27 @@ export const PROVIDER_DEFAULT_BASE_URLS: Readonly<Record<ProviderType, string>> 
   zenmux:          "https://zenmux.ai/api/v1",
   kilo:            "https://api.kilo.ai/api/gateway",
   chatgpt:         "https://chatgpt.com/backend-api/codex",
+  antigravity:     ANTIGRAVITY_BASE_URL,
 };
 
 /**
  * True for provider templates that authenticate via browser OAuth instead of
- * a pasted API key (ChatGPT). Every wizard flow must skip its API-key prompt
- * for these types and run the OAuth login instead: `/login` create, `/model`
- * configure-new-profile (including presets), provider edit, and Esc back-nav.
+ * a pasted API key (ChatGPT, Antigravity). Every wizard flow must skip its
+ * API-key prompt for these types and run the OAuth login instead: `/login`
+ * create, `/model` configure-new-profile (including presets), provider
+ * edit, and Esc back-nav.
  */
 export function providerUsesOAuthLogin(providerType: string | null | undefined): boolean {
-  return (providerType || "").trim().toLowerCase() === "chatgpt";
+  const t = (providerType || "").trim().toLowerCase();
+  return t === "chatgpt" || t === "antigravity";
+}
+
+/** Display label for an OAuth provider type, for wizard/login copy. */
+export function oauthProviderLabel(providerType: string | null | undefined): string {
+  const t = (providerType || "").trim().toLowerCase();
+  if (t === "antigravity") return "Antigravity";
+  if (t === "chatgpt") return "ChatGPT";
+  return "OAuth";
 }
 
 /**
@@ -299,6 +313,7 @@ export function resolveProviderType(choice: string): ProviderType | null {
   if (lc === "22" || lc.includes("zenmux")) return "zenmux";
   if (lc === "23" || lc.includes("kilo")) return "kilo";
   if (lc === "24" || lc.includes("chatgpt")) return "chatgpt";
+  if (lc === "25" || lc.includes("antigravity")) return "antigravity";
   if (lc === "7" || lc.includes("opencode") || lc.includes("zen")) return "opencode";
   if (lc === "8" || lc.includes("deepseek")) return "deepseek";
   if (lc === "9" || (lc.includes("xai") || lc.includes("grok") || lc.includes("x.ai"))) return "xai";
@@ -351,6 +366,10 @@ export function getFallbackModels(providerType: ProviderType): string[] {
       // backend /models endpoint (plan-specific slugs). "gpt-5-codex" is
       // rejected by the backend for ChatGPT accounts, so it is not listed.
       return ["gpt-6-luna", "gpt-5.6-luna", "gpt-5.6-terra", "codex-auto-review"];
+    case "antigravity":
+      // Offline last resort only — the live catalog comes from the Cloud
+      // Code fetchAvailableModels endpoint (account-specific models).
+      return ["gemini-3-pro", "gemini-3-flash", "claude-sonnet-4-6", "claude-opus-4-6-thinking"];
     case "gemini":
       return [
         "gemini-2.5-flash",
@@ -525,6 +544,15 @@ export async function fetchModelsForProvider(
     }
     return getFallbackModels("chatgpt") ?? [];
   }
+  if (providerType === "antigravity") {
+    try {
+      const live = await fetchAntigravityModels();
+      if (live.length > 0) return live;
+    } catch {
+      // fall through to the static fallback below
+    }
+    return getFallbackModels("antigravity") ?? [];
+  }
   let url = "";
   const headers: Record<string, string> = { ...DEFAULT_API_HEADERS };
   const cleanUrl = baseUrl ? (ensureProtocol(baseUrl) as string) : "";
@@ -658,6 +686,7 @@ export function resolveTestModel(providerType: string, baseUrl: string): string 
     case "zenmux": return "gpt-4o-mini";
     case "kilo": return "openai/gpt-4o-mini";
     case "chatgpt": return "gpt-6-luna";
+    case "antigravity": return "gemini-3-pro";
     case "ollama": return "llama3.2";
     case "lmstudio": return "llama-3.1-8b-instruct";
     default:
@@ -670,13 +699,18 @@ export function resolveTestModel(providerType: string, baseUrl: string): string 
 }
 
 /**
- * Connection-test / default model for ChatGPT OAuth: the first slug from
- * the account's live Codex catalog when available, otherwise the static
- * test model resolved above. The live catalog is plan-specific, so test
- * and default flows must prefer it over any hardcoded slug.
+ * Connection-test / default model for OAuth providers: the first slug from
+ * the account's live catalog when available, otherwise the static test
+ * model resolved above. Live catalogs are account-specific, so test and
+ * default flows must prefer them over any hardcoded slug.
  */
+export function pickOAuthTestModel(providerType: string, liveModels: string[], baseUrl = ""): string {
+  return liveModels.length > 0 ? liveModels[0] : resolveTestModel(providerType, baseUrl);
+}
+
+/** ChatGPT-specialized wrapper kept for existing call sites. */
 export function pickChatGPTTestModel(liveModels: string[], baseUrl = ""): string {
-  return liveModels.length > 0 ? liveModels[0] : resolveTestModel("chatgpt", baseUrl);
+  return pickOAuthTestModel("chatgpt", liveModels, baseUrl);
 }
 
 /**

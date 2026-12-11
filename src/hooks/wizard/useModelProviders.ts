@@ -18,8 +18,9 @@ import {
 import type { PresetMode } from "../../core/config.js";
 import { getTierModelConfig } from "../../core/config/providers.js";
 import { getDefaultModel } from "../../core/slash-commands.js";
-import { resolveProfileFromPicker, fetchModelsForProvider, getFallbackModels, resolveProviderTemplateChoice, MODEL_OVERRIDE_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS, providerUsesOAuthLogin } from "../../core/loginWizardLogic.js";
+import { resolveProfileFromPicker, fetchModelsForProvider, getFallbackModels, resolveProviderTemplateChoice, MODEL_OVERRIDE_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS, providerUsesOAuthLogin, oauthProviderLabel } from "../../core/loginWizardLogic.js";
 import { loginWithChatGPT } from "../../core/chatgptAuth.js";
+import { loginWithAntigravity } from "../../core/antigravityAuth.js";
 
 interface ModelWizardContext {
   setActiveWizard: React.Dispatch<React.SetStateAction<any>>;
@@ -110,6 +111,8 @@ export async function handleProviderStep(
         apiKey: apiKey,
         baseUrl: baseUrl || (providerType === "chatgpt"
           ? PROVIDER_DEFAULT_BASE_URLS.chatgpt
+          : providerType === "antigravity"
+          ? PROVIDER_DEFAULT_BASE_URLS.antigravity
           : providerType === "openrouter"
           ? "https://openrouter.ai/api/v1"
           : providerType === "opencode"
@@ -493,11 +496,13 @@ export async function handleProviderStep(
         timestamp: now,
       });
     } else if (providerUsesOAuthLogin(providerType)) {
-      // ChatGPT authenticates via browser OAuth — skip the API-key step (8)
-      // entirely, log in now, then save the profile with an empty key.
+      // OAuth providers (ChatGPT, Antigravity) authenticate via browser —
+      // skip the API-key step (8) entirely, log in now, then save the
+      // profile with an empty key.
+      const oauthLabel = oauthProviderLabel(providerType);
       addLine({
         type: "system",
-        content: `Profile name: ${profileName}. ChatGPT uses browser OAuth login — no API key needed. Opening your browser...`,
+        content: `Profile name: ${profileName}. ${oauthLabel} uses browser OAuth login — no API key needed. Opening your browser...`,
         timestamp: now,
       });
       // Loading step (70) with animated spinner while the browser sign-in
@@ -508,19 +513,22 @@ export async function handleProviderStep(
         data: { ...data, name: profileName },
       });
       try {
-        await loginWithChatGPT({
-          onAuthorizeUrl: (url) => {
-            setActiveWizard({
-              type: "model",
-              step: 70,
-              data: { ...data, name: profileName, authUrl: url.toString() },
-            });
-          },
-        });
+        const onAuthorizeUrl = (url: URL) => {
+          setActiveWizard({
+            type: "model",
+            step: 70,
+            data: { ...data, name: profileName, authUrl: url.toString() },
+          });
+        };
+        if (providerType === "antigravity") {
+          await loginWithAntigravity({ onAuthorizeUrl });
+        } else {
+          await loginWithChatGPT({ onAuthorizeUrl });
+        }
       } catch (err: any) {
         addLine({
           type: "error",
-          content: `ChatGPT login failed: ${err.message}. Press Enter to retry, or Esc to go back.`,
+          content: `${oauthLabel} login failed: ${err.message}. Press Enter to retry, or Esc to go back.`,
           timestamp: now,
         });
         setActiveWizard({

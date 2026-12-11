@@ -8,7 +8,8 @@ import {
   setAllTierModels
 } from "../config.js";
 import { CHATGPT_BASE_URL, fetchChatGPTModels, loginWithChatGPT } from "../chatgptAuth.js";
-import { pickChatGPTTestModel } from "../loginWizardLogic.js";
+import { ANTIGRAVITY_BASE_URL, fetchAntigravityModels, loginWithAntigravity } from "../antigravityAuth.js";
+import { pickChatGPTTestModel, pickOAuthTestModel } from "../loginWizardLogic.js";
 
 const TERMINAL_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -70,6 +71,38 @@ async function runChatGPTLoginCli(): Promise<never> {
   }
 }
 
+async function runAntigravityLoginCli(): Promise<never> {
+  let spinner = createTerminalSpinner("Opening your browser for Antigravity login...");
+  try {
+    await loginWithAntigravity({
+      onAuthorizeUrl: (url) => {
+        spinner.stop();
+        console.log(`\nIf your browser did not open, complete the Antigravity login here:\n${url.toString()}`);
+        spinner = createTerminalSpinner("Waiting for Antigravity login in your browser...");
+      },
+    });
+    spinner.stop();
+    addProvider({
+      id: "antigravity",
+      name: "Antigravity",
+      provider: "antigravity",
+      apiKey: "",
+      baseUrl: ANTIGRAVITY_BASE_URL,
+    });
+    switchActiveProvider("antigravity");
+    const liveModels = await fetchAntigravityModels().catch(() => [] as string[]);
+    try { setAllTierModels("single", pickOAuthTestModel("antigravity", liveModels), "antigravity"); } catch {}
+    console.log("✅ Antigravity login successful. Provider 'antigravity' configured and activated.");
+    try { closeHistoryDb(); } catch {}
+    process.exit(0);
+  } catch (err: any) {
+    spinner.stop();
+    console.error(`❌ Antigravity login failed: ${err.message}`);
+    try { closeHistoryDb(); } catch {}
+    process.exit(1);
+  }
+}
+
 export function printLoginHelp(): void {
   console.log(`
 Usage: superagent login <command> [options]
@@ -80,6 +113,8 @@ Commands:
   add <api_key>                           Add with auto-detected provider
   add chatgpt                             Log in with ChatGPT via OAuth (opens browser)
   chatgpt                                 Alias for 'add chatgpt'
+  add antigravity                         Log in with Antigravity via OAuth (opens browser)
+  antigravity                             Alias for 'add antigravity'
   add custom <base_url> <api_key>         Add custom OpenAI/Anthropic endpoint
   use, switch <provider_id>               Switch active provider profile
   remove, rm <provider_id>                Remove a provider profile
@@ -197,6 +232,10 @@ export async function handleLoginCliCommand(args: string[]): Promise<void> {
     await runChatGPTLoginCli();
   }
 
+  if (subcommand === "antigravity") {
+    await runAntigravityLoginCli();
+  }
+
   if (subcommand === "add") {
     const subArgs = args.slice(1);
     if (subArgs.length === 0) {
@@ -214,6 +253,10 @@ export async function handleLoginCliCommand(args: string[]): Promise<void> {
 
     if (subArgs[0].toLowerCase() === "chatgpt") {
       await runChatGPTLoginCli();
+    }
+
+    if (subArgs[0].toLowerCase() === "antigravity") {
+      await runAntigravityLoginCli();
     }
 
     if (subArgs[0].toLowerCase() === "custom") {

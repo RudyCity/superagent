@@ -2018,11 +2018,11 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
 
         if (activeWizard.type === "model" && activeWizard.step !== 1) {
           if (activeWizard.step === 70) {
-            // ChatGPT OAuth loading screen — the login is already in flight;
+            // OAuth loading screen — the login is already in flight;
             // leaving would orphan it and resurrect the wizard on completion.
             addLine({
               type: "system",
-              content: "ChatGPT login in progress — complete the sign-in in your browser. This screen updates automatically.",
+              content: "OAuth login in progress — complete the sign-in in your browser. This screen updates automatically.",
               timestamp: Date.now(),
             });
             return;
@@ -2151,11 +2151,11 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
             setInput("");
             return;
           } else if (activeWizard.step === 20) {
-            // ChatGPT OAuth loading screen — the login is already in flight;
+            // OAuth loading screen — the login is already in flight;
             // leaving would orphan it and resurrect the wizard on completion.
             addLine({
               type: "system",
-              content: "ChatGPT login in progress — complete the sign-in in your browser. This screen updates automatically.",
+              content: "OAuth login in progress — complete the sign-in in your browser. This screen updates automatically.",
               timestamp: Date.now(),
             });
             return;

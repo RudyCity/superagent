@@ -14,6 +14,7 @@ import { getConfig, type Config } from "./base.js";
 import { pluginProviderRegistry } from "./pluginProviders.js";
 import { getConfiguredProviders, getEffectiveMasterModel, isProviderSelfContained } from "./providers.js";
 import { CHATGPT_BASE_URL, createChatGPTFetch, fetchChatGPTModelCatalog } from "../chatgptAuth.js";
+import { ANTIGRAVITY_BASE_URL, createAntigravityFetch, fetchAntigravityModelCatalog } from "../antigravityAuth.js";
 import { loadModelConfig, getActivePreset, TierModelConfig, getSettings } from "./jsonConfig.js";
 import { saveModelCachesToDb, getModelCachesFromDb } from "../storage/historyDb.js";
 import { createRetryingFetch, setProviderTransportLogSink } from "../net/retryingFetch.js";
@@ -174,6 +175,20 @@ export async function fetchAndCacheModels(): Promise<void> {
         const catalog = await fetchChatGPTModelCatalog(providerFetch as any);
         for (const m of catalog) {
           if (m.contextWindow) cache[m.slug] = m.contextWindow;
+        }
+      } catch {
+        // Ignore fetch errors (not logged in, offline)
+      }
+      return;
+    }
+
+    if (provider.type === "antigravity") {
+      // Cloud Code catalog (OAuth-authenticated): record reported token
+      // capacities so picker limits match the account's live models.
+      try {
+        const catalog = await fetchAntigravityModelCatalog(providerFetch as any);
+        for (const m of catalog) {
+          if (m.maxTokens) cache[m.id] = m.maxTokens;
         }
       } catch {
         // Ignore fetch errors (not logged in, offline)
@@ -507,6 +522,11 @@ export function getModelInstanceForString(modelStr: string) {
           // if the profile was saved as provider "openai"/"custom".
           provider = "chatgpt";
           baseUrl = CHATGPT_BASE_URL;
+        } else if (typeLower === "antigravity" || (baseUrl || "").toLowerCase().includes("cloudcode-pa.googleapis.com")) {
+          // Antigravity OAuth: a Cloud Code baseUrl means the v1internal
+          // backend even if the profile was saved under another type.
+          provider = "antigravity";
+          baseUrl = ANTIGRAVITY_BASE_URL;
         } else if (typeLower === "openrouter") {
           provider = "custom";
           if (!baseUrl) {
@@ -632,6 +652,14 @@ export function getModelInstanceForString(modelStr: string) {
         baseUrl = CHATGPT_BASE_URL;
         apiKey = "";
         modelName = rest;
+      } else if (prefix.startsWith("antigravity")) {
+        // Antigravity OAuth (Cloud Code v1internal): no static API key;
+        // token injected per-request by createAntigravityFetch. Handle the
+        // prefix even when no profile matches, mirroring chatgpt above.
+        provider = "antigravity";
+        baseUrl = ANTIGRAVITY_BASE_URL;
+        apiKey = "";
+        modelName = rest;
       } else if (prefix.startsWith("openai")) {
         // Find openai provider in JSON config
         const openaiProfile = modelConfig.providers.find(
@@ -675,6 +703,20 @@ export function getModelInstanceForString(modelStr: string) {
     }
   }
 
+  // Antigravity OAuth normalization: a Cloud Code baseUrl (or an
+  // antigravity@ model string) always means the v1internal backend.
+  if (
+    provider === "antigravity" ||
+    (baseUrl || "").toLowerCase().includes("cloudcode-pa.googleapis.com") ||
+    /^antigravity[@:]/i.test(modelStr)
+  ) {
+    provider = "antigravity";
+    baseUrl = ANTIGRAVITY_BASE_URL;
+    if (/^antigravity[@:]/i.test(modelName)) {
+      modelName = modelName.replace(/^antigravity[@:]/i, "");
+    }
+  }
+
   // A plugin provider can also be the active profile itself (config.provider
   // carries its contributed id), so resolve it before the built-in branches.
   const activePluginProvider = resolvePluginProviderConfig(provider, config);
@@ -705,8 +747,9 @@ export function getModelInstanceForString(modelStr: string) {
     || baseUrl.includes("commandcode.ai")
     || baseUrl.includes("zenmux.ai")
     || baseUrl.includes("kilo.ai")
+    || baseUrl.includes("cloudcode-pa.googleapis.com")
     || baseUrl.includes("chatgpt.com")) && !isFreeModel;
-  const isMissingKey = provider !== "chatgpt" && (!apiKey || apiKey.trim() === "" || apiKey === "dummy");
+  const isMissingKey = provider !== "chatgpt" && provider !== "antigravity" && (!apiKey || apiKey.trim() === "" || apiKey === "dummy");
   const isTest = (process.env.VITEST || process.env.NODE_ENV === "test") && !process.env.SUPERAGENT_FORCE_VAL_CHECK;
   if (!isTest && isCloud && isMissingKey) {
     throw new Error(`API key is missing or not configured. Please configure it using the /login command.`);
@@ -730,6 +773,17 @@ export function getModelInstanceForString(modelStr: string) {
       modelStr.toLowerCase().includes("antigravity")
     )
   );
+
+  // Antigravity OAuth (Cloud Code v1internal): AI SDK Google provider
+  // pointed at the standard Generative Language URLs; createAntigravityFetch
+  // rewrites each request to the v1internal envelope with a refreshed token.
+  if (provider === "antigravity") {
+    const google = createGoogleGenerativeAI({
+      apiKey: "antigravity-oauth",
+      fetch: createAntigravityFetch(providerFetch as any),
+    });
+    return google(modelName as any);
+  }
 
   // ChatGPT OAuth (Codex backend): Responses API with a refreshed access token
   // injected per-request by createChatGPTFetch; no static API key is used.

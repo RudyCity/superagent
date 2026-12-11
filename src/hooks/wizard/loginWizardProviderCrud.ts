@@ -121,13 +121,13 @@ export function handleEditProviderStep17(
     isEdit: "true",
   };
 
-  // OAuth providers (ChatGPT) have no API key to edit — skip step 18 and go
-  // straight to the Base URL step. The stored key stays empty; the OAuth
-  // session in chatgpt-auth.json is the credential.
+  // OAuth providers (ChatGPT, Antigravity) have no API key to edit — skip
+  // step 18 and go straight to the Base URL step. The stored key stays
+  // empty; the OAuth session file is the credential.
   if (providerUsesOAuthLogin(selectedProvider.type)) {
     ctx.addLine({
       type: "system",
-      content: `Editing provider: ${selectedProvider.name} [${selectedProvider.type}]\nThis provider signs in with ChatGPT OAuth — there is no API key to edit.\nCurrent Base URL: ${selectedProvider.baseUrl || "None"}\n\nEnter new Base URL (or press Enter to keep current):`,
+      content: `Editing provider: ${selectedProvider.name} [${selectedProvider.type}]\nThis provider signs in with OAuth — there is no API key to edit.\nCurrent Base URL: ${selectedProvider.baseUrl || "None"}\n\nEnter new Base URL (or press Enter to keep current):`,
       timestamp: now,
     });
 

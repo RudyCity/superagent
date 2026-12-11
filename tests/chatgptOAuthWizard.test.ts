@@ -10,6 +10,8 @@ import * as inkModule from "ink";
 const mocks = vi.hoisted(() => ({
   loginWithChatGPT: vi.fn(),
   fetchChatGPTModels: vi.fn(),
+  loginWithAntigravity: vi.fn(),
+  fetchAntigravityModels: vi.fn(),
   testCustomProviderMessage: vi.fn(),
 }));
 
@@ -19,6 +21,15 @@ vi.mock("../src/core/chatgptAuth.js", async (importOriginal) => {
     ...actual,
     loginWithChatGPT: mocks.loginWithChatGPT,
     fetchChatGPTModels: mocks.fetchChatGPTModels,
+  };
+});
+
+vi.mock("../src/core/antigravityAuth.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/core/antigravityAuth.js")>();
+  return {
+    ...actual,
+    loginWithAntigravity: mocks.loginWithAntigravity,
+    fetchAntigravityModels: mocks.fetchAntigravityModels,
   };
 });
 
@@ -103,6 +114,15 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
     });
     mocks.fetchChatGPTModels.mockReset();
     mocks.fetchChatGPTModels.mockResolvedValue(["gpt-6-luna", "gpt-5.6-luna"]);
+    mocks.loginWithAntigravity.mockReset();
+    mocks.loginWithAntigravity.mockResolvedValue({
+      accessToken: "agy-token",
+      refreshToken: "agy-ms",
+      projectId: "proj-1",
+      expiresAt: Date.now() + 3600_000,
+    });
+    mocks.fetchAntigravityModels.mockReset();
+    mocks.fetchAntigravityModels.mockResolvedValue(["gemini-3-pro", "gemini-3-flash"]);
     mocks.testCustomProviderMessage.mockReset();
     mocks.testCustomProviderMessage.mockResolvedValue({ ok: true, text: "hi" });
 
@@ -545,7 +565,7 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
     }
 
     expect(wizardHistory).toHaveLength(0);
-    expect(addedLines.some((line) => line.content.includes("ChatGPT login in progress"))).toBe(true);
+    expect(addedLines.some((line) => line.content.includes("OAuth login in progress"))).toBe(true);
   });
 
   it("Esc during the /model ChatGPT loading step 70 is ignored with a hint (OAuth keeps waiting)", async () => {
@@ -575,7 +595,7 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
     }
 
     expect(wizardHistory).toHaveLength(0);
-    expect(addedLines.some((line) => line.content.includes("ChatGPT login in progress"))).toBe(true);
+    expect(addedLines.some((line) => line.content.includes("OAuth login in progress"))).toBe(true);
   });
 
   it("CLI `login chatgpt` animates a spinner while waiting, prints the authorize URL, then succeeds", async () => {
@@ -682,5 +702,100 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
       "hai",
     );
     expect(addedLines.some((l) => l.type === "assistant" && l.content.includes("hi"))).toBe(true);
+  });
+
+  it("/login step 3 for antigravity runs Antigravity OAuth and never shows step 5 (API key)", async () => {
+    const handler = useLoginWizard(mockCtx as any);
+
+    await handler("", 3, { provider: "antigravity" });
+
+    expect(mocks.loginWithAntigravity).toHaveBeenCalledTimes(1);
+    expect(mocks.loginWithChatGPT).not.toHaveBeenCalled();
+    expect(wizardHistory.some((w) => w?.type === "login" && w?.step === 20)).toBe(true);
+    expect(wizardHistory.some((w) => w?.type === "login" && w?.step === 5)).toBe(false);
+    expect(activeWizard.step).toBe(7);
+    expect(activeWizard.data.providerType).toBe("antigravity");
+    const saved = getProviders().find((p) => p.id === "antigravity");
+    expect(saved).toBeTruthy();
+    expect(saved?.apiKey ?? "").toBe("");
+    expect(saved?.baseUrl).toBe("https://daily-cloudcode-pa.googleapis.com");
+  });
+
+  it("/model step 6 for antigravity runs Antigravity OAuth, skips step 8, and saves an empty-key profile", async () => {
+    const modelCtx = {
+      setActiveWizard: (w: any) => { activeWizard = w; wizardHistory.push(w); },
+      setWizardOptions: (opts: string[]) => { wizardOptions = opts; },
+      setWizardAllOptions: (opts: string[]) => { wizardOptions = opts; },
+      setWizardSelectedIndex: (idx: number) => { wizardSelectedIndex = idx; },
+      addLine: (line: ChatLine) => { addedLines.push(line); },
+      setInput: (val: any) => { currentInput = val; },
+      setContextLimit: vi.fn(),
+      setActiveModel: vi.fn(),
+      setWizardIsLoadingModels: vi.fn(),
+      wizardSelectedIndex: 0,
+      wizardOptions: [] as string[],
+      wizardIsLoadingModels: false,
+      agentRef: { current: null },
+    };
+    const extra = {
+      presetMode: "single" as const,
+      modeLabel: "Single",
+      now: Date.now(),
+      syncContextManagerModel: vi.fn(),
+      getPresetOptionsList: () => [],
+      getStep1Options: () => [],
+      getProfilePickerOptions: () => [],
+      cleanFetchUrl: (url: string | undefined) => url || "",
+    };
+
+    await handleProviderStep(6, "agy-main", { providerType: "antigravity", tier: "superagent" }, modelCtx as any, extra as any);
+
+    expect(mocks.loginWithAntigravity).toHaveBeenCalledTimes(1);
+    expect(mocks.loginWithChatGPT).not.toHaveBeenCalled();
+    expect(wizardHistory.some((w) => w?.type === "model" && w?.step === 70)).toBe(true);
+    expect(wizardHistory.some((w) => w?.type === "model" && w?.step === 8)).toBe(false);
+    expect(activeWizard.step).toBe(15);
+    const saved = getProviders().find((p) => p.id === "agy-main");
+    expect(saved?.provider).toBe("antigravity");
+    expect(saved?.apiKey ?? "").toBe("");
+    expect(saved?.baseUrl).toBe("https://daily-cloudcode-pa.googleapis.com");
+  });
+
+  it("edit flow for an antigravity profile skips the API key step 18", async () => {
+    addProvider({
+      id: "antigravity",
+      name: "Antigravity",
+      provider: "antigravity",
+      apiKey: "",
+      baseUrl: "https://daily-cloudcode-pa.googleapis.com",
+    });
+    const handler = useLoginWizard(mockCtx as any);
+    await handler("1", 17, {});
+    expect(activeWizard.step).toBe(19);
+    expect(activeWizard.data.providerType).toBe("antigravity");
+    expect(addedLines.some((line) => line.content.includes("Enter new API Key"))).toBe(false);
+  });
+
+  it("fetchModelsForProvider returns the live Antigravity catalog and falls back when it fails", async () => {
+    const { fetchModelsForProvider, getFallbackModels } = await import("../src/core/loginWizardLogic.js");
+    await expect(fetchModelsForProvider("antigravity", "", "")).resolves.toEqual(["gemini-3-pro", "gemini-3-flash"]);
+    mocks.fetchAntigravityModels.mockRejectedValue(new Error("HTTP 403"));
+    await expect(fetchModelsForProvider("antigravity", "", "")).resolves.toEqual(getFallbackModels("antigravity"));
+  });
+
+  it("CLI login antigravity sets the tier model from the live catalog", async () => {
+    const { handleLoginCliCommand } = await import("../src/core/commands/loginCliHandler.js");
+    const config = await import("../src/core/config.js");
+    const setAllSpy = vi.spyOn(config, "setAllTierModels").mockImplementation(() => {});
+    vi.spyOn(process, "exit").mockImplementation((() => {}) as any);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(process.stdout, "write").mockImplementation((() => true) as any);
+
+    await handleLoginCliCommand(["antigravity"]);
+
+    expect(mocks.loginWithAntigravity).toHaveBeenCalled();
+    expect(mocks.fetchAntigravityModels).toHaveBeenCalled();
+    expect(setAllSpy).toHaveBeenCalledWith("single", "gemini-3-pro", "antigravity");
+    expect(getProviders().some((p) => p.id === "antigravity")).toBe(true);
   });
 });

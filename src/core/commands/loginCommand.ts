@@ -11,7 +11,8 @@ import {
   setAllTierModels
 } from "../config.js";
 import { CHATGPT_BASE_URL, fetchChatGPTModels, loginWithChatGPT } from "../chatgptAuth.js";
-import { pickChatGPTTestModel } from "../loginWizardLogic.js";
+import { ANTIGRAVITY_BASE_URL, fetchAntigravityModels, loginWithAntigravity } from "../antigravityAuth.js";
+import { pickChatGPTTestModel, pickOAuthTestModel } from "../loginWizardLogic.js";
 
 export const loginCommand: SlashCommand = {
   name: "login",
@@ -322,6 +323,49 @@ export const loginCommand: SlashCommand = {
           ctx.addLine({
             type: "error",
             content: `ChatGPT login failed: ${err.message}`,
+            timestamp: now,
+          });
+        }
+        return;
+      }
+
+      if (subParts[0].toLowerCase() === "antigravity") {
+        try {
+          ctx.addLine({
+            type: "system",
+            content: "Opening your browser for Antigravity login... waiting for the browser callback",
+            timestamp: now,
+          });
+          await loginWithAntigravity({
+            onAuthorizeUrl: (url) => {
+              ctx.addLine({
+                type: "system",
+                content: `If your browser did not open, complete the Antigravity login here:\n${url.toString()}`,
+                timestamp: Date.now(),
+              });
+            },
+          });
+          addProvider({
+            id: "antigravity",
+            name: "Antigravity",
+            provider: "antigravity",
+            apiKey: "",
+            baseUrl: ANTIGRAVITY_BASE_URL,
+          });
+          switchActiveProvider("antigravity");
+          const liveModels = await fetchAntigravityModels().catch(() => [] as string[]);
+          const defaultAntigravityModel = pickOAuthTestModel("antigravity", liveModels);
+          try { setAllTierModels("single", defaultAntigravityModel, "antigravity"); } catch {}
+          ctx.addLine({
+            type: "system",
+            content: `Successfully configured provider profile: antigravity (antigravity)\nBase URL: ${ANTIGRAVITY_BASE_URL}\nSaved to model-config.json\nNote: Use /model to configure tier-specific models.`,
+            timestamp: now,
+          });
+          if (ctx.setActiveModel) ctx.setActiveModel(defaultAntigravityModel);
+        } catch (err: any) {
+          ctx.addLine({
+            type: "error",
+            content: `Antigravity login failed: ${err.message}`,
             timestamp: now,
           });
         }

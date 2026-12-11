@@ -18,9 +18,10 @@ import {
 } from "../../core/config.js";
 import { getDefaultModel } from "../../core/slash-commands.js";
 import { loginWithChatGPT } from "../../core/chatgptAuth.js";
+import { loginWithAntigravity } from "../../core/antigravityAuth.js";
 import type { Agent } from "../../core/agent.js";
 import type { ChatLine } from "../../core/slash-commands.js";
-import { resolveProviderType, buildProviderOptions, getModelOptions, resolveTestModel, resolveTestModelAsync, fetchModelsFromEndpoint, checkEndpointCompatibility, testCustomProviderMessage, fetchModelsForProvider, getFallbackModels, PROVIDER_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS, providerUsesOAuthLogin, pickChatGPTTestModel } from "../../core/loginWizardLogic.js";
+import { resolveProviderType, buildProviderOptions, getModelOptions, resolveTestModel, resolveTestModelAsync, fetchModelsFromEndpoint, checkEndpointCompatibility, testCustomProviderMessage, fetchModelsForProvider, getFallbackModels, PROVIDER_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS, providerUsesOAuthLogin, pickOAuthTestModel, oauthProviderLabel } from "../../core/loginWizardLogic.js";
 import {
   handleDeleteProviderStep14,
   handleDeleteProviderStep15,
@@ -70,10 +71,11 @@ export function useLoginWizard(ctx: LoginWizardContext) {
       let apiKey = apiKeyValue;
 
       if (providerUsesOAuthLogin(provider)) {
+        const oauthLabel = oauthProviderLabel(provider);
         try {
           addLine({
             type: "system",
-            content: "Opening your browser for ChatGPT login...",
+            content: `Opening your browser for ${oauthLabel} login...`,
             timestamp: now,
           });
           // Loading step (20) with animated spinner while the browser
@@ -83,20 +85,23 @@ export function useLoginWizard(ctx: LoginWizardContext) {
             step: 20,
             data: { provider, name: profileName },
           });
-          await loginWithChatGPT({
-            onAuthorizeUrl: (url) => {
-              setActiveWizard({
-                type: "login",
-                step: 20,
-                data: { provider, name: profileName, authUrl: url.toString() },
-              });
-            },
-          });
+          const onAuthorizeUrl = (url: URL) => {
+            setActiveWizard({
+              type: "login",
+              step: 20,
+              data: { provider, name: profileName, authUrl: url.toString() },
+            });
+          };
+          if (provider === "antigravity") {
+            await loginWithAntigravity({ onAuthorizeUrl });
+          } else {
+            await loginWithChatGPT({ onAuthorizeUrl });
+          }
           apiKey = "";
         } catch (err: any) {
           addLine({
             type: "error",
-            content: `ChatGPT login failed: ${err.message}`,
+            content: `${oauthLabel} login failed: ${err.message}`,
             timestamp: now,
           });
           // Back to the profile-name step so Enter retries the OAuth login.
@@ -694,13 +699,13 @@ Generate ONLY a raw markdown document that maps precisely to this structure:
           const { generateText } = await import("ai");
           let testModelName = resolveTestModel(pType, pBaseUrl);
           if (providerUsesOAuthLogin(pType)) {
-            // ChatGPT accounts reject static slugs (e.g. gpt-5-codex): test
-            // with the first model from the account's live Codex catalog
-            // and reuse that list for the model picker below.
+            // OAuth accounts reject static slugs (e.g. gpt-5-codex): test
+            // with the first model from the account's live catalog and
+            // reuse that list for the model picker below.
             const liveModels = await fetchModelsForProvider(pType, pApiKey, pBaseUrl).catch(() => [] as string[]);
             if (liveModels.length > 0) {
               fetchedModelsList = liveModels;
-              testModelName = pickChatGPTTestModel(liveModels, pBaseUrl);
+              testModelName = pickOAuthTestModel(pType, liveModels, pBaseUrl);
             }
           }
           const testModel = getModelInstanceForString(testModelName);
@@ -864,12 +869,13 @@ Generate ONLY a raw markdown document that maps precisely to this structure:
         timestamp: now,
       });
       setIsProcessing(true);
-      // ChatGPT OAuth profiles carry the Codex baseUrl, but the backend has
-      // no /chat/completions endpoint — they must use the Responses
-      // (generateText) path like other standard providers, never the
-      // custom-endpoint probe below.
-      const isChatGPTBackend = providerUsesOAuthLogin(data.providerType) || (data.providerBaseUrl || "").toLowerCase().includes("chatgpt.com");
-      const isCustomProvider = !isChatGPTBackend && (data.providerType === "custom" || !!data.providerBaseUrl);
+      // OAuth profiles (ChatGPT Codex / Antigravity Cloud Code) carry a
+      // backend baseUrl, but neither backend exposes /chat/completions —
+      // they must use the generateText path like other standard providers,
+      // never the custom-endpoint probe below.
+      const lowerBase = (data.providerBaseUrl || "").toLowerCase();
+      const isOAuthBackend = providerUsesOAuthLogin(data.providerType) || lowerBase.includes("chatgpt.com") || lowerBase.includes("cloudcode-pa.googleapis.com");
+      const isCustomProvider = !isOAuthBackend && (data.providerType === "custom" || !!data.providerBaseUrl);
       try {
         let responseText = "";
         if (isCustomProvider && data.providerBaseUrl) {

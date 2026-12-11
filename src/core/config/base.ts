@@ -26,6 +26,7 @@ export type Provider =
   | "zenmux"
   | "kilo"
   | "chatgpt"
+  | "antigravity"
   | "custom";
 
 export interface Config {
