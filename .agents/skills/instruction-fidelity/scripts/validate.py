@@ -219,11 +219,13 @@ else:
 # --- Version consistency (README tokens) -----------------------------------
 readme_text = read(ROOT / "README.md")
 tokens = re.findall(r"\bv(\d+\.\d+\.\d+)\b", readme_text)
-stale = [t for t in tokens if version and t != version]
+stale = [t for t in tokens if t != version]
 if stale:
     fail(f"README version tokens {stale} != frontmatter version {version}")
-else:
+elif version:
     ok(f"README version tokens consistent with frontmatter ({version}; tokens={tokens})")
+else:
+    fail("README version tokens unchecked: frontmatter version missing")
 
 # --- Trap catalog count consistency ------------------------------------------
 trap_text = read(ROOT / "references" / "rationalization-defense-and-failure-modes.md")
