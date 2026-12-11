@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.61] - 2026-12-11
+
+### Added
+
+- Eval #34 (Ambiguity Protocol high-blast branch): mutually exclusive interpretations with architectural consequences stop for clarification instead of a silent pick.
+
 ## [2.5.60] - 2026-12-11
 
 ### Fixed

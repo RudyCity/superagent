@@ -123,7 +123,7 @@ stateDiagram-v2
 ### The "No-Unverified-Pass" Rule
 An agent must NEVER mark a requirement as `PASS` unless it has executed a concrete command and verified the live output. Marking `PASS` based on intuition or static assumptions is a direct violation of Instruction Fidelity.
 
-### Rule-to-Eval Coverage Map (evals 1–33)
+### Rule-to-Eval Coverage Map (evals 1–34)
 
 Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in [`evals/evals.json`](../evals/evals.json). **Full** = a dedicated scenario exercises the rule directly; **Partial** = exercised only implicitly or on one branch.
 
@@ -131,7 +131,7 @@ Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in 
 | :--- | :--- | :--- |
 | Quick Turn Contract #1 — Declare intent once; lead later steps with previous results | 1, 6, 9 | Full — #6 positive lead-in pattern; #9 Trap 13 negative pattern (re-declaration) |
 | Quick Turn Contract #2 — Scoped gate: proceed on low-risk, STOP only when ambiguous/risky | 1, 2 | Full — #1 proceed branch; #2 stop branch |
-| Ambiguity Protocol — internal low-blast branch (precedent-first conservative choice, proceed) | 24 | Full — #24 internal at-threshold ambiguity resolved from precedent without stopping |
+| Ambiguity Protocol — internal low-blast branch (precedent-first conservative choice, proceed) and mutually-exclusive high-blast branch (clarify first) | 24, 34 | Full — #24 proceed-without-asking; #34 stop-and-clarify on mutually exclusive interpretations |
 | Quick Turn Contract #3 + Phase 2 — Surgical execute, `git status` preflight, concurrent non-interference | 1, 5, 7 | Full — #7 dirty-tree targeted staging |
 | Phase 3 Batch Read (target + adjacent modules in one turn before editing) | 20 | Full — #20 batch-reads implementation/tests/adjacent store before targeted fix |
 | Phase 3 Atomic style-match (targeted edits, surrounding style preserved) | 21 | Full — #21 targeted fix only, no preferred-style rewrite or style drift |
