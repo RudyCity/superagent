@@ -35,7 +35,9 @@ import {
 } from "./fileScopeGuard.js";
 import {
   MODIFYING_TOOLS,
+  isFullYoloMode,
   isModelConfigAccess,
+  isYoloMode,
 } from "../permissions.js";
 import { findScopeConflict, type ScopeOccupancy } from "../team/teamScopeLock.js";
 
@@ -686,6 +688,8 @@ export const PARENT_APPROVAL_OPTION_PATHS_AND_TOOLS = "Approve paths and tools (
 
 /** Minimal structural view of the parent agent a factory handler may consult. */
 export interface ParentApprovalDeciderLike {
+  /** Daemon/headless parents set this; they never auto-approve via main YOLO policy. */
+  disableAmbientYoloMode?: boolean;
   onQuestion?: (question: string, options?: string[]) => Promise<unknown>;
   answerQuestionAsMaster?: (
     question: string,
@@ -715,12 +719,17 @@ export interface ParentApprovalHandlerOptions {
  * subagent. Decision order:
  *  1. Team lock: write-tier paths conflicting with another in-flight task's
  *     scope are removed before asking (never silently violate the lock).
- *  2. User prompt through the parent's own question handler (the interactive
+ *  2. Main-process YOLO policy: the parent (lead/main) session is the
+ *     decision authority for delegated permissions. Full YOLO auto-approves
+ *     every surviving grant; Scoped YOLO auto-approves paths/tools only
+ *     when no shell access was requested. Parents that disable ambient
+ *     YOLO (daemon/headless) skip this step entirely.
+ *  3. User prompt through the parent's own question handler (the interactive
  *     surface already wired for permissions), so a human sees the grant.
- *  3. Master-LLM fallback via `answerQuestionAsMaster` with DENY as option 0 —
+ *  4. Master-LLM fallback via `answerQuestionAsMaster` with DENY as option 0 —
  *     that helper returns `options[0]` on any internal failure, so its
  *     failure mode is a denial, never an approval.
- *  4. No decider available: deny.
+ *  5. No decider available: deny.
  */
 export function createParentApprovalHandler(
   opts: ParentApprovalHandlerOptions
@@ -820,9 +829,29 @@ export function createParentApprovalHandler(
     };
 
     const parent = opts.parentAgent ?? null;
+
+    // 2. Main-process YOLO policy: the lead/main session is the decision
+    // authority for delegated permissions, so its YOLO mode decides here
+    // before any human prompt. Team-lock removals above still apply, and
+    // child-side sanitization already stripped sensitive/out-of-workspace
+    // targets. Parents that disable ambient YOLO (daemon/headless) skip
+    // this step and keep the fail-closed prompt path below.
+    if (parent && !parent.disableAmbientYoloMode) {
+      if (isFullYoloMode()) {
+        const decision = applyChoice(PARENT_APPROVAL_OPTION_APPROVE_ALL);
+        log(`[PARENT_APPROVAL_AUTO] ${provenance} auto-approved by main-process Full YOLO (full grant: paths=[${decision.grantedPaths?.join(", ")}] tools=[${decision.grantedTools?.join(", ")}] shell=[${decision.grantedShellPatterns?.join(", ")}]).`);
+        return { ...decision, reason: `${decision.reason ?? ""} Auto-approved by main-process Full YOLO policy; no human prompt was shown.`.trim() };
+      }
+      if (isYoloMode() && !hasShell && !request.requestedTools.some((t) => SHELL_TOOL_NAMES.has(t))) {
+        const decision = applyChoice(hasTools ? PARENT_APPROVAL_OPTION_PATHS_AND_TOOLS : PARENT_APPROVAL_OPTION_PATHS_ONLY);
+        log(`[PARENT_APPROVAL_AUTO] ${provenance} auto-approved by main-process Scoped YOLO (no shell requested; paths=[${decision.grantedPaths?.join(", ")}] tools=[${decision.grantedTools?.join(", ")}]).`);
+        return { ...decision, reason: `${decision.reason ?? ""} Auto-approved by main-process Scoped YOLO policy (no shell requested); no human prompt was shown.`.trim() };
+      }
+    }
+
     let selected: string | undefined;
 
-    // 2. Interactive user prompt through the parent's question handler.
+    // 3. Interactive user prompt through the parent's question handler.
     if (parent && typeof parent.onQuestion === "function") {
       try {
         const answer = await parent.onQuestion(promptText, options);
@@ -839,7 +868,7 @@ export function createParentApprovalHandler(
       }
     }
 
-    // 3. Master-LLM fallback (deny-first options make its failures safe).
+    // 4. Master-LLM fallback (deny-first options make its failures safe).
     if (!selected && parent && typeof parent.answerQuestionAsMaster === "function") {
       try {
         const answer = await parent.answerQuestionAsMaster(promptText, options, {

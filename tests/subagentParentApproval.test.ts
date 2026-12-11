@@ -23,6 +23,12 @@ import { requestParentApprovalTool } from "../src/core/tools/parentApprovalTool.
 import { TurnLoop } from "../src/core/agent/loop/TurnLoop.js";
 import * as aiModule from "ai";
 import * as configModule from "../src/core/config.js";
+import { setFullYoloMode, setYoloMode } from "../src/core/permissions.js";
+
+function restoreYoloOff(): void {
+  setFullYoloMode(false);
+  setYoloMode(false);
+}
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "superagent-parent-approval-"));
 const ws = path.join(tmpRoot, "workspace");
@@ -442,6 +448,110 @@ describe("createParentApprovalHandler (parent side)", () => {
     });
     const decision = await handler(baseRequest);
     expect(decision.decision).toBe("denied");
+  });
+
+  it("main Full YOLO: auto-approves without prompting (human decider untouched)", async () => {
+    setFullYoloMode(true);
+    try {
+      const onQuestion = vi.fn(async () => PARENT_APPROVAL_OPTION_DENY);
+      const handler = createParentApprovalHandler({
+        parentAgent: { onQuestion },
+        subagentId: "sub-1",
+        role: "coder",
+        typeName: "coder",
+        teamId: "t-team",
+        taskId: "t1",
+      });
+      const decision = await handler(baseRequest);
+      expect(decision.decision).toBe("approved");
+      expect(decision.grantedPaths).toEqual(baseRequest.requestedPaths);
+      expect(decision.reason).toContain("Full YOLO");
+      expect(onQuestion).not.toHaveBeenCalled();
+    } finally {
+      restoreYoloOff();
+    }
+  });
+
+  it("main Full YOLO: teamScopeLock removals still win over auto-approve", async () => {
+    setFullYoloMode(true);
+    try {
+      const onQuestion = vi.fn(async () => PARENT_APPROVAL_OPTION_DENY);
+      const handler = createParentApprovalHandler({
+        parentAgent: { onQuestion },
+        subagentId: "sub-1",
+        role: "coder",
+        typeName: "coder",
+        teamId: "t-team",
+        taskId: "t1",
+        resolveTeamOccupiedScopes: () => [{ taskId: "t2", scope: ["src/shared/**"] }],
+      });
+      const decision = await handler(baseRequest);
+      expect(decision.decision).toBe("approved");
+      expect(decision.grantedPaths).toEqual(["src/mine/util.ts"]);
+      expect(onQuestion).not.toHaveBeenCalled();
+    } finally {
+      restoreYoloOff();
+    }
+  });
+
+  it("parent with disableAmbientYoloMode never auto-approves under Full YOLO (asks human)", async () => {
+    setFullYoloMode(true);
+    try {
+      const onQuestion = vi.fn(async () => PARENT_APPROVAL_OPTION_DENY);
+      const handler = createParentApprovalHandler({
+        parentAgent: { onQuestion, disableAmbientYoloMode: true },
+        subagentId: "sub-1",
+        role: "coder",
+        typeName: "coder",
+      });
+      const decision = await handler(baseRequest);
+      expect(decision.decision).toBe("denied");
+      expect(onQuestion).toHaveBeenCalledTimes(1);
+    } finally {
+      restoreYoloOff();
+    }
+  });
+
+  it("main Scoped YOLO: paths-only request auto-approved without prompting", async () => {
+    setYoloMode(true);
+    try {
+      const onQuestion = vi.fn(async () => PARENT_APPROVAL_OPTION_DENY);
+      const handler = createParentApprovalHandler({
+        parentAgent: { onQuestion },
+        subagentId: "sub-1",
+        role: "coder",
+        typeName: "coder",
+        teamId: "t-team",
+        taskId: "t1",
+      });
+      const decision = await handler(baseRequest);
+      expect(decision.decision).toBe("approved");
+      expect(decision.grantedPaths).toEqual(baseRequest.requestedPaths);
+      expect(decision.reason).toContain("Scoped YOLO");
+      expect(onQuestion).not.toHaveBeenCalled();
+    } finally {
+      restoreYoloOff();
+    }
+  });
+
+  it("main Scoped YOLO: shell request still asks the human", async () => {
+    setYoloMode(true);
+    try {
+      const onQuestion = vi.fn(async () => PARENT_APPROVAL_OPTION_DENY);
+      const handler = createParentApprovalHandler({
+        parentAgent: { onQuestion },
+        subagentId: "sub-1",
+        role: "coder",
+        typeName: "coder",
+        teamId: "t-team",
+        taskId: "t1",
+      });
+      const decision = await handler({ ...baseRequest, requestedShellPatterns: ["git status"], riskTier: "shell" });
+      expect(decision.decision).toBe("denied");
+      expect(onQuestion).toHaveBeenCalledTimes(1);
+    } finally {
+      restoreYoloOff();
+    }
   });
 });
 

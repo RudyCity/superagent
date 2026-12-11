@@ -68,3 +68,18 @@ export function describeSubagentYoloPolicy(typeName?: string): string {
 
   return `Subagent "${normalized}" does not inherit ambient YOLO mode because it is treated as a read-only role that needs the normal approval path.`;
 }
+
+/**
+ * The simple-task modification confirm emitted by ToolExecutor is a
+ * permission gate, not a genuine question: exact text prefix plus a Yes/No
+ * option pair. Main-process Full YOLO policy may answer it without
+ * prompting the human; generic ask_question calls never match this shape.
+ */
+export function isSimpleTaskModifyConfirm(question: unknown, options?: readonly string[]): boolean {
+  return typeof question === "string"
+    && question.startsWith("Agent is about to modify")
+    && Array.isArray(options)
+    && options.length === 2
+    && options[0] === "Yes"
+    && options[1] === "No";
+}

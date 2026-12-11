@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AMBIENT_YOLO_INHERIT_ROLES,
   describeSubagentYoloPolicy,
+  isSimpleTaskModifyConfirm,
   subagentInheritsAmbientYolo,
 } from "../src/core/tools/subagentYoloPolicy.js";
 
@@ -79,5 +80,22 @@ describe("describeSubagentYoloPolicy", () => {
     expect(describeSubagentYoloPolicy("python-coder")).toMatch(/"coder" command-executing heuristic/i);
     expect(describeSubagentYoloPolicy("reviewer")).toMatch(/read-only role/i);
     expect(describeSubagentYoloPolicy(undefined)).toMatch(/no command-executing role/i);
+  });
+});
+
+describe("isSimpleTaskModifyConfirm", () => {
+  it("matches the ToolExecutor simple-task permission confirm shape", () => {
+    expect(isSimpleTaskModifyConfirm(
+      "Agent is about to modify foo.ts. Proceed with modifications?",
+      ["Yes", "No"],
+    )).toBe(true);
+  });
+
+  it("rejects generic questions and every non Yes/No shape", () => {
+    expect(isSimpleTaskModifyConfirm("Which file should I edit?", ["a.ts", "b.ts"])).toBe(false);
+    expect(isSimpleTaskModifyConfirm("Agent is about to modify foo.ts. Proceed?", ["Yes"])).toBe(false);
+    expect(isSimpleTaskModifyConfirm("Agent is about to modify foo.ts. Proceed?", ["yes", "no"])).toBe(false);
+    expect(isSimpleTaskModifyConfirm([{ question: "x" }] as any, ["Yes", "No"])).toBe(false);
+    expect(isSimpleTaskModifyConfirm(undefined, undefined)).toBe(false);
   });
 });

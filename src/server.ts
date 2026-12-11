@@ -698,9 +698,21 @@ function getPromptOwner(ownerAgent?: Agent): { sessionId?: string; workspace: st
   return { workspace: lastActiveWorkspace };
 }
 
-const onPermission = (toolCall: any, description: string, ownerAgent: Agent) => {
+const onPermission = async (toolCall: any, description: string, ownerAgent: Agent) => {
   // Cryptographic uniqueness avoids colliding active permission prompts.
   const owner = getPromptOwner(ownerAgent);
+  // Main-process YOLO policy (single decision authority for delegated
+  // permissions): a team subagent's request reaches this handler through
+  // its lead session agent, so the lead's YOLO mode decides here before
+  // any prompt is registered. Owners that disable ambient YOLO
+  // (daemon/headless) skip the policy. Mirrors app.tsx / cliMain.tsx.
+  if (!ownerAgent?.disableAmbientYoloMode) {
+    try {
+      const { isFullYoloMode, isYoloMode, isToolCallWithinYoloScope } = await import("./core/permissions.js");
+      if (isFullYoloMode()) return true;
+      if (isYoloMode() && isToolCallWithinYoloScope(toolCall, owner.workspace) && !description.includes("model-config.json")) return true;
+    } catch {}
+  }
   return prompts.requestPermission({
     permissionId: crypto.randomUUID(),
     toolCall,
