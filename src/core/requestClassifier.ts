@@ -1622,13 +1622,16 @@ export async function isDestructiveCommand(cmd: string): Promise<boolean> {
     return true;
   }
 
-  // 2. Senopati Neural Guardrail System-1 evaluation
-  try {
-    const res = await classifyWithSenopatiONNX(trimmed);
-    if (res?.isDestructive === true) {
-      return true;
-    }
-  } catch {}
+  // 2. Senopati Neural Guardrail System-1 evaluation (only when the classifier is enabled;
+  // when disabled by default the regex above is the sole guard and the ONNX model never loads)
+  if (getSettings().classifierEnabled !== false) {
+    try {
+      const res = await classifyWithSenopatiONNX(trimmed);
+      if (res?.isDestructive === true) {
+        return true;
+      }
+    } catch {}
+  }
 
   return false;
 }

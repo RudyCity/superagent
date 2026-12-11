@@ -1,3 +1,8 @@
+## [1.29.47] - 2026-12-12
+### Destructive-command guardrail no longer lazy-loads the Senopati ONNX when the classifier is off
+- **Fix (`requestClassifier.ts`)**: `isDestructiveCommand()` step 2 (Senopati neural evaluation) now runs only when `classifierEnabled !== false`. With Senopati disabled by default (1.29.45), the hardcoded regex guardrail (step 1: `rm -rf /`, `git reset --hard`, `git clean -f`, `mkfs`, `dd if=`, `drop database`, `format x:`) is the sole detector and the ONNX model is never loaded on the subagent permission path. Ambiguous commands that only the neural head would have flagged now fall through to the normal parent-permission approval instead of an auto-block.
+- **Tests**: `senopatiClassifier` + `requestClassifier` + `modeRouterIntegration` — 195/195 passed; live probe with the classifier off: `rm -rf /` → destructive `true` (regex), ambiguous destructive phrasing → `false`, `isLocalClassifierLoaded()` stays `false`. `tsc` exit 0.
+
 ## [1.29.46] - 2026-12-12
 ### Only Senopati is off — ModeRouter no longer gated by the classifier toggle
 - **Fix (`RequestProcessor.ts`)**: `determineInitialMode`'s `skipModel` now depends on `modeRouterEnabled` alone instead of `classifierEnabled === false || modeRouterEnabled === false`. With the Senopati classifier disabled by default (1.29.45), the old coupling would also have silently disabled the main-agent ModeRouter LLM on fresh profiles and forced the heuristic fallback — broader than intended. Now `classifierEnabled=false` turns off only Senopati (legacy ONNX warmup + modern overlay); mode determination remains governed by `modeRouterEnabled` (default on, unchanged).
