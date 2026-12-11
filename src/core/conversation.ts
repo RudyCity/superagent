@@ -15,7 +15,7 @@ import {
 import type { ContextManager, ContextManagerConfig, PinnedMessage } from "./context/index.js";
 import { getActivePreset, saveSessionPreset } from "./config/jsonConfig.js";
 import { cleanAssistantResponse } from "../utils/text.js";
-import { saveSessionToDb, loadSessionFromDb } from "./storage/historyDb.js";
+import { saveSessionToDb, loadSessionFromDb } from "./storage/historySessions.js";
 import { compactToolResult, transcriptDigest } from "./context/ContextContinuity.js";
 import { archiveToolOutput } from "./context/ToolEvidence.js";
 import { resolveDuplicateNarrationForHistory } from "./agent/loop/narrationDedup.js";

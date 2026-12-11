@@ -329,7 +329,7 @@ export function App({
   const reloadInputHistoryForWorkspace = useCallback(async () => {
     try {
       const wsId = await getActiveWorkspaceId();
-      const { getInputHistoryFromDb } = await import("./core/storage/historyDb.js");
+      const { getInputHistoryFromDb } = await import("./core/storage/historyWorkspaces.js");;
       setHistory(getInputHistoryFromDb(wsId));
     } catch {}
     setHistoryIndex(-1);
@@ -985,7 +985,7 @@ export function App({
           if (trimmed) {
             try {
               void getActiveWorkspaceId().then((wsId) =>
-                import("./core/storage/historyDb.js").then(({ saveInputHistoryToDb }) => {
+                import("./core/storage/historyWorkspaces.js").then(({ saveInputHistoryToDb }) => {
                   saveInputHistoryToDb(wsId, trimmed);
                 }).catch(() => {}),
               ).catch(() => {});
@@ -1067,7 +1067,7 @@ export function App({
         if (trimmed) {
           try {
             void getActiveWorkspaceId().then((wsId) =>
-              import("./core/storage/historyDb.js").then(({ saveInputHistoryToDb }) => {
+              import("./core/storage/historyWorkspaces.js").then(({ saveInputHistoryToDb }) => {
                 saveInputHistoryToDb(wsId, trimmed);
               }).catch(() => {}),
             ).catch(() => {});

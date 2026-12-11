@@ -160,7 +160,7 @@ beforeAll(() => {
 
 afterAll(async () => {
   try {
-    const { closeHistoryDb } = await import("../src/core/storage/historyDb.js");
+    const { closeHistoryDb } = await import("../src/core/storage/historyCore.js");;
     closeHistoryDb();
   } catch {}
   delete process.env.SUPERAGENT_CONFIG_DIR;

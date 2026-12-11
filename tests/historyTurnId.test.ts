@@ -6,7 +6,7 @@ import path from "node:path";
 const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "superagent-history-turnid-"));
 process.env.SUPERAGENT_CONFIG_DIR = configDir;
 
-const history = await import("../src/core/storage/historyDb.js");
+const history = Object.assign({}, await import("../src/core/storage/historyCore.js"), await import("../src/core/storage/historySchema.js"), await import("../src/core/storage/historySessions.js"), await import("../src/core/storage/historyLegacy.js"), await import("../src/core/storage/historyCheckpoints.js"), await import("../src/core/storage/historyWorkspaces.js"), await import("../src/core/storage/historyCaches.js"), await import("../src/core/storage/historyPinnedKnowledge.js"), await import("../src/core/storage/historyLockEvents.js"), await import("../src/core/storage/daemonRunLedger.js"));
 
 afterAll(() => {
   try { history.closeHistoryDb(); } catch {}

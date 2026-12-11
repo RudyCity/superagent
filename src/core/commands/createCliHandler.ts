@@ -1,6 +1,6 @@
 import path from "path";
 import { createInstantProject } from "../project/projectScaffolder.js";
-import { closeHistoryDb } from "../storage/historyDb.js";
+import { closeHistoryDb } from "../storage/historyCore.js";
 
 export function printCreateHelp(): void {
   console.log(`

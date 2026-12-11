@@ -25,7 +25,8 @@ import {
 } from "../src/core/pinnedKnowledge.js";
 import * as configModule from "../src/core/config.js";
 import { clearModelConfigCache } from "../src/core/config/jsonConfig.js";
-import { closeHistoryDb, getAllPinnedKnowledgeFromDb } from "../src/core/storage/historyDb.js";
+import { closeHistoryDb } from "../src/core/storage/historyCore.js";
+import { getAllPinnedKnowledgeFromDb } from "../src/core/storage/historyPinnedKnowledge.js";
 import * as rmemoryUtilModule from "../src/core/rmemoryUtil.js";
 
 const mockClient = {

@@ -20,7 +20,7 @@ describe("ask_question and ReplacementChunks robustness", () => {
     process.env = { ...originalEnv, SUPERAGENT_CONFIG_DIR: testConfigDir };
     configModule.closeHistoryDb();
     try {
-      const { closeHistoryDb } = require("../src/core/storage/historyDb.js");
+      const { closeHistoryDb } = require("../src/core/storage/historyCore.js");;
       closeHistoryDb();
     } catch {}
     clearModelConfigCache();
@@ -44,7 +44,7 @@ describe("ask_question and ReplacementChunks robustness", () => {
   afterEach(() => {
     configModule.closeHistoryDb();
     try {
-      const { closeHistoryDb } = require("../src/core/storage/historyDb.js");
+      const { closeHistoryDb } = require("../src/core/storage/historyCore.js");;
       closeHistoryDb();
     } catch {}
     clearModelConfigCache();

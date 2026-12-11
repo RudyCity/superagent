@@ -3,7 +3,7 @@ import path from "path";
 import { EventEmitter } from "events";
 import { getRootConfigDir } from "../config/paths.js";
 import { getNormalizedProjectPath } from "../tools/helpers.js";
-import { recordLockEvent, recordLockEventBatch, LockEventDetails } from "./historyDb.js";
+import { recordLockEvent, recordLockEventBatch, LockEventDetails } from "./historyLockEvents.js";
 import { logE2E } from "../utils/unifiedLogger.js";
 
 export interface LineRange {

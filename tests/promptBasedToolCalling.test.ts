@@ -7,7 +7,8 @@ import {
   clearToolCallSupportCache
 } from "../src/utils/promptBasedToolCalling.js";
 import { closeHistoryDb } from "../src/core/config.js";
-import { getHistoryDb, getToolSupportCacheFromDb, saveToolSupportCacheToDb } from "../src/core/storage/historyDb.js";
+import { getHistoryDb } from "../src/core/storage/historyCore.js";
+import { getToolSupportCacheFromDb, saveToolSupportCacheToDb } from "../src/core/storage/historyCaches.js";
 
 const PROBE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 

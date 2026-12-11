@@ -445,7 +445,7 @@ export const historyCommand: SlashCommand = {
         return;
       }
       try {
-        const { exportSessionToJson } = await import("../storage/historyDb.js");
+        const { exportSessionToJson } = await import("../storage/historySessions.js");;
         const exported = exportSessionToJson(sessionId);
         if (!exported) {
           ctx.addLine({ type: "error", content: `Session "${sessionId}" not found in database.`, timestamp: now });
@@ -461,7 +461,7 @@ export const historyCommand: SlashCommand = {
       }
     } else if (action === "backup") {
       try {
-        const { backupDatabase } = await import("../storage/historyDb.js");
+        const { backupDatabase } = await import("../storage/historySessions.js");;
         const backupPath = backupDatabase(parts[1]);
         ctx.addLine({ type: "system", content: `✓ Database backed up successfully to:\n  ${backupPath}`, timestamp: now });
       } catch (err: any) {
@@ -469,7 +469,8 @@ export const historyCommand: SlashCommand = {
       }
     } else if (action === "migrate") {
       try {
-        const { migrateLegacyJsonToDb, migrateLegacyCheckpointsToDb } = await import("../storage/historyDb.js");
+        const { migrateLegacyJsonToDb } = await import("../storage/historyLegacy.js");
+const { migrateLegacyCheckpointsToDb } = await import("../storage/historyCheckpoints.js");;
         const count = migrateLegacyJsonToDb();
         const cpCount = migrateLegacyCheckpointsToDb();
         ctx.addLine({ type: "system", content: `✓ Migrated ${count} sessions and ${cpCount} checkpoints into SQLite database.`, timestamp: now });
@@ -478,7 +479,7 @@ export const historyCommand: SlashCommand = {
       }
     } else if (action === "stats") {
       try {
-        const { getDatabaseStats } = await import("../storage/historyDb.js");
+        const { getDatabaseStats } = await import("../storage/historySessions.js");;
         const stats = getDatabaseStats();
         ctx.addLine({
           type: "system",
@@ -506,7 +507,7 @@ export const historyCommand: SlashCommand = {
         return;
       }
       try {
-        const { tagSessionInDb } = await import("../storage/historyDb.js");
+        const { tagSessionInDb } = await import("../storage/historySessions.js");;
         const updated = tagSessionInDb(sessionId, tagLabel);
         if (updated) {
           ctx.addLine({ type: "system", content: `✓ Tagged session "${sessionId}" with label "${tagLabel}".`, timestamp: now });
@@ -536,14 +537,19 @@ export const historyCommand: SlashCommand = {
 
 // Auto-run legacy migration, cleanup, and rolling backup on startup
 try {
-  import("../storage/historyDb.js").then((mod) => {
-    mod.migrateLegacyJsonToDb();
-    mod.cleanLegacyJsonFiles();
-    mod.migrateLegacyCheckpointsToDb();
-    mod.cleanLegacyCheckpointsFiles();
-    mod.migrateLegacyInputHistoryToDb();
-    mod.cleanLegacyInputHistoryFiles();
-    mod.performRollingBackup();
+  Promise.all([
+    import("../storage/historyLegacy.js"),
+    import("../storage/historyCheckpoints.js"),
+    import("../storage/historyWorkspaces.js"),
+    import("../storage/historySessions.js"),
+  ]).then(([legacy, checkpoints, workspaces, sessions]) => {
+    legacy.migrateLegacyJsonToDb();
+    legacy.cleanLegacyJsonFiles();
+    checkpoints.migrateLegacyCheckpointsToDb();
+    checkpoints.cleanLegacyCheckpointsFiles();
+    workspaces.migrateLegacyInputHistoryToDb();
+    workspaces.cleanLegacyInputHistoryFiles();
+    sessions.performRollingBackup();
   }).catch(() => {});
 } catch {}
 

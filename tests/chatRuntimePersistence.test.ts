@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Database } from "bun:sqlite";
 
-vi.mock("../src/core/storage/historyDb.js", () => ({
+vi.mock("../src/core/storage/historyCore.js", () => ({
   getHistoryDb: () => (globalThis as any).__chatRuntimePersistenceDatabase,
 }));
 const ledger = await import("../src/core/utils/chatRuntimeLedger.js");

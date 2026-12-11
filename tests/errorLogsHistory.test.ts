@@ -56,7 +56,7 @@ describe("Error Logs Persistence and Restoration", () => {
     expect(errorMsg?.content).toContain("Mocked stream failure");
 
     // Verify history was saved with the error in SQLite
-    const { loadSessionFromDb } = await import("../src/core/storage/historyDb.js");
+    const { loadSessionFromDb } = await import("../src/core/storage/historySessions.js");;
     const sid = path.basename(tempFilePath, ".json");
     const dbRes = loadSessionFromDb(sid);
     const dbMessages = dbRes.messages || [];

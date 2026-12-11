@@ -1,7 +1,7 @@
 import { getSelfDevLessonsPath } from "../config/paths.js";
 import { getSettings } from "../config/jsonConfig.js";
 import { ReviewService } from "../selfdev/reviewService.js";
-import { getHistoryDb } from "../storage/historyDb.js";
+import { getHistoryDb } from "../storage/historyCore.js";
 import { SelfDevEventStore } from "../selfdev/eventStore.js";
 import type { Tool } from "./types.js";
 import type { SelfDevLessonStatus } from "../selfdev/types.js";

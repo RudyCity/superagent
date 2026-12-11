@@ -13,12 +13,12 @@ import os from "os";
  */
 describe("historyDb characterization (rewrite lock)", () => {
   let tempDir: string;
-  let db: typeof import("../src/core/storage/historyDb.js");
+  let db: typeof import("../src/core/storage/historyCore.js") & typeof import("../src/core/storage/historySchema.js") & typeof import("../src/core/storage/historySessions.js") & typeof import("../src/core/storage/historyLegacy.js") & typeof import("../src/core/storage/historyCheckpoints.js") & typeof import("../src/core/storage/historyWorkspaces.js") & typeof import("../src/core/storage/historyCaches.js") & typeof import("../src/core/storage/historyPinnedKnowledge.js") & typeof import("../src/core/storage/historyLockEvents.js") & typeof import("../src/core/storage/daemonRunLedger.js");
 
   beforeEach(async () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "superagent-rewrite-char-"));
     process.env.SUPERAGENT_CONFIG_DIR = tempDir;
-    db = await import("../src/core/storage/historyDb.js");
+    db = Object.assign({}, await import("../src/core/storage/historyCore.js"), await import("../src/core/storage/historySchema.js"), await import("../src/core/storage/historySessions.js"), await import("../src/core/storage/historyLegacy.js"), await import("../src/core/storage/historyCheckpoints.js"), await import("../src/core/storage/historyWorkspaces.js"), await import("../src/core/storage/historyCaches.js"), await import("../src/core/storage/historyPinnedKnowledge.js"), await import("../src/core/storage/historyLockEvents.js"), await import("../src/core/storage/daemonRunLedger.js"));
     db.closeHistoryDb();
     // Touch the DB so schema exists before raw-SQL assertions.
     db.getHistoryDb();

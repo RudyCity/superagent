@@ -6,7 +6,7 @@ import fs from "fs";
 import path from "path";
 import { backgroundTasks } from "./state.js";
 import { getWorkspaceTasksLogDir, getWorkspaceId } from "../config.js";
-import { getWorkspaceTasksFromDb } from "../storage/historyDb.js";
+import { getWorkspaceTasksFromDb } from "../storage/historyWorkspaces.js";
 
 // Canonical ANSI helper: imported for local use and re-exported so existing
 // call sites keep working with a single implementation.

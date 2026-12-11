@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import fs from "fs";
 import path from "path";
-import { createSqliteDb } from "../src/core/storage/historyDb.js";
+import { createSqliteDb } from "../src/core/storage/historyCore.js";
 import {
   closeTeam,
   createTeam,

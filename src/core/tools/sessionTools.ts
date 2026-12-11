@@ -1,5 +1,6 @@
 import { Tool } from "./types.js";
-import { loadSessionFromDb, getHistoryDb, SessionRecord, MessageRecord } from "../storage/historyDb.js";
+import { loadSessionFromDb, SessionRecord, MessageRecord } from "../storage/historySessions.js";
+import { getHistoryDb } from "../storage/historyCore.js";
 
 export interface SessionInspectionResult {
   found: boolean;

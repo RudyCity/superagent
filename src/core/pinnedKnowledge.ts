@@ -11,15 +11,8 @@ import path from "path";
 import { getRootConfigDir, ensureGlobalConfigDir } from "./config/paths.js";
 import { getSettings } from "./config.js";
 import type { PinnedMessage, AgentTag } from "./context/ContextManager.js";
-import {
-  savePinnedKnowledgeToDb,
-  deletePinnedKnowledgeFromDb,
-  deletePinnedKnowledgeByPinFromDb,
-  updatePinnedKnowledgeTagInDb,
-  deleteSessionFromPinnedKnowledgeDb,
-  getAllPinnedKnowledgeFromDb,
-  getHistoryDb
-} from "./storage/historyDb.js";
+import { savePinnedKnowledgeToDb, deletePinnedKnowledgeFromDb, deletePinnedKnowledgeByPinFromDb, updatePinnedKnowledgeTagInDb, deleteSessionFromPinnedKnowledgeDb, getAllPinnedKnowledgeFromDb } from "./storage/historyPinnedKnowledge.js";
+import { getHistoryDb } from "./storage/historyCore.js";
 
 export interface KnowledgeEntry {
   /** Unique ID for this knowledge entry */

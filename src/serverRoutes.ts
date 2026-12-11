@@ -31,7 +31,7 @@ import {
   SESSION_BOUND_ELSEWHERE,
   decideSessionBinding, decideSessionRelease, sameChatWorkspace as sameChatWorkspaceShared,
 } from "./core/runtime/sessionBinding.js";
-import { getSessionWorkingDirectoryFromDb } from "./core/storage/historyDb.js";
+import { getSessionWorkingDirectoryFromDb } from "./core/storage/historySessions.js";
 import path from "path";
 import fs from "fs";
 import { URL } from "url";
@@ -4315,12 +4315,12 @@ export async function handleServerRoute(
     }
 
     try {
-      const { searchMessagesInDb } = await import("./core/storage/historyDb.js");
+      const { searchMessagesInDb } = await import("./core/storage/historySessions.js");;
       const rawResults = searchMessagesInDb(query.trim(), limit * 3);
 
       let filteredResults = rawResults;
       if (workspacePath) {
-        const { loadSessionFromDb } = await import("./core/storage/historyDb.js");
+        const { loadSessionFromDb } = await import("./core/storage/historySessions.js");;
         const { normalizeAndCheckSubpath } = await import("./core/config/history.js");
         filteredResults = rawResults.filter((r) => {
           const loaded = loadSessionFromDb(r.sessionId);
@@ -4479,7 +4479,7 @@ export async function handleServerRoute(
     }
     try {
       const { getWorkspaceId } = await import("./core/config/paths.js");
-      const { getInputHistoryFromDb } = await import("./core/storage/historyDb.js");
+      const { getInputHistoryFromDb } = await import("./core/storage/historyWorkspaces.js");;
       const wsId = getWorkspaceId(workspacePath);
       const history = getInputHistoryFromDb(wsId, 200);
       sendJSON(res, 200, { success: true, history });
@@ -4505,7 +4505,7 @@ export async function handleServerRoute(
         return true;
       }
       const { getWorkspaceId } = await import("./core/config/paths.js");
-      const { saveInputHistoryToDb } = await import("./core/storage/historyDb.js");
+      const { saveInputHistoryToDb } = await import("./core/storage/historyWorkspaces.js");;
       const wsId = getWorkspaceId(workspacePath);
       saveInputHistoryToDb(wsId, command.trim());
       sendJSON(res, 200, { success: true });
@@ -7189,7 +7189,7 @@ export async function handleServerRoute(
     const limitParam = parsedUrl.searchParams.get("limit");
     const limit = limitParam ? parseInt(limitParam, 10) : 50;
     try {
-      const { getCompactionHistoryFromDb } = await import("./core/storage/historyDb.js");
+      const { getCompactionHistoryFromDb } = await import("./core/storage/historySessions.js");;
       const history = getCompactionHistoryFromDb(limit);
       sendJSON(res, 200, { success: true, history });
     } catch (err: any) {
@@ -7200,7 +7200,7 @@ export async function handleServerRoute(
 
   if (pathname === "/api/history/compaction/clear" && req.method === "POST") {
     try {
-      const { clearCompactionHistoryInDb } = await import("./core/storage/historyDb.js");
+      const { clearCompactionHistoryInDb } = await import("./core/storage/historySessions.js");;
       clearCompactionHistoryInDb();
       sendJSON(res, 200, { success: true });
     } catch (err: any) {

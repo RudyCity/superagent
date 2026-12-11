@@ -25,7 +25,7 @@ const providersModule = await import("../src/core/config/providers.js");
 describe("Agent – Message Queueing", () => {
   beforeEach(async () => {
     try {
-      const { closeHistoryDb } = await import("../src/core/storage/historyDb.js");
+      const { closeHistoryDb } = await import("../src/core/storage/historyCore.js");;
       closeHistoryDb();
     } catch {}
     if (fs.existsSync(tempHome)) {
@@ -50,7 +50,7 @@ describe("Agent – Message Queueing", () => {
 
   afterEach(async () => {
     try {
-      const { closeHistoryDb } = await import("../src/core/storage/historyDb.js");
+      const { closeHistoryDb } = await import("../src/core/storage/historyCore.js");;
       closeHistoryDb();
     } catch {}
     if (fs.existsSync(tempHome)) {

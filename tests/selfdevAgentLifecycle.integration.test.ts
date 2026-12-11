@@ -11,7 +11,7 @@ import { Agent } from "../src/core/agent.js";
 import { getSelfDevConfig, updateSelfDevConfig } from "../src/core/selfdev/settings.js";
 import { resetSelfDevCollector, resetSelfDevRuntimeMetrics, getSelfDevRuntimeMetrics } from "../src/core/selfdev/selfdevAgent.js";
 import { SelfDevEventStore } from "../src/core/selfdev/eventStore.js";
-import { getHistoryDb } from "../src/core/storage/historyDb.js";
+import { getHistoryDb } from "../src/core/storage/historyCore.js";
 import * as selfDevAgentModule from "../src/core/selfdev/selfdevAgent.js";
 import { buildPersistedCompletedTaskSummary, queueTaskVerificationEvidence } from "../src/core/selfdev/taskEvidence.js";
 import { getRMemoryProjectId } from "../src/core/rmemoryUtil.js";

@@ -15,7 +15,9 @@ import { getModelPresets, listHistorySessions } from "../src/core/config.js";
 import { getDashboardSuggestions } from "../src/utils/dashboardSuggestions.js";
 import { TokenTracker } from "../src/core/context/TokenTracker.js";
 import type { Message } from "../src/core/conversation.js";
-import * as historyDbModule from "../src/core/storage/historyDb.js";
+import * as historyDbCore from "../src/core/storage/historyCore.js";
+import * as historyDbSessions from "../src/core/storage/historySessions.js";
+import type { MessageRecord } from "../src/core/storage/historySessions.js";
 
 const mockListHistorySessions = listHistorySessions as unknown as ReturnType<typeof vi.fn>;
 
@@ -31,12 +33,12 @@ describe("Perf hot path fixes", () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "superagent-perf-test-"));
     prevConfigDir = process.env.SUPERAGENT_CONFIG_DIR;
     process.env.SUPERAGENT_CONFIG_DIR = tmpDir;
-    historyDbModule.closeHistoryDb();
+    historyDbCore.closeHistoryDb();
   });
 
   afterEach(() => {
     try {
-      historyDbModule.closeHistoryDb();
+      historyDbCore.closeHistoryDb();
     } catch {}
     if (prevConfigDir === undefined) {
       delete process.env.SUPERAGENT_CONFIG_DIR;
@@ -190,7 +192,7 @@ describe("Perf hot path fixes", () => {
 
   it("saveSessionToDb appends incrementally and round-trips messages unchanged", () => {
     const sid = "perf-append-sess";
-    const mk = (i: number, role: string, content: string): historyDbModule.MessageRecord => ({
+    const mk = (i: number, role: string, content: string): MessageRecord => ({
       sessionId: sid,
       role,
       content,
@@ -205,27 +207,27 @@ describe("Perf hot path fixes", () => {
       preview: "append test",
     };
 
-    historyDbModule.saveSessionToDb(sessionRecord, [mk(0, "user", "one"), mk(1, "assistant", "two")]);
-    expect(historyDbModule.loadSessionFromDb(sid).messages.map(m => m.content)).toEqual(["one", "two"]);
+    historyDbSessions.saveSessionToDb(sessionRecord, [mk(0, "user", "one"), mk(1, "assistant", "two")]);
+    expect(historyDbSessions.loadSessionFromDb(sid).messages.map(m => m.content)).toEqual(["one", "two"]);
 
     // Append one more row — incremental path must keep existing rows intact
-    historyDbModule.saveSessionToDb(sessionRecord, [
+    historyDbSessions.saveSessionToDb(sessionRecord, [
       mk(0, "user", "one"),
       mk(1, "assistant", "two"),
       mk(2, "user", "three"),
     ]);
-    expect(historyDbModule.loadSessionFromDb(sid).messages.map(m => m.content)).toEqual(["one", "two", "three"]);
+    expect(historyDbSessions.loadSessionFromDb(sid).messages.map(m => m.content)).toEqual(["one", "two", "three"]);
 
     // Idempotent re-save must not duplicate rows
-    historyDbModule.saveSessionToDb(sessionRecord, [
+    historyDbSessions.saveSessionToDb(sessionRecord, [
       mk(0, "user", "one"),
       mk(1, "assistant", "two"),
       mk(2, "user", "three"),
     ]);
-    expect(historyDbModule.loadSessionFromDb(sid).messages).toHaveLength(3);
+    expect(historyDbSessions.loadSessionFromDb(sid).messages).toHaveLength(3);
 
     // Truncation/compaction falls back to full rewrite
-    historyDbModule.saveSessionToDb(sessionRecord, [mk(0, "user", "compacted")]);
-    expect(historyDbModule.loadSessionFromDb(sid).messages.map(m => m.content)).toEqual(["compacted"]);
+    historyDbSessions.saveSessionToDb(sessionRecord, [mk(0, "user", "compacted")]);
+    expect(historyDbSessions.loadSessionFromDb(sid).messages.map(m => m.content)).toEqual(["compacted"]);
   });
 });

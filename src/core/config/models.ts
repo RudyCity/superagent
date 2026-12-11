@@ -16,7 +16,7 @@ import { getConfiguredProviders, getEffectiveMasterModel, isProviderSelfContaine
 import { CHATGPT_BASE_URL, createChatGPTFetch, fetchChatGPTModelCatalog } from "../chatgptAuth.js";
 import { ANTIGRAVITY_BASE_URL, createAntigravityFetch, fetchAntigravityModelCatalog } from "../antigravityAuth.js";
 import { loadModelConfig, getActivePreset, TierModelConfig, getSettings } from "./jsonConfig.js";
-import { saveModelCachesToDb, getModelCachesFromDb } from "../storage/historyDb.js";
+import { saveModelCachesToDb, getModelCachesFromDb } from "../storage/historyCaches.js";
 import { createRetryingFetch, setProviderTransportLogSink } from "../net/retryingFetch.js";
 import { logToSuperAgentServerFile } from "../utils/runtimeLog.js";
 import { applyCachedPromptUsage } from "./usageNormalizer.js";

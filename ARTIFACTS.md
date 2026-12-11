@@ -95,13 +95,19 @@ T-Line verified read-only afterwards: backend is an HTTP proxy to Core :7888
 | `src/core/storage` LOC | 3,985 (5 files) | 4,195 (15 files) | T1 ✗ (+210 = headers, backfill, trigger, visibility module) |
 | Search implementations | 4 | 4 (DB-level fixed; service unification pending) | T2 partial |
 | Memory stores | 3 silos | 3 physical, 1 visibility rule, team kind added | T3 partial |
-| Public exports (`historyDb`) | 71 | 71 via barrel (impls split per-concept) | T4 partial (barrel expiry Phase D) |
+| Public exports (`historyDb`) | 71 in one file | barrel **deleted** (Phase D-1); exports live on per-concept modules, largest module 685 LOC | T4 ✓ (caller sweep complete) |
 | Broad regression (85 files: history/memory/team/subagent) | — | **662/669 pass**; 7 failures proven pre-existing on unmodified HEAD `75af6e63` (activeSubagentLabels ×4, brainHistoryLifecycle ×1, teamWiring ×2 — identical on HEAD worktree) | parity ✓ (zero regressions) |
 | Focused suites | 47/47 (4.84s) | characterization+history 50/50; slice2 65/65; slice3 rmemory 93/93; slice5 84/84; `bun run build` exit 0 every slice | ✓ |
 
 ## Cutover (Phase 6) — remaining, dated by slice
 
-- **Phase D-1**: caller sweep off the `historyDb.ts` barrel → delete barrel (Law 5/8 completion).
+- **Phase D-1**: ✅ DONE (v1.29.32). All 78 importer files swept from the `historyDb.ts` barrel
+  to per-concept modules (scripted grouping + 8 manual cases: sessionCommands startup namespace,
+  taskEvidence/skillLifecycle Promise.all specs, 4× `vi.mock` retargets, perfHotPath namespaces).
+  Barrel deleted; `git grep storage/historyDb.js` over src/tests/scripts = 0 references.
+  `bun run build` exit 0; broad suite 696/703 with the same 7 pre-existing HEAD failures
+  (activeSubagentLabels ×4, brainHistoryLifecycle, teamWiring ×2 — proven identical on 75af6e63).
+  Storage after: 14 files / 4,082 LOC, largest history module 685.
 - **Phase D-2**: one `SearchService` (FTS + optional vector) replacing TF-IDF/RMemory/delegate search paths.
 - **Phase D-3**: `MemoryRepo` kind unification (shared JSON + pinned table as kinds; drop shadow-syncs).
 - **Phase D-4**: recall pipeline unification (`HistoryCompactor` prepopulate vs `RMemoryStrategy`).
@@ -111,5 +117,5 @@ T-Line verified read-only afterwards: backend is an HTTP proxy to Core :7888
 
 ## Status
 
-**SHIP (slices 1–5 on branch)** — overall rewrite **PARTIAL**: structural core done and proven;
-Phase D items above remain with named expiry. Next session starts at Phase D-1 from this file.
+**SHIP (slices 1–5 + Phase D-1 on branch)** — overall rewrite **PARTIAL**: structural core done and proven,
+barrel deleted; Phase D-2/D-3/D-4 remain with named expiry. Next session starts at Phase D-2 from this file.

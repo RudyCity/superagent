@@ -1,7 +1,7 @@
 import path from "node:path";
 import { getSelfDevConfig } from "./settings.js";
 import { getSelfDevLessonsPath } from "../config/paths.js";
-import { getHistoryDb } from "../storage/historyDb.js";
+import { getHistoryDb } from "../storage/historyCore.js";
 import { CandidateStore } from "./candidateStore.js";
 import { SelfDevEventStore } from "./eventStore.js";
 import { FeedbackTracker } from "./feedback.js";

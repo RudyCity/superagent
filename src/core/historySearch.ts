@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { listHistorySessions, getConfig, getSettings } from "./config.js";
-import { searchMessagesInDb, loadSessionFromDb } from "./storage/historyDb.js";
+import { searchMessagesInDb, loadSessionFromDb } from "./storage/historySessions.js";
 export { searchMessagesInDb };
 
 const stopWords = new Set([
@@ -532,7 +532,7 @@ export async function syncAllHistoryToRMemory(): Promise<void> {
   if (!getSettings().enableRmemory) return;
   const { getRMemoryClient, getRMemoryProjectId, getRMemorySessionKey } = await import("./rmemoryUtil.js");
   const { getRootConfigDir } = await import("./config/paths.js");
-  const { loadSessionFromDb } = await import("./storage/historyDb.js");
+  const { loadSessionFromDb } = await import("./storage/historySessions.js");;
   const { createHash } = await import("node:crypto");
   const { redactMemorySecrets } = await import("./memoryLifecycle.js");
   const rmemoryDir = path.join(getRootConfigDir(), "rmemory");

@@ -5,13 +5,8 @@
 
 import { McpToolResult } from "../types.js";
 import { getMcpWorkspacePath } from "./workspaceContext.js";
-import {
-  listSessionsFromDb,
-  loadSessionFromDb,
-  searchMessagesInDb,
-  savePinnedKnowledgeToDb,
-  getAllPinnedKnowledgeFromDb,
-} from "../../storage/historyDb.js";
+import { listSessionsFromDb, loadSessionFromDb, searchMessagesInDb } from "../../storage/historySessions.js";
+import { savePinnedKnowledgeToDb, getAllPinnedKnowledgeFromDb } from "../../storage/historyPinnedKnowledge.js";
 import {
   getSettings,
   getActivePresetId,

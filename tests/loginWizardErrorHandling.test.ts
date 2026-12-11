@@ -11,7 +11,7 @@ import type { ChatLine } from "../src/core/slash-commands.js";
 import { useLoginWizard } from "../src/hooks/wizard/useLoginWizard.js";
 import { ensureGlobalConfigDir } from "../src/core/config/paths.js";
 import { clearModelConfigCache } from "../src/core/config/jsonConfig.js";
-import { closeHistoryDb } from "../src/core/storage/historyDb.js";
+import { closeHistoryDb } from "../src/core/storage/historyCore.js";
 import * as loginWizardLogic from "../src/core/loginWizardLogic.js";
 
 describe("Login Wizard Error Handling", () => {

@@ -249,7 +249,7 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
 
         if (value === "1. Select & Switch Workspace...") {
           const { getTrustedDirectories } = await import("../core/config/jsonConfig.js");
-          const { getWorkspacesFromDb } = await import("../core/storage/historyDb.js");
+          const { getWorkspacesFromDb } = await import("../core/storage/historyWorkspaces.js");;
           const { workspaceMode } = await import("../core/ssh/workspaceMode.js");
           const sshCfg = workspaceMode.getConfig();
           const currentWorkspace = workspaceMode.isSsh() && sshCfg
@@ -317,7 +317,7 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
 
         if (value === "3. Remove a workspace..." || value === "4. Remove a workspace..." || value.includes("Remove a workspace")) {
           const { getTrustedDirectories } = await import("../core/config/jsonConfig.js");
-          const { getWorkspacesFromDb } = await import("../core/storage/historyDb.js");
+          const { getWorkspacesFromDb } = await import("../core/storage/historyWorkspaces.js");;
           const trustedDirs = getTrustedDirectories();
           const dbWorkspaces = getWorkspacesFromDb();
           const workspacesMap = new Map(dbWorkspaces.map(w => [w.path.startsWith("ssh:") ? w.path : path.resolve(w.path), w]));
@@ -895,7 +895,7 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
 
         if (value === "5. Add Node to Chain...") {
           const { getTrustedDirectories } = await import("../core/config/jsonConfig.js");
-          const { getWorkspacesFromDb } = await import("../core/storage/historyDb.js");
+          const { getWorkspacesFromDb } = await import("../core/storage/historyWorkspaces.js");;
           const trustedDirs = getTrustedDirectories();
           const dbWorkspaces = getWorkspacesFromDb();
           const currentCwd = agentRef.current?.workingDirectory || process.cwd();
@@ -1189,7 +1189,7 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
         const targetInput = value.trim();
         if (value === "❌ Back" || value.endsWith("Back") || !targetInput) {
           const { getTrustedDirectories } = await import("../core/config/jsonConfig.js");
-          const { getWorkspacesFromDb } = await import("../core/storage/historyDb.js");
+          const { getWorkspacesFromDb } = await import("../core/storage/historyWorkspaces.js");;
           const trustedDirs = getTrustedDirectories();
           const dbWorkspaces = getWorkspacesFromDb();
           const currentCwd = agentRef.current?.workingDirectory || process.cwd();
@@ -1254,7 +1254,7 @@ export function useWizardSubmit(ctx: WizardSubmitContext) {
 
         if (value === "❌ Back" || value.endsWith("Back")) {
           const { getTrustedDirectories } = await import("../core/config/jsonConfig.js");
-          const { getWorkspacesFromDb } = await import("../core/storage/historyDb.js");
+          const { getWorkspacesFromDb } = await import("../core/storage/historyWorkspaces.js");;
           const trustedDirs = getTrustedDirectories();
           const dbWorkspaces = getWorkspacesFromDb();
           const currentCwd = agentRef.current?.workingDirectory || process.cwd();

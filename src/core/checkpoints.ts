@@ -7,15 +7,8 @@ import { Message } from "./conversation.js";
 import { backgroundTasks, subagentInstances, notifyTasksChanged, notifySubagentsChanged, isTaskInWorkspace } from "./tools/state.js";
 import { tryStatSync } from "./tools/helpers.js";
 import { killProcessTree } from "./tools/shellTools.js";
-import {
-  saveCheckpointToDb,
-  loadCheckpointFromDb,
-  listCheckpointsFromDb,
-  deleteCheckpointFromDb,
-  deleteAllCheckpointsFromDb,
-  saveSessionToDb,
-  loadSessionFromDb,
-} from "./storage/historyDb.js";
+import { saveCheckpointToDb, loadCheckpointFromDb, listCheckpointsFromDb, deleteCheckpointFromDb, deleteAllCheckpointsFromDb } from "./storage/historyCheckpoints.js";
+import { saveSessionToDb, loadSessionFromDb } from "./storage/historySessions.js";
 
 export interface Checkpoint {
   id: string;

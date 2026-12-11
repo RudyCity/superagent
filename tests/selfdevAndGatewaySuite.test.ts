@@ -124,7 +124,7 @@ describe("Self-Dev, Gateway & Skills Enhancement Suite", () => {
       const { getSelfDevConfig } = await import("../src/core/selfdev/settings.js");
       const { updateSettings } = await import("../src/core/config/jsonConfig.js");
       const { buildSelfDevInjectionBlock, resetSelfDevCollector } = await import("../src/core/selfdev/selfdevAgent.js");
-      const { getHistoryDb } = await import("../src/core/storage/historyDb.js");
+      const { getHistoryDb } = await import("../src/core/storage/historyCore.js");;
       const original = getSelfDevConfig();
       const workspace = `selfdev-feedback-workspace-${process.pid}-${Date.now()}`;
       const sessionId = `selfdev-feedback-session-${Date.now()}`;
@@ -182,7 +182,7 @@ describe("Self-Dev, Gateway & Skills Enhancement Suite", () => {
     });
     it("records events independently for two workspaces in the same process", async () => {
       const { getSelfDevConfig, updateSelfDevConfig } = await import("../src/core/selfdev/settings.js");
-      const { getHistoryDb } = await import("../src/core/storage/historyDb.js");
+      const { getHistoryDb } = await import("../src/core/storage/historyCore.js");;
       const { SelfDevEventStore } = await import("../src/core/selfdev/eventStore.js");
       const { recordSelfDevEvent, resetSelfDevCollector } = await import("../src/core/selfdev/selfdevAgent.js");
       const original = getSelfDevConfig();

@@ -17,7 +17,7 @@ import {
 } from "../src/core/tools/state";
 import { getRootConfigDir, getWorkspaceTasksFilePath, getWorkspaceId } from "../src/core/config/paths";
 import { closeHistoryDb } from "../src/core/config";
-import { saveWorkspaceTaskToDb, getWorkspaceTasksFromDb, saveWorkspaceToDb } from "../src/core/storage/historyDb.js";
+import { saveWorkspaceTaskToDb, getWorkspaceTasksFromDb, saveWorkspaceToDb } from "../src/core/storage/historyWorkspaces.js";
 
 describe("Background Tasks Persistence & Sync Tests", () => {
   beforeEach(() => {

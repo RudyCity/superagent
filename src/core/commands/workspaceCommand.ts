@@ -1,7 +1,7 @@
 import { registry } from "./registry.js";
 import { SlashCommand } from "./types.js";
 import { getTrustedDirectories, addTrustedDirectory } from "../config/jsonConfig.js";
-import { getWorkspacesFromDb } from "../storage/historyDb.js";
+import { getWorkspacesFromDb } from "../storage/historyWorkspaces.js";
 import { workspaceMode } from "../ssh/workspaceMode.js";
 import { sshProxy } from "../ssh/sshProxy.js";
 import path from "path";

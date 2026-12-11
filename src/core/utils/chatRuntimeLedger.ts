@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { getHistoryDb } from "../storage/historyDb.js";
+import { getHistoryDb } from "../storage/historyCore.js";
 
 export type ChatTurnState = "accepted" | "queued" | "recoverable" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
 export interface ChatTurn {

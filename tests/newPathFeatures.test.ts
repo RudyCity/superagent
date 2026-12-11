@@ -82,7 +82,7 @@ describe("New Path Features (Checkpoint, Resume History, and Background Tasks)",
     ensureGlobalConfigDir();
 
     try {
-      const { getHistoryDb } = await import("../src/core/storage/historyDb.js");
+      const { getHistoryDb } = await import("../src/core/storage/historyCore.js");;
       const db = getHistoryDb();
       db.exec("DELETE FROM sessions; DELETE FROM messages; DELETE FROM checkpoints;");
     } catch {}
@@ -158,7 +158,7 @@ describe("New Path Features (Checkpoint, Resume History, and Background Tasks)",
 
   describe("Resume History Path", () => {
     it("should list legacy multi agent history alongside single agent history", async () => {
-      const { saveSessionToDb } = await import("../src/core/storage/historyDb.js");
+      const { saveSessionToDb } = await import("../src/core/storage/historySessions.js");;
       const mockCwd = path.join(tempHomeDir, "my-project");
       fs.mkdirSync(mockCwd, { recursive: true });
       const spyCwd = vi.spyOn(process, "cwd").mockReturnValue(mockCwd);

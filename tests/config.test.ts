@@ -10,7 +10,8 @@ vi.spyOn(os, "homedir").mockReturnValue(tempHome);
 import { getGlobalConfigDir, getContextWindowLimit, getConfig, fetchAndCacheModels, listHistorySessions, clearHistoryCache, getModelInstanceForTier, getModelInstanceForString, isAnthropicCompatible, switchActiveProvider, savePreset, setActivePresetId, ensureGlobalConfigDir, deletePreset, getModelConnectionDetailsForTier, closeHistoryDb } from "../src/core/config.js";
 import { getModelConfigPath } from "../src/core/config/paths.js";
 import { clearModelConfigCache, loadModelConfig, addProvider, saveModelConfig, getProviders, removeProvider, clearSessionActivePreset } from "../src/core/config/jsonConfig.js";
-import { saveModelCachesToDb, getModelCachesFromDb, deleteModelCachesFromDb, saveSessionToDb, deleteSessionFromDb } from "../src/core/storage/historyDb.js";
+import { saveModelCachesToDb, getModelCachesFromDb, deleteModelCachesFromDb } from "../src/core/storage/historyCaches.js";
+import { saveSessionToDb, deleteSessionFromDb } from "../src/core/storage/historySessions.js";
 
 
 describe("config", () => {

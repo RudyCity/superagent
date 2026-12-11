@@ -265,7 +265,7 @@ describe("M6 project browser operator lifecycle", () => {
     const previousTempDiscovery = process.env.SUPERAGENT_ALLOW_TEMP_WORKSPACE;
     process.env.SUPERAGENT_ALLOW_TEMP_WORKSPACE = "1";
 
-    const { saveWorkspaceToDb } = await import("../src/core/storage/historyDb.js");
+    const { saveWorkspaceToDb } = await import("../src/core/storage/historyWorkspaces.js");;
     const { setFullYoloMode } = await import("../src/core/permissions.js");
     const {
       recordMcpIdentityPresence,
@@ -1136,7 +1136,7 @@ describe("POST /api/history/session — metadata merge", () => {
     });
     expect(second.status).toBe(200);
 
-    const { loadSessionFromDb } = await import("../src/core/storage/historyDb.js");
+    const { loadSessionFromDb } = await import("../src/core/storage/historySessions.js");;
     const stored = loadSessionFromDb(sessionId).session;
     expect(stored?.displayName).toBe("Renamed title");
     expect(stored?.activePreset).toBe("audit");

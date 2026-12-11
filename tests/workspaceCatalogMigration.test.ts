@@ -7,7 +7,8 @@ import {
   reconcileHistoricalWorkspaces,
 } from "../src/core/project/workspaceCatalogMigration.js";
 import { listProjects } from "../src/core/project/projectRegistry.js";
-import { saveWorkspaceToDb, closeHistoryDb, getWorkspacesFromDb } from "../src/core/storage/historyDb.js";
+import { saveWorkspaceToDb, getWorkspacesFromDb } from "../src/core/storage/historyWorkspaces.js";
+import { closeHistoryDb } from "../src/core/storage/historyCore.js";
 import { hasProjectAccess } from "../src/core/project/projectAccessPolicy.js";
 
 let configDir: string;

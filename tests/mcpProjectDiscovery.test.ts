@@ -8,7 +8,8 @@ import {
 } from "../src/core/mcp/tools/projectTools.js";
 import { getProject, listProjects } from "../src/core/project/projectRegistry.js";
 import { registerActiveSessionProvider } from "../src/core/project/workspaceCatalog.js";
-import { saveWorkspaceToDb, closeHistoryDb, getHistoryDb } from "../src/core/storage/historyDb.js";
+import { saveWorkspaceToDb } from "../src/core/storage/historyWorkspaces.js";
+import { closeHistoryDb, getHistoryDb } from "../src/core/storage/historyCore.js";
 import { hasProjectAccess } from "../src/core/project/projectAccessPolicy.js";
 
 let configDir: string;

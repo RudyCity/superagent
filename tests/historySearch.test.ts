@@ -11,7 +11,7 @@ import { searchHistoryTool } from "../src/core/tools/otherTools.js";
 import { agentLocalStorage } from "../src/core/agent.js";
 import * as configModule from "../src/core/config.js";
 import { clearModelConfigCache } from "../src/core/config/jsonConfig.js";
-import { closeHistoryDb } from "../src/core/storage/historyDb.js";
+import { closeHistoryDb } from "../src/core/storage/historyCore.js";
 
 const mockClient = {
   searchConversation: vi.fn().mockResolvedValue({ messages: [] }),
@@ -176,7 +176,7 @@ describe("historySearch", () => {
       fs.writeFileSync(emptyFilePath, "");
       const now = Date.now();
 
-      const { saveSessionToDb } = await import("../src/core/storage/historyDb.js");
+      const { saveSessionToDb } = await import("../src/core/storage/historySessions.js");;
       saveSessionToDb(
         {
           id: sessionId,
@@ -400,7 +400,7 @@ describe("historySearch", () => {
       fs.writeFileSync(emptyFilePath, "");
       const now = Date.now();
 
-      const { saveSessionToDb } = await import("../src/core/storage/historyDb.js");
+      const { saveSessionToDb } = await import("../src/core/storage/historySessions.js");;
       saveSessionToDb(
         {
           id: sessionId,
