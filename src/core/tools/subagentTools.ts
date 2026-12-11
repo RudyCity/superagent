@@ -41,7 +41,7 @@ import {
   SUBAGENT_DEADLINE_NUDGE_RATIO,
   SUBAGENT_STALL_POLL_MS,
 } from "./subagentBudget.js";
-import { subagentInheritsAmbientYolo } from "./subagentYoloPolicy.js";
+import { isSimpleTaskModifyConfirm, subagentInheritsAmbientYolo } from "./subagentYoloPolicy.js";
 
 /** Directory where subagent JSON reports are persisted. */
 const SUBAGENT_REPORTS_DIR = path.join(os.homedir(), ".superagent-r", "subagents");
@@ -57,6 +57,29 @@ function subagentReportPath(subagentId: string): string {
  * Session id captured at spawn time. A transcript persisted after the parent
  * starts a new session must still belong to the session that spawned it.
  */
+/**
+ * Main-process YOLO is the decision authority for a delegating subagent's
+ * permission-shaped confirms. When the parent (main) agent runs under Full
+ * YOLO, the simple-task modification confirm is answered here instead of
+ * prompting the human directly from a worker. Parents that disable ambient
+ * YOLO (daemon/headless) never auto-approve through this path, and generic
+ * ask_question calls are never auto-answered.
+ */
+async function mainProcessAutoApproveSimpleTaskConfirm(
+  parentAgent: any,
+  question: unknown,
+  options?: readonly string[],
+): Promise<boolean> {
+  if (!parentAgent || parentAgent.disableAmbientYoloMode) return false;
+  if (!isSimpleTaskModifyConfirm(question, options)) return false;
+  try {
+    const { isFullYoloMode } = await import("../permissions.js");
+    return isFullYoloMode();
+  } catch {
+    return false;
+  }
+}
+
 function resolveParentSessionId(parentAgent: any): string | undefined {
   const fromField = typeof parentAgent?.sessionId === "string" ? parentAgent.sessionId.trim() : "";
   if (fromField) return fromField;
@@ -594,7 +617,12 @@ export const invokeSubagentTool: Tool = {
       if (teamCtx.isTeamCoordinationEnabled()) {
         const requestedTeam = typeof args.teamId === "string" && args.teamId.trim() ? args.teamId.trim() : undefined;
         const workspace = deriveTeamWorkspace(parentAgent?.workingDirectory, cwd);
-        const resolvedTeamId = teamCtx.resolveActiveTeamId(requestedTeam, workspace);
+        const resolvedTeamId = teamCtx.resolveActiveTeamId(
+          requestedTeam,
+          workspace,
+          parentAgent?.sessionId,
+          parentAgent?.teamId
+        );
         if (requestedTeam && !resolvedTeamId) {
           return `Error: team "${requestedTeam}" not found.`;
         }
@@ -867,6 +895,10 @@ export const invokeSubagentTool: Tool = {
         return false;
       },
       async (question, options = []) => {
+        if (await mainProcessAutoApproveSimpleTaskConfirm(parentAgent, question, options)) {
+          appendMasterLog(`[PERMISSION_AUTO] Subagent ${subagentId} (${role}) simple-task modify confirm auto-approved by main-process Full YOLO.`);
+          return "Yes";
+        }
         const master = getMasterAgent();
         if (master && typeof (master as any).answerQuestionAsMaster === "function") {
           appendMasterLog(`[QUESTION] Subagent ${subagentId} (${role}) asks: ${question} | Options: ${options.join(", ")}`);
@@ -1585,6 +1617,10 @@ export const sendMessageTool: Tool = {
           return false;
         },
         async (question, options = []) => {
+          if (await mainProcessAutoApproveSimpleTaskConfirm(instance.parentAgent, question, options)) {
+            appendMasterLog(`[PERMISSION_AUTO] Subagent ${recipientId} (${role}) simple-task modify confirm auto-approved by main-process Full YOLO.`);
+            return "Yes";
+          }
           const master = getMasterAgent();
           if (master && typeof (master as any).answerQuestionAsMaster === "function") {
             appendMasterLog(`[QUESTION] Subagent ${recipientId} (${role}) asks: ${question} | Options: ${options.join(", ")}`);

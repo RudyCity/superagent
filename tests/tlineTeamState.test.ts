@@ -386,6 +386,58 @@ describe("GET /api/team/state workspace scope", () => {
   });
 });
 
+describe("GET /api/team/state session scope", () => {
+  beforeEach(() => {
+    freshConfigDir();
+  });
+
+  afterEach(() => {
+    resetTeamStoreForTests();
+    clearModelConfigCache();
+    process.env.SUPERAGENT_CONFIG_DIR = BASE_CONFIG_DIR;
+  });
+
+  it("serves each Core session its own board, never a newer board from another session", async () => {
+    const alpha = createTeam({ objective: "Alpha session board", createdBy: "lead", now: 1_000, workspace: WORKSPACE_A, sessionId: "sess-alpha" });
+    const beta = createTeam({ objective: "Beta session board", createdBy: "lead", now: 2_000, workspace: WORKSPACE_A, sessionId: "sess-beta" });
+
+    // Beta is newest on this workspace; a session-blind lookup would hand it
+    // to Alpha's chat. The route's session id now scopes the projection.
+    expect((await buildTeamStatePayload(undefined, WORKSPACE_A, "sess-alpha"))!.team!.id).toBe(alpha.id);
+    expect((await buildTeamStatePayload(undefined, WORKSPACE_A, "sess-beta"))!.team!.id).toBe(beta.id);
+    expect(await buildTeamStatePayload(undefined, WORKSPACE_A, "sess-stranger")).toEqual(emptyTeamStatePayload());
+    // Session-less callers keep the pre-session newest-open rule.
+    expect((await buildTeamStatePayload(undefined, WORKSPACE_A))!.team!.id).toBe(beta.id);
+
+    const a = makeTlineContext({ sessionId: "sess-alpha", workspace: WORKSPACE_A, clientMode: "tline" }, WORKSPACE_A);
+    await callTeamState(a.ctx, "");
+    expect(a.response.status).toBe(200);
+    expect(a.response.data.team.id).toBe(alpha.id);
+
+    const stranger = makeTlineContext({ sessionId: "sess-stranger", workspace: WORKSPACE_A, clientMode: "tline" }, WORKSPACE_A);
+    await callTeamState(stranger.ctx, "");
+    expect(stranger.response.status).toBe(200);
+    expect(stranger.response.data).toEqual(emptyTeamStatePayload());
+
+    // Polling the other session's board by id fails closed, like a foreign
+    // workspace's id does.
+    await callTeamState(a.ctx, `?teamId=${encodeURIComponent(beta.id)}`);
+    expect(a.response.status).toBe(403);
+  });
+
+  it("keeps legacy session-less boards panel-visible behind the session's own board", async () => {
+    const legacy = createTeam({ objective: "Legacy board", createdBy: "lead", now: 3_000 });
+    createTeam({ objective: "Own board", createdBy: "lead", now: 2_000, workspace: WORKSPACE_A, sessionId: "sess-alpha" });
+
+    // The session's own (older) board wins over the newer legacy fallback…
+    const own = (await buildTeamStatePayload(undefined, WORKSPACE_A, "sess-alpha"))!.team!;
+    expect(own.goal.objective).toBe("Own board");
+    // …and a session with no board of its own still sees the legacy board,
+    // which predates session scoping and is profile-wide by design.
+    expect((await buildTeamStatePayload(undefined, WORKSPACE_A, "sess-stranger"))!.team!.id).toBe(legacy.id);
+  });
+});
+
 describe("team_state capability manifest", () => {
   it("declares the read-only action and includes it in the manifest", () => {
     const action = TLINE_HTTP_ACTIONS.find((entry) => entry.id === "team_state");

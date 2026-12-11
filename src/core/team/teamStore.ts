@@ -47,6 +47,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS teams (
   status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','paused','closed')),
   created_by TEXT NOT NULL,
   workspace  TEXT,
+  session_id TEXT,
   last_lead_seen_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -143,6 +144,10 @@ function ensureColumn(db: any, table: string, column: string, ddl: string): void
  */
 function migrateCoordinationColumns(db: any): void {
   ensureColumn(db, "teams", "last_lead_seen_at", "last_lead_seen_at INTEGER");
+  // Owning chat session. Rows created before this column (and MCP-created
+  // boards, which have no chat session) stay NULL: session-scoped lookups
+  // skip them, session-less lookups (MCP, legacy callers) still see them.
+  ensureColumn(db, "teams", "session_id", "session_id TEXT");
   ensureColumn(db, "team_tasks", "attempts", `attempts INTEGER NOT NULL DEFAULT 0`);
   ensureColumn(db, "team_tasks", "max_attempts", `max_attempts INTEGER NOT NULL DEFAULT ${DEFAULT_MAX_ATTEMPTS}`);
   ensureColumn(db, "team_tasks", "last_error", "last_error TEXT");
@@ -171,11 +176,12 @@ function migrateTeamsStatusCheck(db: any): void {
   status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','paused','closed')),
   created_by TEXT NOT NULL,
   workspace  TEXT,
+  session_id TEXT,
   last_lead_seen_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 )`);
-    db.exec("INSERT INTO teams_new (id, goal_json, revision, status, created_by, workspace, last_lead_seen_at, created_at, updated_at) SELECT id, goal_json, revision, status, created_by, workspace, last_lead_seen_at, created_at, updated_at FROM teams");
+    db.exec("INSERT INTO teams_new (id, goal_json, revision, status, created_by, workspace, session_id, last_lead_seen_at, created_at, updated_at) SELECT id, goal_json, revision, status, created_by, workspace, session_id, last_lead_seen_at, created_at, updated_at FROM teams");
     db.exec("DROP TABLE teams");
     db.exec("ALTER TABLE teams_new RENAME TO teams");
     db.exec("COMMIT");
@@ -263,6 +269,11 @@ function normalizeWorkspace(raw: unknown): string | undefined {
  * migrated, so they match a lookup only if that text still matches.
  */
 function storedWorkspace(raw: unknown): string | undefined {
+  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+}
+
+/** Chat-session scope: trimmed non-blank id, or undefined for session-less callers. */
+function normalizeSessionId(raw: unknown): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
 }
 
@@ -365,6 +376,7 @@ export function createTeam(args: {
   teamId?: string;
   now?: number;
   workspace?: string;
+  sessionId?: string;
 }): TeamState {
   const now = args.now ?? Date.now();
   const db = getTeamDb();
@@ -379,8 +391,8 @@ export function createTeam(args: {
     updatedBy: args.createdBy,
   };
   db.prepare(
-    "INSERT INTO teams (id, goal_json, revision, status, created_by, workspace, last_lead_seen_at, created_at, updated_at) VALUES (?, ?, 1, 'open', ?, ?, ?, ?, ?)"
-  ).run(id, JSON.stringify(goal), args.createdBy, normalizeWorkspace(args.workspace) ?? null, now, now, now);
+    "INSERT INTO teams (id, goal_json, revision, status, created_by, workspace, session_id, last_lead_seen_at, created_at, updated_at) VALUES (?, ?, 1, 'open', ?, ?, ?, ?, ?, ?)"
+  ).run(id, JSON.stringify(goal), args.createdBy, normalizeWorkspace(args.workspace) ?? null, normalizeSessionId(args.sessionId) ?? null, now, now, now);
   appendEvent(db, id, "team.created", args.createdBy, { objective: goal.objective }, now);
   return getTeam(id)!;
 }
@@ -399,6 +411,7 @@ export function getTeam(teamId: string, now: number = Date.now()): TeamState | u
   return {
     id: String(row.id),
     workspace: storedWorkspace(row.workspace),
+    sessionId: storedWorkspace(row.session_id),
     goal: toGoal(row.goal_json, Number(row.created_at), String(row.created_by)),
     status: String(row.status) as TeamStatus,
     createdBy: String(row.created_by),
@@ -447,16 +460,32 @@ export function getTeamForWorkspace(
  * No backfill is attempted: rows written before normalization keep their
  * literal text, so they match only if that text still matches the normalized
  * query value (case-insensitively on Windows).
+ *
+ * With a `sessionId` the listing is additionally restricted to boards that
+ * chat created (`session_id = ?`); legacy NULL-session boards are excluded
+ * there but remain visible to session-less listings and explicit lookups.
  */
-export function listTeams(workspace?: string): TeamSummary[] {
+export function listTeams(workspace?: string, sessionId?: string): TeamSummary[] {
   const db = getTeamDb();
   const scope = normalizeWorkspace(workspace);
-  const rows = (scope
-    ? db
-        .prepare(
-          "SELECT * FROM teams WHERE workspace IS NULL OR " + WORKSPACE_MATCH_SQL + " ORDER BY created_at DESC"
-        )
-        .all(scope)
+  const sessionScope = normalizeSessionId(sessionId);
+  // With a session scope only that chat's own boards are listed: another
+  // terminal's board and legacy NULL-session boards are skipped on purpose,
+  // so a chat never auto-attaches to a board it did not create (an explicit
+  // teamId lookup can still reach any of them). Without a session scope the
+  // pre-session behaviour is kept for MCP and legacy callers.
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+  if (scope) {
+    conditions.push("(workspace IS NULL OR " + WORKSPACE_MATCH_SQL + ")");
+    params.push(scope);
+  }
+  if (sessionScope) {
+    conditions.push("session_id = ?");
+    params.push(sessionScope);
+  }
+  const rows = (conditions.length > 0
+    ? db.prepare(`SELECT * FROM teams WHERE ${conditions.join(" AND ")} ORDER BY created_at DESC`).all(...params)
     : db.prepare("SELECT * FROM teams ORDER BY created_at DESC").all()) as any[];
   return rows.map((row) => {
     const counts = db
@@ -476,6 +505,7 @@ export function listTeams(workspace?: string): TeamSummary[] {
       objective: toGoal(row.goal_json, Number(row.created_at), String(row.created_by)).objective,
       status: String(row.status) as TeamStatus,
       workspace: storedWorkspace(row.workspace),
+      sessionId: storedWorkspace(row.session_id),
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
       members: Number(members?.n ?? 0),

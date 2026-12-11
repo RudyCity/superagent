@@ -16,7 +16,7 @@ import {
   MAX_MEMBERS_DEFAULT,
   type TeamState,
 } from "./teamTypes.js";
-import { listTeams } from "./teamStore.js";
+import { getTeamForWorkspace, listTeams } from "./teamStore.js";
 
 /** Every tool that belongs to the team layer. Necessary for flag-based filtering. */
 export const TEAM_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -28,6 +28,9 @@ export const TEAM_TOOL_NAMES: ReadonlySet<string> = new Set([
   "team_inbox",
   "team_leave",
   "team_close",
+  "team_pause",
+  "team_resume",
+  "team_start",
 ]);
 
 export function isTeamCoordinationEnabled(): boolean {
@@ -70,16 +73,71 @@ export function filterTeamTools(tools: Tool[], enabled: boolean = isTeamCoordina
 }
 
 /**
- * Newest open team wins when the caller does not name one explicitly. When a
- * `workspace` is supplied the candidates follow `listTeams`' rule: matching
- * boards plus legacy NULL-workspace boards (profile-wide), so an old board
- * stays resolvable from any workspace.
+ * Resolve the active board for a caller that did not name one explicitly.
+ * Priority: explicit teamId → the caller's sticky board (the agent instance's
+ * `teamId`, set on the lead at create and on workers at spawn; it must still
+ * be open and visible from this workspace) → newest open board owned by the
+ * caller's chat session.
+ *
+ * Session scoping is the point: two terminals on the same workspace run
+ * different chat sessions, and each must land on its own board — never on
+ * whichever board another session created most recently. When a sessionId is
+ * known and that chat owns no open board, the result is `undefined` rather
+ * than a fallthrough to another session's (or a legacy NULL-session) board;
+ * naming one explicitly still reaches it.
+ *
+ * Callers with no chat session (MCP transport actor, legacy tests) pass no
+ * sessionId and keep the pre-session rule: newest open board of the
+ * workspace, legacy NULL-workspace boards included. The T-Line read route
+ * passes its resolved Core session id — the server forces the chat agent's
+ * `sessionId` to that same value — and layers a legacy NULL-session fallback
+ * on top in the payload builder, never another session's board.
  */
-export function resolveActiveTeamId(explicit?: string, workspace?: string): string | undefined {
+export function resolveActiveTeamId(
+  explicit?: string,
+  workspace?: string,
+  sessionId?: string,
+  stickyTeamId?: string
+): string | undefined {
   if (explicit && explicit.trim()) return explicit.trim();
+  const sticky = stickyTeamId?.trim();
+  if (sticky) {
+    try {
+      const team = getTeamForWorkspace(sticky, workspace);
+      if (team && team.status === "open") return sticky;
+    } catch {
+      /* fall through to session resolution */
+    }
+  }
+  const session = sessionId?.trim() || undefined;
   try {
-    const open = listTeams(workspace).filter((team) => team.status === "open");
+    const open = listTeams(workspace, session).filter((team) => team.status === "open");
     return open.length > 0 ? open[0].id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Paused counterpart of `resolveActiveTeamId`, with the same priority order. */
+export function resolvePausedTeamId(
+  explicit?: string,
+  workspace?: string,
+  sessionId?: string,
+  stickyTeamId?: string
+): string | undefined {
+  if (explicit && explicit.trim()) return explicit.trim();
+  const sticky = stickyTeamId?.trim();
+  if (sticky) {
+    try {
+      const team = getTeamForWorkspace(sticky, workspace);
+      if (team && team.status === "paused") return sticky;
+    } catch {
+      /* fall through to session resolution */
+    }
+  }
+  const session = sessionId?.trim() || undefined;
+  try {
+    return listTeams(workspace, session).find((team) => team.status === "paused")?.id;
   } catch {
     return undefined;
   }

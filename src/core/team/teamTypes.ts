@@ -108,6 +108,13 @@ export interface TeamState {
   id: string;
   /** Owning workspace path; undefined for legacy, profile-wide boards. */
   workspace?: string;
+  /**
+   * Chat session that created the board; undefined for legacy boards and for
+   * boards created over MCP (whose actor is the transport, not a chat).
+   * Chat auto-resolution is scoped to it so two terminals on the same
+   * workspace but different chats never share an active board by accident.
+   */
+  sessionId?: string;
   goal: TeamGoal;
   status: TeamStatus;
   createdBy: string;
@@ -124,6 +131,8 @@ export interface TeamSummary {
   status: TeamStatus;
   /** Owning workspace path; undefined for legacy, profile-wide boards. */
   workspace?: string;
+  /** Owning chat session; undefined for legacy/MCP-created boards. */
+  sessionId?: string;
   createdAt: number;
   updatedAt: number;
   members: number;

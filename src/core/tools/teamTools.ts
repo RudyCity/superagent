@@ -46,6 +46,7 @@ import {
   getTeamMaxClaims,
   getTeamMaxMembers,
   resolveActiveTeamId,
+  resolvePausedTeamId,
 } from "../team/teamContext.js";
 import type { TeamMessageKind, TeamState, TeamTask, TeamTaskStatus } from "../team/teamTypes.js";
 import { CLAIMABLE_TASK_STATUSES, TERMINAL_TASK_STATUSES } from "../team/teamTypes.js";
@@ -95,6 +96,29 @@ function callerWorkspace(cwd?: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The calling chat session, when the agent instance knows it. This is the
+ * session dimension of board resolution: two terminals on one workspace are
+ * different sessions, so each resolves to its own board. Workers inherit the
+ * lead's board through the sticky teamId instead (spawn sets it), because a
+ * worker's own sessionId is not the board-owning chat.
+ */
+function callerSessionId(): string | undefined {
+  const sessionId = currentAgent()?.sessionId;
+  return typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : undefined;
+}
+
+function callerStickyTeamId(): string | undefined {
+  const teamId = currentAgent()?.teamId;
+  return typeof teamId === "string" && teamId.trim() ? teamId.trim() : undefined;
+}
+
+/** Stick this agent instance to a board it created, for later bare calls. */
+function bindCallerTeam(teamId: string): void {
+  const agent = currentAgent();
+  if (agent && typeof agent === "object") agent.teamId = teamId;
+}
+
 /** Lead must always be a board member so listings and messaging are uniform. */
 function ensureMember(teamId: string, team?: TeamState): boolean {
   const agent = currentAgent();
@@ -131,7 +155,7 @@ function resolveTeamOrError(
   explicit: string | undefined,
   workspace: string | undefined
 ): { team?: TeamState; teamId?: string; error?: string } {
-  const teamId = resolveActiveTeamId(explicit, workspace);
+  const teamId = resolveActiveTeamId(explicit, workspace, callerSessionId(), callerStickyTeamId());
   if (!teamId) {
     return { error: "No open team. Create one with team_create(objective:'...') first." };
   }
@@ -225,8 +249,10 @@ export const teamCreateTool: Tool = {
         createdBy: callerId(),
         teamId: typeof args.teamId === "string" ? args.teamId : undefined,
         workspace,
+        sessionId: callerSessionId(),
       });
       joinTeam(state.id, { agentId: callerId(), typeName: "single", role: "lead" });
+      bindCallerTeam(state.id);
       return `Team "${state.id}" created.\n${buildTeamSnapshot(getTeam(state.id)!, callerId())}`;
     } catch (err: any) {
       return `Error creating team: ${err?.message ?? String(err)}`;
@@ -756,7 +782,7 @@ async function executeTeamResume(args: any, cwd: string): Promise<string> {
   if (!isLead()) return "Error: only the lead resumes the team.";
   const workspace = callerWorkspace(cwd);
   const explicit = typeof args.teamId === "string" ? args.teamId.trim() : "";
-  const teamId = explicit || listTeams(workspace).find((t) => t.status === "paused")?.id;
+  const teamId = resolvePausedTeamId(explicit || undefined, workspace, callerSessionId(), callerStickyTeamId());
   if (!teamId) return "Error: No paused team to resume.";
   const team = getTeamForWorkspace(teamId, workspace);
   if (!team) return `Error: Team "${teamId}" not found${workspace ? " for this workspace" : ""}.`;
@@ -782,7 +808,7 @@ export const teamPauseTool: Tool = {
     if (!isLead()) return "Error: only the lead pauses the team.";
     const workspace = callerWorkspace(cwd);
     const explicit = typeof args.teamId === "string" ? args.teamId.trim() : "";
-    const teamId = explicit || resolveActiveTeamId(undefined, workspace);
+    const teamId = resolveActiveTeamId(explicit || undefined, workspace, callerSessionId(), callerStickyTeamId());
     if (!teamId) return "Error: No open team to pause. Create one with team_create(objective:'...') first.";
     const team = getTeamForWorkspace(teamId, workspace);
     if (!team) return `Error: Team "${teamId}" not found${workspace ? " for this workspace" : ""}.`;
