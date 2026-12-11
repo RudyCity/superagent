@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 2.9.0
+version: 3.0.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -267,6 +267,7 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [evals/fixture-graph/](evals/fixture-graph/) · [evals/iteration-15-results.md](evals/iteration-15-results.md) | Dependency-graph reproduction | 3-package monorepo fixture (duplicated money/config semantics + entry-order TDZ cycle) + iteration-15 grading (both converged; 8/8 vs 7/8 markers) |
 | [evals/fixture-workspace/](evals/fixture-workspace/) · [evals/iteration-16-results.md](evals/iteration-16-results.md) | Real npm-workspace reproduction | npm workspaces fixture (build scripts + per-package tests, workspace cycle) + iteration-16 grading (both converged incl. artifacts 8/8 vs 8/8) |
 | [evals/fixture-registry/](evals/fixture-registry/) · [evals/iteration-17-results.md](evals/iteration-17-results.md) · [evals/iteration-18-results.md](evals/iteration-18-results.md) | External-registry version-conflict reproduction | Vendored money-lib v1/v2 tarball fixture; iteration-17 grading (runtime matrix) + iteration-18 grading (pnpm-workspace.yaml + local registry-server leg, all cells green both conditions) |
+| [evals/fixture-public/](evals/fixture-public/) · [evals/iteration-19-results.md](evals/iteration-19-results.md) | Public-registry negotiation reproduction | Real registry.npmjs.org fixture (uuid pin vs loose range → newest major crash) + iteration-19 grading (v3.0.0; both converged @9.0.1) |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
 reference only when its phase arrives. Do not load both references up front
@@ -383,8 +384,12 @@ pnpm cell (`pnpm-workspace.yaml`) and added a local registry-server leg
 (packument + tarballs over HTTP; consumer-b's loose `>=1.0.0` negotiated
 2.0.0 before, canonical ^1.0.0 after): npm/Bun/pnpm/registry all green on
 both conditions, clean-install verified (8/8 vs 8/8 markers;
-`evals/iteration-18-results.md`). Remaining limits: external
-public-registry graphs (fixtures are vendored/offline), true multi-machine
-partitions, multi-day wall-clock duration. Re-run
+`evals/iteration-18-results.md`). Remaining limits: true multi-machine
+partitions beyond same-host surrogates, and multi-day wall-clock duration —
+the last two recorded unclosed limits after iteration 19 closed the
+external public-registry leg (real registry.npmjs.org negotiation:
+consumer-b `>=9.0.0` resolved uuid@14.0.3 and crashed → both consumers
+pinned canonical 9.0.1, grader-verified clean installs;
+`evals/iteration-19-results.md`). Re-run
 `evals/evals.json` assertions after any change to §2/§4/§5 before claiming
 this section holds.
