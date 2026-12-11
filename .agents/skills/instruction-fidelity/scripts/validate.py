@@ -4,8 +4,8 @@
 Hard failures (exit 1):
 - SKILL.md frontmatter: name present, version is semver (X.Y.Z)
 - evals/evals.json: valid JSON, skill_name matches frontmatter,
-  ids are exactly 1..N unique/contiguous, every eval has prompt,
-  expected_output, and at least one expectation
+  ids are exactly 1..N unique/contiguous, every eval is an object with
+  prompt, expected_output, and at least one non-blank expectation
 - Local markdown links in SKILL.md, README.md, references/*.md resolve
   (http(s)/file/anchor/absolute targets are skipped as external/examples)
 - Coverage map in references/verification-protocols-and-evidence-ledger.md:
