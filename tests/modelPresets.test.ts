@@ -23,7 +23,7 @@ import {
 } from "../src/core/config.js";
 import { handleSlashCommand, getDefaultModel } from "../src/core/slash-commands.js";
 import { getModelConfigPath } from "../src/core/config/paths.js";
-import { clearModelConfigCache, clearSessionActivePreset, getActivePreset } from "../src/core/config/jsonConfig.js";
+import { clearModelConfigCache, clearSessionActivePreset, getActivePreset, getSessionPresetRevision } from "../src/core/config/jsonConfig.js";
 
 const configPath = getModelConfigPath();
 
@@ -242,6 +242,54 @@ describe("Model Presets", () => {
     const persistedActivePreset = diskAfterPersist.presets.single.find((p: any) => p.id === diskAfterPersist.activePresetId.single);
     expect(persistedActivePreset.models.superagent.providerProfileId).toBe("anthropic");
     expect(persistedActivePreset.models.superagent.model).toBe("claude-sonnet-4");
+  });
+
+  it("should bump the session preset revision on every session apply so the footer can refresh", () => {
+    const testConfig = {
+      settings: { concurrencyLimit: 0, rateLimitRpm: 60, rateLimitCapacity: 60 },
+      providers: [],
+      presets: {
+        single: [{
+          id: "test-single",
+          name: "Test Single",
+          models: {
+            superagent: { providerProfileId: "openai", model: "gpt-4o" },
+            subagentDefault: { providerProfileId: "openai", model: "gpt-4o-mini" },
+            subagentDetails: {}
+          }
+        }]
+      },
+      activePresetId: { single: "test-single" }
+    };
+    fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
+    clearModelConfigCache();
+    clearSessionActivePreset();
+
+    // Two presets that share the SAME master model: switching between them does not
+    // change activeModel, so the footer needs an independent change signal.
+    saveModelPreset("rev-a", "Rev A", {
+      MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o",
+      MODEL_SINGLE_SUBAGENT: "openai:gpt-4o-mini",
+    });
+    saveModelPreset("rev-b", "Rev B", {
+      MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o",
+      MODEL_SINGLE_SUBAGENT: "openai:gpt-4o-mini",
+    });
+
+    const before = getSessionPresetRevision();
+    applyModelPreset("rev-b", "single", false);
+    const afterFirst = getSessionPresetRevision();
+    expect(afterFirst).toBeGreaterThan(before);
+    // saveModelPreset normalizes preset names to lowercase.
+    expect(getActivePreset<any>("single")?.name).toBe("rev-b");
+
+    applyModelPreset("rev-a", "single", false);
+    expect(getSessionPresetRevision()).toBeGreaterThan(afterFirst);
+    expect(getActivePreset<any>("single")?.name).toBe("rev-a");
+
+    // Session-only applies must never rewrite the shared on-disk active preset.
+    const disk = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    expect(disk.activePresetId.single).toBe("test-single");
   });
 
   it("should not write cross-provider switchActiveProvider to disk when persist is false", () => {

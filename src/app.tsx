@@ -4,7 +4,7 @@ import ChatTextInput, { ChatTextInputRef } from "./components/ChatTextInput.js";
 import { Agent } from "./core/agent.js";
 import type { AgentEvent, PermissionHandler, QuestionHandler, QuestionItem } from "./core/agent.js";
 import type { ToolCall } from "./core/conversation.js";
-import { getContextWindowLimit, getInstalledSkills, getConfiguredProviders, switchActiveProvider, fetchAndCacheModels, getRootConfigDir, getEffectiveMasterModel, getSettings, getModelPresets, getActivePreset, getTrustedDirectories } from "./core/config.js";
+import { getContextWindowLimit, getInstalledSkills, getConfiguredProviders, switchActiveProvider, fetchAndCacheModels, getRootConfigDir, getEffectiveMasterModel, getSettings, getModelPresets, getActivePreset, setActivePreset, getSessionPresetRevision, getTrustedDirectories } from "./core/config.js";
 import { type MessageContent, contentToString } from "./core/conversation.js";
 import ImageAttachmentBar from "./components/ImageAttachmentBar.js";
 import {
@@ -420,6 +420,24 @@ export function App({
   const [activePresetName, setActivePresetName] = useState(() => {
     try { return getActivePreset<any>("single")?.name || ""; } catch { return ""; }
   });
+  /** Bumped whenever this terminal applies a preset, even when the master model is unchanged. */
+  const [presetRevision, setPresetRevision] = useState(0);
+  /** setActiveModel + preset revision sync so the footer re-reads the preset name. */
+  const applyActiveModel: React.Dispatch<React.SetStateAction<string>> = useCallback((value) => {
+    setActiveModel(value);
+    setPresetRevision(getSessionPresetRevision());
+  }, []);
+
+  // Pin this terminal's preset at startup. Another terminal switching presets writes
+  // activePresetId to disk; without a session pin this session would silently follow it.
+  useEffect(() => {
+    try {
+      const pinned = getActivePreset<any>("single");
+      if (pinned) setActivePreset("single", pinned);
+    } catch {
+      // Fall back to the disk-resolved preset.
+    }
+  }, []);
 
   // Sync contextLimit with the active model's context window limit.
   // This ensures the Ctx: percentage display uses the correct denominator
@@ -492,16 +510,15 @@ export function App({
   }, [isProcessing]);
 
 
-  // Refresh active preset name whenever model changes OR wizard closes (e.g. after /model or /login).
-  // Dual dependency covers: (1) model changed → activeModel differs, (2) same model but different
-  // preset → activeModel is unchanged but activeWizard just turned null.
+  // Refresh active preset name whenever model changes, the wizard closes (e.g. after /model or
+  // /login), or a preset is applied without changing the master model (presetRevision).
   useEffect(() => {
     try {
       setActivePresetName(getActivePreset<any>("single")?.name || "");
     } catch {
       setActivePresetName("");
     }
-  }, [activeModel, activeWizard]);
+  }, [activeModel, activeWizard, presetRevision]);
 
   const [historySelectedIndex, setHistorySelectedIndex] = useState<number>(0);
 
@@ -894,7 +911,7 @@ export function App({
     isProcessing,
     setIsProcessing,
     setContextLimit,
-    setActiveModel,
+    setActiveModel: applyActiveModel,
     setGoalMode,
     agentRef,
     pendingPermission,
@@ -1173,7 +1190,7 @@ export function App({
           setLines,
           setHistory,
           setContextLimit,
-          setActiveModel,
+          setActiveModel: applyActiveModel,
           setPreferParallelOverride: (val: boolean) => {
             pendingPreferParallelOverrideRef.current = val;
             if (agentRef.current) agentRef.current.preferParallelOverride = val;
@@ -1245,7 +1262,7 @@ export function App({
           setLines,
           setHistory,
           setContextLimit,
-          setActiveModel,
+          setActiveModel: applyActiveModel,
           setPreferParallelOverride: (val: boolean) => {
             pendingPreferParallelOverrideRef.current = val;
             if (agentRef.current) agentRef.current.preferParallelOverride = val;
@@ -1352,7 +1369,7 @@ export function App({
           setLines,
           setHistory,
           setContextLimit,
-          setActiveModel,
+          setActiveModel: applyActiveModel,
           setPreferParallelOverride: (val: boolean) => {
             pendingPreferParallelOverrideRef.current = val;
             if (agentRef.current) agentRef.current.preferParallelOverride = val;
@@ -2194,7 +2211,7 @@ export function App({
     stopRunningSubagents,
     scrollChat,
     setContextLimit,
-    setActiveModel,
+    setActiveModel: applyActiveModel,
     exit,
     isPasted,
     setIsPasted,
@@ -2846,7 +2863,7 @@ export function App({
               setLines,
               setHistory,
               setContextLimit,
-              setActiveModel,
+              setActiveModel: applyActiveModel,
               setPreferParallelOverride: (val: boolean) => {
                 pendingPreferParallelOverrideRef.current = val;
                 agent.preferParallelOverride = val;

@@ -28,6 +28,17 @@ let sessionActivePreset: {
   single?: JSONModelPreset<PresetModelsSingle>;
 } = {};
 
+/**
+ * Monotonic counter bumped whenever the in-memory (session) preset changes.
+ * Lets UI layers detect a preset switch that does NOT change the active model
+ * (e.g. two presets sharing the same master model) without re-reading disk.
+ */
+let sessionPresetRevision = 0;
+
+export function getSessionPresetRevision(): number {
+  return sessionPresetRevision;
+}
+
 function safeMtimeMs(p: string): number {
   try {
     return fs.statSync(p).mtimeMs;
@@ -879,6 +890,7 @@ export function savePreset<T>(legacyMode: "single" = "single", preset: JSONModel
   });
   if (sessionActivePreset[mode]?.id === preset.id) {
     delete sessionActivePreset[mode];
+    sessionPresetRevision++;
   }
 }
 
@@ -890,6 +902,7 @@ export function deletePreset(legacyMode: "single" = "single", id: string): void 
   }, { mergePresets: false });
   if (sessionActivePreset[mode]?.id === id) {
     delete sessionActivePreset[mode];
+    sessionPresetRevision++;
   }
 }
 
@@ -908,14 +921,17 @@ export function setActivePresetId(legacyMode: "single" = "single", id: string): 
     config.activePresetId[mode] = id;
   });
   delete sessionActivePreset[mode];
+  sessionPresetRevision++;
 }
 
 export function setActivePreset<T>(mode: "single" = "single", preset: JSONModelPreset<T>): void {
   sessionActivePreset[mode] = JSON.parse(JSON.stringify(preset));
+  sessionPresetRevision++;
 }
 
 export function saveSessionPreset<T>(mode: "single" = "single", preset: JSONModelPreset<T>): void {
   sessionActivePreset[mode] = JSON.parse(JSON.stringify(preset));
+  sessionPresetRevision++;
 }
 
 export function clearSessionActivePreset(mode?: "single"): void {
@@ -924,6 +940,7 @@ export function clearSessionActivePreset(mode?: "single"): void {
   } else {
     sessionActivePreset = {};
   }
+  sessionPresetRevision++;
 }
 
 export function getActivePreset<T>(legacyMode: "single" = "single"): JSONModelPreset<T> {
