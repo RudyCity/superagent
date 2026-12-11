@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.82] - 2026-12-11
+
+### Fixed
+
+- README Tier 1 clause now names the section existence/order check.
+
 ## [2.5.81] - 2026-12-11
 
 ### Fixed
