@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 1.2.0
+version: 1.3.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -159,6 +159,16 @@ Flip all callers to the new path, delete the old implementation and its Kill Lis
 
 Scope discipline: start at the smallest mode that addresses the diagnosed root cause; escalate only when evidence (§2) shows the root cause is wider. "Bigger" is forced by proof, not by ambition.
 
+**Minimum artifact set per mode** (the completeness bar evals showed strong baselines skip — see §11):
+
+| Mode | Non-negotiable artifacts in the deliverable |
+|:---|:---|
+| Full / Component rewrite | All five §5 artifacts + strategy/dial record + second-pass note |
+| Rewrite audit | Gate verdict with structural reason + baseline table (or exact capture commands + honest BLOCKED) + proposed Kill List/targets/str­ategy |
+| Rewrite rejected | Gate verdict NO with the measurable-defect absence named + explicit reopen triggers + surgical alternative stated |
+
+A correct verdict delivered without its mode's artifact set is a **partial** execution of this skill, however sensible it reads.
+
 ---
 
 ## 5. REQUIRED ARTIFACTS (every full/component rewrite)
@@ -239,8 +249,42 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [references/strategy-matrix.md](references/strategy-matrix.md) | Phase 3, and any stall/failure | Migration strategy selection (Parallel Build / Strangler / Vacuum / Big-Bang), Blast-Radius Dial, Failure-Mode Playbook F1–F5 (parity unreachable, scope explosion, second-system effect, undead old code, losing proof table) |
 | [scripts/baseline.ps1](scripts/baseline.ps1) | Phase 1 and Phase 5 (re-run) | Deterministic baseline capture: file count, LOC, test-file count, largest files, duplicate-basename signal (parallel-implementation smell) — Markdown out, ready to paste into the proof table |
 | [references/worked-example.md](references/worked-example.md) | First use, or when the workflow feels abstract | Complete miniature run: three date formatters → one, with gate verdict, baseline, Kill List, targets, and proof table filled in |
-| [evals/evals.json](evals/evals.json) | Skill maintenance / regression-checking the skill itself | 3 trigger prompts with gradeable assertions (parallel-impl rewrite, unjustified-rewrite rejection, small-bugfix-stays-surgical); run with-skill vs baseline and compare |
+| [evals/evals.json](evals/evals.json) | Skill maintenance / regression-checking the skill itself | 4 trigger prompts with gradeable assertions (parallel-impl rewrite, unjustified-rewrite rejection, small-bugfix-stays-surgical, de-biased neutral control); run with-skill vs baseline and compare |
+| [evals/iteration-1-results.md](evals/iteration-1-results.md) · [evals/iteration-2-results.md](evals/iteration-2-results.md) | Before amending §2/§4/§5/§11 | Graded with-skill vs baseline evidence behind §11's Measured Value & Limits |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
 reference only when its phase arrives. Do not load both references up front
 for a Component rewrite.
+
+---
+
+## 11. MEASURED VALUE & LIMITS (Eval Evidence — Read Before Over-Claiming)
+
+This section exists because iterations 1–2 ran this skill against a no-skill
+baseline on identical prompts (`evals/evals.json`, results in
+`evals/iteration-1-results.md` and `evals/iteration-2-results.md`).
+
+**What the evidence shows:**
+- On headline *verdicts* (rewrite vs reject vs surgical), a strong baseline
+  matched the with-skill runs on every prompt tested. Do not claim "the skill
+  made me decide correctly" — decide correctly anyway.
+- On **artifact completeness** the skill separated clearly: with-skill runs
+  produced the named gate, Kill List, characterization lock, quantified
+  targets, proof table, rollback, blast-radius dial, and honest BLOCKED
+  discipline (8/8 structural markers) where baselines produced 6/8 down to
+  1/8 — correct conclusions with thin, unreproducible structure.
+- On a **de-biased neutral prompt** (no anti-patch priming), the full Law
+  structure still appeared only in with-skill runs.
+
+**Therefore the skill's contract is:** *guaranteed artifact completeness and
+cross-agent reproducibility for structural-change decisions* — the same
+gate, the same artifacts, the same proof bar, regardless of which agent or
+session executes it. Its value grows with rewrite size, duration, and team
+spread; for a one-line fix it correctly tells you to stay surgical (§2 NO).
+
+**Limits (known, recorded):** evals so far used prompts whose target files
+did not exist in the checkout (honest-BLOCKED behavior verified; end-to-end
+numeric proof on real fixtures is iteration-3 work), and baselines were a
+strong model (weaker-model delta unmeasured — expected larger). Re-run
+`evals/evals.json` assertions after any change to §2/§4/§5 before claiming
+this section still holds.

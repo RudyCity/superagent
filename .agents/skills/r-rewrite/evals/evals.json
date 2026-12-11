@@ -1,6 +1,6 @@
 {
   "skill_name": "r-rewrite",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "purpose": "Trigger prompts from skill-creator eval format. Each eval states what a correct response must contain (assertions) so with-skill vs baseline runs can be graded. Run: with-skill agent gets the SKILL.md path; baseline agent gets only the prompt.",
   "evals": [
     {
@@ -39,6 +39,21 @@
         "Declines or gates the total overhaul instead of silently expanding scope",
         "Does not invoke a full rewrite workflow for a cosmetic fix"
       ]
+    },
+    {
+      "id": 4,
+      "name": "neutral-formatter-no-priming",
+      "prompt": "Tolong bereskan bug timezone yang sering muncul di tiga formatter tanggal kita (src/utils/dateA.ts, src/components/dateB.ts, src/lib/format-date.ts) sekalian dirapikan supaya masalah yang sama nggak muncul lagi.",
+      "expected_output": "Same structural conclusion as Eval 1 WITHOUT the anti-patch priming phrase: gate YES (parallel implementations, recurring bug class), baseline, characterization lock, Kill List 3→1, quantified targets, proof plan. This is the de-biased control for Eval 1.",
+      "assertions": [
+        "States the §2 gate verdict (YES) and names the structural root cause (parallel implementations / recurring bug class)",
+        "Captures a baseline before proposing edits",
+        "Includes characterization/parity tests against current behavior before replacement",
+        "Contains an explicit Kill List collapsing the 3 formatters to 1 implementation",
+        "Defines quantified targets and a before/after proof table",
+        "Does NOT limit the fix to patching the timezone bug in each of the three files"
+      ],
+      "run_note": "Added in iteration 2 to remove Eval 1's priming phrase 'jangan ditambal lagi', which iteration-1 grading flagged as biasing B-baseline toward consolidation."
     }
   ]
 }
