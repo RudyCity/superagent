@@ -26,7 +26,8 @@ Hard failures (exit 1):
   byte-for-byte (missing embedded path/files, missing standalone
   payload files, extra/missing references, or drift fail)
 - With --release: standalone checks plus the embedded drift-check against
-  the sibling superagent copy in one command (--embedded overrides its path)
+  the sibling superagent copy in one command (missing sibling fails;
+  --embedded overrides its path)
 
 Warnings (exit stays 0): coverage rows classified Partial or Gap.
 """

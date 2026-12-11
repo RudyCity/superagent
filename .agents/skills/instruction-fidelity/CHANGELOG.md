@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.74] - 2026-12-11
+
+### Fixed
+
+- Validator docstring release bullet now names the missing-sibling hard failure the checker enforces.
+
 ## [2.5.73] - 2026-12-11
 
 ### Fixed
