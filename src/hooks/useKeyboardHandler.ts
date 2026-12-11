@@ -3,7 +3,7 @@ import { useRef, useCallback } from "react";
 import type { ChatLinePosition } from "./useMouseScroll.js";
 import path from "path";
 import fs from "fs";
-import { PROVIDER_TEMPLATE_LABELS, resolveProviderTemplateChoice } from "../core/loginWizardLogic.js";
+import { PROVIDER_TEMPLATE_LABELS, resolveProviderTemplateChoice, providerUsesOAuthLogin } from "../core/loginWizardLogic.js";
 import { getTruncatedAssistantIndexes, wrapTextForDisplay } from "../utils/responseScroll.js";
 import { getPasteSplit, filterSuggestions, getInsertion, getActiveCommandContext } from "../utils/text.js";
 import { reconstructChatLines } from "../utils/uiHelpers.js";
@@ -2108,6 +2108,17 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
             setWizardSelectedIndex(0);
             setInput("");
             return;
+          } else if (activeWizard.step === 19 && providerUsesOAuthLogin(activeWizard.data.providerType)) {
+            // OAuth providers (ChatGPT) skip the API-key step 18 entirely —
+            // back goes straight to the edit provider list (step 17).
+            const list = getConfiguredProviders();
+            setActiveWizard({ type: "login", step: 17, data: {} });
+            setWizardOptions(list.map(
+              (p, i) => `${i + 1}. ${p.name} [${p.type || "unknown"}]${p.baseUrl ? ` (${p.baseUrl})` : ""}`
+            ));
+            setWizardSelectedIndex(0);
+            setInput("");
+            return;
           } else if (activeWizard.step === 19) {
             // Back to step 18: Enter new API Key
             const masked = activeWizard.data.providerApiKey
@@ -2167,6 +2178,15 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
                 type: "login",
                 step: 19,
                 data: activeWizard.data,
+              });
+              setWizardOptions([]);
+            } else if (providerUsesOAuthLogin(activeWizard.data.providerType)) {
+              // OAuth providers (ChatGPT) never show the API-key step 5 —
+              // back goes to the profile-name step 3.
+              setActiveWizard({
+                type: "login",
+                step: 3,
+                data: { provider: activeWizard.data.providerType },
               });
               setWizardOptions([]);
             } else {

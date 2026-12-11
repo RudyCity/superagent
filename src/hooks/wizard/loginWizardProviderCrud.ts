@@ -5,6 +5,7 @@ import {
   switchActiveProvider,
 } from "../../core/config.js";
 import type { ChatLine } from "../../core/slash-commands.js";
+import { providerUsesOAuthLogin } from "../../core/loginWizardLogic.js";
 
 export interface LoginWizardCrudContext {
   setActiveWizard: React.Dispatch<React.SetStateAction<any>>;
@@ -111,6 +112,36 @@ export function handleEditProviderStep17(
     return;
   }
 
+  const editData = {
+    providerId: selectedProvider.id,
+    providerName: selectedProvider.name,
+    providerType: selectedProvider.type,
+    providerApiKey: selectedProvider.apiKey,
+    providerBaseUrl: selectedProvider.baseUrl || "",
+    isEdit: "true",
+  };
+
+  // OAuth providers (ChatGPT) have no API key to edit — skip step 18 and go
+  // straight to the Base URL step. The stored key stays empty; the OAuth
+  // session in chatgpt-auth.json is the credential.
+  if (providerUsesOAuthLogin(selectedProvider.type)) {
+    ctx.addLine({
+      type: "system",
+      content: `Editing provider: ${selectedProvider.name} [${selectedProvider.type}]\nThis provider signs in with ChatGPT OAuth — there is no API key to edit.\nCurrent Base URL: ${selectedProvider.baseUrl || "None"}\n\nEnter new Base URL (or press Enter to keep current):`,
+      timestamp: now,
+    });
+
+    ctx.setActiveWizard({
+      type: "login",
+      step: 19,
+      data: editData,
+    });
+    ctx.setWizardOptions([]);
+    ctx.setWizardSelectedIndex(0);
+    ctx.setInput("");
+    return;
+  }
+
   const masked = selectedProvider.apiKey
     ? (selectedProvider.apiKey.length <= 8 ? "*".repeat(selectedProvider.apiKey.length) : `${selectedProvider.apiKey.slice(0, 4)}...${selectedProvider.apiKey.slice(-4)}`)
     : "None";
@@ -124,14 +155,7 @@ export function handleEditProviderStep17(
   ctx.setActiveWizard({
     type: "login",
     step: 18,
-    data: {
-      providerId: selectedProvider.id,
-      providerName: selectedProvider.name,
-      providerType: selectedProvider.type,
-      providerApiKey: selectedProvider.apiKey,
-      providerBaseUrl: selectedProvider.baseUrl || "",
-      isEdit: "true",
-    },
+    data: editData,
   });
   ctx.setWizardOptions([]);
   ctx.setWizardSelectedIndex(0);

@@ -18,7 +18,8 @@ import {
 import type { PresetMode } from "../../core/config.js";
 import { getTierModelConfig } from "../../core/config/providers.js";
 import { getDefaultModel } from "../../core/slash-commands.js";
-import { resolveProfileFromPicker, fetchModelsForProvider, getFallbackModels, resolveProviderTemplateChoice, MODEL_OVERRIDE_TEMPLATE_LABELS } from "../../core/loginWizardLogic.js";
+import { resolveProfileFromPicker, fetchModelsForProvider, getFallbackModels, resolveProviderTemplateChoice, MODEL_OVERRIDE_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS, providerUsesOAuthLogin } from "../../core/loginWizardLogic.js";
+import { loginWithChatGPT } from "../../core/chatgptAuth.js";
 
 interface ModelWizardContext {
   setActiveWizard: React.Dispatch<React.SetStateAction<any>>;
@@ -82,6 +83,86 @@ export async function handleProviderStep(
     getProfilePickerOptions,
     cleanFetchUrl,
   } = extra;
+
+  // Shared save-tail for the configure-new-profile flow, entered from step 8
+  // (API-key providers) or directly from step 6 (OAuth providers such as
+  // ChatGPT, which never show an API-key prompt and store an empty key).
+  const finishConfigureNewProfile = async (
+    apiKey: string,
+    profileName: string,
+    baseUrl: string,
+  ): Promise<void> => {
+    const providerType = data.providerType;
+
+    try {
+      const newProviderId = profileName.toLowerCase().replace(/[^a-z0-9_-]/g, "");
+      addProvider({
+        id: newProviderId,
+        name: profileName,
+        provider: providerType === "custom-anthropic" ? "anthropic" : providerType,
+        apiKey: apiKey,
+        baseUrl: baseUrl || (providerType === "chatgpt"
+          ? PROVIDER_DEFAULT_BASE_URLS.chatgpt
+          : providerType === "openrouter"
+          ? "https://openrouter.ai/api/v1"
+          : providerType === "opencode"
+          ? "https://opencode.ai/zen/v1"
+          : providerType === "kilo"
+          ? "https://api.kilo.ai/api/gateway"
+          : undefined),
+      });
+      // Activate the newly created provider in all preset tiers
+      switchActiveProvider(newProviderId);
+
+      addLine({
+        type: "system",
+        content: `Successfully configured provider profile: ${profileName} (${providerType})!\nSaved to model-config.json`,
+        timestamp: now,
+      });
+
+      const nextStep = data.isPreset === "true"
+        ? Number(data.returnStep)
+        : 15;
+
+      setActiveWizard({
+        type: "model",
+        step: nextStep,
+        data: { ...data, provider: profileName },
+      });
+
+      const fallbackModels = getFallbackModels(providerType as any);
+      const initialOpts = [...fallbackModels, "+ Custom Model (Input manually)", "< Back"];
+      setWizardOptions(initialOpts);
+      setWizardAllOptions?.(initialOpts);
+      setWizardSelectedIndex(0);
+      setInput("");
+
+      setWizardIsLoadingModels(true);
+      fetchModelsForProvider(providerType, apiKey, baseUrl)
+        .then((fetched) => {
+          if (fetched.length > 0) {
+            const opts = [...fetched, "+ Custom Model (Input manually)", "< Back"];
+            setWizardOptions(opts);
+            setWizardAllOptions?.(opts);
+          }
+        })
+        .catch(() => {})
+        .finally(() => setWizardIsLoadingModels(false));
+      setWizardOptions(initialOpts);
+      setWizardAllOptions?.(initialOpts);
+      setWizardSelectedIndex(0);
+      setInput("");
+    } catch (err: any) {
+      addLine({
+        type: "error",
+        content: `Failed to save credentials: ${err.message}`,
+        timestamp: now,
+      });
+      setActiveWizard(null);
+      setWizardOptions([]);
+      setWizardSelectedIndex(0);
+    }
+  };
 
   if (step === 2) {
     if (value === "< Back") {
@@ -404,6 +485,34 @@ export async function handleProviderStep(
         content: `Profile name: ${profileName}. Please enter Base URL for Custom Endpoint (e.g. http://localhost:11434/v1):`,
         timestamp: now,
       });
+    } else if (providerUsesOAuthLogin(providerType)) {
+      // ChatGPT authenticates via browser OAuth — skip the API-key step (8)
+      // entirely, log in now, then save the profile with an empty key.
+      addLine({
+        type: "system",
+        content: `Profile name: ${profileName}. ChatGPT uses browser OAuth login — no API key needed. Opening your browser...`,
+        timestamp: now,
+      });
+      try {
+        await loginWithChatGPT();
+      } catch (err: any) {
+        addLine({
+          type: "error",
+          content: `ChatGPT login failed: ${err.message}. Press Enter to retry, or Esc to go back.`,
+          timestamp: now,
+        });
+        setActiveWizard({
+          type: "model",
+          step: 6,
+          data: { ...data },
+        });
+        setWizardOptions([]);
+        setWizardSelectedIndex(0);
+        setInput("");
+        return true;
+      }
+      await finishConfigureNewProfile("", profileName, "");
+      return true;
     } else {
       setActiveWizard({
         type: "model",
@@ -475,76 +584,7 @@ export async function handleProviderStep(
     }
 
     const apiKey = value.trim();
-    const providerType = data.providerType;
-    const profileName = data.name;
-    const baseUrl = data.baseUrl;
-
-    try {
-      const newProviderId = profileName.toLowerCase().replace(/[^a-z0-9_-]/g, "");
-      addProvider({
-        id: newProviderId,
-        name: profileName,
-        provider: providerType === "custom-anthropic" ? "anthropic" : providerType,
-        apiKey: apiKey,
-        baseUrl: baseUrl || (providerType === "openrouter"
-          ? "https://openrouter.ai/api/v1"
-          : providerType === "opencode"
-          ? "https://opencode.ai/zen/v1"
-          : providerType === "kilo"
-          ? "https://api.kilo.ai/api/gateway"
-          : undefined),
-      });
-      // Activate the newly created provider in all preset tiers
-      switchActiveProvider(newProviderId);
-
-      addLine({
-        type: "system",
-        content: `Successfully configured provider profile: ${profileName} (${providerType})!\nSaved to model-config.json`,
-        timestamp: now,
-      });
-      
-      const nextStep = data.isPreset === "true"
-        ? Number(data.returnStep)
-        : 15;
-
-      setActiveWizard({
-        type: "model",
-        step: nextStep,
-        data: { ...data, provider: profileName },
-      });
-
-      const fallbackModels = getFallbackModels(providerType as any);
-      const initialOpts = [...fallbackModels, "+ Custom Model (Input manually)", "< Back"];
-      setWizardOptions(initialOpts);
-      setWizardAllOptions?.(initialOpts);
-      setWizardSelectedIndex(0);
-      setInput("");
-
-      setWizardIsLoadingModels(true);
-      fetchModelsForProvider(providerType, apiKey, baseUrl)
-        .then((fetched) => {
-          if (fetched.length > 0) {
-            const opts = [...fetched, "+ Custom Model (Input manually)", "< Back"];
-            setWizardOptions(opts);
-            setWizardAllOptions?.(opts);
-          }
-        })
-        .catch(() => {})
-        .finally(() => setWizardIsLoadingModels(false));
-      setWizardOptions(initialOpts);
-      setWizardAllOptions?.(initialOpts);
-      setWizardSelectedIndex(0);
-      setInput("");
-    } catch (err: any) {
-      addLine({
-        type: "error",
-        content: `Failed to save credentials: ${err.message}`,
-        timestamp: now,
-      });
-      setActiveWizard(null);
-      setWizardOptions([]);
-      setWizardSelectedIndex(0);
-    }
+    await finishConfigureNewProfile(apiKey, data.name, data.baseUrl);
     return true;
   }
 

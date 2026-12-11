@@ -134,6 +134,16 @@ export const PROVIDER_DEFAULT_BASE_URLS: Readonly<Record<ProviderType, string>> 
 };
 
 /**
+ * True for provider templates that authenticate via browser OAuth instead of
+ * a pasted API key (ChatGPT). Every wizard flow must skip its API-key prompt
+ * for these types and run the OAuth login instead: `/login` create, `/model`
+ * configure-new-profile (including presets), provider edit, and Esc back-nav.
+ */
+export function providerUsesOAuthLogin(providerType: string | null | undefined): boolean {
+  return (providerType || "").trim().toLowerCase() === "chatgpt";
+}
+
+/**
  * Returns the default test model used by the wizard when fetching the model
  * list from the endpoint fails. Returns `null` for providers whose model
  * list should be queried before any fallback is shown.

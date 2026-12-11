@@ -20,7 +20,7 @@ import { getDefaultModel } from "../../core/slash-commands.js";
 import { loginWithChatGPT } from "../../core/chatgptAuth.js";
 import type { Agent } from "../../core/agent.js";
 import type { ChatLine } from "../../core/slash-commands.js";
-import { resolveProviderType, buildProviderOptions, getModelOptions, resolveTestModel, resolveTestModelAsync, fetchModelsFromEndpoint, checkEndpointCompatibility, testCustomProviderMessage, fetchModelsForProvider, getFallbackModels, PROVIDER_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS } from "../../core/loginWizardLogic.js";
+import { resolveProviderType, buildProviderOptions, getModelOptions, resolveTestModel, resolveTestModelAsync, fetchModelsFromEndpoint, checkEndpointCompatibility, testCustomProviderMessage, fetchModelsForProvider, getFallbackModels, PROVIDER_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS, providerUsesOAuthLogin } from "../../core/loginWizardLogic.js";
 import {
   handleDeleteProviderStep14,
   handleDeleteProviderStep15,
@@ -58,6 +58,113 @@ export function useLoginWizard(ctx: LoginWizardContext) {
 
   const handleLoginWizard = useCallback(async (value: string, step: number, data: Record<string, string>) => {
     const now = Date.now();
+
+    // Shared create-profile finalizer, entered from step 5 (API-key providers)
+    // or directly from step 3 (OAuth providers such as ChatGPT, which never
+    // show an API-key prompt). For OAuth types the browser login runs here
+    // and the saved profile intentionally stores an empty key.
+    const finalizeProvider = async (apiKeyValue: string, finalizeData: Record<string, string>): Promise<void> => {
+      const provider = finalizeData.provider;
+      const profileName = finalizeData.name;
+      const baseUrl = finalizeData.baseUrl;
+      let apiKey = apiKeyValue;
+
+      if (providerUsesOAuthLogin(provider)) {
+        try {
+          addLine({
+            type: "system",
+            content: "Opening your browser for ChatGPT login...",
+            timestamp: now,
+          });
+          await loginWithChatGPT();
+          apiKey = "";
+        } catch (err: any) {
+          addLine({
+            type: "error",
+            content: `ChatGPT login failed: ${err.message}`,
+            timestamp: now,
+          });
+          // Back to the profile-name step so Enter retries the OAuth login.
+          setActiveWizard({
+            type: "login",
+            step: 3,
+            data: { provider },
+          });
+          setWizardOptions([]);
+          setWizardSelectedIndex(0);
+          setInput("");
+          return;
+        }
+      }
+
+      // ollama / lmstudio usually run without auth; allow empty apiKey.
+      // Cloud providers require a key (or Azure's resource endpoint API key).
+      const isLocal = provider === "ollama" || provider === "lmstudio" || providerUsesOAuthLogin(provider);
+      if (!isLocal && !apiKey.trim()) {
+        addLine({
+          type: "error",
+          content: `API key is required for ${provider}. Please paste your key.`,
+          timestamp: now,
+        });
+        return;
+      }
+
+      const providerId = profileName.toLowerCase().replace(/[^a-z0-9_-]/g, "");
+
+      try {
+        // Save provider to JSON (model-config.json) — NOT to .env
+        addProvider({
+          id: providerId,
+          name: profileName,
+          provider: provider === "custom-anthropic" ? "anthropic" : provider,
+          apiKey: apiKey,
+          baseUrl: baseUrl || (PROVIDER_DEFAULT_BASE_URLS[provider as keyof typeof PROVIDER_DEFAULT_BASE_URLS] ?? undefined),
+        });
+
+        // Set this provider as active in preset JSON
+        switchActiveProvider(providerId);
+
+        // Invalidate stale tool-call-support probe cache so next run re-probes the new endpoint
+        try {
+          const { clearToolCallSupportCache } = await import("../../utils/promptBasedToolCalling.js");
+          clearToolCallSupportCache();
+        } catch {}
+
+        const providerDefaultBase = PROVIDER_DEFAULT_BASE_URLS[provider as keyof typeof PROVIDER_DEFAULT_BASE_URLS] || "";
+        const effectiveBaseUrl = baseUrl || providerDefaultBase;
+        const baseUrlInfo = baseUrl ? `\nBase URL: ${baseUrl}` : (providerDefaultBase ? `\nBase URL: ${providerDefaultBase}` : "");
+
+        addLine({
+          type: "system",
+          content: `Successfully configured provider profile: ${profileName} (${provider})${baseUrlInfo}\nSaved to model-config.json`,
+          timestamp: now,
+        });        // Transition to connection test confirmation (step 7)
+        setActiveWizard({
+          type: "login",
+          step: 7,
+          data: {
+            providerId,
+            providerName: profileName,
+            providerType: provider,
+            providerApiKey: apiKey,
+            providerBaseUrl: effectiveBaseUrl,
+            fromList: "false",
+          },
+        });
+        setWizardOptions(["1. Yes, Test Connection", "2. No (Cancel Setup)"]);
+        setWizardSelectedIndex(0);
+        setInput("");
+      } catch (err: any) {
+        addLine({
+          type: "error",
+          content: `Failed to save credentials: ${err.message}`,
+          timestamp: now,
+        });
+        setActiveWizard(null);
+        setWizardOptions([]);
+        setWizardSelectedIndex(0);
+      }
+    };
 
     try {
       if (step === 1) {
@@ -178,6 +285,15 @@ export function useLoginWizard(ctx: LoginWizardContext) {
           data: { provider, name: profileName },
         });
         setInput("");
+      } else if (providerUsesOAuthLogin(provider)) {
+        // ChatGPT authenticates via browser OAuth — skip the API-key step (5)
+        // entirely and finalize the profile right after the OAuth login.
+        addLine({
+          type: "system",
+          content: `Config Name: ${profileName}`,
+          timestamp: now,
+        });
+        await finalizeProvider("", { provider, name: profileName });
       } else {
         addLine({
           type: "system",
@@ -225,100 +341,7 @@ export function useLoginWizard(ctx: LoginWizardContext) {
       });
       setInput("");
     } else if (step === 5) {
-      const provider = data.provider;
-      const profileName = data.name;
-      const baseUrl = data.baseUrl;
-      let apiKey = value;
-
-      // ChatGPT logs in via OAuth (browser) instead of a pasted API key.
-      // The session is persisted by chatgptAuth; the provider profile below
-      // intentionally stores an empty key (see isProviderSelfContained).
-      if (provider === "chatgpt") {
-        try {
-          addLine({
-            type: "system",
-            content: "Opening your browser for ChatGPT login...",
-            timestamp: now,
-          });
-          await loginWithChatGPT();
-          apiKey = "";
-        } catch (err: any) {
-          addLine({
-            type: "error",
-            content: `ChatGPT login failed: ${err.message}`,
-            timestamp: now,
-          });
-          return;
-        }
-      }
-
-      // ollama / lmstudio usually run without auth; allow empty apiKey.
-      // Cloud providers require a key (or Azure's resource endpoint API key).
-      const isLocal = provider === "ollama" || provider === "lmstudio" || provider === "chatgpt";
-      if (!isLocal && !apiKey.trim()) {
-        addLine({
-          type: "error",
-          content: `API key is required for ${provider}. Please paste your key.`,
-          timestamp: now,
-        });
-        return;
-      }
-
-      const providerId = profileName.toLowerCase().replace(/[^a-z0-9_-]/g, "");
-
-      try {
-        // Save provider to JSON (model-config.json) — NOT to .env
-        addProvider({
-          id: providerId,
-          name: profileName,
-          provider: provider === "custom-anthropic" ? "anthropic" : provider,
-          apiKey: apiKey,
-          baseUrl: baseUrl || (PROVIDER_DEFAULT_BASE_URLS[provider as keyof typeof PROVIDER_DEFAULT_BASE_URLS] ?? undefined),
-        });
-
-        // Set this provider as active in preset JSON
-        switchActiveProvider(providerId);
-
-        // Invalidate stale tool-call-support probe cache so next run re-probes the new endpoint
-        try {
-          const { clearToolCallSupportCache } = await import("../../utils/promptBasedToolCalling.js");
-          clearToolCallSupportCache();
-        } catch {}
-
-        const providerDefaultBase = PROVIDER_DEFAULT_BASE_URLS[provider as keyof typeof PROVIDER_DEFAULT_BASE_URLS] || "";
-        const effectiveBaseUrl = baseUrl || providerDefaultBase;
-        const baseUrlInfo = baseUrl ? `\nBase URL: ${baseUrl}` : (providerDefaultBase ? `\nBase URL: ${providerDefaultBase}` : "");
-
-        addLine({
-          type: "system",
-          content: `Successfully configured provider profile: ${profileName} (${provider})${baseUrlInfo}\nSaved to model-config.json`,
-          timestamp: now,
-        });        // Transition to connection test confirmation (step 7)
-        setActiveWizard({
-          type: "login",
-          step: 7,
-          data: {
-            providerId,
-            providerName: profileName,
-            providerType: provider,
-            providerApiKey: apiKey,
-            providerBaseUrl: effectiveBaseUrl,
-            fromList: "false",
-          },
-        });
-        setWizardOptions(["1. Yes, Test Connection", "2. No (Cancel Setup)"]);
-        setWizardSelectedIndex(0);
-        setInput("");
-      } catch (err: any) {
-        addLine({
-          type: "error",
-          content: `Failed to save credentials: ${err.message}`,
-          timestamp: now,
-        });
-        setActiveWizard(null);
-        setWizardOptions([]);
-        setWizardSelectedIndex(0);
-      }
+      await finalizeProvider(value, data);
     } else if (step === 10) {
       const choice = value.toLowerCase();
       if (choice.includes("ask ai") || choice.startsWith("6")) {
