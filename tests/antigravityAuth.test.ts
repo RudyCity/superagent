@@ -1,4 +1,17 @@
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+// Isolate session/cache files from the developer's real config dir:
+// saveFreshSession() below must never touch ~/.superagent-r.
+const originalConfigDir = process.env.SUPERAGENT_CONFIG_DIR;
+const testConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), "sa-antigravity-auth-test-"));
+process.env.SUPERAGENT_CONFIG_DIR = testConfigDir;
+
+beforeAll(() => {
+  process.env.SUPERAGENT_CONFIG_DIR = testConfigDir;
+});
 import {
   ANTIGRAVITY_DEFAULT_PROJECT_ID,
   ANTIGRAVITY_REDIRECT_URI,
@@ -27,6 +40,12 @@ import {
 afterAll(() => {
   clearAntigravitySession();
   clearAntigravitySignatureCache();
+  if (originalConfigDir === undefined) delete process.env.SUPERAGENT_CONFIG_DIR;
+  else process.env.SUPERAGENT_CONFIG_DIR = originalConfigDir;
+  const resolved = path.resolve(testConfigDir);
+  if (resolved.startsWith(path.resolve(os.tmpdir()))) {
+    try { fs.rmSync(resolved, { recursive: true, force: true }); } catch {}
+  }
 });
 
 describe("antigravityAuth source encoding", () => {
@@ -519,5 +538,107 @@ describe("Antigravity response signature capture", () => {
     const convKey = resolveAntigravityConversationKey(sdkBody);
     const sessionKey = antigravitySignatureSessionKey("claude-sonnet-4-6-thinking", "proj-1", convKey);
     expect(getCachedAntigravitySignature(sessionKey, "json plan")).toBe(SIG);
+  });
+});
+
+describe("Antigravity tool schema normalization", () => {
+  function collectKeys(node: any, out: Set<string> = new Set()): Set<string> {
+    if (!node || typeof node !== "object") return out;
+    if (Array.isArray(node)) { node.forEach((n) => collectKeys(n, out)); return out; }
+    for (const [k, v] of Object.entries(node)) {
+      out.add(k);
+      collectKeys(v, out);
+    }
+    return out;
+  }
+
+  it("rewrites object-form tools to array form and strips unsupported schema keywords", async () => {
+    saveFreshSession();
+    let seenBody = "";
+    const inner = (async (_input: any, init: any) => {
+      seenBody = String(init?.body ?? "");
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as any;
+    const sdkBody = {
+      contents: [{ role: "user", parts: [{ text: "hi" }] }],
+      tools: {
+        functionDeclarations: [
+          {
+            name: "apply_patch",
+            description: "Apply patches",
+            parameters: {
+              type: "object",
+              additionalProperties: false,
+              required: ["patches", "bogus-field"],
+              properties: {
+                patches: {
+                  type: "array",
+                  minItems: 1,
+                  maxItems: 50,
+                  format: "array",
+                  items: {
+                    type: "object",
+                    required: ["filePath", "patchContent"],
+                    properties: {
+                      filePath: { type: "string", minLength: 1 },
+                      patchContent: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          { name: "empty_tool", description: "no args", parameters: { type: "object" } },
+        ],
+      },
+    };
+    await createAntigravityFetch(inner)(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-high:generateContent",
+      { method: "POST", headers: {}, body: JSON.stringify(sdkBody) },
+    );
+    const wrapped = JSON.parse(seenBody);
+    const tools = wrapped.request.tools;
+    expect(Array.isArray(tools)).toBe(true);
+    const decls = tools[0].functionDeclarations;
+    expect(decls.map((d: any) => d.name)).toEqual(["apply_patch", "empty_tool"]);
+    const params = decls[0].parameters;
+    expect(params.required).toEqual(["patches"]);
+    const keys = collectKeys(params);
+    for (const banned of ["minItems", "maxItems", "minLength", "format", "additionalProperties"]) {
+      expect(keys.has(banned), banned).toBe(false);
+    }
+    expect(params.properties.patches.items.type).toBe("object");
+    const emptyParams = decls[1].parameters;
+    expect(Object.keys(emptyParams.properties)).toEqual(["_placeholder"]);
+    expect(emptyParams.required).toEqual(["_placeholder"]);
+  });
+
+  it("preserves non-function tool entries untouched after declarations", async () => {
+    saveFreshSession();
+    let seenBody = "";
+    const inner = (async (_input: any, init: any) => {
+      seenBody = String(init?.body ?? "");
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as any;
+    const sdkBody = {
+      contents: [{ role: "user", parts: [{ text: "hi" }] }],
+      tools: [
+        { functionDeclarations: [{ name: "f", description: "d", parameters: { type: "object", properties: { a: { type: "string" } } } }] },
+        { googleSearch: {} },
+      ],
+    };
+    await createAntigravityFetch(inner)(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro:generateContent",
+      { method: "POST", headers: {}, body: JSON.stringify(sdkBody) },
+    );
+    const wrapped = JSON.parse(seenBody);
+    expect(wrapped.request.tools).toHaveLength(2);
+    expect(wrapped.request.tools[1]).toEqual({ googleSearch: {} });
   });
 });

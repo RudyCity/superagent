@@ -496,11 +496,142 @@ function applyFunctionCallSignatures(payload: Record<string, any>): void {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Tool schema normalization (array form + VALIDATED-mode schema cleaning)
+// ---------------------------------------------------------------------------
+
+const SCHEMA_CONSTRAINT_KEYS = [
+  "minLength", "maxLength", "exclusiveMinimum", "exclusiveMaximum",
+  "pattern", "minItems", "maxItems", "format", "default", "examples",
+] as const;
+
+const SCHEMA_DROP_KEYS = new Set<string>([
+  ...SCHEMA_CONSTRAINT_KEYS,
+  "$schema", "$defs", "definitions", "additionalProperties",
+  "propertyNames", "title", "$id", "$comment",
+]);
+
+/**
+ * Clean one JSON schema for the v1internal backend (port of the reference
+ * plugin's cleanJSONSchemaForAntigravity essentials): $ref → description
+ * hint, const → enum, unsupported constraints → description hints, drop
+ * unsupported keywords, prune dangling `required` entries, and give empty
+ * object schemas a placeholder property (VALIDATED mode requires ≥1).
+ */
+function cleanAntigravitySchema(node: any): any {
+  if (Array.isArray(node)) return node.map((item) => cleanAntigravitySchema(item));
+  if (!node || typeof node !== "object") return node;
+  if (typeof node.$ref === "string") {
+    const defName = node.$ref.includes("/") ? node.$ref.split("/").pop() : node.$ref;
+    const existing = typeof node.description === "string" ? node.description : "";
+    const hint = defName ? `See: ${defName}` : "";
+    const description = [existing, hint].filter(Boolean).join(" ");
+    return { type: "object", ...(description ? { description } : {}) };
+  }
+  const out: Record<string, any> = {};
+  const hints: string[] = [];
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "const" && !("enum" in (node as any))) {
+      out.enum = [value];
+      continue;
+    }
+    if ((SCHEMA_CONSTRAINT_KEYS as readonly string[]).includes(key)) {
+      hints.push(`${key}: ${typeof value === "string" ? value : JSON.stringify(value)?.slice(0, 80)}`);
+      continue;
+    }
+    if (SCHEMA_DROP_KEYS.has(key)) continue;
+    if (key === "properties" && value && typeof value === "object" && !Array.isArray(value)) {
+      const props: Record<string, any> = {};
+      for (const [propName, propSchema] of Object.entries(value as Record<string, any>)) {
+        props[propName] = cleanAntigravitySchema(propSchema);
+      }
+      out[key] = props;
+      continue;
+    }
+    out[key] = cleanAntigravitySchema(value);
+  }
+  if (hints.length > 0) {
+    const existing = typeof out.description === "string" ? out.description : "";
+    const hintText = hints.map((h) => `(${h})`).join(" ");
+    out.description = existing ? `${existing} ${hintText}` : hintText;
+  }
+  if (Array.isArray(out.required) && out.properties && typeof out.properties === "object") {
+    const valid = out.required.filter((r: string) => Object.prototype.hasOwnProperty.call(out.properties, r));
+    if (valid.length > 0) out.required = valid;
+    else delete out.required;
+  }
+  if (out.type === "object" && (!out.properties || Object.keys(out.properties).length === 0)) {
+    out.properties = {
+      _placeholder: { type: "boolean", description: "Placeholder. Always pass true." },
+    };
+    const req = Array.isArray(out.required) ? out.required : [];
+    out.required = Array.from(new Set([...req, "_placeholder"]));
+  }
+  return out;
+}
+
+/**
+ * Normalize `tools` to the canonical Gemini array form
+ * `[{functionDeclarations:[...]}]` (the AI SDK Google provider sends an
+ * object form the backend strict-validates differently), cleaning every
+ * declaration's parameters schema. Non-function entries pass through.
+ */
+function normalizeAntigravityTools(payload: Record<string, any>): void {
+  const declarations: Array<Record<string, any>> = [];
+  const passthrough: any[] = [];
+  const pushDeclaration = (decl: any) => {
+    const schema =
+      decl?.parameters ?? decl?.parametersJsonSchema ?? decl?.input_schema ?? decl?.inputSchema ?? { type: "object" };
+    const name = String(decl?.name || `tool-${declarations.length}`)
+      .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .slice(0, 64);
+    declarations.push({
+      name,
+      description: String(decl?.description || ""),
+      parameters: cleanAntigravitySchema(schema && typeof schema === "object" ? schema : { type: "object" }),
+    });
+  };
+  const collect = (tool: any) => {
+    if (!tool || typeof tool !== "object") {
+      passthrough.push(tool);
+      return;
+    }
+    if (Array.isArray(tool.functionDeclarations)) {
+      tool.functionDeclarations.forEach(pushDeclaration);
+      return;
+    }
+    if (tool.functionDeclarations && typeof tool.functionDeclarations === "object") {
+      Object.values(tool.functionDeclarations).forEach((d: any) => pushDeclaration(d));
+      return;
+    }
+    const fn = tool.function ?? tool.custom ?? (tool.parameters || tool.input_schema || tool.inputSchema || tool.name ? tool : null);
+    if (fn) {
+      pushDeclaration(fn);
+      return;
+    }
+    passthrough.push(tool);
+  };
+  if (Array.isArray(payload.tools)) {
+    payload.tools.forEach(collect);
+  } else if (payload.tools && typeof payload.tools === "object") {
+    collect(payload.tools);
+  } else {
+    return;
+  }
+  const normalized: any[] = [
+    ...(declarations.length > 0 ? [{ functionDeclarations: declarations }] : []),
+    ...passthrough,
+  ];
+  if (normalized.length > 0) payload.tools = normalized;
+  else delete payload.tools;
+}
+
 /**
  * Sanitize a Gemini-format request payload (the unwrapped `request` body)
- * for the v1internal backend: cross-model signature strip, Claude
- * thinking restore/sentinelize + tool-use injection + tool-loop recovery,
- * and first-functionCall signature rules for all models. Mutates and
+ * for the v1internal backend: tool array-form normalization + schema
+ * cleaning, cross-model signature strip, Claude thinking
+ * restore/sentinelize + tool-use injection + tool-loop recovery, and
+ * first-functionCall signature rules for all models. Mutates and
  * returns the payload.
  */
 export function sanitizeAntigravityThinking(
@@ -515,6 +646,7 @@ export function sanitizeAntigravityThinking(
   if (gc && typeof gc === "object" && typeof gc.maxOutputTokens === "number" && gc.maxOutputTokens < 64) {
     gc.maxOutputTokens = 64;
   }
+  normalizeAntigravityTools(payload);
   sanitizeCrossModel(payload, model);
   if (isClaudeModelName(model)) {
     deepFilterClaudeThinking(payload, sessionKey);
