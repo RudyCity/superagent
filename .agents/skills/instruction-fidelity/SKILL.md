@@ -2,7 +2,7 @@
 name: instruction-fidelity
 description: Mandatory execution discipline for EVERY coding, debugging, UI/UX, refactoring, audit, review, or delegation task — apply even when not named explicitly. Enforces scoped intent confirmation, zero shortcuts, zero punting back to the user, anti-loop circuit breakers, driving every authorized task all the way to verified completion, terminal + post-edit screenshot proof (bukti sc bila perlu), clickable file links, and Option C decision-ready next steps.
 when_to_use: mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows
-version: 2.5.10
+version: 2.5.11
 ---
 
 # Instruction Fidelity: The Universal Execution Discipline

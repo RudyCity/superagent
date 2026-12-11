@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Validate instruction-fidelity repo artifacts.
+
+Hard failures (exit 1):
+- SKILL.md frontmatter: name present, version is semver (X.Y.Z)
+- evals/evals.json: valid JSON, skill_name matches frontmatter,
+  ids are exactly 1..N unique/contiguous, every eval has prompt,
+  expected_output, and at least one expectation
+- Local markdown links in SKILL.md, README.md, references/*.md resolve
+  (http(s)/file/anchor/absolute targets are skipped as external/examples)
+- Coverage map in references/verification-protocols-and-evidence-ledger.md:
+  bidirectional eval-ID consistency (every eval mapped, no unknown IDs),
+  heading range matches the max eval ID, no empty Eval(s) cell marked Full
+- README version tokens (vX.Y.Z), if any, match the frontmatter version
+
+Warnings (exit stays 0): coverage rows classified Partial or Gap.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+from urllib.parse import unquote
+
+ROOT = Path(__file__).resolve().parent.parent
+failures: list[str] = []
+warnings: list[str] = []
+
+
+def fail(msg: str) -> None:
+    failures.append(msg)
+    print(f"FAIL {msg}")
+
+
+def ok(msg: str) -> None:
+    print(f"PASS {msg}")
+
+
+def warn(msg: str) -> None:
+    warnings.append(msg)
+    print(f"WARN {msg}")
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+# --- Frontmatter -----------------------------------------------------------
+skill_text = read(ROOT / "SKILL.md")
+m = re.search(r"^name:\s*(.+)$", skill_text, re.MULTILINE)
+name = m.group(1).strip() if m else ""
+if name:
+    ok(f"frontmatter name={name!r}")
+else:
+    fail("SKILL.md frontmatter missing name")
+
+m = re.search(r"^version:\s*(\d+\.\d+\.\d+)\s*$", skill_text, re.MULTILINE)
+version = m.group(1) if m else ""
+if version:
+    ok(f"frontmatter version={version}")
+else:
+    fail("SKILL.md frontmatter missing/invalid semver version")
+
+# --- Evals JSON ------------------------------------------------------------
+eval_ids: list[int] = []
+evals_path = ROOT / "evals" / "evals.json"
+try:
+    data = json.loads(read(evals_path))
+except Exception as exc:  # noqa: BLE001 - report any parse failure as FAIL
+    fail(f"evals/evals.json invalid JSON: {exc}")
+    data = {}
+
+if data:
+    if data.get("skill_name") == name and name:
+        ok(f"evals skill_name matches frontmatter ({name!r})")
+    else:
+        fail(f"evals skill_name={data.get('skill_name')!r} != frontmatter name={name!r}")
+    evals = data.get("evals", [])
+    eval_ids = [e.get("id") for e in evals if isinstance(e, dict)]
+    expected_ids = list(range(1, len(evals) + 1))
+    if eval_ids == expected_ids:
+        ok(f"eval ids exactly 1..{len(evals)} contiguous/unique")
+    else:
+        fail(f"eval ids {eval_ids} != expected {expected_ids}")
+    for ev in evals:
+        if not isinstance(ev, dict):
+            fail(f"eval entry not an object: {ev!r}")
+            continue
+        if not str(ev.get("prompt", "")).strip():
+            fail(f"eval {ev.get('id')}: empty prompt")
+        if not str(ev.get("expected_output", "")).strip():
+            fail(f"eval {ev.get('id')}: empty expected_output")
+        exps = ev.get("expectations") or []
+        if not exps or not all(str(x).strip() for x in exps):
+            fail(f"eval {ev.get('id')}: expectations missing/empty")
+    if evals and not failures:
+        ok(f"all {len(evals)} evals have prompt/expected_output/expectations")
+
+# --- Local links -----------------------------------------------------------
+LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+md_files = [ROOT / "SKILL.md", ROOT / "README.md"] + sorted(
+    (ROOT / "references").glob("*.md")
+)
+checked = 0
+broken: list[str] = []
+for path in md_files:
+    for target in LINK_RE.findall(read(path)):
+        t = target.strip()
+        if t.startswith(("http://", "https://", "file://", "mailto:", "#")):
+            continue
+        if re.match(r"^[a-zA-Z]:[\\/]", t):
+            continue
+        t = unquote(t.split("#", 1)[0]).strip()
+        if not t:
+            continue
+        checked += 1
+        if not (path.parent / t).exists():
+            broken.append(f"{path.relative_to(ROOT)} -> {t}")
+if broken:
+    for b in broken:
+        fail(f"broken local link: {b}")
+else:
+    ok(f"local markdown links resolve ({checked} checked)")
+
+# --- Coverage map <-> eval IDs (bidirectional) -----------------------------
+vtext = read(ROOT / "references" / "verification-protocols-and-evidence-ledger.md")
+s = vtext.find("Rule-to-Eval Coverage Map")
+e = vtext.find("## 3. Evidence")
+if s == -1 or e == -1 or e <= s:
+    fail("coverage map section not found in verification-protocols reference")
+else:
+    section = vtext[s:e]
+    hm = re.search(r"evals 1[–-](\d+)", section)
+    if hm and eval_ids and int(hm.group(1)) == max(eval_ids):
+        ok(f"coverage heading range 1-{hm.group(1)} matches max eval id")
+    else:
+        fail(f"coverage heading range {hm.group(1) if hm else None!r} != max eval id {max(eval_ids) if eval_ids else None}")
+    mapped: set[int] = set()
+    full_rows = partial_rows = gap_rows = 0
+    for line in section.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) < 5:
+            continue
+        rule, eval_cell, coverage = cells[1], cells[2], cells[3]
+        if rule == "Rule" or set(rule) <= set(":- "):
+            continue
+        ids = [int(x) for x in re.findall(r"\d+", eval_cell)] if eval_cell not in ("—", "-", "") else []
+        mapped.update(ids)
+        if coverage.startswith("Full"):
+            full_rows += 1
+            if not ids:
+                fail(f"coverage row marked Full with empty Eval(s) cell: {rule}")
+        elif coverage.startswith("Partial"):
+            partial_rows += 1
+            warn(f"coverage row Partial: {rule} (evals {ids})")
+        elif "Gap" in coverage:
+            gap_rows += 1
+            warn(f"coverage row Gap: {rule}")
+        else:
+            fail(f"coverage row unclassified ({coverage!r}): {rule}")
+    missing = sorted(set(eval_ids) - mapped)
+    unknown = sorted(mapped - set(eval_ids))
+    if missing:
+        fail(f"evals not mapped in coverage map: {missing}")
+    if unknown:
+        fail(f"coverage map references unknown eval ids: {unknown}")
+    if not missing and not unknown and eval_ids:
+        ok(f"coverage map <-> evals bidirectional consistent ({len(eval_ids)} evals, "
+           f"{full_rows} Full rows, {partial_rows} Partial, {gap_rows} Gap)")
+
+# --- Version consistency (README tokens) -----------------------------------
+readme_text = read(ROOT / "README.md")
+tokens = re.findall(r"\bv(\d+\.\d+\.\d+)\b", readme_text)
+stale = [t for t in tokens if version and t != version]
+if stale:
+    fail(f"README version tokens {stale} != frontmatter version {version}")
+else:
+    ok(f"README version tokens consistent with frontmatter ({version}; tokens={tokens})")
+
+print(f"SUMMARY failures={len(failures)} warnings={len(warnings)}")
+sys.exit(1 if failures else 0)
