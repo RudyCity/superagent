@@ -81,9 +81,8 @@ describe("Workspace Memory Enhancements", () => {
       await saveSharedMemoryTool.execute({ key: "same-key", value: "Project A only", scope: "project" }, mainRepoDir);
       await saveSharedMemoryTool.execute({ key: "same-key", value: "Project B only", scope: "project" }, projectBDir);
 
-      const configPath = path.join(isolatedConfigDir, "shared-memory.json");
-      const entries = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-      expect(entries.filter((e: any) => e.key === "same-key")).toHaveLength(2);
+      const { listSharedEntries } = await import("../src/core/storage/memoryRepo.js");
+      expect(listSharedEntries().filter((e) => e.key === "same-key")).toHaveLength(2);
 
       const fromA = await readSharedMemoryTool.execute({ scope: "project" }, mainRepoDir);
       expect(fromA).toContain("Project A only");

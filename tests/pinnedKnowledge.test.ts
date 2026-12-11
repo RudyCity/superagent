@@ -20,8 +20,7 @@ import {
   removeFromKnowledge,
   removeKnowledgeByPin,
   updateKnowledgeTag,
-  searchKnowledge,
-  syncAllPinnedToRMemory
+  searchKnowledge
 } from "../src/core/pinnedKnowledge.js";
 import * as configModule from "../src/core/config.js";
 import { clearModelConfigCache } from "../src/core/config/jsonConfig.js";
@@ -112,8 +111,8 @@ describe("pinnedKnowledge", () => {
     });
   });
 
-  describe("rmemory sync operations", () => {
-    it("should trigger rmemory sync if enabled", async () => {
+  describe("local-only store (no RMemory shadow, D-3)", () => {
+    it("does not shadow-sync writes to RMemory when enabled", async () => {
       vi.spyOn(configModule, "getSettings").mockReturnValue({ enableRmemory: true } as any);
       const { getRMemoryClient } = await import("../src/core/rmemoryUtil.js");
       const mockClient = getRMemoryClient();
@@ -130,23 +129,26 @@ describe("pinnedKnowledge", () => {
       const id = addToKnowledge(pin, "/path/to/session.json", "/path/to/project");
       expect(id).toBeDefined();
 
-      // Wait a moment for fire-and-forget Promise to resolve
+      // Wait a moment in case any fire-and-forget shadow write existed.
       await new Promise((resolve) => setTimeout(resolve, 50));
 
-      expect(mockClient.updateAtomic).toHaveBeenCalled();
+      // D-3: pinned store is local-only (MemoryRepo); no RMemory shadow.
+      expect(mockClient.updateAtomic).not.toHaveBeenCalled();
+      const found = await searchKnowledge("RMemory Sync", { workingDirectory: "/path/to/project" });
+      expect(found.length).toBe(1);
 
       // Update tag
       updateKnowledgeTag("/path/to/session.json", pin.content, "tag-test");
       await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(mockClient.updateAtomic).toHaveBeenCalledTimes(2);
+      expect(mockClient.updateAtomic).not.toHaveBeenCalled();
 
       // Remove pin
       removeKnowledgeByPin("/path/to/session.json", pin.content);
       await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(mockClient.deleteAtomic).toHaveBeenCalled();
+      expect(mockClient.deleteAtomic).not.toHaveBeenCalled();
     });
 
-    it("should perform search using RMemory when enabled", async () => {
+    it("searches locally even when RMemory is enabled", async () => {
       vi.spyOn(configModule, "getSettings").mockReturnValue({ enableRmemory: true } as any);
       const { getRMemoryClient } = await import("../src/core/rmemoryUtil.js");
       const mockClient = getRMemoryClient();
@@ -162,22 +164,9 @@ describe("pinnedKnowledge", () => {
 
       const id = addToKnowledge(pin, "/path/to/session.json", "/path/to/project");
 
-      mockClient.searchAtomic.mockResolvedValueOnce({
-        items: [
-          {
-            id: `pinned-knowledge-${id}`,
-            content: "Search Semantic Test",
-            type: "memory",
-            score: 0.9,
-          },
-        ],
-      });
-
       const results = await searchKnowledge("Semantic");
-      // Project scope is mandatory for search isolation.
-      expect(mockClient.searchAtomic).toHaveBeenCalledWith({
-        query: "Semantic", limit: 40, projectId: expect.stringMatching(/^p_[a-f0-9]+$/),
-      });
+      // D-3: pinned search is local BM25 only — no RMemory shadow search.
+      expect(mockClient.searchAtomic).not.toHaveBeenCalled();
       expect(results.length).toBe(1);
       expect(results[0].content).toBe(pin.content);
 
@@ -185,7 +174,7 @@ describe("pinnedKnowledge", () => {
       removeFromKnowledge(id);
     });
 
-    it("should sync all existing pinned entries to RMemory", async () => {
+    it("stores all pinned entries locally without any sync step", async () => {
       vi.spyOn(configModule, "getSettings").mockReturnValue({ enableRmemory: true } as any);
       const { getRMemoryClient } = await import("../src/core/rmemoryUtil.js");
       const client = getRMemoryClient();
@@ -205,15 +194,12 @@ describe("pinnedKnowledge", () => {
 
       vi.spyOn(configModule, "getSettings").mockReturnValue({ enableRmemory: true } as any);
       await new Promise((resolve) => setTimeout(resolve, 50));
-      mockClient.updateAtomic.mockClear();
 
-      await syncAllPinnedToRMemory();
-      // Fire-and-forget updates may finish after the mock is cleared; verify
-      // both entries were synced, not a race-sensitive exact call count.
-      const updates=mockClient.updateAtomic.mock.calls.map(([data])=>String(data.content));
-      expect(updates).toEqual(expect.arrayContaining([
-        expect.stringContaining("Entry 1"),expect.stringContaining("Entry 2")
-      ]));
+      // D-3: no sync step exists or is needed — both entries are simply in
+      // the local MemoryRepo store and nothing is shadow-written.
+      expect(mockClient.updateAtomic).not.toHaveBeenCalled();
+      const all = getAllPinnedKnowledgeFromDb();
+      expect(all.map((e: any) => e.content)).toEqual(expect.arrayContaining(["Entry 1", "Entry 2"]));
     });
   });
 

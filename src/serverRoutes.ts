@@ -93,6 +93,7 @@ import { buildTlineCapabilityManifest } from "./core/channels/tlineCapabilities.
 import { describeConversationCapabilities } from "./core/surfaces/index.js";
 import { getNormalizedProjectPath } from "./core/tools/helpers.js";
 import { isSharedMemoryEntryVisible } from "./core/storage/sharedMemoryVisibility.js";
+import { listSharedEntries, saveSharedEntry } from "./core/storage/memoryRepo.js";
 import { serverRuntimeLog } from "./core/utils/runtimeLog.js";
 
 /** Persist an atomic memory under a canonical project/global scope. Never trust a client-supplied project ID. */
@@ -135,25 +136,13 @@ function isAtomicMemoryVisible(item: any, scope: "all" | "project" | "global", p
 function upsertSharedMemoryEntry(options: { key: string; value: string; source: string; scope?: string; workspace: string }): void {
   const scope = options.scope === "global" ? "global" : "project";
   const projectPath = getNormalizedProjectPath(options.workspace);
-  const sharedMemPath = path.join(getRootConfigDir(), "shared-memory.json");
-  fs.mkdirSync(path.dirname(sharedMemPath), { recursive: true });
-  let memories: any[] = [];
-  if (fs.existsSync(sharedMemPath)) {
-    try { memories = JSON.parse(fs.readFileSync(sharedMemPath, "utf-8")); } catch {}
-    if (!Array.isArray(memories)) memories = [];
-  }
-  const entry = { key: options.key, value: options.value, source: options.source, timestamp: Date.now(), scope, ...(scope === "project" ? { projectPath } : {}) };
-  const index = memories.findIndex((candidate: any) => {
-    if (String(candidate.key || "").toLowerCase() !== options.key.toLowerCase() || (candidate.scope || "project") !== scope) return false;
-    if (scope === "global") return true;
-    if (typeof candidate.projectPath !== "string" || !candidate.projectPath) return false;
-    try { return getNormalizedProjectPath(candidate.projectPath) === projectPath; } catch { return false; }
+  // MemoryRepo (Phase D-3) is the single shared-memory store; its
+  // deterministic record id implements the same same-key/scope/binding
+  // upsert semantics the JSON file version had.
+  saveSharedEntry({
+    key: options.key, value: options.value, source: options.source, timestamp: Date.now(), scope,
+    ...(scope === "project" ? { projectPath } : {}),
   });
-  if (index >= 0) memories[index] = { ...memories[index], ...entry };
-  else memories.push(entry);
-  const tempPath = sharedMemPath + ".tmp";
-  fs.writeFileSync(tempPath, JSON.stringify(memories, null, 2), "utf-8");
-  fs.renameSync(tempPath, sharedMemPath);
 }
 
 function sameChatWorkspace(a: string, b: string): boolean {
@@ -5752,20 +5741,14 @@ export async function handleServerRoute(
       }
       let sharedMemory: any[] = [];
       try {
-        const sharedMemPath = path.join(getRootConfigDir(), "shared-memory.json");
-        if (fs.existsSync(sharedMemPath)) {
-          const raw = fs.readFileSync(sharedMemPath, "utf-8");
-          const allShared = JSON.parse(raw);
-          if (Array.isArray(allShared)) {
-            sharedMemory = allShared.filter((e: any) => isSharedMemoryVisible(e, scope, activeProjectPath));
-            if (query) {
-              const q = query.toLowerCase();
-              sharedMemory = sharedMemory.filter((e: any) =>
-                (e.key && e.key.toLowerCase().includes(q)) ||
-                (e.value && e.value.toLowerCase().includes(q))
-              );
-            }
-          }
+        const allShared = listSharedEntries();
+        sharedMemory = allShared.filter((e: any) => isSharedMemoryVisible(e, scope, activeProjectPath));
+        if (query) {
+          const q = query.toLowerCase();
+          sharedMemory = sharedMemory.filter((e: any) =>
+            (e.key && e.key.toLowerCase().includes(q)) ||
+            (e.value && e.value.toLowerCase().includes(q))
+          );
         }
       } catch {}
       sendJSON(res, 200, { memory, sharedMemory, memoryRecall });
@@ -5834,20 +5817,14 @@ export async function handleServerRoute(
       }
       let sharedMemory: any[] = [];
       try {
-        const sharedMemPath = path.join(getRootConfigDir(), "shared-memory.json");
-        if (fs.existsSync(sharedMemPath)) {
-          const raw = fs.readFileSync(sharedMemPath, "utf-8");
-          const allShared = JSON.parse(raw);
-          if (Array.isArray(allShared)) {
-            sharedMemory = allShared.filter((e: any) => isSharedMemoryVisible(e, scope, getNormalizedProjectPath(memoryWorkspace)));
-            if (query) {
-              const q = query.toLowerCase();
-              sharedMemory = sharedMemory.filter((e: any) =>
-                (e.key && e.key.toLowerCase().includes(q)) ||
-                (e.value && e.value.toLowerCase().includes(q))
-              );
-            }
-          }
+        const allShared = listSharedEntries();
+        sharedMemory = allShared.filter((e: any) => isSharedMemoryVisible(e, scope, getNormalizedProjectPath(memoryWorkspace)));
+        if (query) {
+          const q = query.toLowerCase();
+          sharedMemory = sharedMemory.filter((e: any) =>
+            (e.key && e.key.toLowerCase().includes(q)) ||
+            (e.value && e.value.toLowerCase().includes(q))
+          );
         }
       } catch {}
       sendJSON(res, 200, { memory, sharedMemory, memoryRecall });

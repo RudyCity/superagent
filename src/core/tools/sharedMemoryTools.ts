@@ -1,11 +1,8 @@
-import fs from "fs";
 import path from "path";
 import { Tool } from "./types.js";
-import { getRootConfigDir } from "../config/paths.js";
 import { getNormalizedProjectPath } from "./helpers.js";
-import { getRMemoryProjectId } from "../rmemoryUtil.js";
-import { createMemoryRecordMetadata } from "../memoryRecord.js";
 import { isSharedMemoryEntryVisible } from "../storage/sharedMemoryVisibility.js";
+import { listSharedEntries, saveSharedEntry } from "../storage/memoryRepo.js";
 
 export interface SharedMemoryEntry {
   key: string;
@@ -40,6 +37,7 @@ export const saveSharedMemoryTool: Tool = {
     required: ["key", "value"],
   },
   async execute(args, cwd, signal) {
+    void signal;
     const key = (args.key as string).trim();
     const value = (args.value as string).trim();
     const scope: "global" | "project" | "team" = args.scope === "global" ? "global" : args.scope === "team" ? "team" : "project";
@@ -73,58 +71,12 @@ export const saveSharedMemoryTool: Tool = {
         : currentAgent.tier;
     }
 
-    const configDir = getRootConfigDir();
-    if (!fs.existsSync(configDir)) {
-      fs.mkdirSync(configDir, { recursive: true });
-    }
-
-    const sharedMemPath = path.join(configDir, "shared-memory.json");
-    const lockFile = sharedMemPath + ".lock";
-
-    // Spin-lock acquisition
-    let lockAcquired = false;
-    let attempts = 0;
-    while (attempts < 20) {
-      if (signal?.aborted) {
-        return "Error: Aborted while waiting for shared memory lock.";
-      }
-      try {
-        fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, time: Date.now() }), { flag: "wx" });
-        lockAcquired = true;
-        break;
-      } catch (err) {
-        try {
-          if (fs.existsSync(lockFile)) {
-            const stat = fs.statSync(lockFile);
-            if (Date.now() - stat.mtimeMs > 3000) {
-              fs.unlinkSync(lockFile);
-            }
-          }
-        } catch {}
-        attempts++;
-        await new Promise(r => setTimeout(r, 10 + Math.random() * 20));
-      }
-    }
-
-    if (!lockAcquired) {
-      return "Error: Could not acquire lock to write to shared memory. Please try again.";
-    }
-
     try {
-      let memories: SharedMemoryEntry[] = [];
-      if (fs.existsSync(sharedMemPath)) {
-        try {
-          const raw = fs.readFileSync(sharedMemPath, "utf-8");
-          memories = JSON.parse(raw);
-          if (!Array.isArray(memories)) {
-            memories = [];
-          }
-        } catch {
-          memories = [];
-        }
-      }
-
-      const newEntry: SharedMemoryEntry = {
+      // Persistence is MemoryRepo's job (SQLite memory_records, kind=shared):
+      // same-key upsert within scope/binding, 7-day TTL + 30-entry prune,
+      // transactional instead of the former spin-lock + tmp-rename file flow.
+      // No RMemory shadow-sync anymore (Phase D-3): one store, no divergence.
+      saveSharedEntry({
         key,
         value,
         source,
@@ -132,99 +84,10 @@ export const saveSharedMemoryTool: Tool = {
         scope,
         projectPath: scope === "project" ? projectPath : undefined,
         teamId: scope === "team" ? activeTeamId : undefined,
-      };
-
-      // Update only the same logical key within the same scope and canonical project.
-      // Reusing a key in another project must not overwrite that project's memory.
-      const index = memories.findIndex((m) => {
-        if (m.key.toLowerCase() !== key.toLowerCase() || (m.scope || "project") !== scope) return false;
-        if (scope === "global") return true;
-        if (scope === "team") return !!activeTeamId && m.teamId === activeTeamId;
-        if (!m.projectPath) return false; // ambiguous legacy rows are quarantined, not claimed by this project
-        return getNormalizedProjectPath(m.projectPath) === projectPath;
       });
-      if (index !== -1) {
-        memories[index] = { ...memories[index], ...newEntry };
-      } else {
-        memories.push(newEntry);
-      }
-
-      // Compact & Prune: 7-day TTL and 30-entry max limit
-      const now = Date.now();
-      const TTL = 7 * 24 * 60 * 60 * 1000;
-      const validMemories = memories.filter(m => now - m.timestamp < TTL);
-      const ttlPruned = memories.filter(m => now - m.timestamp >= TTL);
-
-      let prunedMemories = [...ttlPruned];
-      let finalMemories = [...validMemories];
-
-      if (finalMemories.length > 30) {
-        // Sort by timestamp ascending (oldest first)
-        finalMemories.sort((a, b) => a.timestamp - b.timestamp);
-        const toPruneCount = finalMemories.length - 30;
-        const extraPruned = finalMemories.slice(0, toPruneCount);
-        prunedMemories.push(...extraPruned);
-        finalMemories = finalMemories.slice(toPruneCount);
-      }
-
-      // Write atomically using a temporary file and rename
-      const tempPath = sharedMemPath + ".tmp";
-      fs.writeFileSync(tempPath, JSON.stringify(finalMemories, null, 2), "utf-8");
-      fs.renameSync(tempPath, sharedMemPath);
-
-      // Sync to RMemory Memory if enabled
-      try {
-        const { getSettings } = await import("../config.js");
-        const settings = getSettings();
-        if (settings.enableRmemory && scope !== "team") {
-          const { getRMemoryClient } = await import("../rmemoryUtil.js");
-          const client = getRMemoryClient(500);
-          
-          const projectId = getRMemoryProjectId(projectPath);
-          const scopeTag = scope === "global" ? "[global]" : `[project:${projectId}]`;
-          const now = new Date().toISOString();
-
-          // 1. Update/save the new/updated entry with a structured scope.
-          await client.updateAtomic({
-            id: `shared-memory-${key}`,
-            content: `[shared-memory] [${source}] ${scopeTag} ${key}: ${value}`,
-            metadata: createMemoryRecordMetadata({
-              memoryId: `shared-memory-${key}`,
-              memoryType: "shared_memory",
-              scope,
-              projectId,
-              source: "save_shared_memory",
-              agentTier: currentAgent?.tier || source,
-              sessionId: currentAgent?.sessionId,
-              now,
-            }),
-          });
-
-          // 2. Delete only known, unambiguously scoped pruned entries from RMemory.
-          if (prunedMemories.length > 0) {
-            const prunedIds = prunedMemories.flatMap((memory) => {
-              const id = `shared-memory-${memory.key}`;
-              if (memory.scope === "global") return [id];
-              if (memory.scope === "project" && memory.projectPath) return [`${getRMemoryProjectId(memory.projectPath)}:${id}`];
-              return []; // Do not delete ambiguous legacy entries by a possibly shared physical ID.
-            });
-            if (prunedIds.length > 0) await client.deleteAtomic({ ids: prunedIds });
-          }
-        }
-      } catch (tdbErr: any) {
-        // Log to console/logs but don't fail the command
-      }
-
       return `Successfully saved memory "${key}" (${scope} scope) to shared memory cache.`;
     } catch (err: any) {
       return `Error saving memory: ${err.message}`;
-    } finally {
-      // Release lock
-      try {
-        if (fs.existsSync(lockFile)) {
-          fs.unlinkSync(lockFile);
-        }
-      } catch {}
     }
   }
 };
@@ -256,24 +119,16 @@ export const readSharedMemoryTool: Tool = {
       activeTeamId = (agentLocalStorage.getStore() as any)?.teamId;
     } catch {}
 
-    const configDir = getRootConfigDir();
-    const sharedMemPath = path.join(configDir, "shared-memory.json");
-
-    if (!fs.existsSync(sharedMemPath)) {
-      return "No shared memories found.";
-    }
-
     try {
-      const raw = fs.readFileSync(sharedMemPath, "utf-8");
-      const memories = JSON.parse(raw) as SharedMemoryEntry[];
-      if (!Array.isArray(memories) || memories.length === 0) {
-        return "No shared memories stored.";
+      const memories = listSharedEntries();
+      if (memories.length === 0) {
+        return "No shared memories found.";
       }
 
       const filtered = memories.filter(m => {
         // Single visibility rule (storage/sharedMemoryVisibility.ts):
         // global = cross-project, project = canonical path only,
-        // legacy rows without projectPath stay quarantined.
+        // team = bound team only, legacy rows without projectPath quarantined.
         if (!isSharedMemoryEntryVisible(m, filterScope, activeProjectPath, activeTeamId)) return false;
 
         // Query check
@@ -302,4 +157,3 @@ export const readSharedMemoryTool: Tool = {
     }
   },
 };
-

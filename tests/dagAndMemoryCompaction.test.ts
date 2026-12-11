@@ -58,71 +58,31 @@ afterEach(() => {
   } catch {}
 });
 
-describe("Shared Memory Compaction", () => {
-  const dummyDir = path.join(process.cwd(), "tests", "temp-shared-mem");
-
-  beforeEach(() => {
-    if (!fs.existsSync(dummyDir)) {
-      fs.mkdirSync(dummyDir, { recursive: true });
-    }
-    const originalExistsSync = fs.existsSync;
-    vi.spyOn(fs, "existsSync").mockImplementation((p) => {
-      if (String(p).includes("shared-memory.json")) return true;
-      return originalExistsSync(p);
-    });
+describe("Shared Memory Compaction (MemoryRepo, D-3)", () => {
+  beforeEach(async () => {
+    // The outer beforeEach rmSyncs the config dir, but an open bun:sqlite
+    // WAL handle makes rmSync EBUSY on Windows (silently caught there), so
+    // the DB file survives across tests. Clear rows instead of the dir.
+    const { getHistoryDb } = await import("../src/core/storage/historyCore.js");
+    getHistoryDb().prepare("DELETE FROM memory_records WHERE kind = 'shared'").run();
     mockUpdateAtomic.mockClear();
     mockDeleteAtomic.mockClear();
   });
 
-  afterEach(() => {
-    if (fs.existsSync(dummyDir)) {
-      try {
-        fs.rmSync(dummyDir, { recursive: true, force: true });
-      } catch {}
-    }
-    vi.restoreAllMocks();
-  });
-
   it("should prune memories older than 7 days and keep at most 30 entries", async () => {
-    // Generate 40 memories, some older than 7 days
+    const { saveSharedEntry, listSharedEntries } = await import("../src/core/storage/memoryRepo.js");
     const now = Date.now();
     const oneDay = 24 * 60 * 60 * 1000;
-    const memories: any[] = [];
-    
-    // 5 memories older than 7 days (should be pruned)
+
+    // 5 memories older than 7 days (should be pruned), 35 fresh ones.
     for (let i = 0; i < 5; i++) {
-      memories.push({
-        key: `old-${i}`,
-        value: `val-${i}`,
-        source: "system",
-        timestamp: now - 8 * oneDay,
-      });
+      saveSharedEntry({ key: `old-${i}`, value: `val-${i}`, source: "system", timestamp: now - 8 * oneDay, scope: "project", projectPath: process.cwd() });
     }
-
-    // 35 fresh memories
     for (let i = 0; i < 35; i++) {
-      memories.push({
-        key: `fresh-${i}`,
-        value: `val-${i}`,
-        source: "system",
-        timestamp: now - i * 1000, // spaced slightly to check sorting
-      });
+      saveSharedEntry({ key: `fresh-${i}`, value: `val-${i}`, source: "system", timestamp: now - i * 1000, scope: "project", projectPath: process.cwd() });
     }
 
-    // Mock readFileSync to return these 40 memories
-    vi.spyOn(fs, "readFileSync").mockReturnValue(JSON.stringify(memories));
-    
-    // Mock writeFileSync to inspect final written value
-    let finalWritten: any[] = [];
-    vi.spyOn(fs, "writeFileSync").mockImplementation((p, content) => {
-      if (String(p).includes("shared-memory.json.tmp")) {
-        finalWritten = JSON.parse(content as string);
-      }
-      return undefined as any;
-    });
-    vi.spyOn(fs, "renameSync").mockImplementation(() => {});
-
-    // Save a new memory
+    // Save a new memory through the tool (repo persistence + prune).
     const res = await saveSharedMemoryTool.execute({
       key: "new-key",
       value: "new-val",
@@ -134,28 +94,19 @@ describe("Shared Memory Compaction", () => {
 
     // The old-x memories should be pruned by TTL.
     // The oldest fresh memories should be pruned by count, leaving exactly 30 entries (including the new-key).
-    expect(finalWritten.length).toBe(30);
-    const keys = finalWritten.map(m => m.key);
+    const entries = listSharedEntries();
+    expect(entries.length).toBe(30);
+    const keys = entries.map((m) => m.key);
     expect(keys).toContain("new-key");
-    expect(keys.some(k => k.startsWith("old-"))).toBe(false);
-    
-    const savedEntry = finalWritten.find(m => m.key === "new-key");
+    expect(keys.some((k) => k.startsWith("old-"))).toBe(false);
+
+    const savedEntry = entries.find((m) => m.key === "new-key");
     expect(savedEntry?.scope).toBe("project");
     expect(savedEntry?.projectPath).toBeTruthy();
   });
 
   it("should support saving global scope memories", async () => {
-    let finalWritten: any[] = [];
-    vi.spyOn(fs, "existsSync").mockReturnValue(true);
-    vi.spyOn(fs, "readFileSync").mockReturnValue("[]");
-    vi.spyOn(fs, "writeFileSync").mockImplementation((filePath, content) => {
-      if (typeof filePath === "string" && filePath.endsWith(".tmp")) {
-        finalWritten = JSON.parse(content as string);
-      }
-      return undefined as any;
-    });
-    vi.spyOn(fs, "renameSync").mockImplementation(() => {});
-
+    const { listSharedEntries } = await import("../src/core/storage/memoryRepo.js");
     const res = await saveSharedMemoryTool.execute({
       key: "user-pref-theme",
       value: "dark-mode",
@@ -163,44 +114,27 @@ describe("Shared Memory Compaction", () => {
     }, process.cwd());
 
     expect(res).toContain("global scope");
-    expect(finalWritten.length).toBe(1);
-    expect(finalWritten[0].scope).toBe("global");
-    expect(finalWritten[0].projectPath).toBeUndefined();
+    const entries = listSharedEntries();
+    expect(entries.length).toBe(1);
+    expect(entries[0].scope).toBe("global");
+    expect(entries[0].projectPath).toBeUndefined();
   });
 
-  it("should sync updates and deletions to RMemory if enabled", async () => {
-    // Import and update mock config to enable RMemory Memory
-    const { getSettings } = await import("../src/core/config.js");
-    const settings = getSettings();
+  it("does not shadow-sync shared memory to RMemory (D-3: single store)", async () => {
+    const { saveSharedEntry, listSharedEntries } = await import("../src/core/storage/memoryRepo.js");
     settings.enableRmemory = true;
-
-    const memories = [
-      { key: "to-prune", value: "prune me", source: "system", scope: "project", projectPath: process.cwd(), timestamp: Date.now() - 10 * 24 * 60 * 60 * 1000 } // old TTL, explicitly project-scoped
-    ];
-
-    vi.spyOn(fs, "readFileSync").mockReturnValue(JSON.stringify(memories));
-    vi.spyOn(fs, "writeFileSync").mockImplementation(() => {});
-    vi.spyOn(fs, "renameSync").mockImplementation(() => {});
+    saveSharedEntry({ key: "to-prune", value: "prune me", source: "system", scope: "project", projectPath: process.cwd(), timestamp: Date.now() - 10 * 24 * 60 * 60 * 1000 });
 
     await saveSharedMemoryTool.execute({
       key: "new-key",
       value: "new-val",
     }, process.cwd());
 
-    // Should call client.updateAtomic for the new memory with scope tag
-    expect(mockUpdateAtomic).toHaveBeenCalledWith(expect.objectContaining({
-      id: "shared-memory-new-key",
-      content: expect.stringContaining("new-key: new-val"),
-      metadata: expect.objectContaining({
-        type: "memory", scope: "project", projectId: expect.any(String),
-        validationStatus: "unverified", reviewState: "unreviewed",
-        provenance: expect.objectContaining({ source: "save_shared_memory" }),
-      }),
-    }));
-
-    // Only an unambiguously scoped expired memory may be deleted from RMemory.
-    expect(mockDeleteAtomic).toHaveBeenCalledWith({
-      ids: [`${rmemoryUtilModule.getRMemoryProjectId(process.cwd())}:shared-memory-to-prune`],
-    });
+    // No dual-write: the repo is the only store, prune is DB-local.
+    expect(mockUpdateAtomic).not.toHaveBeenCalled();
+    expect(mockDeleteAtomic).not.toHaveBeenCalled();
+    const keys = listSharedEntries().map((m) => m.key);
+    expect(keys).not.toContain("to-prune");
+    expect(keys).toContain("new-key");
   });
 });

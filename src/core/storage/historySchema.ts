@@ -231,6 +231,37 @@ export function initDatabaseSchema(db: any): void {
     CREATE INDEX IF NOT EXISTS idx_daemon_runs_job ON daemon_runs(job_id, started_at DESC);
     CREATE INDEX IF NOT EXISTS idx_daemon_runs_status ON daemon_runs(status, started_at DESC);
     CREATE INDEX IF NOT EXISTS idx_daemon_runs_project ON daemon_runs(project_id, started_at DESC);
+
+    -- Unified memory store (r-rewrite Phase D-3): shared-memory entries and
+    -- pinned knowledge as kinds in one table. Legacy sources
+    -- (shared-memory.json, pinned_knowledge) are imported idempotently by
+    -- memoryRepo.ensureMemoryRepoMigrated() on first use.
+    CREATE TABLE IF NOT EXISTS memory_records (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK (kind IN ('shared', 'pinned')),
+      key TEXT,
+      content TEXT NOT NULL DEFAULT '',
+      scope TEXT,
+      project_path TEXT,
+      team_id TEXT,
+      source TEXT,
+      source_session_path TEXT,
+      working_directory TEXT,
+      role TEXT,
+      agent_tag TEXT,
+      tag TEXT,
+      preview TEXT,
+      tool_calls TEXT,
+      tool_results TEXT,
+      workspace_id TEXT,
+      entry_timestamp INTEGER NOT NULL DEFAULT 0,
+      pinned_at INTEGER,
+      seq INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+      updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000)
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_kind_seq ON memory_records(kind, seq);
+    CREATE INDEX IF NOT EXISTS idx_memory_kind_ts ON memory_records(kind, entry_timestamp DESC);
   `);
 
   // Schema migrations for missing columns in existing databases

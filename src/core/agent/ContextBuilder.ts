@@ -270,18 +270,17 @@ export class ContextBuilder {
     let sharedMemoryNotice = "";
     if (category !== "conversation") {
       try {
-        const { getRootConfigDir } = await import("../config/paths.js");
-        const sharedMemPath = path.join(getRootConfigDir(), "shared-memory.json");
-        if (fs.existsSync(sharedMemPath)) {
-          let raw: string;
-          if (turnCache.sharedMemoryRaw !== undefined) {
-            raw = turnCache.sharedMemoryRaw;
-          } else {
-            raw = fs.readFileSync(sharedMemPath, "utf-8");
-            turnCache.sharedMemoryRaw = raw;
-          }
-          const memories = JSON.parse(raw);
-          if (Array.isArray(memories) && memories.length > 0) {
+        // MemoryRepo is the single shared-memory store (Phase D-3); the
+        // legacy shared-memory.json is imported on first use and renamed.
+        const { listSharedEntries } = await import("../storage/memoryRepo.js");
+        let memories: any[];
+        if (turnCache.sharedMemoryEntries !== undefined) {
+          memories = turnCache.sharedMemoryEntries;
+        } else {
+          memories = listSharedEntries();
+          turnCache.sharedMemoryEntries = memories;
+        }
+        if (Array.isArray(memories) && memories.length > 0) {
             const currentWorkspace = path.resolve(agent.worktreePath || agent.workingDirectory || process.cwd());
             
             // Unified visibility rule (storage/sharedMemoryVisibility.ts):
@@ -318,7 +317,6 @@ export class ContextBuilder {
             if (sections.length > 0) {
               sharedMemoryNotice = `\n\n${sections.join("\n\n")}`;
             }
-          }
         }
       } catch {}
     }

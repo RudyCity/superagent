@@ -162,9 +162,7 @@ export const knowledgeCommand: SlashCommand = {
     const trimmed = (args || "").trim();
 
     try {
-      const { getAllKnowledge, searchKnowledge, getKnowledgeProjects, syncAllPinnedToRMemory } = await import("../pinnedKnowledge.js");
-      // Fire-and-forget sync of existing pins to RMemory in the background
-      syncAllPinnedToRMemory().catch(() => {});
+      const { getAllKnowledge, searchKnowledge, getKnowledgeProjects } = await import("../pinnedKnowledge.js");
 
       // /knowledge projects — list all projects with pinned knowledge
       if (trimmed === "projects" || trimmed === "p") {

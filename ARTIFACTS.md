@@ -94,7 +94,7 @@ T-Line verified read-only afterwards: backend is an HTTP proxy to Core :7888
 | Largest history file | 2,159 LOC | 685 (`historySessions.ts`) | god-file gone ✓ |
 | `src/core/storage` LOC | 3,985 (5 files) | 4,195 (15 files) | T1 ✗ (+210 = headers, backfill, trigger, visibility module) |
 | Search implementations | 4 caller-facing | **1 service** (`historySearchService`): FTS + hybrid (semantic/BM25) + delegate backends; callers migrated (sessionCommands, otherTools, serverRoutes, configTools, delegateTools) | T2 ✓ at service boundary (delegate index storage remains its own DB behind the delegate backend) |
-| Memory stores | 3 silos | 3 physical, 1 visibility rule, team kind added | T3 partial |
+| Memory stores | 3 silos + shadow-syncs | **1 table** (`memory_records` kinds shared/pinned in history.db) via MemoryRepo; legacy JSON + pinned_knowledge imported idempotently; all shadow-syncs removed | T3 ✓ (legacy tables/files retained as import sources + rollback path, renamed `.migrated`) |
 | Public exports (`historyDb`) | 71 in one file | barrel **deleted** (Phase D-1); exports live on per-concept modules, largest module 685 LOC | T4 ✓ (caller sweep complete) |
 | Broad regression (85 files: history/memory/team/subagent) | — | **662/669 pass**; 7 failures proven pre-existing on unmodified HEAD `75af6e63` (activeSubagentLabels ×4, brainHistoryLifecycle ×1, teamWiring ×2 — identical on HEAD worktree) | parity ✓ (zero regressions) |
 | Focused suites | 47/47 (4.84s) | characterization+history 50/50; slice2 65/65; slice3 rmemory 93/93; slice5 84/84; `bun run build` exit 0 every slice | ✓ |
@@ -116,7 +116,17 @@ T-Line verified read-only afterwards: backend is an HTTP proxy to Core :7888
   MCP configTools, delegateTools(delegate search). New `tests/historySearchService.test.ts` pins
   backend parity. Build exit 0; broad suite 699/706, same 7 pre-existing HEAD failures.
   (Delegate index *storage* fold into history.db remains optional future work behind the backend.)
-- **Phase D-3**: `MemoryRepo` kind unification (shared JSON + pinned table as kinds; drop shadow-syncs).
+- **Phase D-3**: ✅ DONE (v1.29.34). `storage/memoryRepo.ts`: `memory_records` union table
+  (kind shared/pinned, deterministic shared ids, seq-ordered, 7d TTL + 30-cap prune in one
+  `BEGIN IMMEDIATE` tx replacing spin-lock/tmp-rename). Idempotent legacy import on first use:
+  `shared-memory.json` → rows + file renamed `.migrated`; `pinned_knowledge` → pinned rows when
+  repo empty (legacy table kept intact). All readers/writers migrated: sharedMemoryTools,
+  ContextBuilder injector (turnCache entries), serverRoutes (upsert + 2 reads), pinnedKnowledge
+  facade via historyPinnedKnowledge delegates. Shadow-syncs deleted everywhere (shared save/prune,
+  pinned add/remove/tag/search-first, `syncAllPinnedToRMemory` + its sessionCommands caller).
+  Tests rewritten to DB-backed contracts (dagAndMemoryCompaction, workspaceMemory, memoryRoutes,
+  pinnedKnowledge) + new `memoryRepoCharacterization` (migration/rename/idempotency). Build exit 0;
+  targeted 87/87; broad 701/708 with same 7 pre-existing HEAD failures.
 - **Phase D-4**: recall pipeline unification (`HistoryCompactor` prepopulate vs `RMemoryStrategy`).
 - Merge policy: branch merges to main only when main tree is clean of other agents' work;
   no hot-switch of Core/T-Line owners; roll back by discarding branch (DB schema changes are additive:
@@ -125,4 +135,4 @@ T-Line verified read-only afterwards: backend is an HTTP proxy to Core :7888
 ## Status
 
 **SHIP (slices 1–5 + Phase D-1 on branch)** — overall rewrite **PARTIAL**: structural core done and proven,
-barrel deleted; SearchService unified; Phase D-3/D-4 remain with named expiry. Next session starts at Phase D-3 from this file.
+barrel deleted; SearchService unified; MemoryRepo unified; Phase D-4 remains with named expiry. Next session starts at Phase D-4 from this file.
