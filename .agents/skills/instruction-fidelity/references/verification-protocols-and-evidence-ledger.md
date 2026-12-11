@@ -196,7 +196,7 @@ When presenting verification evidence in the final response:
    ```
 
 4. **Attach & Display Screenshot Evidence (`Bukti SC Bila Perlu`)**:
-   Include screenshot proof at the end of the turn whenever visual confirmation adds real verification value — and omit it when the task has no visual surface:
+   Include screenshot proof at the very end of the turn whenever the task touches UI/frontend rendering, CSS/layout/responsive styling, browser/E2E flows, desktop/mobile screens, or generated visual artifacts, or when explicitly requested by the user — and omit it for pure backend, CLI, unit-test-only, config, or documentation tasks where terminal output and `git diff` already provide complete proof:
    - **When Required**: UI/frontend edits, styling/layout/responsive fixes, browser/E2E workflows, desktop/mobile UI flows, generated images/diagrams/charts, or explicit user requests for visual proof.
    - **When Omitted**: Pure backend, CLI, unit-test-only, config, or documentation changes where terminal output and `git diff` are sufficient.
    - **Verification Invariant & Tool Routing**: Capture *after* the final edit using the surface's real tool (`capture_web_screenshot`, Playwright, CDP/vision, `capture_adb_screen`, Compose preview, or verified artifact image), inspect the image directly to confirm there is no broken layout, clipping, overlap, or error banner, cap output to **1–3 most representative screenshots** per turn, and only reference paths verified in the current turn.
