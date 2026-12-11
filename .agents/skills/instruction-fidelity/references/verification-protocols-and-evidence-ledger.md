@@ -122,6 +122,26 @@ stateDiagram-v2
 ### The "No-Unverified-Pass" Rule
 An agent must NEVER mark a requirement as `PASS` unless it has executed a concrete command and verified the live output. Marking `PASS` based on intuition or static assumptions is a direct violation of Instruction Fidelity.
 
+### Rule-to-Eval Coverage Map (evals 1–12)
+
+Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in [`evals/evals.json`](../evals/evals.json). **Full** = a dedicated scenario exercises the rule directly; **Partial** = exercised only implicitly or on one branch.
+
+| Rule | Eval(s) | Coverage |
+| :--- | :--- | :--- |
+| Quick Turn Contract #1 — Declare intent once; lead later steps with previous results | 1, 6, 9 | Full — #6 positive lead-in pattern; #9 Trap 13 negative pattern (re-declaration) |
+| Quick Turn Contract #2 — Scoped gate: proceed on low-risk, STOP only when ambiguous/risky | 1, 2 | Full — #1 proceed branch; #2 stop branch |
+| Quick Turn Contract #3 + Phase 2 — Surgical execute, `git status` preflight, concurrent non-interference | 1, 5, 7 | Full — #7 dirty-tree targeted staging |
+| Quick Turn Contract #4 — Verify: terminal proof, Circuit Breaker, `Bukti SC` bila perlu | 1, 3, 5, 8 | Full — #3 screenshot branch; #8 breaker pivot |
+| Quick Turn Contract #5 — Report: terminal proof, clickable links, conclusion, `Opsi C` | 4, 1 | Partial — #4 decision-table branch; small-task 1–2-line format only implicit in #1 |
+| Quick Turn Contract #6 — Finish-to-Done invariant | 5 | Full |
+| Quick Turn Contract #7 — Skill Composition (domain skill vs fidelity outer loop) | 10 | Full |
+| Untrusted Content Isolation (Instruction Priority #3) | 11 | Full |
+| Lossless Delegation Cascade / Verification Receipt Protocol | 12 | Full — parent rejects unverified DONE; audits raw output + diff boundary |
+| Negative-constraint primacy on a head-on $C^+$/$C^-$ conflict (Iron Law 4) | 1 | Partial — bounded scope only; no direct conflict scenario |
+| Legitimate `PARTIAL` (hard gate only) reporting | 8 (`BLOCKED` branch) | Partial — `BLOCKED` covered; legitimate `PARTIAL` not scenarioed |
+
+Gaps and partials are the eval backlog, in priority order: (1) a head-on $C^+$/$C^-$ conflict scenario, and (2) explicit small-format `Opsi C` plus legitimate-`PARTIAL` scenarios. Add the scenario first, then flip its row from Gap/Partial to Full in the same commit.
+
 ---
 
 ## 3. Evidence Presentation Protocol
