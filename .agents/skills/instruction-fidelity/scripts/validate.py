@@ -12,6 +12,8 @@ Hard failures (exit 1):
   bidirectional eval-ID consistency (every eval mapped, no unknown IDs),
   heading range matches the max eval ID, no empty Eval(s) cell marked Full
 - README version tokens (vX.Y.Z), if any, match the frontmatter version
+- Tier 1 section of the verification-protocols reference references
+  scripts/validate.py (validator self-guard)
 - With --embedded <path>: payload file hashes match the embedded copy
   byte-for-byte (missing files, extra/missing references, or drift fail)
 
@@ -175,6 +177,16 @@ else:
     if not missing and not unknown and eval_ids:
         ok(f"coverage map <-> evals bidirectional consistent ({len(eval_ids)} evals, "
            f"{full_rows} Full rows, {partial_rows} Partial, {gap_rows} Gap)")
+
+# --- Tier 1 self-reference ---------------------------------------------------
+t1s = vtext.find("### Tier 1:")
+t1e = vtext.find("### Tier 2:", t1s) if t1s != -1 else -1
+if t1s == -1 or t1e == -1 or t1e <= t1s:
+    fail("Tier 1 section not found in verification-protocols reference")
+elif "scripts/validate.py" in vtext[t1s:t1e]:
+    ok("Tier 1 section references scripts/validate.py")
+else:
+    fail("Tier 1 section does not reference scripts/validate.py")
 
 # --- Version consistency (README tokens) -----------------------------------
 readme_text = read(ROOT / "README.md")
