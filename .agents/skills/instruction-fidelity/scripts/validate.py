@@ -7,7 +7,8 @@ Hard failures (exit 1):
   ids are exactly 1..N unique/contiguous, every eval is an object with
   prompt, expected_output, and at least one non-blank expectation
 - Local markdown links in SKILL.md, README.md, references/*.md resolve
-  (http(s)/file/anchor/absolute targets are skipped as external/examples)
+  (http(s)/file/mailto/anchor/absolute targets are skipped as
+  external/examples)
 - Coverage map in references/verification-protocols-and-evidence-ledger.md:
   bidirectional eval-ID consistency (every eval mapped, no unknown IDs),
   heading range matches the max eval ID, no empty Eval(s) cell marked Full,
