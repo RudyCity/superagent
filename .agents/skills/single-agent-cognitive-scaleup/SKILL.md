@@ -96,7 +96,7 @@ Generate multiple candidate batch solutions, cross them to form hybrid approache
 ### 8. Constraint-Satisfaction Propagation (CSP)
 Identify all hard boundaries and invariants first. Eliminate impossible combinations and propagate valid options to automatically isolate the optimal single-pass fix.
 
-### 9. Entropy Minimization & Pragmatic Minimalism
+### 9. Entropy Minimization & Lean Execution
 Analyze structural entropy. Select the solution that reduces code lines, nesting levels, or runtime overhead while preserving 100% of required functionality. Code is liability—minimize additions, eliminate dead code, and reuse standard runtime APIs.
 
 ---

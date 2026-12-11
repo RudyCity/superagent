@@ -8798,7 +8798,7 @@ instead of surfacing clear errors.
 ## [1.2.382] - 2026-07-16
 
 ### Added
-- **Guideline Loader**: Introduced `GuidelineLoader` to dynamically load, compress, and inject mandatory skills (such as `karpathy-guidelines` and `pragmatic-minimalism`) directly into system prompts. Avoids redundant re-reading of skills by flagging them as preloaded.
+- **Guideline Loader**: Introduced `GuidelineLoader` to dynamically load, compress, and inject mandatory skills (such as `karpathy-guidelines`) directly into system prompts. Avoids redundant re-reading of skills by flagging them as preloaded.
 
 ### Modified
 - **Context & Token Management**: Added event emitter cleanup/disposal logic in `ContextManager` and optimized token calculation in `TokenTracker`.
@@ -10220,7 +10220,7 @@ instead of surfacing clear errors.
 
 ### Changed
 - **Prevent Redundant Skill Discovery**:
-  - Updated `loadAgentSkills` logic instructions to forbid the agent from running `get_skills` or `use_skill` for skills that are already preloaded or defined in its system prompt context (such as `karpathy-guidelines`, `pragmatic-minimalism`, `systematic-debugging`, etc.).
+  - Updated `loadAgentSkills` logic instructions to forbid the agent from running `get_skills` or `use_skill` for skills that are already preloaded or defined in its system prompt context (such as `karpathy-guidelines`, `systematic-debugging`, etc.).
   - Guided the agent to check the prompt context first and use preloaded instructions directly, preventing redundant tool calls and token waste.
 
 ---
@@ -11906,7 +11906,6 @@ instead of surfacing clear errors.
 ## [1.2.53] - 2026-07-02
 
 ### Added
-- **Pragmatic Minimalism Skill**: Consolidated a new pragmatic-minimalism skill guidelines to promote simple, minimal, and high-impact solutions.
 - **Coding Guidelines Update**: Added coding best practices, maintainability, scalability, and modularity guidelines to `AGENTS.md`.
 
 ### Changed
