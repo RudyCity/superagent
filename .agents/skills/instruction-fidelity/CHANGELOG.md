@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.44] - 2026-12-11
+
+### Fixed
+
+- Aligned four over-wide ASCII box rows to 79 chars (Iron Laws, Priority, six-dimension) and added a validator box-width guard so box borders stay aligned.
+
 ## [2.5.43] - 2026-12-11
 
 ### Fixed

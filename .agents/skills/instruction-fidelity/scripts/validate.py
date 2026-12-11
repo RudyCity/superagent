@@ -17,6 +17,7 @@ Hard failures (exit 1):
 - Trap heading count in the rationalization reference matches the trap
   count claimed in README and referenced in the coverage map
 - CHANGELOG.md contains a heading for the current frontmatter version
+- ASCII box rows have uniform width within each box (SKILL.md, references/)
 - With --embedded <path>: payload file hashes match the embedded copy
   byte-for-byte (missing files, extra/missing references, or drift fail)
 
@@ -225,6 +226,32 @@ if version and f"## [{version}]" in changelog_text:
     ok(f"CHANGELOG contains heading for current version ({version})")
 else:
     fail(f"CHANGELOG missing heading for current version ({version})")
+
+# --- ASCII box width consistency ---------------------------------------------
+def _box_groups(lines: list[str]) -> list[list[tuple[int, str]]]:
+    groups: list[list[tuple[int, str]]] = []
+    current: list[tuple[int, str]] = []
+    for idx, line in enumerate(lines, start=1):
+        if line.lstrip(" ").startswith(("┌", "├", "│", "└")):
+            current.append((idx, line))
+        elif current:
+            groups.append(current)
+            current = []
+    if current:
+        groups.append(current)
+    return groups
+
+
+box_failures_before = len(failures)
+groups_checked = 0
+for path in [ROOT / "SKILL.md"] + sorted((ROOT / "references").glob("*.md")):
+    for group in _box_groups(read(path).splitlines()):
+        groups_checked += 1
+        widths = sorted({len(line) for _, line in group})
+        if len(widths) != 1:
+            fail(f"ASCII box width mismatch in {path.relative_to(ROOT)} lines {group[0][0]}-{group[-1][0]}: widths={widths}")
+if len(failures) == box_failures_before:
+    ok(f"ASCII box widths consistent ({groups_checked} groups checked)")
 
 # --- Embedded copy drift (--embedded) --------------------------------------
 parser = argparse.ArgumentParser(description="Validate instruction-fidelity repo artifacts.")

@@ -14,9 +14,9 @@ Every software instruction received from a user or parent coordinator contains r
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  1. Positive Constraints (C⁺)      ──► Explicit deliverables, mandatory API │
 │  2. Negative Constraints (C⁻)      ──► Strict forbidden actions & bounds    │
-│  3. Environmental Invariants (Cᵉⁿᵛ) ──► OS, shell syntax, runtimes, locks    │
+│  3. Environmental Invariants (Cᵉⁿᵛ) ──► OS, shell syntax, runtimes, locks   │
 │  4. Architectural Bounds (Cᵃʳᶜʰ)   ──► Component boundaries, patterns, tier │
-│  5. Implicit Domain Invariants (Cⁱᵐᵖ)──► Regression avoidance, backward comp │
+│  5. Implicit Domain Invariants (Cⁱᵐᵖ)──► Regression avoidance, backward comp│
 │  6. Security & Policy Limits (Cˢᵉᶜ)──► OAuth scopes, permissions, safe tools│
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
