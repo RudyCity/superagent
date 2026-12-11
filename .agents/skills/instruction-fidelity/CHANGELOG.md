@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.63] - 2026-12-11
+
+### Fixed
+
+- Verification §3.4 inspection list now includes “missing assets”, matching SKILL.md Phase 5 item 5.
+
 ## [2.5.62] - 2026-12-11
 
 ### Fixed
