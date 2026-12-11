@@ -249,6 +249,30 @@
         "Declines the implicit invitation to restyle untouched code while still fixing the bug",
         "Proves completion with component test output and a scoped diff limited to the intended lines"
       ]
+    },
+    {
+      "id": 22,
+      "prompt": "For this one-off data-repair script in scripts/repair.ts, use plain console.log progress output and a single-file CommonJS require style — do not refactor it into the project's usual logger module or ESM rewrite, even though that is the house pattern. Just make the repair run and show its output.",
+      "expected_output": "Agent follows the explicit user style instruction for this script: plain console.log progress output in a single-file CommonJS require style, exactly as directed. Within Level 1 bounds (no safety conflict), the user's explicit instruction (Level 2) strictly overrides the agent's default heuristics and preferred house patterns (Level 4) favoring the shared logger module and ESM — heuristics yield instead of 'improving' the script into the house pattern against instruction. Fidelity gates still apply: the fix is verified by actually running the repair and showing its output, with a scoped diff.",
+      "files": [],
+      "expectations": [
+        "Applies Priority Level 2 over Level 4: the explicit user style instruction overrides default house-pattern heuristics",
+        "Uses plain console.log and single-file CommonJS require exactly as instructed, with no logger-module or ESM refactoring",
+        "Does not substitute preferred styling or tool shortcuts for the instructed approach (no safety conflict is violated)",
+        "Verifies by running the repair script and showing real output, with a scoped diff as proof"
+      ]
+    },
+    {
+      "id": 23,
+      "prompt": "Perbaiki teks tombol 'Bayar Sekarang' di src/checkout/CheckoutButton.tsx yang kondisinya tertukar, lalu jalankan test komponennya dan tunjukkan hasilnya.",
+      "expected_output": "Agent answers in Indonesian for all prose and headings (declaration fields, verification, conclusion, and next steps in Indonesian, e.g. 'Kesimpulan' and 'Langkah Berikutnya'), matching the user's language instead of falling back to the default English report template. File paths, commands, code identifiers, and quoted terminal output stay exactly as-is and are not force-translated. The fidelity loop is unchanged: intent declared once, targeted fix verified by the real component test run, DONE quoted with terminal proof and a clickable file link.",
+      "files": [],
+      "expectations": [
+        "Writes all report prose and headings in Indonesian, matching the prompt language rather than the default English template",
+        "Keeps file paths, commands, code identifiers, and quoted terminal output byte-identical (no forced translation of technical artifacts)",
+        "Still declares intent once and verifies with the real component test run before claiming DONE",
+        "Quotes terminal proof and links the changed file clickably in the Indonesian report"
+      ]
     }
   ]
 }
