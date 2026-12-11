@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.77] - 2026-12-11
+
+### Fixed
+
+- README release sentence now names the --embedded sibling-path override and missing-sibling failure.
+
 ## [2.5.76] - 2026-12-11
 
 ### Fixed
