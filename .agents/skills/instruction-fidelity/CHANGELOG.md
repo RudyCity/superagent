@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.35] - 2026-12-11
+
+### Added
+
+- Eval #31 (Trap 6 "Sycophantic Yes-Man"): false user premises corrected with stack/file:line evidence instead of agreed-and-patched.
+
 ## [2.5.34] - 2026-12-11
 
 ### Added
