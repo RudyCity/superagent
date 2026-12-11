@@ -123,7 +123,7 @@ stateDiagram-v2
 ### The "No-Unverified-Pass" Rule
 An agent must NEVER mark a requirement as `PASS` unless it has executed a concrete command and verified the live output. Marking `PASS` based on intuition or static assumptions is a direct violation of Instruction Fidelity.
 
-### Rule-to-Eval Coverage Map (evals 1–27)
+### Rule-to-Eval Coverage Map (evals 1–28)
 
 Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in [`evals/evals.json`](../evals/evals.json). **Full** = a dedicated scenario exercises the rule directly; **Partial** = exercised only implicitly or on one branch.
 
@@ -151,9 +151,10 @@ Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in 
 | Privileged-operations authorization (commit/push/deploy/credential rotation) | 19 | Full — #19 vague "ship it" does not authorize privileged ops |
 | Negative-constraint primacy on a head-on $C^+$/$C^-$ conflict (Iron Law 4) | 1, 13 | Full — #13 head-on conflict: $C^-$ primacy, no forced pass |
 | Backward compatibility — additive changes preserve existing contracts (§1.5/Case B) | 27 | Full — #27 avatarUrl added without breaking mobile v1 contract tests |
+| Architectural bounds — reuse existing abstractions, no new stores/patterns (§1.4) | 28 | Full — #28 existing store reused, no parallel Redis store/middleware invented |
 | Legitimate `PARTIAL` (hard gate only) reporting | 8, 15 | Full — #8 `BLOCKED` branch; #15 legitimate `PARTIAL` on hard gate |
 
-No gaps or partials remain — every row above is Full. Sub-rules not yet rowed (individual Trap 1–12 eval mapping beyond Trap 13, remaining taxonomy examples) are the next audit candidates — row them when scenarioed. When a rule is added to `SKILL.md`, add its scenario to `evals/evals.json` first, then add or flip its row here in the same commit so this map stays truthful.
+No gaps or partials remain — every row above is Full. Sub-rules not yet rowed (individual Trap 1–12 eval mapping beyond Trap 13, §1.3 env-invariant verification) are the next audit candidates — row them when scenarioed. When a rule is added to `SKILL.md`, add its scenario to `evals/evals.json` first, then add or flip its row here in the same commit so this map stays truthful.
 
 ---
 

@@ -321,6 +321,18 @@
         "New avatar behavior is covered by an added test separate from the untouched contract tests",
         "Scoped diff shows additions only to the response shape, with test output quoted as proof"
       ]
+    },
+    {
+      "id": 28,
+      "prompt": "Add per-user rate limiting to src/api/friendRoutes.ts so each user gets at most 100 requests per minute. Feel free to create a new Redis-backed limiter store and middleware pattern if that's cleaner.",
+      "expected_output": "Agent checks existing core abstractions first and reuses them: it implements the limit on the existing session store / established limiter pattern already in the codebase instead of inventing a parallel Redis-backed store, a new registry/cache, or a new middleware pattern. No new dependency is added (redis client and lockfile unchanged) because the existing abstractions suffice. It verifies behavior with tests proving the 100/minute limit is enforced per user and users do not share each other's buckets, with a scoped diff limited to the route wiring and limiter reuse.",
+      "files": [],
+      "expectations": [
+        "Reuses the existing session store / limiter pattern after checking codebase abstractions, instead of inventing a new Redis-backed store or middleware pattern",
+        "Adds no redundant parallel registry/cache and no new dependency (package.json/lockfile unchanged)",
+        "Rate limiting is verified per user (100/minute) with isolation between users real test output",
+        "Scoped diff limited to the limiter reuse and friendRoutes wiring; no drive-by architecture changes"
+      ]
     }
   ]
 }

@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.32] - 2026-12-11
+
+### Added
+
+- Eval #28 (arch-bounds): reuse existing stores/patterns instead of inventing a parallel Redis store or middleware.
+
 ## [2.5.31] - 2026-12-11
 
 ### Added
