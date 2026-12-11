@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.76] - 2026-12-11
+
+### Fixed
+
+- README payload parenthetical now lists the exact files the validator hashes instead of directory shorthand.
+
 ## [2.5.75] - 2026-12-11
 
 ### Fixed
