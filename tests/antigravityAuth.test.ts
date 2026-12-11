@@ -1,22 +1,32 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   ANTIGRAVITY_DEFAULT_PROJECT_ID,
   ANTIGRAVITY_REDIRECT_URI,
+  ANTIGRAVITY_SKIP_SIGNATURE,
   ANTIGRAVITY_SYSTEM_INSTRUCTION,
+  antigravitySignatureSessionKey,
   buildAuthorizeUrl,
+  cacheAntigravitySignature,
   clearAntigravitySession,
+  clearAntigravitySignatureCache,
   createAntigravityFetch,
   exchangeCodeForTokens,
   fetchAntigravityModels,
+  getCachedAntigravitySignature,
+  getLastAntigravityThinking,
   getValidAntigravityAccessToken,
   loadAntigravitySession,
   refreshAntigravitySession,
+  resolveAntigravityConversationKey,
   resolveAntigravityProject,
+  sanitizeAntigravityThinking,
   saveAntigravitySession,
+  setLastAntigravityThinking,
 } from "../src/core/antigravityAuth.js";
 
 afterAll(() => {
   clearAntigravitySession();
+  clearAntigravitySignatureCache();
 });
 
 function saveFreshSession(overrides: Record<string, unknown> = {}) {
@@ -270,5 +280,178 @@ describe("createAntigravityFetch transform", () => {
     await createAntigravityFetch(inner)("https://example.com/other", { method: "GET", headers: { "x-a": "1" } });
     expect(seenUrl).toBe("https://example.com/other");
     expect(new Headers(seenInit.headers).get("Authorization")).toBeNull();
+  });
+});
+
+describe("Antigravity thinking signature cache", () => {
+  it("round-trips signatures and last-thinking per session key", () => {
+    clearAntigravitySignatureCache();
+    const key = "claude-sonnet-4-6:proj-1:seed-abc";
+    expect(getCachedAntigravitySignature(key, "plan text")).toBeUndefined();
+    cacheAntigravitySignature(key, "plan text", "sig-" + "x".repeat(60));
+    expect(getCachedAntigravitySignature(key, "plan text")).toBe("sig-" + "x".repeat(60));
+    expect(getCachedAntigravitySignature(key, "other text")).toBeUndefined();
+    expect(getLastAntigravityThinking(key)).toBe("plan text");
+    setLastAntigravityThinking(key, "later plan");
+    expect(getLastAntigravityThinking(key)).toBe("later plan");
+  });
+
+  it("persists signatures to disk across module reloads (restart recovery)", async () => {
+    clearAntigravitySignatureCache();
+    const key = "claude-sonnet-4-6:proj-1:seed-persist";
+    cacheAntigravitySignature(key, "durable plan", "sig-" + "y".repeat(60));
+    setLastAntigravityThinking(key, "durable plan");
+
+    vi.resetModules();
+    const fresh = await import("../src/core/antigravityAuth.js");
+    expect(fresh.getCachedAntigravitySignature(key, "durable plan")).toBe("sig-" + "y".repeat(60));
+    expect(fresh.getLastAntigravityThinking(key)).toBe("durable plan");
+    fresh.clearAntigravitySignatureCache();
+  });
+
+  it("resolveAntigravityConversationKey prefers explicit ids, then deterministic seed", () => {
+    expect(resolveAntigravityConversationKey({ sessionId: "sess-9", contents: [] })).toBe("sess-9");
+    const payload = {
+      systemInstruction: { parts: [{ text: "SYS" }] },
+      contents: [{ role: "user", parts: [{ text: "first question" }] }],
+    };
+    const a = resolveAntigravityConversationKey(payload);
+    const b = resolveAntigravityConversationKey(payload);
+    expect(a).toBe(b);
+    expect(a).toMatch(/^seed-/);
+  });
+});
+
+describe("sanitizeAntigravityThinking", () => {
+  const SESSION = "claude-sonnet-4-6:proj-1:seed-test";
+
+  function basePayload(parts: any[]) {
+    return {
+      contents: [
+        { role: "user", parts: [{ text: "do it" }] },
+        { role: "model", parts },
+      ],
+      generationConfig: { thinkingConfig: { includeThoughts: true } },
+    };
+  }
+
+  it("claude unsigned thinking + tool call: sentinel on thinking and first functionCall only", () => {
+    clearAntigravitySignatureCache();
+    const payload = basePayload([
+      { thought: true, text: "plan" },
+      { functionCall: { name: "f", args: {} } },
+      { functionCall: { name: "g", args: {} } },
+    ]);
+    sanitizeAntigravityThinking(payload, "claude-sonnet-4-6-thinking", SESSION);
+    const parts = (payload.contents[1] as any).parts;
+    const thinking = parts.find((p: any) => p.thought === true);
+    expect(thinking.thoughtSignature).toBe(ANTIGRAVITY_SKIP_SIGNATURE);
+    const calls = parts.filter((p: any) => p.functionCall);
+    expect(calls[0].thoughtSignature).toBe(ANTIGRAVITY_SKIP_SIGNATURE);
+    expect(calls[0].thought_signature).toBe(ANTIGRAVITY_SKIP_SIGNATURE);
+    expect(calls[1].thoughtSignature).toBeUndefined();
+    expect(calls[1].thought_signature).toBeUndefined();
+  });
+
+  it("claude cached signature is restored instead of the sentinel", () => {
+    clearAntigravitySignatureCache();
+    const real = "real-" + "z".repeat(60);
+    cacheAntigravitySignature(SESSION, "plan", real);
+    const payload = basePayload([
+      { thought: true, text: "plan" },
+      { functionCall: { name: "f", args: {} } },
+    ]);
+    sanitizeAntigravityThinking(payload, "claude-sonnet-4-6-thinking", SESSION);
+    const thinking = (payload.contents[1] as any).parts.find((p: any) => p.thought === true);
+    expect(thinking.thoughtSignature).toBe(real);
+  });
+
+  it("claude tool call without thinking injects last cached thinking with sentinel", () => {
+    clearAntigravitySignatureCache();
+    setLastAntigravityThinking(SESSION, "earlier plan");
+    const payload = basePayload([{ functionCall: { name: "f", args: {} } }]);
+    sanitizeAntigravityThinking(payload, "claude-sonnet-4-6-thinking", SESSION);
+    const parts = (payload.contents[1] as any).parts;
+    expect(parts[0].thought).toBe(true);
+    expect(parts[0].text).toBe("earlier plan");
+    expect(parts[0].thoughtSignature).toBe(ANTIGRAVITY_SKIP_SIGNATURE);
+    expect(parts[1].functionCall.name).toBe("f");
+  });
+
+  it("gemini target strips claude signature fields but keeps thoughtSignature", () => {
+    clearAntigravitySignatureCache();
+    const payload = basePayload([
+      { thought: true, text: "t", thoughtSignature: "g".repeat(60), signature: "c".repeat(60) },
+    ]);
+    sanitizeAntigravityThinking(payload, "gemini-3-pro", SESSION);
+    const part = (payload.contents[1] as any).parts[0];
+    expect(part.thoughtSignature).toBe("g".repeat(60));
+    expect(part.signature).toBeUndefined();
+  });
+
+  it("tool loop without thinking at turn start gets closed with synthetic messages", () => {
+    clearAntigravitySignatureCache();
+    const payload: any = {
+      contents: [
+        { role: "user", parts: [{ text: "do it" }] },
+        { role: "model", parts: [{ functionCall: { name: "f", args: {} } }] },
+        { role: "user", parts: [{ functionResponse: { name: "f", response: { ok: true } } }] },
+      ],
+      generationConfig: { thinkingConfig: { includeThoughts: true } },
+    };
+    sanitizeAntigravityThinking(payload, "claude-sonnet-4-6-thinking", SESSION);
+    const tail = payload.contents.slice(-2);
+    expect(tail[0].role).toBe("model");
+    expect(tail[0].parts[0].text).toBe("[Tool execution completed.]");
+    expect(tail[1].role).toBe("user");
+    expect(tail[1].parts[0].text).toBe("[Continue]");
+  });
+});
+
+describe("Antigravity response signature capture", () => {
+  const SIG = "sig-" + "q".repeat(60);
+
+  it("captures thought signatures from streaming SSE responses without altering the body", async () => {
+    saveFreshSession();
+    clearAntigravitySignatureCache();
+    const sdkBody = {
+      contents: [{ role: "user", parts: [{ text: "hello plan" }] }],
+      generationConfig: { thinkingConfig: { includeThoughts: true } },
+    };
+    const sse = [
+      `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ thought: true, text: "deep plan", thoughtSignature: SIG }] } }] })}`,
+      `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "answer" }] } }] })}`,
+      "",
+    ].join("\n");
+    const inner = (async () => new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })) as any;
+    const res = await createAntigravityFetch(inner)(
+      "https://generativelanguage.googleapis.com/v1beta/models/claude-sonnet-4-6-thinking:streamGenerateContent?alt=sse",
+      { method: "POST", headers: {}, body: JSON.stringify(sdkBody) },
+    );
+    const body = await res.text();
+    expect(body).toContain("answer");
+    const convKey = resolveAntigravityConversationKey(sdkBody);
+    const sessionKey = antigravitySignatureSessionKey("claude-sonnet-4-6-thinking", "proj-1", convKey);
+    expect(getCachedAntigravitySignature(sessionKey, "deep plan")).toBe(SIG);
+    expect(getLastAntigravityThinking(sessionKey)).toBe("deep plan");
+  });
+
+  it("captures thought signatures from non-streaming JSON responses", async () => {
+    saveFreshSession();
+    clearAntigravitySignatureCache();
+    const sdkBody = { contents: [{ role: "user", parts: [{ text: "json hello" }] }] };
+    const inner = (async () => new Response(
+      JSON.stringify({ candidates: [{ content: { parts: [{ thought: true, text: "json plan", thoughtSignature: SIG }, { text: "answer" }] } }] }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as any;
+    const res = await createAntigravityFetch(inner)(
+      "https://generativelanguage.googleapis.com/v1beta/models/claude-sonnet-4-6-thinking:generateContent",
+      { method: "POST", headers: {}, body: JSON.stringify(sdkBody) },
+    );
+    const json = await res.json();
+    expect(json.candidates[0].content.parts[1].text).toBe("answer");
+    const convKey = resolveAntigravityConversationKey(sdkBody);
+    const sessionKey = antigravitySignatureSessionKey("claude-sonnet-4-6-thinking", "proj-1", convKey);
+    expect(getCachedAntigravitySignature(sessionKey, "json plan")).toBe(SIG);
   });
 });

@@ -1,5 +1,5 @@
-/**
- * Antigravity (Google) OAuth login — authorization-code + PKCE flow against
+﻿/**
+ * Antigravity (Google) OAuth login â€” authorization-code + PKCE flow against
  * the Antigravity desktop-app OAuth client, then Cloud Code Assist
  * `v1internal` APIs on the daily host (`daily-cloudcode-pa.googleapis.com`):
  * `loadCodeAssist` / `onboardUser` for the managed project,
@@ -26,6 +26,24 @@ import path from "node:path";
 import { getRootConfigDir } from "./config/paths.js";
 import { openSystemBrowser } from "./mcp/remoteMcpOAuthProvider.js";
 import { generateCodeChallenge, generateCodeVerifier, generateState } from "./chatgptAuth.js";
+import {
+  antigravitySignatureSessionKey,
+  captureAntigravitySignatures,
+  resolveAntigravityConversationKey,
+  sanitizeAntigravityThinking,
+} from "./antigravityThinking.js";
+
+export {
+  ANTIGRAVITY_SKIP_SIGNATURE,
+  antigravitySignatureSessionKey,
+  cacheAntigravitySignature,
+  clearAntigravitySignatureCache,
+  getCachedAntigravitySignature,
+  getLastAntigravityThinking,
+  resolveAntigravityConversationKey,
+  sanitizeAntigravityThinking,
+  setLastAntigravityThinking,
+} from "./antigravityThinking.js";
 
 // ---------------------------------------------------------------------------
 // Constants (public installed-app OAuth client + Cloud Code hosts)
@@ -482,8 +500,8 @@ export interface AntigravityLoginOptions {
   onAuthorizeUrl?: (url: URL) => void;
 }
 
-const SUCCESS_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>SuperAgent</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:48px 16px"><h1>✅ Antigravity login successful</h1><p>You can close this tab and return to SuperAgent.</p></body></html>`;
-const FAILURE_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>SuperAgent</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:48px 16px"><h1>❌ Antigravity login failed</h1><p>Return to SuperAgent and try again.</p></body></html>`;
+const SUCCESS_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>SuperAgent</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:48px 16px"><h1>âœ… Antigravity login successful</h1><p>You can close this tab and return to SuperAgent.</p></body></html>`;
+const FAILURE_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>SuperAgent</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:48px 16px"><h1>âŒ Antigravity login failed</h1><p>Return to SuperAgent and try again.</p></body></html>`;
 
 export async function loginWithAntigravity(
   options: AntigravityLoginOptions = {},
@@ -588,9 +606,6 @@ export async function loginWithAntigravity(
 // Fetch transform for the AI SDK Google provider
 // ---------------------------------------------------------------------------
 
-/** Stable per-process session id appended to every v1internal request. */
-const PROCESS_SESSION_ID = randomUUID();
-
 function prependSystemInstruction(body: Record<string, any>): void {
   const existing = body.systemInstruction;
   if (existing && typeof existing === "object" && !Array.isArray(existing)) {
@@ -635,7 +650,7 @@ export function createAntigravityFetch(fetchFn: FetchFn = fetch): FetchFn {
     const streaming = rawAction === "streamGenerateContent";
     const accessToken = await getValidAntigravityAccessToken(fetchFn);
     const projectId = await ensureAntigravityProject(fetchFn);
-    const sessionId = `${PROCESS_SESSION_ID}:${rawModel}:${projectId}`;
+    let sessionKey = antigravitySignatureSessionKey(rawModel, projectId, "default");
 
     const headers = new Headers((init && init.headers) || undefined);
     headers.set("Authorization", `Bearer ${accessToken}`);
@@ -653,13 +668,25 @@ export function createAntigravityFetch(fetchFn: FetchFn = fetch): FetchFn {
         const parsed = JSON.parse(body);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           if (typeof parsed.project === "string" && parsed.request && typeof parsed.request === "object") {
+            sessionKey = antigravitySignatureSessionKey(
+              rawModel,
+              projectId,
+              resolveAntigravityConversationKey(parsed.request),
+            );
+            sanitizeAntigravityThinking(parsed.request, rawModel, sessionKey);
             parsed.project = projectId;
             parsed.model = rawModel;
-            parsed.request.sessionId = sessionId;
+            parsed.request.sessionId = sessionKey;
             body = JSON.stringify(parsed);
           } else {
+            sessionKey = antigravitySignatureSessionKey(
+              rawModel,
+              projectId,
+              resolveAntigravityConversationKey(parsed),
+            );
+            sanitizeAntigravityThinking(parsed, rawModel, sessionKey);
             prependSystemInstruction(parsed);
-            parsed.sessionId = sessionId;
+            parsed.sessionId = sessionKey;
             body = JSON.stringify({
               project: projectId,
               model: rawModel,
@@ -676,6 +703,7 @@ export function createAntigravityFetch(fetchFn: FetchFn = fetch): FetchFn {
     }
 
     const target = `${ANTIGRAVITY_ENDPOINT_DAILY}/v1internal:${rawAction}${streaming ? "?alt=sse" : ""}`;
-    return fetchFn(target, { ...(init || {}), headers, body });
+    const response = await fetchFn(target, { ...(init || {}), headers, body });
+    return captureAntigravitySignatures(response as Response, sessionKey, streaming);
   }) as FetchFn;
 }
