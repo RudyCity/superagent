@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.47] - 2026-12-11
+
+### Fixed
+
+- Constraint taxonomy Step 3 extraction matrix now includes the missing Positive Constraints ($C^+$) row, matching SKILL.md's Core Contract field list.
+
 ## [2.5.46] - 2026-12-11
 
 ### Fixed

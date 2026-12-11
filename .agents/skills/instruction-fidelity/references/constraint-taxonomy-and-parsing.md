@@ -111,6 +111,7 @@ Construct the operational matrix in working memory (or in scratch notes for comp
 |---|---|---|
 | **Primary Goal ($O$)** | One concise sentence defining successful outcome | "Fix WebSocket reconnect timeout in T-Line bridge" |
 | **Deliverables ($D_k$)** | Exhaustive list of all requested files, functions, and tests | 1. Patch `bridge.ts`<br>2. Add reconnect test in `bridge.test.ts` |
+| **Positive Constraints ($C^+$)** | Explicit patterns, naming, and libraries requested | "Follow the existing bridge module layout and payload naming" |
 | **Negative Bounds ($C^-$)** | Explicit restrictions prohibiting changes or side-effects | "Do not modify the handshake protocol payload schema" |
 | **Environment ($C^{env}$)** | OS, shell syntax, active branches, package managers | Windows PowerShell (`;` separator), Bun test runner |
 | **Verification Gate ($V$)** | Exact commands proving completion | `bun test tests/bridge.test.ts` |
