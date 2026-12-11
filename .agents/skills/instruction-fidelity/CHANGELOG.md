@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.45] - 2026-12-11
+
+### Added
+
+- Validator `--release` mode: standalone checks plus the sibling superagent embedded drift-check in one command.
+
 ## [2.5.44] - 2026-12-11
 
 ### Fixed

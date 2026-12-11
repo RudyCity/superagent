@@ -20,6 +20,8 @@ Hard failures (exit 1):
 - ASCII box rows have uniform width within each box (SKILL.md, references/)
 - With --embedded <path>: payload file hashes match the embedded copy
   byte-for-byte (missing files, extra/missing references, or drift fail)
+- With --release: standalone checks plus the embedded drift-check against
+  the sibling superagent copy in one command (--embedded overrides its path)
 
 Warnings (exit stays 0): coverage rows classified Partial or Gap.
 """
@@ -257,11 +259,19 @@ if len(failures) == box_failures_before:
 parser = argparse.ArgumentParser(description="Validate instruction-fidelity repo artifacts.")
 parser.add_argument("--embedded", metavar="PATH",
                     help="embedded copy root; byte-compare payload hashes against this repo")
+parser.add_argument("--release", action="store_true",
+                    help="also drift-check the sibling superagent embedded copy (../superagent/.agents/skills/instruction-fidelity) unless --embedded overrides the path")
 args = parser.parse_args()
-if args.embedded:
-    emb = Path(args.embedded)
+emb_arg = args.embedded
+if args.release and not emb_arg:
+    emb_arg = str(ROOT.parent / "superagent" / ".agents" / "skills" / "instruction-fidelity")
+if emb_arg:
+    emb = Path(emb_arg)
     if not emb.is_dir():
-        fail(f"--embedded path not a directory: {emb}")
+        if args.release and not args.embedded:
+            fail(f"--release embedded sibling not found: {emb} (pass --embedded <path> to override)")
+        else:
+            fail(f"--embedded path not a directory: {emb}")
     else:
         def sha256(p: Path) -> str:
             h = hashlib.sha256()

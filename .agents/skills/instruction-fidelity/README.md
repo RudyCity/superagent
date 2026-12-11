@@ -137,7 +137,7 @@ Run the repo validator before committing docs or eval changes:
 python scripts/validate.py
 ```
 
-It checks eval JSON validity, local markdown links, bidirectional coverage-map ↔ eval ID consistency, and frontmatter version consistency, trap-count consistency, ASCII box-width consistency, changelog heading consistency, and that Tier 1 references the validator itself. It exits non-zero on hard inconsistencies; Partial/Gap coverage rows are reported as warnings. Pass `--embedded <path-to-embedded-copy>` to also byte-compare payload hashes (SKILL.md, README.md, LICENSE, CHANGELOG.md, evals, scripts, references) against an embedded copy and fail on any drift.
+It checks eval JSON validity, local markdown links, bidirectional coverage-map ↔ eval ID consistency, and frontmatter version consistency, trap-count consistency, ASCII box-width consistency, changelog heading consistency, and that Tier 1 references the validator itself. It exits non-zero on hard inconsistencies; Partial/Gap coverage rows are reported as warnings. Pass `--embedded <path-to-embedded-copy>` to also byte-compare payload hashes (SKILL.md, README.md, LICENSE, CHANGELOG.md, evals, scripts, references) against an embedded copy and fail on any drift. Run `python scripts/validate.py --release` to do both in one command when the superagent checkout sits next to this repo.
 
 ---
 
