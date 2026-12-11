@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 1.6.0
+version: 1.7.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -255,6 +255,7 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [evals/iteration-1-results.md](evals/iteration-1-results.md) · [evals/iteration-2-results.md](evals/iteration-2-results.md) · [evals/iteration-3-results.md](evals/iteration-3-results.md) · [evals/iteration-4-results.md](evals/iteration-4-results.md) | Before amending §2/§4/§5/§11 | Graded with-skill vs baseline evidence behind §11's Measured Value & Limits (iter. 3: real-fixture execution proof; iter. 4: weaker-model delta measured) |
 | [evals/fixture/](evals/fixture/) | Reproducing iteration-3 numbers | Runnable 3-formatter fixture: `node harness.mjs` before; rewrite on a copy, re-run after |
 | [evals/fixture-config/](evals/fixture-config/) · [evals/iteration-5-results.md](evals/iteration-5-results.md) | Second-domain reproduction | 3 divergent config parsers fixture + iteration-5 grading (second weak model, adapter-forever replicated) |
+| [evals/fixture-dispatch/](evals/fixture-dispatch/) · [evals/iteration-6-results.md](evals/iteration-6-results.md) | Dial 2 (subsystem) reproduction | Notification subsystem across 3 feature modules/callers + iteration-6 grading (Dial 2 end-to-end) |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
 reference only when its phase arrives. Do not load both references up front
@@ -297,8 +298,10 @@ converged again, but the delta concentrated in **completion and artifacts**
 with permanent legacy adapters, 2/8 markers). Iteration 5 **replicated that
 exact shape** on a second fixture (config parsers) with a second weak model
 (`evals/iteration-5-results.md`: 7/8 vs 3/8, adapters again). Remaining limits:
-two fixtures / two weak models / strong-model iterations 1–3; a Dial 2–3
-(medium/large-scale) rewrite remains untested end-to-end. The larger the
+two fixtures / two weak models / strong-model iterations 1–3; Dial 2
+(subsystem, multi-module) tested end-to-end in iteration 6 (`evals/fixture-dispatch/`,
+`evals/iteration-6-results.md` — same completion/artifact delta at subsystem
+scale). Remaining limit: Dial 3 (system/cross-cutting shapes). The larger the
 rewrite and the weaker/more-varied the executing agent, the more this skill
 earns. Re-run `evals/evals.json` assertions after any change to §2/§4/§5
 before claiming this section still holds.
