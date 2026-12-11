@@ -16,7 +16,7 @@ To prove that a software task is faithfully completed, verification must progres
 │    ▲                                                                        │
 │  Tier 3: End-to-End & Integration (Live CLI execution, UI/DOM, system state)│
 │    ▲                                                                        │
-│  Tier 2: Automated Unit & Regression Tests (Passing test suites, zero breaks)│
+│  Tier 2: Automated Unit & Regression Tests (Passing suites, zero breaks)    │
 │    ▲                                                                        │
 │  Tier 1: Static Integrity (Type checking, linting, syntax validity)         │
 └─────────────────────────────────────────────────────────────────────────────┘
