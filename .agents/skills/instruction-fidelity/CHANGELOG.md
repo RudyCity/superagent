@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.84] - 2026-12-11
+
+### Fixed
+
+- Validator frontmatter check now requires the delimited leading frontmatter block its docstring and README claim (whole-file name/version line searches no longer pass).
+
 ## [2.5.83] - 2026-12-11
 
 ### Fixed

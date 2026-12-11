@@ -67,14 +67,21 @@ def read(path: Path) -> str:
 
 # --- Frontmatter -----------------------------------------------------------
 skill_text = read(ROOT / "SKILL.md")
-m = re.search(r"^name:\s*(.+)$", skill_text, re.MULTILINE)
+skill_lines = skill_text.splitlines()
+fm_text = ""
+if skill_lines and skill_lines[0].strip() == "---":
+    for idx in range(1, len(skill_lines)):
+        if skill_lines[idx].strip() == "---":
+            fm_text = "\n".join(skill_lines[1:idx])
+            break
+m = re.search(r"^name:\s*(.+)$", fm_text, re.MULTILINE)
 name = m.group(1).strip() if m else ""
 if name:
     ok(f"frontmatter name={name!r}")
 else:
     fail("SKILL.md frontmatter missing name")
 
-m = re.search(r"^version:\s*(\d+\.\d+\.\d+)\s*$", skill_text, re.MULTILINE)
+m = re.search(r"^version:\s*(\d+\.\d+\.\d+)\s*$", fm_text, re.MULTILINE)
 version = m.group(1) if m else ""
 if version:
     ok(f"frontmatter version={version}")
