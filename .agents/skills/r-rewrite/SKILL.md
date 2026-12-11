@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 3.3.0
+version: 3.4.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -271,6 +271,7 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [evals/fixture-proxy/](evals/fixture-proxy/) · [evals/iteration-20-results.md](evals/iteration-20-results.md) | Partitioning-proxy reproduction | Two-node fixture with proxy-enforced partition/delay/drop + clock skew (both-visible 0/60 → 60/60 converged, skew-invariant) + iteration-20 grading |
 | [evals/fixture-time/](evals/fixture-time/) · [evals/iteration-21-results.md](evals/iteration-21-results.md) | Multi-day temporal reproduction | Injected-clock day-boundary fixture (expiry ignored/resurrected → fail-closed unified expiry; grader-verified day1→day3 both conditions) |
 | [evals/fixture-bus/](evals/fixture-bus/) · [evals/iteration-22-results.md](evals/iteration-22-results.md) | Store-and-forward partition reproduction | Two-node bus fixture (no direct path; dropped heal messages; anti-entropy convergence, skew-invariant) + iteration-22 grading |
+| [evals/fixture-vm/](evals/fixture-vm/) · [evals/iteration-23-results.md](evals/iteration-23-results.md) | VM-separated partition reproduction | Windows-host × WSL2-guest fixture behind partition/delay/drop proxy (converged 60/60, skew-invariant; grader-verified) + iteration-23 grading |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
 reference only when its phase arrives. Do not load both references up front
@@ -402,9 +403,14 @@ surrogate to store-and-forward: nodes share no direct path — replication
 only as message files through peer inboxes, first heal messages deleted in
 transit, convergence requiring full-state anti-entropy retry with
 skew-invariant winner (grader-verified ±60s both conditions;
-`evals/iteration-22-results.md`). One recorded limit now remains: true
-multi-machine partitions beyond same-host surrogates (Docker daemon was
-unavailable on the dev host for this iteration; not started silently).
+`evals/iteration-22-results.md`). Iteration 23 then separated the nodes by OS boundary — node A on the
+Windows host, node B inside WSL2 (own kernel/filesystem/network stack),
+sync only via a partition/delay/drop proxy: both-visible 0/60 → 60/60
+converged, skew-invariant, grader-verified both conditions
+(`evals/iteration-23-results.md`). One recorded limit now remains: true
+multi-machine *physical* deployment beyond same-host surrogates of every
+flavor tried (processes, proxy, bus, VM); Docker daemon was unavailable on
+the dev host for these iterations and was not started silently.
 (Iteration 19 closed the
 external public-registry leg (real registry.npmjs.org negotiation:
 consumer-b `>=9.0.0` resolved uuid@14.0.3 and crashed → both consumers
