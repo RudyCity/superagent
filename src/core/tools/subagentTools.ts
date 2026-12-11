@@ -594,7 +594,12 @@ export const invokeSubagentTool: Tool = {
       if (teamCtx.isTeamCoordinationEnabled()) {
         const requestedTeam = typeof args.teamId === "string" && args.teamId.trim() ? args.teamId.trim() : undefined;
         const workspace = deriveTeamWorkspace(parentAgent?.workingDirectory, cwd);
-        const resolvedTeamId = teamCtx.resolveActiveTeamId(requestedTeam, workspace);
+        const resolvedTeamId = teamCtx.resolveActiveTeamId(
+          requestedTeam,
+          workspace,
+          parentAgent?.sessionId,
+          parentAgent?.teamId
+        );
         if (requestedTeam && !resolvedTeamId) {
           return `Error: team "${requestedTeam}" not found.`;
         }
