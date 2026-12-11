@@ -19,6 +19,7 @@ import {
   type EndDecision,
 } from "./EndClassifier.js";
 import { ProgressLedger } from "./ProgressLedger.js";
+import { appendChatEvent } from "../../utils/chatRuntimeLedger.js";
 import { runGeneration } from "./Generation.js";
 import { isDuplicateNarration } from "./narrationDedup.js";
 import {
@@ -98,6 +99,21 @@ function journalTurnEnd(
     "INFO",
     `[TURN_END] iteration=${iteration} finishReason=${finishReason ?? "unknown"} toolCalls=${toolCallCount} decision=${decision}`,
   );
+  // Persist alongside the log line so a stopped session can be diagnosed
+  // from the database (chat_event_journal) without tailing superagent.log.
+  // Best-effort: journaling must never fail a turn.
+  try {
+    if (agent.sessionId) {
+      appendChatEvent(agent.sessionId, JSON.stringify({
+        type: "turn_end",
+        iteration,
+        finishReason: finishReason ?? null,
+        toolCalls: toolCallCount,
+        decision,
+        ts: Date.now(),
+      }));
+    }
+  } catch {}
 }
 
 /**

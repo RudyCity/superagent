@@ -1,4 +1,4 @@
-import { streamText, generateText, jsonSchema, type CoreMessage } from "ai";
+﻿import { streamText, generateText, jsonSchema, type CoreMessage } from "ai";
 import { getConfig, getSettings, getActiveProviderName } from "../../config.js";
 import { rateLimiter, concurrencyLimiter } from "../../rateLimiter.js";
 import type { ToolCall } from "../../conversation.js";
@@ -48,6 +48,187 @@ export interface GenerationResult {
 export type GenerationOutcome =
   | { handled: true }
   | { handled: false; result: GenerationResult };
+
+type GenerationErrorMode = "stream" | "non-stream" | "xml-fallback";
+
+interface GenerationRetryState {
+  attempt: number;
+  payload413Count: number;
+  contextOverflowCount: number;
+  currentByteBudget: number;
+  messages: CoreMessage[];
+}
+
+interface GenerationErrorContext {
+  err: any;
+  mode: GenerationErrorMode;
+  agent: Agent;
+  signal?: AbortSignal;
+  state: GenerationRetryState;
+  maxRetries: number;
+  baseDelay: number;
+  activeTools: any[];
+  modelTools: Record<string, any>;
+  toolDefs: any[];
+  finalSystemPrompt: string;
+  supportsNativeTools: boolean;
+  injectDynamicContext: (msgs: CoreMessage[]) => void;
+  emitRateLimitRetry: (label: string, plan: OverloadedRetryPlan, attempt: number, maxRetries: number) => void;
+  textContent: string;
+  reasoningContent?: string;
+  toolCalls: ToolCall[];
+  discardPartial?: () => { text: string; reasoning?: string; toolCalls: ToolCall[]; discardedChars: number; discardedToolCalls: number } | null | undefined;
+}
+
+type GenerationErrorOutcome =
+  | { handled: true }
+  | { handled: false; messages: CoreMessage[]; textContent: string; reasoningContent?: string; toolCalls: ToolCall[] };
+
+/**
+ * Shared generation-error policy for all three provider paths. The paths
+ * differ only in their throw messages, log prefixes, retry ceiling, and
+ * generic-retry announcement; the decision sequence (handled tool errors →
+ * terminal throws → discard partial output → image/context/payload
+ * recovery → rate-limit backoff → generic backoff) is identical and lives
+ * here exactly once. Throws on terminal errors, exactly as the inline
+ * catch blocks did.
+ */
+async function handleGenerationError(ctx: GenerationErrorContext): Promise<GenerationErrorOutcome> {
+  const { agent, signal, state, mode } = ctx;
+  const statusCode = extractErrorStatusCode(ctx.err);
+  let rawMsg = formatError(ctx.err);
+  if (mode !== "xml-fallback" && (!rawMsg || rawMsg.trim() === "" || rawMsg.trim() === "Cannot connect to API:")) {
+    rawMsg = `Cannot connect to API (${ctx.err.name || "ConnectionFailed"})`;
+  }
+  if (await handleUnavailableTool(rawMsg, ctx.activeTools, agent, ctx.textContent, ctx.reasoningContent)) {
+    return { handled: true };
+  }
+  if (mode !== "xml-fallback" && await handleInvalidToolArguments(ctx.err, rawMsg, ctx.activeTools, agent, ctx.textContent, ctx.reasoningContent)) {
+    return { handled: true };
+  }
+
+  const isEmptyResponse = rawMsg.toLowerCase().includes("empty response");
+  const isRetryable = mode === "stream" ? isRetryableError(ctx.err) : (isRetryableError(ctx.err) || isEmptyResponse);
+  const isPayloadTooLarge = statusCode === 413 || ctx.err.status === 413 || /payload too large/i.test(rawMsg) || /request entity too large/i.test(rawMsg);
+  const isContextOverflow = isContextLengthExceeded(ctx.err);
+  const isOverloaded = statusCode === 429 || statusCode === 503 || ctx.err.status === 429 || ctx.err.status === 503 || /overloaded/i.test(rawMsg) || /rate limit/i.test(rawMsg);
+
+  state.attempt++;
+  const attempt = state.attempt;
+  const currentMaxRetries = isOverloaded ? MAX_OVERLOADED_RETRIES : ctx.maxRetries;
+  if (attempt > currentMaxRetries || (!isRetryable && !isContextOverflow)) {
+    if (isPayloadTooLarge && mode === "stream") throw new Error(`Payload size limit exceeded (413). System prompt (${(Buffer.byteLength(ctx.finalSystemPrompt, "utf-8") / 1024).toFixed(1)} KB) and tool schemas exceed model payload limit. Try reducing history length.`);
+    if (isPayloadTooLarge && mode === "non-stream") throw new Error(`Payload size limit exceeded (413).`);
+    if (mode === "xml-fallback" && isEmptyResponse) throw new Error("Empty response from model. Check your endpoint/model config.");
+    if (isContextOverflow) throw new Error(`Context length limit exceeded (${rawMsg}). Prompt and history exceed model context limit.`);
+    if (mode !== "xml-fallback" && isEmptyResponse) throw new Error("Empty response from model. Check your endpoint/model config.");
+    if (!isRetryable) throw ctx.err;
+    if (mode === "stream") throw new Error(`Stream error after ${attempt - 1} retries: ${rawMsg}`);
+    if (mode === "non-stream") throw new Error(`Generate text failed after ${attempt - 1} retries: ${rawMsg}`);
+    throw new Error(`preset stream failed after ${attempt} attempts: ${rawMsg}`);
+  }
+
+  let textContent = ctx.textContent;
+  let reasoningContent = ctx.reasoningContent;
+  let toolCalls = ctx.toolCalls;
+
+  // Every branch below retries with a fresh generation. Drop what the
+  // interrupted attempt already emitted, otherwise its partial text and
+  // tool calls are appended twice to the same assistant message.
+  const discarded = ctx.discardPartial?.();
+  if (discarded) {
+    const discardedLabel = describeDiscardedOutput(discarded.discardedChars, discarded.discardedToolCalls);
+    textContent = discarded.text;
+    reasoningContent = discarded.reasoning;
+    toolCalls = discarded.toolCalls;
+    agent.writeToLogFile(
+      "WARN",
+      `Discarded partial output from the interrupted attempt (${discardedLabel}) before retry ${attempt}/${currentMaxRetries}: ${rawMsg}`,
+    );
+    agent.onEvent({
+      type: "text",
+      content: `\n[SYS] Discarded ${discardedLabel} from the interrupted attempt; regenerating.\n`,
+    });
+  }
+
+  const retry = (): GenerationErrorOutcome => ({
+    handled: false,
+    messages: state.messages,
+    textContent,
+    reasoningContent,
+    toolCalls,
+  });
+
+  if (mode !== "xml-fallback" && isImageUnsupportedError(ctx.err)) {
+    agent.onEvent({
+      type: "text",
+      content: `\n[SYS] Model endpoint does not support image input. Stripping visual attachments and retrying in text-only mode...\n`,
+    });
+    state.messages = stripImagesFromCoreMessages(state.messages);
+    return retry();
+  }
+
+  if (isContextOverflow) {
+    state.contextOverflowCount++;
+    const res = await HistoryCompactor.handleContextOverflow({
+      agent,
+      signal,
+      rawMsg,
+      contextOverflowCount: state.contextOverflowCount,
+      supportsNativeTools: ctx.supportsNativeTools,
+      injectDynamicContext: ctx.injectDynamicContext,
+    });
+    state.messages = res.messages;
+    return retry();
+  }
+
+  if (isPayloadTooLarge) {
+    state.payload413Count++;
+    const res = await HistoryCompactor.handlePayload413({
+      agent,
+      signal,
+      rawMsg,
+      payload413Count: state.payload413Count,
+      finalSystemPrompt: ctx.finalSystemPrompt,
+      modelTools: mode === "xml-fallback" ? {} : ctx.modelTools,
+      supportsNativeTools: ctx.supportsNativeTools,
+      injectDynamicContext: ctx.injectDynamicContext,
+      mode,
+      ...(mode === "xml-fallback" ? { toolsSizeOverride: Buffer.byteLength(JSON.stringify(ctx.toolDefs), "utf-8") } : {}),
+    });
+    state.messages = res.messages;
+    state.currentByteBudget = res.newByteBudget;
+    return retry();
+  }
+
+  const isRateLimit = statusCode === 429 || ctx.err.status === 429 || /rate limit/i.test(rawMsg);
+  const is503 = statusCode === 503 || ctx.err.status === 503 || /overloaded/i.test(rawMsg);
+
+  if (isRateLimit || is503) {
+    const retryLabel = isRateLimit ? "Rate limit (429)" : "Server overloaded (503)";
+    const plan = planOverloadedRetry(ctx.err, attempt);
+    const logPrefix = mode === "stream" ? "[stream] " : mode === "xml-fallback" ? "[xml-fallback] " : "";
+    agent.writeToLogFile(
+      "WARN",
+      `${logPrefix}${retryLabel}: ${rawMsg}. ${plan.delayMs}ms backoff (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
+    );
+    ctx.emitRateLimitRetry(retryLabel, plan, attempt, currentMaxRetries);
+    await agent.delayWithCountdown(attempt, plan.delayMs, signal);
+    return retry();
+  }
+
+  const delayMs = isEmptyResponse
+    ? ([10000, 20000, 50000][attempt - 1] ?? 50000)
+    : ctx.baseDelay * Math.pow(2, attempt - 1);
+  if (mode === "stream") {
+    agent.onEvent({ type: "text", content: `\n[SYS] Communication error: ${rawMsg}. Retrying in ${Math.round(delayMs / 1000)}s (attempt ${attempt}/${currentMaxRetries})...\n` });
+  } else if (mode === "non-stream") {
+    agent.writeToLogFile("WARN", `Communication error: ${rawMsg}. Retrying in ${Math.round(delayMs / 1000)}s (attempt ${attempt}/${currentMaxRetries})`);
+    agent.onEvent({ type: "text", content: `\n[SYS] Communication error: ${rawMsg}. Retrying in ${Math.round(delayMs / 1000)}s...\n` });
+  }
+  await agent.delayWithCountdown(attempt, delayMs, signal);
+  return retry();
+}
 
 export async function runGeneration(
   agent: Agent,
@@ -189,12 +370,9 @@ export async function runGeneration(
         }
 
         if (!getConfig().disableStreaming) {
-          let attempt = 0;
           const maxRetries = 3;
           const baseDelay = 5000;
-          let currentByteBudget = 3 * 1024 * 1024; // 3.0 MB initial safety threshold
-          let payload413Count = 0;
-          let contextOverflowCount = 0;
+          const retryState: GenerationRetryState = { attempt: 0, payload413Count: 0, contextOverflowCount: 0, currentByteBudget: 3 * 1024 * 1024, messages };
 
           while (true) {
             // A retry regenerates the whole turn, so remember what the committed
@@ -414,130 +592,39 @@ export async function runGeneration(
 
               break; // Success
             } catch (err: any) {
-              const statusCode = extractErrorStatusCode(err);
-              let rawMsg = formatError(err);
-              if (!rawMsg || rawMsg.trim() === "" || rawMsg.trim() === "Cannot connect to API:") {
-                rawMsg = `Cannot connect to API (${err.name || "ConnectionFailed"})`;
-              }
-              if (await handleUnavailableTool(rawMsg, activeTools, agent, textContent, reasoningContent)) {
-                return { handled: true };
-              }
-              if (await handleInvalidToolArguments(err, rawMsg, activeTools, agent, textContent, reasoningContent)) {
-                return { handled: true };
-              }
-              const isRetryable = isRetryableError(err);
-              const isPayloadTooLarge = statusCode === 413 || err.status === 413 || /payload too large/i.test(rawMsg) || /request entity too large/i.test(rawMsg);
-              const isContextOverflow = isContextLengthExceeded(err);
-              const isOverloaded = statusCode === 429 || statusCode === 503 || err.status === 429 || err.status === 503 || /overloaded/i.test(rawMsg) || /rate limit/i.test(rawMsg);
-
-              attempt++;
-              const currentMaxRetries = isOverloaded ? MAX_OVERLOADED_RETRIES : maxRetries;
-              if (attempt > currentMaxRetries || (!isRetryable && !isContextOverflow)) {
-                if (isPayloadTooLarge) throw new Error(`Payload size limit exceeded (413). System prompt (${(Buffer.byteLength(system, "utf-8") / 1024).toFixed(1)} KB) and tool schemas exceed model payload limit. Try reducing history length.`);
-                if (isContextOverflow) throw new Error(`Context length limit exceeded (${rawMsg}). Prompt and history exceed model context limit.`);
-                if (rawMsg.toLowerCase().includes("empty response")) throw new Error("Empty response from model. Check your endpoint/model config.");
-                if (!isRetryable) throw err;
-                throw new Error(`Stream error after ${attempt - 1} retries: ${rawMsg}`);
-              }
-
-              // Every branch below retries with a fresh generation. Drop what the
-              // interrupted attempt already emitted, otherwise its partial text and
-              // tool calls are appended twice to the same assistant message.
-              const discarded = discardInterruptedAttemptOutput(
+              const outcome = await handleGenerationError({
+                err,
+                mode: "stream",
+                agent,
+                signal,
+                state: retryState,
+                maxRetries,
+                baseDelay,
+                activeTools,
+                modelTools,
+                toolDefs,
+                finalSystemPrompt,
+                supportsNativeTools,
+                injectDynamicContext,
+                emitRateLimitRetry,
                 textContent,
                 reasoningContent,
                 toolCalls,
-                attemptStart,
-              );
-              if (discarded) {
-                const discardedLabel = describeDiscardedOutput(discarded.discardedChars, discarded.discardedToolCalls);
-                textContent = discarded.text;
-                reasoningContent = discarded.reasoning;
-                toolCalls = discarded.toolCalls;
-                agent.writeToLogFile(
-                  "WARN",
-                  `Discarded partial output from the interrupted attempt (${discardedLabel}) before retry ${attempt}/${currentMaxRetries}: ${rawMsg}`,
-                );
-                agent.onEvent({
-                  type: "text",
-                  content: `\n[SYS] Discarded ${discardedLabel} from the interrupted attempt; regenerating.\n`,
-                });
-              }
-
-              if (isImageUnsupportedError(err)) {
-                agent.onEvent({
-                  type: "text",
-                  content: `\n[SYS] Model endpoint does not support image input. Stripping visual attachments and retrying in text-only mode...\n`,
-                });
-                messages = stripImagesFromCoreMessages(messages);
-                continue;
-              }
-
-              if (isContextOverflow) {
-                contextOverflowCount++;
-                const res = await HistoryCompactor.handleContextOverflow({
-                  agent,
-                  signal,
-                  rawMsg,
-                  contextOverflowCount,
-                  supportsNativeTools,
-                  injectDynamicContext,
-                });
-                messages = res.messages;
-                continue;
-              }
-
-              if (isPayloadTooLarge) {
-                payload413Count++;
-                const res = await HistoryCompactor.handlePayload413({
-                  agent,
-                  signal,
-                  rawMsg,
-                  payload413Count,
-                  finalSystemPrompt,
-                  modelTools,
-                  supportsNativeTools,
-                  injectDynamicContext,
-                  mode: "stream",
-                });
-                messages = res.messages;
-                currentByteBudget = res.newByteBudget;
-                continue;
-              }
-
-              const isRateLimit = statusCode === 429 || err.status === 429 || /rate limit/i.test(rawMsg);
-              const is503 = statusCode === 503 || err.status === 503 || /overloaded/i.test(rawMsg);
-
-              if (isRateLimit || is503) {
-                const retryLabel = isRateLimit ? "Rate limit (429)" : "Server overloaded (503)";
-                const plan = planOverloadedRetry(err, attempt);
-                agent.writeToLogFile(
-                  "WARN",
-                  `[stream] ${retryLabel}: ${rawMsg}. ${plan.delayMs}ms backoff (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
-                );
-                emitRateLimitRetry(retryLabel, plan, attempt, currentMaxRetries);
-                await agent.delayWithCountdown(attempt, plan.delayMs, signal);
-                continue;
-              }
-
-              agent.onEvent({ type: "text", content: `\n[SYS] Communication error: ${rawMsg}. Retrying in ${Math.round(baseDelay * Math.pow(2, attempt - 1) / 1000)}s (attempt ${attempt}/${currentMaxRetries})...\n` });
-              let delayMs = baseDelay * Math.pow(2, attempt - 1);
-              if (rawMsg.toLowerCase().includes("empty response")) {
-                if (attempt === 1) delayMs = 10000;
-                else if (attempt === 2) delayMs = 20000;
-                else if (attempt === 3) delayMs = 50000;
-              }
-              await agent.delayWithCountdown(attempt, delayMs, signal);
+                discardPartial: () => discardInterruptedAttemptOutput(textContent, reasoningContent, toolCalls, attemptStart),
+              });
+              if (outcome.handled) return { handled: true };
+              messages = outcome.messages;
+              textContent = outcome.textContent;
+              reasoningContent = outcome.reasoningContent;
+              toolCalls = outcome.toolCalls;
+              continue;
             }
           }
         } else {
           // Non-streaming Mode
-          let attempt = 0;
           const maxRetries = 3;
           const baseDelay = 5000;
-          let currentByteBudget = 3 * 1024 * 1024;
-          let payload413Count = 0;
-          let contextOverflowCount = 0;
+          const retryState: GenerationRetryState = { attempt: 0, payload413Count: 0, contextOverflowCount: 0, currentByteBudget: 3 * 1024 * 1024, messages };
 
           while (true) {
             try {
@@ -625,105 +712,39 @@ export async function runGeneration(
 
               break;
             } catch (err: any) {
-              const statusCode = extractErrorStatusCode(err);
-              let rawMsg = formatError(err);
-              if (!rawMsg || rawMsg.trim() === "" || rawMsg.trim() === "Cannot connect to API:") {
-                rawMsg = `Cannot connect to API (${err.name || "ConnectionFailed"})`;
-              }
-              if (await handleUnavailableTool(rawMsg, activeTools, agent, textContent, reasoningContent)) {
-                return { handled: true };
-              }
-              if (await handleInvalidToolArguments(err, rawMsg, activeTools, agent, textContent, reasoningContent)) {
-                return { handled: true };
-              }
-              const isRetryable = isRetryableError(err) || rawMsg.toLowerCase().includes("empty response");
-              const isPayloadTooLarge = statusCode === 413 || err.status === 413 || /payload too large/i.test(rawMsg) || /request entity too large/i.test(rawMsg);
-              const isContextOverflow = isContextLengthExceeded(err);
-              const isOverloaded = statusCode === 429 || statusCode === 503 || err.status === 429 || err.status === 503 || /overloaded/i.test(rawMsg) || /rate limit/i.test(rawMsg);
-
-              attempt++;
-              const currentMaxRetries = isOverloaded ? MAX_OVERLOADED_RETRIES : maxRetries;
-              if (attempt > currentMaxRetries || (!isRetryable && !isContextOverflow)) {
-                if (isPayloadTooLarge) throw new Error(`Payload size limit exceeded (413).`);
-                if (isContextOverflow) throw new Error(`Context length limit exceeded (${rawMsg}). Prompt and history exceed model context limit.`);
-                if (rawMsg.toLowerCase().includes("empty response")) throw new Error("Empty response from model. Check your endpoint/model config.");
-                if (!isRetryable) throw err;
-                throw new Error(`Generate text failed after ${attempt - 1} retries: ${rawMsg}`);
-              }
-
-              if (isImageUnsupportedError(err)) {
-                agent.onEvent({
-                  type: "text",
-                  content: `\n[SYS] Model endpoint does not support image input. Stripping visual attachments and retrying in text-only mode...\n`,
-                });
-                messages = stripImagesFromCoreMessages(messages);
-                continue;
-              }
-
-              if (isContextOverflow) {
-                contextOverflowCount++;
-                const res = await HistoryCompactor.handleContextOverflow({
-                  agent,
-                  signal,
-                  rawMsg,
-                  contextOverflowCount,
-                  supportsNativeTools,
-                  injectDynamicContext,
-                });
-                messages = res.messages;
-                continue;
-              }
-
-              if (isPayloadTooLarge) {
-                payload413Count++;
-                const res = await HistoryCompactor.handlePayload413({
-                  agent,
-                  signal,
-                  rawMsg,
-                  payload413Count,
-                  finalSystemPrompt,
-                  modelTools,
-                  supportsNativeTools,
-                  injectDynamicContext,
-                  mode: "non-stream",
-                });
-                messages = res.messages;
-                currentByteBudget = res.newByteBudget;
-                continue;
-              }
-
-              const isRateLimit = statusCode === 429 || err.status === 429 || /rate limit/i.test(rawMsg);
-              const is503 = statusCode === 503 || err.status === 503 || /overloaded/i.test(rawMsg);
-
-              if (isRateLimit || is503) {
-                const label = isRateLimit ? "Rate limit (429)" : "Server overloaded (503)";
-                const plan = planOverloadedRetry(err, attempt);
-                agent.writeToLogFile(
-                  "WARN",
-                  `${label}: ${rawMsg}. ${plan.delayMs}ms backoff (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
-                );
-                emitRateLimitRetry(label, plan, attempt, currentMaxRetries);
-                await agent.delayWithCountdown(attempt, plan.delayMs, signal);
-                continue;
-              }
-
-              const delayMs = rawMsg.toLowerCase().includes("empty response")
-                ? ([10000, 20000, 50000][attempt - 1] ?? 50000)
-                : baseDelay * Math.pow(2, attempt - 1);
-              agent.writeToLogFile("WARN", `Communication error: ${rawMsg}. Retrying in ${Math.round(delayMs / 1000)}s (attempt ${attempt}/${currentMaxRetries})`);
-              agent.onEvent({ type: "text", content: `\n[SYS] Communication error: ${rawMsg}. Retrying in ${Math.round(delayMs / 1000)}s...\n` });
-              await agent.delayWithCountdown(attempt, delayMs, signal);
+              const outcome = await handleGenerationError({
+                err,
+                mode: "non-stream",
+                agent,
+                signal,
+                state: retryState,
+                maxRetries,
+                baseDelay,
+                activeTools,
+                modelTools,
+                toolDefs,
+                finalSystemPrompt,
+                supportsNativeTools,
+                injectDynamicContext,
+                emitRateLimitRetry,
+                textContent,
+                reasoningContent,
+                toolCalls,
+              });
+              if (outcome.handled) return { handled: true };
+              messages = outcome.messages;
+              textContent = outcome.textContent;
+              reasoningContent = outcome.reasoningContent;
+              toolCalls = outcome.toolCalls;
+              continue;
             }
           }
         }
       } else {
         // Fallback or XML-based prompt tools
-        let attempt = 0;
         const maxRetries = 10;
         const baseDelay = 5000;
-        let currentByteBudget = 3 * 1024 * 1024;
-        let payload413Count = 0;
-        let contextOverflowCount = 0;
+        const retryState: GenerationRetryState = { attempt: 0, payload413Count: 0, contextOverflowCount: 0, currentByteBudget: 3 * 1024 * 1024, messages };
 
         while (true) {
           try {
@@ -790,88 +811,33 @@ export async function runGeneration(
             }
 
             break;
-          } catch (err: any) {
-            const statusCode = extractErrorStatusCode(err);
-            const rawMsg = formatError(err);
-            if (await handleUnavailableTool(rawMsg, activeTools, agent, textContent, reasoningContent)) {
-              return { handled: true };
-            }
-            const isRetryable = isRetryableError(err) || rawMsg.toLowerCase().includes("empty response");
-            const isPayloadTooLarge = statusCode === 413 || err.status === 413 || /payload too large/i.test(rawMsg) || /request entity too large/i.test(rawMsg);
-            const isContextOverflow = isContextLengthExceeded(err);
-            const isOverloaded = statusCode === 429 || statusCode === 503 || err.status === 429 || err.status === 503 || /overloaded/i.test(rawMsg) || /rate limit/i.test(rawMsg);
-
-            attempt++;
-            const currentMaxRetries = isOverloaded ? MAX_OVERLOADED_RETRIES : maxRetries;
-            if (attempt > currentMaxRetries || (!isRetryable && !isContextOverflow)) {
-              if (rawMsg.toLowerCase().includes("empty response")) {
-                throw new Error("Empty response from model. Check your endpoint/model config.");
-              }
-              if (isContextOverflow) {
-                throw new Error(`Context length limit exceeded (${rawMsg}). Prompt and history exceed model context limit.`);
-              }
-              if (!isRetryable) {
-                throw err;
-              }
-              throw new Error(`preset stream failed after ${attempt} attempts: ${rawMsg}`);
-            }
-
-            if (isContextOverflow) {
-              contextOverflowCount++;
-              const res = await HistoryCompactor.handleContextOverflow({
-                agent,
-                signal,
-                rawMsg,
-                contextOverflowCount,
-                supportsNativeTools,
-                injectDynamicContext,
-              });
-              messages = res.messages;
-              continue;
-            }
-
-            if (isPayloadTooLarge) {
-              payload413Count++;
-              const res = await HistoryCompactor.handlePayload413({
-                agent,
-                signal,
-                rawMsg,
-                payload413Count,
-                finalSystemPrompt,
-                modelTools: {},
-                supportsNativeTools,
-                injectDynamicContext,
+            } catch (err: any) {
+              const outcome = await handleGenerationError({
+                err,
                 mode: "xml-fallback",
-                toolsSizeOverride: Buffer.byteLength(JSON.stringify(toolDefs), "utf-8"),
+                agent,
+                signal,
+                state: retryState,
+                maxRetries,
+                baseDelay,
+                activeTools,
+                modelTools: {},
+                toolDefs,
+                finalSystemPrompt,
+                supportsNativeTools,
+                injectDynamicContext,
+                emitRateLimitRetry,
+                textContent,
+                reasoningContent,
+                toolCalls,
               });
-              messages = res.messages;
-              currentByteBudget = res.newByteBudget;
+              if (outcome.handled) return { handled: true };
+              messages = outcome.messages;
+              textContent = outcome.textContent;
+              reasoningContent = outcome.reasoningContent;
+              toolCalls = outcome.toolCalls;
               continue;
             }
-
-            const isRateLimit = statusCode === 429 || err.status === 429 || /rate limit/i.test(rawMsg);
-            const is503 = statusCode === 503 || err.status === 503 || /overloaded/i.test(rawMsg);
-
-            if (isRateLimit || is503) {
-              const retryLabel = isRateLimit ? "Rate limit (429)" : "Server overloaded (503)";
-              const plan = planOverloadedRetry(err, attempt);
-              agent.writeToLogFile(
-                "WARN",
-                `[xml-fallback] ${retryLabel}: ${rawMsg}. ${plan.delayMs}ms backoff (attempt ${attempt}/${currentMaxRetries}, ${plan.source})`,
-              );
-              emitRateLimitRetry(retryLabel, plan, attempt, currentMaxRetries);
-              await agent.delayWithCountdown(attempt, plan.delayMs, signal);
-              continue;
-            }
-
-            let delayMs = baseDelay * Math.pow(2, attempt - 1);
-            if (rawMsg.toLowerCase().includes("empty response")) {
-              if (attempt === 1) delayMs = 10000;
-              else if (attempt === 2) delayMs = 20000;
-              else if (attempt === 3) delayMs = 50000;
-            }
-            await agent.delayWithCountdown(attempt, delayMs, signal);
-          }
         }
       }
     } finally {
