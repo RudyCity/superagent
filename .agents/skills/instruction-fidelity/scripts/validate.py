@@ -15,8 +15,9 @@ Hard failures (exit 1):
 - README version tokens (vX.Y.Z), if any, match the frontmatter version
 - Tier 1 section of the verification-protocols reference references
   scripts/validate.py (validator self-guard)
-- Trap heading count in the rationalization reference matches the trap
-  count claimed in README and referenced in the coverage map
+- Trap headings in the rationalization reference are exactly 1..N
+  contiguous/unique, their count matches the README claim, and the
+  coverage map references the last trap
 - CHANGELOG.md contains a heading for the current frontmatter version
 - ASCII box rows have uniform width within each box (SKILL.md, references/)
 - With --embedded <path>: payload file hashes match the embedded copy
