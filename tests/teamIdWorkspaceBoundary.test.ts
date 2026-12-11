@@ -43,6 +43,7 @@ vi.mock("../src/core/prompts.js", () => ({
   SUBAGENT_SYSTEM_PROMPTS: { researcher: "Collect project evidence." },
   getSubagentSystemPrompt: async () => "Collect project evidence.",
   TEAM_CONTRACT_RULE: "## TEAM CONTRACT",
+  PARENT_APPROVAL_RULE: "# PARENT APPROVAL",
 }));
 vi.mock("../src/core/agent/promptOptimizer.js", () => ({
   PromptOptimizer: { loadOptimizedGuidelines: () => "" },

@@ -119,6 +119,7 @@ import { controlChromeVisionTool } from "./chromeVisionTools.js";
 import { visionToCodeTool } from "./visionToCodeTool.js";
 import { desktopUiTool } from "./desktopUiTools.js";
 import { runListTools, runDescribeTool } from "./toolDiscoveryTools.js";
+import { requestParentApprovalTool } from "./parentApprovalTool.js";
 
 import {
   rmemoryStatusTool,
@@ -527,6 +528,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     getRemoteServiceStatusTool,
     getMuseDirectChatReadinessTool,
     askQuestionTool,
+    requestParentApprovalTool,
     getSkillsTool,
     useSkillTool,
     rmemorySearchTool,
@@ -577,6 +579,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     webSearchTool,
     searchJournalTool,
     askQuestionTool,
+    requestParentApprovalTool,
     getSkillsTool,
     useSkillTool,
     rmemorySearchTool,
@@ -607,6 +610,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     webSearchTool,
     searchJournalTool,
     askQuestionTool,
+    requestParentApprovalTool,
     getSkillsTool,
     useSkillTool,
     rmemorySearchTool,
@@ -637,6 +641,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     screenshotTool,
     playwrightScreenshotTool,
     askQuestionTool,
+    requestParentApprovalTool,
     getSkillsTool,
     useSkillTool,
     rmemorySearchTool,
@@ -652,6 +657,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     ripgrepSearchTool,
     webSearchTool,
     askQuestionTool,
+    requestParentApprovalTool,
     getSkillsTool,
     useSkillTool,
     rmemorySearchTool,
@@ -675,6 +681,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     webSearchTool,
     searchJournalTool,
     askQuestionTool,
+    requestParentApprovalTool,
     getSkillsTool,
     useSkillTool,
     rmemorySearchTool,
@@ -695,6 +702,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     inspectBackgroundLogTool,
     webSearchTool,
     askQuestionTool,
+    requestParentApprovalTool,
     getSkillsTool,
     useSkillTool,
     rmemorySearchTool,
@@ -739,6 +747,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     ripgrepSearchTool,
     webSearchTool,
     askQuestionTool,
+    requestParentApprovalTool,
     getSkillsTool,
     useSkillTool,
     sendMessageTool,
@@ -853,6 +862,7 @@ export const defaultSubagentToolset: Tool[] = [
   readToolArchiveTool,
   getRemoteServiceStatusTool,
   askQuestionTool,
+  requestParentApprovalTool,
   getSkillsTool,
   useSkillTool,
   sendMessageTool,

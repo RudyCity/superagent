@@ -40,6 +40,13 @@ describe("Agent tier tool visibility with progressive discovery", () => {
     const agent = new Agent(vi.fn(), vi.fn(async () => true), vi.fn(async () => "continue"));
     agent.tier = tier;
     if (subagentType) agent.subagentType = subagentType;
+    if (tier === "subagent") {
+      // Production invariant: the spawner always injects the parent approval
+      // callback into a delegated subagent. Without it, getActiveTools()
+      // intentionally filters request_parent_approval out of the catalog.
+      agent.delegationDepth = 1;
+      agent.onParentApprovalRequest = async () => ({ decision: "denied" });
+    }
     return agent;
   };
 

@@ -14,6 +14,7 @@ vi.mock("../src/core/prompts.js", () => ({
   getSubagentSystemPrompt: async () => "Collect findings",
   // subagentTools destructures this at module scope; the mock must export it.
   TEAM_CONTRACT_RULE: "# TEAM CONTRACT",
+  PARENT_APPROVAL_RULE: "# PARENT APPROVAL",
 }));
 vi.mock("../src/core/agent/promptOptimizer.js", () => ({
   PromptOptimizer: { loadOptimizedGuidelines: () => "", optimize: async () => undefined },
@@ -27,6 +28,7 @@ vi.mock("../src/core/agent.js", async (importOriginal) => {
       getCurrentHistoryFilePath() { return undefined; }
       getHistory() { return { getMessages: () => [{ role: "assistant", content: partialReport }] }; }
       writeToLogFile() {}
+      abort() {}
       sendMessage() {
         return invocation.pending ? new Promise<void>(() => {}) : Promise.reject(new Error("Provider interrupted"));
       }

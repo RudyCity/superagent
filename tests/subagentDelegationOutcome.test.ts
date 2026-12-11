@@ -15,6 +15,7 @@ vi.mock("../src/core/prompts.js", () => ({
   getSubagentSystemPrompt: async () => "Collect project evidence.",
   // subagentTools destructures this at module scope; the mock must export it.
   TEAM_CONTRACT_RULE: "# TEAM CONTRACT",
+  PARENT_APPROVAL_RULE: "# PARENT APPROVAL",
 }));
 vi.mock("../src/core/agent/promptOptimizer.js", () => ({
   PromptOptimizer: { loadOptimizedGuidelines: () => "", optimize: async () => undefined },

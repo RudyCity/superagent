@@ -206,6 +206,7 @@ import { listToolsTool, describeToolTool } from "./toolDiscoveryTools.js";
 import { switchModeTool } from "./modeTools.js";
 import { teamTools } from "./teamTools.js";
 import { controlSuperagentTrayTool } from "./trayTools.js";
+import { requestParentApprovalTool } from "./parentApprovalTool.js";
 
 
 export const allTools: Tool[] = [
@@ -271,6 +272,7 @@ export const allTools: Tool[] = [
   writeTool,
   editTool,
   askQuestionTool,
+  requestParentApprovalTool,
   globTool,
   grepTool,
   webSearchTool,

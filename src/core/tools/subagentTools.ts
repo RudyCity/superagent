@@ -495,7 +495,7 @@ export const invokeSubagentTool: Tool = {
 
     // Pick the restricted toolset and prompt (dynamic import to avoid circular dep with toolsets.ts)
     const { subagentToolsets, defaultSubagentToolset } = await import("./toolsets.js");
-    const { getSubagentSystemPrompt, TEAM_CONTRACT_RULE } = await import("../prompts.js");
+    const { getSubagentSystemPrompt, TEAM_CONTRACT_RULE, PARENT_APPROVAL_RULE } = await import("../prompts.js");
     const originalBasePrompt = await getSubagentSystemPrompt(typeName, subType.systemPrompt);
     let optimizedGuidelines = "";
     try {
@@ -720,8 +720,9 @@ export const invokeSubagentTool: Tool = {
         acceptance: Array.isArray(args.acceptance) ? (args.acceptance as string[]) : undefined,
         context: typeof args.context === "string" ? args.context : undefined,
       });
-      if (!contextSnippet) return `${taskBrief}${withTeam}`;
-      return `## INHERITED WORKSPACE CONTEXT (from parent agent)\n${contextSnippet}\n\n---\n\n${taskBrief}${withTeam}`;
+      const withApprovalRule = parentAgent ? `${withTeam}\n\n${PARENT_APPROVAL_RULE}` : withTeam;
+      if (!contextSnippet) return `${taskBrief}${withApprovalRule}`;
+      return `## INHERITED WORKSPACE CONTEXT (from parent agent)\n${contextSnippet}\n\n---\n\n${taskBrief}${withApprovalRule}`;
     })();
     // Ensure report directory exists before subagent starts
     try { fs.mkdirSync(SUBAGENT_REPORTS_DIR, { recursive: true }); } catch {}
@@ -907,6 +908,47 @@ export const invokeSubagentTool: Tool = {
     // Board identity: the conversation id is stable and unique per worker.
     agentInstance.agentId = subagentId;
     agentInstance.teamId = activeTeamId;
+
+    // Parent approval channel: a real parent agent receives this subagent's
+    // request_parent_approval calls. Without a parent (headless spawn) the
+    // callback stays unset and the tool is filtered out of the catalog.
+    if (parentAgent) {
+      try {
+        const { createParentApprovalHandler } = await import("../agent/parentApproval.js");
+        agentInstance.onParentApprovalRequest = createParentApprovalHandler({
+          parentAgent: parentAgent as any,
+          subagentId,
+          role,
+          typeName,
+          parentWaiting: wait,
+          teamId: activeTeamId,
+          taskId: claimedTaskId,
+          taskOrigin: `${typeName} / ${role}: ${String(prompt).split("\n")[0]?.slice(0, 160) ?? ""}`,
+          resolveTeamOccupiedScopes:
+            activeTeamId && teamStore
+              ? () => {
+                  try {
+                    const team = teamStore.getTeam(activeTeamId);
+                    return (team?.tasks ?? [])
+                      .filter(
+                        (t) =>
+                          t.id !== claimedTaskId &&
+                          Array.isArray(t.fileScope) &&
+                          t.fileScope.length > 0 &&
+                          (t.status === "claimed" || t.status === "in_progress") &&
+                          !!t.assignee &&
+                          t.assignee !== subagentId
+                      )
+                      .map((t) => ({ taskId: t.id, scope: [...t.fileScope] }));
+                  } catch {
+                    return [];
+                  }
+                }
+              : undefined,
+          log: appendMasterLog,
+        });
+      } catch {}
+    }
 
     // Push unread board traffic into the worker while it runs: a blocker or
     // handoff posted after the snapshot was rendered would otherwise be invisible.
@@ -1399,7 +1441,7 @@ export const sendMessageTool: Tool = {
 
       // Import prompt & toolset
       const { resolveSubagentToolset } = await import("./toolsets.js");
-      const { getSubagentSystemPrompt } = await import("../prompts.js");
+      const { getSubagentSystemPrompt, PARENT_APPROVAL_RULE } = await import("../prompts.js");
       const subType = subagentTypes.get(typeName);
       const baseSystemPrompt = await getSubagentSystemPrompt(typeName, subType?.systemPrompt || "");
       const resumeReportInstruction = SUBAGENT_REPORT_INSTRUCTION(recipientId);
@@ -1415,9 +1457,10 @@ export const sendMessageTool: Tool = {
           `you MUST write and save all files directly to disk using the file tools (e.g. writeToFile, replaceFileContent, edit). ` +
           `Do NOT merely print code blocks or scripts in your response text without creating or modifying the actual files on disk.\n`
         : "";
+      const approvalRuleBlock = instance.parentAgent ? `\n\n${PARENT_APPROVAL_RULE}` : "";
       const systemPrompt = baseSystemPrompt.includes("SUBAGENT TASK REPORT")
-        ? `${baseSystemPrompt}${writeMandate}`
-        : `${baseSystemPrompt}${writeMandate}\n\n${resumeReportInstruction}`;
+        ? `${baseSystemPrompt}${writeMandate}${approvalRuleBlock}`
+        : `${baseSystemPrompt}${writeMandate}\n\n${resumeReportInstruction}${approvalRuleBlock}`;
 
       agentInstance = new Agent(
         (event) => {
@@ -1575,6 +1618,51 @@ export const sendMessageTool: Tool = {
       agentInstance.subagentType = typeName;
       // Resumed workers keep the same YOLO policy as a fresh spawn.
       agentInstance.disableAmbientYoloMode = !subagentInheritsAmbientYolo(typeName);
+
+      // Parent approval channel for the resumed incarnation (grants from the
+      // previous incarnation are session-scoped and intentionally not carried).
+      if (instance.parentAgent) {
+        try {
+          const { createParentApprovalHandler } = await import("../agent/parentApproval.js");
+          const resumedTeamId = (instance.agent as any)?.teamId as string | undefined;
+          let resumedTeamStore: typeof import("../team/teamStore.js") | undefined;
+          if (resumedTeamId) {
+            try {
+              resumedTeamStore = await import("../team/teamStore.js");
+            } catch {}
+          }
+          agentInstance.onParentApprovalRequest = createParentApprovalHandler({
+            parentAgent: instance.parentAgent as any,
+            subagentId: recipientId,
+            role,
+            typeName,
+            parentWaiting: wait,
+            teamId: resumedTeamId,
+            taskOrigin: `${typeName} / ${role} (resumed)`,
+            resolveTeamOccupiedScopes:
+              resumedTeamId && resumedTeamStore
+                ? () => {
+                    try {
+                      const team = resumedTeamStore.getTeam(resumedTeamId);
+                      return (team?.tasks ?? [])
+                        .filter(
+                          (t) =>
+                            Array.isArray(t.fileScope) &&
+                            t.fileScope.length > 0 &&
+                            (t.status === "claimed" || t.status === "in_progress") &&
+                            !!t.assignee &&
+                            t.assignee !== recipientId
+                        )
+                        .map((t) => ({ taskId: t.id, scope: [...t.fileScope] }));
+                    } catch {
+                      return [];
+                    }
+                  }
+                : undefined,
+            log: appendMasterLog,
+          });
+        } catch {}
+      }
 
       // Load history
       if (historyFilePath) {

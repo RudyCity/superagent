@@ -142,8 +142,14 @@ describe("full toolset", () => {
   it("is a superset of the curated coder toolset", () => {
     // Guards the hierarchy: opting into `full` must never lose a tool that
     // `coder` already grants (e.g. kill_process / free_port).
+    // Exception: `request_parent_approval` is an escalation channel, not a
+    // capability tool. `full` deliberately excludes it (it already carries
+    // shell+write, so there is nothing to escalate for) and it must stay out
+    // of the primary toolset, which the strict-subset test above enforces.
     const full = names(getFullSubagentToolset());
+    expect(full.has("request_parent_approval")).toBe(false);
     for (const tool of names(subagentToolsets.coder)) {
+      if (tool === "request_parent_approval") continue;
       expect(full.has(tool), `full must include coder tool ${tool}`).toBe(true);
     }
   });

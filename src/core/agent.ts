@@ -99,6 +99,24 @@ export class Agent {
   public tier: AgentTier = "single";
   /** Immutable allowed path patterns for delegated subagents (fileScope) */
   public fileScope?: readonly string[];
+  /**
+   * Parent-approved grants for THIS subagent session, kept separate from the
+   * immutable spawn fileScope above (which is never mutated). Enforcement in
+   * ToolExecutor/fileScopeGuard checks original scope ∪ these grants.
+   */
+  public grantedFileScope: readonly string[] = [];
+  public grantedTools: string[] = [];
+  public grantedShellPatterns: string[] = [];
+  /**
+   * Subagent -> parent approval channel, injected by the spawner when a real
+   * parent agent exists. Undefined = no channel: `request_parent_approval`
+   * is not exposed and blocked calls stay blocked (fail-closed).
+   */
+  public onParentApprovalRequest?: import("./agent/parentApproval.js").ParentApprovalHandler;
+  /** Per-agent override for the parent-approval wait (default 120s). */
+  public parentApprovalTimeoutMs?: number;
+  public parentApprovalRequestCount = 0;
+  public parentApprovalDecisionCache = new Map<string, import("./agent/parentApproval.js").ParentApprovalToolResult>();
   /** Absolute path to an isolated git worktree (set by callers that run in one). */
   public worktreePath: string | null = null;
   /** For subagents: subagent type name (e.g. researcher, coder, reviewer) */
@@ -225,6 +243,11 @@ export class Agent {
     enableAdaptiveScaling: getSettings().advisorAdaptiveScaling ?? true,
     enablePatternMemory: getSettings().advisorPatternMemory ?? true,
   });
+
+  /** Drop the per-turn active-tools cache so parent-approved tool grants take effect mid-turn. */
+  public invalidateActiveToolsCache(): void {
+    this._activeToolsCache = null;
+  }
 
   public dispose(): void {
     if (this.abortController) {
@@ -528,6 +551,42 @@ export class Agent {
     const workspaceDir = this.worktreePath || this.workingDirectory;
     if (!workspaceChainManager.isChainActive(workspaceDir)) {
       tools = tools.filter((t) => t.name !== "manage_workspace_chain" && t.name !== "cross_workspace_exec");
+    }
+
+    // Parent-approval tool: only delegated subagents with a live parent
+    // channel may see it. The main agent never does, and a subagent spawned
+    // without a parent callback keeps the old blocked-and-report behavior.
+    const requestToolName = "request_parent_approval";
+    const isDelegatedSubagent = this.tier === "subagent" || this.delegationDepth > 0;
+    if (!isDelegatedSubagent || typeof this.onParentApprovalRequest !== "function") {
+      tools = tools.filter((t) => t.name !== requestToolName);
+    } else if (!tools.some((t) => t.name === requestToolName)) {
+      try {
+        const { requestParentApprovalTool: approvalToolDef } = await import("./tools/parentApprovalTool.js");
+        tools.push(approvalToolDef);
+      } catch {}
+    }
+
+    // Parent-granted tools (e.g. run_command for a researcher) join the
+    // authorized catalog for the rest of this session. Definitions resolve
+    // from the primary/subagent toolsets, then the global registry.
+    if (isDelegatedSubagent && this.grantedTools.length > 0) {
+      const pools: Tool[][] = [];
+      try {
+        const m = await import("./tools/toolsets.js");
+        pools.push(m.superagentToolset, ...Object.values(m.subagentToolsets), m.defaultSubagentToolset);
+      } catch {}
+      for (const grantedName of this.grantedTools) {
+        if (tools.some((t) => t.name === grantedName)) continue;
+        let def = pools.flat().find((t) => t.name === grantedName);
+        if (!def) {
+          try {
+            const { getToolByName } = await import("./tools/index.js");
+            def = getToolByName(grantedName);
+          } catch {}
+        }
+        if (def) tools.push(def);
+      }
     }
 
     const { browserControlHandler } = await import("./tools/browserMacroTools.js");

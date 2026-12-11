@@ -84,6 +84,14 @@ The single execution mode runs the primary agent with `superagentToolset`. Beyon
 | `manage_subagents` | `{ action: 'list' \| 'status' \| 'logs' \| 'report' \| 'violations' \| 'kill' \| 'kill_all', conversationIds?: string[] }` | Lists subagent types and instances, reads status/logs/reports, or terminates subagents. |
 | `git_worktree` | `{ action: 'list' \| 'add' \| 'remove' \| 'prune', path?: string, branch?: string, force?: boolean }` | Manages explicit Git worktrees for optional isolation; worktrees are no longer provisioned automatically per agent. |
 
+### Subagent Parent Approval (`request_parent_approval`)
+
+Subagent-only tool (never in `superagentToolset`, never exposed to the main agent; filtered out of a subagent's catalog when no parent callback was injected at spawn). A delegated subagent blocked by its immutable `fileScope` or missing a tool pauses and asks its parent synchronously:
+
+| Tool Name | Parameters | Description |
+|---|---|---|
+| `request_parent_approval` | `{ reason: string, requestedPaths?: string[], requestedTools?: string[], requestedShellPatterns?: string[], riskTier: 'read' \| 'shell' \| 'write' }` | Returns `{ decision: 'approved' \| 'denied' \| 'timeout', grantedPaths, grantedTools, grantedShellPatterns, requestId }`. Max 3 forwarded requests per subagent (identical repeats deduped); 120s default timeout (per-agent override); timeout/abort/missing callback/handler error are `denied`/`timeout` with zero grants. Child-side sanitization strips outside-workspace, `.env`/model-config, root-recursive `**`, metacharacter shell patterns, never-grantable tools (orchestration/lifecycle/memory writes), and tier-mismatched tools before the parent is asked, then intersects the parent's decision with the valid requested items. Grants live in session-only fields (`grantedFileScope`/`grantedTools`/`grantedShellPatterns`) checked as original-scope ∪ grants by `fileScopeGuard`; the spawn `fileScope` is never mutated and grants are not inherited by descendants. After approval the subagent retries its original call itself. This is a separate in-process channel from the MCP/Tray `superagent_request_project_access`, whose behavior is unchanged. |
+
 ### File, Shell & Search Tools
 
 The primary agent and the subagents that are granted write access share the canonical file and shell tool contracts:

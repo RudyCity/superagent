@@ -235,7 +235,7 @@ function certifiedRegistryAwareDiscovery(name:string,args:Args|undefined):boolea
 }
 const READ_SEARCH = new Set(["glob","grep","ripgrep_search","list_directory","list_dir",
   "find_files","superagent_grep_search","superagent_find_files","superagent_list_files"]);
-const BENIGN = new Set(["ask_question","get_workspace","superagent_get_workspace",
+const BENIGN = new Set(["ask_question","request_parent_approval","get_workspace","superagent_get_workspace",
   // git_status is intentionally excluded: Git can execute configured fsmonitor
   // helpers and inspect blocked paths. An unmediated status is not file-safe.
   "inspect_port","find_process","get_remote_service_status",

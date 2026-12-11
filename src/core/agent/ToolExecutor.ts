@@ -320,18 +320,30 @@ export class ToolExecutor {
         continue;
       }
 
-      if (agent.fileScope && agent.fileScope.length > 0) {
+      // The approval-request tool itself carries no file access: it must pass
+      // this gate without granting anything (the handler sanitizes requests).
+      if (tc.name !== "request_parent_approval" && agent.fileScope && agent.fileScope.length > 0) {
         const { validateToolCallAgainstFileScope } = await import("./fileScopeGuard.js");
         const scopeCheck = validateToolCallAgainstFileScope(
           agent.fileScope,
           tc,
-          agent.worktreePath || agent.workingDirectory
+          agent.worktreePath || agent.workingDirectory,
+          {
+            grantedPaths: (agent as any).grantedFileScope ?? [],
+            grantedShellPatterns: (agent as any).grantedShellPatterns ?? [],
+          }
         );
         if (!scopeCheck.allowed) {
+          const canAskParent =
+            ((agent as any).delegationDepth ?? 0) > 0 &&
+            typeof (agent as any).onParentApprovalRequest === "function";
+          const approvalHint = canAskParent
+            ? `\nHint: call request_parent_approval with reason, requestedPaths/requestedTools/requestedShellPatterns, and an honest riskTier ("read"|"shell"|"write") to ask the parent agent for approval (requestId example: par_${Date.now().toString(36)}xxxx). Max 3 parent requests per subagent — do not spam. After approval, retry this original call yourself; approval never auto-retries it.`
+            : "";
           const blocked: ToolResult = {
             toolCallId: tc.id,
             name: tc.name,
-            result: `Error: Access denied by delegated fileScope. ${scopeCheck.reason || "Operation touches files outside allowed scope."}`,
+            result: `Error: Access denied by delegated fileScope. ${scopeCheck.reason || "Operation touches files outside allowed scope."}${approvalHint}`,
             isError: true,
           };
           toolResults.push(blocked);
@@ -357,6 +369,24 @@ export class ToolExecutor {
         };
         toolResults.push(denied);
         agent.onEvent({ type: "tool_end", toolResult: denied, description, toolCall: tc });
+        continue;
+      }
+
+      // Subagent -> parent approval: handled here (like ask_question) because
+      // it must pause the subagent on a synchronous parent decision and apply
+      // grants to the agent's session fields. Fail-closed inside the handler:
+      // no callback, timeout, abort, or handler error all resolve to denied.
+      if (tc.name === "request_parent_approval") {
+        const { handleParentApprovalRequest } = await import("./parentApproval.js");
+        const decision = await handleParentApprovalRequest(agent as any, tc.args ?? {}, signal);
+        const approvalResult: ToolResult = {
+          toolCallId: tc.id,
+          name: tc.name,
+          result: JSON.stringify(decision),
+          ...(decision.decision === "approved" ? {} : { isError: true }),
+        };
+        toolResults.push(approvalResult);
+        agent.onEvent({ type: "tool_end", toolResult: approvalResult, description, toolCall: tc });
         continue;
       }
 

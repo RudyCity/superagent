@@ -130,6 +130,19 @@ SUBAGENT REPORT
 - Confidence: [High/Medium/Low]
 - Status: [Completed/Blocked/Next]`;
 
+/**
+ * Injected into every spawned subagent prompt that has a parent approval
+ * channel (see `request_parent_approval` in agent/parentApproval.ts).
+ */
+export const PARENT_APPROVAL_RULE = `# PARENT APPROVAL (request_parent_approval)
+- BLOCKED_BY_SCOPE_OR_TOOLSET:
+  if call denied by delegated fileScope OR needed tool missing from your toolset:
+    CALL request_parent_approval() ONCE per distinct need. Do not retry the blocked call blindly first.
+- ARGS: reason (why; audit) + requestedPaths (exact paths/patterns) + requestedTools (exact names, e.g. "run_command") + requestedShellPatterns (exact command prefixes, e.g. "nvidia-smi --query-gpu", "git ls-files") + riskTier ("read"|"shell"|"write") — declare HONESTLY.
+- NEVER_REQUEST: paths outside workspace | .env/secret files | model-config files | root-recursive "**" wildcards | shell metacharacters ($(), backticks, ";", "|", ">", -enc).
+- LIMIT: MAX 3 requests per subagent. Identical repeats deduped. decision "denied"/"timeout" = NOT granted: report the block in final report. No spam. No gate workaround.
+- AFTER_APPROVED: grants cover ONLY listed grantedPaths/grantedTools/grantedShellPatterns, this session only. Retry YOUR original call yourself — approval never auto-retries it.`;
+
 const BROWSER_AUTOMATION_CORE = `- AUTOMATION_TRACKS: Choose an authorized browser transport before any action.
 ${BROWSER_TRANSPORT_RULE}
 - Inspect list_targets and use snapshot/read_page for current page state. Use vision SoM for canvas, modal blockers or layout.

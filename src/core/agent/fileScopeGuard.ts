@@ -901,21 +901,63 @@ export function validateShellCommandString(
 }
 
 /**
+ * Parent-approved grants for one delegated subagent session. Grants are kept
+ * separate from the immutable spawn `fileScope`: enforcement checks the union
+ * (original scope ∪ granted paths) and never mutates the original scope.
+ */
+export interface GrantedScopeOptions {
+  grantedPaths?: readonly string[];
+  grantedShellPatterns?: readonly string[];
+}
+
+/**
+ * Token-boundary prefix match for a granted shell pattern: the command must
+ * equal the pattern or continue with a blank/quote/`=` right after it, so a
+ * granted `git ls-files` does not also authorize `git ls-filesXYZ`, while
+ * `nvidia-smi --query-gpu=name` still matches `nvidia-smi --query-gpu`.
+ */
+export function commandMatchesGrantedShellPattern(
+  command: string,
+  patterns: readonly string[]
+): boolean {
+  const cmd = command.trim().replace(/\s+/g, " ");
+  if (!cmd) return false;
+  return patterns.some((raw) => {
+    const pat = raw.trim().replace(/\s+/g, " ");
+    if (!pat) return false;
+    if (cmd === pat) return true;
+    if (!cmd.startsWith(pat)) return false;
+    const next = cmd[pat.length];
+    return next === " " || next === '"' || next === "'" || next === "=";
+  });
+}
+
+/**
  * Validates any tool call (file tools or shell tools) against delegated fileScope.
+ * `grants` (parent-approved paths/shell patterns for this session only) widen
+ * the checked scope to the union; shell patterns additionally gate which
+ * commands may run, on top of the full `validateShellCommandString` checks
+ * (so `-enc`, `$()`, backticks and unverified env vars stay rejected even
+ * when a pattern appears to match).
  */
 export function validateToolCallAgainstFileScope(
   fileScope: readonly string[],
   tc: ToolCall,
-  workspaceRoot: string
+  workspaceRoot: string,
+  grants?: GrantedScopeOptions
 ): { allowed: boolean; reason?: string } {
-  if (!fileScope || fileScope.length === 0) {
+  const grantedPaths = grants?.grantedPaths ?? [];
+  const grantedShellPatterns = grants?.grantedShellPatterns ?? [];
+  const effectiveScope: readonly string[] =
+    grantedPaths.length > 0 ? [...(fileScope ?? []), ...grantedPaths] : fileScope ?? [];
+  if (effectiveScope.length === 0 && grantedShellPatterns.length === 0) {
     return { allowed: true };
   }
 
   // 1. Check all extracted direct file/directory path arguments
   const filePaths = extractToolCallFilePaths(tc);
   for (const fp of filePaths) {
-    const check = isPathInScope(fp, fileScope, workspaceRoot);
+    const check = isPathInScope(fp, effectiveScope, workspaceRoot);
     if (!check.inScope) {
       return { allowed: false, reason: check.reason };
     }
@@ -929,7 +971,7 @@ export function validateToolCallAgainstFileScope(
     let effectiveCwd = workspaceRoot;
     if (typeof args.cwd === "string" && args.cwd.trim()) {
       effectiveCwd = path.resolve(workspaceRoot, args.cwd.trim());
-      const checkCwd = isPathInScope(effectiveCwd, fileScope, workspaceRoot);
+      const checkCwd = isPathInScope(effectiveCwd, effectiveScope, workspaceRoot);
       if (!checkCwd.inScope) {
         return {
           allowed: false,
@@ -938,12 +980,23 @@ export function validateToolCallAgainstFileScope(
       }
     }
 
-    // Inspect command string for escapes
+    // Inspect command string for escapes. This runs against the union scope
+    // and always first: a granted pattern never bypasses the -enc / $() /
+    // backtick / unverified-env-var rejections inside validateShellCommandString.
     const cmd = String(args.command ?? args.cmd ?? args.script ?? args.input ?? args.CommandLine ?? "").trim();
     if (cmd) {
-      const cmdCheck = validateShellCommandString(cmd, effectiveCwd, fileScope, workspaceRoot);
+      const cmdCheck = validateShellCommandString(cmd, effectiveCwd, effectiveScope, workspaceRoot);
       if (!cmdCheck.allowed) {
         return cmdCheck;
+      }
+      if (
+        grantedShellPatterns.length > 0 &&
+        !commandMatchesGrantedShellPattern(cmd, grantedShellPatterns)
+      ) {
+        return {
+          allowed: false,
+          reason: `Shell command "${cmd}" does not match any parent-granted shell pattern [${grantedShellPatterns.join(", ")}].`,
+        };
       }
     }
   }
