@@ -1,0 +1,213 @@
+---
+name: r-rewrite
+description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
+when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
+version: 1.0.0
+---
+
+# r-rewrite: Force Big, Provably Better Change
+
+`r-rewrite` is the anti-patch skill. Agents default to the smallest diff that compiles, even when the structure underneath is the actual defect — so bugs get patched, wrappers get wrapped, and parallel implementations pile up forever. `r-rewrite` exists to break that default: when the root cause is structural, it forces a **large, clean-slate replacement** and then demands **quantitative proof** that the replacement is better. Big without proof is churn; proof without size is a patch. The skill requires both.
+
+**Core doctrine:** *Patch the bug when the design is right. Rewrite when the design is the bug. Prove better or roll back.*
+
+---
+
+## 1. THE 8 LAWS OF FORCED BETTERMENT (Non-Negotiable)
+
+```text
++---------------------------------------------------------------------------------+
+|                    THE 8 LAWS OF FORCED BETTERMENT                              |
++---------------------------------------------------------------------------------+
+|  1. BAN PATCH MENTALITY    ---> If structure is root cause, replace, don't wrap |
+|  2. BASELINE BEFORE BETTER ---> No metric captured = no claim of improvement    |
+|  3. FIRST PRINCIPLES       ---> Re-derive from requirements, not old code shape |
+|  4. DELETE BEFORE ADD      ---> Net-negative default; keepers justify themselves |
+|  5. ONE IMPLEMENTATION     ---> No permanent dual paths, shims, or old+new dirs |
+|  6. CONTRACT IS SACRED     ---> External behavior preserved; internals are free |
+|  7. PROVE IT OR REVERT IT  ---> Before/after table wins, or the rewrite dies    |
+|  8. FINISH THE REPLACEMENT ---> All callers migrated, old code deleted, docs in |
++---------------------------------------------------------------------------------+
+```
+
+### Law 1 — Ban Patch Mentality
+A patch is correct only when the surrounding design is sound. When the same area needs its third workaround, stop patching and escalate the scope to a replacement. Adding a wrapper, adapter, flag, or fallback around a broken core is debt disguised as progress. The tell: the fix makes the file longer, the call graph deeper, or the concept count higher. That is not a fix; that is sediment.
+
+### Law 2 — Baseline Before "Better"
+"Better" is a falsifiable claim or it is marketing. Before touching code, capture the current numbers: lines of code, file count, dependency/coupling count, test count and pass rate, runtime of the relevant command/test suite, public API surface size. Every rewrite target gets these numbers written down *first* (see §4 template). A rewrite planned without a baseline cannot pass Law 7 and must not start.
+
+### Law 3 — First Principles, Not Archaeology
+The old code is evidence of *behavior* (what callers depend on), never a blueprint for the new structure. Design the replacement from the requirements and the contract outward: what must this thing do, for whom, with what invariants? If the new design's outline is a photocopy of the old file layout, the rewrite has not happened — only retyping has.
+
+### Law 4 — Delete Before Add
+Default outcome of a rewrite is **less code, fewer concepts, fewer moving parts**. Every element of the old system that survives into the new one must earn its place with a named reason (contract, invariant, measured need). Nostalgia, "in case we need it", and copy-paste carryover are not reasons. Maintain an explicit **Kill List** (see §5) of files, functions, flags, and concepts that die in this rewrite.
+
+### Law 5 — One Implementation, No Permanent Parallel Worlds
+Old and new code may coexist only during a bounded migration with a named cutover point. Permanent dual paths (`legacy/` + `v2/`, feature-flagged forever, shim layers nobody removes) are failed rewrites. The migration ends with deletion of the old path — scheduled in the same task, not "later".
+
+### Law 6 — Contract Is Sacred, Internals Are Free
+The external contract — public API signatures, CLI flags, file formats, wire protocols, observable behavior — is preserved unless the user explicitly authorizes changing it. Everything inside the boundary is fair game: internal structure, module layout, algorithms, even the language-level idiom. Lock the contract with characterization tests *before* replacing internals (Law 6 is enforced by Phase 2 in §3).
+
+### Law 7 — Prove It or Revert It
+Ship condition: a before/after table showing the new system is **measurably better on the declared targets** (fewer LOC, fewer concepts, faster, fewer deps, equal-or-better test pass) **and** at parity on behavior. "Feels cleaner" fails. If the table does not win, the rewrite is rolled back — the baseline is restored and the failure is reported honestly. A rolled-back rewrite with evidence is a success of this skill; a shipped unproven rewrite is its failure.
+
+### Law 8 — Finish the Replacement
+A rewrite is done only when: all callers use the new implementation, the old implementation is deleted, dead references are grepped clean, tests cover the new path, and docs/changelog reflect the new reality. No `TODO: migrate rest later`, no stubbed new code beside a working old path. Partial rewrites are the most expensive state in software — they pay for two systems and trust neither.
+
+---
+
+## 2. THE REWRITE-JUSTIFICATION GATE (When NOT to Rewrite)
+
+`r-rewrite` forces big change only when big change is warranted. Run this gate on every trigger; a "no" verdict means stay surgical and say why.
+
+```text
+function justify_rewrite(target):
+    if defect is localized AND design around it is sound:
+        return NO  # surgical fix; patching is correct here
+    if no measurable defect (perf, complexity, duplication, defects):
+        return NO  # "rewrite because boring" is churn, not improvement
+    if external contract is unknown / behavior uncharacterized:
+        return BLOCKED  # write characterization tests first (Phase 2)
+    if tree is dirty with another agent's work or target is mid-flight:
+        return BLOCKED  # worktree isolation or wait; never rewrite under contention
+    if root_cause in {structure, duplication, coupling, obsolete_design}:
+        return YES  # this skill applies with full force
+    return NO with stated reason
+```
+
+**Valid justifications (YES):** the same bug class recurs because the design invites it; two or more parallel implementations of the same concept; a god-file/module where change cost grows superlinearly; a legacy path kept alive only by inertia; measurable perf/complexity targets the current structure cannot reach.
+
+**Invalid justifications (NO):** personal taste with no metric; the code is old but works and is well-tested; the task is a one-line bugfix; "rewrite later" procrastination in reverse — rewriting to avoid understanding the current behavior. Taste-driven rewrites without a baseline violation of Law 2 get rejected at this gate.
+
+---
+
+## 3. THE REWRITE WORKFLOW (6 Phases)
+
+### Phase 1 — Baseline Capture (Law 2)
+Measure and record, before any edit:
+
+| Metric | How to capture |
+|:---|:---|
+| Size | `git ls-files <target> \| xargs wc -l` (or equivalent LOC count) |
+| Concepts/files | file count, exported-symbol count |
+| Duplication | parallel implementations, dead/legacy paths found by grep |
+| Tests | test count + current pass/fail state |
+| Speed | wall time of the target's test suite / representative command |
+| Contract surface | public exports, CLI flags, formats/payloads in use |
+
+Write the baseline table into the task report (and the plan doc if one exists). No baseline ⇒ stop; go capture it.
+
+### Phase 2 — Characterization Lock (Law 6)
+Before replacing anything, pin current *observable* behavior with tests that run against the old implementation: happy paths, error paths, edge cases callers actually hit. These tests are the parity contract for Phase 5. If behavior is genuinely unknowable in some corner, document the unknown explicitly — parity claims then exclude that corner by name, never by silence.
+
+### Phase 3 — Clean-Slate Design (Laws 1, 3, 4)
+Design from requirements outward, on paper before code:
+
+1. **Target architecture**: modules, responsibilities, data flow — derived from the contract, not the old file tree.
+2. **Kill List** (§5): every file/function/flag/concept that will not exist afterward.
+3. **Keepers list**: the few old elements that survive, each with its justification.
+4. **Quantified targets**: e.g. "LOC −30%", "3 implementations → 1", "suite wall-time ≤ baseline", "exports −20%". Targets are the Phase 5 pass/fail criteria — pick them now, not after seeing results.
+5. **Cutover & rollback plan**: branch/worktree, backup (`scripts/backup-git-bundle.ps1` in this repo), exact rollback trigger (any Law 7 target missed).
+
+### Phase 4 — Build the Replacement (Laws 4, 5)
+Build the new implementation completely — all planned modules, no stubs — while the old one still passes characterization tests. Rules during the build:
+
+- No porting old structure by reflex; each old element re-enters only via the Keepers list.
+- Prefer deletion-shaped commits: when the new path covers ground, the old ground is marked for the Kill List in the same pass.
+- Bisect risk: if the replacement is too large to review as one diff, sequence it as replace-subsystem-then-cutover steps, each step independently green. Sequencing for safety is allowed; permanent parallelism (Law 5) is not.
+
+### Phase 5 — Parity + Improvement Proof (Law 7)
+Run both suites of evidence and publish the table:
+
+| Target (from Phase 3) | Baseline | After rewrite | Verdict |
+|:---|:---|:---|:---|
+| Characterization tests | … | … pass | parity required |
+| LOC / files / concepts | … | … | must improve or justify |
+| Suite wall-time | … | … | must not regress silently |
+| Test count/pass rate | … | … | must not drop |
+| Parallel implementations | … | 1 | must reach 1 |
+
+Gate logic:
+
+```text
+if characterization_parity == FAIL:        REVERT  # behavior broke; no debate
+elif any_declared_target_missed_without_justification: REVERT or REDESIGN
+elif parallel_implementations > 1 after cutover window: NOT DONE  # Law 5
+else:                                       PROCEED to cutover
+```
+
+Then run the **second-pass simplification**: with parity proven, delete whatever the new code turned out not to need (unused generality, speculative options, over-split modules). Rewrites routinely overbuild on first pass; the second pass is where net-negative (Law 4) is actually earned. Re-run parity after the second pass.
+
+### Phase 6 — Cutover & Deletion (Laws 5, 8)
+Flip all callers to the new path, delete the old implementation and its Kill List entries, grep for dead references (`rg` for deleted symbols/paths), update docs and changelog, and run the full verification pipeline (build + focused tests + adjacent regression, per `instruction-fidelity`). The rewrite is reported complete only with the Phase 5 table plus a clean-tree/dead-reference check as evidence.
+
+---
+
+## 4. MODES OF OPERATION
+
+| Mode | When | Deliverable |
+|:---|:---|:---|
+| **Full rewrite** | Subsystem/system replacement (default for this skill) | Phases 1–6 executed end to end |
+| **Component rewrite** | One module/file/function cluster is the structural problem | Phases 1–6 scoped to that component; wider system untouched |
+| **Rewrite audit** | User wants judgment before commitment ("should we rewrite X?") | Gate verdict (§2) + baseline table + proposed design/Kill List/targets. No code changes |
+| **Rewrite rejected** | Gate says NO | Surgical fix instead, with the gate reasoning stated in the report |
+
+Scope discipline: start at the smallest mode that addresses the diagnosed root cause; escalate only when evidence (§2) shows the root cause is wider. "Bigger" is forced by proof, not by ambition.
+
+---
+
+## 5. REQUIRED ARTIFACTS (every full/component rewrite)
+
+1. **Baseline table** (Phase 1) — captured before edits.
+2. **Kill List** — concrete deletions, e.g.:
+   ```text
+   KILL: src/old/engine.ts        (replaced by core/engine.ts)
+   KILL: --legacy-mode flag       (no callers after cutover)
+   KILL: utils/formatDateX2       (two impls → one, in core/time.ts)
+   KEEP: parseConfig()            (public contract, callers in 4 modules)
+   ```
+3. **Quantified targets** (Phase 3) — written before building.
+4. **Before/after proof table** (Phase 5) — the ship/revert decision record.
+5. **Rollback path** — branch/worktree + backup bundle reference, named before Phase 4.
+
+---
+
+## 6. ANTI-RATIONALIZATION TABLE (Excuses Banned by This Skill)
+
+| Excuse | Reality | Required move |
+|:---|:---|:---|
+| "Smallest diff is safest" | Safe locally, expensive forever when structure is the defect | Run §2 gate; if YES, replace properly |
+| "Keep both implementations just in case" | Two systems to maintain, trust neither | Bounded migration + cutover date (Law 5) |
+| "We'll delete the old one later" | Later never comes; sediment compounds | Deletion in the same task (Law 8) |
+| "It looks cleaner" | Unfalsifiable; cannot pass Law 7 | Baseline + targets + proof table |
+| "Rewrite the whole app while we're here" | Unbounded scope, unreviewable risk | Smallest mode matching root cause (§4) |
+| "Port the old files over, then improve" | Recreated the problem with fresh paint | First-principles design (Law 3), Keepers list |
+| "Tests pass, so it's better" | Parity ≠ improvement | Both parity AND target wins (Phase 5) |
+| "Rollback is failure, push through" | Shipping unproven churn is the real failure | Revert with evidence = skill working (Law 7) |
+
+---
+
+## 7. COMPLETION CHECKLIST
+
+- [ ] §2 gate verdict stated (YES/NO/BLOCKED) with the structural reason
+- [ ] Baseline captured before first edit (Law 2)
+- [ ] Characterization tests green on old code before replacement (Law 6)
+- [ ] Kill List + Keepers + quantified targets written before building
+- [ ] New implementation complete — zero stubs, zero `TODO` migration leftovers
+- [ ] Phase 5 table published: parity proven, targets met or justified
+- [ ] Second-pass simplification done; parity re-verified after it
+- [ ] Old implementation deleted; dead-reference grep clean (Laws 5, 8)
+- [ ] Callers, docs, changelog updated to the new reality
+- [ ] Report shows the proof table — or the rollback, honestly labeled
+
+---
+
+## 8. COMPOSITION WITH OTHER SKILLS
+
+- **`instruction-fidelity`** (always): outer turn loop — intent declaration, preflight `git status`, evidence-gated completion, Circuit Breaker. `r-rewrite` governs *how large* the change must be; fidelity governs *how it is executed and proven*. A §2 BLOCKED on dirty-tree contention defers to fidelity's worktree-isolation rules.
+- **`r-e2e`**: when the rewritten surface is a running web app, verify parity end-to-end (browser sweep + screenshots) in Phase 5/6 rather than trusting unit parity alone.
+- **`r-ui`**: when the rewrite target is an interface, the new design follows `r-ui` laws — a rewrite is the one moment to fix visual debt structurally instead of restyling the old layout.
+- **`pragmatic-minimalism`**: supplies the deletion instinct for the second-pass simplification; `r-rewrite` supplies the mandate to apply it at replacement scale.
+- **`non-linear-debugging`**: when diagnosis is unclear, debug first — `r-rewrite` assumes the root cause is already proven structural (§2), not a hunch.
+
+**Repo safety invariants still bind absolutely:** backup before workspace-rewriting operations, temp-only recursive deletes, no junk parallel owners/services created as a rewrite shortcut, and explicit user authorization before destructive cutover on shared/production paths. Force is about change *shape*, never about bypassing safety gates.
