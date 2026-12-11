@@ -683,5 +683,25 @@ describe("Model Presets", () => {
     expect(activePreset.id).toBe("new-preset-on-disk");
     expect(activePreset.models.superagent.model).toBe("gpt-4o-new");
   });
+
+  it("should isolate active preset per agent when per-agent presets are enabled", async () => {
+    const { agentLocalStorage } = await import("../src/core/agentLocalStorage.js");
+    const { enablePerAgentPresets, setActivePreset } = await import("../src/core/config/jsonConfig.js");
+    enablePerAgentPresets();
+    const presetA: any = { id: "agent-a-iso", name: "Agent A", description: "", models: { superagent: { providerProfileId: "openai", model: "gpt-4o" } } };
+    const presetB: any = { id: "agent-b-iso", name: "Agent B", description: "", models: { superagent: { providerProfileId: "openai", model: "gpt-4o-mini" } } };
+    const agentA: any = {};
+    const agentB: any = {};
+    agentLocalStorage.run(agentA, () => setActivePreset("single", presetA));
+    agentLocalStorage.run(agentB, () => setActivePreset("single", presetB));
+    const idA = agentLocalStorage.run(agentA, () => getActivePresetId("single"));
+    const idB = agentLocalStorage.run(agentB, () => getActivePresetId("single"));
+    expect(idA).toBe("agent-a-iso");
+    expect(idB).toBe("agent-b-iso");
+    expect(idA).not.toBe(idB);
+    const outsideId = getActivePresetId("single");
+    expect(outsideId).not.toBe("agent-a-iso");
+    expect(outsideId).not.toBe("agent-b-iso");
+  });
 });
 

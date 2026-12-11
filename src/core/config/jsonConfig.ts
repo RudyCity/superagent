@@ -2,6 +2,57 @@ import fs from "fs";
 import path from "path";
 import { threadId } from "worker_threads";
 import { getModelConfigPath, ensureGlobalConfigDir, getRootConfigDir, ensureProtocol } from "./paths.js";
+import { agentLocalStorage } from "../agentLocalStorage.js";
+
+// Per-agent preset overrides (server/T-Line isolation). When enabled, the
+// active preset is scoped to the Agent in agentLocalStorage instead of the
+// process-global session preset or disk, so concurrent windows/sessions in
+// one server process never lock each other to the same preset.
+const perAgentPresets = new WeakMap<object, Record<string, any>>();
+let perAgentPresetsEnabled = false;
+
+export function enablePerAgentPresets(): void {
+  perAgentPresetsEnabled = true;
+}
+
+export function setPerAgentPreset(agent: object, mode: string, preset: any): void {
+  const bucket = presetBucket(mode as "single");
+  let record = perAgentPresets.get(agent);
+  if (!record) {
+    record = {};
+    perAgentPresets.set(agent, record);
+  }
+  record[bucket] = JSON.parse(JSON.stringify(preset));
+  sessionPresetRevision++;
+}
+
+export function clearPerAgentPreset(agent: object, mode?: string): void {
+  if (mode) {
+    const record = perAgentPresets.get(agent);
+    if (record) delete record[presetBucket(mode as "single")];
+  } else {
+    perAgentPresets.delete(agent);
+  }
+  sessionPresetRevision++;
+}
+
+function currentAgent(): object | undefined {
+  if (!perAgentPresetsEnabled) return undefined;
+  return agentLocalStorage.getStore() as object | undefined;
+}
+
+function currentAgentPreset(mode: string): any | undefined {
+  const agent = currentAgent();
+  if (!agent) return undefined;
+  return perAgentPresets.get(agent)?.[presetBucket(mode as "single")];
+}
+
+/** True when running inside a per-agent (server/T-Line) preset context.
+ *  Callers that would otherwise persist to disk must stay session-only so
+ *  one window's preset/provider switch never leaks to other windows. */
+export function hasCurrentAgentContext(): boolean {
+  return !!currentAgent();
+}
 import { encryptSecret, decryptSecret, isEncrypted } from "./secretStore.js";
 import { validateModelConfig } from "./configSchema.js";
 import { normalizeSelfDevConfig } from "./selfdevConfig.js";
@@ -892,6 +943,10 @@ export function savePreset<T>(legacyMode: "single" = "single", preset: JSONModel
     delete sessionActivePreset[mode];
     sessionPresetRevision++;
   }
+  const agent = currentAgent();
+  if (agent && perAgentPresets.get(agent)?.[mode]?.id === preset.id) {
+    clearPerAgentPreset(agent, mode);
+  }
 }
 
 export function deletePreset(legacyMode: "single" = "single", id: string): void {
@@ -904,10 +959,18 @@ export function deletePreset(legacyMode: "single" = "single", id: string): void 
     delete sessionActivePreset[mode];
     sessionPresetRevision++;
   }
+  const agent = currentAgent();
+  if (agent && perAgentPresets.get(agent)?.[mode]?.id === id) {
+    clearPerAgentPreset(agent, mode);
+  }
 }
 
 export function getActivePresetId(legacyMode: "single" = "single"): string {
   const mode = presetBucket(legacyMode);
+  const agentPreset = currentAgentPreset(mode);
+  if (agentPreset) {
+    return agentPreset.id;
+  }
   if (sessionActivePreset[mode]) {
     return sessionActivePreset[mode].id;
   }
@@ -917,6 +980,19 @@ export function getActivePresetId(legacyMode: "single" = "single"): string {
 
 export function setActivePresetId(legacyMode: "single" = "single", id: string): void {
   const mode = presetBucket(legacyMode);
+  const agent = currentAgent();
+  if (agent) {
+    const config = loadModelConfig();
+    const preset = (config.presets?.[mode] as any[] | undefined)?.find(
+      (p) => p.id === id || p.name?.toLowerCase() === id.toLowerCase()
+    );
+    if (preset) {
+      setPerAgentPreset(agent, mode, preset);
+    } else {
+      clearPerAgentPreset(agent, mode);
+    }
+    return;
+  }
   mutateModelConfig((config) => {
     config.activePresetId[mode] = id;
   });
@@ -925,16 +1001,31 @@ export function setActivePresetId(legacyMode: "single" = "single", id: string): 
 }
 
 export function setActivePreset<T>(mode: "single" = "single", preset: JSONModelPreset<T>): void {
+  const agent = currentAgent();
+  if (agent) {
+    setPerAgentPreset(agent, mode, preset);
+    return;
+  }
   sessionActivePreset[mode] = JSON.parse(JSON.stringify(preset));
   sessionPresetRevision++;
 }
 
 export function saveSessionPreset<T>(mode: "single" = "single", preset: JSONModelPreset<T>): void {
+  const agent = currentAgent();
+  if (agent) {
+    setPerAgentPreset(agent, mode, preset);
+    return;
+  }
   sessionActivePreset[mode] = JSON.parse(JSON.stringify(preset));
   sessionPresetRevision++;
 }
 
 export function clearSessionActivePreset(mode?: "single"): void {
+  const agent = currentAgent();
+  if (agent) {
+    clearPerAgentPreset(agent, mode);
+    return;
+  }
   if (mode) {
     delete sessionActivePreset[mode];
   } else {
@@ -945,6 +1036,10 @@ export function clearSessionActivePreset(mode?: "single"): void {
 
 export function getActivePreset<T>(legacyMode: "single" = "single"): JSONModelPreset<T> {
   const mode = presetBucket(legacyMode);
+  const agentPreset = currentAgentPreset(mode);
+  if (agentPreset) {
+    return JSON.parse(JSON.stringify(agentPreset)) as any;
+  }
   if (sessionActivePreset[mode]) {
     return sessionActivePreset[mode] as any;
   }

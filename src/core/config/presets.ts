@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { getRootConfigDir, ensureGlobalConfigDir } from "./paths.js";
 import { switchActiveProvider } from "./providers.js";
-import { loadModelConfig, getActivePreset, savePreset, deletePreset, setActivePresetId, setActivePreset } from "./jsonConfig.js";
+import { loadModelConfig, getActivePreset, savePreset, deletePreset, setActivePresetId, setActivePreset, hasCurrentAgentContext } from "./jsonConfig.js";
 import type { ProviderProfile } from "./jsonConfig.js";
 
 /**
@@ -406,7 +406,7 @@ export function applyModelPreset(name: string, mode?: PresetMode, persist: boole
       (p: any) => p.id?.toLowerCase() === targetName || p.name?.toLowerCase() === targetName
     );
     if (configPreset) {
-      if (persist) {
+      if (persist && !hasCurrentAgentContext()) {
         savePreset(targetMode, configPreset);
         setActivePresetId(targetMode, targetName);
       } else {
@@ -419,7 +419,7 @@ export function applyModelPreset(name: string, mode?: PresetMode, persist: boole
 
   // Wrap into proper JSONModelPreset structure and apply to model-config.json
   const jsonPreset = convertModelPresetToJSON(preset, targetMode);
-  const shouldPersist = persist ?? false;
+  const shouldPersist = (persist ?? false) && !hasCurrentAgentContext();
   if (shouldPersist) {
     savePreset(targetMode, jsonPreset);
     setActivePresetId(targetMode, targetName);

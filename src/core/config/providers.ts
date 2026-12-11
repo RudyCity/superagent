@@ -1,4 +1,4 @@
-import { getProviders, loadModelConfig, getActivePreset, setActivePreset, mutateModelConfig, TierModelConfig, getSettings } from "./jsonConfig.js";
+import { getProviders, loadModelConfig, getActivePreset, setActivePreset, mutateModelConfig, hasCurrentAgentContext, TierModelConfig, getSettings } from "./jsonConfig.js";
 import { PROVIDER_TEMPLATE_LABELS } from "../loginWizardLogic.js";
 
 export interface ConfiguredProvider {
@@ -85,7 +85,7 @@ export function switchActiveProvider(name: string, options?: { persist?: boolean
 
   const tierUpdate = { providerProfileId: provider.id };
 
-  if (options?.persist === false) {
+  if (options?.persist === false || hasCurrentAgentContext()) {
     const preset = getActivePreset<any>("single");
     if (preset?.models) {
       if (preset.models.superagent) {
@@ -369,7 +369,7 @@ export function setTierModel(
   if (parsedProviderId) update.providerProfileId = parsedProviderId;
   if (supportsVision !== undefined) update.supportsVision = supportsVision;
 
-  if (options?.persist !== false) {
+  if (options?.persist !== false && !hasCurrentAgentContext()) {
     mutateModelConfig((config) => {
       const activeId = config.activePresetId?.single;
       const presetsList = config.presets?.single as any[] | undefined;
@@ -428,7 +428,7 @@ export function setAllTierModels(
   if (parsedProviderId) update.providerProfileId = parsedProviderId;
   if (supportsVision !== undefined) update.supportsVision = supportsVision;
 
-  if (options?.persist !== false) {
+  if (options?.persist !== false && !hasCurrentAgentContext()) {
     mutateModelConfig((config) => {
       const activeId = config.activePresetId?.single;
       const presetsList = config.presets?.single as any[] | undefined;

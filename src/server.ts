@@ -4,8 +4,9 @@ import { URL } from "url";
 import fs from "fs";
 import path from "path";
 import { Agent } from "./core/agent.js";
+import { agentLocalStorage } from "./core/agentLocalStorage.js";
 import type { AgentEvent } from "./core/agent.js";
-import { getConfig, getSettings, getConfiguredProviders, addTrustedDirectory, ensureDirectoryTrusted, getPresets, getActivePresetId, setActivePresetId, updateSettings, listHistorySessions, getTrustedDirectories, closeHistoryDb, generateSessionId, purgeEmptySessions, getPackageRootDir, getInstalledSkills, getSuperAgentVersion, getRootConfigDir } from "./core/config.js";
+import { getConfig, getSettings, getConfiguredProviders, addTrustedDirectory, ensureDirectoryTrusted, getPresets, getActivePresetId, setActivePresetId, updateSettings, listHistorySessions, getTrustedDirectories, closeHistoryDb, generateSessionId, purgeEmptySessions, getPackageRootDir, getInstalledSkills, getSuperAgentVersion, getRootConfigDir, enablePerAgentPresets } from "./core/config.js";
 import { subagentInstances, backgroundTasks, scheduledJobs, subscribeToActiveOutput, subscribeToSubagents, registerQuestionHandler, registerPlanHandler, type PlanApprovalDecision } from "./core/tools/state.js";
 import { evaluateCoreDrain } from "./core/runtime/coreDrainInspection.js";
 import { isPortInUse } from "./core/runtime/portProbe.js";
@@ -941,6 +942,7 @@ export async function runServer(port: number, silent = false, defaultClientMode:
     process.on("SIGINT", () => { serverExitReason = "SIGINT"; cleanup(); process.exit(0); });
     process.on("SIGTERM", () => { serverExitReason = "SIGTERM"; cleanup(); process.exit(0); });
   }
+  enablePerAgentPresets();
   const server = http.createServer(async (req, res) => {
     // A malformed request (e.g. an invalid Host header) must never reject this
     // async listener: the process-level unhandledRejection handler exits the Core.
@@ -1086,7 +1088,7 @@ export async function runServer(port: number, silent = false, defaultClientMode:
             }
           }
 
-          const handled = await handleServerRoute(req, res, pathname, parsedUrl, {
+          const routeDeps = {
             activeSessions,
             lastActiveWorkspace,
             setLastActiveWorkspace: (ws: string) => { lastActiveWorkspace = ws; },
@@ -1123,7 +1125,27 @@ export async function runServer(port: number, silent = false, defaultClientMode:
             readBody,
             executeBrowserControlOnClient,
             killVisionServerProcess
-          });
+          };
+          // Per-session preset isolation (T-Line): when the client sends an
+          // explicit sessionId, run the route inside that session's Agent
+          // context so preset reads/writes resolve to that window's preset
+          // instead of disk/process-global state. No sessionId = legacy
+          // global handling (backward compatible).
+          const explicitSessionId = parsedUrl.searchParams.get("sessionId") || (req.headers["x-session-id"] as string) || "";
+          let handled = false;
+          if (explicitSessionId) {
+            try {
+              const presetSession = resolveSession(req, explicitSessionId);
+              const presetAgent = presetSession?.agent;
+              handled = presetAgent && agentLocalStorage.getStore() !== presetAgent
+                ? await agentLocalStorage.run(presetAgent, () => handleServerRoute(req, res, pathname, parsedUrl, routeDeps))
+                : await handleServerRoute(req, res, pathname, parsedUrl, routeDeps);
+            } catch {
+              handled = await handleServerRoute(req, res, pathname, parsedUrl, routeDeps);
+            }
+          } else {
+            handled = await handleServerRoute(req, res, pathname, parsedUrl, routeDeps);
+          }
 
           if (!handled) {
             sendJSON(res, 404, { error: "Not Found" });
