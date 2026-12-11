@@ -22,6 +22,14 @@ import { applyCachedPromptUsage } from "./usageNormalizer.js";
 import { getContextWindowLimit, updateCachedModelLimit, loadModelsCacheWithMigration } from "./contextWindowLimit.js";
 export { getContextWindowLimit, updateCachedModelLimit, loadModelsCacheWithMigration };
 
+export function getCachedModelIds(): string[] {
+  try {
+    return Object.keys(loadModelsCacheWithMigration());
+  } catch {
+    return [];
+  }
+}
+
 
 /**
  * Shared provider transport. A socket drop that happens before the response
