@@ -1,3 +1,9 @@
+## [1.29.36] - 2026-12-11
+### Antigravity footer now shows prompt-cache hit rate (cachedContentTokenCount capture)
+- **Bug (live)**: the footer never showed `Cache hit %` for Antigravity even on implicit-cache hits. `@ai-sdk/google` 1.2.22 keeps only prompt/completion/total counts in its `usageMetadata` schema and puts only grounding/safety into `providerMetadata`, so the agent loop's provider-metadata reader always received `undefined`, `cacheReported` stayed false, and the footer hid the indicator by design. Live probe (identical repeat request, 4,918 prompt tokens): the v1internal backend does report `cachedContentTokenCount: 2869` — the SDK layer was discarding it.
+- **Fix (`antigravityThinking.ts`)**: the response capture layer now reads `usageMetadata.cachedContentTokenCount` from the envelope-unwrapped response and records it into prompt-cache telemetry — directly for non-streaming, and for streaming the latest per-chunk value once at flush (chunks may repeat cumulative usage). Absent field = not reported; explicit `0` = total miss, preserving the existing telemetry semantics.
+- **Tests**: `antigravityAuth` 33/33 with 3 new cases (non-stream record 2869, omitted-field untouched, streaming recorded-once-final 42). Prompt-cache suites pass. The 2 `status-bar-footer` RUNNING-glyph failures reproduce identically on unmodified HEAD (pre-existing, from the 1.29.27 spinner change). Live E2E through `createAntigravityFetch`: telemetry snapshot 2869 → 5738, exactly the sum of backend reports. `bun run build` exit 0.
+
 ## [1.29.35] - 2026-12-11
 ### History rewrite Phase D-4: one RecallService over canonical memoryLifecycle governance
 - **New `src/core/recallService.ts`**: `applyGovernance` (canonical scope/conflict/freshness filter), `fetchAtomic` (raw fetch half), and `recallAtomic` (fetch+govern) — the single recall governance path for bootstrap, compaction, HTTP, CLI, and tools.

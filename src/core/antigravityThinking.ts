@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getRootConfigDir } from "./config/paths.js";
+import { recordPromptCacheUsage } from "./telemetry/promptCacheTelemetry.js";
 
 // ---------------------------------------------------------------------------
 // Thinking-signature recovery (Claude models via v1internal)
@@ -719,13 +720,32 @@ function unwrapV1InternalEnvelope(json: any): any {
   return json;
 }
 
-function rewriteSseLine(line: string, sessionKey: string): string {
+/**
+ * The backend reports implicit-cache hits as
+ * `usageMetadata.cachedContentTokenCount`, but @ai-sdk/google's response
+ * schema keeps only prompt/completion/total counts, so the footer cache
+ * ratio can only be fed from this capture layer. An absent field stays
+ * undefined (not reported), distinct from an explicit 0 (total miss).
+ */
+function readAntigravityCachedPromptTokens(json: any): number | undefined {
+  const root = unwrapV1InternalEnvelope(json);
+  const value = root?.usageMetadata?.cachedContentTokenCount;
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : undefined;
+}
+
+function rewriteSseLine(
+  line: string,
+  sessionKey: string,
+  onCachedPromptTokens?: (tokens: number) => void,
+): string {
   if (!line.startsWith("data:")) return line;
   const data = line.slice(5).trim();
   if (!data || data === "[DONE]") return line;
   try {
     const parsed = JSON.parse(data);
     collectThinkingSignaturesFromJson(parsed, sessionKey);
+    const cachedPromptTokens = readAntigravityCachedPromptTokens(parsed);
+    if (cachedPromptTokens !== undefined) onCachedPromptTokens?.(cachedPromptTokens);
     const unwrapped = unwrapV1InternalEnvelope(parsed);
     if (unwrapped === parsed) return line;
     return `data: ${JSON.stringify(unwrapped)}${line.endsWith("\n") ? "\n" : ""}`;
@@ -745,6 +765,12 @@ export async function captureAntigravitySignatures(
       const decoder = new TextDecoder();
       const encoder = new TextEncoder();
       let buffer = "";
+      // Keep only the latest usage report per stream and record it once at
+      // flush: chunks may repeat cumulative usageMetadata.
+      let pendingCachedPromptTokens: number | undefined;
+      const onCachedPromptTokens = (tokens: number) => {
+        pendingCachedPromptTokens = tokens;
+      };
       const tap = new TransformStream<Uint8Array, Uint8Array>({
         transform(chunk, controller) {
           buffer += decoder.decode(chunk, { stream: true });
@@ -752,14 +778,15 @@ export async function captureAntigravitySignatures(
           while ((idx = buffer.indexOf("\n")) >= 0) {
             const line = buffer.slice(0, idx + 1);
             buffer = buffer.slice(idx + 1);
-            controller.enqueue(encoder.encode(rewriteSseLine(line, sessionKey)));
+            controller.enqueue(encoder.encode(rewriteSseLine(line, sessionKey, onCachedPromptTokens)));
           }
         },
         flush(controller) {
           if (buffer) {
-            controller.enqueue(encoder.encode(rewriteSseLine(buffer, sessionKey)));
+            controller.enqueue(encoder.encode(rewriteSseLine(buffer, sessionKey, onCachedPromptTokens)));
             buffer = "";
           }
+          if (pendingCachedPromptTokens !== undefined) recordPromptCacheUsage(pendingCachedPromptTokens);
         },
       });
       return new Response(response.body.pipeThrough(tap), {
@@ -775,6 +802,8 @@ export async function captureAntigravitySignatures(
         const text = await response.clone().text();
         const parsed = JSON.parse(text);
         collectThinkingSignaturesFromJson(parsed, sessionKey);
+        const cachedPromptTokens = readAntigravityCachedPromptTokens(parsed);
+        if (cachedPromptTokens !== undefined) recordPromptCacheUsage(cachedPromptTokens);
         const unwrapped = unwrapV1InternalEnvelope(parsed);
         if (unwrapped !== parsed) {
           return new Response(JSON.stringify(unwrapped), {

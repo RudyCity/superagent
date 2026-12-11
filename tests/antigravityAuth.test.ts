@@ -36,6 +36,10 @@ import {
   saveAntigravitySession,
   setLastAntigravityThinking,
 } from "../src/core/antigravityAuth.js";
+import {
+  getPromptCacheSnapshot,
+  resetPromptCacheTelemetry,
+} from "../src/core/telemetry/promptCacheTelemetry.js";
 
 afterAll(() => {
   clearAntigravitySession();
@@ -538,6 +542,65 @@ describe("Antigravity response signature capture", () => {
     const convKey = resolveAntigravityConversationKey(sdkBody);
     const sessionKey = antigravitySignatureSessionKey("claude-sonnet-4-6-thinking", "proj-1", convKey);
     expect(getCachedAntigravitySignature(sessionKey, "json plan")).toBe(SIG);
+  });
+
+  it("records cachedContentTokenCount from non-streaming enveloped usage into prompt-cache telemetry", async () => {
+    saveFreshSession();
+    resetPromptCacheTelemetry();
+    const inner = (async () => new Response(
+      JSON.stringify({
+        response: {
+          candidates: [{ content: { parts: [{ text: "answer" }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 4918, candidatesTokenCount: 3, totalTokenCount: 4937, cachedContentTokenCount: 2869 },
+          modelVersion: "gemini-4-hydrogen-medium",
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as any;
+    const res = await createAntigravityFetch(inner)(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-medium:generateContent",
+      { method: "POST", headers: {}, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }) },
+    );
+    await res.json();
+    expect(getPromptCacheSnapshot()).toEqual({ cachedPromptTokens: 2869, cacheReported: true });
+  });
+
+  it("leaves prompt-cache telemetry untouched when the backend omits cachedContentTokenCount", async () => {
+    saveFreshSession();
+    resetPromptCacheTelemetry();
+    const inner = (async () => new Response(
+      JSON.stringify({
+        response: {
+          candidates: [{ content: { parts: [{ text: "answer" }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 4918, candidatesTokenCount: 3, totalTokenCount: 4937 },
+          modelVersion: "gemini-4-hydrogen-medium",
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as any;
+    const res = await createAntigravityFetch(inner)(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-medium:generateContent",
+      { method: "POST", headers: {}, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }) },
+    );
+    await res.json();
+    expect(getPromptCacheSnapshot()).toEqual({ cachedPromptTokens: 0, cacheReported: false });
+  });
+
+  it("records streaming cached tokens once, using the final chunk value", async () => {
+    saveFreshSession();
+    resetPromptCacheTelemetry();
+    const sse = [
+      `data: ${JSON.stringify({ response: { candidates: [{ content: { parts: [{ text: "OK" }] } }], usageMetadata: { promptTokenCount: 100, cachedContentTokenCount: 10 } } })}`,
+      `data: ${JSON.stringify({ response: { candidates: [{ content: { parts: [] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 100, cachedContentTokenCount: 42 } } })}`,
+      "",
+    ].join("\n");
+    const inner = (async () => new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })) as any;
+    const res = await createAntigravityFetch(inner)(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-medium:streamGenerateContent?alt=sse",
+      { method: "POST", headers: {}, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }) },
+    );
+    await res.text();
+    expect(getPromptCacheSnapshot()).toEqual({ cachedPromptTokens: 42, cacheReported: true });
   });
 });
 
