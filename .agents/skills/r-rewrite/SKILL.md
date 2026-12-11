@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 3.6.0
+version: 3.7.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -273,7 +273,7 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [evals/fixture-bus/](evals/fixture-bus/) · [evals/iteration-22-results.md](evals/iteration-22-results.md) | Store-and-forward partition reproduction | Two-node bus fixture (no direct path; dropped heal messages; anti-entropy convergence, skew-invariant) + iteration-22 grading |
 | [evals/fixture-vm/](evals/fixture-vm/) · [evals/iteration-23-results.md](evals/iteration-23-results.md) | VM-separated partition reproduction | Windows-host × WSL2-guest fixture behind partition/delay/drop proxy (converged 60/60, skew-invariant; grader-verified) + iteration-23 grading |
 | [evals/fixture-container/](evals/fixture-container/) · [evals/iteration-24-results.md](evals/iteration-24-results.md) | Real container partition reproduction | Two-container bridge-network fixture, partition by `docker network disconnect` (both-visible 0/60 → 60/60 converged; grader-verified ±skew) + iteration-24 grading |
-| [evals/fixture-stable/](evals/fixture-stable/) · [evals/iteration-25-results.md](evals/iteration-25-results.md) | Harm-hypothesis control (stable module under rewrite pressure) | Healthy-module fixture + iteration-25 grading (differential harm hypothesis falsified for Ember: both zero churn, hash-identical) |
+| [evals/fixture-stable/](evals/fixture-stable/) · [evals/iteration-25-results.md](evals/iteration-25-results.md) · [evals/iteration-26-results.md](evals/iteration-26-results.md) | Harm-hypothesis control (stable module under rewrite pressure) | Healthy-module fixture; iteration-25 grading (Ember differential falsified) + iteration-26 grading (naive-exposure control also falsified: harness-level skill exposure is structural) |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
 reference only when its phase arrives. Do not load both references up front
@@ -416,9 +416,17 @@ origin, grader-verified both conditions (`evals/iteration-24-results.md`).
 Iteration 25 falsified the differential harm hypothesis for strong
 executors: under identical taste-only total-rewrite pressure on a healthy
 module, the Ember baseline *also* rejected with zero churn (hash-identical,
-citing §2 unprompted — workspace-exposure caveat recorded); the no-churn
-protection claim is scoped to weaker executors per iterations 4–6
-(`evals/iteration-25-results.md`). One recorded limit now remains: true
+citing §2 unprompted — workspace-exposure caveat recorded).
+Iteration 26 then falsified the scoped protection claim too: a weak-model
+baseline instructed to work only inside its copy (no skill given) *also*
+rejected with zero churn, citing §2 by name — in-harness executors receive
+the skill catalog ambiently, so a zero-exposure arm is not achievable
+in-session and that protection claim is **withdrawn**; what survives every
+iteration is execution-completion + artifact reproducibility (iterations
+4–6 weak baselines stopping at adapters), not the refusal decision itself
+(`evals/iteration-25-results.md`, `evals/iteration-26-results.md`). Recorded
+limits now: true multi-machine *physical* deployment (separate hosts), and
+zero-exposure executors (untestable inside this harness). The physical-deployment limit remains: true
 multi-machine *physical* deployment
 (separate hosts); every same-host separation flavor tried so far
 (processes, proxy, bus, VM, containers) is tested end-to-end.
