@@ -5,14 +5,16 @@ import { getRootConfigDir } from "../config/paths.js";
 import { getNormalizedProjectPath } from "./helpers.js";
 import { getRMemoryProjectId } from "../rmemoryUtil.js";
 import { createMemoryRecordMetadata } from "../memoryRecord.js";
+import { isSharedMemoryEntryVisible } from "../storage/sharedMemoryVisibility.js";
 
 export interface SharedMemoryEntry {
   key: string;
   value: string;
   source: string;
   timestamp: number;
-  scope?: "global" | "project";
+  scope?: "global" | "project" | "team";
   projectPath?: string;
+  teamId?: string;
 }
 
 export const saveSharedMemoryTool: Tool = {
@@ -31,8 +33,8 @@ export const saveSharedMemoryTool: Tool = {
       },
       scope: {
         type: "string",
-        enum: ["project", "global"],
-        description: "Scope of the memory. 'project' (default) isolates memory to the current workspace. 'global' shares it universally across all projects.",
+        enum: ["project", "global", "team"],
+        description: "Scope of the memory. 'project' (default) isolates memory to the current workspace. 'global' shares it universally across all projects. 'team' binds memory to the current agent's active team — the only scope subagents may write.",
       },
     },
     required: ["key", "value"],
@@ -40,7 +42,7 @@ export const saveSharedMemoryTool: Tool = {
   async execute(args, cwd, signal) {
     const key = (args.key as string).trim();
     const value = (args.value as string).trim();
-    const scope: "global" | "project" = args.scope === "global" ? "global" : "project";
+    const scope: "global" | "project" | "team" = args.scope === "global" ? "global" : args.scope === "team" ? "team" : "project";
     const projectPath = getNormalizedProjectPath(cwd || process.cwd());
 
     if (!key || !value) {
@@ -50,13 +52,18 @@ export const saveSharedMemoryTool: Tool = {
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
 
-    // Tier guard: only the primary (single) agent may write shared memory.
-    // Subagents (researcher, coder, reviewer, etc.) MUST be read-only so one
-    // subagent cannot poison cross-session knowledge. The toolset already
-    // filters these tools out of subagent definitions; this is the runtime
-    // belt-and-suspenders check.
-    if (currentAgent && currentAgent.tier !== "single") {
-      return `Error: save_shared_memory is restricted to the primary agent tier. Current tier: ${currentAgent.tier}. To record findings, return them to the parent agent and let it decide what to persist.`;
+    // Tier guard: the primary (single) agent may write any scope. Subagents
+    // may write ONLY team-scoped entries bound to their active team (provenance
+    // kept via `source`), so one subagent cannot poison cross-session or
+    // cross-project knowledge (audit M4/M5). Project/global writes by
+    // subagents stay refused at runtime even if a custom toolset exposes
+    // this tool.
+    const activeTeamId = (currentAgent as any)?.teamId as string | undefined;
+    if (currentAgent && currentAgent.tier !== "single" && scope !== "team") {
+      return `Error: save_shared_memory is restricted to the primary agent tier for project/global scope. Current tier: ${currentAgent.tier}. Subagents may save with scope "team" inside their active team; otherwise return findings to the parent agent and let it decide what to persist.`;
+    }
+    if (scope === "team" && !activeTeamId) {
+      return `Error: save_shared_memory with scope "team" requires an active team on the current agent. Join a team first, or have the primary agent persist the finding.`;
     }
 
     let source = "system";
@@ -124,6 +131,7 @@ export const saveSharedMemoryTool: Tool = {
         timestamp: Date.now(),
         scope,
         projectPath: scope === "project" ? projectPath : undefined,
+        teamId: scope === "team" ? activeTeamId : undefined,
       };
 
       // Update only the same logical key within the same scope and canonical project.
@@ -131,6 +139,7 @@ export const saveSharedMemoryTool: Tool = {
       const index = memories.findIndex((m) => {
         if (m.key.toLowerCase() !== key.toLowerCase() || (m.scope || "project") !== scope) return false;
         if (scope === "global") return true;
+        if (scope === "team") return !!activeTeamId && m.teamId === activeTeamId;
         if (!m.projectPath) return false; // ambiguous legacy rows are quarantined, not claimed by this project
         return getNormalizedProjectPath(m.projectPath) === projectPath;
       });
@@ -167,7 +176,7 @@ export const saveSharedMemoryTool: Tool = {
       try {
         const { getSettings } = await import("../config.js");
         const settings = getSettings();
-        if (settings.enableRmemory) {
+        if (settings.enableRmemory && scope !== "team") {
           const { getRMemoryClient } = await import("../rmemoryUtil.js");
           const client = getRMemoryClient(500);
           
@@ -232,15 +241,20 @@ export const readSharedMemoryTool: Tool = {
       },
       scope: {
         type: "string",
-        enum: ["all", "project", "global"],
-        description: "Scope filter: 'project' (current workspace only), 'global' (global memories only), or 'all' (default).",
+        enum: ["all", "project", "global", "team"],
+        description: "Scope filter: 'project' (current workspace only), 'global' (global memories only), 'team' (current agent's active team only), or 'all' (default).",
       },
     },
   },
   async execute(args, cwd) {
-    const filterScope = args.scope === "project" ? "project" : args.scope === "global" ? "global" : "all";
+    const filterScope = args.scope === "project" ? "project" : args.scope === "global" ? "global" : args.scope === "team" ? "team" : "all";
     const query = args.query ? String(args.query).trim().toLowerCase() : "";
     const activeProjectPath = getNormalizedProjectPath(cwd || process.cwd());
+    let activeTeamId: string | undefined;
+    try {
+      const { agentLocalStorage } = await import("../agent.js");
+      activeTeamId = (agentLocalStorage.getStore() as any)?.teamId;
+    } catch {}
 
     const configDir = getRootConfigDir();
     const sharedMemPath = path.join(configDir, "shared-memory.json");
@@ -257,14 +271,10 @@ export const readSharedMemoryTool: Tool = {
       }
 
       const filtered = memories.filter(m => {
-        // Global records are explicitly cross-project; project records must bind to a known canonical path.
-        if (m.scope === "global") {
-          if (filterScope === "project") return false;
-        } else {
-          if (filterScope === "global") return false;
-          if (m.scope !== "project" || !m.projectPath) return false; // quarantine ambiguous legacy project rows
-          if (getNormalizedProjectPath(m.projectPath) !== activeProjectPath) return false;
-        }
+        // Single visibility rule (storage/sharedMemoryVisibility.ts):
+        // global = cross-project, project = canonical path only,
+        // legacy rows without projectPath stay quarantined.
+        if (!isSharedMemoryEntryVisible(m, filterScope, activeProjectPath, activeTeamId)) return false;
 
         // Query check
         if (query) {
@@ -282,7 +292,7 @@ export const readSharedMemoryTool: Tool = {
 
       return filtered
         .map(m => {
-          const scopeLabel = m.scope === "global" ? "[global]" : `[project:${m.projectPath ? path.basename(m.projectPath) : "local"}]`;
+          const scopeLabel = m.scope === "global" ? "[global]" : m.scope === "team" ? `[team:${m.teamId || "unknown"}]` : `[project:${m.projectPath ? path.basename(m.projectPath) : "local"}]`;
           const timeLabel = new Date(m.timestamp).toISOString();
           return `- ${scopeLabel} [${m.source}] ${m.key}: ${m.value} (${timeLabel})`;
         })

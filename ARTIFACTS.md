@@ -1,0 +1,115 @@
+# Rewrite Artifacts — History / Memory / R-Memory / Shared-to-Team-Subagent
+
+Handoff contract (r-rewrite playbook §8): later sessions continue from this file alone.
+Branch: `rewrite/history-memory-shared` (worktree `.worktrees/rewrite-history-memory`),
+based on `75af6e63`. Backup before starting: `~/git-backups/superagent-20261211-102254.bundle` (124.3 MB, verified).
+
+## Gate verdict (§2) + structural reason
+
+**YES — rewrite warranted; execution started in isolated worktree (Dial 3).**
+Structural evidence: 2,158-line god-file `historyDb.ts` (71 exports, 14 tables, 45 importers),
+4 parallel history-search implementations, 3 memory stores with shadow-syncs, 2 divergent
+recall pipelines, 4 scope vocabularies, dead HTTP-gateway veneer over a local index,
+FTS5 defects C-07a/C-07b (see Characterization). Dirty main tree at audit time (concurrent
+agent) → worktree isolation instead of touching main.
+
+## Baseline (Phase 1) — verbatim
+
+From `scripts/baseline.ps1` (PowerShell `-ExecutionPolicy Bypass`; `pwsh` absent on this host):
+
+| Target | Files | LOC | Largest |
+|:---|---:|---:|:---|
+| `src/core/storage` (before) | 5 | 3,985 | `historyDb.ts` 2,159; `sharedMemory.ts` 1,284 |
+| `src/core/context` | 18 | 4,062 | `ContextManager.ts` 741; `RMemoryStrategy.ts` 334 |
+| `src/core/team` | 10 | 2,288 | `teamStore.ts` 1,225 |
+| Memory core (18 files, subagent count) | 18 | ±5,882 | `rmemoryUtil.ts` ±1,938 |
+
+Test subset baseline (vitest, 5 focused files): 47/47 pass, 4.84s.
+T-Line verified read-only afterwards: backend is an HTTP proxy to Core :7888
+(`presetUtils.ts:5`, `superAgentRoutes.ts:204`); zero direct `history.db`/`teams.db`/
+`shared-memory.json`/`vectors.db` reads in `t-line/backend/src`. Coupling to preserve:
+`/api/history*` + `/api/memory*` shapes, `SUPERAGENT_CONFIG_DIR` layout, single-owner 7888 lifecycle.
+
+## Characterization (Phase 2) — findings
+
+`tests/historyRewriteCharacterization.test.ts` + `tests/sharedVisibilityCharacterization.test.ts`
+(11 tests). Against old code: 9/11 green (pins held), 2 red proving defects:
+
+- **C-07a**: session rename not searchable — root cause proven by probe: FTS row *was*
+  refreshed bySaveSessionToDb's upsert only when messages rewrite; and `searchMessagesInDb`
+  built FTS5 query `` `*token*` `` which is an "unknown special query" error → always fell
+  back to content-only LIKE. Fixed with valid `token*` prefix query + `sessions_display_name_au` trigger.
+- **C-07b**: no FTS backfill on reopen for rows written while triggers absent. Fixed with
+  count-guarded backfill in schema init.
+- Pins that held: round-trip shapes/tool fields/turnId/pinned JSON, LIKE fallback,
+  prune dry-run, delete cascade, export content-parse convention, shared-memory
+  quarantine (read tool + HTTP), workspace-state withheld from subagent tier by design,
+  `getRMemoryProjectId` = `p_<16hex>` win32-case-insensitive, team NULL-workspace legacy visibility.
+
+## Unknowns U1..Un — resolution status
+
+- U1 legacy row counts in real profile: **open** (needs read-only stats on user DB; not done to avoid touching live profile).
+- U2 real `r-memory` package e2e behavior: **open** (existing tests mock it; unchanged by this branch).
+- U3 FTS state of existing user DBs: mitigated — backfill now auto-heals on schema init.
+- U4 subagent memory-write contract: **decided + implemented** (below).
+- U5 T-Line consumers: **closed for backend** (HTTP-only, verified above); brain filesystem layout remains a preserve-don't-move coupling.
+- U6 external writers of `persona.md`/`scene_blocks`: open, treated read-only legacy (unchanged).
+
+## Design record (Phase 3)
+
+- **Strategy**: Strangler, Dial 3 (system). Seams = existing exports behind `historyDb.ts` barrel.
+- **U4 decision**: visibility matrix — `session`: owner RW; `team`: members RW (subagents write
+  team-scoped shared memory with provenance `source`); `project`: primary RW, subagent read;
+  `global`: primary RW, others read. Legacy unbound rows: quarantined everywhere (one rule,
+  following `memoryRoutes.test.ts` anti-leak precedent) — the ContextBuilder injector was the
+  one reader leaking them; fixed.
+- **Kill List executed**: god-file `historyDb.ts` split into `historyCore/historySchema/
+  historySessions/historyLegacy/historyCheckpoints/historyWorkspaces/historyPinnedKnowledge/
+  historyCaches/historyLockEvents` (barrel re-export, expiry = Phase D caller sweep);
+  `spawnRmemoryGateway` + `MemoryClient` gateway fields + gateway wording (target
+  `src/gateway/server.ts` does not exist); machine-absolute Senopati model path;
+  injector legacy leak; invalid FTS5 query wrap.
+- **Keep List**: `history.db` schema/files, HTTP envelopes, CLI commands, 16 `rmemory_*` names,
+  `teams.db` semantics (CAS/lease/dep gates), redact-before-embed, lazy r-memory init, package pin.
+- **Targets**: T1 LOC ≤×0.70 surface; T2 search impls →1; T3 memory stores →1 kind-store;
+  T4 exports ≤35; T5 parity 100% + wall ≤×1.1. Proof below — T1/T2/T3/T4 **partial** (see Proof).
+
+## Build record (Phase 4) — slices shipped on this branch
+
+1. **historyDb strangler split** (verbatim extraction script) + FTS query fix + rename trigger + backfill.
+2. **Unified shared-memory visibility**: `storage/sharedMemoryVisibility.ts` single rule used by
+   read tool, HTTP (`serverRoutes`), and ContextBuilder injector.
+3. **Dead gateway removal**: `spawnRmemoryGateway`, settings import, `MemoryClient` fields,
+   `localIndexUnavailable` rename; gateway config keys retained in stored settings (unconsumed).
+4. **Senopati path**: cwd/config/module-root candidates instead of `D:\backup\...` absolute.
+5. **Team-scoped subagent writes**: `scope:"team"` end-to-end (save guard, entry+teamId,
+   visibility, read tool, injector TEAM section, curator toolsets + `full` superset invariant
+   preserved by removing `save_shared_memory` from `SUBAGENT_FORBIDDEN_TOOL_NAMES`).
+
+## Proof (Phase 5)
+
+| Target | Baseline | After | Verdict |
+|:---|:---|:---|:---|
+| Characterization | 9/11 (2 red: C-07a/b) | **11/11** | parity + fixes ✓ |
+| Largest history file | 2,159 LOC | 685 (`historySessions.ts`) | god-file gone ✓ |
+| `src/core/storage` LOC | 3,985 (5 files) | 4,195 (15 files) | T1 ✗ (+210 = headers, backfill, trigger, visibility module) |
+| Search implementations | 4 | 4 (DB-level fixed; service unification pending) | T2 partial |
+| Memory stores | 3 silos | 3 physical, 1 visibility rule, team kind added | T3 partial |
+| Public exports (`historyDb`) | 71 | 71 via barrel (impls split per-concept) | T4 partial (barrel expiry Phase D) |
+| Broad regression (85 files: history/memory/team/subagent) | — | **662/669 pass**; 7 failures proven pre-existing on unmodified HEAD `75af6e63` (activeSubagentLabels ×4, brainHistoryLifecycle ×1, teamWiring ×2 — identical on HEAD worktree) | parity ✓ (zero regressions) |
+| Focused suites | 47/47 (4.84s) | characterization+history 50/50; slice2 65/65; slice3 rmemory 93/93; slice5 84/84; `bun run build` exit 0 every slice | ✓ |
+
+## Cutover (Phase 6) — remaining, dated by slice
+
+- **Phase D-1**: caller sweep off the `historyDb.ts` barrel → delete barrel (Law 5/8 completion).
+- **Phase D-2**: one `SearchService` (FTS + optional vector) replacing TF-IDF/RMemory/delegate search paths.
+- **Phase D-3**: `MemoryRepo` kind unification (shared JSON + pinned table as kinds; drop shadow-syncs).
+- **Phase D-4**: recall pipeline unification (`HistoryCompactor` prepopulate vs `RMemoryStrategy`).
+- Merge policy: branch merges to main only when main tree is clean of other agents' work;
+  no hot-switch of Core/T-Line owners; roll back by discarding branch (DB schema changes are additive:
+  one trigger + backfill only, backward compatible).
+
+## Status
+
+**SHIP (slices 1–5 on branch)** — overall rewrite **PARTIAL**: structural core done and proven;
+Phase D items above remain with named expiry. Next session starts at Phase D-1 from this file.

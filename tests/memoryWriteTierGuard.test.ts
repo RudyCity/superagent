@@ -20,10 +20,13 @@ const READ_ONLY_RMEMORY = new Set([
   "rmemory_read_cos",
   "read_shared_memory",
 ]);
+// save_shared_memory is deliberately NOT in this set anymore: subagent
+// toolsets may expose it because the runtime guard restricts subagent
+// writes to team-scoped entries bound to the active team (project/global
+// writes remain refused — pinned by the runtime test below).
 const WRITE_RMEMORY = new Set([
   "rmemory_save",
   "rmemory_conversation_add",
-  "save_shared_memory",
 ]);
 
 describe("subagent toolsets — M4+M5 read-only memory", () => {

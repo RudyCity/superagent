@@ -92,6 +92,7 @@ import { listTlineApprovals } from "./core/channels/tlineApprovalRegistry.js";
 import { buildTlineCapabilityManifest } from "./core/channels/tlineCapabilities.js";
 import { describeConversationCapabilities } from "./core/surfaces/index.js";
 import { getNormalizedProjectPath } from "./core/tools/helpers.js";
+import { isSharedMemoryEntryVisible } from "./core/storage/sharedMemoryVisibility.js";
 import { serverRuntimeLog } from "./core/utils/runtimeLog.js";
 
 /** Persist an atomic memory under a canonical project/global scope. Never trust a client-supplied project ID. */
@@ -117,10 +118,10 @@ async function saveScopedAtomicMemory(
   });
 }
 
-function isSharedMemoryVisible(entry: any, scope: "all" | "project" | "global", activeProjectPath: string): boolean {
-  if (entry?.scope === "global") return scope !== "project";
-  if (scope === "global" || entry?.scope !== "project" || typeof entry.projectPath !== "string" || !entry.projectPath) return false;
-  try { return getNormalizedProjectPath(entry.projectPath) === activeProjectPath; } catch { return false; }
+function isSharedMemoryVisible(entry: any, scope: "all" | "project" | "global" | "team", activeProjectPath: string): boolean {
+  // Single visibility rule shared with the read tool and prompt injector
+  // (see core/storage/sharedMemoryVisibility.ts).
+  return isSharedMemoryEntryVisible(entry, scope, activeProjectPath);
 }
 
 function isAtomicMemoryVisible(item: any, scope: "all" | "project" | "global", projectId: string): boolean {

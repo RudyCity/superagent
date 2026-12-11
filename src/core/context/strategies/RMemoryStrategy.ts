@@ -26,7 +26,7 @@ export class RMemoryStrategy implements CompactionStrategy {
   name = "rmemory";
   private lastCapturedTimestamp = 0;
   private lastConnectAttempt = 0;
-  private gatewayOffline = false;
+  private localIndexUnavailable = false;
   private recallCache: { key: string; ts: number; value: any } | null = null;
   private static RECALL_TTL = 60 * 1000;
   private config?: RMemoryConfig;
@@ -52,8 +52,8 @@ export class RMemoryStrategy implements CompactionStrategy {
   ): Promise<CompactionResult> {
     const now = Date.now();
 
-    // Silent fallback if gateway is known to be offline (cooldown for 5 minutes)
-    if (this.gatewayOffline && now - this.lastConnectAttempt < 5 * 60 * 1000) {
+    // Silent fallback if the local memory index is known unavailable (cooldown for 5 minutes)
+    if (this.localIndexUnavailable && now - this.lastConnectAttempt < 5 * 60 * 1000) {
       const fallback = new SummarizationStrategy({
         model: this.config?.model ?? (options as any).model,
         abortSignal: this.config?.abortSignal ?? options.abortSignal,
@@ -101,7 +101,7 @@ export class RMemoryStrategy implements CompactionStrategy {
       const query = lastUserMsg ? contentToString(lastUserMsg.content) : "latest coding context";
 
       // Parallel requests for L1 memories, L3 persona, and L2 scenarios
-      // Memoize for 60s to avoid repeated gateway calls per compaction cycle.
+      // Memoize for 60s to avoid repeated local-index calls per compaction cycle.
       const recallKey = `${projectId}::${sessionKey}::${query}`;
       const nowTs = Date.now();
       let searchResult: PromiseSettledResult<any>;
@@ -154,7 +154,7 @@ export class RMemoryStrategy implements CompactionStrategy {
       const sceneEntries = scenarios.status === "fulfilled" && scenarios.value ? (scenarios.value.entries ?? []) : [];
 
       // Reset offline status on success
-      this.gatewayOffline = false;
+      this.localIndexUnavailable = false;
 
       // 3. Format the recalled memories
       const formattedMemories: string[] = [];
@@ -305,9 +305,9 @@ Do NOT automatically resume or reference these past sessions, previous code modi
       };
     } catch (error) {
       this.lastConnectAttempt = Date.now();
-      if (!this.gatewayOffline) {
-        console.warn("RMemoryStrategy gateway connection failed, falling back to SummarizationStrategy. Offline cooldown active for 5m. Error:", (error as Error).message);
-        this.gatewayOffline = true;
+      if (!this.localIndexUnavailable) {
+        console.warn("RMemoryStrategy local memory index unavailable, falling back to SummarizationStrategy. Cooldown active for 5m. Error:", (error as Error).message);
+        this.localIndexUnavailable = true;
       }
       
       // Fallback to SummarizationStrategy with AI model when available (smart compact)
