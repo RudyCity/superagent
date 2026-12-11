@@ -60,6 +60,7 @@ $rows = foreach ($f in $files) {
     }
     [PSCustomObject]@{
         Path  = $f.FullName.Substring($root.Length).TrimStart("\", "/")
+        Name  = $f.Name
         Lines = $lines
         Test  = ($f.Name -match $testPattern) -or ($f.FullName -match $testPattern)
     }
@@ -80,4 +81,24 @@ Write-Output "| Largest files | LOC |"
 Write-Output "|:---|---:|"
 $rows | Sort-Object Lines -Descending | Select-Object -First $Top | ForEach-Object {
     Write-Output "| $($_.Path) | $($_.Lines) |"
+}
+
+# Duplicate basenames across directories are the classic parallel-implementation
+# smell (Law 5): same concept, multiple homes. Report groups with >1 file.
+$dups = $rows | Group-Object Name | Where-Object { $_.Count -gt 1 } | Sort-Object Count -Descending
+$dupFiles = 0
+foreach ($g in $dups) { $dupFiles += $g.Count }
+Write-Output ""
+Write-Output "| Duplicate-basename signal | Value |"
+Write-Output "|:---|---:|"
+Write-Output "| Files sharing a basename with another file | $dupFiles |"
+Write-Output "| Distinct duplicated basenames | $($dups.Count) |"
+if ($dups) {
+    Write-Output ""
+    Write-Output "| Duplicated basename | Copies | Total LOC |"
+    Write-Output "|:---|---:|---:|"
+    foreach ($g in $dups) {
+        $loc = ($g.Group | Measure-Object -Property Lines -Sum).Sum
+        Write-Output "| $($g.Name) | $($g.Count) | $loc |"
+    }
 }

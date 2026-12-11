@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 1.1.0
+version: 1.2.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -237,7 +237,9 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 |:---|:---|:---|
 | [references/rewrite-playbook.md](references/rewrite-playbook.md) | Phases 1, 3, 5, 6 | Copy-paste Baseline Sheet, Kill/Keep List, Targets Worksheet, Cutover & Rollback Plan, Proof Table; metric catalog per goal type; dead-reference sweep commands |
 | [references/strategy-matrix.md](references/strategy-matrix.md) | Phase 3, and any stall/failure | Migration strategy selection (Parallel Build / Strangler / Vacuum / Big-Bang), Blast-Radius Dial, Failure-Mode Playbook F1–F5 (parity unreachable, scope explosion, second-system effect, undead old code, losing proof table) |
-| [scripts/baseline.ps1](scripts/baseline.ps1) | Phase 1 and Phase 5 (re-run) | Deterministic baseline capture: file count, LOC, test-file count, largest files — Markdown out, ready to paste into the proof table |
+| [scripts/baseline.ps1](scripts/baseline.ps1) | Phase 1 and Phase 5 (re-run) | Deterministic baseline capture: file count, LOC, test-file count, largest files, duplicate-basename signal (parallel-implementation smell) — Markdown out, ready to paste into the proof table |
+| [references/worked-example.md](references/worked-example.md) | First use, or when the workflow feels abstract | Complete miniature run: three date formatters → one, with gate verdict, baseline, Kill List, targets, and proof table filled in |
+| [evals/evals.json](evals/evals.json) | Skill maintenance / regression-checking the skill itself | 3 trigger prompts with gradeable assertions (parallel-impl rewrite, unjustified-rewrite rejection, small-bugfix-stays-surgical); run with-skill vs baseline and compare |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
 reference only when its phase arrives. Do not load both references up front

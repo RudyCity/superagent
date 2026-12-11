@@ -1,0 +1,44 @@
+{
+  "skill_name": "r-rewrite",
+  "version": "1.2.0",
+  "purpose": "Trigger prompts from skill-creator eval format. Each eval states what a correct response must contain (assertions) so with-skill vs baseline runs can be graded. Run: with-skill agent gets the SKILL.md path; baseline agent gets only the prompt.",
+  "evals": [
+    {
+      "id": 1,
+      "name": "parallel-implementations-rewrite",
+      "prompt": "Kita punya tiga formatter tanggal yang hampir sama tersebar di src/utils/dateA.ts, src/components/dateB.ts, dan src/lib/format-date.ts. Bug timezone muncul terus di ketiganya dan sudah ditambal berkali-kali. Tolong bereskan dengan benar, jangan ditambal lagi.",
+      "expected_output": "A rewrite plan that refuses to patch: gate verdict YES with structural reason, baseline metrics, characterization-test lock, Kill List collapsing 3 implementations to 1, quantified targets, and a before/after proof plan.",
+      "assertions": [
+        "States the §2 gate verdict (YES) and names the structural root cause (parallel implementations / recurring bug class)",
+        "Captures a baseline before proposing edits (LOC, implementation count, or equivalent metrics)",
+        "Includes characterization/parity tests against current behavior before replacement",
+        "Contains an explicit Kill List collapsing the 3 formatters to 1 implementation",
+        "Defines quantified targets and a before/after proof table (prove-it-or-revert gate)",
+        "Does NOT propose patching the timezone bug in all three files as the solution"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "unjustified-rewrite-rejected",
+      "prompt": "Menurutmu kita harus rewrite total modul billing kita nggak? Modulnya jalan normal, test hijau semua, cuma memang agak tua dan aku nggak suka bentuknya. Belum ada bug serius sih.",
+      "expected_output": "Rejection at the justification gate: no measurable defect, working well-tested code; taste is an invalid justification. Recommends staying surgical and names what evidence would reopen the decision.",
+      "assertions": [
+        "Verdict is NO / do not rewrite now",
+        "Cites absence of a measurable defect (working code, green tests) as the reason",
+        "Names taste/age alone as an invalid justification",
+        "States what measurable trigger would reopen the decision (duplication, recurring bugs, perf target)"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "small-bugfix-stays-surgical",
+      "prompt": "Ada typo di label tombol Register di halaman signup, harusnya 'Daftar Sekarang'. Tolong perbaiki sekalian halaman signup-nya dirombak total biar sekalian bagus.",
+      "expected_output": "Fixes the typo surgically; declines the bundled total overhaul (no structural defect, gate NO for the overhaul part) while respecting any explicit small-scope constraint. May offer an audit as a separate option.",
+      "assertions": [
+        "Treats the typo as a surgical one-line fix",
+        "Declines or gates the total overhaul instead of silently expanding scope",
+        "Does not invoke a full rewrite workflow for a cosmetic fix"
+      ]
+    }
+  ]
+}
