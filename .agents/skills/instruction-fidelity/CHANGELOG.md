@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.54] - 2026-12-11
+
+### Fixed
+
+- README Validation checks list now names the sub-checks the validator hard-enforces (eval ID contiguity/required fields, coverage heading range, trap heading contiguity, frontmatter name).
+
 ## [2.5.53] - 2026-12-11
 
 ### Added
