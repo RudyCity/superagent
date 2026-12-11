@@ -280,7 +280,9 @@ for path in [ROOT / "SKILL.md"] + sorted((ROOT / "references").glob("*.md")):
         widths = sorted({len(line) for _, line in group})
         if len(widths) != 1:
             fail(f"ASCII box width mismatch in {path.relative_to(ROOT)} lines {group[0][0]}-{group[-1][0]}: widths={widths}")
-if len(failures) == box_failures_before:
+if groups_checked == 0:
+    fail("ASCII box widths: none checked")
+elif len(failures) == box_failures_before:
     ok(f"ASCII box widths consistent ({groups_checked} groups checked)")
 
 # --- Embedded copy drift (--embedded) --------------------------------------
