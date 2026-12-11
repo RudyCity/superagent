@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.78] - 2026-12-11
+
+### Fixed
+
+- README trap clause now names the coverage-map last-trap reference check.
+
 ## [2.5.77] - 2026-12-11
 
 ### Fixed
