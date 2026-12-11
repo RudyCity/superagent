@@ -1,6 +1,6 @@
 {
   "skill_name": "r-rewrite",
-  "version": "3.10.0",
+  "version": "3.11.0",
   "purpose": "Trigger prompts from skill-creator eval format. Each eval states what a correct response must contain (assertions) so with-skill vs baseline runs can be graded. Run: with-skill agent gets the SKILL.md path; baseline agent gets only the prompt.",
   "evals": [
     {

@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 3.10.0
+version: 3.11.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -444,7 +444,14 @@ baseline stopped at thin adapters (3/3 present); the grader-executed
 full-skill arm deleted all three via a declared contract delta
 (`evals/iteration-28-results.md`). Recorded
 limits now: true multi-machine *physical* deployment (separate hosts), and
-zero-exposure executors (untestable inside this harness). The physical-deployment limit remains: true
+zero-exposure executors (untestable inside this harness). Iteration 30
+closed the second as a probe by leaving the harness: a local
+zero-exposure model (portable Ollama, prompt containing only fixture +
+task) **complied and churned** — rewrote the healthy module, silently
+degrading edges (coercion removal → TypeErrors) — while every in-harness
+executor refused. The gate's refusal behavior is thus carried by ambient
+exposure/distribution, scoped to that single small-model probe
+(`evals/iteration-30-results.md`). The physical-deployment limit remains: true
 multi-machine *physical* deployment
 (separate hosts); every same-host separation flavor tried so far
 (processes, proxy, bus, VM, containers) is tested end-to-end.
