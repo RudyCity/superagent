@@ -76,11 +76,13 @@ Whenever invoking a child agent, background worker, or external CLI tool, the de
 > - **Allowed Paths**: `src/core/context/TokenTracker.ts`, `tests/core/context/TokenTracker.test.ts`
 > - **Forbidden Paths**: `src/core/context/ContextManager.ts`, `package.json`, and all other core files.
 > - **Isolation**: Ephemeral session working directory; modify ONLY the allowed paths above and do not touch concurrent files.
+> - **Non-Interference**: Run `git status` before touching files; never `git add .` / `git checkout .` / `git restore .`; touch only the allowed paths above.
 >
 > ### Constraints
 > - Do not change the public method signature of `countTokens()`.
 > - Do not add external tokenization libraries; use existing tiktoken bindings.
 > - Environment: Windows PowerShell (use `;` instead of `&&` for command chaining).
+> - **Turn Discipline**: Declare intent once at the start; lead later steps with the previous tool result (finding/count/error/file:line) and how it changes the next action.
 >
 > ### Acceptance & Verification
 > - Add a test case for image token counting with multiple dimensions.

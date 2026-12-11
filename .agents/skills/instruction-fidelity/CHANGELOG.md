@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.49] - 2026-12-11
+
+### Fixed
+
+- Delegation "Good Brief" example now includes the Turn Discipline and Non-Interference directives its own §2 schema requires.
+
 ## [2.5.48] - 2026-12-11
 
 ### Fixed
