@@ -8,7 +8,7 @@ description: >-
 
 # Single-Agent Cognitive Scale-Up (Non-Human Cognition & 100-Problem Throughput)
 
-Enables a single agent to scale reasoning density equivalent to 100 parallel thinkers using non-human, symbolic representation techniques and ultra-dense batching protocols to solve up to 100 problems in a single reasoning pass while strictly adhering to `pragmatic-minimalism`.
+Enables a single agent to scale reasoning density equivalent to 100 parallel thinkers using non-human, symbolic representation techniques and ultra-dense batching protocols to solve up to 100 problems in a single reasoning pass.
 
 ## When to Use This Skill
 

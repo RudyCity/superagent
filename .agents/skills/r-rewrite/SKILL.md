@@ -213,7 +213,6 @@ Scope discipline: start at the smallest mode that addresses the diagnosed root c
 - **`instruction-fidelity`** (always): outer turn loop — intent declaration, preflight `git status`, evidence-gated completion, Circuit Breaker. `r-rewrite` governs *how large* the change must be; fidelity governs *how it is executed and proven*. A §2 BLOCKED on dirty-tree contention defers to fidelity's worktree-isolation rules.
 - **`r-e2e`**: when the rewritten surface is a running web app, verify parity end-to-end (browser sweep + screenshots) in Phase 5/6 rather than trusting unit parity alone.
 - **`r-ui`**: when the rewrite target is an interface, the new design follows `r-ui` laws — a rewrite is the one moment to fix visual debt structurally instead of restyling the old layout.
-- **`pragmatic-minimalism`**: supplies the deletion instinct for the second-pass simplification; `r-rewrite` supplies the mandate to apply it at replacement scale.
 - **`non-linear-debugging`**: when diagnosis is unclear, debug first — `r-rewrite` assumes the root cause is already proven structural (§2), not a hunch.
 
 **Repo safety invariants still bind absolutely:** backup before workspace-rewriting operations, temp-only recursive deletes, no junk parallel owners/services created as a rewrite shortcut, and explicit user authorization before destructive cutover on shared/production paths. Force is about change *shape*, never about bypassing safety gates.
