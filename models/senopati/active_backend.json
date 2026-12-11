@@ -1,9 +1,9 @@
 {
-  "backend": "mmbert-v64-seed73",
-  "enabled": true,
+  "backend": "legacy",
+  "enabled": false,
   "minConfidence": 0.85,
-  "precision": "int8_embedding",
-  "inferenceMode": "shared_only",
+  "precision": "fp32",
+  "inferenceMode": "local",
   "preserveLegacySafety": true,
   "noAuthorizationFromModel": true
 }

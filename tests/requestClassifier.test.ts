@@ -697,6 +697,10 @@ describe("mapSupraTelemetryToCategory", () => {
 
 describe("warmUpClassifier", () => {
   it("should warm up native Senopati ONNX session without external downloading", async () => {
+    // classifierEnabled now defaults to false (Senopati disabled by default);
+    // enable it explicitly in the isolated test config before warming up.
+    const { updateSettings } = await import("../src/core/config/jsonConfig.js");
+    updateSettings({ classifierEnabled: true });
     await warmUpClassifier();
     expect(isLocalClassifierLoaded()).toBe(true);
   });

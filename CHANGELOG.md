@@ -1,3 +1,9 @@
+## [1.29.45] - 2026-12-12
+### Senopati disabled by default
+- **Default (`jsonConfig.ts`)**: `classifierEnabled` now defaults to `false` when unset (`?? false`, was `?? true`), so the legacy Senopati System-1 ONNX classifier is no longer warmed up or run by default on fresh profiles. Existing profiles that explicitly set `classifierEnabled` keep their stored value; `/setting-classifier on` re-enables it. Mode determination falls back to the heuristic mapping when the classifier is off.
+- **Shipped modern policy (`models/senopati/active_backend.json`)**: rolled back to `LEGACY_POLICY` (`backend=legacy`, `enabled=false`, `inferenceMode=local`, `precision=fp32`), so the shared mmBERT daemon/watchdog lifecycle does not auto-start. The hardcoded destructive-command regex guardrail is unchanged.
+- **Tests/build**: `requestClassifier` 180/180 passed (the `warmUpClassifier` case now enables the classifier explicitly, since the default changed); `senopatiClassifier` + `senopatiModernBertRouting` 20/20 passed. `bun run build` completed (tsc exit 0). `enhancedFeatures`/`nudgeSkip` suites crash in the bun preload `mock.module` shim before any test runs — pre-existing harness issue, unaffected by this change.
+
 ## [1.29.44] - 2026-12-12
 ### Queued messages now preview above the input while the run finishes
 - **Bug (live)**: choosing Queue/Insert in the submit dialog closed it and left only a system line in the transcript — the queued message content had no visible preview while waiting for the current run to finish (the queue lives in `agent.pendingMessagesQueue` and the UI only ever read its length for the dialog header).

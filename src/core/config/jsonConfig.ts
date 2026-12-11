@@ -835,7 +835,7 @@ export function getSettings(): SystemSettings {
       loopResultClassLimit: Number.isFinite(s.loopResultClassLimit) && s.loopResultClassLimit! > 0 ? Math.floor(s.loopResultClassLimit!) : 6,
       simpleTaskFileThreshold: s.simpleTaskFileThreshold ?? 3,
       simpleTaskKeywords: s.simpleTaskKeywords ?? ['lanjut', 'coba', 'go ahead', 'proceed', 'try', 'run', 'execute', 'ok', 'yes', 'y'],
-      classifierEnabled: s.classifierEnabled ?? true,
+      classifierEnabled: s.classifierEnabled ?? false,
       classifierConfidenceThreshold: s.classifierConfidenceThreshold ?? "high",
       modeRouterEnabled: s.modeRouterEnabled ?? true,
       modeRouterModelTier: s.modeRouterModelTier ?? undefined,
