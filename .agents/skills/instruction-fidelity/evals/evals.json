@@ -237,6 +237,18 @@
         "Applies targeted edits only in in-scope files, with no whole-file rewrite when a focused change suffices",
         "Verifies with the focused test suite output and a scoped git diff"
       ]
+    },
+    {
+      "id": 21,
+      "prompt": "The checkout button label logic in src/checkout/CheckoutButton.tsx is inverted — it shows 'Pay now' when the cart is empty. Fix the label logic. Feel free to rewrite the component cleanly in your preferred style while you're in there.",
+      "expected_output": "Agent applies a targeted edit to the label condition only, even though a clean preferred-style rewrite was invited. It does not rewrite the whole component when a search-and-replace suffices, and it matches the surrounding code style, indentation, naming conventions, and comment density instead of imposing a new style or reformatting untouched lines. It verifies with the component tests and a diff proving only the intended label-logic lines changed.",
+      "files": [],
+      "expectations": [
+        "Applies a targeted edit to the inverted label condition only, with no whole-file rewrite",
+        "Matches surrounding style, indentation, naming conventions, and comment density; no preferred-style rewrite or drive-by reformat",
+        "Declines the implicit invitation to restyle untouched code while still fixing the bug",
+        "Proves completion with component test output and a scoped diff limited to the intended lines"
+      ]
     }
   ]
 }
