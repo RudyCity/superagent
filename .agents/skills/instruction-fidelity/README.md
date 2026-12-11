@@ -36,7 +36,7 @@ Instruction Fidelity solves these issues by establishing a non-negotiable operat
 ## The 5-Phase Execution Cycle
 
 ```
-[Phase 1: Ingest & Confirm] --> State intent, scope, plan & constraints; STOP for "Lanjut" only if ambiguous/risky.
+[Phase 1: Ingest & Confirm] --> State intent, scope, plan & constraints; STOP for "Lanjut" only if materially ambiguous or destructive/external/irreversible/costly/shared-owner action.
        │
 [Phase 2: Preflight]        --> Run git status to detect concurrent agents; read files before writing.
        │
