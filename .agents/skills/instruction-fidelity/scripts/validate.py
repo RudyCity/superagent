@@ -14,6 +14,8 @@ Hard failures (exit 1):
 - README version tokens (vX.Y.Z), if any, match the frontmatter version
 - Tier 1 section of the verification-protocols reference references
   scripts/validate.py (validator self-guard)
+- Trap heading count in the rationalization reference matches the trap
+  count claimed in README and referenced in the coverage map
 - With --embedded <path>: payload file hashes match the embedded copy
   byte-for-byte (missing files, extra/missing references, or drift fail)
 
@@ -196,6 +198,25 @@ if stale:
     fail(f"README version tokens {stale} != frontmatter version {version}")
 else:
     ok(f"README version tokens consistent with frontmatter ({version}; tokens={tokens})")
+
+# --- Trap catalog count consistency ------------------------------------------
+trap_text = read(ROOT / "references" / "rationalization-defense-and-failure-modes.md")
+trap_nums = [int(x) for x in re.findall(r"^### Trap (\d+):", trap_text, re.MULTILINE)]
+if trap_nums and trap_nums == list(range(1, len(trap_nums) + 1)):
+    ok(f"trap headings exactly 1..{len(trap_nums)} contiguous/unique")
+else:
+    fail(f"trap heading numbers {trap_nums} are not exactly 1..{len(trap_nums)} contiguous/unique")
+trap_n = len(trap_nums)
+rm = re.search(r"(\d+) common AI rationalization traps", readme_text)
+if rm and int(rm.group(1)) == trap_n:
+    ok(f"README trap count matches headings ({trap_n})")
+else:
+    fail(f"README trap count claim {rm.group(1) if rm else None!r} != trap headings {trap_n}")
+map_refs = [int(x) for x in re.findall(r"Trap (\d+)", vtext[s:e])] if s != -1 and e > s else []
+if trap_n in map_refs:
+    ok(f"coverage map references Trap {trap_n}")
+else:
+    fail(f"coverage map does not reference Trap {trap_n} (refs={map_refs})")
 
 # --- Embedded copy drift (--embedded) --------------------------------------
 parser = argparse.ArgumentParser(description="Validate instruction-fidelity repo artifacts.")
