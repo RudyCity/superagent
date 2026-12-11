@@ -314,16 +314,16 @@ export async function loginWithChatGPT(
       const code = url.searchParams.get("code");
       const returnedState = url.searchParams.get("state");
       if (error) {
-        res.writeHead(400, { "Content-Type": "text/html" }).end(FAILURE_HTML);
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" }).end(FAILURE_HTML);
         finish(new Error(`ChatGPT login was cancelled or denied (${error}).`));
         return;
       }
       if (!code || returnedState !== state) {
-        res.writeHead(400, { "Content-Type": "text/html" }).end(FAILURE_HTML);
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" }).end(FAILURE_HTML);
         finish(new Error("ChatGPT login failed: invalid callback (missing code or state mismatch)."));
         return;
       }
-      res.writeHead(200, { "Content-Type": "text/html" }).end(SUCCESS_HTML);
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(SUCCESS_HTML);
       exchangeCodeForTokens(code, verifier, redirectUri, fetchFn).then(
         (session) => finish(null, session),
         (err) => finish(err instanceof Error ? err : new Error(String(err)))

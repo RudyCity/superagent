@@ -1,5 +1,5 @@
 ﻿/**
- * Antigravity (Google) OAuth login â€” authorization-code + PKCE flow against
+ * Antigravity (Google) OAuth login — authorization-code + PKCE flow against
  * the Antigravity desktop-app OAuth client, then Cloud Code Assist
  * `v1internal` APIs on the daily host (`daily-cloudcode-pa.googleapis.com`):
  * `loadCodeAssist` / `onboardUser` for the managed project,
@@ -500,8 +500,8 @@ export interface AntigravityLoginOptions {
   onAuthorizeUrl?: (url: URL) => void;
 }
 
-const SUCCESS_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>SuperAgent</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:48px 16px"><h1>âœ… Antigravity login successful</h1><p>You can close this tab and return to SuperAgent.</p></body></html>`;
-const FAILURE_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>SuperAgent</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:48px 16px"><h1>âŒ Antigravity login failed</h1><p>Return to SuperAgent and try again.</p></body></html>`;
+const SUCCESS_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>SuperAgent</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:48px 16px"><h1>✅ Antigravity login successful</h1><p>You can close this tab and return to SuperAgent.</p></body></html>`;
+const FAILURE_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>SuperAgent</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:48px 16px"><h1>❌ Antigravity login failed</h1><p>Return to SuperAgent and try again.</p></body></html>`;
 
 export async function loginWithAntigravity(
   options: AntigravityLoginOptions = {},
@@ -551,16 +551,16 @@ export async function loginWithAntigravity(
       const code = url.searchParams.get("code");
       const returnedState = url.searchParams.get("state");
       if (error) {
-        res.writeHead(400, { "Content-Type": "text/html" }).end(FAILURE_HTML);
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" }).end(FAILURE_HTML);
         finish(new Error(`Antigravity login was cancelled or denied (${error}).`));
         return;
       }
       if (!code || returnedState !== state) {
-        res.writeHead(400, { "Content-Type": "text/html" }).end(FAILURE_HTML);
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" }).end(FAILURE_HTML);
         finish(new Error("Antigravity login failed: invalid callback (missing code or state mismatch)."));
         return;
       }
-      res.writeHead(200, { "Content-Type": "text/html" }).end(SUCCESS_HTML);
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(SUCCESS_HTML);
       (async () => {
         const tokens = await exchangeCodeForTokens(code, verifier, redirectUri, fetchFn);
         const projectId = await resolveAntigravityProject(tokens.accessToken, fetchFn);

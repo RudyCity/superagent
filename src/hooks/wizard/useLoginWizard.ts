@@ -712,7 +712,9 @@ Generate ONLY a raw markdown document that maps precisely to this structure:
           const result = await generateText({
             model: testModel,
             prompt: 'Reply with exactly one word: "OK"',
-            maxTokens: 10,
+            // OAuth thinking backends spend budget on thought tokens first;
+            // 10 can come back empty even on a healthy connection.
+            maxTokens: providerUsesOAuthLogin(pType) ? 64 : 10,
           });
           if (result.text.trim()) {
             testPassed = true;

@@ -508,6 +508,13 @@ export function sanitizeAntigravityThinking(
   model: string,
   sessionKey: string,
 ): Record<string, any> {
+  // Thinking-capable backends consume output budget for thought tokens;
+  // tiny caller budgets (e.g. a 10-token smoke test) come back empty
+  // instead of answering. Clamp to a sane floor like the ChatGPT path.
+  const gc = payload.generationConfig ?? payload.generation_config;
+  if (gc && typeof gc === "object" && typeof gc.maxOutputTokens === "number" && gc.maxOutputTokens < 64) {
+    gc.maxOutputTokens = 64;
+  }
   sanitizeCrossModel(payload, model);
   if (isClaudeModelName(model)) {
     deepFilterClaudeThinking(payload, sessionKey);
@@ -547,10 +554,46 @@ function collectThinkingSignaturesFromJson(json: any, sessionKey: string): void 
       }
     }
   };
-  const candidates = Array.isArray(json?.candidates) ? json.candidates : [];
+  const root = json?.response && typeof json.response === "object" ? json.response : json;
+  const candidates = Array.isArray(root?.candidates) ? root.candidates : [];
   for (const candidate of candidates) walkParts(candidate?.content?.parts);
-  if (Array.isArray(json?.content)) walkParts(json.content);
-  if (Array.isArray(json?.parts)) walkParts(json.parts);
+  if (Array.isArray(root?.content)) walkParts(root.content);
+  if (Array.isArray(root?.parts)) walkParts(root.parts);
+}
+
+/**
+ * The v1internal backend wraps every GenerateContentResponse in a
+ * `{response: {...}}` envelope (JSON and per-chunk SSE alike). The AI SDK
+ * Google provider expects the bare shape, so unwrap it here.
+ */
+function unwrapV1InternalEnvelope(json: any): any {
+  if (!json || typeof json !== "object" || Array.isArray(json)) return json;
+  const inner = (json as any).response;
+  if (
+    inner &&
+    typeof inner === "object" &&
+    !Array.isArray(inner) &&
+    !("candidates" in json) &&
+    ("candidates" in inner || "usageMetadata" in inner || "modelVersion" in inner)
+  ) {
+    return inner;
+  }
+  return json;
+}
+
+function rewriteSseLine(line: string, sessionKey: string): string {
+  if (!line.startsWith("data:")) return line;
+  const data = line.slice(5).trim();
+  if (!data || data === "[DONE]") return line;
+  try {
+    const parsed = JSON.parse(data);
+    collectThinkingSignaturesFromJson(parsed, sessionKey);
+    const unwrapped = unwrapV1InternalEnvelope(parsed);
+    if (unwrapped === parsed) return line;
+    return `data: ${JSON.stringify(unwrapped)}${line.endsWith("\n") ? "\n" : ""}`;
+  } catch {
+    return line;
+  }
 }
 
 export async function captureAntigravitySignatures(
@@ -561,31 +604,24 @@ export async function captureAntigravitySignatures(
   try {
     if (!response || !response.ok) return response;
     if (streaming && response.body) {
-      const captured: Uint8Array[] = [];
-      let capturedBytes = 0;
+      const decoder = new TextDecoder();
+      const encoder = new TextEncoder();
+      let buffer = "";
       const tap = new TransformStream<Uint8Array, Uint8Array>({
         transform(chunk, controller) {
-          if (capturedBytes < 4 * 1024 * 1024) {
-            captured.push(chunk);
-            capturedBytes += chunk.byteLength;
+          buffer += decoder.decode(chunk, { stream: true });
+          let idx: number;
+          while ((idx = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, idx + 1);
+            buffer = buffer.slice(idx + 1);
+            controller.enqueue(encoder.encode(rewriteSseLine(line, sessionKey)));
           }
-          controller.enqueue(chunk);
         },
-        flush() {
-          try {
-            const text = new TextDecoder().decode(
-              captured.reduce((acc, c) => new Uint8Array([...acc, ...c]), new Uint8Array(0)),
-            );
-            for (const line of text.split("\n")) {
-              const trimmed = line.trim();
-              if (!trimmed.startsWith("data:")) continue;
-              const data = trimmed.slice(5).trim();
-              if (!data || data === "[DONE]") continue;
-              try {
-                collectThinkingSignaturesFromJson(JSON.parse(data), sessionKey);
-              } catch {}
-            }
-          } catch {}
+        flush(controller) {
+          if (buffer) {
+            controller.enqueue(encoder.encode(rewriteSseLine(buffer, sessionKey)));
+            buffer = "";
+          }
         },
       });
       return new Response(response.body.pipeThrough(tap), {
@@ -594,11 +630,23 @@ export async function captureAntigravitySignatures(
         headers: response.headers,
       });
     }
-    // Non-streaming: parse a clone without consuming the caller's body.
-    try {
-      const text = await response.clone().text();
-      collectThinkingSignaturesFromJson(JSON.parse(text), sessionKey);
-    } catch {}
+    // Non-streaming: parse a clone without consuming the caller's body,
+    // capture signatures, and unwrap the v1internal envelope for the SDK.
+    if (typeof response.clone === "function") {
+      try {
+        const text = await response.clone().text();
+        const parsed = JSON.parse(text);
+        collectThinkingSignaturesFromJson(parsed, sessionKey);
+        const unwrapped = unwrapV1InternalEnvelope(parsed);
+        if (unwrapped !== parsed) {
+          return new Response(JSON.stringify(unwrapped), {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          });
+        }
+      } catch {}
+    }
     return response;
   } catch {
     return response;

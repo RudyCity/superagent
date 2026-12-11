@@ -29,6 +29,22 @@ afterAll(() => {
   clearAntigravitySignatureCache();
 });
 
+describe("antigravityAuth source encoding", () => {
+  it("contains real check/cross marks and no double-encoded mojibake", async () => {
+    const fs = await import("node:fs");
+    for (const file of ["src/core/antigravityAuth.ts", "src/core/antigravityThinking.ts"]) {
+      const text = fs.readFileSync(file, "utf8");
+      expect(text).not.toContain("\u00e2\u0153\u2026");
+      expect(text).not.toContain("\u00e2\u009d\u0152");
+      expect(text).not.toContain("\u00e2\u20ac\u201d");
+    }
+    const auth = fs.readFileSync("src/core/antigravityAuth.ts", "utf8");
+    expect(auth).toContain("\u2705 Antigravity login successful");
+    expect(auth).toContain("\u274c Antigravity login failed");
+    expect(auth).toContain('"Content-Type": "text/html; charset=utf-8"');
+  });
+});
+
 function saveFreshSession(overrides: Record<string, unknown> = {}) {
   saveAntigravitySession({
     accessToken: "cached-token",
@@ -378,6 +394,14 @@ describe("sanitizeAntigravityThinking", () => {
     expect(parts[1].functionCall.name).toBe("f");
   });
 
+  it("clamps tiny maxOutputTokens budgets that thinking tokens would starve", () => {
+    clearAntigravitySignatureCache();
+    const payload = basePayload([{ text: "hi" }]);
+    (payload as any).generationConfig.maxOutputTokens = 10;
+    sanitizeAntigravityThinking(payload, "gemini-4-hydrogen-high", SESSION);
+    expect((payload as any).generationConfig.maxOutputTokens).toBe(64);
+  });
+
   it("gemini target strips claude signature fields but keeps thoughtSignature", () => {
     clearAntigravitySignatureCache();
     const payload = basePayload([
@@ -434,6 +458,48 @@ describe("Antigravity response signature capture", () => {
     const sessionKey = antigravitySignatureSessionKey("claude-sonnet-4-6-thinking", "proj-1", convKey);
     expect(getCachedAntigravitySignature(sessionKey, "deep plan")).toBe(SIG);
     expect(getLastAntigravityThinking(sessionKey)).toBe("deep plan");
+  });
+
+  it("unwraps the v1internal {response} envelope for non-streaming JSON", async () => {
+    saveFreshSession();
+    const inner = (async () => new Response(
+      JSON.stringify({
+        response: {
+          candidates: [{ content: { parts: [{ text: "answer" }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 1, totalTokenCount: 4 },
+          modelVersion: "gemini-3-pro",
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as any;
+    const res = await createAntigravityFetch(inner)(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro:generateContent",
+      { method: "POST", headers: {}, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }) },
+    );
+    const json = await res.json();
+    expect(json.candidates[0].content.parts[0].text).toBe("answer");
+    expect(json.response).toBeUndefined();
+  });
+
+  it("unwraps the v1internal {response} envelope per SSE chunk while streaming", async () => {
+    saveFreshSession();
+    const sse = [
+      `data: ${JSON.stringify({ response: { candidates: [{ content: { parts: [{ text: "OK" }] } }] } })}`,
+      "",
+      `data: ${JSON.stringify({ response: { candidates: [{ content: { parts: [] }, finishReason: "STOP" }] } })}`,
+      "",
+    ].join("\n");
+    const inner = (async () => new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })) as any;
+    const res = await createAntigravityFetch(inner)(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse",
+      { method: "POST", headers: {}, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }) },
+    );
+    const text = await res.text();
+    const dataLines = text.split("\n").filter((l) => l.startsWith("data:"));
+    expect(dataLines.length).toBe(2);
+    const first = JSON.parse(dataLines[0].slice(5).trim());
+    expect(first.candidates[0].content.parts[0].text).toBe("OK");
+    expect(first.response).toBeUndefined();
   });
 
   it("captures thought signatures from non-streaming JSON responses", async () => {
