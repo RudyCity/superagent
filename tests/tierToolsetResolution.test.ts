@@ -36,6 +36,13 @@ function createAgent(tier: "single" | "subagent"): Agent {
     process.cwd(),
   );
   agent.tier = tier;
+  if (tier === "subagent") {
+    // Production invariant: the spawner always injects the parent approval
+    // callback into a delegated subagent. Without it, getActiveTools()
+    // intentionally filters request_parent_approval out of the catalog.
+    agent.delegationDepth = 1;
+    agent.onParentApprovalRequest = async () => ({ decision: "denied" });
+  }
   return agent;
 }
 
@@ -63,7 +70,11 @@ describe("Agent - Tier-Specific Default Toolset Resolution", () => {
     if (fs.existsSync(tempHome)) fs.rmSync(tempHome, { recursive: true, force: true });
     vi.restoreAllMocks();
     vi.clearAllMocks();
-    vi.spyOn(rmemoryUtilModule, "getRMemoryClient").mockReturnValue({} as any);
+    vi.spyOn(rmemoryUtilModule, "getRMemoryClient").mockReturnValue({
+      searchAtomic: vi.fn().mockResolvedValue({ items: [] }),
+      readCore: vi.fn().mockResolvedValue(null),
+      listScenarios: vi.fn().mockResolvedValue({ entries: [] }),
+    } as any);
     vi.spyOn(rmemoryUtilModule, "getRMemorySessionKey").mockReturnValue("test-sess");
     vi.spyOn(rmemoryUtilModule, "isRmemoryActive").mockResolvedValue(true);
     vi.spyOn(configModule, "getConfig").mockReturnValue({

@@ -411,9 +411,9 @@ ${formatted}`;
     // content enters the prompt — identical rules for bootstrap and
     // compaction recall.
     const [recallResult, persona, scenarios] = await Promise.allSettled([
-      recallService.recallAtomic(client, query, { projectId, limit: 5, scope: "all" }),
-      client.readCore(),
-      client.listScenarios({}),
+      (async () => recallService.recallAtomic(client, query, { projectId, limit: 5, scope: "all" }))(),
+      (async () => client.readCore())(),
+      (async () => client.listScenarios({}))(),
     ]);
 
     const memoryRecall = recallResult.status === "fulfilled"
