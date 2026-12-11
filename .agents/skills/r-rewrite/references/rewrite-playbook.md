@@ -88,6 +88,13 @@ Pick 2–5, not 15. Each target needs a metric, a direction, and a number.
 Re-run the baseline script and the same commands used in Phase 1. Publish
 this table in the report; it is the ship/revert decision record (Law 7).
 
+**Measure the target surface, not the scaffolding.** Harness/test code often
+*grows* during a rewrite (a two-zone characterization pass, new edge-case
+tests) while the target surface shrinks — iteration-3's fixture stayed at
+55 total LOC while implementations went 3 → 1 (see `evals/iteration-3-results.md`).
+Report both numbers honestly: target-surface delta as the verdict metric,
+scaffolding growth disclosed in a note. Hiding either is metric theater.
+
 ```markdown
 | Target | Baseline | After rewrite | Delta | Verdict |
 |:---|---:|---:|---:|:---|
