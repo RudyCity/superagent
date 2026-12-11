@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.65] - 2026-12-11
+
+### Fixed
+
+- Verification §3.4 screenshot cap now carries SKILL.md's “to avoid noise” rationale phrase.
+
 ## [2.5.64] - 2026-12-11
 
 ### Fixed
