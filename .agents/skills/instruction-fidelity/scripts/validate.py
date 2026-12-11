@@ -214,7 +214,7 @@ if args.embedded:
                     h.update(chunk)
             return h.hexdigest()
 
-        rel_files = ["SKILL.md", "README.md", "LICENSE", "evals/evals.json", "scripts/validate.py"]
+        rel_files = ["SKILL.md", "README.md", "LICENSE", "CHANGELOG.md", "evals/evals.json", "scripts/validate.py"]
         rel_files += [f"references/{p.name}" for p in sorted((ROOT / "references").glob("*.md"))]
         src_ref_names = sorted(p.name for p in (ROOT / "references").glob("*.md"))
         emb_ref_names = sorted(p.name for p in (emb / "references").glob("*.md")) if (emb / "references").is_dir() else []
