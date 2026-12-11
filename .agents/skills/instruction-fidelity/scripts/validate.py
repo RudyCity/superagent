@@ -65,6 +65,15 @@ def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+# --- CLI arguments (parsed first so --help exits before checks) -------------
+parser = argparse.ArgumentParser(description="Validate instruction-fidelity repo artifacts.")
+parser.add_argument("--embedded", metavar="PATH",
+                    help="embedded copy root; byte-compare payload hashes against this repo")
+parser.add_argument("--release", action="store_true",
+                    help="also drift-check the sibling superagent embedded copy (../superagent/.agents/skills/instruction-fidelity) unless --embedded overrides the path")
+args = parser.parse_args()
+
+
 # --- Frontmatter -----------------------------------------------------------
 skill_text = read(ROOT / "SKILL.md")
 skill_lines = skill_text.splitlines()
@@ -269,12 +278,6 @@ if len(failures) == box_failures_before:
     ok(f"ASCII box widths consistent ({groups_checked} groups checked)")
 
 # --- Embedded copy drift (--embedded) --------------------------------------
-parser = argparse.ArgumentParser(description="Validate instruction-fidelity repo artifacts.")
-parser.add_argument("--embedded", metavar="PATH",
-                    help="embedded copy root; byte-compare payload hashes against this repo")
-parser.add_argument("--release", action="store_true",
-                    help="also drift-check the sibling superagent embedded copy (../superagent/.agents/skills/instruction-fidelity) unless --embedded overrides the path")
-args = parser.parse_args()
 emb_arg = args.embedded
 if args.release and not emb_arg:
     emb_arg = str(ROOT.parent / "superagent" / ".agents" / "skills" / "instruction-fidelity")

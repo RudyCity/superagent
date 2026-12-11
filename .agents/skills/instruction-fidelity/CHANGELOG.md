@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.86] - 2026-12-11
+
+### Fixed
+
+- Validator now parses CLI arguments before running checks, so `--help` and unknown arguments exit immediately instead of running the full validation first.
+
 ## [2.5.85] - 2026-12-11
 
 ### Fixed
