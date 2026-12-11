@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 1.0.0
+version: 1.1.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -84,7 +84,9 @@ function justify_rewrite(target):
 ## 3. THE REWRITE WORKFLOW (6 Phases)
 
 ### Phase 1 — Baseline Capture (Law 2)
-Measure and record, before any edit:
+Measure and record, before any edit. Start with the bundled deterministic
+capture — `scripts/baseline.ps1 -Path <target>` (file count, LOC, test files,
+largest files as a ready-made Markdown table) — then fill the remaining rows:
 
 | Metric | How to capture |
 |:---|:---|
@@ -106,8 +108,9 @@ Design from requirements outward, on paper before code:
 1. **Target architecture**: modules, responsibilities, data flow — derived from the contract, not the old file tree.
 2. **Kill List** (§5): every file/function/flag/concept that will not exist afterward.
 3. **Keepers list**: the few old elements that survive, each with its justification.
-4. **Quantified targets**: e.g. "LOC −30%", "3 implementations → 1", "suite wall-time ≤ baseline", "exports −20%". Targets are the Phase 5 pass/fail criteria — pick them now, not after seeing results.
-5. **Cutover & rollback plan**: branch/worktree, backup (`scripts/backup-git-bundle.ps1` in this repo), exact rollback trigger (any Law 7 target missed).
+4. **Quantified targets**: e.g. "LOC −30%", "3 implementations → 1", "suite wall-time ≤ baseline", "exports −20%". Targets are the Phase 5 pass/fail criteria — pick them now, not after seeing results. Use the worksheet in [references/rewrite-playbook.md](references/rewrite-playbook.md) §3.
+5. **Migration strategy + blast-radius dial**: pick ONE strategy (Parallel Build, Strangler, Vacuum, Big-Bang) and set the dial (1 Component / 2 Subsystem / 3 System) per [references/strategy-matrix.md](references/strategy-matrix.md). Record the choice and why — "we'll figure it out while coding" is how permanent dual paths are born.
+6. **Cutover & rollback plan**: branch/worktree, backup (`scripts/backup-git-bundle.ps1` in this repo), exact rollback trigger (any Law 7 target missed).
 
 ### Phase 4 — Build the Replacement (Laws 4, 5)
 Build the new implementation completely — all planned modules, no stubs — while the old one still passes characterization tests. Rules during the build:
@@ -138,8 +141,10 @@ else:                                       PROCEED to cutover
 
 Then run the **second-pass simplification**: with parity proven, delete whatever the new code turned out not to need (unused generality, speculative options, over-split modules). Rewrites routinely overbuild on first pass; the second pass is where net-negative (Law 4) is actually earned. Re-run parity after the second pass.
 
+If the proof table loses, follow the failure playbook (F5 in [references/strategy-matrix.md](references/strategy-matrix.md)): narrow miss → REDESIGN that dimension and re-prove; structural miss → revert to baseline and publish the numbers. Never lower a Phase 3 target retroactively to make the table green.
+
 ### Phase 6 — Cutover & Deletion (Laws 5, 8)
-Flip all callers to the new path, delete the old implementation and its Kill List entries, grep for dead references (`rg` for deleted symbols/paths), update docs and changelog, and run the full verification pipeline (build + focused tests + adjacent regression, per `instruction-fidelity`). The rewrite is reported complete only with the Phase 5 table plus a clean-tree/dead-reference check as evidence.
+Flip all callers to the new path, delete the old implementation and its Kill List entries, grep for dead references (commands in [references/rewrite-playbook.md](references/rewrite-playbook.md) §7), update docs and changelog, and run the full verification pipeline (build + focused tests + adjacent regression, per `instruction-fidelity`). The rewrite is reported complete only with the Phase 5 table plus a clean-tree/dead-reference check as evidence.
 
 ---
 
@@ -190,7 +195,8 @@ Scope discipline: start at the smallest mode that addresses the diagnosed root c
 ## 7. COMPLETION CHECKLIST
 
 - [ ] §2 gate verdict stated (YES/NO/BLOCKED) with the structural reason
-- [ ] Baseline captured before first edit (Law 2)
+- [ ] Baseline captured before first edit — `scripts/baseline.ps1` output pasted (Law 2)
+- [ ] Migration strategy + blast-radius dial chosen and recorded (Phase 3)
 - [ ] Characterization tests green on old code before replacement (Law 6)
 - [ ] Kill List + Keepers + quantified targets written before building
 - [ ] New implementation complete — zero stubs, zero `TODO` migration leftovers
@@ -211,3 +217,29 @@ Scope discipline: start at the smallest mode that addresses the diagnosed root c
 - **`non-linear-debugging`**: when diagnosis is unclear, debug first — `r-rewrite` assumes the root cause is already proven structural (§2), not a hunch.
 
 **Repo safety invariants still bind absolutely:** backup before workspace-rewriting operations, temp-only recursive deletes, no junk parallel owners/services created as a rewrite shortcut, and explicit user authorization before destructive cutover on shared/production paths. Force is about change *shape*, never about bypassing safety gates.
+
+---
+
+## 9. SCOPE CONSENT — Force Within Authorization, Never Beyond It
+
+This skill forces *bigger* change — but only inside the scope the user authorized. Explicit user constraints are negative constraints and they **cap the forcing**:
+
+- "Jangan terlalu besar / keep it small" caps the blast-radius dial (§4 modes, strategy-matrix §2) and forbids escalating to a wider mode without new evidence presented to the user.
+- "Don't touch X" removes X from the Kill List permanently, even if X is the ideal deletion target; report the tension, don't override it.
+- Conversely, an explicit "rombak total, jangan ditambal" *raises* the floor: a surgical patch in response is a fidelity failure, even if it compiles.
+
+When the gate evidence (§2) says the root cause is wider than the authorized scope, the correct move is to **present the evidence and the wider option** (Rewrite Audit deliverable, §4) — not to silently obey the small scope and patch, and not to silently exceed it. Force with proof; consent with evidence.
+
+---
+
+## 10. BUNDLED RESOURCES
+
+| Resource | Load when | Contains |
+|:---|:---|:---|
+| [references/rewrite-playbook.md](references/rewrite-playbook.md) | Phases 1, 3, 5, 6 | Copy-paste Baseline Sheet, Kill/Keep List, Targets Worksheet, Cutover & Rollback Plan, Proof Table; metric catalog per goal type; dead-reference sweep commands |
+| [references/strategy-matrix.md](references/strategy-matrix.md) | Phase 3, and any stall/failure | Migration strategy selection (Parallel Build / Strangler / Vacuum / Big-Bang), Blast-Radius Dial, Failure-Mode Playbook F1–F5 (parity unreachable, scope explosion, second-system effect, undead old code, losing proof table) |
+| [scripts/baseline.ps1](scripts/baseline.ps1) | Phase 1 and Phase 5 (re-run) | Deterministic baseline capture: file count, LOC, test-file count, largest files — Markdown out, ready to paste into the proof table |
+
+Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
+reference only when its phase arrives. Do not load both references up front
+for a Component rewrite.

@@ -1,0 +1,133 @@
+# r-rewrite Playbook — Templates & Metric Catalog
+
+Copy-paste templates for every `r-rewrite` artifact. Fill them in during the
+phases named in `SKILL.md`; an empty field is an unfinished rewrite, not a
+detail to improvise later.
+
+---
+
+## Table of Contents
+
+1. [Baseline Sheet (Phase 1)](#1-baseline-sheet-phase-1)
+2. [Kill / Keep List (Phase 3)](#2-kill--keep-list-phase-3)
+3. [Quantified Targets Worksheet (Phase 3)](#3-quantified-targets-worksheet-phase-3)
+4. [Cutover & Rollback Plan (Phase 3)](#4-cutover--rollback-plan-phase-3)
+5. [Before/After Proof Table (Phase 5)](#5-beforeafter-proof-table-phase-5)
+6. [Metric Catalog — What to Measure per Target Type](#6-metric-catalog--what-to-measure-per-target-type)
+7. [Dead-Reference Sweep Commands (Phase 6)](#7-dead-reference-sweep-commands-phase-6)
+
+---
+
+## 1. Baseline Sheet (Phase 1)
+
+Capture BEFORE the first edit. In this repo, start with the bundled script:
+
+```powershell
+powershell -File .agents/skills/r-rewrite/scripts/baseline.ps1 -Path <target> -Top 10
+```
+
+```markdown
+### Rewrite Baseline — <target>
+- Date / commit:
+- Gate verdict (§2): YES — root cause: <structural reason>
+- Contract surface: <public exports / CLI flags / formats> (<count>)
+- Characterization status: <none | partial (list unknowns) | complete>
+
+| Metric | Baseline |
+|:---|---:|
+| Code files | |
+| Total LOC | |
+| Largest file | |
+| Parallel implementations of <concept> | |
+| Test files / tests passing | / |
+| Suite wall-time (command: ____) | |
+| Dependencies (target-local) | |
+```
+
+## 2. Kill / Keep List (Phase 3)
+
+Every surviving old element needs a named justification; everything else dies.
+
+```text
+KILL: <path/symbol/flag>   — <reason> (replaced by <new home> | no replacement)
+KEEP: <path/symbol>        — <justification: contract / invariant / measured need>
+NEW:  <path>               — <new concept introduced, and why the target needs it>
+```
+
+Rules: a KEEP without a justification is a KILL. A NEW without a target-metric
+reason is scope creep — delete it in the second pass at the latest.
+
+## 3. Quantified Targets Worksheet (Phase 3)
+
+Write targets BEFORE building; they become the Phase 5 pass/fail criteria.
+Pick 2–5, not 15. Each target needs a metric, a direction, and a number.
+
+```markdown
+| # | Target | Metric | Baseline | Goal | Hard fail if |
+|:---|:---|:---|---:|---:|---|
+| T1 | Shrink | Total LOC | | ≤ baseline × 0.7 | > baseline |
+| T2 | De-duplicate | Implementations of <concept> | | 1 | > 1 after cutover |
+| T3 | No regression | Suite wall-time | | ≤ baseline × 1.1 | > baseline × 1.25 |
+| T4 | Parity | Characterization tests passing | | 100% | < 100% |
+| T5 | Simplify surface | Public exports | | ≤ baseline × 0.8 | > baseline |
+```
+
+## 4. Cutover & Rollback Plan (Phase 3)
+
+```markdown
+- Isolation: branch / worktree ____ ; backup bundle ____ (pwsh scripts/backup-git-bundle.ps1)
+- Cutover step: <exact flip — config value, import swap, route change>
+- Cutover window: <same task | date> — old path deleted at: ____
+- Rollback trigger: any hard-fail target in §3, or parity < 100%
+- Rollback action: <command/commit to restore baseline path>
+- Post-cutover watch: <what is monitored, for how long, by whom>
+```
+
+## 5. Before/After Proof Table (Phase 5)
+
+Re-run the baseline script and the same commands used in Phase 1. Publish
+this table in the report; it is the ship/revert decision record (Law 7).
+
+```markdown
+| Target | Baseline | After rewrite | Delta | Verdict |
+|:---|---:|---:|---:|:---|
+| Characterization tests | | | | PARITY ✓/✗ |
+| T1 Total LOC | | | | |
+| T2 Implementations | | 1 | | |
+| T3 Suite wall-time | | | | |
+| T4 Test count / pass | | | | |
+| T5 Public exports | | | | |
+```
+
+## 6. Metric Catalog — What to Measure per Target Type
+
+| Rewrite goal | Metrics that prove it (pick the honest ones) |
+|:---|:---|
+| Shrink / simplify | LOC, file count, largest-file LOC, exported symbols, concept count (distinct config flags/options) |
+| De-duplicate | implementations per concept (grep count), shared-utility adoption, deleted duplicate files |
+| Speed | suite wall-time, representative command wall-time, startup time, p95 latency if service |
+| Decoupling | import fan-in/fan-out of target modules, circular-dep count, files touched per typical change (git history) |
+| Reliability | test pass rate, flaky-test count, defect/regression count in target over recent history |
+| Safety (auth/IO paths) | permission-boundary count, unvalidated-input entry points, error-path coverage in characterization tests |
+
+Measure with repo-native commands only (`rg`, `git log`, the test runner,
+`scripts/baseline.ps1`). A metric that needs a new tool installed is usually
+a sign the target should be re-expressed in existing metrics.
+
+## 7. Dead-Reference Sweep Commands (Phase 6)
+
+```powershell
+# PowerShell / ripgrep — replace <Symbol> and <old-path> per Kill List
+rg -n "<DeletedSymbol>" . --glob "!node_modules" --glob "!.git"
+rg -n "<old-path>" . --glob "!node_modules" --glob "!.git"
+git grep -n "<DeletedSymbol>" -- ':!*.lock'
+```
+
+```bash
+# Git Bash equivalent
+rg -n "<DeletedSymbol>" . --glob '!node_modules' --glob '!.git'
+```
+
+Any hit outside history/changelog is either a missed caller (fix it) or a
+documented intentional reference (say why, in the report). Zero unexplained
+hits is the Law 8 bar.
