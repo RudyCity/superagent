@@ -22,7 +22,7 @@ patch and mandates a clean-slate replacement with quantitative proof:
 
 | Path | Purpose |
 |:---|:---|
-| `SKILL.md` | Doctrine, laws, gate, workflow, modes, checklist (v2.2.0) |
+| `SKILL.md` | Doctrine, laws, gate, workflow, modes, checklist (v2.3.0) |
 | `references/rewrite-playbook.md` | Templates (baseline sheet, Kill List, targets, proof table), metric catalog, sweep commands |
 | `references/strategy-matrix.md` | Migration strategy selection, blast-radius dial, failure-mode playbook F1–F5 |
 | `references/worked-example.md` | Miniature end-to-end run (3 date formatters → 1) |

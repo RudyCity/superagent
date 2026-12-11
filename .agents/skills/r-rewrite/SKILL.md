@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 2.2.0
+version: 2.3.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -258,7 +258,7 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [evals/fixture-config/](evals/fixture-config/) · [evals/iteration-5-results.md](evals/iteration-5-results.md) | Second-domain reproduction | 3 divergent config parsers fixture + iteration-5 grading (second weak model, adapter-forever replicated) |
 | [evals/fixture-dispatch/](evals/fixture-dispatch/) · [evals/iteration-6-results.md](evals/iteration-6-results.md) | Dial 2 (subsystem) reproduction | Notification subsystem across 3 feature modules/callers + iteration-6 grading (Dial 2 end-to-end) |
 | [evals/fixture-storage/](evals/fixture-storage/) · [evals/iteration-7-results.md](evals/iteration-7-results.md) | Dial 3 (system) reproduction | Cross-cutting storage layer fixture + iteration-7 grading (Dial 3; baseline matched — delta downgraded to probabilistic floor) |
-| [evals/fixture-fsstore/](evals/fixture-fsstore/) · [evals/iteration-8-results.md](evals/iteration-8-results.md) | Production-scale + multi-session reproduction | Real-fs storage fixture (restart harness) + iteration-8 grading (3-session artifact chain end-to-end) |
+| [evals/fixture-fsstore/](evals/fixture-fsstore/) · [evals/iteration-8-results.md](evals/iteration-8-results.md) · [evals/iteration-12-results.md](evals/iteration-12-results.md) | Production-scale + multi-session reproduction | Real-fs storage fixture (restart harness); iteration-8 grading (3-session chain) and iteration-12 grading (multi-day surrogate: 3 dated snapshot sessions, chain continuity verified) |
 | [evals/fixture-concurrent/](evals/fixture-concurrent/) · [evals/iteration-9-results.md](evals/iteration-9-results.md) | Scale (12 files) + concurrency reproduction | Multi-process writer race fixture (corruption → 90/90) + iteration-9 grading; §11 synthesis: variance reduction across 9 iterations |
 | [evals/fixture-httpstore/](evals/fixture-httpstore/) · [evals/iteration-10-results.md](evals/iteration-10-results.md) | Network-IO contention reproduction | HTTP KV server fixture (15/72 → 72/72) + iteration-10 grading; playbook §6 concurrency evidence rule (≥5 runs, report minimum) |
 | [evals/fixture-multinode/](evals/fixture-multinode/) · [evals/iteration-11-results.md](evals/iteration-11-results.md) | Multi-node surrogate reproduction | Two-server divergent-DB fixture (both-visible 0/72 → 72/72 ×5) + iteration-11 grading (MiMo leg cancelled by user; Muse Ember baseline converged 6/8) |
@@ -345,8 +345,13 @@ contributed the ≥5-repeat-runs concurrency evidence rule now in playbook §6;
 `evals/iteration-10-results.md`). Iteration 11 added a two-node surrogate
 (separate server processes/data dirs → shared per-key backend:
 both-visible 0/72 → 72/72 over 5/5 runs; strong-model baseline converged
-again at 6/8 markers; `evals/iteration-11-results.md`). Remaining limits:
+again at 6/8 markers; `evals/iteration-11-results.md`). Iteration 12 tested
+the multi-day *surrogate*: a 3-session chain linked only by dated
+`ARTIFACTS.md` snapshots (Day 1 baseline → Day 2 design/build → Day 3
+proof/cutover; grader cross-checked Day-1 numbers and Day 3 flagged a
+non-reproducible Day-2 timing instead of laundering it — handoff discipline
+working as designed; `evals/iteration-12-results.md`). Remaining limits:
 true multi-machine partitions/clock skew (fixture is a same-host surrogate,
-labeled), multi-day duration, production dependency graphs. Re-run
+labeled), multi-day wall-clock duration, production dependency graphs. Re-run
 `evals/evals.json` assertions after any change to §2/§4/§5 before claiming
 this section holds.
