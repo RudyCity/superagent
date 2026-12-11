@@ -154,7 +154,9 @@ for path in md_files:
         checked += 1
         if not (path.parent / t).exists():
             broken.append(f"{path.relative_to(ROOT)} -> {t}")
-if broken:
+if checked == 0:
+    fail("local markdown links: none checked")
+elif broken:
     for b in broken:
         fail(f"broken local link: {b}")
 else:
