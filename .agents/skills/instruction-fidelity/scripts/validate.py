@@ -23,7 +23,8 @@ Hard failures (exit 1):
 - CHANGELOG.md contains a heading for the current frontmatter version
 - ASCII box rows have uniform width within each box (SKILL.md, references/)
 - With --embedded <path>: payload file hashes match the embedded copy
-  byte-for-byte (missing files, extra/missing references, or drift fail)
+  byte-for-byte (missing embedded path/files, missing standalone
+  payload files, extra/missing references, or drift fail)
 - With --release: standalone checks plus the embedded drift-check against
   the sibling superagent copy in one command (--embedded overrides its path)
 
