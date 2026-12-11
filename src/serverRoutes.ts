@@ -4315,8 +4315,8 @@ export async function handleServerRoute(
     }
 
     try {
-      const { searchMessagesInDb } = await import("./core/storage/historySessions.js");;
-      const rawResults = searchMessagesInDb(query.trim(), limit * 3);
+      const { historySearchService } = await import("./core/historySearchService.js");
+      const rawResults = historySearchService.searchFts(query.trim(), limit * 3);
 
       let filteredResults = rawResults;
       if (workspacePath) {

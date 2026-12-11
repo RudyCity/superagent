@@ -93,7 +93,7 @@ T-Line verified read-only afterwards: backend is an HTTP proxy to Core :7888
 | Characterization | 9/11 (2 red: C-07a/b) | **11/11** | parity + fixes ✓ |
 | Largest history file | 2,159 LOC | 685 (`historySessions.ts`) | god-file gone ✓ |
 | `src/core/storage` LOC | 3,985 (5 files) | 4,195 (15 files) | T1 ✗ (+210 = headers, backfill, trigger, visibility module) |
-| Search implementations | 4 | 4 (DB-level fixed; service unification pending) | T2 partial |
+| Search implementations | 4 caller-facing | **1 service** (`historySearchService`): FTS + hybrid (semantic/BM25) + delegate backends; callers migrated (sessionCommands, otherTools, serverRoutes, configTools, delegateTools) | T2 ✓ at service boundary (delegate index storage remains its own DB behind the delegate backend) |
 | Memory stores | 3 silos | 3 physical, 1 visibility rule, team kind added | T3 partial |
 | Public exports (`historyDb`) | 71 in one file | barrel **deleted** (Phase D-1); exports live on per-concept modules, largest module 685 LOC | T4 ✓ (caller sweep complete) |
 | Broad regression (85 files: history/memory/team/subagent) | — | **662/669 pass**; 7 failures proven pre-existing on unmodified HEAD `75af6e63` (activeSubagentLabels ×4, brainHistoryLifecycle ×1, teamWiring ×2 — identical on HEAD worktree) | parity ✓ (zero regressions) |
@@ -108,7 +108,14 @@ T-Line verified read-only afterwards: backend is an HTTP proxy to Core :7888
   `bun run build` exit 0; broad suite 696/703 with the same 7 pre-existing HEAD failures
   (activeSubagentLabels ×4, brainHistoryLifecycle, teamWiring ×2 — proven identical on 75af6e63).
   Storage after: 14 files / 4,082 LOC, largest history module 685.
-- **Phase D-2**: one `SearchService` (FTS + optional vector) replacing TF-IDF/RMemory/delegate search paths.
+- **Phase D-2**: ✅ DONE (v1.29.33). `src/core/historySearchService.ts` extraction:
+  BM25/fuzzy/caches + hybrid body moved verbatim (`searchHybridImpl`); `HistorySearchService`
+  exposes `searchFts` / `searchHybrid` / `search` / `searchDelegate` (dynamic import, no cycle).
+  `historySearch.ts` is now a re-export shim + `syncAllHistoryToRMemory` (ingestion, not search).
+  Callers migrated: sessionCommands, otherTools(search_history), serverRoutes(/api/history/search),
+  MCP configTools, delegateTools(delegate search). New `tests/historySearchService.test.ts` pins
+  backend parity. Build exit 0; broad suite 699/706, same 7 pre-existing HEAD failures.
+  (Delegate index *storage* fold into history.db remains optional future work behind the backend.)
 - **Phase D-3**: `MemoryRepo` kind unification (shared JSON + pinned table as kinds; drop shadow-syncs).
 - **Phase D-4**: recall pipeline unification (`HistoryCompactor` prepopulate vs `RMemoryStrategy`).
 - Merge policy: branch merges to main only when main tree is clean of other agents' work;
@@ -118,4 +125,4 @@ T-Line verified read-only afterwards: backend is an HTTP proxy to Core :7888
 ## Status
 
 **SHIP (slices 1–5 + Phase D-1 on branch)** — overall rewrite **PARTIAL**: structural core done and proven,
-barrel deleted; Phase D-2/D-3/D-4 remain with named expiry. Next session starts at Phase D-2 from this file.
+barrel deleted; SearchService unified; Phase D-3/D-4 remain with named expiry. Next session starts at Phase D-3 from this file.

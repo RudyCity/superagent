@@ -3,9 +3,9 @@ import { delegateBridge, type DelegateMethod } from "../delegate/bridge.js";
 import {
   ensureDelegateHistoryIndexWarm,
   getDelegateHistoryIndexStats,
-  searchDelegateHistoryIndex,
   syncDelegateHistoryIndex,
 } from "../delegate/historySync.js";
+import { historySearchService } from "../historySearchService.js";
 import { runDelegateUntilDone } from "../delegate/runUntilDone.js";
 import { delegateMultiTabOrchestrator } from "../delegate/multiTabOrchestrator.js";
 import { hasDelegateClaim, withDelegateTargetLock } from "../browserTransport/sessionCoordinator.js";
@@ -521,11 +521,11 @@ export const delegateSearchIndexTool: Tool = {
       const selectedClient = typeof args.clientId === "string" ? args.clientId : undefined;
       const warm = await ensureDelegateHistoryIndexWarm(selectedClient, signal);
       return JSON.stringify({
-        ...searchDelegateHistoryIndex(
+        ...(await historySearchService.searchDelegate(
           selectedClient,
           args.query,
           Number(args.limit ?? 20),
-        ),
+        )),
         auto_sync_refreshed: warm.refreshed,
       });
     } catch (error) {

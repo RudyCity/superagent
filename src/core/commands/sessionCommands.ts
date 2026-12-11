@@ -3,7 +3,7 @@ import path from "path";
 import { registry } from "./registry.js";
 import { SlashCommand, SlashCommandContext } from "./types.js";
 import { listHistorySessions, formatSessionLabel, getCurrentWorkspaceIdentifier } from "../config.js";
-import { searchHistory } from "../historySearch.js";
+import { historySearchService } from "../historySearchService.js";
 import {
   createCheckpoint,
   listCheckpointsForSession,
@@ -134,7 +134,7 @@ export const searchHistoryCommand: SlashCommand = {
 
     ctx.setIsProcessing?.(true);
     try {
-      const result = await searchHistory(query, false, hasAllFlag, onDebug, process.cwd());
+      const result = await historySearchService.searchHybrid(query, { isMulti: false, crossSession: hasAllFlag, onDebug, workspaceDir: process.cwd() });
       ctx.addLine({
         type: "system",
         content: result,

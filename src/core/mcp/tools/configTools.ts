@@ -5,7 +5,8 @@
 
 import { McpToolResult } from "../types.js";
 import { getMcpWorkspacePath } from "./workspaceContext.js";
-import { listSessionsFromDb, loadSessionFromDb, searchMessagesInDb } from "../../storage/historySessions.js";
+import { listSessionsFromDb, loadSessionFromDb } from "../../storage/historySessions.js";
+import { historySearchService } from "../../historySearchService.js";
 import { savePinnedKnowledgeToDb, getAllPinnedKnowledgeFromDb } from "../../storage/historyPinnedKnowledge.js";
 import {
   getSettings,
@@ -277,7 +278,7 @@ export async function handleQueryHistory(args: any): Promise<McpToolResult> {
 
     let results: any[] = [];
     try {
-      results = searchMessagesInDb(query, limit);
+      results = historySearchService.searchFts(query, limit);
     } catch (err: any) {
       return { content: [{ type: "text", text: `Error searching messages: ${err.message}` }], isError: true };
     }
