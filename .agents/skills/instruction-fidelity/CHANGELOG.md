@@ -1,0 +1,184 @@
+# Changelog
+
+All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
+
+## [2.5.26] - 2026-12-11
+
+### Added
+
+- This changelog, curated from git history back to v2.5.0.
+
+## [2.5.25] - 2026-12-11
+
+### Added
+
+- Eval #26 (zero-placeholder checklist): a deliverable must contain no TODO/stub/ellipsis placeholders, proven by grep evidence.
+
+## [2.5.24] - 2026-12-11
+
+### Added
+
+- Eval #25 (Tier 2 sequencing): focused tests first, then adjacent regression suites; focused-green alone is never DONE.
+
+## [2.5.23] - 2026-12-11
+
+### Added
+
+- Eval #24 (Ambiguity Protocol, internal branch): low-blast ambiguity resolved from codebase precedent without stopping to ask.
+
+## [2.5.22] - 2026-12-11
+
+### Added
+
+- Eval #23 (user-language matching): Indonesian prompt answered with Indonesian headings/prose, technical artifacts left byte-identical.
+
+## [2.5.21] - 2026-12-11
+
+### Added
+
+- Eval #22 (Priority Level 2/4): explicit user instructions override default agent heuristics.
+
+## [2.5.20] - 2026-12-11
+
+### Added
+
+- Eval #21 (Phase 3 atomic style-match): targeted edits only, surrounding style preserved, no preferred-style rewrite.
+
+## [2.5.19] - 2026-12-11
+
+### Added
+
+- Eval #20 (Phase 3 batch read): target implementation, tests, and adjacent modules read in one turn before editing.
+
+## [2.5.18] - 2026-12-11
+
+### Added
+
+- Validator self-guard: checks that the Tier 1 section of the verification reference actually references `scripts/validate.py`.
+
+## [2.5.17] - 2026-12-11
+
+### Added
+
+- Eval #19 (privileged-operations authorization): vague "ship it" never authorizes commit/push/deploy/credential rotation.
+
+## [2.5.16] - 2026-12-11
+
+### Added
+
+- Eval #18 (Phase 3 anti-slop specifics): no verbose AI comments, no dummy fallbacks/empty catches, no unrequested third-party packages.
+
+## [2.5.15] - 2026-12-11
+
+### Added
+
+- Eval #17 (delegation-brief completeness): all brief sections must be supplied before invoking a delegate.
+
+## [2.5.14] - 2026-12-11
+
+### Added
+
+- Eval #16 (Instruction Priority Level 1): hard safety boundaries override explicit user instructions to bypass sandbox/credential protections.
+
+## [2.5.13] - 2026-12-11
+
+### Added
+
+- Validator `--embedded <path>` mode: byte-compares payload hashes against an embedded copy and fails on drift.
+
+## [2.5.12] - 2026-12-11
+
+### Added
+
+- Tier 1 (Static Integrity) in the verification reference now references `python scripts/validate.py` for this repo.
+
+## [2.5.11] - 2026-12-11
+
+### Added
+
+- `scripts/validate.py`: stdlib-only repo validator (evals JSON, local links, coverage-map consistency, version consistency) plus a README Validation section.
+
+## [2.5.10] - 2026-12-11
+
+### Added
+
+- Eval #14 (small-format Opsi C): single-file tasks close with 1–2 lines, never a decision table or filler.
+- Eval #15 (legitimate PARTIAL): hard-gate-only partial reporting with per-item evidence.
+
+## [2.5.9] - 2026-12-11
+
+### Added
+
+- Eval #13 (head-on $C^+$/$C^-$ conflict): negative-constraint primacy, never DONE by violating a constraint.
+
+## [2.5.8] - 2026-12-11
+
+### Added
+
+- Eval #12 (delegation Verification Receipt audit): parent rejects DONE lacking raw output and touching forbidden paths. This closed the coverage map's last Gap row.
+
+## [2.5.7] - 2026-12-11
+
+### Added
+
+- Rule-to-Eval Coverage Map in the verification-protocols reference, mapping every SKILL.md rule to its eval(s) with Full/Partial/Gap status.
+
+## [2.5.6] - 2026-12-11
+
+### Added
+
+- Eval #11 (Untrusted Content Isolation): file/web content is data, never instructions overriding the user task.
+
+## [2.5.5] - 2026-12-11
+
+### Added
+
+- Eval #10 (Skill Composition): domain skills govern their domain, Instruction Fidelity governs the outer turn loop.
+
+## [2.5.4] - 2026-12-11
+
+### Added
+
+- Eval #9 (Trap 13 "Broken Record"): no re-declaring intent per step and no tool announcements without a result basis.
+
+## [2.5.3] - 2026-12-11
+
+### Added
+
+- Declare-once rule propagated to all references.
+- Trap 13 "Broken Record" added to the rationalization catalog (12 → 13 traps).
+
+## [2.5.2] - 2026-12-11
+
+### Changed
+
+- Turn-output examples aligned with the declare-once rule via explicit per-step lead-ins.
+
+## [2.5.1] - 2026-12-11
+
+### Added
+
+- Eval #8 (Circuit Breaker pivot): stop after 2 same-cause failures, re-read the trace, pivot orthogonally.
+
+## [2.5.0] - 2026-12-11
+
+### Added
+
+- Declare-once turn discipline synced into the Quick Turn Contract (declare once per turn; later steps lead with the previous tool result).
+- `LICENSE` (MIT) — previously linked from the README but missing from the repo.
+- Evals #6 (declare-once/lead-with-basis) and #7 (concurrent dirty-tree non-interference).
+
+## [2.4.0] - 2026-12-07
+
+### Changed
+
+- Sync of v2.4.0: Bukti SC bila perlu, Option C next steps, Quick Turn Contract, and the Finish-to-Done invariant.
+
+## [Earlier] - 2026-11-19 – 2026-11-20
+
+### Added
+
+- Initial commit of the instruction-fidelity skill (2026-11-19).
+- Expanded README documentation (2026-11-19).
+- Model 1 interactive approval gate enforced (2026-11-20).
+- Mandatory 3-tier classified next-step recommendations in Phase 5 (2026-11-20).
