@@ -864,8 +864,13 @@ Generate ONLY a raw markdown document that maps precisely to this structure:
         timestamp: now,
       });
       setIsProcessing(true);
+      // ChatGPT OAuth profiles carry the Codex baseUrl, but the backend has
+      // no /chat/completions endpoint — they must use the Responses
+      // (generateText) path like other standard providers, never the
+      // custom-endpoint probe below.
+      const isChatGPTBackend = providerUsesOAuthLogin(data.providerType) || (data.providerBaseUrl || "").toLowerCase().includes("chatgpt.com");
+      const isCustomProvider = !isChatGPTBackend && (data.providerType === "custom" || !!data.providerBaseUrl);
       try {
-        const isCustomProvider = data.providerType === "custom" || data.providerBaseUrl;
         let responseText = "";
         if (isCustomProvider && data.providerBaseUrl) {
           const result = await testCustomProviderMessage(
@@ -907,7 +912,7 @@ Generate ONLY a raw markdown document that maps precisely to this structure:
       } catch (err: any) {
         const errorMessage = err?.message || String(err);
         const hints: string[] = [];
-        if (data.providerType === "custom" || data.providerBaseUrl) {
+        if (isCustomProvider) {
           const baseUrl = data.providerBaseUrl || "custom endpoint";
           if (/Invalid JSON response/i.test(errorMessage)) {
             hints.push(`Endpoint ${baseUrl} did not return valid OpenAI-compatible JSON.`);

@@ -1,3 +1,9 @@
+## [1.29.18] - 2026-12-11
+### ChatGPT OAuth step-9 test message uses the Responses path instead of the custom-endpoint probe
+- **Bug**: after selecting a model (e.g. `gpt-6-luna` from the live catalog) and typing a test message, the `/login` wizard failed with `endpoint returned HTTP 404 Not Found — {"detail":"Not Found"}`. Step 9 routed any profile with a `providerBaseUrl` through `testCustomProviderMessage`, which POSTs to `{baseUrl}/chat/completions`. ChatGPT OAuth profiles always carry the Codex base URL, and the Codex backend has no `/chat/completions` route (Responses API only), so the probe 404'd.
+- **Fix (`useLoginWizard.ts`)**: the step-9 custom-endpoint predicate now excludes ChatGPT OAuth backends (`providerUsesOAuthLogin(providerType)` or a `chatgpt.com` base URL) and routes them through `generateText` against the Responses model instance like other standard providers; the error-hint branch shares the same predicate. Custom/custom-anthropic profiles keep the endpoint probe unchanged.
+- **Tests**: `tests/chatgptOAuthWizard.test.ts` gains a step-9 chatgpt case asserting the custom probe is never called for the Codex base URL (red before the fix: called with `https://chatgpt.com/backend-api/codex`) and a custom-anthropic positive control asserting the probe still runs. Live probe with the bare picked slug (`getModelInstanceForString("gpt-6-luna")` + `generateText`, the exact step-9 path) returns a normal reply. Targeted suite 22/22, adjacent suites 105/105, `bun run build` exit 0.
+
 ## [1.29.17] - 2026-12-11
 ### ChatGPT OAuth models come from the live Codex catalog; Codex backend request shape fixed
 - **Bug**: after a successful ChatGPT OAuth login the wizard's connection test failed with `The 'gpt-5-codex' model is not supported when using Codex with a ChatGPT account`, and the model picker only ever showed three hardcoded slugs. The Codex backend's supported set is plan/account-specific, so static lists are wrong by construction.

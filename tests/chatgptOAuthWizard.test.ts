@@ -10,6 +10,7 @@ import * as inkModule from "ink";
 const mocks = vi.hoisted(() => ({
   loginWithChatGPT: vi.fn(),
   fetchChatGPTModels: vi.fn(),
+  testCustomProviderMessage: vi.fn(),
 }));
 
 vi.mock("../src/core/chatgptAuth.js", async (importOriginal) => {
@@ -18,6 +19,14 @@ vi.mock("../src/core/chatgptAuth.js", async (importOriginal) => {
     ...actual,
     loginWithChatGPT: mocks.loginWithChatGPT,
     fetchChatGPTModels: mocks.fetchChatGPTModels,
+  };
+});
+
+vi.mock("../src/core/loginWizardLogic.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/core/loginWizardLogic.js")>();
+  return {
+    ...actual,
+    testCustomProviderMessage: mocks.testCustomProviderMessage,
   };
 });
 
@@ -56,6 +65,7 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
     },
     setContextLimit: vi.fn(),
     setActiveModel: vi.fn(),
+    setIsProcessing: vi.fn(),
     setWizardIsLoadingModels: vi.fn(),
     wizardSelectedIndex: 0,
     wizardOptions: [] as string[],
@@ -93,6 +103,8 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
     });
     mocks.fetchChatGPTModels.mockReset();
     mocks.fetchChatGPTModels.mockResolvedValue(["gpt-6-luna", "gpt-5.6-luna"]);
+    mocks.testCustomProviderMessage.mockReset();
+    mocks.testCustomProviderMessage.mockResolvedValue({ ok: true, text: "hi" });
 
     originalEnv = { ...process.env };
     tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "sa-chatgpt-wizard-"));
@@ -621,5 +633,54 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
     expect(pickChatGPTTestModel(["gpt-6-luna", "gpt-5.6-luna"], "")).toBe("gpt-6-luna");
     expect(pickChatGPTTestModel([], "")).toBe(resolveTestModel("chatgpt", ""));
     expect(resolveTestModel("chatgpt", "")).not.toBe("gpt-5-codex");
+  });
+
+  it("step 9 test message for chatgpt uses the Responses path, never the custom /chat/completions probe", async () => {
+    addProvider({
+      id: "chatgpt",
+      name: "ChatGPT",
+      provider: "chatgpt",
+      apiKey: "",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+    });
+    const handler = useLoginWizard(mockCtx as any);
+
+    await handler("hai", 9, {
+      providerId: "chatgpt",
+      providerName: "ChatGPT",
+      providerType: "chatgpt",
+      providerApiKey: "",
+      providerBaseUrl: "https://chatgpt.com/backend-api/codex",
+      selectedModel: "gpt-6-luna",
+    });
+
+    // The Codex backend has no /chat/completions (404 there). The step-9
+    // handler must take the generateText/Responses path instead; in this
+    // sandbox that path fails fast on the missing OAuth session (no
+    // network), which still proves the custom probe was never called.
+    expect(mocks.testCustomProviderMessage).not.toHaveBeenCalled();
+    const failure = addedLines.find((l) => l.content.includes("Failed to send message"));
+    expect(failure?.content).not.toContain("/chat/completions");
+  });
+
+  it("step 9 test message for custom-anthropic still uses the custom endpoint probe", async () => {
+    const handler = useLoginWizard(mockCtx as any);
+
+    await handler("hai", 9, {
+      providerId: "custom-main",
+      providerName: "Custom Main",
+      providerType: "custom-anthropic",
+      providerApiKey: "sk-test",
+      providerBaseUrl: "http://localhost:9/v1",
+      selectedModel: "claude-test",
+    });
+
+    expect(mocks.testCustomProviderMessage).toHaveBeenCalledWith(
+      "http://localhost:9/v1",
+      "sk-test",
+      "claude-test",
+      "hai",
+    );
+    expect(addedLines.some((l) => l.type === "assistant" && l.content.includes("hi"))).toBe(true);
   });
 });
