@@ -114,7 +114,9 @@ if data:
     evals = data.get("evals", [])
     eval_ids = [e.get("id") for e in evals if isinstance(e, dict)]
     expected_ids = list(range(1, len(evals) + 1))
-    if eval_ids == expected_ids:
+    if not evals:
+        fail("eval ids: evals list is empty")
+    elif eval_ids == expected_ids:
         ok(f"eval ids exactly 1..{len(evals)} contiguous/unique")
     else:
         fail(f"eval ids {eval_ids} != expected {expected_ids}")

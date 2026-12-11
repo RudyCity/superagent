@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.88] - 2026-12-11
+
+### Fixed
+
+- Validator no longer reports a vacuous PASS for an empty evals list.
+
 ## [2.5.87] - 2026-12-11
 
 ### Fixed
