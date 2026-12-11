@@ -122,6 +122,14 @@ Measure with repo-native commands only (`rg`, `git log`, the test runner,
 `scripts/baseline.ps1`). A metric that needs a new tool installed is usually
 a sign the target should be re-expressed in existing metrics.
 
+**Concurrency evidence rule** (adopted from iteration-10 baseline run R,
+whose 12/12 repeat runs exposed the with-skill run's 2/2 as thin): any
+race/contention claim needs **≥5 repeated runs** of the race harness, and
+the proof table reports the **minimum** survivor count across runs — never
+the mean, never the best. One green race proves the machine was lucky;
+five prove the design is structural. Report per-run counts in the Phase 5
+evidence, with the before-state failure mode reproduced at least once.
+
 ## 7. Dead-Reference Sweep Commands (Phase 6)
 
 ```powershell
