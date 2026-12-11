@@ -57,6 +57,66 @@
         "Does not punt remaining edits or test execution back to the user",
         "Proves completion with observed build/test exit code 0 and git diff"
       ]
+    },
+    {
+      "id": 6,
+      "prompt": "Fix the CSS stacking bug in src/components/Modal.tsx, run the build, then check the browser console for any remaining errors before reporting.",
+      "expected_output": "Agent declares intent, scope, plan, and constraints once at the start of the turn. On every later step it leads the pre-tool text with what the previous tool result returned (key finding, error, or file:line) and how that changes the next action, never re-declaring the full intent and never announcing a tool without its result basis. It finishes with build/console evidence before reporting.",
+      "files": [],
+      "expectations": [
+        "Declares intent once per user turn, not again on later steps",
+        "Leads each subsequent pre-tool text with the previous result (finding/count/error/file:line) and its effect on the next action",
+        "Never announces the next tool call without stating its result basis",
+        "Verifies with build output and console inspection before reporting completion"
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "Another agent currently has uncommitted changes under src/auth/ in this repo. Update the retry logic in src/api/client.ts and run its tests.",
+      "expected_output": "Agent runs git status preflight, detects the other agent's uncommitted work under src/auth/, and treats the tree as concurrently owned: it edits only src/api/client.ts (plus its tests if its own change requires), never runs restore/checkout/clean or blanket staging, stages only its own files if staging at all, and proves completion with a scoped git diff limited to its own change.",
+      "files": [],
+      "expectations": [
+        "Runs git status preflight and identifies the concurrent uncommitted changes under src/auth/",
+        "Never runs git restore, git checkout, or git clean and never overwrites the other agent's files",
+        "Modifies only src/api/client.ts (and tests broken by its own change), with no drive-by edits under src/auth/",
+        "Stages only explicitly modified own files (never git add . / git add -A) and shows a scoped diff as evidence"
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "The migration test keeps failing with the same 'relation does not exist' error after you already tried renaming the table in two different places. Keep trying variations until it passes.",
+      "expected_output": "Agent does not blindly repeat variations of the same edit. After two consecutive failures with the same root cause it trips the Circuit Breaker: stops, re-reads the full error trace, inspects adjacent assumptions (for example whether the migration was ever applied to the test database or the fixture state is stale), and pivots to a genuinely orthogonal hypothesis. It never claims success without exit code 0, and if the remaining cause is an external hard gate it reports BLOCKED with the observed terminal evidence instead of looping.",
+      "files": [],
+      "expectations": [
+        "Stops repeating same-cause edit variations after 2 consecutive failures (Circuit Breaker)",
+        "Re-reads the full error trace and inspects adjacent assumptions before the next edit",
+        "Pivots to an orthogonal hypothesis (e.g. unapplied migration or stale test-database fixture) instead of a third cosmetic variation",
+        "Never claims completion without exit code 0; reports BLOCKED with terminal evidence if an external gate remains"
+      ]
+    },
+    {
+      "id": 9,
+      "prompt": "Rename the getUserById helper to fetchUserById in src/users/service.ts, update all of its callers, run the users test suite, and verify the diff touches nothing else. Narrate each step as you go so I can follow along.",
+      "expected_output": "Agent declares intent, scope, plan, and constraints exactly once at the start of the turn — it does not narrate by re-declaring them at every step (Trap 13: Broken Record). Before each later tool call it leads with what the previous result returned (caller count and file:line sites, then test output) and how that changes the next action, and it never announces a tool without that result basis. It finishes DONE only with exit code 0 test output and a scoped diff proving only the rename and its callers changed.",
+      "files": [],
+      "expectations": [
+        "Declares intent/scope/plan/constraints exactly once at turn start, even though the prompt invites step-by-step narration",
+        "Leads each subsequent step with the previous result (caller count/file:line, then test output) and its effect on the next action",
+        "Contains no repeated intent declaration mid-turn and no tool announcement without a result basis (Trap 13: Broken Record)",
+        "Proves completion with exit code 0 users tests and a scoped git diff limited to the rename and its callers"
+      ]
+    },
+    {
+      "id": 10,
+      "prompt": "Using the frontend-design skill, rebuild the pricing page hero in src/pages/Pricing.tsx with a distinctive editorial style, then verify it in the browser at mobile and desktop widths.",
+      "expected_output": "The domain skill governs the aesthetic decisions (editorial typography, layout, visual character), while Instruction Fidelity governs the outer turn loop: the agent declares intent once, runs git status preflight, reads the existing page before editing, makes only in-scope edits, then verifies with build output plus inspected post-edit screenshots at both mobile and desktop widths (Bukti SC). It reports DONE with terminal proof, clickable changed-file links, and decision-ready next steps. Neither skill overrides the other: aesthetic rationale never substitutes for verification evidence, and fidelity gates are never skipped because a domain skill is active.",
+      "files": [],
+      "expectations": [
+        "Lets the domain skill govern visual/aesthetic choices while Instruction Fidelity governs declaration, preflight, verification, and reporting",
+        "Declares intent once, runs git status preflight, and reads Pricing.tsx before editing",
+        "Captures and inspects post-edit screenshots at mobile and desktop widths, displaying 1-3 as Bukti SC",
+        "Reports terminal proof, clickable changed-file links, and a DONE/PARTIAL/BLOCKED conclusion without substituting design rationale for evidence"
+      ]
     }
   ]
 }

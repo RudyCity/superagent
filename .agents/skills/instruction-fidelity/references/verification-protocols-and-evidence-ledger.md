@@ -169,6 +169,9 @@ When presenting verification evidence in the final response:
      ```
    - **Fallback Disclosure**: If a screenshot was warranted (`bila perlu`) but could not be captured (e.g., no display/browser available, blocked origin, or server not started), explicitly state why it was omitted instead of fabricating or guessing visual state.
 
+5. **Lead Intermediate Steps With Previous Results**:
+   The final report above summarizes evidence; it does not re-declare intent. During the turn, declare intent once at the start, then lead the text before each later tool call with what the previous tool result returned (key finding/count/error/file:line) and how it changes the next action — never re-declare the declaration per step, and never announce the next tool without its result basis.
+
 ---
 
 ## 4. Final Summary & Decision-Ready Next-Step Recommendations

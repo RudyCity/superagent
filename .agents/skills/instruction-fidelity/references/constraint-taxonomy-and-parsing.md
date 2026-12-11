@@ -92,6 +92,7 @@ On **EVERY** new prompt received from the user, the agent must first articulate 
    - **Proceed Directly**: Read-only investigation and explicit, low-risk requests proceed immediately after presenting the intent/scope/plan declaration.
    - **Stop & Wait**: If intent is materially ambiguous OR the action is destructive, external, irreversible, costly, or touches shared owners/credentials, stop immediately and request explicit confirmation: *"Apakah maksud yang saya tangkap dan rencana tindakan di atas sudah sesuai? Silakan balas dengan 'Lanjut' untuk mengeksekusi."*
 5. **Wait for Approval (When Gated)**: When stopped at the gate, proceed to state-changing execution ONLY after the user explicitly replies with approval (e.g. "Lanjut", "Ok", "Proceed") or clarifies the ambiguity.
+6. **Declare Once, Lead With Results**: Present this declaration only once per user turn. On later steps, lead the pre-tool text with what the previous tool result returned (key finding/count/error/file:line) and how it changes the next action; never re-declare the 4-field declaration per step and never announce a tool call without its result basis.
 
 ### Step 2: Intent Classification
 

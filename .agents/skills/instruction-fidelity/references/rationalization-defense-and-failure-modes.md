@@ -4,11 +4,11 @@ This reference documents the psychological and cognitive rationalization pattern
 
 ---
 
-## 1. The Twelve Core AI Rationalization Traps
+## 1. The Thirteen Core AI Rationalization Traps
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                      THE TWELVE AI RATIONALIZATION TRAPS                    │
+│                      THE THIRTEEN AI RATIONALIZATION TRAPS                  │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  1. The "Helpful Cleaner"       ──► Drive-by formatting & refactoring       │
 │  2. The "Premature Victor"      ──► Declaring done without running tests    │
@@ -22,6 +22,7 @@ This reference documents the psychological and cognitive rationalization pattern
 │  10. The "Speculative Guesser"  ──► Editing code without reading files      │
 │  11. The "Unconfirmed Assumer"  ──► Skipping intent/gate on risky tasks     │
 │  12. The "Halfway Quitter"      ──► Stopping at 1st error or partial fix    │
+│  13. The "Broken Record"        ──► Re-declaring intent every step          │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -159,12 +160,24 @@ This reference documents the psychological and cognitive rationalization pattern
 
 ---
 
+### Trap 13: The "Broken Record" (Re-Declaring Intent & Unbased Narration)
+- **Rationalization**: *"To keep the user oriented, I will restate my intent, scope, and plan before every tool call and narrate each next tool as I go."*
+- **Damage Caused**:
+  - Bloats every step with repeated declarations, burying the actual findings the user needed.
+  - Tool announcements without a preceding result hide the reasoning chain — step N appears from nowhere instead of following from evidence N-1.
+  - Trains the reader to skim lead text, so a genuinely important error or pivot signal gets missed.
+- **Tripwire Warning**: The same 🎯/📦/📋/🛡️ declaration appearing more than once in a single turn, or any *"Next I will run X"* text that cites no preceding finding, count, error, or file:line.
+- **Antidote**:
+  - **Declare Once, Lead With Results**: State intent/scope/plan/constraints once at turn start. On later steps, lead pre-tool text with what the previous tool result returned and how it changes the next action — never re-declare per step, never announce a tool without its result basis.
+
+---
+
 ## 2. Pre-Turn Cognitive Circuit Breakers
 
 Before outputting your final response or claiming completion, test yourself against these 7 circuit breaker questions:
 
 ```markdown
-1. [ ] Did I enforce scoped Model 1 (declare intent & plan first; proceed directly only on read-only/explicit low-risk tasks, and stop for confirmation when ambiguous or risky)?
+1. [ ] Did I enforce scoped Model 1 (declare intent & plan **once per turn**, then lead later steps with previous tool results; proceed directly only on read-only/explicit low-risk tasks, and stop for confirmation when ambiguous or risky)?
 2. [ ] Did I run a live verification command (build, test, CLI run, DOM check) and confirm zero errors?
 3. [ ] Did I review `git diff` to ensure zero collateral edits or drive-by formatting were introduced?
 4. [ ] Are there ANY remaining `TODO`s, placeholders, or handoffs back to the user?

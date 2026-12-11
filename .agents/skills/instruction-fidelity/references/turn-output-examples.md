@@ -1,6 +1,6 @@
 # Compliant Turn Output Examples (1-Shot Reference)
 
-Use these three canonical skeletons as behavioral and formatting anchors. Match the user's language (English or Indonesian) for prose and section headings while keeping the 4 Phase-1 fields, `Bukti SC` placement at the end of the turn, and `Opsi C` next-step rules intact.
+Use these three canonical skeletons as behavioral and formatting anchors. Match the user's language (English or Indonesian) for prose and section headings while keeping the 4 Phase-1 fields, `Bukti SC` placement at the end of the turn, and `Opsi C` next-step rules intact. Declare intent **once per user turn**: on later steps, lead the text before each tool call with what the previous tool result returned (key finding/count/error/file:line) and how it changes the next action — never re-declare the 4 fields per step, and never announce a tool without its result basis. The multi-step examples below show these lead-ins explicitly; the single-step gate example (Example 2) needs none.
 
 ---
 
@@ -18,6 +18,9 @@ Use these three canonical skeletons as behavioral and formatting anchors. Match 
 - **🛡️ Identified Constraints**: Do not alter submit logic or desktop layout (`C⁻`); Windows PowerShell `;` separator (`C^env`).
 
 *(Proceeds directly — explicit, bounded, low-risk request)*
+
+*Lead-in (step 2): `git status` returned a clean tree and `LoginModal.tsx:42` keeps a fixed-height footer that clips at 390px — so the next action is the minimal padding/`flex-wrap` fix only.*
+*Lead-in (step 3): build/test returned `6/6 passed (EXIT=0)` and `git diff --stat` shows `1 file changed, +3, -1` — so the next action is capturing the 390x844 mobile screenshot as visual proof.*
 
 ---
 
@@ -74,6 +77,9 @@ Status: **`DONE`**. Updated container padding and `flex-wrap` in `LoginModal.tsx
 - **🛡️ Identified Constraints**: Strictly read-only (`C⁻`); no file modifications.
 
 *(Proceeds directly — read-only audit)*
+
+*Lead-in (step 2): `rg -n "expiresAt|ttl"` returned 4 call sites and `session.ts#L48` mixes seconds with milliseconds — so the next action is recording the `file:line` evidence in the Execution Ledger below.*
+*Lead-in (step 3): ledger rows R1–R2 are `PASS` and `git status --short` is unchanged — so the next action is summarizing findings with the Option C decision table, with no code edits.*
 
 ---
 

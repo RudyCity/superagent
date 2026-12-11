@@ -40,6 +40,7 @@ Whenever invoking a child agent, background worker, or external CLI tool, the de
 ### 3. Constraint Invariants
 - **Negative Constraints ($C^-$)**: What the delegate must NOT do (e.g. no new dependencies, no signature changes, no broad refactors).
 - **Environment Invariants ($C^{env}$)**: Shell syntax (e.g. PowerShell `;` separator), package manager (`bun`), runtime version.
+- **Turn Discipline**: The delegate declares intent once at the start of its turn; on later steps it leads pre-tool text with the previous tool result (key finding/count/error/file:line) and how it changes the next action — never re-declaring intent per step or announcing tools without a result basis.
 
 ### 4. Acceptance Criteria & Test Commands
 - Exact criteria defining completion.

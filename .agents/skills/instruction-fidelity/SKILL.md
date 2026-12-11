@@ -2,7 +2,7 @@
 name: instruction-fidelity
 description: Mandatory execution discipline for EVERY coding, debugging, UI/UX, refactoring, audit, review, or delegation task — apply even when not named explicitly. Enforces scoped intent confirmation, zero shortcuts, zero punting back to the user, anti-loop circuit breakers, driving every authorized task all the way to verified completion, terminal + post-edit screenshot proof (bukti sc bila perlu), clickable file links, and Option C decision-ready next steps.
 when_to_use: mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows
-version: 2.4.0
+version: 2.5.5
 ---
 
 # Instruction Fidelity: The Universal Execution Discipline
@@ -234,6 +234,7 @@ When delegating tasks across agents (Primary Agent → Ephemeral Subagent, Swarm
 
 ### Before Calling Tools or Modifying Code:
 - [ ] **Did I explicitly articulate the understood intent, target scope, and concrete action plan at the start of the turn?**
+- [ ] **Did I declare intent only once this turn, and lead every later step with the previous tool result (finding/count/error/file:line) instead of re-declaring?**
 - [ ] **For state-changing actions, did I stop and wait for explicit confirmation only where intent is materially ambiguous or the action is destructive, external, irreversible, costly, or touches shared owners/credentials?**
 - [ ] Have I parsed all positive ($C^+$), negative ($C^-$), and environmental ($C^{env}$) constraints?
 - [ ] Did I run `git status` to detect concurrent agent activity and protect existing changes?
