@@ -44,7 +44,7 @@ export const READ_TOOLS = new Set([
  * Read-only research/discovery tools. An alternating cycle made up solely of
  * these tools is re-inspection (read -> grep -> read), not stagnation: the
  * advisor records telemetry only and never warns/pauses or lowers health for
- * it. LoopProgressGuard remains the hard stop for true period-2 loops.
+ * it. ProgressLedger remains the hard stop for true period-2 loops.
  */
 export const READ_ONLY_RESEARCH_TOOLS = new Set([
   ...READ_TOOLS,
@@ -436,7 +436,7 @@ export function computeResultSignature(toolResults: ToolResult[]): string {
   // Hash the whole payload: tool outputs frequently share a long prefix (JSON
   // envelopes, page headers) while their status changed further down. A prefix
   // fingerprint reported those changed steps as a cycle. Mirrors the exact
-  // hashing contract of LoopProgressGuard.
+  // hashing contract of ProgressLedger.
   const digest = createHash("sha256");
   for (const result of toolResults) {
     digest.update(result.name);

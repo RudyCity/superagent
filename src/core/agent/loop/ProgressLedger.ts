@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
-import type { ToolCall, ToolResult } from "../conversation.js";
-import { buildCallKey, hasStateMutatingAction, isPollingOrStatusCall } from "../advisorHelpers.js";
+import type { ToolCall, ToolResult } from "../../conversation.js";
+import { buildCallKey, hasStateMutatingAction, isPollingOrStatusCall } from "../../advisorHelpers.js";
 
-export type LoopProgressDecision =
+export type ProgressDecision =
   | { action: "continue"; repeated: number; backoffMs: number; hint?: string }
-  | { action: "stop"; repeated: number; reason: "identical_tools" | "alternating_tools" | "read_stagnation"; backoffMs: 0 };
+  | { action: "stop"; repeated: number; reason: "identical_tools" | "alternating_tools" | "read_stagnation" | "result_class_repeat"; backoffMs: 0 };
 
 const REPEATED_TOOL_LIMIT = 6;
 const REPEATED_POLL_LIMIT = 10;
+const REPEATED_RESULT_CLASS_LIMIT = 6;
 const ALTERNATING_CYCLE_LENGTH = 8;
 const HISTORY_LIMIT = 10;
 
@@ -16,7 +17,7 @@ const HISTORY_LIMIT = 10;
 // checks above, so stagnation is counted on mutation absence instead. The
 // first breach only injects a one-time hint; the hard stop additionally
 // requires repeated narration (near-duplicate aware) OR no new information
-// (at most 2 distinct step signatures across the whole streak), so
+// (at most 2 distinct outcome classes across the whole streak), so
 // legitimate long read-only investigations that keep producing new findings
 // are never stopped, while re-reading loops with paraphrased narration are.
 const READ_STAGNATION_HINT_AT = 8;
@@ -29,14 +30,26 @@ export const READ_STAGNATION_HINT =
  * Safety boundary independent of the optional advisor.
  * A repeated call alone is not stagnation; BOTH the call and its tool output
  * must remain unchanged before stopping. Changed status/output means progress.
+ *
+ * Two signature granularities are tracked:
+ *  - full signature (calls with full args + full results): identical and
+ *    alternating repetition must be byte-identical to stop, so legitimate
+ *    variation is never punished.
+ *  - outcome class (tool names + full results, args ignored): repeated
+ *    identical *outcomes* under slightly reworded queries (e.g. a memory
+ *    lookup that keeps answering "no entries") are the same non-progress
+ *    even though every full signature differs. Non-polling batches whose
+ *    outcome class repeats REPEATED_RESULT_CLASS_LIMIT times within one
+ *    non-mutating streak stop as result_class_repeat.
  */
-export class LoopProgressGuard {
+export class ProgressLedger {
   private readonly history: string[] = [];
   private previous = "";
   private repeated = 0;
   private readStagnation = 0;
   private stagnationHintIssued = false;
-  private stagnationSignatures = new Set<string>();
+  private stagnationOutcomes = new Set<string>();
+  private readonly resultClassCounts = new Map<string, number>();
 
   reset(): void {
     this.history.length = 0;
@@ -44,14 +57,15 @@ export class LoopProgressGuard {
     this.repeated = 0;
     this.readStagnation = 0;
     this.stagnationHintIssued = false;
-    this.stagnationSignatures.clear();
+    this.stagnationOutcomes.clear();
+    this.resultClassCounts.clear();
   }
 
   recordToolStep(
     calls: ToolCall[],
     results: ToolResult[],
     opts?: { narrationRepeated?: boolean },
-  ): LoopProgressDecision {
+  ): ProgressDecision {
     if (calls.length === 0) {
       return { action: "continue", repeated: 0, backoffMs: 0 };
     }
@@ -67,12 +81,20 @@ export class LoopProgressGuard {
       digest.update("\u0000").update(call.name);
       digest.update(JSON.stringify(call.args ?? {}));
     }
+    const outcomeDigest = createHash("sha256");
+    for (const call of calls) {
+      outcomeDigest.update("\u0000").update(call.name);
+    }
     for (const result of results) {
       digest.update("\u0000").update(result.name);
       digest.update(result.isError ? "\u0001" : "\u0002");
       digest.update(typeof result.result === "string" ? result.result : String(result.result ?? ""));
+      outcomeDigest.update("\u0000").update(result.name);
+      outcomeDigest.update(result.isError ? "\u0001" : "\u0002");
+      outcomeDigest.update(typeof result.result === "string" ? result.result : String(result.result ?? ""));
     }
     const signature = digest.digest("hex");
+    const outcomeClass = outcomeDigest.digest("hex");
 
     this.repeated = signature === this.previous ? this.repeated + 1 : 1;
     this.previous = signature;
@@ -94,21 +116,28 @@ export class LoopProgressGuard {
       }
     }
 
-    // Read-stagnation tracking (checked after the identical/alternating stops,
-    // which remain the harder boundary). Any mutating tool resets the streak.
+    // Stagnation tracking (checked after the identical/alternating stops,
+    // which remain the harder boundary). Any mutating tool resets the streak
+    // and every outcome-class counter with it.
     const mutating = hasStateMutatingAction(calls, results);
     let hint: string | undefined;
     if (mutating) {
       this.readStagnation = 0;
       this.stagnationHintIssued = false;
-      this.stagnationSignatures.clear();
+      this.stagnationOutcomes.clear();
+      this.resultClassCounts.clear();
     } else {
       this.readStagnation++;
-      this.stagnationSignatures.add(signature);
+      this.stagnationOutcomes.add(outcomeClass);
+      const outcomeCount = (this.resultClassCounts.get(outcomeClass) ?? 0) + 1;
+      this.resultClassCounts.set(outcomeClass, outcomeCount);
+      if (!polling && outcomeCount >= REPEATED_RESULT_CLASS_LIMIT) {
+        return { action: "stop", reason: "result_class_repeat", repeated: outcomeCount, backoffMs: 0 };
+      }
       if (
         this.readStagnation >= READ_STAGNATION_STOP_AT &&
         this.stagnationHintIssued &&
-        (opts?.narrationRepeated || this.stagnationSignatures.size <= 2)
+        (opts?.narrationRepeated || this.stagnationOutcomes.size <= 2)
       ) {
         return { action: "stop", reason: "read_stagnation", repeated: this.readStagnation, backoffMs: 0 };
       }

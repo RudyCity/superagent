@@ -16,7 +16,7 @@ import {
 } from "../permissions.js";
 import type { ToolCall, ToolResult } from "../conversation.js";
 import type { QuestionItem } from "./AgentEvents.js";
-import { failureSignature, isSoloWorkStepTool } from "./ParallelNudgePolicy.js";
+import { failureSignature, isSoloWorkStepTool } from "./loop/nudgePolicy.js";
 import type { Agent } from "../agent.js";
 import { mapConcurrentOrdered } from "../concurrency.js";
 import { registeredFileToolGate } from "../tools/registeredFileToolGate.js";

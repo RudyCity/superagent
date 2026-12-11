@@ -673,7 +673,7 @@ export class RealtimeAdvisor {
         // stagnation — the agent is cross-checking findings, and identical
         // results are expected when re-opening the same targets. Record
         // telemetry only: no model-facing warning, no health penalty, no
-        // pause. LoopProgressGuard remains the hard stop for true loops.
+        // pause. ProgressLedger remains the hard stop for true loops.
         const isResearchCycle =
           toolNamesList.length > 0 &&
           toolNamesList.every(isReadOnlyResearchTool) &&

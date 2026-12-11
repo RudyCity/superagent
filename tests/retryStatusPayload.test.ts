@@ -8,7 +8,7 @@ const tempHome = path.join(process.cwd(), "tests", "temp-home-retry-payload");
 vi.spyOn(os, "homedir").mockReturnValue(tempHome);
 
 import { Agent } from "../src/core/agent.js";
-import { LoopIterationProcessor } from "../src/core/agent/LoopIterationProcessor.js";
+import { TurnLoop } from "../src/core/agent/loop/TurnLoop.js";
 import * as aiModule from "ai";
 import * as configModule from "../src/core/config.js";
 
@@ -60,7 +60,7 @@ describe("429 retry status payload", () => {
       })
       .mockReturnValueOnce(mockTextStream("Recovered after the backoff."));
 
-    const result = await LoopIterationProcessor.processIteration(agent, 0, 50);
+    const result = await TurnLoop.processIteration(agent, 0, 50);
     expect(result).toBeDefined();
 
     const events = onEvent.mock.calls.map((call) => call[0] as any);

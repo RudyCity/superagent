@@ -5,7 +5,7 @@ import {
   MAX_TEXT_ONLY_CONTINUATIONS,
   isNeedsInputOrLimitation,
   isRepetitiveNarration,
-} from "../src/core/agent/ChecklistContinuationGuard.js";
+} from "../src/core/agent/loop/EndClassifier.js";
 
 describe("checklist continuation guard", () => {
   it.each([

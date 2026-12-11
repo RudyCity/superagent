@@ -32,7 +32,7 @@ async function readEntries(sessionId: string): Promise<any[]> {
 describe("PromptLogger", () => {
   it("defaults to metadata level (no full system prompt or messages persisted)", async () => {
     const messages = [{ role: "user", content: "hello world", timestamp: 1 }];
-    logPrompt("LoopIterationProcessor:streamText", "model-x", "TOP-SECRET-SYSTEM", messages, { sessionId: "meta-session" });
+    logPrompt("TurnLoop:streamText", "model-x", "TOP-SECRET-SYSTEM", messages, { sessionId: "meta-session" });
 
     const entries = await readEntries("meta-session");
     expect(entries).toHaveLength(1);
@@ -43,18 +43,18 @@ describe("PromptLogger", () => {
 
   it("dedups identical consecutive prompts (retry attempts) for all labels", async () => {
     const messages = [{ role: "user", content: "same prompt", timestamp: 1 }];
-    logPrompt("LoopIterationProcessor:streamText", "model-x", "sys", messages, { sessionId: "dedup-session" });
-    logPrompt("LoopIterationProcessor:streamText", "model-x", "sys", messages, { sessionId: "dedup-session" });
-    logPrompt("LoopIterationProcessor:streamText", "model-x", "sys", messages, { sessionId: "dedup-session" });
+    logPrompt("TurnLoop:streamText", "model-x", "sys", messages, { sessionId: "dedup-session" });
+    logPrompt("TurnLoop:streamText", "model-x", "sys", messages, { sessionId: "dedup-session" });
+    logPrompt("TurnLoop:streamText", "model-x", "sys", messages, { sessionId: "dedup-session" });
 
     const entries = await readEntries("dedup-session");
     expect(entries).toHaveLength(1);
   });
 
   it("logs again once the conversation grows (different last message)", async () => {
-    logPrompt("LoopIterationProcessor:streamText", "model-x", "sys",
+    logPrompt("TurnLoop:streamText", "model-x", "sys",
       [{ role: "user", content: "first", timestamp: 1 }], { sessionId: "grow-session" });
-    logPrompt("LoopIterationProcessor:streamText", "model-x", "sys",
+    logPrompt("TurnLoop:streamText", "model-x", "sys",
       [
         { role: "user", content: "first", timestamp: 1 },
         { role: "assistant", content: "reply", timestamp: 2 },

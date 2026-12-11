@@ -438,7 +438,7 @@ describe("Goal completion response recognition", () => {
     ["", false],
     ["All done", false],
   ])("recognizes %j as complete=%s", async (text, expected) => {
-    const { isGoalCompleteResponse } = await import("../src/core/agent/LoopIterationProcessor.js");
+    const { isGoalCompleteResponse } = await import("../src/core/agent/GoalCompletion.js");
     expect(isGoalCompleteResponse(text as string)).toBe(expected);
   });
 });
@@ -455,7 +455,7 @@ describe("Goal partial response recognition", () => {
     ["All done", false],
     ["", false],
   ])("recognizes %j as partial=%s", async (text, expected) => {
-    const { isGoalPartialResponse } = await import("../src/core/agent/LoopIterationProcessor.js");
+    const { isGoalPartialResponse } = await import("../src/core/agent/GoalCompletion.js");
     expect(isGoalPartialResponse(text as string)).toBe(expected);
   });
 });
@@ -466,8 +466,8 @@ describe("Agent loop task outcome classification", () => {
     { name: "stalled checklist", iteration: { shouldBreak: true, goalStatus: "incomplete" as const, taskIncomplete: true }, expected: "incomplete" },
     { name: "advisor terminal error", iteration: { shouldBreak: true, goalStatus: "error" as const }, expected: "incomplete" },
   ])("classifies $name as $expected", async ({ iteration, expected }) => {
-    const { LoopIterationProcessor } = await import("../src/core/agent/LoopIterationProcessor.js");
-    const processIteration = vi.spyOn(LoopIterationProcessor, "processIteration").mockResolvedValue(iteration);
+    const { TurnLoop } = await import("../src/core/agent/loop/TurnLoop.js");
+    const processIteration = vi.spyOn(TurnLoop, "processIteration").mockResolvedValue(iteration);
     const { onEvent, onPermission, onQuestion } = makeHandlers();
     const agent = new Agent(onEvent, onPermission, onQuestion);
     const loop = agent as unknown as { runAgentLoop(): Promise<"completed" | "incomplete"> };
@@ -481,9 +481,9 @@ describe("Agent loop task outcome classification", () => {
 
 describe("Agent – turn step counter", () => {
   it("counts one step per loop iteration", async () => {
-    const { LoopIterationProcessor } = await import("../src/core/agent/LoopIterationProcessor.js");
+    const { TurnLoop } = await import("../src/core/agent/loop/TurnLoop.js");
     let calls = 0;
-    const processIteration = vi.spyOn(LoopIterationProcessor, "processIteration").mockImplementation(async () => {
+    const processIteration = vi.spyOn(TurnLoop, "processIteration").mockImplementation(async () => {
       calls++;
       return { shouldBreak: calls >= 3 } as any;
     });
@@ -507,8 +507,8 @@ describe("Agent – goal lifecycle", () => {
     ["incomplete", { shouldBreak: true }],
     ["maxed", { shouldBreak: false }],
   ] as const)("reports %s and restores defaults before callbacks", async (status, result) => {
-    const { LoopIterationProcessor } = await import("../src/core/agent/LoopIterationProcessor.js");
-    const iteration = vi.spyOn(LoopIterationProcessor, "processIteration").mockResolvedValue(result);
+    const { TurnLoop } = await import("../src/core/agent/loop/TurnLoop.js");
+    const iteration = vi.spyOn(TurnLoop, "processIteration").mockResolvedValue(result);
     const { onPermission } = makeHandlers();
     const events: AgentEvent[] = [];
     const agent = new Agent(event => {
@@ -533,10 +533,10 @@ describe("Agent – goal lifecycle", () => {
   });
 
   it.each([false, true])("cleans up a thrown error (abort=%s)", async abort => {
-    const { LoopIterationProcessor } = await import("../src/core/agent/LoopIterationProcessor.js");
+    const { TurnLoop } = await import("../src/core/agent/loop/TurnLoop.js");
     const failure = new Error("iteration failed");
     const controller = new AbortController();
-    const iteration = vi.spyOn(LoopIterationProcessor, "processIteration").mockImplementation(async () => {
+    const iteration = vi.spyOn(TurnLoop, "processIteration").mockImplementation(async () => {
       if (abort) controller.abort();
       throw failure;
     });
@@ -562,9 +562,9 @@ describe("Agent – goal lifecycle", () => {
   });
 
   it("cancellation overrides completion returned by an in-flight iteration", async () => {
-    const { LoopIterationProcessor } = await import("../src/core/agent/LoopIterationProcessor.js");
+    const { TurnLoop } = await import("../src/core/agent/loop/TurnLoop.js");
     const controller = new AbortController();
-    const iteration = vi.spyOn(LoopIterationProcessor, "processIteration").mockImplementation(async () => {
+    const iteration = vi.spyOn(TurnLoop, "processIteration").mockImplementation(async () => {
       controller.abort();
       return { shouldBreak: true, goalStatus: "complete" };
     });
@@ -588,8 +588,8 @@ describe("Agent – goal lifecycle", () => {
     { status: "maxed", result: { shouldBreak: false }, calls: 11, outcome: "incomplete" },
     { status: "error", result: { shouldBreak: false }, calls: 1, outcome: undefined },
   ])("reports $status with clean state before notifying consumers", async ({ status, result, calls, outcome }) => {
-    const { LoopIterationProcessor } = await import("../src/core/agent/LoopIterationProcessor.js");
-    const iteration = vi.spyOn(LoopIterationProcessor, "processIteration");
+    const { TurnLoop } = await import("../src/core/agent/loop/TurnLoop.js");
+    const iteration = vi.spyOn(TurnLoop, "processIteration");
     const failure = new Error("Iteration failed");
     if (status === "error") iteration.mockRejectedValue(failure);
     else iteration.mockResolvedValue(result);
@@ -619,8 +619,8 @@ describe("Agent – goal lifecycle", () => {
   });
 
   it("clears goal state before reporting an aborted run", async () => {
-    const { LoopIterationProcessor } = await import("../src/core/agent/LoopIterationProcessor.js");
-    const iteration = vi.spyOn(LoopIterationProcessor, "processIteration");
+    const { TurnLoop } = await import("../src/core/agent/loop/TurnLoop.js");
+    const iteration = vi.spyOn(TurnLoop, "processIteration");
     const { onPermission, onQuestion } = makeHandlers();
     const events: AgentEvent[] = [];
     const agent = new Agent(event => {

@@ -210,7 +210,7 @@ describe("RealtimeAdvisor - Loop Detection & Read Telemetry", () => {
 
     // Identical read-only research calls alternating is re-inspection, not
     // stagnation: no model-facing warning and no health penalty. The hard
-    // stop for true loops lives in LoopProgressGuard.
+    // stop for true loops lives in ProgressLedger.
     const resA3 = advisor.evaluateStep(callA, resA);
     expect(resA3.action).toBe("pass");
     expect(resA3.healthScore).toBe(100);

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { LoopProgressGuard, READ_STAGNATION_HINT } from "../src/core/agent/LoopProgressGuard.js";
+import { ProgressLedger, READ_STAGNATION_HINT } from "../src/core/agent/loop/ProgressLedger.js";
 import {
   isTruncatedOutput,
   shouldRetryTruncatedOutput,
   MAX_TRUNCATED_OUTPUT_RETRIES,
-} from "../src/core/agent/ChecklistContinuationGuard.js";
+} from "../src/core/agent/loop/EndClassifier.js";
 
 /** Distinct read step each time so identical/alternating guards never fire. */
 function readStep(i: number) {
@@ -14,7 +14,7 @@ function readStep(i: number) {
   };
 }
 
-function hintOf(decision: ReturnType<LoopProgressGuard["recordToolStep"]>): string | undefined {
+function hintOf(decision: ReturnType<ProgressLedger["recordToolStep"]>): string | undefined {
   return decision.action === "continue" ? decision.hint : undefined;
 }
 
@@ -43,9 +43,9 @@ describe("output-truncation guard helpers", () => {
   });
 });
 
-describe("LoopProgressGuard read-stagnation", () => {
+describe("ProgressLedger read-stagnation", () => {
   it("issues a one-time hint after 8 consecutive non-mutating steps", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     for (let i = 0; i < 7; i++) {
       const { calls, results } = readStep(i);
       const decision = guard.recordToolStep(calls, results);
@@ -62,7 +62,7 @@ describe("LoopProgressGuard read-stagnation", () => {
   });
 
   it("stops at 16 read-only steps when the hint was issued and narration repeats", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     for (let i = 0; i < 15; i++) {
       const { calls, results } = readStep(i);
       expect(guard.recordToolStep(calls, results, { narrationRepeated: true }).action).toBe("continue");
@@ -74,7 +74,7 @@ describe("LoopProgressGuard read-stagnation", () => {
   });
 
   it("never stops pure read-only work whose narration keeps changing", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     for (let i = 0; i < 24; i++) {
       const { calls, results } = readStep(i);
       expect(guard.recordToolStep(calls, results).action).toBe("continue");
@@ -82,7 +82,7 @@ describe("LoopProgressGuard read-stagnation", () => {
   });
 
   it("resets the stagnation streak on a mutating step", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     for (let i = 0; i < 8; i++) {
       const { calls, results } = readStep(i);
       guard.recordToolStep(calls, results);
@@ -102,11 +102,12 @@ describe("LoopProgressGuard read-stagnation", () => {
     expect(hintOf(guard.recordToolStep(eighth.calls, eighth.results))).toBe(READ_STAGNATION_HINT);
   });
 
-  it("stops at 16 steps when the streak produced almost no new information, even without repeated narration", () => {
-    // A B B repeating: only 2 distinct step signatures, but neither the
-    // identical-repeat stop (max 2 consecutive) nor the alternating stop
-    // (not a pure ABAB cycle) can fire. The stagnation novelty fallback must.
-    const guard = new LoopProgressGuard();
+  it("stops repeated identical outcomes under varying calls (result-class repeat)", () => {
+    // A B B repeating: only 2 distinct outcomes. Neither the identical-repeat
+    // stop (max 2 consecutive) nor the alternating stop (not a pure ABAB
+    // cycle) can fire, but outcome B repeats 6 times with no new information,
+    // so the result-class stop fires long before the stagnation boundary.
+    const guard = new ProgressLedger();
     const step = (variant: "a" | "b") =>
       variant === "a"
         ? {
@@ -117,18 +118,20 @@ describe("LoopProgressGuard read-stagnation", () => {
             calls: [{ id: "call-b", name: "read", args: { path: "src/b.ts" } }],
             results: [{ toolCallId: "call-b", name: "read", result: "beta chunk" }],
           };
-    let decision: ReturnType<LoopProgressGuard["recordToolStep"]> | undefined;
+    let decision: ReturnType<ProgressLedger["recordToolStep"]> | undefined;
+    let stoppedAt = -1;
     for (let i = 0; i < 16; i++) {
       const variant = i % 3 === 0 ? "a" : "b";
       const s = step(variant);
       decision = guard.recordToolStep(s.calls, s.results);
-      if (i < 15) expect(decision.action).toBe("continue");
+      if (decision.action === "stop") { stoppedAt = i; break; }
     }
-    expect(decision).toMatchObject({ action: "stop", reason: "read_stagnation", repeated: 16 });
+    expect(stoppedAt).toBeLessThan(15);
+    expect(decision).toMatchObject({ action: "stop", reason: "result_class_repeat", repeated: 6 });
   });
 
   it("clears stagnation state on reset", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     for (let i = 0; i < 8; i++) {
       const { calls, results } = readStep(i);
       guard.recordToolStep(calls, results);

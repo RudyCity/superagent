@@ -1,18 +1,10 @@
-import { createAnthropic } from "@ai-sdk/anthropic";
-import { createOpenAI } from "@ai-sdk/openai";
 import { streamText, generateText, jsonSchema, type CoreMessage } from "ai";
-import path from "path";
-import { captureGitSnapshot, getGitDiffSummary } from "./GitUtils.js";
-import { getConfig, getSettings, getActiveProviderName } from "../config.js";
-import { rateLimiter, concurrencyLimiter } from "../rateLimiter.js";
-import type { ToolCall, ToolResult } from "../conversation.js";
-import { contentToString } from "../conversation.js";
-import { MessageBuilder } from "./MessageBuilder.js";
-import { HistoryCompactor } from "./HistoryCompactor.js";
-import { ToolExecutor } from "./ToolExecutor.js";
-import { ContextBuilder } from "./ContextBuilder.js";
-import { formatError } from "./AgentEvents.js";
-import { type Agent, parsePayloadLimitBytes } from "../agent.js";
+import { getConfig, getSettings, getActiveProviderName } from "../../config.js";
+import { rateLimiter, concurrencyLimiter } from "../../rateLimiter.js";
+import type { ToolCall } from "../../conversation.js";
+import { HistoryCompactor } from "../HistoryCompactor.js";
+import { formatError } from "../AgentEvents.js";
+import type { Agent } from "../../agent.js";
 import {
   isRetryableError,
   isContextLengthExceeded,
@@ -22,141 +14,48 @@ import {
   isInvalidToolArgumentsError,
   extractInvalidToolCallInfo,
   repairTruncatedToolCall,
-} from "./AgentUtils.js";
-import { cleanThinkingTags } from "./FastPath.js";
-import { readCachedPromptTokens, resolveCachedPromptTokens } from "./promptCacheUsage.js";
+} from "../AgentUtils.js";
+import { cleanThinkingTags } from "../FastPath.js";
+import { readCachedPromptTokens, resolveCachedPromptTokens } from "../promptCacheUsage.js";
 import {
   snapshotAttemptOutput,
   discardInterruptedAttemptOutput,
   describeDiscardedOutput,
-} from "./attemptOutputGuard.js";
-import { isInformationalRequest, MAX_TEXT_ONLY_CONTINUATIONS, MAX_AUTONOMOUS_CONTINUATIONS, isNeedsInputOrLimitation, isRepetitiveNarration, isDuplicateNarration, couldStillBeDuplicateNarration, isTruncatedOutput, shouldRetryTruncatedOutput, MAX_TRUNCATED_OUTPUT_RETRIES, TRUNCATED_OUTPUT_NUDGE, TRUNCATED_OUTPUT_EXHAUSTED_TEXT } from "./ChecklistContinuationGuard.js";
-import { MAX_OVERLOADED_RETRIES, describeOverloadedRetry, planOverloadedRetry, type OverloadedRetryPlan } from "./RetryPolicy.js";
+} from "../attemptOutputGuard.js";
+import { MAX_OVERLOADED_RETRIES, describeOverloadedRetry, planOverloadedRetry, type OverloadedRetryPlan } from "../RetryPolicy.js";
+import { isDuplicateNarration, couldStillBeDuplicateNarration } from "./narrationDedup.js";
 
-// Per-agent truncated-output retry budget. Kept module-side (WeakMap) so the
-// counter needs no new Agent field; reset at turn start (iteration 0) and on
-// real progress (mutating tool or changed tool signature further below).
-const truncatedRetryCounts = new WeakMap<object, number>();
-
-async function handleUnavailableTool(
-  rawMsg: string,
-  activeTools: any[],
-  agent: Agent,
-  textContent: string,
-  reasoningContent?: string
-): Promise<boolean> {
-  const isUnavailable =
-    rawMsg.toLowerCase().includes("tried to call unavailable tool") ||
-    rawMsg.toLowerCase().includes("tried to call tool that is not available");
-  if (!isUnavailable) return false;
-
-  const match = rawMsg.match(/(?:tried to call unavailable tool|tool that is not available|tool) ['"]([^'"]+)['"]/i);
-  const toolName = match ? match[1] : "bash";
-  const toolCallId = "call_unavail_" + Math.random().toString(36).substring(2, 11);
-  const mockToolCall = { id: toolCallId, name: toolName, args: {} };
-  const mockToolResult = {
-    toolCallId,
-    name: toolName,
-    result: `Error: Tool "${toolName}" is not available. Available tools: ${activeTools.map((t: any) => t.name).join(", ")}. Please use only the available tools.`,
-    isError: true,
-  };
-  agent.conversation.addAssistantMessage(
-    textContent || `Attempted to call tool "${toolName}"`,
-    [mockToolCall],
-    // P0-1: tool results are stored ONCE, on the role:"tool" message below.
-    // Passing them here too duplicated every result in the transcript (and in
-    // history.db) while MessageBuilder only ever reads the role:"tool" copy.
-    undefined,
-    reasoningContent
-  );
-  agent.conversation.addMessage({
-    role: "tool",
-    content: "",
-    toolResults: [mockToolResult],
-    timestamp: Date.now(),
-  });
-  await agent.saveHistory();
-  return true;
+export interface GenerationContext {
+  finalSystemPrompt: string;
+  messages: CoreMessage[];
+  toolDefs: any[];
+  supportsNativeTools: boolean;
+  injectDynamicContext: (msgs: CoreMessage[]) => void;
 }
 
-async function handleInvalidToolArguments(
-  err: unknown,
-  rawMsg: string,
-  activeTools: any[],
-  agent: Agent,
-  textContent: string,
-  reasoningContent?: string
-): Promise<boolean> {
-  if (!isInvalidToolArgumentsError(err) && !rawMsg.toLowerCase().includes("invalid arguments for tool")) return false;
-
-  let toolName = extractInvalidToolCallInfo(err).toolName;
-  if (!toolName) {
-    const match = rawMsg.match(/Invalid arguments for tool ([^:]+):/i);
-    toolName = match ? match[1].trim() : "unknown";
-  }
-  const toolCallId = "call_invalid_" + Math.random().toString(36).substring(2, 11);
-  const mockToolCall = { id: toolCallId, name: toolName, args: {} };
-  const mockToolResult = {
-    toolCallId,
-    name: toolName,
-    result: `Error: Invalid arguments for tool "${toolName}". The arguments were truncated or malformed and could not be parsed. Please re-issue the tool call with complete, valid JSON arguments. Available tools: ${activeTools.map((t: any) => t.name).join(", ")}.`,
-    isError: true,
-  };
-  agent.conversation.addAssistantMessage(
-    textContent || `Attempted to call tool "${toolName}" with invalid arguments`,
-    [mockToolCall],
-    undefined,
-    reasoningContent
-  );
-  agent.conversation.addMessage({
-    role: "tool",
-    content: "",
-    toolResults: [mockToolResult],
-    timestamp: Date.now(),
-  });
-  await agent.saveHistory();
-  return true;
+export interface GenerationResult {
+  textContent: string;
+  toolCalls: ToolCall[];
+  reasoningContent?: string;
+  finishReason?: string;
 }
 
-import { isGoalCompleteResponse, isGoalPartialResponse } from "./GoalCompletion.js";
-export { isGoalCompleteResponse, isGoalPartialResponse } from "./GoalCompletion.js";
+/**
+ * `handled: true` means the generation layer already recorded the failed
+ * attempt (unavailable tool / invalid arguments) into the conversation and
+ * saved history — the turn loop simply continues to the next iteration.
+ */
+export type GenerationOutcome =
+  | { handled: true }
+  | { handled: false; result: GenerationResult };
 
-export class LoopIterationProcessor {
-  public static async processIteration(
-    agent: Agent,
-    i: number,
-    maxIterations: number,
-    signal?: AbortSignal
-  ): Promise<{ shouldBreak: boolean; goalStatus?: "complete" | "aborted" | "error" | "incomplete"; taskIncomplete?: boolean }> {
-    if (i === 0) truncatedRetryCounts.delete(agent);
-    await renewTeamWorkerLease(agent);
-    const {
-      finalSystemPrompt: builderSystemPrompt,
-      messages: builderMessages,
-      toolDefs: builderToolDefs,
-      filteredToolDefs: builderFilteredToolDefs,
-      supportsNativeTools: builderSupportsNativeTools,
-      dynamicContext: builderDynamicContext,
-    } = await ContextBuilder.buildContext(agent, signal);
-
-    let finalSystemPrompt = builderSystemPrompt;
-    let messages = builderMessages;
-    const toolDefs = builderToolDefs;
-    const filteredToolDefs = builderFilteredToolDefs;
-    const supportsNativeTools = builderSupportsNativeTools;
-    const dynamicContext = builderDynamicContext;
-
-    const injectDynamicContext = (msgs: CoreMessage[]) => {
-      if (!dynamicContext) return;
-      // Append-only: never mutate an existing message (see ContextBuilder).
-      // Mutating the last user/tool message rewrites cached-prefix bytes and
-      // busts prefix-cache hits on every step.
-      msgs.push({
-        role: "user",
-        content: dynamicContext,
-      });
-    };
-
+export async function runGeneration(
+  agent: Agent,
+  ctx: GenerationContext,
+  signal?: AbortSignal,
+): Promise<GenerationOutcome> {
+  const { finalSystemPrompt, toolDefs, supportsNativeTools, injectDynamicContext } = ctx;
+  let messages = ctx.messages;
     const modelInstance = agent.getModel();
     const modelName = modelInstance ? modelInstance.modelId : "";
 
@@ -267,7 +166,7 @@ export class LoopIterationProcessor {
         const shouldBypassFilter = isUnlockedMode || agent.tier === "subagent";
         let categoryVisibleNames: Set<string> | null = null;
         if (category && !shouldBypassFilter) {
-          const { getToolsetForCategory } = await import("../requestClassifier.js");
+          const { getToolsetForCategory } = await import("../../requestClassifier.js");
           categoryVisibleNames = new Set(
             getToolsetForCategory(category, activeTools).map((ft: any) => ft.name)
           );
@@ -304,8 +203,8 @@ export class LoopIterationProcessor {
             try {
               const callMessages = [...messages];
               try {
-                const { logPrompt } = await import("./PromptLogger.js");
-                logPrompt("LoopIterationProcessor:streamText", modelName, system, callMessages, agent);
+                const { logPrompt } = await import("../PromptLogger.js");
+                logPrompt("TurnLoop:streamText", modelName, system, callMessages, agent);
               } catch {}
               const resultStream = await streamText({
                 model: modelInstance,
@@ -327,7 +226,7 @@ export class LoopIterationProcessor {
 
               let xmlFilter: any = null;
               try {
-                const { StreamXmlFilter } = await import("../../utils/xmlToolParser.js");
+                const { StreamXmlFilter } = await import("../../../utils/xmlToolParser.js");
                 xmlFilter = new StreamXmlFilter((text) => {
                   emitTextDelta(text);
                 }, toolDefs);
@@ -521,10 +420,10 @@ export class LoopIterationProcessor {
                 rawMsg = `Cannot connect to API (${err.name || "ConnectionFailed"})`;
               }
               if (await handleUnavailableTool(rawMsg, activeTools, agent, textContent, reasoningContent)) {
-                return { shouldBreak: false };
+                return { handled: true };
               }
               if (await handleInvalidToolArguments(err, rawMsg, activeTools, agent, textContent, reasoningContent)) {
-                return { shouldBreak: false };
+                return { handled: true };
               }
               const isRetryable = isRetryableError(err);
               const isPayloadTooLarge = statusCode === 413 || err.status === 413 || /payload too large/i.test(rawMsg) || /request entity too large/i.test(rawMsg);
@@ -644,8 +543,8 @@ export class LoopIterationProcessor {
             try {
               const callMessages = [...messages];
               try {
-                const { logPrompt } = await import("./PromptLogger.js");
-                logPrompt("LoopIterationProcessor:generateText", modelName, finalSystemPrompt, callMessages, agent);
+                const { logPrompt } = await import("../PromptLogger.js");
+                logPrompt("TurnLoop:generateText", modelName, finalSystemPrompt, callMessages, agent);
               } catch {}
               result = await generateText({
                 model: modelInstance,
@@ -670,7 +569,7 @@ export class LoopIterationProcessor {
               let displayCleanText = textContent;
               if (displayCleanText && (displayCleanText.includes("<tool_call") || displayCleanText.includes("<tool_calls") || displayCleanText.includes("<invoke") || displayCleanText.includes("<function_calls"))) {
                 try {
-                  const { parseXmlToolCalls } = await import("../../utils/xmlToolParser.js");
+                  const { parseXmlToolCalls } = await import("../../../utils/xmlToolParser.js");
                   const parsed = parseXmlToolCalls(displayCleanText, toolDefs);
                   displayCleanText = parsed.cleanText;
                 } catch {}
@@ -732,10 +631,10 @@ export class LoopIterationProcessor {
                 rawMsg = `Cannot connect to API (${err.name || "ConnectionFailed"})`;
               }
               if (await handleUnavailableTool(rawMsg, activeTools, agent, textContent, reasoningContent)) {
-                return { shouldBreak: false };
+                return { handled: true };
               }
               if (await handleInvalidToolArguments(err, rawMsg, activeTools, agent, textContent, reasoningContent)) {
-                return { shouldBreak: false };
+                return { handled: true };
               }
               const isRetryable = isRetryableError(err) || rawMsg.toLowerCase().includes("empty response");
               const isPayloadTooLarge = statusCode === 413 || err.status === 413 || /payload too large/i.test(rawMsg) || /request entity too large/i.test(rawMsg);
@@ -830,8 +729,8 @@ export class LoopIterationProcessor {
           try {
             const callMessages = [...messages];
             try {
-              const { logPrompt } = await import("./PromptLogger.js");
-              logPrompt("LoopIterationProcessor:xmlFallback", modelName, finalSystemPrompt, callMessages, agent);
+              const { logPrompt } = await import("../PromptLogger.js");
+              logPrompt("TurnLoop:xmlFallback", modelName, finalSystemPrompt, callMessages, agent);
             } catch {}
             result = await generateText({
               model: modelInstance,
@@ -858,7 +757,7 @@ export class LoopIterationProcessor {
 
             let cleanText = textContent;
             try {
-              const { parseXmlToolCalls } = await import("../../utils/xmlToolParser.js");
+              const { parseXmlToolCalls } = await import("../../../utils/xmlToolParser.js");
               const parsed = parseXmlToolCalls(textContent, toolDefs);
               if (parsed.toolCalls && parsed.toolCalls.length > 0) {
                 for (const p of parsed.toolCalls) {
@@ -894,38 +793,8 @@ export class LoopIterationProcessor {
           } catch (err: any) {
             const statusCode = extractErrorStatusCode(err);
             const rawMsg = formatError(err);
-            const isUnavailableTool = rawMsg.toLowerCase().includes("tried to call unavailable tool") || rawMsg.toLowerCase().includes("tried to call tool that is not available");
-            if (isUnavailableTool) {
-              const match = rawMsg.match(/(?:tried to call unavailable tool|tool that is not available|tool) ['"]([^'"]+)['"]/i);
-              const toolName = match ? match[1] : "bash";
-              const toolCallId = "call_unavail_" + Math.random().toString(36).substring(2, 11);
-              const mockToolCall = {
-                id: toolCallId,
-                name: toolName,
-                args: {},
-              };
-              const mockToolResult = {
-                toolCallId,
-                name: toolName,
-                result: `Error: Tool "${toolName}" is not available. Available tools: ${activeTools.map((t: any) => t.name).join(", ")}. Please use only the available tools.`,
-                isError: true,
-              };
-              agent.conversation.addAssistantMessage(
-                textContent || `Attempted to call tool "${toolName}"`,
-                [mockToolCall],
-                // P0-1: see the note above — the role:"tool" message below is the
-                // single source of truth for this result.
-                undefined,
-                reasoningContent
-              );
-              agent.conversation.addMessage({
-                role: "tool",
-                content: "",
-                toolResults: [mockToolResult],
-                timestamp: Date.now(),
-              });
-              await agent.saveHistory();
-              return { shouldBreak: false };
+            if (await handleUnavailableTool(rawMsg, activeTools, agent, textContent, reasoningContent)) {
+              return { handled: true };
             }
             const isRetryable = isRetryableError(err) || rawMsg.toLowerCase().includes("empty response");
             const isPayloadTooLarge = statusCode === 413 || err.status === 413 || /payload too large/i.test(rawMsg) || /request entity too large/i.test(rawMsg);
@@ -1020,7 +889,7 @@ export class LoopIterationProcessor {
 
     if (textContent.trim()) {
       try {
-        const { parseXmlToolCalls } = await import("../../utils/xmlToolParser.js");
+        const { parseXmlToolCalls } = await import("../../../utils/xmlToolParser.js");
         const parsed = parseXmlToolCalls(textContent, toolDefs);
         if (parsed.toolCalls && parsed.toolCalls.length > 0) {
           for (const tc of parsed.toolCalls) {
@@ -1039,363 +908,85 @@ export class LoopIterationProcessor {
         agent.writeToLogFile("WARN", `Failed to parse XML tool calls: ${err.message}`);
       }
     }
-
-    if (toolCalls.length === 0) {
-      const goalComplete = isGoalCompleteResponse(textContent);
-      const goalPartial = !goalComplete && isGoalPartialResponse(textContent);
-      const isAutonomous = Boolean(agent.goalMode || (agent as any).isAutonomous);
-      const latestUserMessage = [...agent.getConversationMessages()].reverse().find((message) => message.role === "user");
-      const latestUserText = latestUserMessage ? contentToString(latestUserMessage.content) : "";
-      const isInformational = !isAutonomous && isInformationalRequest(latestUserText, agent.currentClassification?.category);
-      const currentCwd = agent.workingDirectory;
-      const allowedTextOnlyNudges = isAutonomous ? MAX_AUTONOMOUS_CONTINUATIONS : MAX_TEXT_ONLY_CONTINUATIONS;
-      // Token-cap truncation is not a final answer: the provider cut the
-      // generation mid-stream (finishReason "length"), often before any tool
-      // call was emitted. Nudge-continue within budget instead of breaking as
-      // if the model chose to stop; informational requests keep the plain
-      // text-only path (a long answer has no tool call to recover).
-      if (!isInformational && isTruncatedOutput(finishReason, toolCalls.length)) {
-        const truncatedRetries = truncatedRetryCounts.get(agent) ?? 0;
-        if (shouldRetryTruncatedOutput(truncatedRetries)) {
-          truncatedRetryCounts.set(agent, truncatedRetries + 1);
-          agent.writeToLogFile(
-            "WARN",
-            `[OUTPUT_TRUNCATED] finishReason=length with no complete tool call (retry ${truncatedRetries + 1}/${MAX_TRUNCATED_OUTPUT_RETRIES}). Auto-continuing with nudge.`,
-          );
-          agent.conversation.addAssistantMessage(textContent, undefined, undefined, reasoningContent);
-          agent.conversation.addMessage({
-            role: "system",
-            content: TRUNCATED_OUTPUT_NUDGE,
-            timestamp: Date.now(),
-          });
-          await agent.saveHistory();
-          return { shouldBreak: false };
-        }
-        agent.writeToLogFile(
-          "WARN",
-          `[OUTPUT_TRUNCATED] finishReason=length persisted after ${truncatedRetries} retries; stopping as incomplete.`,
-        );
-        agent.onEvent({ type: "text", content: TRUNCATED_OUTPUT_EXHAUSTED_TEXT });
-        agent.conversation.addAssistantMessage(textContent, undefined, undefined, reasoningContent);
-        await agent.saveHistory();
-        return { shouldBreak: true, goalStatus: "incomplete", taskIncomplete: true };
-      }
-      // Parent-approval continuation guard: a fresh approval already unlocked
-      // the access that blocked this subagent. Stopping text-only here would
-      // strand that granted access (and the work behind it), so nudge the
-      // subagent back into its task — bounded, and only until it resumes with
-      // tool calls (which clear the pending flag below) or genuinely finishes.
-      const pendingApproval = (agent as any).pendingParentApprovalContinuation as
-        | import("./parentApproval.js").PendingParentApprovalContinuation
-        | null
-        | undefined;
-      if (!isInformational && pendingApproval && pendingApproval.nudgesLeft > 0) {
-        pendingApproval.nudgesLeft--;
-        const { buildParentApprovalContinuationMessage } = await import("./parentApproval.js");
-        agent.writeToLogFile(
-          "INFO",
-          `Parent approval ${pendingApproval.requestId} granted access but the subagent stopped text-only; auto-continuing with approval nudge (remaining budget: ${pendingApproval.nudgesLeft}).`
-        );
-        agent.conversation.addAssistantMessage(textContent || "Continuing after parent approval.", undefined, undefined, reasoningContent);
-        agent.conversation.addMessage({
-          role: "system",
-          content: buildParentApprovalContinuationMessage(pendingApproval),
-          timestamp: Date.now(),
-        });
-        await agent.saveHistory();
-        return { shouldBreak: false };
-      }
-
-      if (textContent.trim()) {
-        const isEarlyIteration = i < 3;
-        const hasActionNarration = /\b(let me|i will|i'll|going to|will check|will search|will look|will inspect|will find|checking|searching|inspecting|examining|scanning|investigating|mencari|memeriksa|mengecek|saya akan|mari kita|mari periksa|sedang mencari)\b/i.test(textContent);
-        const previousAssistantTexts = (agent.getConversationMessages ? agent.getConversationMessages() : agent.conversation.getMessages())
-          .filter((message: any) => message.role === "assistant")
-          .map((message: any) => contentToString(message.content));
-        const isRepetitive = isRepetitiveNarration(textContent, previousAssistantTexts);
-        const needsInputOrBlocked = isNeedsInputOrLimitation(textContent);
-        const isPlanningText =
-          isEarlyIteration &&
-          !isInformational &&
-          !needsInputOrBlocked &&
-          !isRepetitive &&
-          hasActionNarration &&
-          textContent.trim().length > 0 &&
-          textContent.trim().length < 600 &&
-          !/\?$/.test(textContent.trim());
-
-        if (isPlanningText && !(isAutonomous && (goalComplete || goalPartial)) && agent.textOnlyContinuationNudges < allowedTextOnlyNudges) {
-          agent.textOnlyContinuationNudges++;
-          agent.writeToLogFile(
-            "INFO",
-            `Text-only response on iteration ${i} (action/planning narration). Auto-continuing with nudge.`
-          );
-          agent.conversation.addAssistantMessage(textContent, undefined, undefined, reasoningContent);
-          agent.conversation.addMessage({
-            role: "system",
-            content: "[SYS] Continue immediately. Use the available tools to perform the search, inspection, or actions you described and provide the result.",
-            timestamp: Date.now(),
-          });
-          await agent.saveHistory();
-          return { shouldBreak: false };
-        }
-
-        // Autonomous loop execution: If agent is in autonomous/goal mode and goal is NOT complete,
-        // do not break on text-only response unless the agent explicitly needs input, is blocked, is repeating itself,
-        // or has exceeded the max autonomous continuation nudges.
-        if (
-          isAutonomous &&
-          !goalComplete &&
-          !goalPartial &&
-          !needsInputOrBlocked &&
-          !isRepetitive &&
-          agent.textOnlyContinuationNudges < allowedTextOnlyNudges &&
-          i < maxIterations - 1
-        ) {
-          agent.textOnlyContinuationNudges++;
-          agent.writeToLogFile(
-            "INFO",
-            `Autonomous execution continuation on iteration ${i} (${agent.textOnlyContinuationNudges}/${allowedTextOnlyNudges}). Prompting agent to proceed with tools.`
-          );
-          agent.conversation.addAssistantMessage(textContent, undefined, undefined, reasoningContent);
-          agent.conversation.addMessage({
-            role: "system",
-            content: "[SYS] Autonomous execution is in progress. Do not stop or wait for user confirmation. Continue with the next step using available tools. When all tasks are fully accomplished, output 'TASK_COMPLETE: <summary>' or 'GOAL_COMPLETE: <summary>'.",
-            timestamp: Date.now(),
-          });
-          await agent.saveHistory();
-          return { shouldBreak: false };
-        }
-
-        // Git status/diff is only needed for the final answer, not every
-        // intermediate planning or checklist continuation.
-        const endSnapshot = await captureGitSnapshot(currentCwd, (agent.gitStartSnapshot as any)?.__headSha);
-        const gitSummary = getGitDiffSummary(agent.gitStartSnapshot, endSnapshot);
-        if (gitSummary) {
-          const summaryHeader = "\n\nChanges summary:\n" + gitSummary;
-          // Emit only — do NOT append to textContent. The summary is a
-          // display-only footer: appending it to the stored assistant
-          // message made it render twice (once from the live stream buffer,
-          // once from the persisted conversation message).
-          agent.onEvent({ type: "text", content: summaryHeader });
-        }
-        agent.conversation.addAssistantMessage(textContent, undefined, undefined, reasoningContent);
-        await agent.saveHistory();
-      } else {
-        if (isAutonomous && agent.textOnlyContinuationNudges < allowedTextOnlyNudges && i < maxIterations - 1) {
-          agent.textOnlyContinuationNudges++;
-          agent.writeToLogFile("INFO", `Empty response on iteration ${i} during autonomous execution. Auto-continuing with nudge.`);
-          agent.conversation.addMessage({
-            role: "system",
-            content: "[SYS] Autonomous execution is in progress. Continue with the next step using available tools. When all tasks are fully accomplished, output 'TASK_COMPLETE: <summary>' or 'GOAL_COMPLETE: <summary>'.",
-            timestamp: Date.now(),
-          });
-          await agent.saveHistory();
-          return { shouldBreak: false };
-        }
-        agent.conversation.addAssistantMessage(textContent || "Completed task.", undefined, undefined, reasoningContent);
-        await agent.saveHistory();
-      }
-      if (goalPartial) {
-        agent.writeToLogFile("INFO", "Goal reported GOAL_PARTIAL (blocked/partial); ending autonomous loop.");
-      }
-      const goalStatus = goalComplete ? "complete" : "incomplete";
-      return { shouldBreak: true, goalStatus };
-    }
-
-    // The subagent resumed work with tool calls: any parent-approval
-    // continuation pending flag has served its purpose.
-    if ((agent as any).pendingParentApprovalContinuation) {
-      (agent as any).pendingParentApprovalContinuation = null;
-    }
-
-    const rawToolResults = await ToolExecutor.executeTools(
-      agent,
-      toolCalls,
-      toolDefs,
-      filteredToolDefs,
-      supportsNativeTools,
-      finalSystemPrompt,
-      signal
-    );
-    // Executor safety cap: per-tool line caps cannot bound single-line
-    // outputs, so bound each result before it enters the transcript and
-    // poisons every later prompt. The marker matches the stripped-token
-    // accounting format so the removed size stays visible to compaction.
-    const MAX_TOOL_RESULT_CHARS = 200_000;
-    const toolResults = rawToolResults.map((r) => {
-      if (typeof r.result !== "string" || r.result.length <= MAX_TOOL_RESULT_CHARS) return r;
-      const originalLength = r.result.length;
-      return {
-        ...r,
-        result: `${r.result.slice(0, 150_000)}\n...\n[truncated — structured tool result: ${originalLength} characters; executor safety cap]\n...\n${r.result.slice(-30_000)}`,
-      };
-    });
-    // A tool batch can outlive the lease on its own: renew again before the next
-    // model step so the claim never expires under an active worker.
-    await renewTeamWorkerLease(agent);
-    // Reset the text-only nudge counter only on real progress: a mutating
-    // tool ran, or this batch returned information different from the
-    // previous batch. Repeating the same successful read must not erase
-    // the nudge budget — that pattern (1 successful read -> narration ->
-    // repeat) previously looped forever in goal mode.
-    if (toolResults.length > 0 && !toolResults.every(r => r.isError)) {
-      const MUTATING_TOOLS = new Set(["write_to_file", "replace_file_content", "apply_patch", "run_command"]);
-      const signature = toolResults
-        .map(r => `${r.name}:${String(r.result ?? "").slice(0, 200)}`)
-        .join("\n");
-      const madeProgress =
-        toolResults.some(r => MUTATING_TOOLS.has(r.name)) ||
-        signature !== agent.lastToolProgressSignature;
-      if (madeProgress) {
-        agent.textOnlyContinuationNudges = 0;
-        truncatedRetryCounts.delete(agent);
-      }
-      agent.lastToolProgressSignature = signature;
-    }
-
-    // Computed before the current assistant message is stored, so the
-    // comparison is against genuinely previous narrations only.
-    const narrationRepeated = isDuplicateNarration(
-      textContent,
-      (agent.conversation.getMessages() || [])
-        .filter((m: any) => m.role === "assistant")
-        .map((m: any) => contentToString(m.content)),
-    );
-
-    agent.conversation.addAssistantMessage(
-      textContent,
-      toolCalls,
-      toolResults,
-      reasoningContent
-    );
-
-    agent.conversation.addMessage({
-      role: "tool",
-      content: "",
-      toolResults,
-      timestamp: Date.now(),
-    });
-    await agent.saveHistory();
-
-    // Run the hard progress boundary before optional advisor analysis.
-    // It also detects unchanged status polling, which advisor deliberately excludes.
-    const loopDecision = agent.loopProgressGuard.recordToolStep(toolCalls, toolResults, { narrationRepeated });
-    if (loopDecision.action === "stop") {
-      const reason = loopDecision.reason === "alternating_tools"
-        ? "alternating tool calls"
-        : loopDecision.reason === "read_stagnation"
-          ? `read-only stagnation (${loopDecision.repeated} consecutive non-mutating steps after a hint, with repeated narration)`
-          : "repeated identical tool calls and results";
-      const message = `Loop guard stopped after ${loopDecision.repeated} unchanged steps (${reason}). Work may be incomplete; use /resume after reviewing the last output.`;
-      agent.writeToLogFile("WARN", `LOOP_GUARD: ${message}`);
-      agent.onEvent({ type: "text", content: `
-
-⚠️ ${message}
-` });
-      return { shouldBreak: true, goalStatus: "incomplete", taskIncomplete: true };
-    }
-    if (loopDecision.action === "continue" && loopDecision.hint) {
-      agent.writeToLogFile("WARN", `READ_STAGNATION: ${loopDecision.hint}`);
-      // No saveHistory() here (same pattern as the advisor warning below):
-      // the message persists with the next iteration's save.
-      agent.conversation.addMessage({
-        role: "system",
-        content: loopDecision.hint,
-        timestamp: Date.now(),
-      });
-    }
-    if (loopDecision.backoffMs > 0) {
-      await agent.delayWithCountdown(1, loopDecision.backoffMs, signal);
-    }
-
-    if (getSettings().enableAdvisor ?? true) {
-      const advisorResult = agent.advisor.evaluateStep(toolCalls, toolResults, agent.tier);
-      const healthScore = advisorResult.healthScore ?? 100;
-
-      if (advisorResult.action === "warn_agent" && advisorResult.message) {
-        const warningContent = `${advisorResult.message}\n[Advisor Health Score: ${healthScore}%]${advisorResult.autoCorrectionHint ? `\n${advisorResult.autoCorrectionHint}` : ""}`;
-        agent.onEvent({
-          type: "advisor_warning",
-          action: "warn_agent",
-          message: advisorResult.message,
-          healthScore,
-          autoCorrectionHint: advisorResult.autoCorrectionHint,
-        });
-        agent.conversation.addMessage({
-          role: "system",
-          content: warningContent,
-          timestamp: Date.now(),
-        });
-        // No saveHistory() here: the warning is already in the in-memory
-        // transcript and persists on the next iteration's save (or the
-        // turn-end flush). A dedicated save here rewrote the whole
-        // transcript to SQLite a second time within one iteration.
-
-        // Apply transient-error backoff if advisor recommends it
-        if (advisorResult.recommendedBackoffMs && advisorResult.recommendedBackoffMs > 0) {
-          const backoffSec = Math.round(advisorResult.recommendedBackoffMs / 1000);
-          agent.onEvent({
-            type: "text",
-            content: `\n[Advisor] Applying transient-error backoff: ${backoffSec}s before retry...\n`,
-          });
-          await agent.delayWithCountdown(1, advisorResult.recommendedBackoffMs, signal);
-        }
-      } else if (advisorResult.action === "pause_execution" && advisorResult.message) {
-        const pauseContent = `${advisorResult.message}\n[Advisor Health Score: ${healthScore}%]${advisorResult.autoCorrectionHint ? `\n${advisorResult.autoCorrectionHint}` : ""}`;
-        agent.onEvent({
-          type: "advisor_warning",
-          action: "pause_execution",
-          message: advisorResult.message,
-          healthScore,
-          autoCorrectionHint: advisorResult.autoCorrectionHint,
-        });
-        agent.onEvent({
-          type: "error",
-          message: pauseContent,
-        });
-
-        // Auto-quarantine subagent if this agent is a subagent instance
-        try {
-          const { subagentInstances } = await import("../tools/state.js");
-          for (const [id, instance] of subagentInstances.entries()) {
-            if (instance.agent === agent) {
-              instance.status = "quarantined";
-              instance.completedAt = Date.now();
-              instance.result = `[AUTO-QUARANTINED BY ADVISOR]: Subagent loop/error threshold exceeded. Execution safely terminated without freezing parent agent. Health Score: ${healthScore}%. Details: ${advisorResult.message}`;
-              agent.writeToLogFile("WARN", `Subagent ${id} (${instance.role}) auto-quarantined by RealtimeAdvisor.`);
-              break;
-            }
-          }
-        } catch {}
-
-        return { shouldBreak: true, goalStatus: "error" };
-      }
-    }
-
-    // No post-iteration compaction check here: ContextBuilder runs the same
-    // shouldCompact scan as a pre-flight at the start of the next iteration,
-    // before the next model call. Checking twice scanned the full token
-    // breakdown twice per iteration boundary for one compaction decision.
-
-    return { shouldBreak: false };
-  }
+  return { handled: false, result: { textContent, toolCalls, reasoningContent, finishReason } };
 }
 
-/**
- * A worker that spends longer than one lease inside a single step (a long build,
- * a big audit) must not lose its board claim to the sweep while it is still
- * working — a second worker could then claim the same task. Renewal is
- * best-effort: a session without a board pays nothing and never fails a step.
- */
-async function renewTeamWorkerLease(agent: Agent): Promise<void> {
-  if (agent.tier !== "subagent" || !agent.teamId || !agent.agentId) return;
-  try {
-    const { getTeamLeaseMs, isTeamCoordinationEnabled } = await import("../team/teamContext.js");
-    if (!isTeamCoordinationEnabled()) return;
-    const { renewLease } = await import("../team/teamStore.js");
-    renewLease(agent.teamId, agent.agentId, getTeamLeaseMs());
-  } catch {
-    /* a missing or locked board must not fail the step */
+async function handleUnavailableTool(
+  rawMsg: string,
+  activeTools: any[],
+  agent: Agent,
+  textContent: string,
+  reasoningContent?: string
+): Promise<boolean> {
+  const isUnavailable =
+    rawMsg.toLowerCase().includes("tried to call unavailable tool") ||
+    rawMsg.toLowerCase().includes("tried to call tool that is not available");
+  if (!isUnavailable) return false;
+
+  const match = rawMsg.match(/(?:tried to call unavailable tool|tool that is not available|tool) ['"]([^'"]+)['"]/i);
+  const toolName = match ? match[1] : "bash";
+  const toolCallId = "call_unavail_" + Math.random().toString(36).substring(2, 11);
+  const mockToolCall = { id: toolCallId, name: toolName, args: {} };
+  const mockToolResult = {
+    toolCallId,
+    name: toolName,
+    result: `Error: Tool "${toolName}" is not available. Available tools: ${activeTools.map((t: any) => t.name).join(", ")}. Please use only the available tools.`,
+    isError: true,
+  };
+  agent.conversation.addAssistantMessage(
+    textContent || `Attempted to call tool "${toolName}"`,
+    [mockToolCall],
+    // P0-1: tool results are stored ONCE, on the role:"tool" message below.
+    // Passing them here too duplicated every result in the transcript (and in
+    // history.db) while MessageBuilder only ever reads the role:"tool" copy.
+    undefined,
+    reasoningContent
+  );
+  agent.conversation.addMessage({
+    role: "tool",
+    content: "",
+    toolResults: [mockToolResult],
+    timestamp: Date.now(),
+  });
+  await agent.saveHistory();
+  return true;
+}
+
+async function handleInvalidToolArguments(
+  err: unknown,
+  rawMsg: string,
+  activeTools: any[],
+  agent: Agent,
+  textContent: string,
+  reasoningContent?: string
+): Promise<boolean> {
+  if (!isInvalidToolArgumentsError(err) && !rawMsg.toLowerCase().includes("invalid arguments for tool")) return false;
+
+  let toolName = extractInvalidToolCallInfo(err).toolName;
+  if (!toolName) {
+    const match = rawMsg.match(/Invalid arguments for tool ([^:]+):/i);
+    toolName = match ? match[1].trim() : "unknown";
   }
+  const toolCallId = "call_invalid_" + Math.random().toString(36).substring(2, 11);
+  const mockToolCall = { id: toolCallId, name: toolName, args: {} };
+  const mockToolResult = {
+    toolCallId,
+    name: toolName,
+    result: `Error: Invalid arguments for tool "${toolName}". The arguments were truncated or malformed and could not be parsed. Please re-issue the tool call with complete, valid JSON arguments. Available tools: ${activeTools.map((t: any) => t.name).join(", ")}.`,
+    isError: true,
+  };
+  agent.conversation.addAssistantMessage(
+    textContent || `Attempted to call tool "${toolName}" with invalid arguments`,
+    [mockToolCall],
+    undefined,
+    reasoningContent
+  );
+  agent.conversation.addMessage({
+    role: "tool",
+    content: "",
+    toolResults: [mockToolResult],
+    timestamp: Date.now(),
+  });
+  await agent.saveHistory();
+  return true;
 }

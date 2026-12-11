@@ -659,7 +659,7 @@ export async function handleParentApprovalRequest(
       (stripped.length > 0 ? ` Stripped before asking: ${stripped.join("; ")}.` : ""),
   };
   // Arm the loop-level continuation guard: if the subagent tries to stop
-  // text-only next instead of using the granted access, LoopIterationProcessor
+  // text-only next instead of using the granted access, TurnLoop
   // nudges it back into the work (bounded) rather than ending the turn.
   agent.pendingParentApprovalContinuation = {
     requestId,

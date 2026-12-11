@@ -20,7 +20,7 @@ import { Agent } from "../src/core/agent.js";
 import { readTool } from "../src/core/tools/systemTools.js";
 import { runCommandTool } from "../src/core/tools/shellTools.js";
 import { requestParentApprovalTool } from "../src/core/tools/parentApprovalTool.js";
-import { LoopIterationProcessor } from "../src/core/agent/LoopIterationProcessor.js";
+import { TurnLoop } from "../src/core/agent/loop/TurnLoop.js";
 import * as aiModule from "ai";
 import * as configModule from "../src/core/config.js";
 
@@ -677,7 +677,7 @@ describe("parent approval continuation guard (loop keeps the granted subagent wo
     streamTextSpy.mockImplementation(() =>
       mockTextStream("The earlier read was blocked, so I cannot continue with this task.")
     );
-    const first = await LoopIterationProcessor.processIteration(agent, 1, 50);
+    const first = await TurnLoop.processIteration(agent, 1, 50);
     expect(first.shouldBreak).toBe(false);
     expect(agent.pendingParentApprovalContinuation.nudgesLeft).toBe(budget - 1);
     const messages = agent.conversation.getMessages();
@@ -689,7 +689,7 @@ describe("parent approval continuation guard (loop keeps the granted subagent wo
     // Still text-only: nudged again while budget remains, then finally stops.
     let result = first;
     for (let n = 0; n < budget; n++) {
-      result = await LoopIterationProcessor.processIteration(agent, 2 + n, 50);
+      result = await TurnLoop.processIteration(agent, 2 + n, 50);
     }
     expect(result.shouldBreak).toBe(true);
     agent.dispose();
@@ -706,7 +706,7 @@ describe("parent approval continuation guard (loop keeps the granted subagent wo
         { toolCallId: "call-cont-1", name: "read", result: "{\"name\":\"incident-fixture\"}", isError: false } as any,
       ]);
 
-    await LoopIterationProcessor.processIteration(agent, 1, 50);
+    await TurnLoop.processIteration(agent, 1, 50);
     expect(executeSpy).toHaveBeenCalled();
     expect(agent.pendingParentApprovalContinuation).toBeNull();
     agent.dispose();

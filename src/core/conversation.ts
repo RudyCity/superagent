@@ -18,7 +18,7 @@ import { cleanAssistantResponse } from "../utils/text.js";
 import { saveSessionToDb, loadSessionFromDb } from "./storage/historyDb.js";
 import { compactToolResult, transcriptDigest } from "./context/ContextContinuity.js";
 import { archiveToolOutput } from "./context/ToolEvidence.js";
-import { resolveDuplicateNarrationForHistory } from "./agent/ChecklistContinuationGuard.js";
+import { resolveDuplicateNarrationForHistory } from "./agent/loop/narrationDedup.js";
 
 /**
  * Prefix for the rolling eviction summary produced when `maxHistory` is
@@ -96,7 +96,7 @@ export class Conversation {
    * Twin-narration dedup state: normalized texts of recent assistant
    * preambles that carried tool calls, plus the current run of consecutive
    * duplicates of the same text. History-strip only — display dedup lives in
-   * LoopIterationProcessor. See ChecklistContinuationGuard.
+   * TurnLoop's generation layer. See loop/narrationDedup.
    */
   private recentToolCallNarrations: string[] = [];
   private consecutiveDuplicateNarrations = 0;

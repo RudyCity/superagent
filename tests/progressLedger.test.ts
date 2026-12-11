@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LoopProgressGuard } from "../src/core/agent/LoopProgressGuard.js";
+import { ProgressLedger } from "../src/core/agent/loop/ProgressLedger.js";
 
 function step(name = "read", args: Record<string, unknown> = { path: "README.md" }, result = "unchanged") {
   return {
@@ -8,9 +8,9 @@ function step(name = "read", args: Record<string, unknown> = { path: "README.md"
   };
 }
 
-describe("LoopProgressGuard", () => {
+describe("ProgressLedger", () => {
   it("stops repeated identical tool calls regardless of advisor settings", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     const same = step();
     for (let i = 1; i < 6; i++) {
       expect(guard.recordToolStep(same.calls, same.results).action).toBe("continue");
@@ -21,7 +21,7 @@ describe("LoopProgressGuard", () => {
   });
 
   it("does not stop when identical call arguments return changing results", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     for (let i = 0; i < 30; i++) {
       const { calls, results } = step("run_command", { command: "git status" }, "progress:" + i);
       expect(guard.recordToolStep(calls, results).action).toBe("continue");
@@ -29,7 +29,7 @@ describe("LoopProgressGuard", () => {
   });
 
   it("uses the whole result instead of mistaking equal output prefixes for stagnation", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     const prefix = "same-prefix".repeat(100);
     for (let i = 0; i < 25; i++) {
       const { calls, results } = step("read", { path: "test.json" }, prefix + String(i));
@@ -38,7 +38,7 @@ describe("LoopProgressGuard", () => {
   });
 
   it("gives unchanged status polling a bounded backoff before stopping", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     const same = step("motion_status", { jobId: "pending" }, "rendering");
     for (let i = 1; i < 10; i++) {
       const decision = guard.recordToolStep(same.calls, same.results);
@@ -53,7 +53,7 @@ describe("LoopProgressGuard", () => {
   });
 
   it("detects repeated alternating A/B calls with identical output", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     for (let i = 0; i < 7; i++) {
       const { calls, results } = step(i % 2 === 0 ? "read" : "describe_tool");
       expect(guard.recordToolStep(calls, results).action).toBe("continue");
@@ -65,7 +65,7 @@ describe("LoopProgressGuard", () => {
   });
 
   it("resets its loop budget when a new user turn begins", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     const same = step();
     for (let i = 0; i < 5; i++) guard.recordToolStep(same.calls, same.results);
     guard.reset();
@@ -75,7 +75,7 @@ describe("LoopProgressGuard", () => {
   });
 
   it("does not conflate equal-length edits with identical argument prefixes", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     const prefix = "const same = true;".repeat(25);
     for (let i = 0; i < 15; i++) {
       const { calls, results } = step("write_to_file", {
@@ -87,7 +87,7 @@ describe("LoopProgressGuard", () => {
   });
 
   it("does not repeatedly back off on a failed status check", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     const { calls } = step("motion_status", { jobId: "bad" }, "error");
     const results = [{ toolCallId: "call-1", name: "motion_status", result: "error", isError: true }];
     for (let i = 1; i < 6; i++) {
@@ -101,9 +101,26 @@ describe("LoopProgressGuard", () => {
   });
 
   it("ignores empty tool batches without polluting the streak", () => {
-    const guard = new LoopProgressGuard();
+    const guard = new ProgressLedger();
     expect(guard.recordToolStep([], [])).toEqual({
       action: "continue", repeated: 0, backoffMs: 0,
     });
+  });
+
+  it("stops repeated identical outcomes under reworded queries (incident fixture)", () => {
+    // Session sess_1796936899044_n0ecrv called read_shared_memory 36 times
+    // with slightly different queries; every call returned the same
+    // "no entries" outcome. Full signatures never repeat consecutively, so
+    // the identical/alternating stops cannot fire — the outcome class can.
+    const guard = new ProgressLedger();
+    let decision: ReturnType<ProgressLedger["recordToolStep"]> | undefined;
+    for (let i = 0; i < 6; i++) {
+      decision = guard.recordToolStep(
+        [{ id: `call-${i}`, name: "read_shared_memory", args: { query: `historySearch variant ${i}` } }],
+        [{ toolCallId: `call-${i}`, name: "read_shared_memory", result: "No shared memory entries matched your criteria." }],
+      );
+      if (i < 5) expect(decision.action).toBe("continue");
+    }
+    expect(decision).toMatchObject({ action: "stop", reason: "result_class_repeat", repeated: 6 });
   });
 });

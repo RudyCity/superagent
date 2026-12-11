@@ -6,7 +6,7 @@ import {
   resolveDuplicateNarrationForHistory,
   DUPLICATE_NARRATION_PLACEHOLDER,
   DUPLICATE_NARRATION_HINT,
-} from "../src/core/agent/ChecklistContinuationGuard.js";
+} from "../src/core/agent/loop/narrationDedup.js";
 import { Conversation } from "../src/core/conversation.js";
 
 const PREAMBLE =

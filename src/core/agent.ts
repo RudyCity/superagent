@@ -1,4 +1,4 @@
-import { createAnthropic } from "@ai-sdk/anthropic";
+﻿import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { streamText, generateText, jsonSchema, type CoreMessage } from "ai";
 import path from "path";
@@ -38,16 +38,9 @@ import { HistoryManager } from "./agent/HistoryManager.js";
 import { RequestProcessor } from "./agent/RequestProcessor.js";
 import { ContextBuilder } from "./agent/ContextBuilder.js";
 import { isRetryableError as isRetryableErrorHelper, parsePayloadLimitBytes as parsePayloadLimitBytesHelper, answerQuestionAsMaster as answerQuestionAsMasterHelper, getAgentActiveModelName } from "./agent/AgentUtils.js";
-import { LoopIterationProcessor } from "./agent/LoopIterationProcessor.js";
-import { LoopProgressGuard } from "./agent/LoopProgressGuard.js";
+import { TurnLoop } from "./agent/loop/TurnLoop.js";
 import { MessageBuilder } from "./agent/MessageBuilder.js";
 import { HistoryCompactor } from "./agent/HistoryCompactor.js";
-import {
-  shouldInjectParallelNudge,
-  shouldInjectCircuitBreakerNudge,
-  PARALLEL_NUDGE_MESSAGE,
-  CIRCUIT_BREAKER_NUDGE_MESSAGE,
-} from "./agent/ParallelNudgePolicy.js";
 import { recordPromptCacheUsage } from "./telemetry/promptCacheTelemetry.js";
 import {
   AgentEvent,
@@ -182,8 +175,6 @@ export class Agent {
    * the nudge counter only resets when a batch actually changes state or
    * returns new information. */
   public lastToolProgressSignature = "";
-  /** Prevent runaway duplicate tool calls, even when RealtimeAdvisor is disabled. */
-  public readonly loopProgressGuard = new LoopProgressGuard();
   public wasRunningBeforeAbort = false;
   public isPaused = false;
   public allowSessionOutOfBounds = false;
@@ -927,13 +918,6 @@ export class Agent {
 
 
   private async runAgentLoop(): Promise<"completed" | "incomplete"> {
-    this.textOnlyContinuationNudges = 0;
-    this.pendingParentApprovalContinuation = null;
-    this.lastToolProgressSignature = "";
-    this.loopProgressGuard.reset();
-    this.advisor.reset();
-    // Sync advisor thresholds/flags from live config so runtime changes take effect
-    this.advisor.syncSettings(getSettings());
     const signal = this.abortController?.signal;
     const activeGoal = this.goalMode;
     const activeAutonomous = this.isAutonomous;
@@ -942,100 +926,10 @@ export class Agent {
     // Fail closed: hitting a limit or stopping without
     // an explicit terminal iteration is not a verified task completion.
     let completion: "completed" | "incomplete" = "incomplete";
-    const configuredMax = getSettings().maxIterations;
-    // 0 or unset = unlimited; only an explicit positive value caps the loop.
-    const defaultMax = configuredMax && configuredMax > 0 ? configuredMax : Infinity;
-    const maxIterations = isGoalMode ? this.goalMaxIterations : defaultMax;
-    const maxIterationsStr = maxIterations === Infinity ? "unlimited" : maxIterations.toString();
-    let continueCount = 0;
-    const maxContinues = isGoalMode ? 10 : 3;
     try {
-      for (let i = 0; i < maxIterations; i++) {
-        if (signal?.aborted) {
-          const err = new Error("AbortError");
-          err.name = "AbortError";
-          throw err;
-        }
-
-        while (this.isPaused && !signal?.aborted) {
-          await new Promise((resolve) => setTimeout(resolve, 300));
-        }
-        if (signal?.aborted) {
-          const err = new Error("AbortError");
-          err.name = "AbortError";
-          throw err;
-        }
-
-        this.stepCount++;
-        // Runtime preferParallel nudges: transient system messages appended to
-        // the conversation (never the stable system-prompt prefix), discarded
-        // by RequestProcessor at the next user turn. At most once per turn each.
-        if (
-          shouldInjectParallelNudge({
-            preferParallel: this.initialPreferParallel ?? false,
-            stepsThisTurn: this.soloWorkStepsThisTurn,
-            hasDelegatedThisTurn: this.hasDelegatedThisTurn,
-            alreadyNudged: this.parallelNudgeInjectedThisTurn,
-          })
-        ) {
-          this.parallelNudgeInjectedThisTurn = true;
-          this.conversation.addMessage({ role: "system", content: PARALLEL_NUDGE_MESSAGE, timestamp: Date.now() });
-          this.writeToLogFile("INFO", "Injected parallel-execution nudge (preferParallel turn, no delegation yet).");
-        }
-        if (
-          shouldInjectCircuitBreakerNudge({
-            consecutiveSameFailureCount: this.consecutiveSameFailureCount,
-            alreadyNudgedForSignature: this.circuitBreakerNudgedSignatures.has(this.lastFailureSignature),
-          })
-        ) {
-          this.circuitBreakerNudgedSignatures.add(this.lastFailureSignature);
-          this.conversation.addMessage({ role: "system", content: CIRCUIT_BREAKER_NUDGE_MESSAGE, timestamp: Date.now() });
-          this.writeToLogFile("INFO", `Injected circuit-breaker nudge (repeated failure: ${this.lastFailureSignature}).`);
-        }
-        const iteration = await LoopIterationProcessor.processIteration(this, i, maxIterations, signal);
-        if (iteration.shouldBreak) {
-          goalStatus = iteration.goalStatus ?? "incomplete";
-          const terminalError = goalStatus === "error" || goalStatus === "aborted";
-          completion = !terminalError && !iteration.taskIncomplete && !signal?.aborted
-            && (!isGoalMode || goalStatus === "complete")
-            ? "completed"
-            : "incomplete";
-          break;
-        }
-        if (i === maxIterations - 1) {
-          if (continueCount >= maxContinues) {
-            const stopMsg = isGoalMode
-              ? `\n\n⚠️ [GOAL MODE: Reached maximum auto-continue limit (${maxContinues}x). Stopping to prevent infinite loop. Your goal was: "${this.goalMode || "autonomous execution"}". You can continue with '/resume'.]\n`
-              : `\n\n⚠️ [System Warning: Reached maximum iteration limit and maximum auto-continues (${maxContinues}). Stopping to prevent infinite loop. You can continue the session by sending a message or running '/resume'.]\n`;
-            this.onEvent({ type: "text", content: stopMsg });
-          } else if (isGoalMode) {
-            continueCount++;
-            this.onEvent({
-              type: "text",
-              content: `\n\n🎯 [GOAL MODE: Auto-continuing iteration block ${continueCount}/${maxContinues} to achieve goal: "${this.goalMode || "autonomous execution"}"]\n`,
-            });
-            i = -1;
-            continue;
-          } else {
-            try {
-              const selected = await this.onQuestion(
-                `Reached maximum iteration limit of ${maxIterations} steps. The task may be incomplete. Would you like to continue for another ${maxIterations} steps?`,
-                ["Yes, continue", "No, stop here"]
-              );
-              if (selected === "Yes, continue") {
-                continueCount++;
-                i = -1;
-                continue;
-              }
-            } catch (err) {
-              this.onEvent({
-                type: "text",
-                content: `\n\n⚠️ [System Warning: Reached maximum iteration limit of ${maxIterations} steps. The task may be incomplete. You can continue the session by sending a message or running '/resume'.]\n`
-              });
-            }
-          }
-        }
-      }
+      const result = await TurnLoop.run(this, signal);
+      goalStatus = result.goalStatus;
+      completion = result.completion;
     } catch (error) {
       goalStatus = signal?.aborted || (error instanceof Error && error.name === "AbortError")
         ? "aborted" : "error";

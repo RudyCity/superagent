@@ -1,8 +1,8 @@
 import { getSettings } from "../config.js";
 import { captureGitSnapshot } from "./GitUtils.js";
 import { contentToString } from "../conversation.js";
-import { isTransientContinuationNudge } from "./ChecklistContinuationGuard.js";
-import { isParallelNudgeMessage } from "./ParallelNudgePolicy.js";
+import { isTransientContinuationNudge } from "./loop/EndClassifier.js";
+import { isParallelNudgeMessage } from "./loop/nudgePolicy.js";
 import type { Agent } from "../agent.js";
 import { isExactContinuation } from "./ApprovalIntent.js";
 

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateText, streamText } from "ai";
 import { Agent } from "../src/core/agent.js";
 import { RequestProcessor } from "../src/core/agent/RequestProcessor.js";
-import { LoopIterationProcessor } from "../src/core/agent/LoopIterationProcessor.js";
+import { TurnLoop } from "../src/core/agent/loop/TurnLoop.js";
 import { listToolsTool, describeToolTool } from "../src/core/tools/toolDiscoveryTools.js";
 import { setYoloMode, setFullYoloMode } from "../src/core/permissions.js";
 import type { Tool } from "../src/core/tools/types.js";
@@ -103,8 +103,8 @@ describe.each([
     });
 
     try {
-      await LoopIterationProcessor.processIteration(agent, 0, 5);
-      await LoopIterationProcessor.processIteration(agent, 1, 5);
+      await TurnLoop.processIteration(agent, 0, 5);
+      await TurnLoop.processIteration(agent, 1, 5);
 
       if (promptBased) {
         expect(promptSystems).toHaveLength(2);
@@ -343,9 +343,9 @@ describe("discovery does not bypass dangerous-command approval", () => {
     });
 
     try {
-      await LoopIterationProcessor.processIteration(agent, 0, 5);
+      await TurnLoop.processIteration(agent, 0, 5);
       expect(agent.isToolDiscovered("run_command")).toBe(true);
-      await LoopIterationProcessor.processIteration(agent, 1, 5);
+      await TurnLoop.processIteration(agent, 1, 5);
 
       expect(onPermission).toHaveBeenCalledOnce();
       expect(executeCommand).not.toHaveBeenCalled();

@@ -8,8 +8,8 @@ const tempHome = path.join(process.cwd(), "tests", "temp-home-autonomous");
 vi.spyOn(os, "homedir").mockReturnValue(tempHome);
 
 import { Agent } from "../src/core/agent.js";
-import { LoopIterationProcessor } from "../src/core/agent/LoopIterationProcessor.js";
-import { MAX_AUTONOMOUS_CONTINUATIONS, MAX_TEXT_ONLY_CONTINUATIONS } from "../src/core/agent/ChecklistContinuationGuard.js";
+import { TurnLoop } from "../src/core/agent/loop/TurnLoop.js";
+import { MAX_AUTONOMOUS_CONTINUATIONS, MAX_TEXT_ONLY_CONTINUATIONS } from "../src/core/agent/loop/EndClassifier.js";
 import { ToolExecutor } from "../src/core/agent/ToolExecutor.js";
 import * as aiModule from "ai";
 import * as configModule from "../src/core/config.js";
@@ -75,7 +75,7 @@ describe("Autonomous Loop Execution Engine", () => {
 
     streamTextSpy.mockReturnValue(mockTextStream("I have inspected the files and will now update the configuration."));
 
-    const result = await LoopIterationProcessor.processIteration(agent, 0, 50);
+    const result = await TurnLoop.processIteration(agent, 0, 50);
     expect(result.shouldBreak).toBe(false);
     expect(agent.textOnlyContinuationNudges).toBe(1);
 
@@ -92,7 +92,7 @@ describe("Autonomous Loop Execution Engine", () => {
 
     streamTextSpy.mockReturnValue(mockTextStream("All tasks completed.\nTASK_COMPLETE: Successfully refactored payment module."));
 
-    const result = await LoopIterationProcessor.processIteration(agent, 1, 50);
+    const result = await TurnLoop.processIteration(agent, 1, 50);
     expect(result.shouldBreak).toBe(true);
     expect(result.goalStatus).toBe("complete");
   });
@@ -104,7 +104,7 @@ describe("Autonomous Loop Execution Engine", () => {
 
     streamTextSpy.mockReturnValue(mockTextStream("Please provide your Stripe API key to proceed."));
 
-    const result = await LoopIterationProcessor.processIteration(agent, 1, 50);
+    const result = await TurnLoop.processIteration(agent, 1, 50);
     expect(result.shouldBreak).toBe(true);
   });
 
@@ -116,7 +116,7 @@ describe("Autonomous Loop Execution Engine", () => {
 
     streamTextSpy.mockReturnValue(mockTextStream("Still thinking about how to proceed..."));
 
-    const result = await LoopIterationProcessor.processIteration(agent, 5, 50);
+    const result = await TurnLoop.processIteration(agent, 5, 50);
     expect(result.shouldBreak).toBe(true);
   });
 
@@ -129,7 +129,7 @@ describe("Autonomous Loop Execution Engine", () => {
 
     streamTextSpy.mockReturnValue(mockTextStream("The capital of France is Paris."));
 
-    const result = await LoopIterationProcessor.processIteration(agent, 0, 50);
+    const result = await TurnLoop.processIteration(agent, 0, 50);
     expect(result.shouldBreak).toBe(true);
   });
 
@@ -151,7 +151,7 @@ describe("Autonomous Loop Execution Engine", () => {
       { toolCallId: "call-advisor-1", name: "read", result: "agent content", isError: false } as any,
     ]);
 
-    await LoopIterationProcessor.processIteration(agent, 0, 50);
+    await TurnLoop.processIteration(agent, 0, 50);
     expect(executeSpy).toHaveBeenCalled();
 
     const storedNotice = agent.conversation
@@ -161,7 +161,7 @@ describe("Autonomous Loop Execution Engine", () => {
 
     // Second turn: this is exactly what the model stub receives.
     streamTextSpy.mockReturnValueOnce(mockTextStream("Inspection complete."));
-    await LoopIterationProcessor.processIteration(agent, 1, 50);
+    await TurnLoop.processIteration(agent, 1, 50);
 
     const lastRequest = streamTextSpy.mock.calls[streamTextSpy.mock.calls.length - 1][0];
     const sentToModel = JSON.stringify(lastRequest.messages);
@@ -182,7 +182,7 @@ describe("Autonomous Loop Execution Engine", () => {
       { toolCallId: "call-1", name: "read", result: "agent content", isError: false } as any,
     ]);
 
-    await LoopIterationProcessor.processIteration(agent, 0, 50);
+    await TurnLoop.processIteration(agent, 0, 50);
     expect(agent.textOnlyContinuationNudges).toBe(3);
   });
 
@@ -198,7 +198,7 @@ describe("Autonomous Loop Execution Engine", () => {
       { toolCallId: "call-1", name: "read", result: "brand new content", isError: false } as any,
     ]);
 
-    await LoopIterationProcessor.processIteration(agent, 0, 50);
+    await TurnLoop.processIteration(agent, 0, 50);
     expect(agent.textOnlyContinuationNudges).toBe(0);
     expect(agent.lastToolProgressSignature).toBe("read:brand new content");
   });

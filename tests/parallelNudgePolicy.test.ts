@@ -9,9 +9,9 @@ import {
   shouldInjectCircuitBreakerNudge,
   failureSignature,
   isParallelNudgeMessage,
-} from "../src/core/agent/ParallelNudgePolicy.js";
+} from "../src/core/agent/loop/nudgePolicy.js";
 
-describe("ParallelNudgePolicy", () => {
+describe("nudgePolicy (parallel/circuit-breaker)", () => {
   describe("shouldInjectParallelNudge", () => {
     const base = {
       preferParallel: true,
