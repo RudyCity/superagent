@@ -123,6 +123,7 @@ import { requestParentApprovalTool } from "./parentApprovalTool.js";
 
 import {
   rmemoryStatusTool,
+  rmemoryRetryTool,
   rmemorySearchTool,
   rmemoryConversationSearchTool,
   rmemoryReadCosTool,
@@ -138,6 +139,10 @@ import {
   rmemoryTaskSummaryTool,
   rmemoryArchiveRecoveryTool,
   rmemorySuggestTool,
+  rmemoryNativeTool,
+  rmemoryDoctorTool,
+  rmemoryStatsTool,
+  rmemoryConsolidateTool,
 } from "./rmemoryTools.js";
 
 import { manageMcpTool } from "./mcpTools.js";
@@ -266,6 +271,7 @@ export const superagentToolset: Tool[] = [
   androidCliTool,
   playwrightScreenshotTool,
   rmemoryStatusTool,
+  rmemoryRetryTool,
   rmemorySearchTool,
   rmemoryConversationSearchTool,
   rmemoryReadCosTool,
@@ -281,6 +287,10 @@ export const superagentToolset: Tool[] = [
   rmemoryTaskSummaryTool,
   rmemoryArchiveRecoveryTool,
   rmemorySuggestTool,
+  rmemoryNativeTool,
+  rmemoryDoctorTool,
+  rmemoryStatsTool,
+  rmemoryConsolidateTool,
   saveSharedMemoryTool,
   readSharedMemoryTool,
   getLockStatsTool,

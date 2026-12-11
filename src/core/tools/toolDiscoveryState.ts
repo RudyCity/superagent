@@ -49,6 +49,10 @@ export const PRE_EXPOSED_TOOL_NAMES = new Set([
   "rmemory_status",
   "rmemory_suggest",
   "rmemory_task_summary",
+  "rmemory_native",
+  "rmemory_doctor",
+  "rmemory_stats",
+  "rmemory_consolidate",
   "save_shared_memory",
   "read_shared_memory",
   // Chrome CDP/vision tools — always visible so browser automation can

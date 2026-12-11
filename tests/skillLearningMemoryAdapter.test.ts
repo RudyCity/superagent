@@ -54,6 +54,11 @@ vi.mock("r-memory", () => {
       );
       return matching.slice(0, opts.limit).map(memory => ({ memory, distance: 0.1, score: 0.9 }));
     }
+    get(id: string) { return state.records.get(id) || null; }
+    list(options?: any) { const all = [...state.records.values()]; const filter = options?.filter; if (!filter || typeof filter !== "object") return all.slice(0, options?.limit ?? all.length); return all.filter((r: any) => Object.entries(filter).every(([k, v]: any) => r?.metadata?.[k] === v)).slice(0, options?.limit ?? all.length); }
+    async remember(record: { id: string; content: string; metadata: Record<string, any> }) { return this.addMemory(record); }
+    async recall(opts: { limit: number; filter?: Record<string, any> }) { return this.query(opts); }
+    forget(id: string) { return state.records.delete(id); }
     close() { }
   }
   return { RMemory: InMemoryRMemory, OpenAIEmbeddingProvider: class {} };

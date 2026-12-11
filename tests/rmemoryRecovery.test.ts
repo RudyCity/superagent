@@ -18,6 +18,9 @@ const mockState = vi.hoisted(() => ({
   records: new Map<string, Record<string, any>>(),
   failSecondConversationOnce: false,
   conversationWrites: 0,
+  pipelineCalls: 0,
+  pipelineFailsWhileCorruptCacheExists: false,
+  corruptCacheDir: "",
 }));
 
 vi.mock("../src/core/config/jsonConfig.js", () => ({
@@ -30,13 +33,25 @@ vi.mock("@huggingface/transformers", () => ({
       onnx: {},
     },
     logLevel: "error",
+    get cacheDir() {
+      return mockState.corruptCacheDir || undefined;
+    },
   },
-  pipeline: async () => {
+  pipeline: Object.assign(async () => {
+    mockState.pipelineCalls += 1;
+    if (mockState.pipelineFailsWhileCorruptCacheExists && mockState.corruptCacheDir) {
+      const fs = await import("node:fs");
+      const path = await import("node:path");
+      const corruptFile = path.join(mockState.corruptCacheDir, "test-model", "onnx", "model_quantized.onnx");
+      if (fs.existsSync(corruptFile)) {
+        throw new Error("corrupt ONNX weight: unexpected end of file");
+      }
+    }
     return async () => ({
       data: new Float32Array(mockSettings.rmemoryEmbeddingDimensions).fill(0.25),
       dispose: () => undefined,
     });
-  },
+  }, { mockImplementation: () => undefined }),
 }));
 
 vi.mock("r-memory", () => {
@@ -75,6 +90,12 @@ vi.mock("r-memory", () => {
       return mockState.records.delete(String(id));
     }
 
+    get(id: string) { return mockState.records.get(String(id)) || null; }
+    list(options?: any) { const all = Array.from(mockState.records.values()); const filter = options?.filter; if (!filter || typeof filter !== "object") return all.slice(0, options?.limit ?? all.length); return all.filter((r: any) => Object.entries(filter).every(([k, v]: any) => r?.metadata?.[k] === v)).slice(0, options?.limit ?? all.length); }
+    async remember(memory: Record<string, any>) { return this.addMemory(memory); }
+    async recall(opts?: any) { const all = Array.from(mockState.records.values()); const filter = opts?.filter; let matching: any[] = all; if (filter && typeof filter === "object") matching = all.filter((r: any) => Object.entries(filter).every(([k, v]: any) => r?.metadata?.[k] === v)); return matching.slice(0, opts?.limit ?? matching.length).map((memory: any) => ({ memory, score: 0.9, similarity: 0.9 })); }
+    forget(id: string) { return mockState.records.delete(String(id)); }
+    close() { return undefined; }
     clear() {
       return undefined;
     }
@@ -470,5 +491,51 @@ describe("RMemory initialization recovery", () => {
     expect(healthy.degraded).toBe(false);
     expect(healthy.indexReady).toBe(true);
     expect(healthy.initializationState).toBe("ready");
+  });
+
+  it("self-heals a corrupt cached ONNX weight by deleting it and retrying once", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { getRMemoryClient, getRMemoryDiagnostics, resetRMemoryInstance } = await import("../src/core/rmemoryUtil.js");
+    resetRMemoryInstance();
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "rmemory-corrupt-cache-"));
+    const corruptFile = path.join(cacheDir, "test-model", "onnx", "model_quantized.onnx");
+    fs.mkdirSync(path.dirname(corruptFile), { recursive: true });
+    fs.writeFileSync(corruptFile, "truncated-corrupt-weight");
+    mockState.corruptCacheDir = cacheDir;
+    mockState.pipelineFailsWhileCorruptCacheExists = true;
+    mockState.pipelineCalls = 0;
+    mockState.constructorFailsOnce = false;
+    try {
+      const client = getRMemoryClient();
+      const saved = await client.updateAtomic({ id: "self-heal-test", content: "recovered from corrupt cache" });
+      expect(saved.id).toBe("self-heal-test");
+      expect(fs.existsSync(corruptFile)).toBe(false);
+      expect(mockState.pipelineCalls).toBeGreaterThanOrEqual(2);
+      const diagnostics = getRMemoryDiagnostics();
+      expect(diagnostics.degraded).toBe(false);
+      expect(diagnostics.indexReady).toBe(true);
+    } finally {
+      mockState.pipelineFailsWhileCorruptCacheExists = false;
+      mockState.corruptCacheDir = "";
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("retryRMemoryInitialization clears the degraded latch and recovers without manual reset", async () => {
+    const { getRMemoryClient, getRMemoryDiagnostics, resetRMemoryInstance, retryRMemoryInitialization } = await import("../src/core/rmemoryUtil.js");
+    resetRMemoryInstance();
+    mockState.constructorFailsOnce = true;
+    const client = getRMemoryClient();
+    await expect(client.updateAtomic({ id: "retry-test", content: "first attempt" })).rejects.toThrow(/simulated RMemory constructor failure/i);
+    const degraded = getRMemoryDiagnostics();
+    expect(degraded.degraded).toBe(true);
+    expect(degraded.retryAvailable).toBe(true);
+    const recoveredDiagnostics = await retryRMemoryInitialization();
+    expect(recoveredDiagnostics.degraded).toBe(false);
+    expect(recoveredDiagnostics.indexReady).toBe(true);
+    const saved = await client.updateAtomic({ id: "retry-test", content: "second attempt after retry" });
+    expect(saved.id).toBe("retry-test");
   });
 });

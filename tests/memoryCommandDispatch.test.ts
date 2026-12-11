@@ -27,8 +27,8 @@ const mocks = vi.hoisted(() => ({
   getRMemorySessionKey: vi.fn(() => "sess-1"),
   getActiveRMemoryEmbeddingInfo: vi.fn(() => ({
     provider: "local",
-    modelName: "Xenova/all-MiniLM-L6-v2",
-    dimensions: 384,
+    modelName: "onnx-community/embeddinggemma-300m-ONNX",
+    dimensions: 768,
   })),
   getRMemoryProjectId: vi.fn(() => "p_0123456789abcdef"),
   executeMemoryQualityCommand: vi.fn(async () => false),
@@ -156,8 +156,8 @@ describe("/memory command dispatcher", () => {
       const text = allText(lines);
       expect(text).toContain("RMemory Memory Status: Active");
       expect(text).toContain("Session ID: sess-1");
-      expect(text).toContain("Xenova/all-MiniLM-L6-v2");
-      expect(text).toContain("384 dims");
+      expect(text).toContain("onnx-community/embeddinggemma-300m-ONNX");
+      expect(text).toContain("768 dims");
     });
 
     it("surfaces a connection failure as an error line instead of throwing", async () => {

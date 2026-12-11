@@ -187,7 +187,14 @@ ${shellPrompt}
 - Delegate to external AI CLIs (Codex, Claude Code, AGY, custom) via 'cli_bridge': discovery action:'list'/'profile.list'; one-shot [PRIMARY] action:'delegate' (cli:'agy'|'codex'|'claude'|custom, prompt, skills); interactive 'session.create'|'session.send'|'session.tail'|'session.detach'|'session.kill'.
 
 # RMEMORY (LONG-TERM MEMORY)
-- \`rmemory_search\` (prefs, codebase invariants, past context); \`rmemory_save\` (conventions, rules, preferences).
+- All \`rmemory_*\` tools below are pre-exposed and callable directly when RMemory is active; they are stripped from this prompt when RMemory is inactive.
+- \`rmemory_search\` (prefs, codebase invariants, past context); \`rmemory_save\` (conventions, rules, preferences); \`rmemory_status\` (provider/model/index diagnostics); \`rmemory_retry\` (re-initialize after degraded failure, primary tier only).
+- \`rmemory_inspect\` (inspect one memory by id); \`rmemory_delete\` (delete one memory, primary tier + owner confirmation); \`rmemory_export\` (bounded JSON snapshot, primary tier only).
+- \`rmemory_review\` (conflict preview/verify/quarantine/resolve); \`rmemory_revise\` (owner-controlled revision with history/rollback); \`rmemory_retention_review\` (preview/mark stale, never auto-deletes).
+- \`rmemory_suggest\` (extract candidate facts, preview only); \`rmemory_task_summary\` (candidate summary from completed-task evidence).
+- \`rmemory_conversation_add\` / \`rmemory_conversation_search\` (raw L0 conversation history, project-only); \`rmemory_read_cos\` (read scenario/COS block by path).
+- \`rmemory_archive_recovery\` (list/preview/re-embed old embedding-model archives); \`rmemory_migrate_legacy\` (preview/migrate legacy scoped memories).
+- Native v3 engine: \`rmemory_native\` (call any native engine method by name + args; mutating methods primary tier only); \`rmemory_doctor\` (engine health checks); \`rmemory_stats\` (engine stats + count); \`rmemory_consolidate\` (consolidation, primary tier only).
 
 # SESSION INSPECTION
 - FULL ACCESS to previous/peer terminal sessions via SQLite history + file storage.

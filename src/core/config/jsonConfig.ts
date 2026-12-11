@@ -809,8 +809,8 @@ export function getSettings(): SystemSettings {
   let rmemoryDims = s.rmemoryEmbeddingDimensions;
   if (rmemoryProvider === "local") {
     if (!rmemoryModel || rmemoryModel.startsWith("text-embedding-")) {
-      rmemoryModel = "Xenova/all-MiniLM-L6-v2";
-      rmemoryDims = 384;
+      rmemoryModel = "onnx-community/embeddinggemma-300m-ONNX";
+      rmemoryDims = 768;
     }
   } else if (rmemoryProvider === "openai") {
     if (!rmemoryModel || rmemoryModel.includes("Xenova")) {
@@ -846,7 +846,7 @@ export function getSettings(): SystemSettings {
       enableRmemory: s.enableRmemory ?? true,
       rmemoryEmbeddingProvider: rmemoryProvider,
       rmemoryEmbeddingModel: rmemoryModel,
-      rmemoryEmbeddingDimensions: rmemoryDims ?? 384,
+      rmemoryEmbeddingDimensions: rmemoryDims ?? 768,
     maxProcsVisible: s.maxProcsVisible ?? 3,
     maxSubagentsVisible: s.maxSubagentsVisible ?? 3,
     hideTimeline: s.hideTimeline ?? true,

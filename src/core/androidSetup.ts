@@ -535,7 +535,7 @@ export async function ensureRmemoryInstalled(onProgress?: DownloadProgressCallba
 
     const bunCommand = process.versions.bun ? process.execPath : "bun";
     await logSetupDebug("Installing r-memory with Bun (Git repository)");
-    await execa(bunCommand, ["add", "git+https://github.com/RudyCity/r-memory.git"], { cwd: projectRoot, windowsHide: true });
+    await execa(bunCommand, ["add", "git+https://github.com/RudyCity/r-memory.git#v3.3.0"], { cwd: projectRoot, windowsHide: true });
 
     // Fresh installs ship without dist/ too — build immediately.
     await buildRmemoryDist(projectRoot);

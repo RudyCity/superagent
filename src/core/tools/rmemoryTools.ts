@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Tool } from "./types.js";
 let getRMemoryClient: typeof import("../rmemoryUtil.js")["getRMemoryClient"];
 let getRMemoryDiagnostics: typeof import("../rmemoryUtil.js")["getRMemoryDiagnostics"];
+let retryRMemoryInitialization: typeof import("../rmemoryUtil.js")["retryRMemoryInitialization"];
 let getRMemoryProjectId: typeof import("../rmemoryUtil.js")["getRMemoryProjectId"];
 let getRMemoryDataDir: typeof import("../rmemoryUtil.js")["getRMemoryDataDir"];
 let createMemoryRecordMetadata: typeof import("../memoryRecord.js")["createMemoryRecordMetadata"];
@@ -17,7 +18,7 @@ async function loadHeavy(): Promise<void> {
   if (!_heavyLoaded) {
     _heavyLoaded = (async () => {
       const u = await import("../rmemoryUtil.js");
-      getRMemoryClient = u.getRMemoryClient; getRMemoryDiagnostics = u.getRMemoryDiagnostics; getRMemoryProjectId = u.getRMemoryProjectId; getRMemoryDataDir = u.getRMemoryDataDir;
+      getRMemoryClient = u.getRMemoryClient; getRMemoryDiagnostics = u.getRMemoryDiagnostics; retryRMemoryInitialization = u.retryRMemoryInitialization; getRMemoryProjectId = u.getRMemoryProjectId; getRMemoryDataDir = u.getRMemoryDataDir;
       const r = await import("../memoryRecord.js"); createMemoryRecordMetadata = r.createMemoryRecordMetadata;
       const l = await import("../memoryLifecycle.js"); assessMemoryFreshness = l.assessMemoryFreshness; previewMemoryRetention = l.previewMemoryRetention; detectScopedMemoryConflicts = l.detectScopedMemoryConflicts;
       const t = await import("../memoryTelemetry.js"); getMemoryPerformanceSnapshot = t.getMemoryPerformanceSnapshot;
@@ -110,6 +111,28 @@ export const rmemoryStatusTool: Tool = {
       }, null, 2);
     }
   },
+};
+
+export const rmemoryRetryTool: Tool = {
+  name: "rmemory_retry",
+  description: "Retry RMemory initialization after a degraded failure (for example a corrupt local embedding model cache). Clears the failed-initialization latch, re-initializes once, and returns updated diagnostics. Restricted to the primary agent tier; subagents are read-only.",
+  parameters: {
+    type: "object",
+    properties: {},
+    required: [],
+  },
+  execute: async () => {
+    try {
+      await loadHeavy();
+      const { agentLocalStorage } = await import("../agent.js");
+      const currentAgent: any = agentLocalStorage.getStore();
+      if (!canManagePersistentMemory(currentAgent?.tier)) return "Error: rmemory_retry is restricted to the primary agent tier; subagents are read-only.";
+      const diagnostics = await retryRMemoryInitialization();
+      return JSON.stringify(diagnostics, null, 2);
+    } catch (err) {
+      return "Memory retry failed: " + formatError(err) + ".";
+    }
+  }
 };
 
 export const rmemorySearchTool: Tool = {
@@ -889,5 +912,104 @@ export const rmemorySuggestTool: Tool = {
     await loadHeavy();
     return JSON.stringify({ mode: "preview_only", requiresOwnerReview: true,
       candidates: suggestMemoryCandidates(String(args.text || "").slice(0, 12000), Number(args.limit) || 8) }, null, 2);
+  },
+};
+
+const RMEMORY_NATIVE_MUTATING = new Set([
+  "remember", "rememberMany", "update", "forget", "forgetAll", "forgetByTag", "forgetCold",
+  "pin", "unpin", "setImportance", "supersede", "undoSupersede", "undoContradiction",
+  "deprecate", "restore", "link", "consolidate", "prune", "agingCleanup", "lifecycleCycle",
+  "dream", "recomputeImportance", "repair", "removeTombstone", "deleteTag", "renameTag",
+  "createRoom", "updateRoom", "deleteRoom", "addToRoom", "removeFromRoom", "saveRoomSummaryDocument",
+  "addDocument", "upsertDocument", "deleteDocument", "moveDocument", "indexSkillDirectory",
+  "recordSkillUsage", "approveSkill", "capture", "extractQueueRun", "feedbackHelpful",
+  "feedbackUnhelpful", "importAll", "importJSONL", "clear", "clearCache", "setSemanticCache",
+]);
+
+export const rmemoryNativeTool: Tool = {
+  name: "rmemory_native",
+  description: "Call any native r-memory v3 engine method directly (remember/recall/search/get/list/update/forget, rooms, documents, skills, capture queue, lifecycle, maintenance, health, export/import). Pass method name and args array. Mutating methods are restricted to the primary agent tier; subagents are read-only.",
+  parameters: {
+    type: "object",
+    properties: {
+      method: { type: "string", description: "Native engine method name, e.g. doctor, stats, consolidate, searchDocuments, listRooms" },
+      args: { type: "array", items: {}, description: "Positional arguments for the method" },
+    },
+    required: ["method"],
+  },
+  execute: async (params: any) => {
+    await loadHeavy();
+    try {
+      const method = String(params?.method || "");
+      if (!method) return "Error: rmemory_native requires a method name.";
+      if (RMEMORY_NATIVE_MUTATING.has(method)) {
+        const { agentLocalStorage } = await import("../agent.js");
+        const currentAgent: any = agentLocalStorage.getStore();
+        if (!canManagePersistentMemory(currentAgent?.tier)) return "Error: rmemory_native method " + method + " is restricted to the primary agent tier; subagents are read-only.";
+      }
+      const result = await getClient().callNative(method, ...(((params?.args as any[]) || [])));
+      return typeof result === "string" ? result : JSON.stringify(result ?? null, null, 2);
+    } catch (err) {
+      return "Native RMemory call failed: " + formatError(err) + ".";
+    }
+  },
+};
+
+export const rmemoryDoctorTool: Tool = {
+  name: "rmemory_doctor",
+  description: "Run native r-memory v3 doctor health checks on the local index (schema, vectors, orphans, integrity). Read-only diagnostic.",
+  parameters: {
+    type: "object",
+    properties: { options: { type: "object", description: "Optional doctor options" } },
+    required: [],
+  },
+  execute: async (params: any) => {
+    await loadHeavy();
+    try {
+      const result = await getClient().doctorNative(params?.options);
+      return typeof result === "string" ? result : JSON.stringify(result ?? null, null, 2);
+    } catch (err) {
+      return "RMemory doctor failed: " + formatError(err) + ".";
+    }
+  },
+};
+
+export const rmemoryStatsTool: Tool = {
+  name: "rmemory_stats",
+  description: "Return native r-memory v3 engine statistics and memory count for the local index. Read-only.",
+  parameters: { type: "object", properties: {}, required: [] },
+  execute: async () => {
+    await loadHeavy();
+    try {
+      const client: any = getClient();
+      const stats = await client.statsNative();
+      let count: any = null;
+      try { count = await client.countNative(); } catch {}
+      return JSON.stringify({ stats, count }, null, 2);
+    } catch (err) {
+      return "RMemory stats failed: " + formatError(err) + ".";
+    }
+  },
+};
+
+export const rmemoryConsolidateTool: Tool = {
+  name: "rmemory_consolidate",
+  description: "Run native r-memory v3 consolidation (merge duplicates, lifecycle cleanup) on the local index. Restricted to the primary agent tier; subagents are read-only.",
+  parameters: {
+    type: "object",
+    properties: { options: { type: "object", description: "Optional consolidate options" } },
+    required: [],
+  },
+  execute: async (params: any) => {
+    await loadHeavy();
+    try {
+      const { agentLocalStorage } = await import("../agent.js");
+      const currentAgent: any = agentLocalStorage.getStore();
+      if (!canManagePersistentMemory(currentAgent?.tier)) return "Error: rmemory_consolidate is restricted to the primary agent tier; subagents are read-only.";
+      const result = await getClient().consolidateNative(params?.options);
+      return typeof result === "string" ? result : JSON.stringify(result ?? null, null, 2);
+    } catch (err) {
+      return "RMemory consolidate failed: " + formatError(err) + ".";
+    }
   },
 };

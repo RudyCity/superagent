@@ -30,8 +30,8 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     // RMemory defaults ON. An explicit per-user OFF still takes precedence.
     enableRmemory: true,
     rmemoryEmbeddingProvider: "local",
-    rmemoryEmbeddingModel: "Xenova/all-MiniLM-L6-v2",
-    rmemoryEmbeddingDimensions: 384,
+    rmemoryEmbeddingModel: "onnx-community/embeddinggemma-300m-ONNX",
+    rmemoryEmbeddingDimensions: 768,
     enableAdvisor: true,
     advisorWarningThreshold: 3,
     advisorPauseThreshold: 5,

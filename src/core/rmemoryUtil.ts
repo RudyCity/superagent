@@ -25,7 +25,7 @@ export function getRMemoryDataDir(): string {
   return globalDataDir;
 }
 
-export const DEFAULT_LOCAL_EMBEDDING_MODEL = "Xenova/all-MiniLM-L6-v2";
+export const DEFAULT_LOCAL_EMBEDDING_MODEL = "onnx-community/embeddinggemma-300m-ONNX";
 // Sharing the in-flight model load prevents duplicate ~100 MB ONNX instances.
 const sharedEmbeddingExtractors = new Map<string, Promise<any>>();
 const MAX_SHARED_EMBEDDING_MODELS = 2;
@@ -78,15 +78,45 @@ export function checkLocalModelDownloadStatus(modelRepoName: string, isMemoryLoa
   const path2 = path.join(os.homedir(), ".cache", "huggingface", "hub", folderName);
   const path3 = path.join(os.homedir(), ".cache", "transformers", modelRepoName);
 
-  const exists = (p: string) => {
+  const hasValidOnnxWeight = (dir: string): boolean => {
     try {
-      return fs.existsSync(p) && fs.readdirSync(p).length > 0;
+      const onnxDir = path.join(dir, "onnx");
+      if (!fs.existsSync(onnxDir)) return false;
+      return fs.readdirSync(onnxDir).some((f) => {
+        if (!f.endsWith(".onnx")) return false;
+        try {
+          return fs.statSync(path.join(onnxDir, f)).size > 1_000_000;
+        } catch {
+          return false;
+        }
+      });
     } catch {
       return false;
     }
   };
 
-  if (exists(path1) || exists(path2) || exists(path3)) {
+  const hasValidHubSnapshot = (hubDir: string): boolean => {
+    try {
+      const snapshotsDir = path.join(hubDir, "snapshots");
+      if (!fs.existsSync(snapshotsDir)) return false;
+      return fs.readdirSync(snapshotsDir).some((snap) => hasValidOnnxWeight(path.join(snapshotsDir, snap)));
+    } catch {
+      return false;
+    }
+  };
+
+  // transformers.js v3 default cache: <package>/.cache/<modelRepoName>/onnx/*.onnx
+  const moduleRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const path4 = path.join(moduleRoot, "node_modules", "@huggingface", "transformers", ".cache", modelRepoName);
+  const path5 = path.join(process.cwd(), "node_modules", "@huggingface", "transformers", ".cache", modelRepoName);
+
+  if (
+    hasValidOnnxWeight(path4) ||
+    hasValidOnnxWeight(path5) ||
+    hasValidOnnxWeight(path3) ||
+    hasValidHubSnapshot(path1) ||
+    hasValidHubSnapshot(path2)
+  ) {
     return "DOWNLOADED (Cached on Disk)";
   }
 
@@ -96,13 +126,14 @@ export function checkLocalModelDownloadStatus(modelRepoName: string, isMemoryLoa
 export function resetRMemoryInstance() {
   try {
     if (rMemoryInstance && typeof rMemoryInstance.close === "function") rMemoryInstance.close();
-    else if (rMemoryInstance?.db && typeof rMemoryInstance.db.close === "function") rMemoryInstance.db.close();
+    else if (rMemoryInstance && typeof rMemoryInstance.close === "function") rMemoryInstance.close();
   } catch {}
   try {
     if (skillsIndexInstance && typeof skillsIndexInstance.close === "function") skillsIndexInstance.close();
-    else if (skillsIndexInstance?.db && typeof skillsIndexInstance.db.close === "function") skillsIndexInstance.db.close();
+    else if (skillsIndexInstance && typeof skillsIndexInstance.close === "function") skillsIndexInstance.close();
   } catch {}
   rMemoryInstance = null;
+  embeddingVectorCache.clear();
   cachedRMemoryModelName = "";
   cachedRMemoryDimensions = 0;
   rMemoryInitFailed = false;
@@ -145,7 +176,7 @@ export async function preloadLocalEmbeddingModel(): Promise<void> {
 
 export class OptimizedLocalTextEmbeddingProvider {
   get dimensions(): number {
-    return this.modelName.includes("nomic") ? 768 : 384;
+    return (this.modelName.includes("nomic") || this.modelName.includes("embeddinggemma")) ? 768 : 384;
   }
   private modelName: string;
   private device: string;
@@ -159,7 +190,7 @@ export class OptimizedLocalTextEmbeddingProvider {
     }
     this.modelName = name;
     this.device = options.device || "cpu";
-    this.dtype = options.dtype || "q8";
+    this.dtype = options.dtype || (name.includes("embeddinggemma") ? "q4" : "q8");
   }
 
   private formatText(text: string, type?: "query" | "passage"): string {
@@ -173,7 +204,7 @@ export class OptimizedLocalTextEmbeddingProvider {
     return prefix + text;
   }
 
-  private async initializeExtractor() {
+  private async initializeExtractor(): Promise<any> {
     if (!this.extractor) {
       try {
         const { pipeline, env } = await import("@huggingface/transformers");
@@ -251,7 +282,35 @@ export class OptimizedLocalTextEmbeddingProvider {
         }
       } catch (err: unknown) {
         const detail = err instanceof Error ? err.message : String(err);
-        throw new Error("Failed to initialize embedding model \"" + this.modelName + "\": " + detail, { cause: err });
+        // Self-heal a truncated/corrupt cached ONNX weight (e.g. an interrupted
+        // first download): pipeline() fails deterministically on the bad file,
+        // so delete the cached weights once and retry a single fresh load.
+        // Only retry when a cache file was actually removed, so mocked/test
+        // pipelines and non-cache failures keep the original single-attempt path.
+        const self = this as any;
+        if (!self.__rmemoryCacheRetryAttempted) {
+          self.__rmemoryCacheRetryAttempted = true;
+          let removedCorruptCache = false;
+          try {
+            const { env } = await import("@huggingface/transformers");
+            const cacheDir = (env as any)?.cacheDir as string | undefined;
+            if (cacheDir) {
+              const modelDir = path.join(cacheDir, this.modelName);
+              for (const rel of ["onnx/model_quantized.onnx", "onnx/model.onnx", "onnx/model_q4.onnx", "onnx/model_q4f16.onnx", "onnx/model_no_gather_q4.onnx", "onnx/model_fp16.onnx", "onnx/model_q4.onnx", "onnx/model_q4f16.onnx", "onnx/model_fp16.onnx"]) {
+                try {
+                  fs.unlinkSync(path.join(modelDir, rel));
+                  removedCorruptCache = true;
+                } catch {}
+              }
+            }
+          } catch {}
+          if (removedCorruptCache) {
+            console.warn(`[WARN] Removed corrupt cached embedding model weights for "${this.modelName}"; retrying load once.`);
+            (this as any).extractor = null;
+            return this.initializeExtractor();
+          }
+        }
+        throw new Error('Failed to initialize embedding model "' + this.modelName + '": ' + detail, { cause: err });
       }
     }
     return this.extractor;
@@ -660,7 +719,7 @@ async function initializeRMemoryInstance(): Promise<any> {
     } else {
       provider = new OptimizedLocalTextEmbeddingProvider({
         modelName: localModelName,
-        dtype: "q8",
+        
         device: "cpu",
       });
     }
@@ -674,8 +733,8 @@ async function initializeRMemoryInstance(): Promise<any> {
       try {
         if (typeof rMemoryInstance.close === "function") {
           rMemoryInstance.close();
-        } else if (rMemoryInstance.db && typeof rMemoryInstance.db.close === "function") {
-          rMemoryInstance.db.close();
+        } else if (rMemoryInstance && typeof rMemoryInstance.close === "function") {
+          rMemoryInstance.close();
         }
       } catch {}
       rMemoryInstance = null;
@@ -693,8 +752,8 @@ async function initializeRMemoryInstance(): Promise<any> {
         throw new Error(`Embedding health check returned an invalid vector (expected ${currentDimensions} finite dimensions).`);
       }
       const probeId = `__superagent_rmemory_probe_${process.pid}_${Date.now()}`;
-      await pendingCandidate.addMemory({ id: probeId, content: "SuperAgent RMemory initialization probe", embedding: probeVector, metadata: { type: "internal_probe", internalProbe: true } });
-      pendingCandidate.delete(probeId);
+      await upsertMemory(pendingCandidate, { id: probeId, content: "SuperAgent RMemory initialization probe", embedding: probeVector, metadata: { type: "internal_probe", internalProbe: true } });
+      pendingCandidate.forget(probeId, { hard: true });
 
       const migrationWasStaged = !!pendingMigration;
       pendingMigration?.commit();
@@ -713,7 +772,7 @@ async function initializeRMemoryInstance(): Promise<any> {
     try {
       if (pendingCandidate) {
         if (typeof pendingCandidate.close === "function") pendingCandidate.close();
-        else if (pendingCandidate.db && typeof pendingCandidate.db.close === "function") pendingCandidate.db.close();
+        else if (pendingCandidate && typeof pendingCandidate.close === "function") pendingCandidate.close();
       }
     } catch {}
     if (pendingMigration) {
@@ -755,6 +814,31 @@ async function getRMemory(): Promise<any> {
  * (rmemoryGatewayUrl/rmemoryGatewayApiKey/rmemoryServiceId) remain in
  * stored settings for back-compat but are no longer consumed.
  */
+// Native r-memory v3 helpers. MemoryClient keeps its public API; internally all calls go through the v3 engine (remember/recall/get/list/forget).
+function getEngineProvider(engine: any): any { try { return engine?.provider ?? engine?.embeddingProvider; } catch { return undefined; } }
+async function upsertMemory(engine: any, input: any): Promise<any> {
+  const { id, content, embedding, metadata, tags, importance, pinned } = input ?? {};
+  let createdAt: number | undefined;
+  if (id) {
+    try { const e = typeof engine.get === "function" ? engine.get(id) : null; if (e) createdAt = e.createdAt; } catch {}
+    try { engine.forget?.(id, { hard: true }); } catch {}
+  }
+  return engine.remember({ id, content, embedding, metadata, tags, importance, pinned, ...(createdAt ? { createdAt } : {}) });
+}
+async function queryMemories(engine: any, opts: any): Promise<any[]> {
+  const results = await engine.recall({ query: opts?.query, limit: opts?.limit, filter: opts?.filter, tags: opts?.tags, type: opts?.type ?? opts?.memoryType });
+  let mapped = (results ?? []).map((r: any) => { const mem = r?.memory ?? r ?? {}; const score = r?.score ?? r?.similarity ?? mem?.score ?? 0; return { ...mem, ...r, memory: mem, score, similarity: r?.similarity ?? score }; });
+  const filter = opts?.filter;
+  if (filter && typeof filter === "object") { const entries = Object.entries(filter); if (entries.length) { mapped = mapped.filter((m: any) => entries.every(([k, v]: any) => { if (k === "type") return m?.type === v || m?.memory?.type === v || m?.metadata?.type === v; return m?.metadata?.[k] === v || m?.memory?.metadata?.[k] === v; })); } }
+  return mapped;
+}
+function listAllMemories(engine: any, filter?: any): any[] {
+  const all = engine.list({ limit: 10000 }) ?? [];
+  if (!filter || typeof filter !== "object") return all;
+  const entries = Object.entries(filter); if (!entries.length) return all;
+  return all.filter((m: any) => entries.every(([k, v]: any) => m?.metadata?.[k] === v));
+}
+
 export class MemoryClient {
   constructor() {}
 
@@ -768,7 +852,7 @@ export class MemoryClient {
     
     if (options.messages.length === 0) {
       // @ts-ignore
-      const count = rMemory.db.getAll({ session: options.session_id }).length;
+      const count = listAllMemories(rMemory, { session: options.session_id }).length;
       return {
         accepted_ids,
         total_count: count,
@@ -786,7 +870,7 @@ export class MemoryClient {
       const content = msg.content || "";
       // Redact BEFORE embedding and storing: no plaintext secrets reach vectors.
       const text = redactMemorySecrets(content.length > 8000 ? content.substring(0, 8000) + "... [truncated]" : content);
-      const existing = typeof rMemory.db?.getById === "function" ? rMemory.db.getById(id) : null;
+      const existing = typeof rMemory.get === "function" ? rMemory.get(id) : null;
       if (existing) {
         if (existing.content !== text || existing.metadata?.session !== options.session_id ||
             existing.metadata?.projectId !== options.projectId || existing.metadata?.role !== msg.role) {
@@ -804,16 +888,16 @@ export class MemoryClient {
     for (let i = 0; i < pending.length; i += BATCH_SIZE) {
       const batch = pending.slice(i, i + BATCH_SIZE);
       const batchTexts = batch.map(({ text }) => text);
-      const embeddings: number[][] = rMemory.provider?.embedTexts
-        ? await rMemory.provider.embedTexts(batchTexts, "passage")
-        : await Promise.all(batchTexts.map(text => rMemory.provider.embedText(text, "passage")));
+      const embeddings: number[][] = getEngineProvider(rMemory)?.embedTexts
+        ? await getEngineProvider(rMemory).embedTexts(batchTexts, "passage")
+        : await Promise.all(batchTexts.map(text => getEngineProvider(rMemory).embedText(text, "passage")));
       if (embeddings.length !== batch.length) {
         throw new Error("RMemory embedding batch returned an inconsistent number of vectors.");
       }
       for (let j = 0; j < batch.length; j++) {
         const { message: msg, id, timestamp, text } = batch[j];
         // Parallel importers may have committed this row while embedding.
-        const existing = typeof rMemory.db?.getById === "function" ? rMemory.db.getById(id) : null;
+        const existing = typeof rMemory.get === "function" ? rMemory.get(id) : null;
         if (existing) {
           if (existing.content !== text || existing.metadata?.projectId !== options.projectId ||
               existing.metadata?.session !== options.session_id || existing.metadata?.role !== msg.role) {
@@ -822,7 +906,7 @@ export class MemoryClient {
           accepted_ids.push(id);
           continue;
         }
-        await rMemory.addMemory({
+        await upsertMemory(rMemory, {
           id,
           content: text,
           embedding: embeddings[j],
@@ -839,7 +923,7 @@ export class MemoryClient {
     }
 
     // @ts-ignore
-    const count = rMemory.db.getAll({ session: options.session_id }).length;
+    const count = listAllMemories(rMemory, { session: options.session_id }).length;
     recordMemoryIngestion(pending.length, options.messages.length - pending.length);
 
     return {
@@ -856,7 +940,7 @@ export class MemoryClient {
     if (!options.projectId) throw new Error("Conversation search requires an authorized project scope.");
     const rMemory = await getRMemory();
     const limit = Math.max(1, Math.min(50, Math.floor(Number(options.limit) || 5)));
-    const results = await rMemory.query({
+    const results = await queryMemories(rMemory, {
       query: options.query.slice(0, 1000),
       limit,
       hybrid: true,
@@ -892,9 +976,9 @@ export class MemoryClient {
     const candidateLimit = Math.max(limit * 4, 20);
     const startedAt = Date.now();
     const [projectResults, globalResults, legacyResults] = await Promise.all([
-      rMemory.query({ query, limit: candidateLimit, hybrid: true, filter: { scope: "project", projectId: options.projectId } }),
-      rMemory.query({ query, limit: candidateLimit, hybrid: true, filter: { scope: "global" } }),
-      rMemory.query({ query, limit: candidateLimit, hybrid: true, filter: { type: "memory" } }),
+      queryMemories(rMemory, { query, limit: candidateLimit, hybrid: true, filter: { scope: "project", projectId: options.projectId } }),
+      queryMemories(rMemory, { query, limit: candidateLimit, hybrid: true, filter: { scope: "global" } }),
+      queryMemories(rMemory, { query, limit: candidateLimit, hybrid: true, filter: { type: "memory" } }),
     ]);
     const items = fuseScopedMemoryHits(
       [projectResults, globalResults, legacyResults], options.projectId, limit);
@@ -911,7 +995,7 @@ export class MemoryClient {
     const storageId = getRMemoryStorageId(options.id, options.metadata);
     let existingMetadata: Record<string, any> = {};
     try {
-      const existing = typeof rMemory.db?.getById === "function" ? rMemory.db.getById(storageId) : null;
+      const existing = typeof rMemory.get === "function" ? rMemory.get(storageId) : null;
       if (existing?.metadata && typeof existing.metadata === "object") existingMetadata = existing.metadata;
     } catch {
       // A metadata lookup is best-effort; writes still proceed with explicit caller metadata.
@@ -937,7 +1021,7 @@ export class MemoryClient {
     };
     if (suppliedMetadata.scope === "global") delete metadata.projectId;
 
-    await rMemory.addMemory({
+    await upsertMemory(rMemory, {
       id: storageId,
       content: truncatedContent,
       metadata,
@@ -963,7 +1047,7 @@ export class MemoryClient {
       seen.add(storageId);
       let record: any;
       try {
-        record = typeof rMemory.db?.getById === "function" ? rMemory.db.getById(storageId) : null;
+        record = typeof rMemory.get === "function" ? rMemory.get(storageId) : null;
       } catch {
         record = null;
       }
@@ -1007,10 +1091,10 @@ export class MemoryClient {
     sortBy?: "updatedAtDesc" | "updatedAtAsc";
   }): Promise<{ total: number; truncated: boolean; items: Array<{ id: string; content: string; scope: "project" | "global"; metadata: Record<string, any> }> }> {
     const rMemory = await getRMemory();
-    if (typeof rMemory.db?.getAll !== "function") {
+    if (typeof rMemory.list !== "function") {
       throw new Error("RMemory index does not support safe memory export.");
     }
-    const records = rMemory.db.getAll();
+    const records = listAllMemories(rMemory, );
     const items: Array<{ id: string; content: string; scope: "project" | "global"; metadata: Record<string, any> }> = [];
 
     for (const record of records) {
@@ -1062,12 +1146,12 @@ export class MemoryClient {
     items: Array<{ id: string; scope: "project" | "global"; status: "would_migrate" | "migrated" | "conflict" | "skipped" | "failed"; reason?: string }>;
   }> {
     const rMemory = await getRMemory();
-    if (typeof rMemory.db?.getAll !== "function") throw new Error("RMemory index does not support safe legacy migration.");
+    if (typeof rMemory.list !== "function") throw new Error("RMemory index does not support safe legacy migration.");
     if (!options.projectId?.trim()) throw new Error("A canonical project ID is required for safe legacy migration.");
 
     const dryRun = options.dryRun !== false;
     const limit = Math.max(1, Math.min(500, Math.floor(Number(options.limit) || 100)));
-    const records = rMemory.db.getAll();
+    const records = listAllMemories(rMemory, );
     const candidates: Array<{
       sourceId: string;
       id: string;
@@ -1132,7 +1216,7 @@ export class MemoryClient {
       };
       const targetId = getRMemoryStorageId(candidate.id, scopedMetadata);
       let target: any = null;
-      try { target = rMemory.db.getById?.(targetId) || null; } catch {}
+      try { target = rMemory.get?.(targetId) || null; } catch {}
       if (target && targetId !== candidate.sourceId) {
         const targetMetadata = target.metadata && typeof target.metadata === "object" ? target.metadata : {};
         const sameScope = candidate.scope === "global"
@@ -1151,7 +1235,7 @@ export class MemoryClient {
           continue;
         }
         try {
-          rMemory.delete(candidate.sourceId);
+          rMemory.forget(candidate.sourceId, { hard: true });
           items.push({ id: candidate.id, scope: candidate.scope, status: "migrated", reason: "removed_duplicate_legacy_copy" });
         } catch {
           items.push({ id: candidate.id, scope: candidate.scope, status: "failed", reason: "could_not_remove_duplicate_legacy_copy" });
@@ -1181,7 +1265,7 @@ export class MemoryClient {
           metadata: { ...candidate.metadata, ...metadata, type: "memory", scope: candidate.scope },
         });
 
-        const migratedRecord = rMemory.db.getById?.(targetId);
+        const migratedRecord = rMemory.get?.(targetId);
         const migratedMetadata = migratedRecord?.metadata;
         const valid = !!migratedRecord &&
           isMemoryRecordMetadata(migratedMetadata) &&
@@ -1194,7 +1278,7 @@ export class MemoryClient {
           continue;
         }
 
-        if (candidate.sourceId !== targetId) rMemory.delete(candidate.sourceId);
+        if (candidate.sourceId !== targetId) rMemory.forget(candidate.sourceId, { hard: true });
         items.push({ id: candidate.id, scope: candidate.scope, status: "migrated" });
       } catch {
         // The old record is intentionally left untouched if the new write fails.
@@ -1217,7 +1301,7 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
 
   async previewLegacyAtomicMapping(options: { sourceId: string; targetId: string; content?: string; scope: "project" | "global"; projectId: string }) {
     const rMemory = await getRMemory();
-    const source = typeof rMemory.db?.getById === "function" ? rMemory.db.getById(options.sourceId) : null;
+    const source = typeof rMemory.get === "function" ? rMemory.get(options.sourceId) : null;
     if (!source) return null;
     const sourceMetadata = source.metadata && typeof source.metadata === "object" ? source.metadata : {};
     if (sourceMetadata.type === "memory_revision" || sourceMetadata.type === "memory") {
@@ -1232,7 +1316,7 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
     const proposedText = typeof options.content === "string" ? options.content : String(source.content || "").replace(/^\[(?:global|project(?::[^\]]+)?|project)\]\s*/i, "");
     const proposedContent = `${options.scope === "global" ? "[global]" : `[project:${options.projectId}]`} ${proposedText.replace(/^\[(?:global|project(?::[^\]]+)?|project)\]\s*/i, "").slice(0, 8000)}`;
     const storageId = getRMemoryStorageId(options.targetId, options.scope === "project" ? { scope: "project", projectId: options.projectId } : { scope: "global" });
-    const target = typeof rMemory.db?.getById === "function" ? rMemory.db.getById(storageId) : null;
+    const target = typeof rMemory.get === "function" ? rMemory.get(storageId) : null;
     return { sourceId: options.sourceId, targetId: options.targetId, storageId, scope: options.scope, projectId: options.scope === "project" ? options.projectId : undefined,
       sourceContent: String(source.content || ""), proposedContent, expectedSourceFingerprint: this.legacySourceFingerprint(source),
       targetExists: !!target, targetContent: target ? String(target.content || "") : undefined,
@@ -1252,16 +1336,16 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
     const metadata = createMemoryRecordMetadata({ memoryId: options.targetId, memoryType: "fact", scope: options.scope, projectId: options.projectId,
       source: "legacy_owner_mapping", agentTier: options.agentTier || "single", now,
       existingMetadata: { mappedFromLegacyId: options.sourceId, mappedAt: now, mappingReason: String(options.reason || "owner_confirmed_legacy_mapping").slice(0, 200), reviewState: "unreviewed", validationStatus: "unverified" } });
-    const latestSource = typeof rMemory.db?.getById === "function" ? rMemory.db.getById(options.sourceId) : null;
+    const latestSource = typeof rMemory.get === "function" ? rMemory.get(options.sourceId) : null;
     if (!latestSource || this.legacySourceFingerprint(latestSource) !== options.expectedSourceFingerprint) return { status: "source_changed" as const, sourceId: options.sourceId, targetId: options.targetId };
     const storageId = preview.storageId;
-    await rMemory.addMemory({ id: storageId, content: preview.proposedContent, metadata });
-    const written = rMemory.db?.getById?.(storageId);
+    await upsertMemory(rMemory, { id: storageId, content: preview.proposedContent, metadata });
+    const written = rMemory.get?.(storageId);
     const verified = !!written && written.content === preview.proposedContent && written.metadata?.scope === options.scope
       && (options.scope === "global" ? !written.metadata?.projectId : written.metadata?.projectId === options.projectId)
       && written.metadata?.memoryId === options.targetId && written.metadata?.mappedFromLegacyId === options.sourceId;
     if (!verified) {
-      try { if (rMemory.db?.getById?.(storageId)?.metadata?.mappedFromLegacyId === options.sourceId) rMemory.delete?.(storageId); } catch {}
+      try { if (rMemory.get?.(storageId)?.metadata?.mappedFromLegacyId === options.sourceId) rMemory.delete?.(storageId); } catch {}
       return { status: "verification_failed" as const, sourceId: options.sourceId, targetId: options.targetId, originalPreserved: true };
     }
     return { status: "mapped" as const, sourceId: options.sourceId, targetId: options.targetId, scope: options.scope, storageId, updatedAt: now, originalPreserved: true };
@@ -1305,8 +1389,8 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
       revisionNumber: currentRevision, revisionCreatedAt: now, sourceUpdatedAt: version,
       archivedReason: String(options.reason || "owner_confirmed_revision").slice(0, 160), scope: options.scope,
       ...(options.scope === "project" ? { projectId: options.projectId } : {}) };
-    await rMemory.addMemory({ id: revisionId, content: current.content, metadata: revisionMetadata });
-    const snapshot = rMemory.db?.getById?.(revisionId);
+    await upsertMemory(rMemory, { id: revisionId, content: current.content, metadata: revisionMetadata });
+    const snapshot = rMemory.get?.(revisionId);
     if (!snapshot || snapshot.content !== current.content || snapshot.metadata?.originalMemoryId !== options.id) throw new Error("Revision backup could not be verified; current memory was not changed.");
     const latest = this.findAtomicByScope(rMemory, options);
     const latestVersion = latest?.metadata?.updatedAt && Number.isFinite(Date.parse(String(latest.metadata.updatedAt))) ? new Date(String(latest.metadata.updatedAt)).toISOString() : "";
@@ -1319,26 +1403,26 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
         revisionNumber: nextRevision, supersedesMemoryId: revisionId, supersededByMemoryId: undefined, supersededAt: undefined,
         reviewedAt: undefined, reviewedBy: undefined, quarantineReason: undefined, conflictWithMemoryIds: undefined } });
     try {
-      await rMemory.addMemory({ id: current.storageId, content, metadata: activeMetadata });
-      const written = rMemory.db?.getById?.(current.storageId);
+      await upsertMemory(rMemory, { id: current.storageId, content, metadata: activeMetadata });
+      const written = rMemory.get?.(current.storageId);
       if (!written || written.content !== content || written.metadata?.scope !== options.scope
         || (options.scope === "global" ? !!written.metadata?.projectId : written.metadata?.projectId !== options.projectId)
         || written.metadata?.memoryId !== options.id) throw new Error("Revised memory failed verification.");
     } catch (error) {
-      try { await rMemory.addMemory({ id: current.storageId, content: current.content, metadata: current.metadata }); }
+      try { await upsertMemory(rMemory, { id: current.storageId, content: current.content, metadata: current.metadata }); }
       catch (rollbackError) { throw new AggregateError([error, rollbackError], "Revision failed and rollback was incomplete; archived snapshot remains available."); }
       throw new Error("Revision failed; previous memory version was restored.", { cause: error });
     }
     // Mark the snapshot as superseded only after the replacement has been verified.
     // A failed history metadata update must not turn a successful content write into a reported rollback.
     try {
-      const snapshotNow = rMemory.db?.getById?.(revisionId);
+      const snapshotNow = rMemory.get?.(revisionId);
       if (!snapshotNow || snapshotNow.content !== current.content || snapshotNow.metadata?.originalMemoryId !== options.id) {
         throw new Error("Verified revision snapshot disappeared after the active write.");
       }
       const historyMetadata = { ...snapshotNow.metadata, lifecycleState: "superseded", supersededAt: now, supersededByMemoryId: options.id };
-      await rMemory.addMemory({ id: revisionId, content: current.content, metadata: historyMetadata });
-      const historyWritten = rMemory.db?.getById?.(revisionId);
+      await upsertMemory(rMemory, { id: revisionId, content: current.content, metadata: historyMetadata });
+      const historyWritten = rMemory.get?.(revisionId);
       if (!historyWritten || historyWritten.metadata?.lifecycleState !== "superseded" || historyWritten.metadata?.supersededByMemoryId !== options.id) {
         throw new Error("Supersession history verification failed.");
       }
@@ -1351,9 +1435,9 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
 
   async listAtomicRevisions(options: { id: string; scope: "project" | "global"; projectId: string; limit?: number }): Promise<Array<{ revisionId: string; id: string; content: string; revisionNumber: number; revisionCreatedAt?: string; sourceUpdatedAt?: string; metadata: Record<string, any> }>> {
     const rMemory = await getRMemory();
-    if (typeof rMemory.db?.getAll !== "function") throw new Error("RMemory index does not support revision history.");
+    if (typeof rMemory.list !== "function") throw new Error("RMemory index does not support revision history.");
     const limit = Math.max(1, Math.min(100, Math.floor(Number(options.limit) || 20)));
-    return rMemory.db.getAll().filter((record: any) => {
+    return listAllMemories(rMemory, ).filter((record: any) => {
       const meta = record?.metadata || {};
       return meta.type === "memory_revision" && meta.originalMemoryId === options.id && meta.scope === options.scope
         && (options.scope === "global" ? !meta.projectId : meta.projectId === options.projectId);
@@ -1365,7 +1449,7 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
 
   async restoreAtomicRevision(options: { id: string; revisionId: string; scope: "project" | "global"; projectId: string; expectedUpdatedAt: string }) {
     const rMemory = await getRMemory();
-    const revision = typeof rMemory.db?.getById === "function" ? rMemory.db.getById(options.revisionId) : null;
+    const revision = typeof rMemory.get === "function" ? rMemory.get(options.revisionId) : null;
     const meta = revision?.metadata || {};
     if (!revision || meta.type !== "memory_revision" || meta.originalMemoryId !== options.id || meta.scope !== options.scope
       || (options.scope === "global" ? !!meta.projectId : meta.projectId !== options.projectId)) return { status: "not_found" as const, id: options.id };
@@ -1383,8 +1467,8 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
     if (!version || !Number.isFinite(expected) || new Date(expected).toISOString() !== version) return { status: "conflict" as const, id: options.id, ...(version ? { currentUpdatedAt: version } : {}) };
     const now = new Date().toISOString();
     const next = { ...meta, validationStatus: "stale", staleReason: String(options.reason || "retention_review").slice(0, 200), updatedAt: now };
-    await rMemory.addMemory({ id: current.storageId, content: current.content, metadata: next });
-    const written = rMemory.db?.getById?.(current.storageId);
+    await upsertMemory(rMemory, { id: current.storageId, content: current.content, metadata: next });
+    const written = rMemory.get?.(current.storageId);
     if (!written || written.content !== current.content || written.metadata?.validationStatus !== "stale" || written.metadata?.scope !== options.scope) throw new Error("Stale marking could not be verified.");
     return { status: "marked_stale" as const, id: options.id, updatedAt: now };
   }
@@ -1412,8 +1496,8 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
       staleReason: String(options.reason || "retention_sweep_expired").slice(0, 200),
       updatedAt: now,
     };
-    await rMemory.addMemory({ id: current.storageId, content: current.content, metadata: next });
-    const written = rMemory.db?.getById?.(current.storageId);
+    await upsertMemory(rMemory, { id: current.storageId, content: current.content, metadata: next });
+    const written = rMemory.get?.(current.storageId);
     if (!written || written.content !== current.content || written.metadata?.lifecycleState !== "expired" ||
       written.metadata?.validationStatus !== "stale" || written.metadata?.scope !== options.scope ||
       (options.scope === "project" && written.metadata?.projectId !== options.projectId)) {
@@ -1455,16 +1539,16 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
     const firstMeta = { ...first.metadata, ...conflictAudit, updatedAt: now, lifecycleState: "conflicted", reviewState: "unreviewed", validationStatus: "candidate", conflictWithMemoryIds: [options.second.id] };
     const secondMeta = { ...second.metadata, ...conflictAudit, updatedAt: now, lifecycleState: "conflicted", reviewState: "unreviewed", validationStatus: "candidate", conflictWithMemoryIds: [options.first.id] };
     try {
-      await rMemory.addMemory({ id: first.storageId, content: first.content, metadata: firstMeta });
-      const firstWritten = rMemory.db?.getById?.(first.storageId);
+      await upsertMemory(rMemory, { id: first.storageId, content: first.content, metadata: firstMeta });
+      const firstWritten = rMemory.get?.(first.storageId);
       if (!firstWritten || firstWritten.metadata?.lifecycleState !== "conflicted" || !firstWritten.metadata?.conflictWithMemoryIds?.includes(options.second.id)) throw new Error("First conflict marker failed verification.");
-      await rMemory.addMemory({ id: second.storageId, content: second.content, metadata: secondMeta });
-      const secondWritten = rMemory.db?.getById?.(second.storageId);
+      await upsertMemory(rMemory, { id: second.storageId, content: second.content, metadata: secondMeta });
+      const secondWritten = rMemory.get?.(second.storageId);
       if (!secondWritten || secondWritten.metadata?.lifecycleState !== "conflicted" || !secondWritten.metadata?.conflictWithMemoryIds?.includes(options.first.id)) throw new Error("Second conflict marker failed verification.");
     } catch (error) {
       const rollbackErrors: unknown[] = [];
       for (const previous of [first, second]) {
-        try { await rMemory.addMemory({ id: previous.storageId, content: previous.content, metadata: previous.metadata }); }
+        try { await upsertMemory(rMemory, { id: previous.storageId, content: previous.content, metadata: previous.metadata }); }
         catch (rollbackError) { rollbackErrors.push(rollbackError); }
       }
       if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], "Conflict pair update failed and rollback was incomplete.");
@@ -1507,16 +1591,16 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
       return next;
     };
     try {
-      await rMemory.addMemory({ id: first.storageId, content: first.content, metadata: makeResolved(first.metadata) });
-      const firstWritten = rMemory.db?.getById?.(first.storageId);
+      await upsertMemory(rMemory, { id: first.storageId, content: first.content, metadata: makeResolved(first.metadata) });
+      const firstWritten = rMemory.get?.(first.storageId);
       if (!firstWritten || firstWritten.metadata?.lifecycleState !== "active" || firstWritten.metadata?.conflictWithMemoryIds) throw new Error("First conflict resolution failed verification.");
-      await rMemory.addMemory({ id: second.storageId, content: second.content, metadata: makeResolved(second.metadata) });
-      const secondWritten = rMemory.db?.getById?.(second.storageId);
+      await upsertMemory(rMemory, { id: second.storageId, content: second.content, metadata: makeResolved(second.metadata) });
+      const secondWritten = rMemory.get?.(second.storageId);
       if (!secondWritten || secondWritten.metadata?.lifecycleState !== "active" || secondWritten.metadata?.conflictWithMemoryIds) throw new Error("Second conflict resolution failed verification.");
     } catch (error) {
       const rollbackErrors: unknown[] = [];
       for (const previous of [first, second]) {
-        try { await rMemory.addMemory({ id: previous.storageId, content: previous.content, metadata: previous.metadata }); }
+        try { await upsertMemory(rMemory, { id: previous.storageId, content: previous.content, metadata: previous.metadata }); }
         catch (rollbackError) { rollbackErrors.push(rollbackError); }
       }
       if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], "Conflict resolution failed and rollback was incomplete.");
@@ -1558,8 +1642,8 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
       next.lifecycleState = "active"; next.reviewState = "reviewed"; next.validationStatus = "unverified";
       delete next.conflictWithMemoryIds;
     }
-    await rMemory.addMemory({ id: current.storageId, content: current.content, metadata: next });
-    const written = rMemory.db?.getById?.(current.storageId);
+    await upsertMemory(rMemory, { id: current.storageId, content: current.content, metadata: next });
+    const written = rMemory.get?.(current.storageId);
     if (!written || written.content !== current.content || written.metadata?.updatedAt !== now || written.metadata?.scope !== options.scope) throw new Error("Memory review update could not be verified.");
     return { status: "updated" as const, id: options.id, action: options.action, updatedAt: now };
   }
@@ -1572,14 +1656,14 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
     const rMemory = await getRMemory();
     const record = this.findAtomicByScope(rMemory, options);
     if (!record) return false;
-    rMemory.delete(record.storageId);
+    rMemory.forget(record.storageId, { hard: true });
     return true;
   }
 
   async deleteAtomic(options: { ids: string[] }): Promise<void> {
     const rMemory = await getRMemory();
     for (const id of options.ids) {
-      rMemory.delete(id);
+      rMemory.forget(id, { hard: true });
     }
   }
 
@@ -1587,7 +1671,7 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
     const rMemory = await getRMemory();
     try {
       // @ts-ignore
-      const results = rMemory.db.getAll();
+      const results = listAllMemories(rMemory, );
       const filtered = results.filter((item: any) => item.metadata && item.metadata.session === sessionId);
       filtered.sort((a: any, b: any) => {
         const tA = new Date(a.metadata?.timestamp || a.createdAt).getTime();
@@ -1675,6 +1759,88 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
     };
   }
 
+  async callNative(method: string, ...args: any[]): Promise<any> { const engine: any = rMemoryInstance as any; if (!engine || typeof engine[method] !== "function") throw new Error("Native RMemory method unavailable: " + method); return engine[method](...args); }
+  getNativeEngine(): any { return rMemoryInstance as any; }
+  async doctorNative(...args: any[]): Promise<any> { return this.callNative("doctor", ...args); }
+  async verifyNative(...args: any[]): Promise<any> { return this.callNative("verify", ...args); }
+  async repairNative(...args: any[]): Promise<any> { return this.callNative("repair", ...args); }
+  async statsNative(...args: any[]): Promise<any> { return this.callNative("stats", ...args); }
+  async countNative(...args: any[]): Promise<any> { return this.callNative("count", ...args); }
+  async orphansNative(...args: any[]): Promise<any> { return this.callNative("orphans", ...args); }
+  async tombstonesNative(...args: any[]): Promise<any> { return this.callNative("tombstones", ...args); }
+  async removeTombstoneNative(...args: any[]): Promise<any> { return this.callNative("removeTombstone", ...args); }
+  async consolidateNative(...args: any[]): Promise<any> { return this.callNative("consolidate", ...args); }
+  async pruneNative(...args: any[]): Promise<any> { return this.callNative("prune", ...args); }
+  async agingPreviewNative(...args: any[]): Promise<any> { return this.callNative("agingPreview", ...args); }
+  async agingCleanupNative(...args: any[]): Promise<any> { return this.callNative("agingCleanup", ...args); }
+  async lifecycleCycleNative(...args: any[]): Promise<any> { return this.callNative("lifecycleCycle", ...args); }
+  async dreamNative(...args: any[]): Promise<any> { return this.callNative("dream", ...args); }
+  async recomputeImportanceNative(...args: any[]): Promise<any> { return this.callNative("recomputeImportance", ...args); }
+  async contradictionsNative(...args: any[]): Promise<any> { return this.callNative("contradictions", ...args); }
+  async timelineNative(...args: any[]): Promise<any> { return this.callNative("timeline", ...args); }
+  async pinNative(...args: any[]): Promise<any> { return this.callNative("pin", ...args); }
+  async unpinNative(...args: any[]): Promise<any> { return this.callNative("unpin", ...args); }
+  async setImportanceNative(...args: any[]): Promise<any> { return this.callNative("setImportance", ...args); }
+  async supersedeNative(...args: any[]): Promise<any> { return this.callNative("supersede", ...args); }
+  async undoSupersedeNative(...args: any[]): Promise<any> { return this.callNative("undoSupersede", ...args); }
+  async undoContradictionNative(...args: any[]): Promise<any> { return this.callNative("undoContradiction", ...args); }
+  async deprecateNative(...args: any[]): Promise<any> { return this.callNative("deprecate", ...args); }
+  async restoreNative(...args: any[]): Promise<any> { return this.callNative("restore", ...args); }
+  async linkNative(...args: any[]): Promise<any> { return this.callNative("link", ...args); }
+  async neighborsNative(...args: any[]): Promise<any> { return this.callNative("neighbors", ...args); }
+  async edgesForNative(...args: any[]): Promise<any> { return this.callNative("edgesFor", ...args); }
+  async listTagsNative(...args: any[]): Promise<any> { return this.callNative("listTags", ...args); }
+  async deleteTagNative(...args: any[]): Promise<any> { return this.callNative("deleteTag", ...args); }
+  async renameTagNative(...args: any[]): Promise<any> { return this.callNative("renameTag", ...args); }
+  async forgetAllNative(...args: any[]): Promise<any> { return this.callNative("forgetAll", ...args); }
+  async forgetByTagNative(...args: any[]): Promise<any> { return this.callNative("forgetByTag", ...args); }
+  async forgetColdNative(...args: any[]): Promise<any> { return this.callNative("forgetCold", ...args); }
+  async createRoomNative(...args: any[]): Promise<any> { return this.callNative("createRoom", ...args); }
+  async getRoomNative(...args: any[]): Promise<any> { return this.callNative("getRoom", ...args); }
+  async listRoomsNative(...args: any[]): Promise<any> { return this.callNative("listRooms", ...args); }
+  async updateRoomNative(...args: any[]): Promise<any> { return this.callNative("updateRoom", ...args); }
+  async deleteRoomNative(...args: any[]): Promise<any> { return this.callNative("deleteRoom", ...args); }
+  async addToRoomNative(...args: any[]): Promise<any> { return this.callNative("addToRoom", ...args); }
+  async removeFromRoomNative(...args: any[]): Promise<any> { return this.callNative("removeFromRoom", ...args); }
+  async roomMemoriesNative(...args: any[]): Promise<any> { return this.callNative("roomMemories", ...args); }
+  async roomSummaryNative(...args: any[]): Promise<any> { return this.callNative("roomSummary", ...args); }
+  async saveRoomSummaryDocumentNative(...args: any[]): Promise<any> { return this.callNative("saveRoomSummaryDocument", ...args); }
+  async addDocumentNative(...args: any[]): Promise<any> { return this.callNative("addDocument", ...args); }
+  async upsertDocumentNative(...args: any[]): Promise<any> { return this.callNative("upsertDocument", ...args); }
+  async getDocumentNative(...args: any[]): Promise<any> { return this.callNative("getDocument", ...args); }
+  async listDocumentsNative(...args: any[]): Promise<any> { return this.callNative("listDocuments", ...args); }
+  async deleteDocumentNative(...args: any[]): Promise<any> { return this.callNative("deleteDocument", ...args); }
+  async moveDocumentNative(...args: any[]): Promise<any> { return this.callNative("moveDocument", ...args); }
+  async listDocumentChildrenNative(...args: any[]): Promise<any> { return this.callNative("listDocumentChildren", ...args); }
+  async documentBreadcrumbsNative(...args: any[]): Promise<any> { return this.callNative("documentBreadcrumbs", ...args); }
+  async documentDescendantsNative(...args: any[]): Promise<any> { return this.callNative("documentDescendants", ...args); }
+  async documentDuplicatesNative(...args: any[]): Promise<any> { return this.callNative("documentDuplicates", ...args); }
+  async documentSimilarNative(...args: any[]): Promise<any> { return this.callNative("documentSimilar", ...args); }
+  async searchDocumentsNative(...args: any[]): Promise<any> { return this.callNative("searchDocuments", ...args); }
+  async indexSkillDirectoryNative(...args: any[]): Promise<any> { return this.callNative("indexSkillDirectory", ...args); }
+  async listSkillsNative(...args: any[]): Promise<any> { return this.callNative("listSkills", ...args); }
+  async getSkillNative(...args: any[]): Promise<any> { return this.callNative("getSkill", ...args); }
+  async searchSkillsNative(...args: any[]): Promise<any> { return this.callNative("searchSkills", ...args); }
+  async recordSkillUsageNative(...args: any[]): Promise<any> { return this.callNative("recordSkillUsage", ...args); }
+  async approveSkillNative(...args: any[]): Promise<any> { return this.callNative("approveSkill", ...args); }
+  async captureNative(...args: any[]): Promise<any> { return this.callNative("capture", ...args); }
+  async captureStatusNative(...args: any[]): Promise<any> { return this.callNative("captureStatus", ...args); }
+  async extractQueueRunNative(...args: any[]): Promise<any> { return this.callNative("extractQueueRun", ...args); }
+  async feedbackHelpfulNative(...args: any[]): Promise<any> { return this.callNative("feedbackHelpful", ...args); }
+  async feedbackUnhelpfulNative(...args: any[]): Promise<any> { return this.callNative("feedbackUnhelpful", ...args); }
+  async exportAllNative(...args: any[]): Promise<any> { return this.callNative("exportAll", ...args); }
+  async importAllNative(...args: any[]): Promise<any> { return this.callNative("importAll", ...args); }
+  async exportJSONLNative(...args: any[]): Promise<any> { return this.callNative("exportJSONL", ...args); }
+  async importJSONLNative(...args: any[]): Promise<any> { return this.callNative("importJSONL", ...args); }
+  async searchNative(...args: any[]): Promise<any> { return this.callNative("search", ...args); }
+  async recallUnifiedNative(...args: any[]): Promise<any> { return this.callNative("recallUnified", ...args); }
+  async rememberManyNative(...args: any[]): Promise<any> { return this.callNative("rememberMany", ...args); }
+  async clearCacheNative(...args: any[]): Promise<any> { return this.callNative("clearCache", ...args); }
+  async clearRecallCacheNative(...args: any[]): Promise<any> { return this.callNative("clearRecallCache", ...args); }
+  async recallCacheStatsNative(...args: any[]): Promise<any> { return this.callNative("recallCacheStats", ...args); }
+  async getSemanticCacheNative(...args: any[]): Promise<any> { return this.callNative("getSemanticCache", ...args); }
+  async setSemanticCacheNative(...args: any[]): Promise<any> { return this.callNative("setSemanticCache", ...args); }
+  async isVectorExtensionLoadedNative(...args: any[]): Promise<any> { return this.callNative("isVectorExtensionLoaded", ...args); }
   async clear(): Promise<void> {
     const rMemory = await getRMemory();
     rMemory.clear();
@@ -1694,6 +1860,7 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
   }
 }
 
+export function getNativeRMemoryEngine(): any { return rMemoryInstance as any; }
 export function getRMemoryClient(_timeoutMs = 3000): MemoryClient {
   // MemoryClient reads/writes the local index, not an HTTP gateway.
   // `_timeoutMs` is retained for call-site compatibility; the local client
@@ -1758,7 +1925,7 @@ export function getRMemoryDiagnostics(): {
   try { info = getActiveRMemoryEmbeddingInfo(); } catch {}
   const provider = info?.provider || (settings.rmemoryEmbeddingProvider === "openai" ? "openai" : "local");
   const modelName = info?.modelName || settings.rmemoryEmbeddingModel || (provider === "openai" ? "text-embedding-3-small" : DEFAULT_LOCAL_EMBEDDING_MODEL);
-  const dimensions = info?.dimensions || settings.rmemoryEmbeddingDimensions || (modelName.toLowerCase().includes("nomic") ? 768 : 384);
+  const dimensions = info?.dimensions || settings.rmemoryEmbeddingDimensions || (modelName.toLowerCase().includes("nomic") || modelName.toLowerCase().includes("embeddinggemma") ? 768 : 384);
   const degraded = rMemoryInitFailed;
   const indexReady = !!rMemoryInstance && !degraded;
   return {
@@ -1782,6 +1949,25 @@ export function getRMemoryDiagnostics(): {
 // ---------------------------------------------------------------------------
 
 const skillsDataDir = path.join(os.homedir(), ".superagent-r", "rmemory-skills");
+/**
+ * Explicit user/tool-facing retry for a degraded RMemory initialization.
+ * Clears the failed-initialization latch via resetRMemoryInstance() and
+ * re-runs initialization once. Safe when already ready (no-op) or while an
+ * initialization is in flight (joins it). Always resolves with fresh
+ * diagnostics; never throws for initialization failures.
+ */
+export async function retryRMemoryInitialization(): Promise<ReturnType<typeof getRMemoryDiagnostics>> {
+  if (rMemoryInitializationInFlight) {
+    try { await rMemoryInitializationInFlight; } catch {}
+    return getRMemoryDiagnostics();
+  }
+  if (rMemoryInitFailed) resetRMemoryInstance();
+  if (!rMemoryInstance) {
+    try { await getRMemory(); } catch {}
+  }
+  return getRMemoryDiagnostics();
+}
+
 let skillsIndexInstance: any = null;
 let skillsIndexHash: string = "";
 
@@ -1793,12 +1979,12 @@ async function getSkillsIndex(): Promise<any> {
     const dbPath = path.join(skillsDataDir, "skills.db");
     const { RMemory } = await import("r-memory");
     const provider = new OptimizedLocalTextEmbeddingProvider({
-      modelName: "Xenova/all-MiniLM-L6-v2",
-      dtype: "q8",
+      modelName: "onnx-community/embeddinggemma-300m-ONNX",
+      
       device: "cpu",
     });
 
-    const migration = checkAndPerformDbMigration(skillsDataDir, "Xenova/all-MiniLM-L6-v2", provider.dimensions, { deferCommit: true });
+    const migration = checkAndPerformDbMigration(skillsDataDir, "onnx-community/embeddinggemma-300m-ONNX", provider.dimensions, { deferCommit: true });
     let candidate: any;
     try {
       candidate = new RMemory({ dbPath, collectionName: "skills", embeddingProvider: provider });
@@ -1807,8 +1993,8 @@ async function getSkillsIndex(): Promise<any> {
         throw new Error(`Skills embedding health check returned an invalid vector (expected ${provider.dimensions} finite dimensions).`);
       }
       const probeId = `__superagent_skills_probe_${process.pid}_${Date.now()}`;
-      await candidate.addMemory({ id: probeId, content: "SuperAgent skills index initialization probe", embedding: probeVector, metadata: { type: "internal_probe", internalProbe: true } });
-      candidate.delete(probeId);
+      await upsertMemory(candidate, { id: probeId, content: "SuperAgent skills index initialization probe", embedding: probeVector, metadata: { type: "internal_probe", internalProbe: true } });
+      candidate.forget(probeId, { hard: true });
       migration?.commit();
       skillsIndexInstance = candidate;
     } catch (error) {
@@ -1860,17 +2046,17 @@ async function indexSkillsIfNeeded(skills: Array<{ name: string; description: st
   for (let i = 0; i < texts.length; i += BATCH) {
     const batch = texts.slice(i, i + BATCH);
     let batchEmbeddings: number[][];
-    if (index.provider && typeof index.provider.embedTexts === "function") {
-      batchEmbeddings = await index.provider.embedTexts(batch);
+    if (getEngineProvider(index) && typeof getEngineProvider(index).embedTexts === "function") {
+      batchEmbeddings = await getEngineProvider(index).embedTexts(batch);
     } else {
-      batchEmbeddings = await Promise.all(batch.map((t: string) => index.provider.embedText(t)));
+      batchEmbeddings = await Promise.all(batch.map((t: string) => getEngineProvider(index).embedText(t)));
     }
     allEmbeddings.push(...batchEmbeddings);
   }
 
   // Store each skill as a memory entry keyed by its name
   for (let i = 0; i < skills.length; i++) {
-    await index.addMemory({
+    await upsertMemory(index, {
       id: `skill-${i}`,
       content: texts[i],
       embedding: allEmbeddings[i],
@@ -1909,7 +2095,7 @@ export async function searchSkillsByQuery(
     await indexSkillsIfNeeded(skills);
     const index = await getSkillsIndex();
 
-    const results = await index.query({ query, limit, hybrid: true });
+    const results = await queryMemories(index, { query, limit, hybrid: true });
     if (!results || results.length === 0) return [];
 
     // Map results back to full LoadedSkillRef objects via skill name in metadata

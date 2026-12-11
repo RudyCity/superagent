@@ -65,6 +65,7 @@ import {
 
 import {
   rmemoryStatusTool,
+  rmemoryRetryTool,
   rmemorySearchTool,
   rmemoryConversationSearchTool,
   rmemoryReadCosTool,
@@ -80,6 +81,10 @@ import {
   rmemoryTaskSummaryTool,
   rmemoryArchiveRecoveryTool,
   rmemorySuggestTool,
+  rmemoryNativeTool,
+  rmemoryDoctorTool,
+  rmemoryStatsTool,
+  rmemoryConsolidateTool,
 } from "./rmemoryTools.js";
 
 import { manageMcpTool } from "./mcpTools.js";
@@ -308,6 +313,7 @@ export const allTools: Tool[] = [
   controlBrowserMacroRunTool,
   manageMcpTool,
   rmemoryStatusTool,
+  rmemoryRetryTool,
   rmemorySearchTool,
   rmemoryConversationSearchTool,
   rmemoryReadCosTool,
@@ -323,6 +329,10 @@ export const allTools: Tool[] = [
   rmemoryTaskSummaryTool,
   rmemoryArchiveRecoveryTool,
   rmemorySuggestTool,
+  rmemoryNativeTool,
+  rmemoryDoctorTool,
+  rmemoryStatsTool,
+  rmemoryConsolidateTool,
   saveSharedMemoryTool,
   readSharedMemoryTool,
   unlockFileTool,

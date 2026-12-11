@@ -25,7 +25,7 @@ import {
   isTunnelClientAvailable,
   ensureTunnelClientInstalled,
 } from "../core/androidSetup.js";
-import { checkLocalModelDownloadStatus, DEFAULT_LOCAL_EMBEDDING_MODEL } from "../core/rmemoryUtil.js";
+import { checkLocalModelDownloadStatus, preloadLocalEmbeddingModel, getActiveRMemoryEmbeddingInfo } from "../core/rmemoryUtil.js";
 import { runRmemorySetup } from "../core/rmemorySetup.js";
 import { getSettings } from "../core/config/jsonConfig.js";
 import { registerProgressCallback } from "../core/tools/state.js";
@@ -112,6 +112,7 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
     // Run the checks and downloads
     async function runInitialization() {
       let anyDownloadOccurred = false;
+      let needsAttention = false;
       const startTime = Date.now();
       logStartup("StartupChecker starting dependency checks", {
         taskCount: Object.keys(initialTasks).length,
@@ -141,6 +142,9 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
       const updateTask = (id: string, updates: Partial<TaskState>) => {
         if (updates.status === "downloading" || updates.status === "extracting") {
           anyDownloadOccurred = true;
+        }
+        if (updates.status === "missing" || updates.status === "failed") {
+          needsAttention = true;
         }
         if (updates.status) {
           logStartup(`Startup task [${id}] status: ${updates.status}`, { id, ...updates });
@@ -394,14 +398,22 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
         }
 
         if (settings.rmemoryEmbeddingProvider === "local" || !settings.rmemoryEmbeddingProvider) {
-          // Deferred: loading the local ONNX embedding model here (~100 MB) used to
-          // block startup for up to 30 s on a cold download and keep it resident in
-          // sessions that never touch memory. The provider initializes lazily on
-          // the first embed/search call instead.
-          const status = checkLocalModelDownloadStatus(DEFAULT_LOCAL_EMBEDDING_MODEL);
-          updateTask("embeddingModel", {
-            status: status.includes("DOWNLOADED") || status.includes("LOADED") ? "ready" : "skipped",
-          });
+          // Download the local embedding model up front (progress arrives via the
+          // registered model_download callback) so the first memory call never
+          // stalls on a cold download. Already-cached models skip the download.
+          const info = getActiveRMemoryEmbeddingInfo();
+          const status = checkLocalModelDownloadStatus(info.modelName);
+          if (status.includes("DOWNLOADED") || status.includes("LOADED")) {
+            updateTask("embeddingModel", { status: "ready" });
+          } else {
+            updateTask("embeddingModel", { status: "downloading", progress: 0 });
+            try {
+              await preloadLocalEmbeddingModel();
+              updateTask("embeddingModel", { status: "ready", progress: 100 });
+            } catch {
+              updateTask("embeddingModel", { status: "failed" });
+            }
+          }
         }
       };
 
@@ -437,7 +449,7 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
       completedRef.current = true;
 
       // If downloads occurred, wait briefly for visual confirmation; otherwise complete immediately
-      if (anyDownloadOccurred) {
+      if (anyDownloadOccurred || needsAttention) {
         setTimeout(() => {
           onComplete();
         }, 400);
@@ -458,6 +470,9 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
   const taskList = Object.values(tasks);
   const totalTasks = taskList.length;
   const completedTasks = taskList.filter((t) => t.status === "ready" || t.status === "skipped" || t.status === "missing" || t.status === "failed").length;
+  const visibleTasks = taskList.filter((t) => t.status !== "ready" && t.status !== "skipped");
+  const needsAttentionUi = taskList.some((t) => t.status === "downloading" || t.status === "extracting" || t.status === "missing" || t.status === "failed" || t.status === "checking" || t.status === "pending");
+  if (!needsAttentionUi || visibleTasks.length === 0) return null;
 
   return (
     <Box flexDirection="column" paddingX={2} marginY={1}>
@@ -468,7 +483,7 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
       </Box>
 
       {/* ══ TASKS ══ */}
-      {taskList.map((task) => {
+      {visibleTasks.map((task) => {
         const paddedName = task.name.padEnd(25, " ");
         let bar = "";
         let rightInfo = "";

@@ -85,7 +85,7 @@ describe("RMemory Tools", () => {
 
   it("returns only safe read-only RMemory diagnostics", async () => {
     vi.spyOn(rmemoryUtilModule, "getRMemoryDiagnostics").mockReturnValue({
-      enabled: true, provider: "local", modelName: "Xenova/all-MiniLM-L6-v2", dimensions: 384,
+      enabled: true, provider: "local", modelName: "onnx-community/embeddinggemma-300m-ONNX", dimensions: 768,
       indexReady: false, initializationState: "degraded", migrationStatus: "failed",
       degraded: true, retryAvailable: true, error: "Embedding model health check failed.",
     });
