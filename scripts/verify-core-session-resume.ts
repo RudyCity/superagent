@@ -84,7 +84,7 @@ let stderr = "";
 try {
   const { requestCoreSupervisor } = await import("../src/core/runtime/coreSupervisor.js");
   const { readCoreAgentSessionReceipt } = await import("../src/core/runtime/coreAgentSessionCheckpoint.js");
-  const { saveSessionToDb } = await import("../src/core/storage/historyDb.js");
+  const { saveSessionToDb } = await import("../src/core/storage/historySessions.js");;
   const { acceptChatTurn } = await import("../src/core/utils/chatRuntimeLedger.js");
   const p = await port();
   supervisor = spawn(process.execPath, [entry, "core", "start",

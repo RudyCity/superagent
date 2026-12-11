@@ -31,7 +31,7 @@ async function getDb() {
   try {
     // Dynamic-import the parent db to avoid pulling in the entire
     // history subsystem on lock operations.
-    const { getHistoryDb } = await import("./historyDb.js");
+    const { getHistoryDb } = await import("./historyCore.js");;
     const currentDb = getHistoryDb();
     if (!currentDb) {
       _db = null;

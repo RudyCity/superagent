@@ -130,10 +130,10 @@ describe("HTTP RMemory project-scope boundary", () => {
     await invoke("POST", "/api/memory", { key: "same-key", value: "Private fact from project B", scope: "project" }, "", projectB);
     await invoke("POST", "/api/memory", { key: "global-key", value: "Global preference", scope: "global" }, "", projectA);
 
-    const sharedFile = path.join(testConfigDir, "shared-memory.json");
-    const saved = JSON.parse(fs.readFileSync(sharedFile, "utf8"));
-    saved.push({ key: "legacy-unknown", value: "Must not leak into all projects", source: "legacy", timestamp: Date.now(), scope: "project" });
-    fs.writeFileSync(sharedFile, JSON.stringify(saved, null, 2));
+    // Seed a legacy-style row (project scope without projectPath) directly
+    // in the unified MemoryRepo (D-3): it must stay quarantined over HTTP.
+    const { saveSharedEntry } = await import("../src/core/storage/memoryRepo.js");
+    saveSharedEntry({ key: "legacy-unknown", value: "Must not leak into all projects", source: "legacy", timestamp: Date.now(), scope: "project" });
 
     const resultA = await invoke("GET", "/api/memory", {}, "", projectA);
     const resultB = await invoke("GET", "/api/memory", {}, "", projectB);

@@ -10,7 +10,6 @@ import path from "path";
 import { exec, spawn } from "child_process";
 import { promisify } from "util";
 import { fileURLToPath } from "url";
-import { spawnRmemoryGateway } from "../rmemorySetup.js";
 import { getRMemoryDiagnostics } from "../rmemoryUtil.js";
 import { getMemoryPerformanceSnapshot } from "../memoryTelemetry.js";
 import { execa } from "execa";

@@ -20,7 +20,7 @@ export const selfdevCommand: SlashCommand = {
 
     const { getSelfDevConfig, updateSelfDevConfig } = await import("../selfdev/settings.js");
     const { getSelfDevLessonsPath } = await import("../config/paths.js");
-    const { getHistoryDb } = await import("../storage/historyDb.js");
+    const { getHistoryDb } = await import("../storage/historyCore.js");;
     const { SelfDevEventStore } = await import("../selfdev/eventStore.js");
     const { ReviewService } = await import("../selfdev/reviewService.js");
     const { CandidateStore } = await import("../selfdev/candidateStore.js");

@@ -270,31 +270,35 @@ export class ContextBuilder {
     let sharedMemoryNotice = "";
     if (category !== "conversation") {
       try {
-        const { getRootConfigDir } = await import("../config/paths.js");
-        const sharedMemPath = path.join(getRootConfigDir(), "shared-memory.json");
-        if (fs.existsSync(sharedMemPath)) {
-          let raw: string;
-          if (turnCache.sharedMemoryRaw !== undefined) {
-            raw = turnCache.sharedMemoryRaw;
-          } else {
-            raw = fs.readFileSync(sharedMemPath, "utf-8");
-            turnCache.sharedMemoryRaw = raw;
-          }
-          const memories = JSON.parse(raw);
-          if (Array.isArray(memories) && memories.length > 0) {
+        // MemoryRepo is the single shared-memory store (Phase D-3); the
+        // legacy shared-memory.json is imported on first use and renamed.
+        const { listSharedEntries } = await import("../storage/memoryRepo.js");
+        let memories: any[];
+        if (turnCache.sharedMemoryEntries !== undefined) {
+          memories = turnCache.sharedMemoryEntries;
+        } else {
+          memories = listSharedEntries();
+          turnCache.sharedMemoryEntries = memories;
+        }
+        if (Array.isArray(memories) && memories.length > 0) {
             const currentWorkspace = path.resolve(agent.worktreePath || agent.workingDirectory || process.cwd());
             
+            // Unified visibility rule (storage/sharedMemoryVisibility.ts):
+            // legacy project rows without a projectPath are quarantined here
+            // too — previously this injector was the one reader that leaked
+            // them into every workspace's prompt.
+            const { isSharedMemoryEntryVisible } = await import("../storage/sharedMemoryVisibility.js");
             const globalMemories = memories
-              .filter((m: any) => m.scope === "global")
+              .filter((m: any) => isSharedMemoryEntryVisible(m, "global", currentWorkspace))
               .slice(-10);
 
             const projectMemories = memories
-              .filter((m: any) => {
-                if (m.scope === "global") return false;
-                if (!m.projectPath) return true;
-                return path.resolve(m.projectPath) === currentWorkspace;
-              })
+              .filter((m: any) => isSharedMemoryEntryVisible(m, "project", currentWorkspace))
               .slice(-15);
+
+            const teamMemories = memories
+              .filter((m: any) => isSharedMemoryEntryVisible(m, "team", currentWorkspace, (agent as any).teamId))
+              .slice(-10);
 
             const sections: string[] = [];
             if (globalMemories.length > 0) {
@@ -305,11 +309,14 @@ export class ContextBuilder {
               const lines = projectMemories.map((m: any) => `- [${m.source}] ${m.key}: ${m.value}`).join("\n");
               sections.push(`### PROJECT AGENT MEMORIES (this workspace):\n${lines}`);
             }
+            if (teamMemories.length > 0) {
+              const lines = teamMemories.map((m: any) => `- [${m.source}] ${m.key}: ${m.value}`).join("\n");
+              sections.push(`### TEAM MEMORIES (this team):\n${lines}`);
+            }
 
             if (sections.length > 0) {
               sharedMemoryNotice = `\n\n${sections.join("\n\n")}`;
             }
-          }
         }
       } catch {}
     }

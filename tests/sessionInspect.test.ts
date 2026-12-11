@@ -9,7 +9,7 @@ import {
   clearSessionInspectionCache,
 } from "../src/core/tools/sessionTools.js";
 import { getRootConfigDir } from "../src/core/config/paths.js";
-import { saveSessionToDb, deleteSessionFromDb } from "../src/core/storage/historyDb.js";
+import { saveSessionToDb, deleteSessionFromDb } from "../src/core/storage/historySessions.js";
 import {
   classifyHeuristic,
   isHighConfidenceConversation,

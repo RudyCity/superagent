@@ -74,7 +74,7 @@ vi.mock("../src/core/agent.js", () => ({
 }));
 
 import { DaemonScheduler } from "../src/core/daemon/daemonScheduler.js";
-import { closeHistoryDb, getHistoryDb } from "../src/core/storage/historyDb.js";
+import { closeHistoryDb, getHistoryDb } from "../src/core/storage/historyCore.js";
 import { getDaemonRun, insertDaemonRun, listDaemonRuns } from "../src/core/storage/daemonRunLedger.js";
 import { lockFile, releaseFile } from "../src/core/storage/sharedMemory.js";
 import { SelfDevEventStore } from "../src/core/selfdev/eventStore.js";

@@ -12,7 +12,7 @@ import type { ExtractedWorkflowPatterns } from "../src/core/skills/synthesizerTy
 import { SelfDevEventStore } from "../src/core/selfdev/eventStore.js";
 import { handleSkillLifecycleCommand } from "../src/core/skills/skillLifecycleCli.js";
 import { getSelfDevConfig, updateSelfDevConfig } from "../src/core/selfdev/settings.js";
-import { getHistoryDb } from "../src/core/storage/historyDb.js";
+import { getHistoryDb } from "../src/core/storage/historyCore.js";
 
 const patterns: ExtractedWorkflowPatterns = {
   toolsUsed: ["run_command"],

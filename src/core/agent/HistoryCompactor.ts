@@ -4,7 +4,8 @@ import { rateLimiter, concurrencyLimiter } from "../rateLimiter.js";
 import { contentToString, type Message } from "../conversation.js";
 import { createHash } from "node:crypto";
 import { calculateRecallBudget } from "../memoryBudget.js";
-import { filterEligibleMemoryRecords, redactMemorySecrets } from "../memoryLifecycle.js";
+import { redactMemorySecrets } from "../memoryLifecycle.js";
+import { recallService } from "../recallService.js";
 import { getRMemoryClient, getRMemoryProjectId, getRMemorySessionKey, isRmemoryActive } from "../rmemoryUtil.js";
 import { getAgentActiveModelName, parseContextLimitTokens, parsePayloadLimitBytes } from "./AgentUtils.js";
 import type { Agent } from "../agent.js";
@@ -405,21 +406,19 @@ ${formatted}`;
     const projectId = getRMemoryProjectId(agent.worktreePath || agent.workingDirectory || process.cwd());
     agent.writeToLogFile("INFO", `Pre-populating scoped RMemory context for project ${projectId} (query: "${query.slice(0, 50)}")...`);
 
-    // Fetch in parallel
-    const [searchResult, persona, scenarios] = await Promise.allSettled([
-      client.searchAtomic({ query, limit: 5, projectId }),
+    // Fetch in parallel. Recall governance is centralized in RecallService
+    // (Phase D-4): canonical scope + lifecycle filtering before any recalled
+    // content enters the prompt — identical rules for bootstrap and
+    // compaction recall.
+    const [recallResult, persona, scenarios] = await Promise.allSettled([
+      recallService.recallAtomic(client, query, { projectId, limit: 5, scope: "all" }),
       client.readCore(),
       client.listScenarios({}),
     ]);
 
-    const retrievedItems = searchResult.status === "fulfilled" ? (searchResult.value?.items ?? []) : [];
-    // Apply canonical scope and lifecycle governance before any recalled content enters
-    // the prompt. This withholds quarantined, stale, expired, rejected, superseded and
-    // conflicting atomic records while preserving explicit global preferences.
-    const memoryRecall = filterEligibleMemoryRecords(retrievedItems as any[], {
-      projectId,
-      scope: "all",
-    });
+    const memoryRecall = recallResult.status === "fulfilled"
+      ? recallResult.value
+      : { items: [], withheldCount: 0, crossScopeRejectedCount: 0, conflictPairCount: 0 };
     const l1Items = memoryRecall.items;
     if (memoryRecall.withheldCount > 0 || memoryRecall.crossScopeRejectedCount > 0 || memoryRecall.conflictPairCount > 0) {
       agent.writeToLogFile(

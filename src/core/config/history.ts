@@ -1,6 +1,6 @@
 import path from "path";
 import fs from "fs";
-import { listSessionsFromDb, deleteSessionFromDb, purgeEmptySessionsFromDb, loadSessionFromDb, saveSessionToDb } from "../storage/historyDb.js";
+import { listSessionsFromDb, deleteSessionFromDb, purgeEmptySessionsFromDb, loadSessionFromDb, saveSessionToDb } from "../storage/historySessions.js";
 import { workspaceMode } from "../ssh/workspaceMode.js";
 import { workspaceChainManager } from "../workspace/WorkspaceChainManager.js";
 

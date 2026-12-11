@@ -6,7 +6,7 @@ import {
   startLockHeartbeat,
   stopLockHeartbeat,
 } from "../src/core/storage/sharedMemory.js";
-import { recordLockEvent } from "../src/core/storage/historyDb.js";
+import { recordLockEvent } from "../src/core/storage/historyLockEvents.js";
 
 describe("Phase 2 Advanced Lock & Conflict Features", () => {
   const testFile = "src/advanced2-lock-target.ts";

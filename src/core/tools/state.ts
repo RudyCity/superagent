@@ -10,12 +10,7 @@ import {
   SubagentInstance, 
   QuestionHandler 
 } from "./types.js";
-import {
-  saveWorkspaceTaskToDb,
-  getWorkspaceTasksFromDb,
-  deleteWorkspaceTaskFromDb,
-  deleteWorkspaceDataFromDb
-} from "../storage/historyDb.js";
+import { saveWorkspaceTaskToDb, getWorkspaceTasksFromDb, deleteWorkspaceTaskFromDb, deleteWorkspaceDataFromDb } from "../storage/historyWorkspaces.js";
 import { resolveCarriageReturns } from "../../utils/terminalStream.js";
 
 export const backgroundTasks = new Map<string, BackgroundTask>();

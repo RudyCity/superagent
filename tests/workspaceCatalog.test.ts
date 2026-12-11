@@ -11,7 +11,8 @@ import {
 } from "../src/core/project/workspaceCatalog.js";
 import { registerProject } from "../src/core/project/projectRegistry.js";
 import { addTrustedDirectory } from "../src/core/config/trustedDirs.js";
-import { saveWorkspaceToDb, getHistoryDb, closeHistoryDb, createSqliteDb } from "../src/core/storage/historyDb.js";
+import { saveWorkspaceToDb } from "../src/core/storage/historyWorkspaces.js";
+import { getHistoryDb, closeHistoryDb, createSqliteDb } from "../src/core/storage/historyCore.js";
 import { pathKey } from "../src/core/project/workspaceCatalogClassifier.js";
 
 let configDir: string;

@@ -14,7 +14,7 @@
  */
 
 import path from "path";
-import { getSessionWorkingDirectoryFromDb } from "../storage/historyDb.js";
+import { getSessionWorkingDirectoryFromDb } from "../storage/historySessions.js";
 import { sameChatWorkspace } from "../runtime/sessionBinding.js";
 
 export interface HistoryResumeDecision {

@@ -20,7 +20,7 @@ vi.mock("../src/core/config/paths.js", async (importOriginal) => ({
   ...(await importOriginal<any>()),
   getRootConfigDir: () => harness.rootDir,
 }));
-vi.mock("../src/core/storage/historyDb.js", async (importOriginal) => ({
+vi.mock("../src/core/storage/historySessions.js", async (importOriginal) => ({
   ...(await importOriginal<any>()),
   loadSessionFromDb: (id: string) => harness.stored.get(id) ?? { session: null, messages: [] },
 }));

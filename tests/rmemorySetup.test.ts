@@ -36,7 +36,7 @@ vi.mock("../src/core/config/providers.js", () => ({
   getTierModelWithProvider: () => ({ model: "test-model", provider: "test" }),
 }));
 
-const { runRmemorySetup, spawnRmemoryGateway } = await import("../src/core/rmemorySetup.js");
+const { runRmemorySetup } = await import("../src/core/rmemorySetup.js");
 
 const HOME = path.join(os.tmpdir(), "rmemory-setup-test-home");
 const LOCK_PATH = path.join(HOME, ".superagent-r", "rmemory", "history-sync.lock");
@@ -218,44 +218,7 @@ describe("runRmemorySetup", () => {
   });
 });
 
-describe("spawnRmemoryGateway", () => {
-  it("passes the gateway contract through the child environment", () => {
-    spawnRmemoryGateway({
-      gatewayDir: "/gateway",
-      globalDataDir: "/data",
-      llmApiKey: "key-123",
-      llmBaseUrl: "https://example.test/v1",
-      llmModel: "model-x",
-      outLog: 7,
-      errLog: 8,
-    });
-
-    expect(spawnMock).toHaveBeenCalledTimes(1);
-    const [cmd, args, options] = spawnMock.mock.calls[0];
-    expect(typeof cmd).toBe("string");
-    expect(args).toEqual(["src/gateway/server.ts"]);
-    expect(options.cwd).toBe("/gateway");
-    expect(options.detached).toBe(true);
-    expect(options.windowsHide).toBe(true);
-    expect(options.stdio).toEqual(["ignore", 7, 8]);
-    expect(options.env.TDAI_DATA_DIR).toBe("/data");
-    expect(options.env.TDAI_LLM_API_KEY).toBe("key-123");
-    expect(options.env.TDAI_LLM_BASE_URL).toBe("https://example.test/v1");
-    expect(options.env.TDAI_LLM_MODEL).toBe("model-x");
-    expect(options.env.MEMORY_RMEMORY_GATEWAY_PORT).toBe("8420");
-  });
-
-  it("returns the spawned child handle to the caller", () => {
-    const result = spawnRmemoryGateway({
-      gatewayDir: "/gateway",
-      globalDataDir: "/data",
-      llmApiKey: "k",
-      llmBaseUrl: "u",
-      llmModel: "m",
-      outLog: 1,
-      errLog: 2,
-    });
-
-    expect(result).toBe(child);
-  });
-});
+// spawnRmemoryGateway removed in the history/memory rewrite: it spawned
+// src/gateway/server.ts, which does not exist in this repo, and had no
+// production callers. runRmemorySetup (history sync child) above is the
+// only startup path that remains.

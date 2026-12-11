@@ -76,7 +76,7 @@ async function getCollector(workspace: string): Promise<SelfDevCollector | null>
     const cached = collectors.get(key);
     if (cached?.signature === signature) return cached.collector;
 
-    const { getHistoryDb } = await import("../storage/historyDb.js");
+    const { getHistoryDb } = await import("../storage/historyCore.js");;
     const { SelfDevEventStore } = await import("./eventStore.js");
     const { SelfDevCollector } = await import("./collector.js");
     const store = new SelfDevEventStore({
@@ -171,7 +171,7 @@ export async function buildSelfDevInjectionBlock(workspace: string, sessionId?: 
     // Telemetry follows actual prompt block construction and is best-effort.
     // No lesson text is persisted to the feedback table.
     if (promptBlock && sessionId && injectedLessons.length > 0 && cfg.enabled) {
-      const { getHistoryDb } = await import("../storage/historyDb.js");
+      const { getHistoryDb } = await import("../storage/historyCore.js");;
       const { FeedbackTracker } = await import("./feedback.js");
       feedbackTracker ??= new FeedbackTracker({
         getDb: () => getHistoryDb() as any,
@@ -197,7 +197,7 @@ async function runAutoDistill(workspace: string): Promise<number> {
     const cfg = getSelfDevConfig();
     if (!cfg.enabled || !cfg.collectionEnabled) return 0;
 
-    const { getHistoryDb } = await import("../storage/historyDb.js");
+    const { getHistoryDb } = await import("../storage/historyCore.js");;
     const { SelfDevEventStore } = await import("./eventStore.js");
     const { CandidateStore } = await import("./candidateStore.js");
     const { distillAndStore } = await import("./distiller.js");

@@ -1,12 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { getRootConfigDir, ensureProtocol } from "../core/config/paths.js";
-import {
-  saveToolSupportCacheToDb,
-  getToolSupportCacheFromDb,
-  loadAllToolSupportCacheFromDb,
-  deleteAllToolSupportCacheFromDb,
-} from "../core/storage/historyDb.js";
+import { saveToolSupportCacheToDb, getToolSupportCacheFromDb, loadAllToolSupportCacheFromDb, deleteAllToolSupportCacheFromDb } from "../core/storage/historyCaches.js";
 
 export interface ToolDefinition {
   name: string;

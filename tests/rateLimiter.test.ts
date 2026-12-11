@@ -3,7 +3,8 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { SharedRateLimiter, SharedConcurrencyLimiter } from "../src/core/rateLimiter.js";
-import { getRateLimitStateFromDb, saveRateLimitStateToDb, closeHistoryDb } from "../src/core/storage/historyDb.js";
+import { getRateLimitStateFromDb, saveRateLimitStateToDb } from "../src/core/storage/historyCaches.js";
+import { closeHistoryDb } from "../src/core/storage/historyCore.js";
 import { getSettings } from "../src/core/config/jsonConfig.js";
 
 const mockSettings = {

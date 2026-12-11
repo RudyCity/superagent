@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 const records = new Map<string, { name: string; body: string; created: number }>();
-vi.mock("../src/core/storage/historyDb.js", () => ({
+vi.mock("../src/core/storage/historyCore.js", () => ({
   getHistoryDb: () => ({
     exec: () => {},
     prepare: (query: string) => ({

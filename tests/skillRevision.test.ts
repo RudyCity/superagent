@@ -9,7 +9,7 @@ import { handleSkillLifecycleCommand } from "../src/core/skills/skillLifecycleCl
 import { recordSkillFeedback } from "../src/core/skills/skillTracker.js";
 import { SelfDevEventStore } from "../src/core/selfdev/eventStore.js";
 import { getSelfDevConfig, updateSelfDevConfig } from "../src/core/selfdev/settings.js";
-import { closeHistoryDb, getHistoryDb } from "../src/core/storage/historyDb.js";
+import { closeHistoryDb, getHistoryDb } from "../src/core/storage/historyCore.js";
 
 const markdown = (name: string) => [
   "---", "name: " + name, "description: Versioned workflow", "category: testing", "---",

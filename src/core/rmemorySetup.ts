@@ -27,40 +27,6 @@ const PROJECT_ROOT = path.resolve(__dirname, "..", "..");
 const runtimeBun = (): string => process.versions.bun ? process.execPath : "bun";
 
 /**
- * Spawns the RMemory Gateway process completely silently in the background.
- */
-export function spawnRmemoryGateway(options: {
-  gatewayDir: string;
-  globalDataDir: string;
-  llmApiKey: string;
-  llmBaseUrl: string;
-  llmModel: string;
-  outLog: number;
-  errLog: number;
-}): any {
-  const env = {
-    ...process.env,
-    TDAI_DATA_DIR: options.globalDataDir,
-    TDAI_LLM_API_KEY: options.llmApiKey,
-    TDAI_LLM_BASE_URL: options.llmBaseUrl,
-    TDAI_LLM_MODEL: options.llmModel,
-    MEMORY_RMEMORY_GATEWAY_PORT: "8420",
-  };
-
-  const cmd = runtimeBun();
-  const args = ["src/gateway/server.ts"];
-
-  return spawn(cmd, args, {
-    cwd: options.gatewayDir,
-    detached: true,
-    shell: false,
-    windowsHide: true,
-    stdio: ["ignore", options.outLog, options.errLog],
-    env,
-  });
-}
-
-/**
  * Start an optional detached, lock-protected RMemory history backfill.
  */
 export async function runRmemorySetup(): Promise<void> {

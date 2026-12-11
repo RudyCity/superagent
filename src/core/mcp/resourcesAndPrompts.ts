@@ -26,7 +26,8 @@ import {
   getConfiguredProviders,
   getActivePresetId,
 } from "../config.js";
-import { listSessionsFromDb, getAllPinnedKnowledgeFromDb } from "../storage/historyDb.js";
+import { listSessionsFromDb } from "../storage/historySessions.js";
+import { getAllPinnedKnowledgeFromDb } from "../storage/historyPinnedKnowledge.js";
 
 /** The OAuth read grant covers generic MCP inspection, but not personal
  * history, memory, live task prompts or runtime configuration.

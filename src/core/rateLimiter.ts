@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { getRootConfigDir, getSettings } from "./config.js";
-import { getRateLimitStateFromDb, saveRateLimitStateToDb } from "./storage/historyDb.js";
+import { getRateLimitStateFromDb, saveRateLimitStateToDb } from "./storage/historyCaches.js";
 
 interface RateLimitState {
   lastTimestamp: number;

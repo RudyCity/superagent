@@ -411,7 +411,7 @@ describe("Agent – tier-specific model resolution", () => {
     expect(fs.existsSync(filePath)).toBe(true);
     
     // Load it back via SQLite session loader and verify
-    const { loadSessionFromDb } = await import("../src/core/storage/historyDb.js");
+    const { loadSessionFromDb } = await import("../src/core/storage/historySessions.js");;
     const sessionId = path.basename(filePath, ".json");
     const loadedData = loadSessionFromDb(sessionId);
     expect(loadedData.messages).toHaveLength(1);

@@ -45,7 +45,7 @@ describe("Hardening edge cases (FASE 7 / 1.5.9)", () => {
     fileLocksDb = await import("../src/core/storage/fileLocksDb.js");
     // Clean state
     if (fs.existsSync(LOCKS_FILE)) fs.unlinkSync(LOCKS_FILE);
-    const histDb = (await import("../src/core/storage/historyDb.js")).getHistoryDb();
+    const histDb = (await import("../src/core/storage/historyCore.js")).getHistoryDb();
     if (histDb) {
       try {
         histDb.exec(`DELETE FROM file_locks_current`);

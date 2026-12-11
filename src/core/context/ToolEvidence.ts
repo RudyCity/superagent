@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { getHistoryDb } from "../storage/historyDb.js";
+import { getHistoryDb } from "../storage/historyCore.js";
 
 export interface ToolEvidence {
   kind: "json" | "text";

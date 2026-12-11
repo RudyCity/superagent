@@ -82,7 +82,7 @@ describe("Load test / micro-benchmark (FASE 6 / 1.5.8)", () => {
   it("1. cold-start import of storage modules", async () => {
     const t0 = nowMs();
     const sharedMemory = await import("../src/core/storage/sharedMemory.js");
-    const historyDb = await import("../src/core/storage/historyDb.js");
+    const historyDb = Object.assign({}, await import("../src/core/storage/historyCore.js"), await import("../src/core/storage/historySchema.js"), await import("../src/core/storage/historySessions.js"), await import("../src/core/storage/historyLegacy.js"), await import("../src/core/storage/historyCheckpoints.js"), await import("../src/core/storage/historyWorkspaces.js"), await import("../src/core/storage/historyCaches.js"), await import("../src/core/storage/historyPinnedKnowledge.js"), await import("../src/core/storage/historyLockEvents.js"), await import("../src/core/storage/daemonRunLedger.js"));
     const fileLocksDb = await import("../src/core/storage/fileLocksDb.js");
     void sharedMemory;
     void historyDb;
@@ -93,7 +93,7 @@ describe("Load test / micro-benchmark (FASE 6 / 1.5.8)", () => {
   }, 15000);
 
   it("2. SQLite replaceAllLocks (100 rows, transactional)", async () => {
-    const historyDb = await import("../src/core/storage/historyDb.js");
+    const historyDb = Object.assign({}, await import("../src/core/storage/historyCore.js"), await import("../src/core/storage/historySchema.js"), await import("../src/core/storage/historySessions.js"), await import("../src/core/storage/historyLegacy.js"), await import("../src/core/storage/historyCheckpoints.js"), await import("../src/core/storage/historyWorkspaces.js"), await import("../src/core/storage/historyCaches.js"), await import("../src/core/storage/historyPinnedKnowledge.js"), await import("../src/core/storage/historyLockEvents.js"), await import("../src/core/storage/daemonRunLedger.js"));
     const db = historyDb.getHistoryDb();
     expect(db).toBeTruthy();
 

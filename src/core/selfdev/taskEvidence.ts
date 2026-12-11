@@ -152,7 +152,7 @@ export async function buildPersistedCompletedTaskSummary(options: {
   if (!options.workspace.trim() || !options.projectId.trim() || !options.taskId.trim() || !options.terminalEventId.trim()) return null;
   try {
     const [{ getSelfDevConfig }, { getHistoryDb }, { SelfDevEventStore }, { buildCompletedTaskSummary }] = await Promise.all([
-      import("./settings.js"), import("../storage/historyDb.js"), import("./eventStore.js"), import("../memoryLifecycle.js"),
+      import("./settings.js"), import("../storage/historyCore.js"), import("./eventStore.js"), import("../memoryLifecycle.js"),
     ]);
     const config = getSelfDevConfig();
     const store = new SelfDevEventStore({ workspace: options.workspace, getDb: () => getHistoryDb() as any, config });

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import { getHistoryDb, getWorkspacesFromDb, type WorkspaceRecord } from "../storage/historyDb.js";
+import { getHistoryDb } from "../storage/historyCore.js";
+import { getWorkspacesFromDb, type WorkspaceRecord } from "../storage/historyWorkspaces.js";
 import { listProjects, type RegisteredProject } from "./projectRegistry.js";
 import { getTrustedDirectories } from "../config/trustedDirs.js";
 import { getWorkspaceChains } from "../workspace/WorkspaceChainConfig.js";

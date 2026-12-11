@@ -16,7 +16,7 @@ import {
   notifyTasksChanged,
 } from "../tools/state.js";
 import { killProcessTree } from "../tools/helpers.js";
-import { getWorkspaceTasksFromDb, pruneExitedWorkspaceTasksFromDb } from "../storage/historyDb.js";
+import { getWorkspaceTasksFromDb, pruneExitedWorkspaceTasksFromDb } from "../storage/historyWorkspaces.js";
 import { getWorkspaceId } from "../config/paths.js";
 import { getWorkspaceTasksLogDir } from "../config.js";
 import { applyProcessIntent } from "../process/processSpawnPolicy.js";

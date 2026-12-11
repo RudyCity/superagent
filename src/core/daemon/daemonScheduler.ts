@@ -690,7 +690,7 @@ export class DaemonScheduler {
             // history.db space. Report what an aged-session prune would remove
             // (dry run) so the sweep stays non-destructive by contract. Actual
             // deletion requires the explicit `superagent memory prune` command.
-            import("../storage/historyDb.js").then(({ pruneExpiredSessions }) =>
+            import("../storage/historySessions.js").then(({ pruneExpiredSessions }) =>
               pruneExpiredSessions(90, true)),
           ]).then(([memoryResult, historyResult]) =>
             JSON.stringify({ memory: memoryResult, history: historyResult }))

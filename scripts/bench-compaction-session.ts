@@ -8,7 +8,7 @@
  */
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { listSessionsFromDb, loadSessionFromDb } from "../src/core/storage/historyDb.js";
+import { listSessionsFromDb, loadSessionFromDb } from "../src/core/storage/historySessions.js";
 import { PruningStrategy } from "../src/core/context/strategies/PruningStrategy.js";
 import { benchmarkCompaction, preserveContextFacts } from "../src/core/context/ContextContinuity.js";
 import type { Message, MessageContent, ToolCall, ToolResult } from "../src/core/conversation.js";

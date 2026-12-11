@@ -300,7 +300,7 @@ async function verifyTaskEvidence(root: string, ids: string[]): Promise<{ ok: bo
   if (!ids.length) return { ok: false, errors: ["Provide a persisted completed-task evidence ID."], verifiedEvidenceIds: [], taskIds: [] };
   try {
     const [{ getSelfDevConfig }, { getHistoryDb }, { SelfDevEventStore }] = await Promise.all([
-      import("../selfdev/settings.js"), import("../storage/historyDb.js"), import("../selfdev/eventStore.js"),
+      import("../selfdev/settings.js"), import("../storage/historyCore.js"), import("../selfdev/eventStore.js"),
     ]);
     const config = getSelfDevConfig();
     if (!config.enabled) return { ok: false, errors: ["Selfdev evidence is disabled; evidence verification failed closed."], verifiedEvidenceIds: [], taskIds: [] };

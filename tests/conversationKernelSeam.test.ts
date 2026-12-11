@@ -7,7 +7,7 @@ const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "superagent-kernel-seam-
 process.env.SUPERAGENT_CONFIG_DIR = configDir;
 
 const kernel = await import("../src/core/conversation/index.js");
-const { closeHistoryDb } = await import("../src/core/storage/historyDb.js");
+const { closeHistoryDb } = await import("../src/core/storage/historyCore.js");;
 
 afterAll(() => {
   try { closeHistoryDb(); } catch {}

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getSelfDevConfig, updateSelfDevConfig } from "../selfdev/settings.js";
 import { getSelfDevLessonsPath } from "../config/paths.js";
-import { getHistoryDb } from "../storage/historyDb.js";
+import { getHistoryDb } from "../storage/historyCore.js";
 import { SelfDevEventStore } from "../selfdev/eventStore.js";
 import { ReviewService } from "../selfdev/reviewService.js";
 import { CandidateStore } from "../selfdev/candidateStore.js";

@@ -1,5 +1,5 @@
 import { redactMemorySecrets } from "../memoryLifecycle.js";
-import { getHistoryDb } from "./historyDb.js";
+import { getHistoryDb } from "./historyCore.js";
 import type { DaemonRunFilter, DaemonRunRecord, DaemonRunStatus, DaemonRunUpdate, NewDaemonRunRecord } from "../daemon/daemonTypes.js";
 
 const RUN_STATUSES: DaemonRunStatus[] = ["queued", "running", "success", "error", "interrupted", "timed_out", "cancelled"];

@@ -9,17 +9,9 @@
 import fs from "fs";
 import path from "path";
 import { getRootConfigDir, ensureGlobalConfigDir } from "./config/paths.js";
-import { getSettings } from "./config.js";
 import type { PinnedMessage, AgentTag } from "./context/ContextManager.js";
-import {
-  savePinnedKnowledgeToDb,
-  deletePinnedKnowledgeFromDb,
-  deletePinnedKnowledgeByPinFromDb,
-  updatePinnedKnowledgeTagInDb,
-  deleteSessionFromPinnedKnowledgeDb,
-  getAllPinnedKnowledgeFromDb,
-  getHistoryDb
-} from "./storage/historyDb.js";
+import { savePinnedKnowledgeToDb, deletePinnedKnowledgeFromDb, deletePinnedKnowledgeByPinFromDb, updatePinnedKnowledgeTagInDb, deleteSessionFromPinnedKnowledgeDb, getAllPinnedKnowledgeFromDb } from "./storage/historyPinnedKnowledge.js";
+import { countPinnedEntries, listOldestPinnedEntryIds } from "./storage/memoryRepo.js";
 
 export interface KnowledgeEntry {
   /** Unique ID for this knowledge entry */
@@ -98,15 +90,10 @@ function generateId(): string {
 
 function enforceMaxEntriesLimit(): void {
   try {
-    const db = getHistoryDb();
-    const countRow = db.prepare("SELECT count(*) as cnt FROM pinned_knowledge").get() as { cnt: number } | undefined;
-    if (countRow && countRow.cnt > MAX_ENTRIES) {
-      const excess = countRow.cnt - MAX_ENTRIES;
-      const oldestRows = db.prepare("SELECT id FROM pinned_knowledge ORDER BY pinned_at ASC LIMIT ?").all(excess) as Array<{ id: string }>;
-      if (Array.isArray(oldestRows)) {
-        for (const row of oldestRows) {
-          deletePinnedKnowledgeFromDb(row.id);
-        }
+    const excess = countPinnedEntries() - MAX_ENTRIES;
+    if (excess > 0) {
+      for (const id of listOldestPinnedEntryIds(excess)) {
+        deletePinnedKnowledgeFromDb(id);
       }
     }
   } catch {}
@@ -162,24 +149,7 @@ export function addToKnowledge(
     enforceMaxEntriesLimit();
   }
 
-  // Sync to RMemory
-  const settings = getSettings();
-  if (settings.enableRmemory) {
-    const entryCopy = { ...entry };
-    Promise.resolve().then(async () => {
-      try {
-        const { getRMemoryClient } = await import("./rmemoryUtil.js");
-        const client = getRMemoryClient(2000);
-        const scopeTag = entryCopy.tag ? `[tag:${entryCopy.tag}]` : "";
-        const projectTag = entryCopy.workingDirectory ? `[project:${path.basename(entryCopy.workingDirectory)}]` : "";
-        await client.updateAtomic({
-          id: `pinned-knowledge-${entryCopy.id}`,
-          content: `[pinned-knowledge] ${scopeTag} ${projectTag} ${entryCopy.content}`
-        });
-      } catch {}
-    });
-  }
-
+  // No RMemory shadow-sync (Phase D-3): MemoryRepo is the single store.
   return entry.id;
 }
 
@@ -188,19 +158,6 @@ export function addToKnowledge(
  */
 export function removeFromKnowledge(id: string): boolean {
   deletePinnedKnowledgeFromDb(id);
-
-  // Sync to RMemory
-  const settings = getSettings();
-  if (settings.enableRmemory) {
-    Promise.resolve().then(async () => {
-      try {
-        const { getRMemoryClient } = await import("./rmemoryUtil.js");
-        const client = getRMemoryClient(2000);
-        await client.deleteAtomic({ ids: [`pinned-knowledge-${id}`] });
-      } catch {}
-    });
-  }
-
   return true;
 }
 
@@ -217,18 +174,6 @@ export function removeKnowledgeByPin(sourceSessionPath: string, contentPreview: 
   if (!entry) return false;
 
   deletePinnedKnowledgeByPinFromDb(sourceSessionPath, contentPreview);
-
-  // Sync to RMemory
-  const settings = getSettings();
-  if (settings.enableRmemory) {
-    Promise.resolve().then(async () => {
-      try {
-        const { getRMemoryClient } = await import("./rmemoryUtil.js");
-        const client = getRMemoryClient(2000);
-        await client.deleteAtomic({ ids: [`pinned-knowledge-${entry.id}`] });
-      } catch {}
-    });
-  }
 
   return true;
 }
@@ -248,24 +193,6 @@ export function updateKnowledgeTag(sourceSessionPath: string, contentPreview: st
   updatePinnedKnowledgeTagInDb(sourceSessionPath, contentPreview, tag);
   entry.tag = tag;
 
-  // Sync to RMemory
-  const settings = getSettings();
-  if (settings.enableRmemory) {
-    const entryCopy = { ...entry };
-    Promise.resolve().then(async () => {
-      try {
-        const { getRMemoryClient } = await import("./rmemoryUtil.js");
-        const client = getRMemoryClient(2000);
-        const scopeTag = tag ? `[tag:${tag}]` : "";
-        const projectTag = entryCopy.workingDirectory ? `[project:${path.basename(entryCopy.workingDirectory)}]` : "";
-        await client.updateAtomic({
-          id: `pinned-knowledge-${entryCopy.id}`,
-          content: `[pinned-knowledge] ${scopeTag} ${projectTag} ${entryCopy.content}`
-        });
-      } catch {}
-    });
-  }
-
   return true;
 }
 
@@ -279,18 +206,6 @@ export function removeSessionFromKnowledge(sourceSessionPath: string): number {
 
   const removed = deleteSessionFromPinnedKnowledgeDb(sourceSessionPath);
 
-  // Sync to RMemory
-  const settings = getSettings();
-  if (settings.enableRmemory && removed > 0) {
-    Promise.resolve().then(async () => {
-      try {
-        const { getRMemoryClient } = await import("./rmemoryUtil.js");
-        const client = getRMemoryClient(2000);
-        const ids = toRemove.map((e) => `pinned-knowledge-${e.id}`);
-        await client.deleteAtomic({ ids });
-      } catch {}
-    });
-  }
   return removed;
 }
 
@@ -381,39 +296,8 @@ export async function searchKnowledge(
 ): Promise<KnowledgeEntry[]> {
   const limit = options?.limit || 20;
 
-  const settings = getSettings();
-  if (settings.enableRmemory) {
-    try {
-      const { getRMemoryClient, getRMemoryProjectId } = await import("./rmemoryUtil.js");
-      const client = getRMemoryClient(3000);
-      const searchRes = await client.searchAtomic({ query, limit: limit * 2, projectId: getRMemoryProjectId(options?.workingDirectory || process.cwd()) });
-      const items = searchRes.items || [];
-      const matchedIds = items
-        .filter((item) => item.id.startsWith("pinned-knowledge-"))
-        .map((item) => item.id.replace("pinned-knowledge-", ""));
-
-      if (matchedIds.length > 0) {
-        const store = readStore();
-        const matchedEntries = matchedIds
-          .map((id) => store.entries.find((e) => e.id === id))
-          .filter(Boolean) as KnowledgeEntry[];
-
-        let filtered = matchedEntries;
-        if (options?.workingDirectory) {
-          const wd = options.workingDirectory.toLowerCase();
-          filtered = filtered.filter((e) => e.workingDirectory.toLowerCase() === wd);
-        }
-        if (options?.tag) {
-          const tag = options.tag.toLowerCase();
-          filtered = filtered.filter((e) => e.tag?.toLowerCase() === tag);
-        }
-        return filtered.slice(0, limit);
-      }
-    } catch (err) {
-      // ignore and fallback to local search
-    }
-  }
-
+  // Local BM25 search over MemoryRepo entries only (Phase D-3): the former
+  // RMemory-first shadow search is gone with the shadow writes.
   const store = readStore();
   let entries = store.entries;
 
@@ -483,26 +367,6 @@ export async function searchKnowledge(
   scored.sort((a, b) => b.score - a.score || b.entry.pinnedAt - a.entry.pinnedAt);
 
   return scored.slice(0, limit).map((s) => s.entry);
-}
-
-export async function syncAllPinnedToRMemory(): Promise<void> {
-  const settings = getSettings();
-  if (!settings.enableRmemory) return;
-  try {
-    const store = readStore();
-    const { getRMemoryClient } = await import("./rmemoryUtil.js");
-    const client = getRMemoryClient(5000);
-    for (const entry of store.entries) {
-      const scopeTag = entry.tag ? `[tag:${entry.tag}]` : "";
-      const projectTag = entry.workingDirectory ? `[project:${path.basename(entry.workingDirectory)}]` : "";
-      await client.updateAtomic({
-        id: `pinned-knowledge-${entry.id}`,
-        content: `[pinned-knowledge] ${scopeTag} ${projectTag} ${entry.content}`
-      });
-    }
-  } catch (err) {
-    console.error("Failed to sync pinned knowledge to RMemory:", err);
-  }
 }
 
 /**

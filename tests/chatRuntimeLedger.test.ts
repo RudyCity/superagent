@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/core/storage/historyDb.js", async () => {
+vi.mock("../src/core/storage/historyCore.js", async () => {
   const { Database } = await import("bun:sqlite");
   const database = new Database(":memory:");
   return { getHistoryDb: () => database };

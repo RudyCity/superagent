@@ -2,7 +2,7 @@ import path from "path";
 import { Tool } from "./types.js";
 import { releaseFile, lockFile, checkFileLock, getLockStats } from "../storage/sharedMemory.js";
 import { predictSemanticConflict } from "../storage/semanticConflictPredictor.js";
-import { getLockEventHistoryFromDb } from "../storage/historyDb.js";
+import { getLockEventHistoryFromDb } from "../storage/historyLockEvents.js";
 import { logE2E } from "../utils/unifiedLogger.js";
 
 export const unlockFileTool: Tool = {

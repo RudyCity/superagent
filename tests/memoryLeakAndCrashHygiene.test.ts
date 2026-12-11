@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getHistoryDb, closeHistoryDb } from "../src/core/storage/historyDb.js";
+import { getHistoryDb, closeHistoryDb } from "../src/core/storage/historyCore.js";
 import { ContextManager } from "../src/core/context/ContextManager.js";
 
 describe("Memory Leak Prevention and Crash Hygiene", () => {

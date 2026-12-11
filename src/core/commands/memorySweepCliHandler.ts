@@ -1,5 +1,5 @@
 import { runMemoryRetentionSweep } from "../memoryRetentionSweep.js";
-import { pruneExpiredSessions } from "../storage/historyDb.js";
+import { pruneExpiredSessions } from "../storage/historySessions.js";
 
 const USAGE =
   "Usage:\n" +

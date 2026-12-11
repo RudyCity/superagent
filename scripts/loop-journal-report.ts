@@ -1,4 +1,4 @@
-import { getHistoryDb } from "../src/core/storage/historyDb.js";
+import { getHistoryDb } from "../src/core/storage/historyCore.js";
 
 /**
  * Summarize TurnLoop TURN_END journal events from chat_event_journal.

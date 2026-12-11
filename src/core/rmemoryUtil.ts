@@ -10,6 +10,7 @@ import { createMemoryRecordMetadata, isMemoryRecordMetadata } from "./memoryReco
 import { fuseScopedMemoryHits } from "./memoryRetrieval.js";
 import { redactMemorySecrets } from "./memoryLifecycle.js";
 import { recordMemorySearchPerformance, recordMemoryIngestion } from "./memoryTelemetry.js";
+import { fileURLToPath } from "url";
 
 // Honor the same config root as every other subsystem, especially isolated test workers.
 const globalDataDir = path.join(getRootConfigDir(), "rmemory");
@@ -56,11 +57,17 @@ export function checkLocalModelDownloadStatus(modelRepoName: string, isMemoryLoa
     return "LOADED (In Memory)";
   }
 
-  // Handle Senopati System-1 ONNX model (pre-installed natively in repository)
+  // Handle Senopati System-1 ONNX model (pre-installed natively in repository).
+  // Resolve relative to cwd, the config root, and this module's package root
+  // (src/core or dist/core -> repo root) — never a machine-absolute path.
   if (modelRepoName.includes("Supra-Router") || modelRepoName.includes("Senopati") || modelRepoName.includes("classifier")) {
-    const localSenopati = path.resolve(process.cwd(), "models", "senopati", "senopati_superagent.onnx");
-    const absSenopati = "D:\\backup from pc asus\\Documents Development\\superagent\\models\\senopati\\senopati_superagent.onnx";
-    if (fs.existsSync(localSenopati) || fs.existsSync(absSenopati)) {
+    const moduleRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+    const candidates = [
+      path.resolve(process.cwd(), "models", "senopati", "senopati_superagent.onnx"),
+      path.join(getRootConfigDir(), "models", "senopati", "senopati_superagent.onnx"),
+      path.join(moduleRoot, "models", "senopati", "senopati_superagent.onnx"),
+    ];
+    if (candidates.some((p) => fs.existsSync(p))) {
       return "READY (Native Senopati ONNX)";
     }
   }
@@ -740,23 +747,16 @@ async function getRMemory(): Promise<any> {
   }
 }
 
+/**
+ * Local-index memory client. The former HTTP-gateway fields
+ * (endpoint/apiKey/serviceId/timeout) were stored but never read — the
+ * client always talked to the local r-memory index — so they were removed
+ * in the history/memory rewrite. Gateway config keys
+ * (rmemoryGatewayUrl/rmemoryGatewayApiKey/rmemoryServiceId) remain in
+ * stored settings for back-compat but are no longer consumed.
+ */
 export class MemoryClient {
-  private endpoint: string;
-  private apiKey: string;
-  private serviceId: string;
-  private timeout: number;
-
-  constructor(options: {
-    endpoint: string;
-    apiKey: string;
-    serviceId: string;
-    timeout: number;
-  }) {
-    this.endpoint = options.endpoint;
-    this.apiKey = options.apiKey;
-    this.serviceId = options.serviceId;
-    this.timeout = options.timeout;
-  }
+  constructor() {}
 
   async addConversation(options: {
     session_id: string;
@@ -1694,22 +1694,12 @@ ${JSON.stringify(record.metadata || {})}`).digest("hex");
   }
 }
 
-export function getRMemoryClient(timeoutMs = 3000): MemoryClient {
-  const settings = getSettings();
-  const endpoint = settings.rmemoryGatewayUrl || "http://127.0.0.1:8420";
-  const apiKey = settings.rmemoryGatewayApiKey || "";
-  const serviceId = settings.rmemoryServiceId || "default";
-
-  // MemoryClient reads/writes the local index, not the HTTP gateway.
-  // A missing gateway token must never prevent local memory operations.
-  return new MemoryClient({
-    endpoint,
-    apiKey,
-    serviceId,
-    timeout: timeoutMs,
-  });
-
-
+export function getRMemoryClient(_timeoutMs = 3000): MemoryClient {
+  // MemoryClient reads/writes the local index, not an HTTP gateway.
+  // `_timeoutMs` is retained for call-site compatibility; the local client
+  // has no network timeout.
+  void _timeoutMs;
+  return new MemoryClient();
 }
 
 /** Canonical versioned identity shared by memory writes, search, and automatic recall. */

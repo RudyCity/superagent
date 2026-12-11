@@ -1,4 +1,4 @@
-import { recordCompactionToDb, getCompactionHistoryFromDb, clearCompactionHistoryInDb } from "../storage/historyDb.js";
+import { recordCompactionToDb, getCompactionHistoryFromDb, clearCompactionHistoryInDb } from "../storage/historySessions.js";
 
 export interface CompactionEvent {
   id: string;

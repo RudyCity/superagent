@@ -31,7 +31,7 @@ import {
   SESSION_BOUND_ELSEWHERE,
   decideSessionBinding, decideSessionRelease, sameChatWorkspace as sameChatWorkspaceShared,
 } from "./core/runtime/sessionBinding.js";
-import { getSessionWorkingDirectoryFromDb } from "./core/storage/historyDb.js";
+import { getSessionWorkingDirectoryFromDb } from "./core/storage/historySessions.js";
 import path from "path";
 import fs from "fs";
 import { URL } from "url";
@@ -92,6 +92,8 @@ import { listTlineApprovals } from "./core/channels/tlineApprovalRegistry.js";
 import { buildTlineCapabilityManifest } from "./core/channels/tlineCapabilities.js";
 import { describeConversationCapabilities } from "./core/surfaces/index.js";
 import { getNormalizedProjectPath } from "./core/tools/helpers.js";
+import { isSharedMemoryEntryVisible } from "./core/storage/sharedMemoryVisibility.js";
+import { listSharedEntries, saveSharedEntry } from "./core/storage/memoryRepo.js";
 import { serverRuntimeLog } from "./core/utils/runtimeLog.js";
 
 /** Persist an atomic memory under a canonical project/global scope. Never trust a client-supplied project ID. */
@@ -117,10 +119,10 @@ async function saveScopedAtomicMemory(
   });
 }
 
-function isSharedMemoryVisible(entry: any, scope: "all" | "project" | "global", activeProjectPath: string): boolean {
-  if (entry?.scope === "global") return scope !== "project";
-  if (scope === "global" || entry?.scope !== "project" || typeof entry.projectPath !== "string" || !entry.projectPath) return false;
-  try { return getNormalizedProjectPath(entry.projectPath) === activeProjectPath; } catch { return false; }
+function isSharedMemoryVisible(entry: any, scope: "all" | "project" | "global" | "team", activeProjectPath: string): boolean {
+  // Single visibility rule shared with the read tool and prompt injector
+  // (see core/storage/sharedMemoryVisibility.ts).
+  return isSharedMemoryEntryVisible(entry, scope, activeProjectPath);
 }
 
 function isAtomicMemoryVisible(item: any, scope: "all" | "project" | "global", projectId: string): boolean {
@@ -134,25 +136,13 @@ function isAtomicMemoryVisible(item: any, scope: "all" | "project" | "global", p
 function upsertSharedMemoryEntry(options: { key: string; value: string; source: string; scope?: string; workspace: string }): void {
   const scope = options.scope === "global" ? "global" : "project";
   const projectPath = getNormalizedProjectPath(options.workspace);
-  const sharedMemPath = path.join(getRootConfigDir(), "shared-memory.json");
-  fs.mkdirSync(path.dirname(sharedMemPath), { recursive: true });
-  let memories: any[] = [];
-  if (fs.existsSync(sharedMemPath)) {
-    try { memories = JSON.parse(fs.readFileSync(sharedMemPath, "utf-8")); } catch {}
-    if (!Array.isArray(memories)) memories = [];
-  }
-  const entry = { key: options.key, value: options.value, source: options.source, timestamp: Date.now(), scope, ...(scope === "project" ? { projectPath } : {}) };
-  const index = memories.findIndex((candidate: any) => {
-    if (String(candidate.key || "").toLowerCase() !== options.key.toLowerCase() || (candidate.scope || "project") !== scope) return false;
-    if (scope === "global") return true;
-    if (typeof candidate.projectPath !== "string" || !candidate.projectPath) return false;
-    try { return getNormalizedProjectPath(candidate.projectPath) === projectPath; } catch { return false; }
+  // MemoryRepo (Phase D-3) is the single shared-memory store; its
+  // deterministic record id implements the same same-key/scope/binding
+  // upsert semantics the JSON file version had.
+  saveSharedEntry({
+    key: options.key, value: options.value, source: options.source, timestamp: Date.now(), scope,
+    ...(scope === "project" ? { projectPath } : {}),
   });
-  if (index >= 0) memories[index] = { ...memories[index], ...entry };
-  else memories.push(entry);
-  const tempPath = sharedMemPath + ".tmp";
-  fs.writeFileSync(tempPath, JSON.stringify(memories, null, 2), "utf-8");
-  fs.renameSync(tempPath, sharedMemPath);
 }
 
 function sameChatWorkspace(a: string, b: string): boolean {
@@ -4314,12 +4304,12 @@ export async function handleServerRoute(
     }
 
     try {
-      const { searchMessagesInDb } = await import("./core/storage/historyDb.js");
-      const rawResults = searchMessagesInDb(query.trim(), limit * 3);
+      const { historySearchService } = await import("./core/historySearchService.js");
+      const rawResults = historySearchService.searchFts(query.trim(), limit * 3);
 
       let filteredResults = rawResults;
       if (workspacePath) {
-        const { loadSessionFromDb } = await import("./core/storage/historyDb.js");
+        const { loadSessionFromDb } = await import("./core/storage/historySessions.js");;
         const { normalizeAndCheckSubpath } = await import("./core/config/history.js");
         filteredResults = rawResults.filter((r) => {
           const loaded = loadSessionFromDb(r.sessionId);
@@ -4478,7 +4468,7 @@ export async function handleServerRoute(
     }
     try {
       const { getWorkspaceId } = await import("./core/config/paths.js");
-      const { getInputHistoryFromDb } = await import("./core/storage/historyDb.js");
+      const { getInputHistoryFromDb } = await import("./core/storage/historyWorkspaces.js");;
       const wsId = getWorkspaceId(workspacePath);
       const history = getInputHistoryFromDb(wsId, 200);
       sendJSON(res, 200, { success: true, history });
@@ -4504,7 +4494,7 @@ export async function handleServerRoute(
         return true;
       }
       const { getWorkspaceId } = await import("./core/config/paths.js");
-      const { saveInputHistoryToDb } = await import("./core/storage/historyDb.js");
+      const { saveInputHistoryToDb } = await import("./core/storage/historyWorkspaces.js");;
       const wsId = getWorkspaceId(workspacePath);
       saveInputHistoryToDb(wsId, command.trim());
       sendJSON(res, 200, { success: true });
@@ -5751,20 +5741,14 @@ export async function handleServerRoute(
       }
       let sharedMemory: any[] = [];
       try {
-        const sharedMemPath = path.join(getRootConfigDir(), "shared-memory.json");
-        if (fs.existsSync(sharedMemPath)) {
-          const raw = fs.readFileSync(sharedMemPath, "utf-8");
-          const allShared = JSON.parse(raw);
-          if (Array.isArray(allShared)) {
-            sharedMemory = allShared.filter((e: any) => isSharedMemoryVisible(e, scope, activeProjectPath));
-            if (query) {
-              const q = query.toLowerCase();
-              sharedMemory = sharedMemory.filter((e: any) =>
-                (e.key && e.key.toLowerCase().includes(q)) ||
-                (e.value && e.value.toLowerCase().includes(q))
-              );
-            }
-          }
+        const allShared = listSharedEntries();
+        sharedMemory = allShared.filter((e: any) => isSharedMemoryVisible(e, scope, activeProjectPath));
+        if (query) {
+          const q = query.toLowerCase();
+          sharedMemory = sharedMemory.filter((e: any) =>
+            (e.key && e.key.toLowerCase().includes(q)) ||
+            (e.value && e.value.toLowerCase().includes(q))
+          );
         }
       } catch {}
       sendJSON(res, 200, { memory, sharedMemory, memoryRecall });
@@ -5833,20 +5817,14 @@ export async function handleServerRoute(
       }
       let sharedMemory: any[] = [];
       try {
-        const sharedMemPath = path.join(getRootConfigDir(), "shared-memory.json");
-        if (fs.existsSync(sharedMemPath)) {
-          const raw = fs.readFileSync(sharedMemPath, "utf-8");
-          const allShared = JSON.parse(raw);
-          if (Array.isArray(allShared)) {
-            sharedMemory = allShared.filter((e: any) => isSharedMemoryVisible(e, scope, getNormalizedProjectPath(memoryWorkspace)));
-            if (query) {
-              const q = query.toLowerCase();
-              sharedMemory = sharedMemory.filter((e: any) =>
-                (e.key && e.key.toLowerCase().includes(q)) ||
-                (e.value && e.value.toLowerCase().includes(q))
-              );
-            }
-          }
+        const allShared = listSharedEntries();
+        sharedMemory = allShared.filter((e: any) => isSharedMemoryVisible(e, scope, getNormalizedProjectPath(memoryWorkspace)));
+        if (query) {
+          const q = query.toLowerCase();
+          sharedMemory = sharedMemory.filter((e: any) =>
+            (e.key && e.key.toLowerCase().includes(q)) ||
+            (e.value && e.value.toLowerCase().includes(q))
+          );
         }
       } catch {}
       sendJSON(res, 200, { memory, sharedMemory, memoryRecall });
@@ -7188,7 +7166,7 @@ export async function handleServerRoute(
     const limitParam = parsedUrl.searchParams.get("limit");
     const limit = limitParam ? parseInt(limitParam, 10) : 50;
     try {
-      const { getCompactionHistoryFromDb } = await import("./core/storage/historyDb.js");
+      const { getCompactionHistoryFromDb } = await import("./core/storage/historySessions.js");;
       const history = getCompactionHistoryFromDb(limit);
       sendJSON(res, 200, { success: true, history });
     } catch (err: any) {
@@ -7199,7 +7177,7 @@ export async function handleServerRoute(
 
   if (pathname === "/api/history/compaction/clear" && req.method === "POST") {
     try {
-      const { clearCompactionHistoryInDb } = await import("./core/storage/historyDb.js");
+      const { clearCompactionHistoryInDb } = await import("./core/storage/historySessions.js");;
       clearCompactionHistoryInDb();
       sendJSON(res, 200, { success: true });
     } catch (err: any) {

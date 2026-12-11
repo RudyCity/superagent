@@ -17,7 +17,7 @@
 import fs from "fs";
 import path from "path";
 import { getGlobalConfigDir } from "../config/paths.js";
-import { createSqliteDb } from "../storage/historyDb.js";
+import { createSqliteDb } from "../storage/historyCore.js";
 import { findScopeConflict } from "./teamScopeLock.js";
 import {
   DEFAULT_LEASE_MS,

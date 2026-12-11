@@ -1,6 +1,6 @@
 import path from "path";
 import { getWorkspaceId } from "./paths.js";
-import { saveWorkspaceToDb, getWorkspacesFromDb, getWorkspaceFromDb, deleteWorkspaceFromDb } from "../storage/historyDb.js";
+import { saveWorkspaceToDb, getWorkspacesFromDb, getWorkspaceFromDb, deleteWorkspaceFromDb } from "../storage/historyWorkspaces.js";
 
 export function getTrustedDirectories(customDb?: any): string[] {
   const workspaces = getWorkspacesFromDb(customDb);

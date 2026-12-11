@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { getHistoryDb } from "../storage/historyDb.js";
+import { getHistoryDb } from "../storage/historyCore.js";
 import { getRootConfigDir, getSelfDevLessonsPath } from "../config/paths.js";
 import { ReviewService } from "./reviewService.js";
 import { getSelfDevRuntimeMetrics, type SelfDevRuntimeMetrics } from "./selfdevAgent.js";

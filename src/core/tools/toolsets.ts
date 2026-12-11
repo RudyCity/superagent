@@ -534,6 +534,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     rmemorySearchTool,
     rmemoryConversationSearchTool,
     rmemoryReadCosTool,
+    saveSharedMemoryTool,
     readSharedMemoryTool,
     sendMessageTool,
     ...teamWorkerTools,
@@ -585,6 +586,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     rmemorySearchTool,
     rmemoryConversationSearchTool,
     rmemoryReadCosTool,
+    saveSharedMemoryTool,
     readSharedMemoryTool,
     getLockStatsTool,
     sendMessageTool,
@@ -616,6 +618,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     rmemorySearchTool,
     rmemoryConversationSearchTool,
     rmemoryReadCosTool,
+    saveSharedMemoryTool,
     readSharedMemoryTool,
     ...teamWorkerTools,
   ],
@@ -663,6 +666,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     rmemorySearchTool,
     rmemoryConversationSearchTool,
     rmemoryReadCosTool,
+    saveSharedMemoryTool,
     readSharedMemoryTool,
     ...teamWorkerTools,
   ],
@@ -687,6 +691,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     rmemorySearchTool,
     rmemoryConversationSearchTool,
     rmemoryReadCosTool,
+    saveSharedMemoryTool,
     readSharedMemoryTool,
     sendMessageTool,
     ...teamWorkerTools,
@@ -708,6 +713,7 @@ export const subagentToolsets: Record<string, Tool[]> = {
     rmemorySearchTool,
     rmemoryConversationSearchTool,
     rmemoryReadCosTool,
+    saveSharedMemoryTool,
     readSharedMemoryTool,
     sendMessageTool,
     ...teamWorkerTools,
@@ -789,11 +795,18 @@ subagentToolsets.general = [...subagentToolsets.coder];
  *  - Shared-runtime lifecycle (`manage_core`, `manage_mcp`) can restart the
  *    Core/MCP owner the whole session depends on. The primary agent keeps these
  *    and can act on a worker's report.
- *  - Long-term/shared memory writes and memory review (`rmemory_save`,
- *    `rmemory_conversation_add`, `save_shared_memory`, `rmemory_revise`,
- *    `rmemory_review`, `rmemory_retention_review`, `rmemory_task_summary`).
- *    Audit M4/M5: only the primary agent tier may write or curate memory, so
- *    these stay out of every subagent toolset — `full` included.
+ *  - Long-term memory writes and memory review (`rmemory_save`,
+ *    `rmemory_conversation_add`, `rmemory_revise`, `rmemory_review`,
+ *    `rmemory_retention_review`, `rmemory_task_summary`). Audit M4/M5: only
+ *    the primary agent tier may write or curate long-term (r-memory) memory,
+ *    so these stay out of every subagent toolset — `full` included.
+ *
+ * Deliberately NOT excluded: `save_shared_memory`. Curated subagent toolsets
+ * grant it, but its runtime guard binds subagent writes to team-scoped
+ * entries inside the worker's active team (project/global writes refused),
+ * keeping the M4/M5 poisoning bound while letting workers share findings
+ * with their team. Excluding it here would break the superset invariant
+ * below, exactly like `kill_process`:
  *
  * Deliberately NOT excluded: `kill_process` / `free_port`. The curated `coder`
  * and `software-tester` toolsets already grant them (pinned by
@@ -812,7 +825,6 @@ const SUBAGENT_FORBIDDEN_TOOL_NAMES: ReadonlySet<string> = new Set([
   "manage_mcp",
   "rmemory_save",
   "rmemory_conversation_add",
-  "save_shared_memory",
   "rmemory_revise",
   "rmemory_review",
   "rmemory_retention_review",

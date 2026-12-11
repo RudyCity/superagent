@@ -495,7 +495,7 @@ export const searchHistoryTool: Tool = {
       const { agentLocalStorage } = await import("../agent.js");
       const currentAgent = agentLocalStorage.getStore();
       const isMulti = false;
-      const { searchHistory } = await import("../historySearch.js");
+      const { historySearchService } = await import("../historySearchService.js");
       
       const debugLogs: string[] = [];
       const onDebug = (msg: string) => {
@@ -510,7 +510,7 @@ export const searchHistoryTool: Tool = {
           });
         }
       };
-      const result = await searchHistory(query, isMulti, crossSession, onDebug, cwd);
+      const result = await historySearchService.searchHybrid(query, { isMulti, crossSession, onDebug, workspaceDir: cwd });
       if (debug && debugLogs.length > 0) {
         return `[DEBUG LOGS]\n${debugLogs.join("\n")}\n\n${result}`;
       }
