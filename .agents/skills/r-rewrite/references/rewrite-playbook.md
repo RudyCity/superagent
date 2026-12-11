@@ -130,6 +130,29 @@ the mean, never the best. One green race proves the machine was lucky;
 five prove the design is structural. Report per-run counts in the Phase 5
 evidence, with the before-state failure mode reproduced at least once.
 
+**Runtime-matrix rule** (adopted in iteration 17 at user direction — verify
+under every runtime the target project actually uses, not only the
+executor's favourite): enumerate the matrix up front (e.g. for a
+SuperAgent-shaped target: Bun install/test as primary, Node via npm,
+pnpm if the project uses it, and — when the rewrite touches native/tray
+surface — the Tauri checks `bun run tray:check` / `bun run tray:test`).
+Run the same acceptance harness under each applicable cell and report
+per-cell results; installers genuinely resolve differently (hoisting,
+strictness, symlink vs copy — npm vs Bun vs pnpm), so a green cell under
+one manager is not evidence for another. Layers that are genuinely
+not applicable to the target (e.g. Tauri/Rust checks for a pure-JS
+fixture) must be **named as N/A with the reason** in the proof table —
+silently skipping a layer and explicitly excluding it are different
+claims, and only the second is honest evidence. **Each matrix cell starts
+from a clean install state** (remove `node_modules` and all lockfiles
+before that manager's install): a cell inheriting another manager's
+installed tree is contaminated evidence — iteration 17's grader initially
+recorded a false pnpm pass exactly this way (npm's hoisted tree still in
+place), corrected only by a clean rerun. Declare per-manager setup
+requirements the fixture may be missing (e.g. pnpm needs
+`pnpm-workspace.yaml`; npm ignores `workspace:` protocol) instead of
+letting one manager's defaults silently define the matrix.
+
 ## 7. Dead-Reference Sweep Commands (Phase 6)
 
 ```powershell

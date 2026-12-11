@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 2.7.0
+version: 2.8.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -266,6 +266,7 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [evals/fixture-skew/](evals/fixture-skew/) · [evals/iteration-14-results.md](evals/iteration-14-results.md) | Partition + clock-skew + dropped-heal reproduction | Skew-invariance fixture (winner identical at ±60s; grader-verified both conditions) + iteration-14 grading |
 | [evals/fixture-graph/](evals/fixture-graph/) · [evals/iteration-15-results.md](evals/iteration-15-results.md) | Dependency-graph reproduction | 3-package monorepo fixture (duplicated money/config semantics + entry-order TDZ cycle) + iteration-15 grading (both converged; 8/8 vs 7/8 markers) |
 | [evals/fixture-workspace/](evals/fixture-workspace/) · [evals/iteration-16-results.md](evals/iteration-16-results.md) | Real npm-workspace reproduction | npm workspaces fixture (build scripts + per-package tests, workspace cycle) + iteration-16 grading (both converged incl. artifacts 8/8 vs 8/8) |
+| [evals/fixture-registry/](evals/fixture-registry/) · [evals/iteration-17-results.md](evals/iteration-17-results.md) | External-registry version-conflict reproduction | Vendored money-lib v1/v2 tarball fixture + iteration-17 grading (runtime matrix npm/Bun/pnpm; clean-cell rule) |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
 reference only when its phase arrives. Do not load both references up front
@@ -368,12 +369,17 @@ identical across skew signs on both conditions (logical-merge designs;
 fixture (3 packages, duplicated money/config semantics, entry-order TDZ
 cycle): both conditions converged to one shared kernel with DAG imports
 and identical cross-package output (8/8 vs 7/8 markers;
-`evals/iteration-15-results.md`). Remaining limits: external-registry dependency graphs (fixtures so far are
-dependency-free or workspace-local), true multi-machine partitions,
-multi-day wall-clock duration. Iteration 16 closed the workspace/build
+`evals/iteration-15-results.md`). Iteration 16 closed the workspace/build
 limit with a real npm-workspaces fixture (per-package build scripts +
 `node:test` suites, TDZ cycle crash): both conditions converged to one
 canonical kernel, build/test green on clean reinstall — measured delta ≈ 0,
-artifact scan 8/8 vs 8/8 (`evals/iteration-16-results.md`). Re-run
+artifact scan 8/8 vs 8/8 (`evals/iteration-16-results.md`). Iteration 17 tested
+external-registry-style version conflicts (vendored money-lib v1/v2 tarballs,
+silent breaking semantics) under a runtime matrix — npm + Bun green on both
+conditions, pnpm clean-install fails both equally (no `pnpm-workspace.yaml`),
+Tauri N/A named for a pure-JS fixture (`evals/iteration-17-results.md`;
+runtime-matrix + clean-cell rules in playbook §6). Remaining limits:
+external public-registry graphs (fixtures are vendored/offline), true
+multi-machine partitions, multi-day wall-clock duration. Re-run
 `evals/evals.json` assertions after any change to §2/§4/§5 before claiming
 this section holds.

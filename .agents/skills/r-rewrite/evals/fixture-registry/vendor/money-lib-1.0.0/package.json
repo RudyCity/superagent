@@ -1,0 +1,9 @@
+{
+  "name": "money-lib",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "index.js",
+  "files": [
+    "index.js"
+  ]
+}
