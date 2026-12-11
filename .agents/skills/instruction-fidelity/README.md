@@ -136,7 +136,7 @@ Run the repo validator before committing docs or eval changes:
 python scripts/validate.py
 ```
 
-It checks eval JSON validity, local markdown links, bidirectional coverage-map ↔ eval ID consistency, and frontmatter version consistency. It exits non-zero on hard inconsistencies; Partial/Gap coverage rows are reported as warnings.
+It checks eval JSON validity, local markdown links, bidirectional coverage-map ↔ eval ID consistency, and frontmatter version consistency. It exits non-zero on hard inconsistencies; Partial/Gap coverage rows are reported as warnings. Pass `--embedded <path-to-embedded-copy>` to also byte-compare payload hashes (SKILL.md, README.md, LICENSE, evals, scripts, references) against an embedded copy and fail on any drift.
 
 ---
 

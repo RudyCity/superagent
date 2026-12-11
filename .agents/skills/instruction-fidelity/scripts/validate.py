@@ -12,12 +12,16 @@ Hard failures (exit 1):
   bidirectional eval-ID consistency (every eval mapped, no unknown IDs),
   heading range matches the max eval ID, no empty Eval(s) cell marked Full
 - README version tokens (vX.Y.Z), if any, match the frontmatter version
+- With --embedded <path>: payload file hashes match the embedded copy
+  byte-for-byte (missing files, extra/missing references, or drift fail)
 
 Warnings (exit stays 0): coverage rows classified Partial or Gap.
 """
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
 import re
 import sys
@@ -180,6 +184,51 @@ if stale:
     fail(f"README version tokens {stale} != frontmatter version {version}")
 else:
     ok(f"README version tokens consistent with frontmatter ({version}; tokens={tokens})")
+
+# --- Embedded copy drift (--embedded) --------------------------------------
+parser = argparse.ArgumentParser(description="Validate instruction-fidelity repo artifacts.")
+parser.add_argument("--embedded", metavar="PATH",
+                    help="embedded copy root; byte-compare payload hashes against this repo")
+args = parser.parse_args()
+if args.embedded:
+    emb = Path(args.embedded)
+    if not emb.is_dir():
+        fail(f"--embedded path not a directory: {emb}")
+    else:
+        def sha256(p: Path) -> str:
+            h = hashlib.sha256()
+            with p.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(65536), b""):
+                    h.update(chunk)
+            return h.hexdigest()
+
+        rel_files = ["SKILL.md", "README.md", "LICENSE", "evals/evals.json", "scripts/validate.py"]
+        rel_files += [f"references/{p.name}" for p in sorted((ROOT / "references").glob("*.md"))]
+        src_ref_names = sorted(p.name for p in (ROOT / "references").glob("*.md"))
+        emb_ref_names = sorted(p.name for p in (emb / "references").glob("*.md")) if (emb / "references").is_dir() else []
+        if emb_ref_names != src_ref_names:
+            fail(f"embedded references set differs: embedded={emb_ref_names} standalone={src_ref_names}")
+        same = 0
+        missing: list[str] = []
+        drift: list[str] = []
+        for rel in rel_files:
+            sp, dp = ROOT / rel, emb / rel
+            if not sp.exists():
+                fail(f"standalone payload file missing: {rel}")
+            elif not dp.exists():
+                missing.append(rel)
+            elif sha256(sp) == sha256(dp):
+                same += 1
+            else:
+                drift.append(rel)
+        for rel in missing:
+            fail(f"embedded missing payload file: {rel}")
+        for rel in drift:
+            fail(f"embedded drift (hash mismatch): {rel}")
+        if not missing and not drift and emb_ref_names == src_ref_names:
+            ok(f"embedded payload identical ({same}/{len(rel_files)} files sha256 match: {emb})")
+        else:
+            print(f"embedded identical {same}/{len(rel_files)} files; drifting={drift + missing}")
 
 print(f"SUMMARY failures={len(failures)} warnings={len(warnings)}")
 sys.exit(1 if failures else 0)
