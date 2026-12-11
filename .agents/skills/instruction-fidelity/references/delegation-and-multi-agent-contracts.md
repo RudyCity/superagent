@@ -87,7 +87,7 @@ Whenever invoking a child agent, background worker, or external CLI tool, the de
 > - Verification Command: `bun test tests/core/context/TokenTracker.test.ts` (all tests must pass with exit code 0).
 >
 > ### Required Receipt
-> Return status, changed files, git diff summary, and the raw test output before requesting merge."*
+> Return status, changed files, git diff summary, the raw test output, a concise summary of key changes, and (visual/UI work only) verified screenshot paths or an explicit omission reason before requesting merge."*
 
 ---
 
