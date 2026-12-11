@@ -330,7 +330,7 @@ if emb_arg:
         if not missing and not drift and emb_ref_names == src_ref_names:
             ok(f"embedded payload identical ({same}/{len(rel_files)} files sha256 match: {emb})")
         else:
-            print(f"embedded identical {same}/{len(rel_files)} files; drifting={drift + missing}")
+            print(f"embedded identical {same}/{len(rel_files)} files; drifting={drift + missing}; references_match={emb_ref_names == src_ref_names}")
 
 print(f"SUMMARY failures={len(failures)} warnings={len(warnings)}")
 sys.exit(1 if failures else 0)

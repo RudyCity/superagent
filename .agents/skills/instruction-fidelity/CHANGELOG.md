@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.91] - 2026-12-11
+
+### Fixed
+
+- Validator embedded diagnostic line now reports the references-set match alongside the identical-file count.
+
 ## [2.5.90] - 2026-12-11
 
 ### Fixed
