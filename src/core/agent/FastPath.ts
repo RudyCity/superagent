@@ -3,7 +3,7 @@ import { contentToString } from "../conversation.js";
 import { HistoryCompactor } from "./HistoryCompactor.js";
 import { readCachedPromptTokens, resolveCachedPromptTokens } from "./promptCacheUsage.js";
 import { buildTimeContextForStep, countUserTurns, isTimeContextEnabled } from "../context/timeContext.js";
-import { getSettings } from "../config.js";
+import { getSettings } from "../config/jsonConfig.js";
 import type { Agent } from "../agent.js";
 import { GENERAL_ASSISTANT_IDENTITY, resolveAssistantIdentity } from "../assistantIdentity.js";
 
@@ -430,7 +430,7 @@ CLASSIFICATION: Conversational message. Respond naturally and concisely. No tool
         const { isContextLengthExceeded, parseContextLimitTokens, getAgentActiveModelName } = await import("./AgentUtils.js");
         if (isContextLengthExceeded(err)) {
           try {
-            const { getContextWindowLimit, updateCachedModelLimit } = await import("../config.js");
+            const { getContextWindowLimit, updateCachedModelLimit } = await import("../config/contextWindowLimit.js");
             const rawMsg = err instanceof Error ? err.message : String(err);
             const parsed = parseContextLimitTokens(rawMsg);
             const activeModelName = getAgentActiveModelName(agent);

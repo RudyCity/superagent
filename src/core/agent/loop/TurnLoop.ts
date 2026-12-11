@@ -1,4 +1,4 @@
-﻿import { getSettings } from "../../config.js";
+﻿import { getSettings } from "../../config/jsonConfig.js";
 import { contentToString } from "../../conversation.js";
 import type { CoreMessage } from "ai";
 import { ContextBuilder } from "../ContextBuilder.js";

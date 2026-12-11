@@ -1,7 +1,11 @@
 import fs from "fs";
 import path from "path";
 import { type CoreMessage } from "ai";
-import { getSettings, getContextWindowLimit, getModelConnectionDetailsForTier, loadAgentSkills, getConfig } from "../config.js";
+import { getSettings } from "../config/jsonConfig.js";
+import { getContextWindowLimit } from "../config/contextWindowLimit.js";
+import { getModelConnectionDetailsForTier } from "../config/models.js";
+import { loadAgentSkills } from "../config/skills.js";
+import { getConfig } from "../config/base.js";
 import { getCurrentSkillQuery, getModeGuidance, getToolDiscoveryGuidance, getExecutionGuidance } from "./SystemPromptPolicy.js";
 // NOTE: `backgroundTasks` and `isTaskInWorkspace` are imported
 // DYNAMICALLY inside `buildContext` to break the circular dependency cycle:

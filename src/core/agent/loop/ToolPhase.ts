@@ -1,4 +1,4 @@
-import { getSettings } from "../../config.js";
+import { getSettings } from "../../config/jsonConfig.js";
 import type { ToolCall } from "../../conversation.js";
 import type { Agent } from "../../agent.js";
 import { ToolExecutor } from "../ToolExecutor.js";

@@ -7,7 +7,8 @@ import { captureGitSnapshot, getGitDiffSummary, type GitSnapshot } from "./agent
 import fs from "fs";
 import crypto from "crypto";
 import { getConfig } from "./config/base.js";
-import { getContextWindowLimit, getModelInstanceForTier } from "./config/models.js";
+import { getContextWindowLimit } from "./config/contextWindowLimit.js";
+import { getModelInstanceForTier } from "./config/models.js";
 import { getGlobalConfigDir, ensureGlobalConfigDir } from "./config/paths.js";
 import { getSettings } from "./config/jsonConfig.js";
 import { getTierModel } from "./config/providers.js";

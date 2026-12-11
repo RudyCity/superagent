@@ -3,7 +3,7 @@ import crypto from "crypto";
 import path from "path";
 import os from "os";
 import { execa } from "execa";
-import { getGlobalConfigDir } from "../config.js";
+import { getGlobalConfigDir } from "../config/paths.js";
 
 // Disk cache directory: ~/.superagent-r/cache/ocr/
 function getOcrCacheDir(): string {

@@ -1,6 +1,7 @@
 import path from "path";
 import fs from "fs";
-import { getPackageRootDir, getSettings } from "../config.js";
+import { getPackageRootDir } from "../config/paths.js";
+import { getSettings } from "../config/jsonConfig.js";
 import { inferAssistantDomain, isEngineeringIntent } from "../assistantRouting.js";
 import { discoverProjectDocs, type ProjectDoc } from "../projectDocs.js";
 

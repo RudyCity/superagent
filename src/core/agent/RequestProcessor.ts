@@ -1,4 +1,4 @@
-import { getSettings } from "../config.js";
+import { getSettings } from "../config/jsonConfig.js";
 import { captureGitSnapshot } from "./GitUtils.js";
 import { contentToString } from "../conversation.js";
 import { isTransientContinuationNudge } from "./loop/EndClassifier.js";

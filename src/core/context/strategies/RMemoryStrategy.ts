@@ -6,7 +6,7 @@ import {
   CompactionCost,
 } from "../CompactionStrategy.js";
 import { Message, contentToString } from "../../conversation.js";
-import { getSettings } from "../../config.js";
+import { getSettings } from "../../config/jsonConfig.js";
 import { SummarizationStrategy } from "./SummarizationStrategy.js";
 import { getRMemoryClient, getRMemoryProjectId, getRMemorySessionKey, isRmemoryActiveSync } from "../../rmemoryUtil.js";
 import { redactMemorySecrets } from "../../memoryLifecycle.js";

@@ -1,5 +1,5 @@
 import { Message, MessageContent, contentToString } from "../conversation.js";
-import { getSettings } from "../config.js";
+import { getSettings } from "../config/jsonConfig.js";
 
 export interface TokenBreakdown {
   systemPrompt: number;

@@ -1,5 +1,7 @@
 import { generateText } from "ai";
-import { getContextWindowLimit, getSettings, getConfig, updateCachedModelLimit } from "../config.js";
+import { getContextWindowLimit, updateCachedModelLimit } from "../config/contextWindowLimit.js";
+import { getSettings } from "../config/jsonConfig.js";
+import { getConfig } from "../config/base.js";
 import { rateLimiter, concurrencyLimiter } from "../rateLimiter.js";
 import { contentToString, type Message } from "../conversation.js";
 import { createHash } from "node:crypto";

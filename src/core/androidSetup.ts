@@ -3,7 +3,7 @@ import path from "path";
 import os from "os";
 import { execa } from "execa";
 import { fileURLToPath } from "url";
-import { getGlobalConfigDir } from "./config.js";
+import { getGlobalConfigDir } from "./config/paths.js";
 import { getSystemCheckCache, updateSystemCheckCache } from "./config/systemCache.js";
 
 // Helper function to fetch resources with retry logic

@@ -2,7 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import os from "os";
 import { execa } from "execa";
-import { getGlobalConfigDir } from "../config.js";
+import { getGlobalConfigDir } from "../config/paths.js";
 import { getSystemCheckCache, updateSystemCheckCache } from "../config/systemCache.js";
 import { DownloadProgressCallback, logSetupDebug } from "../androidSetup.js";
 
