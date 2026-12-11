@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 1.4.0
+version: 1.5.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -44,6 +44,8 @@ Default outcome of a rewrite is **less code, fewer concepts, fewer moving parts*
 
 ### Law 5 — One Implementation, No Permanent Parallel Worlds
 Old and new code may coexist only during a bounded migration with a named cutover point. Permanent dual paths (`legacy/` + `v2/`, feature-flagged forever, shim layers nobody removes) are failed rewrites. The migration ends with deletion of the old path — scheduled in the same task, not "later".
+
+**Adapter-forever is the polite form of this failure** (measured in iteration 4): keeping the old files alive as thin adapters over the new core *feels* finished — tests pass, behavior is correct — but the old API surface, names, and concepts survive indefinitely, and every future reader must learn two layers. Migration is complete only when the adapters are deleted and the old surface is gone (or explicitly folded into the new contract as parameters of the single implementation). If an adapter must remain for external callers, it carries an expiry date in the Kill List, not just good intentions.
 
 ### Law 6 — Contract Is Sacred, Internals Are Free
 The external contract — public API signatures, CLI flags, file formats, wire protocols, observable behavior — is preserved unless the user explicitly authorizes changing it. Everything inside the boundary is fair game: internal structure, module layout, algorithms, even the language-level idiom. Lock the contract with characterization tests *before* replacing internals (Law 6 is enforced by Phase 2 in §3).
@@ -250,7 +252,7 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [scripts/baseline.ps1](scripts/baseline.ps1) | Phase 1 and Phase 5 (re-run) | Deterministic baseline capture: file count, LOC, test-file count, largest files, duplicate-basename signal (parallel-implementation smell) — Markdown out, ready to paste into the proof table |
 | [references/worked-example.md](references/worked-example.md) | First use, or when the workflow feels abstract | Complete miniature run: three date formatters → one, with gate verdict, baseline, Kill List, targets, and proof table filled in |
 | [evals/evals.json](evals/evals.json) | Skill maintenance / regression-checking the skill itself | 4 trigger prompts with gradeable assertions (parallel-impl rewrite, unjustified-rewrite rejection, small-bugfix-stays-surgical, de-biased neutral control); run with-skill vs baseline and compare |
-| [evals/iteration-1-results.md](evals/iteration-1-results.md) · [evals/iteration-2-results.md](evals/iteration-2-results.md) · [evals/iteration-3-results.md](evals/iteration-3-results.md) | Before amending §2/§4/§5/§11 | Graded with-skill vs baseline evidence behind §11's Measured Value & Limits (iteration 3: real-fixture end-to-end execution proof) |
+| [evals/iteration-1-results.md](evals/iteration-1-results.md) · [evals/iteration-2-results.md](evals/iteration-2-results.md) · [evals/iteration-3-results.md](evals/iteration-3-results.md) · [evals/iteration-4-results.md](evals/iteration-4-results.md) | Before amending §2/§4/§5/§11 | Graded with-skill vs baseline evidence behind §11's Measured Value & Limits (iter. 3: real-fixture execution proof; iter. 4: weaker-model delta measured) |
 | [evals/fixture/](evals/fixture/) | Reproducing iteration-3 numbers | Runnable 3-formatter fixture: `node harness.mjs` before; rewrite on a copy, re-run after |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
@@ -287,6 +289,11 @@ spread; for a one-line fix it correctly tells you to stay surgical (§2 NO).
 3-formatter fixture (`evals/fixture/`) was rewritten end-to-end with
 executable before/after proof (implementations 3 → 1, cross-caller agreement
 in both explicit zones, invalid/missing-TZ paths throwing). Remaining limits:
-one fixture, one strong executing model, weaker-model delta still unmeasured
-(expected larger). Re-run `evals/evals.json` assertions after any change to
-§2/§4/§5 before claiming this section still holds.
+one fixture. Iteration 4 then measured the weaker-model delta directly
+(Flash-tier model, both conditions, same fixture — `evals/iteration-4-results.md`):
+verdicts and bugfix capability converged again, but the delta concentrated in
+**completion and artifacts** (with-skill: old files deleted, 7/8 structural
+markers; baseline: sound core with permanent legacy adapters, 2/8 markers).
+The larger the rewrite and the weaker/more-varied the executing agent, the
+more this skill earns. Re-run `evals/evals.json` assertions after any change
+to §2/§4/§5 before claiming this section still holds.
