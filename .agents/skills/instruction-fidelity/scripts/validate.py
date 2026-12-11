@@ -176,10 +176,14 @@ else:
     ok(f"local markdown links resolve ({checked} checked)")
 
 # --- Coverage map <-> eval IDs (bidirectional) -----------------------------
-vtext = read(ROOT / "references" / "verification-protocols-and-evidence-ledger.md")
+vpath = ROOT / "references" / "verification-protocols-and-evidence-ledger.md"
+vtext = read(vpath)
+v_ok = vpath not in _failed_reads
 s = vtext.find("Rule-to-Eval Coverage Map")
 e = vtext.find("## 3. Evidence")
-if s == -1 or e == -1 or e <= s:
+if not v_ok:
+    pass
+elif s == -1 or e == -1 or e <= s:
     fail("coverage map section not found in verification-protocols reference")
 else:
     section = vtext[s:e]
@@ -226,7 +230,9 @@ else:
 # --- Tier 1 self-reference ---------------------------------------------------
 t1s = vtext.find("### Tier 1:")
 t1e = vtext.find("### Tier 2:", t1s) if t1s != -1 else -1
-if t1s == -1 or t1e == -1 or t1e <= t1s:
+if not v_ok:
+    pass
+elif t1s == -1 or t1e == -1 or t1e <= t1s:
     fail("Tier 1 section not found in verification-protocols reference")
 elif "scripts/validate.py" in vtext[t1s:t1e]:
     ok("Tier 1 section references scripts/validate.py")
@@ -260,7 +266,7 @@ else:
 map_refs = [int(x) for x in re.findall(r"Trap (\d+)", vtext[s:e])] if s != -1 and e > s else []
 if trap_n in map_refs:
     ok(f"coverage map references Trap {trap_n}")
-else:
+elif v_ok:
     fail(f"coverage map does not reference Trap {trap_n} (refs={map_refs})")
 
 # --- Changelog current-version heading ---------------------------------------
