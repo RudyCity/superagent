@@ -1,18 +1,33 @@
 import fs from "fs/promises";
 import fsSync from "fs";
 import path from "path";
-import { execa } from "execa";
-import { Tool } from "./types.js";
-import { appendActiveToolOutput, clearActiveToolOutput } from "./state.js";
-import { killProcessTree } from "./shellTools.js";
-import { ensureAndroidCliInstalled } from "../androidSetup.js";
-import { formatUnknownActionError, detectInteractivePrompt, tryStatSync, resolveWindowsGitExecutable, augmentWindowsEnvPath } from "./helpers.js";
-import { workspaceMode } from "../ssh/workspaceMode.js";
-import { applyProcessIntent } from "../process/processSpawnPolicy.js";
+import type { Tool } from "./types.js";
 
-function headlessOpts<T extends Record<string, any>>(opts?: T, caller = "otherTools") {
+type ExecaFn = typeof import("execa").execa;
+let execaPromise: Promise<{ execa: ExecaFn }> | undefined;
+const loadExeca = () => (execaPromise ??= import("execa"));
+type Helpers = typeof import("./helpers.js");
+let helpersPromise: Promise<Helpers> | undefined;
+const loadHelpers = () => (helpersPromise ??= import("./helpers.js"));
+type WorkspaceMode = typeof import("../ssh/workspaceMode.js").workspaceMode;
+let workspaceModePromise: Promise<WorkspaceMode> | undefined;
+const loadWorkspaceMode = () => (workspaceModePromise ??= import("../ssh/workspaceMode.js").then((m) => m.workspaceMode));
+type SpawnPolicy = typeof import("../process/processSpawnPolicy.js");
+let spawnPolicyPromise: Promise<SpawnPolicy> | undefined;
+const loadSpawnPolicy = () => (spawnPolicyPromise ??= import("../process/processSpawnPolicy.js"));
+async function headlessOpts<T extends Record<string, any>>(opts?: T, caller = "otherTools") {
+  const { applyProcessIntent } = await loadSpawnPolicy();
   return applyProcessIntent(opts ?? ({} as T), "headless", { caller });
 }
+type StateModule = typeof import("./state.js");
+let statePromise: Promise<StateModule> | undefined;
+const loadState = () => (statePromise ??= import("./state.js"));
+type ShellToolsModule = typeof import("./shellTools.js");
+let shellToolsPromise: Promise<ShellToolsModule> | undefined;
+const loadShellTools = () => (shellToolsPromise ??= import("./shellTools.js"));
+type AndroidSetupModule = typeof import("../androidSetup.js");
+let androidSetupPromise: Promise<AndroidSetupModule> | undefined;
+const loadAndroidSetup = () => (androidSetupPromise ??= import("../androidSetup.js"));
 
 export { askQuestionTool, scheduleTool } from "./interactionTools.js";
 
@@ -60,6 +75,9 @@ export const gitActionTool: Tool = {
       return "Git action error: explicit file paths are required for add/restore/clean.";
     }
 
+    const workspaceMode = await loadWorkspaceMode();
+    const { execa } = await loadExeca();
+    const { resolveWindowsGitExecutable, augmentWindowsEnvPath } = await loadHelpers();
     // SSH routing: run git commands on remote host via sshProxy.
     if (workspaceMode.isSsh()) {
       try {
@@ -118,7 +136,7 @@ export const gitActionTool: Tool = {
     // Native Windows MCP owners frequently run without Git's installer PATH.
     // Resolve an observed git.exe explicitly; never use a shell for Git args.
     const gitExecutable = resolveWindowsGitExecutable();
-    const gitOpts = (caller: string) => headlessOpts({
+    const gitOpts = async (caller: string) => headlessOpts({
       cwd, cancelSignal: signal,
       // Discard Git environment overrides that could redirect operations to
       // an unrelated repository outside the approved project scope.
@@ -128,11 +146,11 @@ export const gitActionTool: Tool = {
     }, caller);
     try {
       if (action === "status") {
-        const { stdout } = await execa(gitExecutable, ["status", "--porcelain"], gitOpts("otherTools.git.status"));
+        const { stdout } = await execa(gitExecutable, ["status", "--porcelain"], await gitOpts("otherTools.git.status"));
         return stdout || "Clean working tree.";
       }
       if (action === "diff") {
-        const { stdout } = await execa(gitExecutable, ["diff"], gitOpts("otherTools.git.diff"));
+        const { stdout } = await execa(gitExecutable, ["diff"], await gitOpts("otherTools.git.diff"));
         const truncateOutput = (await import("./helpers.js")).truncateOutput;
         return truncateOutput(stdout, 120) || "No unstaged changes.";
       }
@@ -140,28 +158,28 @@ export const gitActionTool: Tool = {
         const message = args.message as string;
         if (!message) return "Error: Commit message is required.";
         // Commit only already staged files, never all local changes.
-        const { stdout } = await execa(gitExecutable, ["commit", "-m", message], gitOpts("otherTools.git.commit"));
+        const { stdout } = await execa(gitExecutable, ["commit", "-m", message], await gitOpts("otherTools.git.commit"));
         return stdout;
       }
       if (action === "log") {
         const limit = (args.limit as number) || 5;
-        const { stdout } = await execa(gitExecutable, ["log", `-${limit}`, "--oneline"], gitOpts("otherTools.git.log"));
+        const { stdout } = await execa(gitExecutable, ["log", `-${limit}`, "--oneline"], await gitOpts("otherTools.git.log"));
         return stdout;
       }
       if (action === "add") {
         const targets = files;
-        await execa(gitExecutable, ["add", "--", ...targets], gitOpts("otherTools.git.addTargets"));
+        await execa(gitExecutable, ["add", "--", ...targets], await gitOpts("otherTools.git.addTargets"));
         return `Successfully staged files: ${targets.join(", ")}`;
       }
       if (action === "restore") {
         if (files.length === 0) {
           return "Error: The 'files' parameter is required for the restore action.";
         }
-        await execa(gitExecutable, ["restore", "--", ...files], gitOpts("otherTools.git.restore"));
+        await execa(gitExecutable, ["restore", "--", ...files], await gitOpts("otherTools.git.restore"));
         return `Successfully restored files: ${files.join(", ")}`;
       }
       if (action === "clean") {
-        const { stdout } = await execa(gitExecutable, ["clean", "-f", "--", ...files], gitOpts("otherTools.git.clean"));
+        const { stdout } = await execa(gitExecutable, ["clean", "-f", "--", ...files], await gitOpts("otherTools.git.clean"));
         return stdout || "No selected untracked files to remove.";
       }
       return "Unknown git action.";
@@ -180,6 +198,7 @@ export const screenshotTool: Tool = {
     properties: {},
   },
   async execute(args, cwd, signal) {
+    const { execa } = await loadExeca();
     const screenshotsDir = path.resolve(cwd, "screenshots");
     await fs.mkdir(screenshotsDir, { recursive: true });
     const outputPath = path.resolve(screenshotsDir, `screenshot_${Date.now()}.png`);
@@ -195,18 +214,18 @@ export const screenshotTool: Tool = {
           $graphics.Dispose();
           $bmp.Dispose();
         `.replace(/\n/s, " ");
-        await execa("powershell.exe", ["-Command", psCommand], headlessOpts({ cancelSignal: signal }, "otherTools.screenshotTool.ps"));
+        await execa("powershell.exe", ["-Command", psCommand], await headlessOpts({ cancelSignal: signal }, "otherTools.screenshotTool.ps"));
         return `Screenshot successfully captured: ${outputPath}`;
       } else if (process.platform === "darwin") {
-        await execa("screencapture", ["-x", outputPath], headlessOpts({ cancelSignal: signal }, "otherTools.screenshotTool.mac"));
+        await execa("screencapture", ["-x", outputPath], await headlessOpts({ cancelSignal: signal }, "otherTools.screenshotTool.mac"));
         return `Screenshot successfully captured: ${outputPath}`;
       } else if (process.platform === "linux") {
         try {
-          await execa("scrot", [outputPath], headlessOpts({ cancelSignal: signal }, "otherTools.screenshotTool.scrot"));
+          await execa("scrot", [outputPath], await headlessOpts({ cancelSignal: signal }, "otherTools.screenshotTool.scrot"));
           return `Screenshot successfully captured: ${outputPath}`;
         } catch {
           try {
-            await execa("gnome-screenshot", ["-f", outputPath], headlessOpts({ cancelSignal: signal }, "otherTools.screenshotTool.gnome"));
+            await execa("gnome-screenshot", ["-f", outputPath], await headlessOpts({ cancelSignal: signal }, "otherTools.screenshotTool.gnome"));
             return `Screenshot successfully captured: ${outputPath}`;
           } catch (err: any) {
             return `Failed to capture screenshot on Linux: scrot or gnome-screenshot must be installed.`;
@@ -274,6 +293,7 @@ export const playwrightScreenshotTool: Tool = {
     required: ["url"],
   },
   async execute(args, cwd, signal) {
+    const { execa } = await loadExeca();
     const rawUrl = (args.url as string)?.trim();
     if (!rawUrl) {
       return "Error: URL parameter is required.";
@@ -324,7 +344,7 @@ export const playwrightScreenshotTool: Tool = {
     const bunCommand = process.versions.bun ? process.execPath : "bun";
     try {
       await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
-      await execa(bunCommand, ["x", ...cmdArgs], headlessOpts({ cwd, cancelSignal: signal }, "otherTools.playwright.screenshot"));
+      await execa(bunCommand, ["x", ...cmdArgs], await headlessOpts({ cwd, cancelSignal: signal }, "otherTools.playwright.screenshot"));
       return `Playwright screenshot successfully captured and saved to: ${targetOutputPath}`;
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -336,8 +356,8 @@ export const playwrightScreenshotTool: Tool = {
       ) {
         try {
           const browserType = (args.browser as string)?.trim() || "chromium";
-          await execa(bunCommand, ["x", "playwright", "install", browserType], headlessOpts({ cwd, cancelSignal: signal }, "otherTools.playwright.install"));
-          await execa(bunCommand, ["x", ...cmdArgs], headlessOpts({ cwd, cancelSignal: signal }, "otherTools.playwright.screenshot"));
+          await execa(bunCommand, ["x", "playwright", "install", browserType], await headlessOpts({ cwd, cancelSignal: signal }, "otherTools.playwright.install"));
+          await execa(bunCommand, ["x", ...cmdArgs], await headlessOpts({ cwd, cancelSignal: signal }, "otherTools.playwright.screenshot"));
           return `Playwright screenshot successfully captured and saved to: ${targetOutputPath}`;
         } catch (installErr: unknown) {
           const installMessage = installErr instanceof Error ? installErr.message : String(installErr);
@@ -365,6 +385,11 @@ export const androidCliTool: Tool = {
     required: ["command"],
   },
   async execute(args, cwd, signal) {
+    const { ensureAndroidCliInstalled } = await loadAndroidSetup();
+    const { execa } = await loadExeca();
+    const { appendActiveToolOutput, clearActiveToolOutput } = await loadState();
+    const { killProcessTree } = await loadShellTools();
+    const { detectInteractivePrompt } = await loadHelpers();
     const subCommand = args.command as string;
     await ensureAndroidCliInstalled();
     const isWin = process.platform === "win32";
@@ -387,7 +412,7 @@ export const androidCliTool: Tool = {
     const fullCommand = isWin ? `& ${exe} ${subCommand}` : `${exe} ${subCommand}`;
     try {
       clearActiveToolOutput();
-      const proc = execa(fullCommand, headlessOpts({ cwd, shell: isWin ? "powershell.exe" : true, all: true }, "otherTools.androidCliTool"));
+      const proc = execa(fullCommand, await headlessOpts({ cwd, shell: isWin ? "powershell.exe" : true, all: true }, "otherTools.androidCliTool"));
 
       const abortHandler = () => {
         killProcessTree(proc.pid);
@@ -668,6 +693,7 @@ export const gitWorktreeTool: Tool = {
     required: ["action"],
   },
   async execute(args, cwd, signal) {
+    const { formatUnknownActionError } = await loadHelpers();
     const action = args.action as string;
     const validActions = ["list", "add", "remove", "prune"];
     if (!validActions.includes(action)) {
@@ -677,6 +703,8 @@ export const gitWorktreeTool: Tool = {
     const branch = args.branch as string;
     const force = args.force === true;
 
+    const workspaceMode = await loadWorkspaceMode();
+    const { execa } = await loadExeca();
     // SSH routing: run git worktree commands on remote host via sshProxy.
     if (workspaceMode.isSsh()) {
       try {
@@ -753,12 +781,12 @@ export const gitWorktreeTool: Tool = {
 
     try {
       if (action === "list") {
-        const { stdout } = await execa("git", ["worktree", "list"], headlessOpts({ cwd, cancelSignal: signal }, "otherTools.gitWorktree.list"));
+        const { stdout } = await execa("git", ["worktree", "list"], await headlessOpts({ cwd, cancelSignal: signal }, "otherTools.gitWorktree.list"));
         return stdout || "No Git worktrees found.";
       }
 
       if (action === "prune") {
-        const { stdout } = await execa("git", ["worktree", "prune"], headlessOpts({ cwd, cancelSignal: signal }, "otherTools.gitWorktree.prune"));
+        const { stdout } = await execa("git", ["worktree", "prune"], await headlessOpts({ cwd, cancelSignal: signal }, "otherTools.gitWorktree.prune"));
         return stdout || "Git worktrees pruned successfully.";
       }
 
@@ -771,7 +799,7 @@ export const gitWorktreeTool: Tool = {
         if (branch) {
           argsList.push(branch);
         }
-        const { stdout } = await execa("git", argsList, headlessOpts({ cwd, cancelSignal: signal }, "otherTools.gitWorktree.action"));
+        const { stdout } = await execa("git", argsList, await headlessOpts({ cwd, cancelSignal: signal }, "otherTools.gitWorktree.action"));
         return stdout || `Worktree added at ${absolutePath}`;
       }
 
@@ -785,12 +813,12 @@ export const gitWorktreeTool: Tool = {
           argsList.push("--force");
         }
         try {
-          const { stdout } = await execa("git", argsList, headlessOpts({ cwd, cancelSignal: signal }, "otherTools.gitWorktree.action"));
+          const { stdout } = await execa("git", argsList, await headlessOpts({ cwd, cancelSignal: signal }, "otherTools.gitWorktree.action"));
           return stdout || `Worktree at ${absolutePath} removed successfully.`;
         } catch (err: any) {
           const message = err instanceof Error ? err.message : String(err);
           if (force && /not a working tree/i.test(message)) {
-            const { stdout } = await execa("git", ["worktree", "prune"], headlessOpts({ cwd, cancelSignal: signal }, "otherTools.gitWorktree.prune"));
+            const { stdout } = await execa("git", ["worktree", "prune"], await headlessOpts({ cwd, cancelSignal: signal }, "otherTools.gitWorktree.prune"));
             return stdout
               ? `Worktree metadata pruned after stale remove.\n${stdout}`
               : "Worktree metadata pruned after stale remove.";
@@ -803,7 +831,7 @@ export const gitWorktreeTool: Tool = {
               maxRetries: 3,
               retryDelay: 100,
             });
-            const { stdout } = await execa("git", ["worktree", "prune"], headlessOpts({ cwd, cancelSignal: signal }, "otherTools.gitWorktree.prune"));
+            const { stdout } = await execa("git", ["worktree", "prune"], await headlessOpts({ cwd, cancelSignal: signal }, "otherTools.gitWorktree.prune"));
             return stdout
               ? `Worktree directory removed with filesystem fallback: ${absolutePath}\n${stdout}`
               : `Worktree directory removed with filesystem fallback: ${absolutePath}`;
@@ -836,6 +864,7 @@ export const getSkillsTool: Tool = {
   },
   async execute(args, cwd, signal) {
     try {
+      const { tryStatSync } = await loadHelpers();
       const { getInstalledSkills, filterSkillsByMode } = await import("../config.js");
 
       const allSkills = getInstalledSkills();
@@ -998,6 +1027,7 @@ export const useSkillTool: Tool = {
   },
   async execute(args, cwd, signal) {
     try {
+      const { tryStatSync } = await loadHelpers();
       const { getInstalledSkills, isMultiModeSkill } = await import("../config.js");
 
       const skills = getInstalledSkills();

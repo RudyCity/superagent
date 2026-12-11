@@ -35,6 +35,8 @@ export interface SlashCommandContext {
   resetFooterStats?: () => void;
   setContextLimit?: (limit: number) => void;
   setActiveModel?: (model: string) => void;
+  /** Persist a /mode parallel|solo toggle before an Agent exists (applied on Agent creation). */
+  setPreferParallelOverride?: (val: boolean) => void;
   setActiveWizard?: (val: { type: "login" | "model" | "permission" | "question" | "resume" | "goal" | "checkpoint" | "skills" | "workspace"; step: number; data: Record<string, string> } | null) => void;
   setWizardOptions?: (options: string[]) => void;
   setWizardSelectedIndex?: (index: number) => void;

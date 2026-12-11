@@ -1,9 +1,13 @@
 import type { Tool } from "./types.js";
-import { generateMotionFromPrompt, reviseMotionFromPrompt } from "../motion/director/directorService.js";
-import { getMotionJob } from "../motion/jobs/motionJobs.js";
-import { getMotionProject, updateMotionProject, listMotionProjects } from "../motion/motionService.js";
-import { inspectMotionQuality } from "../motion/director/motionQuality.js";
-import { upscaleMotionComposition, upscaleMotionArtifact, getAvailableUpscaleTargets, type MotionUpscaleTarget, type MotionUpscaleMode } from "../motion/motionUpscale.js";
+import type { MotionUpscaleTarget, MotionUpscaleMode } from "../motion/motionUpscale.js";
+
+// Lazy-loaded on first tool execution so importing the tool registry stays
+// light; motion services (director, jobs, upscale) only load when used.
+const loadDirectorService = () => import("../motion/director/directorService.js");
+const loadMotionJobs = () => import("../motion/jobs/motionJobs.js");
+const loadMotionService = () => import("../motion/motionService.js");
+const loadMotionQuality = () => import("../motion/director/motionQuality.js");
+const loadMotionUpscale = () => import("../motion/motionUpscale.js");
 
 const promptParameters = { type: "object", properties: {
   prompt: { type: "string", description: "Describe the short motion graphic in Indonesian or English. 1-2000 characters." },
@@ -24,6 +28,7 @@ export const motionGenerateTool: Tool = {
   description: "Create an editable SuperAgent Studio scene and render MP4 from a normal natural-language prompt with the SuperAgent AI planner. No project ID, JSON, or manual supervisor required. Supports attached workspace image and WAV audio assets, but not automated image/music generation or TTS.",
   parameters: promptParameters,
   async execute(args, cwd, signal) {
+    const { generateMotionFromPrompt } = await loadDirectorService();
     const result = await generateMotionFromPrompt(cwd, args.prompt as string,
       { width: args.width as number | undefined, signal,
         aspectRatio: args.aspectRatio as "16:9" | "1:1" | "9:16" | undefined,
@@ -49,6 +54,7 @@ export const motionReviseTool: Tool = {
     motionId: { type: "string", description: "Existing editable SuperAgent Studio project ID." },
   }, required: ["motionId", "prompt"] },
   async execute(args, cwd, signal) {
+    const { reviseMotionFromPrompt } = await loadDirectorService();
     const result = await reviseMotionFromPrompt(cwd, args.motionId as string, args.prompt as string,
       { width: args.width as number | undefined, signal,
         imageAssetId: args.imageAssetId as string | undefined,
@@ -71,6 +77,9 @@ export const motionStatusTool: Tool = {
     jobId: { type: "string", description: "Motion render job ID." },
   }, required: ["jobId"] },
   async execute(args, cwd) {
+    const [{ getMotionJob }, { getMotionProject }, { inspectMotionQuality }] = await Promise.all([
+      loadMotionJobs(), loadMotionService(), loadMotionQuality(),
+    ]);
     const job = await getMotionJob(cwd, args.jobId as string);
     const current = await getMotionProject(cwd, job.projectId);
     return JSON.stringify({ status: job.status, motionId: job.projectId, revision: job.revision,
@@ -146,6 +155,9 @@ export const motionUpscaleTool: Tool = {
     }
 
     const results: Record<string, unknown> = {};
+    const [{ getMotionProject, updateMotionProject }, { upscaleMotionComposition, upscaleMotionArtifact }] = await Promise.all([
+      loadMotionService(), loadMotionUpscale(),
+    ]);
 
     if (motionId) {
       const current = await getMotionProject(cwd, motionId);
@@ -193,6 +205,7 @@ export const studioListProjectsTool: Tool = {
   description: "List all SuperAgent Studio projects available in the current workspace, including their ID, name, revision, and canvas dimensions.",
   parameters: { type: "object", properties: {} },
   async execute(_args, cwd) {
+    const { listMotionProjects } = await loadMotionService();
     const projects = await listMotionProjects(cwd);
     return JSON.stringify({
       projects: projects.map(p => ({
@@ -216,6 +229,7 @@ export const studioInspectProjectTool: Tool = {
   },
   async execute(args, cwd) {
     const projId = (args.projectId || args.studioId) as string;
+    const { getMotionProject } = await loadMotionService();
     const project = await getMotionProject(cwd, projId);
     return JSON.stringify({
       projectId: project.id,
@@ -295,6 +309,7 @@ export const studioEditProjectTool: Tool = {
     const edits = (args.edits || []) as any[];
     const summary = (args.summary as string) || "Applied Studio edits";
     try {
+      const { updateMotionProject } = await loadMotionService();
       const updated = await updateMotionProject(workspace, projectId, expectedRev, edits);
       const receipt = {
         operationId: opId,

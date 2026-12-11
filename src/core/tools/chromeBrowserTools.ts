@@ -5,15 +5,33 @@ import { exec } from "child_process";
 import { promisify } from "util";
 import { Tool } from "./types.js";
 import { getChromeUserDataPath, detectChromeProfiles } from "./chromeProfileTools.js";
-import { callBrowser, NO_BROWSER_CONTROL_CONNECTION_MSG, withTimeout } from "./chromeCommon.js";
-import {
-  getBrowserProcessManager,
-  probeLinuxDisplayEnvironment,
-  discoverBrowserExecutable,
-  type BrowserRuntimeMode,
-} from "../browserRuntime/index.js";
-import { applyProcessIntent } from "../process/processSpawnPolicy.js";
-import { planManagedChromeLaunch } from "../browserRuntime/managedChromeLaunchPlan.js";
+import type { BrowserRuntimeMode } from "../browserRuntime/index.js";
+// PERF: chromeCommon/browserRuntime/processSpawnPolicy/managedChromeLaunchPlan
+// are heavy; lazy-load (cached) on first tool execution, not at import time.
+type ChromeCommon = typeof import("./chromeCommon.js");
+let _chromeCommon: ChromeCommon | null = null;
+async function getChromeCommon(): Promise<ChromeCommon> {
+  if (!_chromeCommon) _chromeCommon = await import("./chromeCommon.js");
+  return _chromeCommon;
+}
+type BrowserRuntime = typeof import("../browserRuntime/index.js");
+let _browserRuntime: BrowserRuntime | null = null;
+async function getBrowserRuntime(): Promise<BrowserRuntime> {
+  if (!_browserRuntime) _browserRuntime = await import("../browserRuntime/index.js");
+  return _browserRuntime;
+}
+type ProcessSpawnPolicy = typeof import("../process/processSpawnPolicy.js");
+let _processSpawnPolicy: ProcessSpawnPolicy | null = null;
+async function getProcessSpawnPolicy(): Promise<ProcessSpawnPolicy> {
+  if (!_processSpawnPolicy) _processSpawnPolicy = await import("../process/processSpawnPolicy.js");
+  return _processSpawnPolicy;
+}
+type ManagedChromeLaunchPlan = typeof import("../browserRuntime/managedChromeLaunchPlan.js");
+let _managedChromeLaunchPlan: ManagedChromeLaunchPlan | null = null;
+async function getManagedChromeLaunchPlan(): Promise<ManagedChromeLaunchPlan> {
+  if (!_managedChromeLaunchPlan) _managedChromeLaunchPlan = await import("../browserRuntime/managedChromeLaunchPlan.js");
+  return _managedChromeLaunchPlan;
+}
 // PERF: `remoteChromeBridge` pulls in the `ws` websocket library and a
 // per-module HTTP server. It is only needed when a tool *actually* runs
 // — not at module-import time, when we are just constructing the
@@ -118,6 +136,9 @@ export const launchChromeProfileTool: Tool = {
     enableLocalHumanTakeover?: boolean;
     mode?: BrowserRuntimeMode;
   }) => {
+    const { getBrowserProcessManager, probeLinuxDisplayEnvironment, discoverBrowserExecutable } = await getBrowserRuntime();
+    const { planManagedChromeLaunch } = await getManagedChromeLaunchPlan();
+    const { applyProcessIntent } = await getProcessSpawnPolicy();
     const platform = os.platform();
     const safeProfile = profileName.replace(/["'\\]/g, "");
     const safeUrl = url ? `"${url.replace(/"/g, '\\"')}"` : "";
@@ -223,6 +244,7 @@ export const getActiveBrowserTabsTool: Tool = {
   },
   execute: async () => {
     const bridge = await getRemoteBridge();
+    const { withTimeout, NO_BROWSER_CONTROL_CONNECTION_MSG } = await getChromeCommon();
     try {
       await withTimeout(bridge.ensureRemoteChromeBridge(), 5000, "bridge-start");
     } catch (err: any) {
@@ -256,6 +278,7 @@ export const chromeExtensionStatusTool: Tool = {
     properties: {},
   },
   execute: async () => {
+    const { withTimeout } = await getChromeCommon();
     const { browserControlHandler } = await getBrowserMacro();
     const { ensureRemoteChromeBridge, isRemoteChromeConnected, getRemoteChromeClientMetadata, sendRemoteCommand } = await getRemoteBridge();
     // Check if sidepanel UI client mode is active
@@ -438,6 +461,7 @@ export const extractPageContentMarkdownTool: Tool = {
     },
   },
   execute: async ({ instanceId }: { instanceId?: string }) => {
+    const { callBrowser, NO_BROWSER_CONTROL_CONNECTION_MSG } = await getChromeCommon();
     return callBrowser("extract_markdown", "Failed to extract page content", ["", undefined, instanceId], {
       noConnMsg: NO_BROWSER_CONTROL_CONNECTION_MSG,
       emptyFallback: "No text content extracted from current tab.",
@@ -463,6 +487,7 @@ export const captureTabFullpagePdfTool: Tool = {
     },
   },
   execute: async ({ mode = "screenshot", instanceId }: { mode?: "screenshot" | "html"; instanceId?: string }) => {
+    const { callBrowser, NO_BROWSER_CONTROL_CONNECTION_MSG } = await getChromeCommon();
     const action = mode === "html" ? "html" : "screenshot";
     return callBrowser(action, `Failed to capture tab ${mode}`, ["", undefined, instanceId], {
       noConnMsg: NO_BROWSER_CONTROL_CONNECTION_MSG,
@@ -486,6 +511,7 @@ export const browserRuntimeStatusTool: Tool = {
   },
   execute: async ({ port = 9222 }: { port?: number }) => {
     try {
+      const { getBrowserProcessManager } = await getBrowserRuntime();
       const manager = getBrowserProcessManager();
       const health = await manager.checkHealth(Number(port));
       const lines = [
@@ -532,6 +558,7 @@ export const stopBrowserRuntimeTool: Tool = {
   },
   execute: async ({ port = 9222 }: { port?: number }) => {
     try {
+      const { getBrowserProcessManager } = await getBrowserRuntime();
       const manager = getBrowserProcessManager();
       const res = await manager.stopBrowser({ port: Number(port) });
       return res.success

@@ -1,11 +1,5 @@
 import type { Tool } from "./types.js";
-import { lanTerminalFleet, type LanTerminalFleetAction } from "../lanRemote/terminalFleet.js";
-import { isFullYoloMode, isSystemDestructiveCommand } from "../permissions.js";
-import {
-  closeLanSession, discoverLanDevices, execLanCommand, execAndroidShellCommand, listLanDevices,
-  startLanTerminal, readLanTerminal, inputLanTerminal, stopLanTerminal,
-  openLanSession, pairLanDevice, revokeLanDevice,
-} from "../lanRemote/controller.js";
+import type { LanTerminalFleetAction } from "../lanRemote/terminalFleet.js";
 
 export const lanSupportTool: Tool = {
   name: "lan_support",
@@ -33,6 +27,11 @@ export const lanSupportTool: Tool = {
   execute: async (args, _cwd, signal) => {
     if (signal?.aborted) return "LAN operation cancelled.";
     const action = String(args.action || "");
+    const [{ closeLanSession, discoverLanDevices, execLanCommand, execAndroidShellCommand, listLanDevices, startLanTerminal, readLanTerminal, inputLanTerminal, stopLanTerminal, openLanSession, pairLanDevice, revokeLanDevice }, { isFullYoloMode, isSystemDestructiveCommand }, { lanTerminalFleet }] = await Promise.all([
+      import("../lanRemote/controller.js"),
+      import("../permissions.js"),
+      import("../lanRemote/terminalFleet.js"),
+    ]);
     if (action === "discover") {
       try { return JSON.stringify(await discoverLanDevices(String(args.segment || "")), null, 2); }
       catch (error) { return "Network segment discovery rejected: " + (error instanceof Error ? error.message : "Invalid segment"); }

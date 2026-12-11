@@ -11,7 +11,6 @@
  */
 
 import fs from "fs";
-import { execa } from "execa";
 import { resolveWindowsShell, formatCommandForPowerShell } from "../tools/helpers.js";
 import { applyProcessIntent, traceChildProcess } from "../process/processSpawnPolicy.js";
 import { getProcessSupervisor } from "../process/processSupervisor.js";
@@ -163,6 +162,7 @@ export async function executeHookCommand(
     // Process supervision is best-effort for hooks; execution must still run.
   }
 
+  const { execa } = await import("execa");
   const proc = execa(cmd, hookExecOpts);
   if (procRecordId && proc.pid) {
     void getProcessSupervisor().recordProcessSpawn(procRecordId, proc.pid).catch(() => {});

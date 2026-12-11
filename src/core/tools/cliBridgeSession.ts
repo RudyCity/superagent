@@ -25,7 +25,6 @@
  * from inside an SSH-mode workspace will return a clear "not supported" error.
  */
 
-import { execa } from "execa";
 import { StringDecoder } from "node:string_decoder";
 import { EventEmitter } from "events";
 import fs from "fs/promises";
@@ -508,6 +507,7 @@ export function knownCliDescriptors(): CliDescriptor[] {
  * and returns the fresh descriptors.
  */
 export async function detectAvailableClis(): Promise<CliDescriptor[]> {
+  const { execa } = await import("execa");
   const descriptors = knownCliDescriptors();
   const isWin = process.platform === "win32";
   const cmd = isWin ? "where" : "which";
@@ -610,6 +610,7 @@ export async function runDelegate(opts: {
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
 }): Promise<DelegateResult> {
+  const { execa } = await import("execa");
   const start = Date.now();
   const timeout = opts.timeoutMs ?? DEFAULT_DELEGATE_TIMEOUT_MS;
   const logDir = await ensureLogDir();
@@ -801,6 +802,7 @@ export async function createSession(opts: {
   autoSendInitial?: boolean;
   initialMessage?: string;
 }): Promise<{ ok: true; session: CliSession } | { ok: false; error: SessionError }> {
+  const { execa } = await import("execa");
   const sessionId = newSessionId();
   const logDir = await ensureLogDir();
   const logPath = path.join(logDir, `session-${sessionId}.log`);

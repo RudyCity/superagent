@@ -1,6 +1,13 @@
-import { Tool } from "./types.js";
-import { getMuseDirectChatReadiness } from "../remoteAgent/museChatReadiness.js";
+import type { Tool } from "./types.js";
 import { getMuseWatcher } from "../remoteAgent/museWatcherRegistry.js";
+
+// Lazy-load museChatReadiness (pulls remoteStatusService chain, ~125 MB RSS)
+// only on first execution, not at registry import.
+let museChatReadinessPromise: Promise<typeof import("../remoteAgent/museChatReadiness.js")> | undefined;
+function loadMuseChatReadiness() {
+  museChatReadinessPromise ??= import("../remoteAgent/museChatReadiness.js");
+  return museChatReadinessPromise;
+}
 
 export const getMuseDirectChatReadinessTool: Tool = {
   name: "get_muse_direct_chat_readiness",
@@ -16,6 +23,7 @@ export const getMuseDirectChatReadinessTool: Tool = {
   },
   async execute(args) {
     const detailed = args?.detailed !== false;
+    const { getMuseDirectChatReadiness } = await loadMuseChatReadiness();
     const readiness = await getMuseDirectChatReadiness();
     const watcher = getMuseWatcher();
     const nextSteps: string[] = [];

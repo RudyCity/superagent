@@ -56,6 +56,7 @@ export const modeCommand: SlashCommand = {
     if (rawInput === "parallel" || rawInput === "solo") {
       const preferParallel = rawInput === "parallel";
       if (ctx.agent) {
+        ctx.agent.preferParallelOverride = preferParallel;
         ctx.agent.initialPreferParallel = preferParallel;
         ctx.agent.initialPreferParallelReason = "user-toggle";
         ctx.addLine({
@@ -64,9 +65,10 @@ export const modeCommand: SlashCommand = {
           timestamp: now,
         });
       } else {
+        ctx.setPreferParallelOverride?.(preferParallel);
         ctx.addLine({
           type: "system",
-          content: `Prefer parallel ${preferParallel ? "enabled" : "disabled"} (reason: user-toggle). (Will take effect when agent initializes)`,
+          content: `Prefer parallel ${preferParallel ? "enabled" : "disabled"} (reason: user-toggle). (Will take effect when agent initializes)`, 
           timestamp: now,
         });
       }

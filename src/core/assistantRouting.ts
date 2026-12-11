@@ -4,12 +4,12 @@
  * cross-domain tasks from the legacy seven engineering-oriented categories.
  * Explicit, narrow patterns only: ambiguous requests stay with Senopati.
  */
-export type AssistantTaskDomain =
+export type AssistantDomain =
   | "conversation" | "knowledge" | "research" | "writing"
   | "creative" | "productivity" | "operations" | "engineering";
 
 export interface AssistantDomainRoute {
-  domain: AssistantTaskDomain;
+  domain: AssistantDomain;
   /** Legacy Senopati category compatibility until the next model schema is deployed. */
   category: "conversation" | "question" | "research" | "command" | "complex_task";
   actionable: boolean;

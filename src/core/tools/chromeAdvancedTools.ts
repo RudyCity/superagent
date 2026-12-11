@@ -3,8 +3,20 @@ import path from "path";
 import os from "os";
 import { Tool } from "./types.js";
 import { getChromeUserDataPath } from "./chromeProfileTools.js";
-import { browserControlHandler } from "./browserMacroTools.js";
-import { callBrowser, withTimeout } from "./chromeCommon.js";
+// PERF: browserMacroTools/chromeCommon are heavy; lazy-load (cached) on
+// first tool execution, not at registry import time.
+type BrowserMacroTools = typeof import("./browserMacroTools.js");
+let _browserMacroTools: BrowserMacroTools | null = null;
+async function getBrowserMacroTools(): Promise<BrowserMacroTools> {
+  if (!_browserMacroTools) _browserMacroTools = await import("./browserMacroTools.js");
+  return _browserMacroTools;
+}
+type ChromeCommon = typeof import("./chromeCommon.js");
+let _chromeCommon: ChromeCommon | null = null;
+async function getChromeCommon(): Promise<ChromeCommon> {
+  if (!_chromeCommon) _chromeCommon = await import("./chromeCommon.js");
+  return _chromeCommon;
+}
 
 export const manageChromeHistoryTool: Tool = {
   name: "manage_chrome_history",
@@ -23,6 +35,8 @@ export const manageChromeHistoryTool: Tool = {
     },
   },
   execute: async ({ query = "", maxResults = 20 }: { query?: string; maxResults?: number }) => {
+    const { browserControlHandler } = await getBrowserMacroTools();
+    const { withTimeout } = await getChromeCommon();
     if (browserControlHandler) {
       try {
         const res = await withTimeout(browserControlHandler("history_search", query, String(maxResults)), 15000, "history_search");
@@ -49,6 +63,8 @@ export const listChromeExtensionsTool: Tool = {
     },
   },
   execute: async ({ profileName = "Default" }: { profileName?: string }) => {
+    const { browserControlHandler } = await getBrowserMacroTools();
+    const { withTimeout } = await getChromeCommon();
     if (browserControlHandler) {
       try {
         const res = await withTimeout(browserControlHandler("management_list", ""), 15000, "management_list");
@@ -104,6 +120,7 @@ export const getBrowserConsoleLogsTool: Tool = {
     },
   },
   execute: async ({ instanceId }: { instanceId?: string }) => {
+    const { callBrowser } = await getChromeCommon();
     return callBrowser("errors", "Failed to retrieve console logs", ["", undefined, instanceId], {
       emptyFallback: "No JS errors or console logs detected on current tab.",
     });
@@ -127,6 +144,7 @@ export const getBrowserNetworkLogsTool: Tool = {
     },
   },
   execute: async ({ filterPattern = "", instanceId }: { filterPattern?: string; instanceId?: string }) => {
+    const { callBrowser } = await getChromeCommon();
     return callBrowser("dom_info", "Failed to retrieve network logs", [filterPattern, undefined, instanceId], {
       emptyFallback: "No network logs recorded for current tab.",
     });

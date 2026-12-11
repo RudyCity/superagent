@@ -1303,6 +1303,7 @@ export function computeWrappedLines({
         chatWidth,
         hideTimeline,
         isStreaming: false,
+        isLive: true,
       });
       result.push(...thinkingLines);
     }
@@ -1310,8 +1311,9 @@ export function computeWrappedLines({
     const contentLines = wrapMarkdownToLines(streamDisplay, "gray", chatWidth, -1, hideTimeline);
     result.push(...contentLines);
   } else if (isProcessing && !hasStream && !isExecutingTool) {
-    // No "(THINKING...)" banner. The [R] row below already states the phase, so
-    // the banner only pushed the reasoning down a row on every thinking turn.
+    // No "(THINKING...)" banner: the live reasoning below renders directly
+    // (newest 3 source lines, [R] mark on the first), so a banner would
+    // only push it down a row on every thinking turn.
     if (hasReasoning) {
       const thinkingLines = wrapThinkingToLines({
         reasoning: reasoningDisplay!.trim(),
@@ -1320,6 +1322,7 @@ export function computeWrappedLines({
         chatWidth,
         hideTimeline,
         isStreaming: true,
+        isLive: true,
       });
       result.push(...thinkingLines);
     } else {

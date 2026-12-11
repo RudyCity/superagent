@@ -11,7 +11,7 @@
  */
 
 import fs from "fs";
-import { inferAssistantDomain, hasExplicitDestructiveIntent, type AssistantTaskDomain } from "./assistantRouting.js";
+import { inferAssistantDomain, hasExplicitDestructiveIntent, type AssistantDomain } from "./assistantRouting.js";
 import path from "path";
 import { fileURLToPath } from "url";
 import { Tool } from "./tools/types.js";
@@ -33,7 +33,7 @@ export type ClassificationConfidence = "high" | "medium" | "low";
 export interface ClassificationResult {
   category: RequestCategory;
   /** Cross-domain task type, independent of Senopati's legacy class labels. */
-  domain?: AssistantTaskDomain;
+  domain?: AssistantDomain;
   confidence: ClassificationConfidence;
   reason: string;
   /** Whether the heuristic alone was sufficient (no LLM call needed) */

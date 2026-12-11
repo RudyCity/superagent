@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { listHistorySessions, getConfig, getSettings } from "./config.js";
-import { searchMessagesInDb } from "./storage/historyDb.js";
+import { searchMessagesInDb, loadSessionFromDb } from "./storage/historyDb.js";
 export { searchMessagesInDb };
 
 const stopWords = new Set([
@@ -219,19 +219,37 @@ export async function searchHistory(
             if (sessionMeta) {
               try {
                 const raw = fs.readFileSync(sessionMeta.filePath, "utf-8");
-                const parsed = JSON.parse(raw);
-                let rawMsgs: any[] = [];
-                if (parsed && typeof parsed === "object" && Array.isArray(parsed.messages)) {
-                  rawMsgs = parsed.messages;
-                } else if (Array.isArray(parsed)) {
-                  rawMsgs = parsed;
+                if (raw.trim()) {
+                  const parsed = JSON.parse(raw);
+                  let rawMsgs: any[] = [];
+                  if (parsed && typeof parsed === "object" && Array.isArray(parsed.messages)) {
+                    rawMsgs = parsed.messages;
+                  } else if (Array.isArray(parsed)) {
+                    rawMsgs = parsed;
+                  }
+                  const fromFile = rawMsgs
+                    .filter(m => m.role === "user" || m.role === "assistant")
+                    .map(m => ({
+                      role: m.role,
+                      content: typeof m.content === "string" ? m.content : String(m.content || ""),
+                    }));
+                  if (fromFile.length > 0) {
+                    sessionMsgs = fromFile;
+                  }
                 }
-                sessionMsgs = rawMsgs
-                  .filter(m => m.role === "user" || m.role === "assistant")
-                  .map(m => ({
-                    role: m.role,
-                    content: typeof m.content === "string" ? m.content : String(m.content || ""),
-                  }));
+              } catch {}
+            }
+            if (!sessionMsgs) {
+              try {
+                const dbResult = loadSessionFromDb(sessionMeta?.id || sid);
+                if (dbResult.session && dbResult.messages.length > 0) {
+                  sessionMsgs = dbResult.messages
+                    .filter(m => m.role === "user" || m.role === "assistant")
+                    .map(m => ({
+                      role: m.role,
+                      content: typeof m.content === "string" ? m.content : String(m.content || ""),
+                    }));
+                }
               } catch {}
             }
             if (!sessionMsgs) {
@@ -336,14 +354,35 @@ export async function searchHistory(
         messages = cached.messages;
         dialogueText = cached.dialogueText;
       } else {
-        const raw = await fs.promises.readFile(session.filePath, "utf-8");
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object" && Array.isArray(parsed.messages)) {
-          messages = parsed.messages;
-        } else if (Array.isArray(parsed)) {
-          messages = parsed;
+        let parsedMessages: any[] | null = null;
+        try {
+          const raw = await fs.promises.readFile(session.filePath, "utf-8");
+          if (raw.trim()) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object" && Array.isArray(parsed.messages)) {
+              parsedMessages = parsed.messages;
+            } else if (Array.isArray(parsed)) {
+              parsedMessages = parsed;
+            }
+          }
+        } catch {
+          parsedMessages = null;
+        }
+
+        if (parsedMessages) {
+          messages = parsedMessages;
         } else {
-          return;
+          // Session JSON files are 0-byte placeholders; SQLite is the
+          // transcript source of truth, so fall back to the DB record.
+          const sessionId = session.id || path.basename(session.filePath, ".json");
+          const dbResult = loadSessionFromDb(sessionId);
+          if (!dbResult.session || dbResult.messages.length === 0) {
+            return;
+          }
+          messages = dbResult.messages.map((m) => ({
+            role: m.role,
+            content: typeof m.content === "string" ? m.content : String(m.content || ""),
+          }));
         }
 
         dialogueText = cleanTranscriptForLLM(messages);

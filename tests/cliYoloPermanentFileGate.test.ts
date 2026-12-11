@@ -132,4 +132,20 @@ describe("Superagent CLI YOLO bypasses desktop Access Manager / permanent file p
     const result = await executeToolCall(toolCall, isolated);
     expect(result.result).not.toMatch(/Access denied by permanent host file policy/i);
   });
+
+  it("counts repeated blocked-path failures toward the circuit breaker", async () => {
+    const agent = makeMockAgent();
+    agent.consecutiveSameFailureCount = 0;
+    agent.lastFailureSignature = "";
+    const toolCall = { id: "call-blocked", name: "git_status", args: {} };
+
+    const first = await ToolExecutor.executeTools(agent, [toolCall], [], [], true, "test prompt");
+    expect(first[0].isError).toBe(true);
+    expect(agent.consecutiveSameFailureCount).toBe(1);
+    expect(agent.lastFailureSignature).toContain("git_status");
+
+    const second = await ToolExecutor.executeTools(agent, [toolCall], [], [], true, "test prompt");
+    expect(second[0].isError).toBe(true);
+    expect(agent.consecutiveSameFailureCount).toBe(2);
+  });
 });

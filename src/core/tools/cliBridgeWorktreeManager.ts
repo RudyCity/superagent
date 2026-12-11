@@ -1,7 +1,6 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { execa } from "execa";
 import { addTrustedDirectory, ensureDirectoryTrusted } from "../config/jsonConfig.js";
 import { applyProcessIntent } from "../process/processSpawnPolicy.js";
 import { getProcessSupervisor } from "../process/processSupervisor.js";
@@ -72,6 +71,7 @@ export function ensureWorktreeIgnored(repoRoot: string, ignoreName: string = ".w
  * Parses `git worktree list --porcelain` into structured WorktreeEntry items.
  */
 export async function listIsolatedWorktrees(repoRoot: string): Promise<WorktreeEntry[]> {
+  const { execa } = await import("execa");
   const result = await execa("git", ["worktree", "list", "--porcelain"], headlessOpts({
     cwd: repoRoot,
     reject: false,
@@ -129,6 +129,7 @@ export async function resolveRegisteredWorktreeRemovalTarget(
   requestedPath: unknown,
   protectedWorkspacePath: string = repoRoot,
 ): Promise<WorktreeEntry> {
+  const { execa } = await import("execa");
   if (typeof requestedPath !== "string" || !requestedPath ||
       requestedPath.trim() !== requestedPath || requestedPath.length > 4096 ||
       /[\u0000-\u001f\u007f]/.test(requestedPath)) {
@@ -184,6 +185,7 @@ export async function resolveRegisteredWorktreeRemovalTarget(
  * Creates an isolated git worktree checked out to a new branch from a pinned base commit SHA.
  */
 export async function createIsolatedWorktree(options: CreateWorktreeOptions): Promise<WorktreeMetadata> {
+  const { execa } = await import("execa");
   const repoRoot = path.resolve(options.repoRoot);
 
   // Verify that repoRoot is a valid git repository
@@ -299,6 +301,7 @@ export async function assessAutomaticWorktreeCleanup(options: {
   repoRoot: string;
   worktreePath: string;
 }): Promise<{ safe: boolean; reason: string }> {
+  const { execa } = await import("execa");
   const repoRoot = path.resolve(options.repoRoot);
   const worktreePath = path.resolve(options.worktreePath);
   const refuse = (reason: string) => ({ safe: false, reason });
@@ -342,6 +345,7 @@ export async function removeIsolatedWorktree(options: {
   force?: boolean;
   deleteBranch?: boolean;
 }): Promise<void> {
+  const { execa } = await import("execa");
   const repoRoot = path.resolve(options.repoRoot);
   const targetDir = path.resolve(options.worktreePath);
 
@@ -416,6 +420,7 @@ export async function getWorktreeCommitProvenance(
   worktreePath: string,
   baseCommitSha?: string
 ): Promise<WorktreeCommitProvenance> {
+  const { execa } = await import("execa");
   const targetDir = path.resolve(worktreePath);
 
   const [headRes, branchRes, statusRes] = await Promise.all([
@@ -462,6 +467,7 @@ export async function verifyMainRepoCleanliness(repoRoot: string): Promise<{
   isClean: boolean;
   statusOutput: string;
 }> {
+  const { execa } = await import("execa");
   const res = await execa("git", ["status", "--porcelain"], headlessOpts({
     cwd: path.resolve(repoRoot),
     reject: false,

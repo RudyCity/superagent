@@ -8,10 +8,22 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { Tool } from "./types.js";
-import { imageToCode, type VisionToCodeResult } from "../vision/toCode/index.js";
-import { VisionToCodeError } from "../vision/toCode/analyze.js";
+import type { Tool } from "./types.js";
+import type { VisionToCodeResult } from "../vision/toCode/index.js";
 import type { ThemeTokens } from "../vision/toCode/theme.js";
+
+type ToCodeModule = typeof import("../vision/toCode/index.js");
+type AnalyzeModule = typeof import("../vision/toCode/analyze.js");
+let _toCodeModule: ToCodeModule | null = null;
+let _analyzeModule: AnalyzeModule | null = null;
+async function loadToCodeModule(): Promise<ToCodeModule> {
+  if (!_toCodeModule) _toCodeModule = await import("../vision/toCode/index.js");
+  return _toCodeModule;
+}
+async function loadAnalyzeModule(): Promise<AnalyzeModule> {
+  if (!_analyzeModule) _analyzeModule = await import("../vision/toCode/analyze.js");
+  return _analyzeModule;
+}
 
 const MAX_REPORT_CHARS = 60_000;
 
@@ -59,8 +71,8 @@ function buildThemeFile(result: VisionToCodeResult): string {
   return `${parts.join("\n")}\n`;
 }
 
-function describeFailure(error: any): string {
-  const code = error instanceof VisionToCodeError ? error.code : "vision_to_code_failed";
+function describeFailure(error: any, ErrorClass?: any): string {
+  const code = ErrorClass && error instanceof ErrorClass ? error.code : (error?.name === "VisionToCodeError" && typeof error?.code === "string" ? error.code : "vision_to_code_failed");
   const message = String(error?.message || error).slice(0, 600);
   return [
     `VISION_TO_CODE_FAILED [${code}]: ${message}`,
@@ -111,9 +123,10 @@ export const visionToCodeTool: Tool = {
     required: ["imagePath"],
   },
   execute: async (args: Record<string, unknown>, cwd: string, signal?: AbortSignal): Promise<string> => {
+    const [{ imageToCode }, { VisionToCodeError }] = await Promise.all([loadToCodeModule(), loadAnalyzeModule()]);
     const imagePath = typeof args.imagePath === "string" ? args.imagePath.trim() : "";
     if (!imagePath) {
-      return describeFailure(new VisionToCodeError("invalid_input", "imagePath is required."));
+      return describeFailure(new VisionToCodeError("invalid_input", "imagePath is required."), VisionToCodeError);
     }
     try {
       // Resolve the output target first: a written scaffold may also own a
@@ -221,7 +234,7 @@ export const visionToCodeTool: Tool = {
       ].join("\n");
       return report.length > MAX_REPORT_CHARS ? report.slice(0, MAX_REPORT_CHARS) + "\n… truncated" : report;
     } catch (error: any) {
-      return describeFailure(error);
+      return describeFailure(error, VisionToCodeError);
     }
   },
 };

@@ -25,9 +25,28 @@ export const CIRCUIT_BREAKER_NUDGE_MESSAGE =
 
 export interface ParallelNudgeInput {
   preferParallel: boolean;
+  /** Solo *work* steps this turn (discovery/management iterations excluded). */
   stepsThisTurn: number;
   hasDelegatedThisTurn: boolean;
   alreadyNudged: boolean;
+}
+
+const NON_WORK_STEP_TOOL_NAMES = new Set([
+  "describe_tool",
+  "list_tools",
+  "manage_subagents",
+  "manage_superagents",
+]);
+
+/**
+ * True when a tool call counts as a solo work step for the delegation nudge.
+ * Discovery (describe/list) and subagent-management (status/logs/report)
+ * iterations are bookkeeping, not solo work: counting them made a trivial
+ * "check subagent status" turn trip the parallel-delegation nudge.
+ */
+export function isSoloWorkStepTool(name: string): boolean {
+  const normalizedName = name.startsWith("default_api:") ? name.slice(12) : name;
+  return !NON_WORK_STEP_TOOL_NAMES.has(normalizedName);
 }
 
 /**

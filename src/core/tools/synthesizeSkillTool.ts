@@ -1,5 +1,4 @@
-import { Tool } from "./types.js";
-import { synthesizeSkill } from "../skills/skillSynthesizer.js";
+import type { Tool } from "./types.js";
 
 export const synthesizeSkillTool: Tool = {
   name: "synthesize_skill",
@@ -62,6 +61,7 @@ export const synthesizeSkillTool: Tool = {
     const category = args.category ? String(args.category).trim() : undefined;
 
     try {
+      const { synthesizeSkill } = await import("../skills/skillSynthesizer.js");
       const result = await synthesizeSkill({
         taskDescription,
         workspace: cwd,

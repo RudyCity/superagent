@@ -90,4 +90,36 @@ describe("RequestProcessor -> ModeRouter integration", () => {
 
     expect(agent.initialMode).not.toBe("debug");
   });
+
+  it("user solo toggle wins over model preferParallel=true", async () => {
+    const agent = createMockAgent() as any;
+    agent.preferParallelOverride = false;
+    agent.preferParallelTurns = 0;
+    generateTextMock.mockResolvedValueOnce({
+      text: '{"mode":"implement","preferParallel":true,"reason":"complex multi-file task"}',
+      usage: { promptTokens: 9, completionTokens: 3 },
+    } as never);
+
+    await RequestProcessor.processRequest(agent as never, "refactor the whole auth system across many files please");
+
+    expect(agent.initialPreferParallel).toBe(false);
+    expect(agent.initialPreferParallelReason).toBe("user-toggle");
+    expect(agent.preferParallelTurns).toBe(0);
+  });
+
+  it("user parallel toggle wins over model preferParallel=false", async () => {
+    const agent = createMockAgent() as any;
+    agent.preferParallelOverride = true;
+    agent.preferParallelTurns = 0;
+    generateTextMock.mockResolvedValueOnce({
+      text: '{"mode":"implement","preferParallel":false,"reason":"single file fix"}',
+      usage: { promptTokens: 9, completionTokens: 3 },
+    } as never);
+
+    await RequestProcessor.processRequest(agent as never, "fix the typo in one file");
+
+    expect(agent.initialPreferParallel).toBe(true);
+    expect(agent.initialPreferParallelReason).toBe("user-toggle");
+    expect(agent.preferParallelTurns).toBe(1);
+  });
 });

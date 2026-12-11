@@ -96,11 +96,16 @@ export function isRepetitiveNarration(currentText: string, previousTexts: string
  * copy-paste source disappears, and show a one-line marker instead of
  * re-rendering the full text. Tool execution is never blocked.
  *
- * Deliberately stricter than isRepetitiveNarration: exact normalized match
- * only, and a minimum length so short legitimate text ("Baik.", "Oke.") is
- * never suppressed. Final answers (no tool calls) are never touched.
+ * Deliberately stricter than isRepetitiveNarration: exact normalized match,
+ * or a near-duplicate whose token Jaccard similarity reaches
+ * DUPLICATE_NARRATION_NEAR_THRESHOLD (paraphrased preamble repeats such as
+ * "Lanjutkan verifikasi fix …" → "Lanjutkan audit fix …" evade exact match
+ * but share almost every content token). A minimum length so short
+ * legitimate text ("Baik.", "Oke.") is never suppressed. Final answers
+ * (no tool calls) are never touched.
  */
 export const DUPLICATE_NARRATION_MIN_LENGTH = 30;
+export const DUPLICATE_NARRATION_NEAR_THRESHOLD = 0.7;
 export const DUPLICATE_NARRATION_PLACEHOLDER = "(narasi sama seperti step sebelumnya)";
 export const DUPLICATE_NARRATION_HINT =
   "[SYS] Narasi preamble berulang persis sama seperti step sebelumnya. Lanjut langsung ke tool call berikutnya tanpa preamble — jangan ulangi teks yang sama.";
@@ -114,12 +119,27 @@ export function normalizeNarration(text: string): string {
     .trim();
 }
 
-/** True only for an exact normalized duplicate of a previous narration at/above the minimum length. */
+/**
+ * True for an exact normalized duplicate of a previous narration, or a
+ * near-duplicate at/above the minimum length (token Jaccard similarity
+ * >= DUPLICATE_NARRATION_NEAR_THRESHOLD over normalized tokens).
+ */
 export function isDuplicateNarration(currentText: string, previousTexts: string[]): boolean {
   const curr = normalizeNarration(currentText);
   if (curr.length < DUPLICATE_NARRATION_MIN_LENGTH) return false;
+  const currTokens = new Set(curr.split(" "));
   for (const prev of previousTexts || []) {
-    if (normalizeNarration(prev) === curr) return true;
+    const prevNorm = normalizeNarration(prev);
+    if (prevNorm === curr) return true;
+    if (prevNorm.length < DUPLICATE_NARRATION_MIN_LENGTH) continue;
+    const prevTokens = new Set(prevNorm.split(" "));
+    if (currTokens.size < 5 || prevTokens.size < 5) continue;
+    let intersection = 0;
+    for (const token of currTokens) {
+      if (prevTokens.has(token)) intersection++;
+    }
+    const union = currTokens.size + prevTokens.size - intersection;
+    if (union > 0 && intersection / union >= DUPLICATE_NARRATION_NEAR_THRESHOLD) return true;
   }
   return false;
 }
@@ -163,4 +183,32 @@ export function resolveDuplicateNarrationForHistory(
     isDuplicate: true,
     nextConsecutiveDuplicates: next,
   };
+}
+
+/**
+ * Output-truncation guard.
+ *
+ * A generation that ends with finishReason "length" was cut off by the
+ * provider token cap — it is NOT a final answer, even when the visible text
+ * looks like a complete preamble. Treating it as text-only completion made
+ * the loop stop silently mid-task (no tool call was ever emitted). Such a
+ * turn gets a bounded number of auto-continue nudges instead; only when the
+ * budget is exhausted does the loop stop, and then as explicitly incomplete.
+ */
+export const MAX_TRUNCATED_OUTPUT_RETRIES = 2;
+
+export const TRUNCATED_OUTPUT_NUDGE =
+  "[SYS] Output truncated at the token limit before a tool call completed — the previous response was cut off mid-generation, not a final answer. Continue now: emit the tool call directly with minimal reasoning text and keep arguments compact. Do not repeat the preamble.";
+
+export const TRUNCATED_OUTPUT_EXHAUSTED_TEXT =
+  "\n\n⚠️ [System Warning: Model output was truncated at the token limit repeatedly and no complete tool call was produced. Stopping here — the task may be incomplete. Send 'lanjut' to resume.]\n";
+
+/** True when generation hit the output cap without producing a complete tool call. */
+export function isTruncatedOutput(finishReason: string | undefined | null, toolCallCount: number): boolean {
+  return finishReason === "length" && toolCallCount === 0;
+}
+
+/** Whether another auto-continue nudge is available for a truncated turn. */
+export function shouldRetryTruncatedOutput(truncatedRetries: number): boolean {
+  return truncatedRetries < MAX_TRUNCATED_OUTPUT_RETRIES;
 }

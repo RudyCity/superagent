@@ -1,8 +1,7 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
-import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import type { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { PersistentMcpOAuthProvider, McpOAuthCallbackReceiver } from "./remoteMcpOAuthProvider.js";
 import { loadModelConfig } from "../config/jsonConfig.js";
 import type { HttpMcpServerConfig, McpServerConfig, StdioMcpServerConfig } from "../config/configTypes.js";
 import type { Tool } from "../tools/types.js";
@@ -11,14 +10,15 @@ import { McpReconnectController } from "./mcpReconnectController.js";
 import { mcpToolMetrics } from "./mcpToolMetrics.js";
 import { formatRemoteMcpResult } from "./mcpToolResultFormatter.js";
 import { killProcessTree } from "../tools/helpers.js";
-import {
-  getRemoteMcpOAuthCallbackPort,
-  getRemoteMcpOAuthServerKey,
-  openSystemBrowser,
-  PersistentMcpOAuthProvider,
-  startMcpOAuthCallbackReceiver,
-  type McpOAuthCallbackReceiver,
-} from "./remoteMcpOAuthProvider.js";
+
+// Lazy-loaded on first MCP connect so importing this module (e.g. via the
+// tool registry or startup checker) does not pull the MCP SDK / OAuth stack.
+const loadMcpClient = () => import("@modelcontextprotocol/sdk/client/index.js");
+const loadStdioTransport = () => import("@modelcontextprotocol/sdk/client/stdio.js");
+const loadHttpTransport = () => import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+const loadMcpAuth = () => import("@modelcontextprotocol/sdk/client/auth.js");
+const loadMcpTypes = () => import("@modelcontextprotocol/sdk/types.js");
+const loadOAuthProvider = () => import("./remoteMcpOAuthProvider.js");
 
 export const MCP_CONNECT_TIMEOUT_MS = 15000;
 export const MCP_LIST_TOOLS_TIMEOUT_MS = 10000;
@@ -268,7 +268,8 @@ export async function refreshMcpServerTools(name: string): Promise<boolean> {
   });
 }
 
-function installMcpToolChangeHandler(record: ConnectedMcpServer): void {
+async function installMcpToolChangeHandler(record: ConnectedMcpServer): Promise<void> {
+  const { ToolListChangedNotificationSchema } = await loadMcpTypes();
   let queue = Promise.resolve();
   record.client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
     queue = queue.then(async () => {
@@ -326,6 +327,7 @@ export async function reconnectMcpServer(rawName: string): Promise<ConnectedMcpS
       try { await previous.transport?.close(); } catch {}
     }
     if (shuttingDown || lifecycleEpoch !== epoch) return undefined;
+    const { Client } = await loadMcpClient();
     const client = new Client({ name: "superagent-client", version: "1.0.0" }, { capabilities: {} });
     if (isHttpMcpServerConfig(config)) await connectHttpServer(name, config, client);
     else await connectStdioServer(name, config as StdioMcpServerConfig, client);
@@ -364,6 +366,7 @@ export async function initMcpServers(): Promise<void> {
     const serverName = rawName.trim().toLowerCase();
     if (!serverName || srvConfig.disabled) return;
 
+    const { Client } = await loadMcpClient();
     const client = new Client(
       { name: "superagent-client", version: "1.0.0" },
       { capabilities: {} },
@@ -402,6 +405,7 @@ async function connectStdioServer(
     ...(srvConfig.env || {}),
   } as Record<string, string>;
 
+  const { StdioClientTransport } = await loadStdioTransport();
   const transport = new StdioClientTransport({
     command: srvConfig.command,
     args: srvConfig.args || [],
@@ -432,7 +436,7 @@ async function connectStdioServer(
   });
 
   try {
-    installMcpToolChangeHandler(connectionRecord);
+    await installMcpToolChangeHandler(connectionRecord);
     await withTimeout(client.connect(transport), MCP_CONNECT_TIMEOUT_MS, `MCP stdio connection timed out for server "${serverName}"`);
     const toolsResult = { tools: await listAllRemoteTools(client) };
     rememberDiscoveredTools(connectionRecord, toolsResult.tools || []);
@@ -504,16 +508,26 @@ async function connectHttpServer(
     });
     return;
   }
-  const serverKey = getRemoteMcpOAuthServerKey(serverName, endpoint.toString());
-  const callbackPort = oauthEnabled ? getRemoteMcpOAuthCallbackPort(serverKey) : undefined;
-  const callbackUrl = callbackPort ? "http://127.0.0.1:" + callbackPort + "/oauth/callback" : undefined;
+  const { StreamableHTTPClientTransport } = await loadHttpTransport();
+  let serverKey = "";
+  let callbackPort: number | undefined;
+  let callbackUrl: string | undefined;
+  let oauthModule: Awaited<ReturnType<typeof loadOAuthProvider>> | undefined;
+  if (oauthEnabled) {
+    oauthModule = await loadOAuthProvider();
+    serverKey = oauthModule.getRemoteMcpOAuthServerKey(serverName, endpoint.toString());
+    callbackPort = oauthModule.getRemoteMcpOAuthCallbackPort(serverKey);
+    callbackUrl = "http://127.0.0.1:" + callbackPort + "/oauth/callback";
+  }
 
   let provider: PersistentMcpOAuthProvider | undefined;
   let callbackReceiver: McpOAuthCallbackReceiver | undefined;
   let transport: StreamableHTTPClientTransport;
 
-  if (oauthEnabled && callbackUrl && callbackPort) {
-    provider = new PersistentMcpOAuthProvider(
+  if (oauthEnabled && callbackUrl && callbackPort && oauthModule) {
+    const oauth = oauthModule;
+    const port = callbackPort;
+    provider = new oauth.PersistentMcpOAuthProvider(
       serverKey,
       callbackUrl,
       (typeof srvConfig.oauth === "object" && srvConfig.oauth?.clientName) || ("SuperAgent: " + serverName),
@@ -522,11 +536,11 @@ async function connectHttpServer(
           await callbackReceiver.close().catch(() => undefined);
           callbackReceiver = undefined;
         }
-        callbackReceiver = await startMcpOAuthCallbackReceiver({
-          port: callbackPort,
+        callbackReceiver = await oauth.startMcpOAuthCallbackReceiver({
+          port: port,
           getExpectedState: () => provider?.currentState,
         });
-        await openSystemBrowser(authorizationUrl);
+        await oauth.openSystemBrowser(authorizationUrl);
       },
     );
     transport = new StreamableHTTPClientTransport(endpoint, {
@@ -562,7 +576,7 @@ async function connectHttpServer(
   };
 
   try {
-    installMcpToolChangeHandler(connectionRecord);
+    await installMcpToolChangeHandler(connectionRecord);
     await withTimeout(client.connect(transport), MCP_CONNECT_TIMEOUT_MS, `MCP HTTP connection timed out for server "${serverName}"`);
     const toolsResult = { tools: await listAllRemoteTools(client) };
     rememberDiscoveredTools(connectionRecord, toolsResult.tools || []);
@@ -573,6 +587,7 @@ async function connectHttpServer(
       callbackReceiver = undefined;
     }
   } catch (error) {
+    const { UnauthorizedError } = await loadMcpAuth();
     if (provider?.hasPendingAuthorization && callbackReceiver && (
       error instanceof UnauthorizedError ||
       (error instanceof Error && /unauthori[sz]ed/i.test(error.message))
@@ -622,6 +637,8 @@ async function finishRemoteOAuthAuthorization(
     // already started it before receiving 401, so create a fresh client/transport
     // with the newly persisted token rather than calling connect() twice.
     await initialClient.close().catch(() => undefined);
+    const { Client } = await loadMcpClient();
+    const { StreamableHTTPClientTransport } = await loadHttpTransport();
     const authorizedClient = new Client(
       { name: "superagent-client", version: "1.0.0" },
       { capabilities: {} },
@@ -632,7 +649,7 @@ async function finishRemoteOAuthAuthorization(
     });
     record.client = authorizedClient;
     record.transport = authorizedTransport;
-    installMcpToolChangeHandler(record);
+    await installMcpToolChangeHandler(record);
     await withTimeout(authorizedClient.connect(authorizedTransport), MCP_CONNECT_TIMEOUT_MS, "Connect timed out");
     const result = { tools: await listAllRemoteTools(authorizedClient) };
     rememberDiscoveredTools(record, result.tools || []);
@@ -674,8 +691,8 @@ export async function closeMcpServers(): Promise<void> {
       // Best-effort cleanup should not block other MCP disconnects.
     }
     try {
-      if (srv.transport instanceof StreamableHTTPClientTransport) {
-        await withTimeout(srv.transport.terminateSession(), MCP_CLEANUP_TIMEOUT_MS, "terminateSession timeout").catch(() => undefined);
+      if (srv.transport && typeof (srv.transport as any).terminateSession === "function") {
+        await withTimeout((srv.transport as any).terminateSession(), MCP_CLEANUP_TIMEOUT_MS, "terminateSession timeout").catch(() => undefined);
       }
       if (srv.transport && "pid" in srv.transport && (srv.transport as any).pid) {
         killProcessTree((srv.transport as any).pid);

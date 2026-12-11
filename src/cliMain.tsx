@@ -12,13 +12,12 @@ import { isDirectoryTrusted, addTrustedDirectory, ensureDirectoryTrusted } from 
 import { backgroundTasks, isTaskInWorkspace, masterAgentRef } from "./core/tools/state.js";
 import { cancelAllSubagents } from "./core/tools/subagentCancel.js";
 import { killProcessTree } from "./core/tools/shellTools.js";
-import { closeMcpServers } from "./core/mcp/McpManager.js";
 import { logCli, logCliSync } from "./core/utils/unifiedLogger.js";
 import { ensureCliStdinFlowing } from "./utils/cliStdin.js";
 
 function cleanupBackgroundTasks() {
   try {
-    closeMcpServers().catch(() => {});
+    import("./core/mcp/McpManager.js").then((m) => m.closeMcpServers()).catch(() => {});
   } catch {}
 
   const workspacePath = process.cwd();
@@ -338,7 +337,7 @@ export async function runCli() {
     if (!nextArg.startsWith("-")) {
       const { switchActiveProvider } = await import("./core/config/providers.js");
       try {
-        switchActiveProvider(nextArg);
+        switchActiveProvider(nextArg, { persist: false });
       } catch (err: any) {
         console.error(`Warning: Failed to switch to provider "${nextArg}": ${err.message}`);
       }
@@ -512,7 +511,7 @@ export async function runCli() {
     const { setTierModel, getTierModel } = await import("./core/config/providers.js");
     try {
       const curModel = getTierModel("single", "superagent");
-      setTierModel("single", "superagent", curModel, providerVal);
+      setTierModel("single", "superagent", curModel, providerVal, undefined, { persist: false });
     } catch (err: any) {
       console.error(`Warning: Failed to set provider "${providerVal}": ${err.message}`);
     }
@@ -521,7 +520,7 @@ export async function runCli() {
   if (modelVal) {
     const { setTierModel } = await import("./core/config/providers.js");
     try {
-      setTierModel("single", "superagent", modelVal, providerVal);
+      setTierModel("single", "superagent", modelVal, providerVal, undefined, { persist: false });
     } catch (err: any) {
       console.error(`Warning: Failed to set model "${modelVal}": ${err.message}`);
     }

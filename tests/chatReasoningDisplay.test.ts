@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import React from "react";
-import { extractThinkingAndContent, firstThinkingParagraph, wrapThinkingToLines } from "../src/components/chat-thinking.js";
+import { extractThinkingAndContent, wrapThinkingToLines } from "../src/components/chat-thinking.js";
 import { displayWidth } from "../src/utils/text.js";
 import { wrapChatLineToLines, computeWrappedLines } from "../src/components/chat-area.js";
 import type { ChatLine } from "../src/core/slash-commands.js";
@@ -65,14 +65,17 @@ describe("chat-thinking", () => {
         hideTimeline: false,
       });
 
-      // Header row plus one body row per reasoning line; no box borders or spacer.
+      // No header row: one body row per reasoning line, then one blank
+      // separator row closing the block (bottom spacing).
       expect(result.length).toBe(3);
-      expect(result[0].isCollapsible).toBe(true);
       expect(result[0].isThinking).toBe(true);
+      expect(result[0].isCollapsible).toBeUndefined();
+      expect(result[2].isSeparator).toBe(true);
+      expect(result[2].isThinking).toBeFalsy();
       expect(result.some((r) => r.isThinking)).toBe(true);
     });
 
-    it("should render header and body only when isStreaming is true", () => {
+    it("should render body text only (plus separator) when isStreaming is true", () => {
       const result = wrapThinkingToLines({
         reasoning: "Thinking on the fly",
         isExpanded: true,
@@ -80,11 +83,13 @@ describe("chat-thinking", () => {
         chatWidth: 80,
         hideTimeline: false,
         isStreaming: true,
+        isLive: true,
       });
 
       expect(result.length).toBe(2);
-      expect(result[0].isCollapsible).toBe(false); // not collapsible while actively streaming
+      expect(result.every((r) => !r.isCollapsible)).toBe(true);
       expect(result[0].isThinking).toBe(true);
+      expect(result[1].isSeparator).toBe(true);
     });
   });
 });
@@ -149,7 +154,7 @@ describe("collapsed thinking preview", () => {
     expect(text).toContain("Step 2");
   });
 
-  it("aligns expanded body lines under the header text", () => {
+  it("renders expanded body text directly at the timeline gutter, with no header", () => {
     const result = wrapThinkingToLines({
       reasoning: "Analyzing architecture\nChecking components",
       isExpanded: true,
@@ -158,14 +163,34 @@ describe("collapsed thinking preview", () => {
       hideTimeline: false,
     });
 
-    const header = collectText(result[0].node);
-    const body = collectText(result[1].node);
-    expect(body.indexOf("Analyzing architecture")).toBe(header.indexOf("Analyzing architecture"));
-    expect(body).not.toContain("│ Analyzing");
+    const first = collectText(result[0].node);
+    const second = collectText(result[1].node);
+    // Timeline rail only: no [R] header row and no label indent, so the
+    // thinking text starts in the same column as the answer text.
+    expect(first).toBe("│    Analyzing architecture");
+    expect(second).toBe("│    Checking components");
+    expect(first).not.toContain("[R]");
+  });
+
+  it("closes the expanded block with a blank separator row (bottom spacing)", () => {
+    const result = wrapThinkingToLines({
+      reasoning: "Step 1\nStep 2",
+      isExpanded: true,
+      lineIndex: 8,
+      chatWidth: 100,
+      hideTimeline: true,
+    });
+
+    const last = result[result.length - 1];
+    expect(last.isSeparator).toBe(true);
+    expect(last.type).toBe("thinking");
+    expect(collectText(last.node).trim()).toBe("");
+    // The row before it is the last reasoning line, shown directly.
+    expect(collectText(result[result.length - 2].node)).toContain("Step 2");
   });
 });
 
-describe("thinking rows lead with the [R] mark", () => {
+describe("collapsed and live thinking keep the [R] mark; expanded history shows text directly", () => {
   /** Flatten the text content of a rendered row so its label can be asserted on. */
   function collectText(node: unknown): string {
     if (node === null || node === undefined || node === false || node === true) return "";
@@ -190,25 +215,64 @@ describe("thinking rows lead with the [R] mark", () => {
     expect(row).not.toContain("🧠");
   });
 
-  it("labels the streaming header with the mark and only the first paragraph", () => {
+  it("renders streaming reasoning as direct text with [R] on the first row, no header", () => {
     const result = wrapThinkingToLines({
-      reasoning: "Menimbang dua pendekatan.\n\nParagraf kedua tidak boleh jadi label.",
+      reasoning: "Menimbang dua pendekatan.\n\nParagraf kedua ikut tampil sebagai teks.",
       isExpanded: true,
       lineIndex: -1,
       chatWidth: 100,
       hideTimeline: true,
       isStreaming: true,
+      isLive: true,
     });
 
-    const header = collectText(result[0].node);
-    expect(header).toContain("[R] Menimbang dua pendekatan.");
-    expect(header).toContain("(streaming...)");
-    expect(header).not.toContain("Paragraf kedua");
-    expect(header).not.toContain("▼");
-    expect(header).not.toContain("🧠");
+    const text = result.map((line) => collectText(line.node)).join("\n");
+    expect(text).toContain("[R] Menimbang dua pendekatan.");
+    expect(text).toContain("Paragraf kedua ikut tampil sebagai teks.");
+    expect(text).not.toContain("(streaming...)");
+    expect(text).not.toContain("▼");
+    expect(text).not.toContain("🧠");
   });
 
-  it("labels the expanded header with the mark and keeps the collapse hint", () => {
+  it("shows only the 3 newest source lines in the live view, [R] first, rotating", () => {
+    const result = wrapThinkingToLines({
+      reasoning: "Line one\nLine two\nLine three\nLine four\nLine five",
+      isExpanded: true,
+      lineIndex: -1,
+      chatWidth: 80,
+      hideTimeline: false,
+      isLive: true,
+    });
+
+    // 3 visible body rows (newest source lines) + blank separator row.
+    expect(result.length).toBe(4);
+    expect(collectText(result[0].node)).toBe("│    [R] Line three");
+    expect(collectText(result[1].node)).toBe("│        Line four");
+    expect(collectText(result[2].node)).toBe("│        Line five");
+    expect(result[3].isSeparator).toBe(true);
+
+    const text = result.map((line) => collectText(line.node)).join("\n");
+    expect(text).not.toContain("Line one");
+    expect(text).not.toContain("Line two");
+  });
+
+  it("keeps every history line when the live tail does not apply", () => {
+    const result = wrapThinkingToLines({
+      reasoning: "Line one\nLine two\nLine three\nLine four\nLine five",
+      isExpanded: true,
+      lineIndex: 9,
+      chatWidth: 80,
+      hideTimeline: false,
+    });
+
+    const text = result.map((line) => collectText(line.node)).join("\n");
+    expect(text).toContain("Line one");
+    expect(text).toContain("Line five");
+    expect(text).not.toContain("[R]");
+    expect(result.filter((l) => l.isThinking).length).toBe(5);
+  });
+
+  it("renders expanded reasoning as direct text with no collapse hint", () => {
     const result = wrapThinkingToLines({
       reasoning: "Membaca ulang kontrak animasi.",
       isExpanded: true,
@@ -217,40 +281,30 @@ describe("thinking rows lead with the [R] mark", () => {
       hideTimeline: true,
     });
 
-    const header = collectText(result[0].node);
-    expect(header).toContain("[R] Membaca ulang kontrak animasi.");
-    expect(header).toContain("Ctrl+O to collapse");
+    const text = result.map((line) => collectText(line.node)).join("\n");
+    expect(text).toContain("Membaca ulang kontrak animasi.");
+    expect(text).not.toContain("[R]");
+    expect(text).not.toContain("Ctrl+O to collapse");
   });
 
-  it("never wraps the thinking header on a narrow terminal", () => {
+  it("never wraps expanded/streaming thinking rows on a narrow terminal", () => {
     for (const chatWidth of [40, 60, 80]) {
       const result = wrapThinkingToLines({
         reasoning: "Paragraf pertama yang sangat panjang ".repeat(6),
         isExpanded: true,
-        lineIndex: 3,
+        lineIndex: -1,
         chatWidth,
         hideTimeline: false,
         isStreaming: true,
+        isLive: true,
       });
 
-      const header = collectText(result[0].node);
-      expect(header).not.toContain("\n");
-      expect(displayWidth(header)).toBeLessThanOrEqual(chatWidth);
+      for (const line of result) {
+        const row = collectText(line.node);
+        expect(row).not.toContain("\n");
+        expect(displayWidth(row)).toBeLessThanOrEqual(chatWidth);
+      }
     }
-  });
-});
-
-describe("firstThinkingParagraph", () => {
-  it("returns the first paragraph flattened onto one row", () => {
-    expect(firstThinkingParagraph("Heading\n\nbody text")).toBe("Heading");
-  });
-
-  it("drops markdown bullets and heading marks", () => {
-    expect(firstThinkingParagraph("## Judul\n- poin satu\n* poin dua")).toBe("Judul poin satu poin dua");
-  });
-
-  it("returns an empty string for blank reasoning", () => {
-    expect(firstThinkingParagraph("   \n\n  ")).toBe("");
   });
 });
 
@@ -369,7 +423,10 @@ describe("chat-area reasoning integration", () => {
     });
 
     const expandedThinkingNodes = expandedLines.filter((l) => l.isThinking);
-    expect(expandedThinkingNodes.length).toBeGreaterThan(1);
+    // Single reasoning line: one direct-text body row (no header row), then
+    // a blank separator closing the block above the answer content.
+    expect(expandedThinkingNodes.length).toBe(1);
+    expect(expandedLines.some((l) => l.isSeparator && l.type === "thinking")).toBe(true);
   });
 
   it("should render thinking above streaming text in computeWrappedLines when both are present", () => {
@@ -392,12 +449,13 @@ describe("chat-area reasoning integration", () => {
       formatCompactNumber: (n) => String(n),
     });
 
-    // Both streaming header and thinking box should be present.
-    // Thinking is expanded by default, so the live reasoning renders as a
-    // multi-line box (header + body + footer) instead of a 1-line preview.
+    // Both streaming header and thinking text should be present.
+    // Thinking is expanded by default, so the live reasoning renders as
+    // direct text rows plus a blank separator instead of a 1-line preview.
     expect(wrapped.length).toBeGreaterThan(2);
     const thinkingNodes = wrapped.filter((l) => l.isThinking);
-    expect(thinkingNodes.length).toBeGreaterThan(1);
+    expect(thinkingNodes.length).toBe(1);
+    expect(wrapped.some((l) => l.isSeparator && l.type === "thinking")).toBe(true);
     // Expanded box nodes carry no plain-text `content` (they are React nodes);
     // the collapsed 1-line preview is the only thinking node shape with text.
     expect(thinkingNodes.every((l) => l.content === undefined)).toBe(true);
@@ -467,7 +525,7 @@ describe("chat-area reasoning integration", () => {
     expect(thinkingNodes.length).toBeGreaterThan(1);
   });
 
-  it("does not draw the THINKING banner above the reasoning box", () => {
+  it("does not draw the THINKING banner above the reasoning text", () => {
     function flatten(node: unknown): string {
       if (node === null || node === undefined || node === false || node === true) return "";
       if (typeof node === "string" || typeof node === "number") return String(node);
@@ -498,6 +556,8 @@ describe("chat-area reasoning integration", () => {
     const text = wrapped.map((line) => flatten(line.node)).join("\n");
     expect(text).not.toContain("THINKING...");
     expect(text).not.toContain("SUPERAGENT R (THINKING");
+    // Live view: no header/banner row, reasoning text directly with the
+    // [R] mark on its first row.
     expect(text).toContain("[R] Menimbang dua pendekatan.");
   });
 });

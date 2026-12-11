@@ -1,11 +1,32 @@
 import { createHash } from "node:crypto";
 import { Tool } from "./types.js";
-import { getRMemoryClient, getRMemoryDiagnostics, getRMemoryProjectId, getRMemoryDataDir } from "../rmemoryUtil.js";
-import { createMemoryRecordMetadata } from "../memoryRecord.js";
-import { assessMemoryFreshness, previewMemoryRetention, detectScopedMemoryConflicts } from "../memoryLifecycle.js";
-import { getMemoryPerformanceSnapshot } from "../memoryTelemetry.js";
-import { listMemoryArchiveBackups, scanMemoryArchive } from "../memoryArchiveRecovery.js";
-import { suggestMemoryCandidates } from "../memoryIntelligence.js";
+let getRMemoryClient: typeof import("../rmemoryUtil.js")["getRMemoryClient"];
+let getRMemoryDiagnostics: typeof import("../rmemoryUtil.js")["getRMemoryDiagnostics"];
+let getRMemoryProjectId: typeof import("../rmemoryUtil.js")["getRMemoryProjectId"];
+let getRMemoryDataDir: typeof import("../rmemoryUtil.js")["getRMemoryDataDir"];
+let createMemoryRecordMetadata: typeof import("../memoryRecord.js")["createMemoryRecordMetadata"];
+let assessMemoryFreshness: typeof import("../memoryLifecycle.js")["assessMemoryFreshness"];
+let previewMemoryRetention: typeof import("../memoryLifecycle.js")["previewMemoryRetention"];
+let detectScopedMemoryConflicts: typeof import("../memoryLifecycle.js")["detectScopedMemoryConflicts"];
+let getMemoryPerformanceSnapshot: typeof import("../memoryTelemetry.js")["getMemoryPerformanceSnapshot"];
+let listMemoryArchiveBackups: typeof import("../memoryArchiveRecovery.js")["listMemoryArchiveBackups"];
+let scanMemoryArchive: typeof import("../memoryArchiveRecovery.js")["scanMemoryArchive"];
+let suggestMemoryCandidates: typeof import("../memoryIntelligence.js")["suggestMemoryCandidates"];
+let _heavyLoaded: Promise<void> | null = null;
+async function loadHeavy(): Promise<void> {
+  if (!_heavyLoaded) {
+    _heavyLoaded = (async () => {
+      const u = await import("../rmemoryUtil.js");
+      getRMemoryClient = u.getRMemoryClient; getRMemoryDiagnostics = u.getRMemoryDiagnostics; getRMemoryProjectId = u.getRMemoryProjectId; getRMemoryDataDir = u.getRMemoryDataDir;
+      const r = await import("../memoryRecord.js"); createMemoryRecordMetadata = r.createMemoryRecordMetadata;
+      const l = await import("../memoryLifecycle.js"); assessMemoryFreshness = l.assessMemoryFreshness; previewMemoryRetention = l.previewMemoryRetention; detectScopedMemoryConflicts = l.detectScopedMemoryConflicts;
+      const t = await import("../memoryTelemetry.js"); getMemoryPerformanceSnapshot = t.getMemoryPerformanceSnapshot;
+      const a = await import("../memoryArchiveRecovery.js"); listMemoryArchiveBackups = a.listMemoryArchiveBackups; scanMemoryArchive = a.scanMemoryArchive;
+      const i = await import("../memoryIntelligence.js"); suggestMemoryCandidates = i.suggestMemoryCandidates;
+    })();
+  }
+  try { await _heavyLoaded; } catch (e) { _heavyLoaded = null; throw e; }
+}
 import path from "node:path";
 
 
@@ -77,6 +98,7 @@ export const rmemoryStatusTool: Tool = {
   description: "Read-only diagnostic for the configured RMemory provider, embedding model/dimensions, local index readiness, migration state, and safe degraded-mode status. Never returns API keys or filesystem paths.",
   parameters: { type: "object", properties: {}, required: [] },
   async execute() {
+    await loadHeavy();
     try {
       return JSON.stringify({ ...getRMemoryDiagnostics(), performance: getMemoryPerformanceSnapshot() }, null, 2);
     } catch {
@@ -112,6 +134,7 @@ export const rmemorySearchTool: Tool = {
     required: ["query"],
   },
   async execute(args, cwd) {
+    await loadHeavy();
     const query = String(args.query || "");
     const limit = Number(args.limit) || 5;
     const projectId = getRMemoryProjectId(cwd);
@@ -170,6 +193,7 @@ export const rmemoryInspectTool: Tool = {
     scope: { type: "string", enum: ["project", "global"], description: "Memory scope; defaults to active project." },
   }, required: ["id"] },
   async execute(args, cwd) {
+    await loadHeavy();
     const id = String(args.id || "").trim();
     if (!id) return "Error: memory id is required.";
     const scope = args.scope === "global" ? "global" : "project";
@@ -189,6 +213,7 @@ export const rmemoryExportTool: Tool = {
     includeGlobal: { type: "boolean", description: "Include global memories (default true)." },
   }, required: [] },
   async execute(args, cwd) {
+    await loadHeavy();
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
     if (!canManagePersistentMemory(currentAgent?.tier)) return "Error: rmemory_export is restricted to the primary agent tier; subagents are read-only.";
@@ -207,6 +232,7 @@ export const rmemoryDeleteTool: Tool = {
     scope: { type: "string", enum: ["project", "global"], description: "Memory scope; defaults to active project." },
   }, required: ["id"] },
   async execute(args, cwd) {
+    await loadHeavy();
     const id = String(args.id || "").trim();
     if (!id) return "Error: memory id is required.";
     const { agentLocalStorage } = await import("../agent.js");
@@ -234,6 +260,7 @@ export const rmemoryMigrateLegacyTool: Tool = {
     limit: { type: "number", description: "Maximum candidate records to inspect (default 100, maximum 500)." },
   }, required: [] },
   async execute(args, cwd) {
+    await loadHeavy();
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
     if (!canManagePersistentMemory(currentAgent?.tier)) return "Error: legacy memory migration is restricted to the primary agent tier; subagents are read-only.";
@@ -286,6 +313,7 @@ export const rmemoryConversationSearchTool: Tool = {
     required: ["query"],
   },
   async execute(args, cwd) {
+    await loadHeavy();
     const query = String(args.query || "");
     const limit = Number(args.limit) || 5;
     if (args.projectOnly === false) {
@@ -334,6 +362,7 @@ export const rmemoryReadCosTool: Tool = {
     required: ["path"],
   },
   async execute(args) {
+    await loadHeavy();
     const filePath = String(args.path || "");
     const client = getClient();
 
@@ -379,6 +408,7 @@ export const rmemorySaveTool: Tool = {
     required: ["id", "content"],
   },
   async execute(args, cwd) {
+    await loadHeavy();
     const id = String(args.id || "");
     const rawContent = String(args.content || "");
     const type = args.type ? String(args.type) : undefined;
@@ -450,6 +480,7 @@ export const rmemoryConversationAddTool: Tool = {
     required: ["session_id", "role", "content"],
   },
   async execute(args, cwd) {
+    await loadHeavy();
     const sessionId = String(args.session_id || "");
     const role = String(args.role || "") as "user" | "assistant" | "system";
     const rawContent = String(args.content || "").trim();
@@ -494,6 +525,7 @@ export const rmemoryReviseTool: Tool = {
     limit: { type: "number", description: "Maximum history entries (default 20, maximum 100)." },
   }, required: ["action", "id"] },
   async execute(args, cwd) {
+    await loadHeavy();
     const { agentLocalStorage } = await import("../agent.js");
     const actor = agentLocalStorage.getStore();
     if (!canManagePersistentMemory(actor?.tier)) return "Error: memory revision is restricted to the primary agent tier; subagents are read-only.";
@@ -560,6 +592,7 @@ export const rmemoryMemoryReviewTool: Tool = {
     limit: { type: "number", description: "Maximum conflict candidates to return (default 50, maximum 200)." },
   }, required: ["action"] },
   async execute(args, cwd) {
+    await loadHeavy();
     const { agentLocalStorage } = await import("../agent.js");
     const actor = agentLocalStorage.getStore();
     if (!canManagePersistentMemory(actor?.tier)) return "Error: memory review mutations are restricted to the primary agent tier; subagents are read-only.";
@@ -681,6 +714,7 @@ export const rmemoryRetentionReviewTool: Tool = {
     limit: { type: "number", description: "Maximum preview candidates (default 100, maximum 500)." },
   }, required: [] },
   async execute(args, cwd) {
+    await loadHeavy();
     const { agentLocalStorage } = await import("../agent.js");
     const actor = agentLocalStorage.getStore();
     if (!canManagePersistentMemory(actor?.tier)) return "Error: retention review is restricted to the primary agent tier; subagents are read-only.";
@@ -726,6 +760,7 @@ export const rmemoryTaskSummaryTool: Tool = {
     terminalEventId: { type: "string", description: "Persisted task_completed event ID; must belong to this task and workspace." },
   }, required: ["action", "taskId", "terminalEventId"] },
   async execute(args, cwd) {
+    await loadHeavy();
     const { agentLocalStorage } = await import("../agent.js");
     const actor = agentLocalStorage.getStore();
     if (!canManagePersistentMemory(actor?.tier)) return "Error: task summary memory is restricted to the primary agent tier; subagents are read-only.";
@@ -792,6 +827,7 @@ export const rmemoryArchiveRecoveryTool: Tool = {
     limit: { type: "number", description: "Records per reviewed batch, maximum 250." },
   }, required: ["action"] },
   async execute(args, cwd) {
+    await loadHeavy();
     const { agentLocalStorage } = await import("../agent.js");
     const actor = agentLocalStorage.getStore();
     if (!canManagePersistentMemory(actor?.tier)) return "Error: archive recovery requires primary-agent privileges; subagents are read-only.";
@@ -850,6 +886,7 @@ export const rmemorySuggestTool: Tool = {
     limit: { type: "number", description: "Maximum suggestions (default 8)." },
   }, required: ["text"] },
   async execute(args) {
+    await loadHeavy();
     return JSON.stringify({ mode: "preview_only", requiresOwnerReview: true,
       candidates: suggestMemoryCandidates(String(args.text || "").slice(0, 12000), Number(args.limit) || 8) }, null, 2);
   },

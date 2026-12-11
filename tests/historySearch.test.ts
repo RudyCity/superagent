@@ -169,6 +169,46 @@ describe("historySearch", () => {
       expect(resultFuzzy).not.toContain("Session Array Format");
     });
 
+    it("should fall back to SQLite when the session JSON file is an empty 0-byte placeholder", async () => {
+      const sessionId = "sess-db-fallback-test";
+      const emptyFilePath = path.join(testConfigDir, `${sessionId}.json`);
+      fs.mkdirSync(path.dirname(emptyFilePath), { recursive: true });
+      fs.writeFileSync(emptyFilePath, "");
+      const now = Date.now();
+
+      const { saveSessionToDb } = await import("../src/core/storage/historyDb.js");
+      saveSessionToDb(
+        {
+          id: sessionId,
+          filePath: emptyFilePath,
+          displayName: "Db Fallback Session",
+          messageCount: 2,
+          lastModified: now,
+          preview: "Preview",
+          workingDirectory: testConfigDir,
+        },
+        [
+          { sessionId, role: "user", content: "zebra quantum fallback marker", timestamp: now, sequenceOrder: 0 },
+          { sessionId, role: "assistant", content: "zebra quantum fallback reply", timestamp: now + 1, sequenceOrder: 1 },
+        ]
+      );
+
+      vi.mocked(configModule.listHistorySessions).mockReturnValue([
+        {
+          id: sessionId,
+          filePath: emptyFilePath,
+          displayName: "Db Fallback Session",
+          messageCount: 2,
+          lastModified: new Date(now),
+          preview: "Preview",
+        },
+      ] as any);
+
+      const result = await searchHistory("zebra quantum fallback", false, true);
+      expect(result).toContain("Db Fallback Session");
+      expect(result).toContain("zebra quantum fallback marker");
+    });
+
     it("should handle messages with non-string or missing content gracefully without throwing", async () => {
       const mockSessions = [
         {
@@ -351,6 +391,66 @@ describe("historySearch", () => {
       expect(result).toContain("[RMEMORY SEMANTIC SEARCH]");
       expect(result).toContain("RMemory Matched Session");
       expect(result).toContain("[USER] Semantic search query testing");
+    });
+
+    it("should load RMemory context from SQLite when the session JSON file is an empty 0-byte placeholder", async () => {
+      const sessionId = "sess-rmemory-db-fallback-test";
+      const emptyFilePath = path.join(testConfigDir, `${sessionId}.json`);
+      fs.mkdirSync(path.dirname(emptyFilePath), { recursive: true });
+      fs.writeFileSync(emptyFilePath, "");
+      const now = Date.now();
+
+      const { saveSessionToDb } = await import("../src/core/storage/historyDb.js");
+      saveSessionToDb(
+        {
+          id: sessionId,
+          filePath: emptyFilePath,
+          displayName: "RMemory Db Fallback Session",
+          messageCount: 3,
+          lastModified: now,
+          preview: "Preview",
+          workingDirectory: testConfigDir,
+        },
+        [
+          { sessionId, role: "user", content: "rmemory db context previous message", timestamp: now, sequenceOrder: 0 },
+          { sessionId, role: "assistant", content: "rmemory db context matched reply", timestamp: now + 1, sequenceOrder: 1 },
+          { sessionId, role: "user", content: "rmemory db context following message", timestamp: now + 2, sequenceOrder: 2 },
+        ]
+      );
+
+      vi.mocked(configModule.listHistorySessions).mockReturnValue([
+        {
+          id: sessionId,
+          filePath: emptyFilePath,
+          displayName: "RMemory Db Fallback Session",
+          messageCount: 3,
+          lastModified: new Date(now),
+          preview: "Preview",
+        },
+      ] as any);
+
+      const { getRMemoryClient } = await import("../src/core/rmemoryUtil.js");
+      const mockClient = getRMemoryClient();
+      vi.mocked(mockClient.searchConversation).mockResolvedValueOnce({
+        messages: [
+          {
+            role: "assistant",
+            content: "rmemory db context matched reply",
+            timestamp: new Date(now + 1).toISOString(),
+            session_id: sessionId,
+          },
+        ],
+      });
+      // The RMemory client's own conversation fetch must not be the source:
+      // surrounding context below can only come from the SQLite fallback.
+      vi.mocked(mockClient.getConversationMessages).mockResolvedValue([] as any);
+
+      const result = await searchHistory("rmemory db context matched", false, true);
+      expect(result).toContain("[RMEMORY SEMANTIC SEARCH]");
+      expect(result).toContain("RMemory Db Fallback Session");
+      expect(result).toContain("rmemory db context previous message");
+      expect(result).toContain("rmemory db context matched reply");
+      expect(result).toContain("rmemory db context following message");
     });
 
     it("should return contextual results (before, matching, after) when full messages are available", async () => {

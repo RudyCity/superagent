@@ -1,9 +1,8 @@
-import { execa } from "execa";
 import { StringDecoder } from "node:string_decoder";
 import { exec, execSync } from "child_process";
 import path from "path";
 import fs from "fs";
-import { Tool, BackgroundTask } from "./types.js";
+import type { Tool, BackgroundTask } from "./types.js";
 import { getGlobalConfigDir, getRootConfigDir, getWorkspaceTasksLogDir } from "../config.js";
 import {
   applyProcessIntent,
@@ -229,6 +228,7 @@ export const bashTool: Tool = {
         env: unbufferedEnv,
         stdin: "ignore" as const,
       }, "headless");
+      const { execa } = await import("execa");
       const proc = traceChildProcess(
         execa(command, bashExecOpts),
         {
@@ -449,6 +449,7 @@ export const runCommandTool: Tool = {
         env: unbufferedEnv,
         stdin: "ignore" as const,
       }, "headless");
+      const { execa } = await import("execa");
       const proc = traceChildProcess(
         execa(command, runCmdOpts),
         {
@@ -742,6 +743,7 @@ export const runBackgroundProcessTool: Tool = {
         });
         bgProcRecordId = reg.recordId;
       } catch {}
+      const { execa } = await import("execa");
       currentProc = traceChildProcess(
         execa(finalCommand, bgOpts),
         {

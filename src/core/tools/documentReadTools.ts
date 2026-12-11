@@ -1,8 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import os from "os";
-import { Tool } from "./types.js";
-import { resolveFilePathFromArgs } from "./pathHelpers.js";
+import type { Tool } from "./types.js";
 
 // Lazy-loaded module references to prevent startup performance drop
 let PDFParseCtor: any = null;
@@ -28,6 +27,7 @@ export const readDocumentTool: Tool = {
   },
   async execute(args, cwd, signal) {
     const rawPath = args.filePath as string;
+    const { resolveFilePathFromArgs } = await import("./pathHelpers.js");
     const resolvedPath = resolveFilePathFromArgs(args as Record<string, unknown>, cwd, { allowRegisteredSkillPaths: true });
 
     if (!resolvedPath) {

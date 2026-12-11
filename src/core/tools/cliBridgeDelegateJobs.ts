@@ -2,7 +2,6 @@
  * Long-running, pollable one-shot CLI delegations for MCP callers.
  * These jobs return quickly, run concurrently, persist metadata, and log all output.
  */
-import { execa } from "execa";
 import { StringDecoder } from "node:string_decoder";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -1024,6 +1023,7 @@ async function launchJobExecution(
   opts: StartDelegateJobOptions,
   effectiveCapacitySlots: number
 ): Promise<void> {
+  const { execa } = await import("execa");
   ownedJobIds.add(job.jobId);
   const claimKeys = jobClaims.get(job.jobId) ?? [];
   if (!job.logPath) {

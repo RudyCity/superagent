@@ -2,8 +2,15 @@
  * remoteServiceTools.ts — Tools for inspecting live status of /muse tunnel, MCP, and Telegram.
  */
 
-import { Tool } from "./types.js";
-import { getRemoteServiceStatus, formatRemoteServiceStatus } from "../remoteAgent/remoteStatusService.js";
+import type { Tool } from "./types.js";
+
+// Lazy-load remoteStatusService (pulls cloudflareTunnel/mcpTunnel/McpManager/
+// gatewayManager, ~125 MB RSS) only on first execution, not at registry import.
+let remoteStatusServicePromise: Promise<typeof import("../remoteAgent/remoteStatusService.js")> | undefined;
+function loadRemoteStatusService() {
+  remoteStatusServicePromise ??= import("../remoteAgent/remoteStatusService.js");
+  return remoteStatusServicePromise;
+}
 
 export const getRemoteServiceStatusTool: Tool = {
   name: "get_remote_service_status",
@@ -29,6 +36,7 @@ export const getRemoteServiceStatusTool: Tool = {
         ? rawService
         : "all";
     const detailed = args?.detailed !== false;
+    const { getRemoteServiceStatus, formatRemoteServiceStatus } = await loadRemoteStatusService();
     const status = await getRemoteServiceStatus(service);
     return formatRemoteServiceStatus(status, service, detailed);
   },

@@ -1,6 +1,6 @@
 /**
  * T-Line team exposure: the read-only `/api/team/state` projection, its
- * capability declaration, and the task-runtime worker tool subset.
+ * capability declaration.
  *
  * The route is a thin gate around `buildTeamStatePayload`, so the projection is
  * tested directly (same board data, no server needed) and the gate is tested
@@ -35,13 +35,6 @@ import {
   TLINE_HTTP_ACTIONS,
 } from "../src/core/channels/tlineCapabilities.js";
 import { clearModelConfigCache, updateSettings } from "../src/core/config/jsonConfig.js";
-import { teamWorkerTools } from "../src/core/tools/teamTools.js";
-import { getAssistantTaskDomain } from "../src/core/assistant/assistantTaskDomains.js";
-import {
-  TASK_RUNTIME_TEAM_TOOL_NAMES,
-  taskRuntimeTeamToolNames,
-  filterTaskRuntimeTools,
-} from "../src/core/assistant/assistantTaskRuntime.js";
 
 const WORKSPACE = "D:\\project-tline";
 const WORKSPACE_A = "D:\\project-tline-alpha";
@@ -408,43 +401,3 @@ describe("team_state capability manifest", () => {
   });
 });
 
-describe("T-Line task runtime team tools", () => {
-  it("gives the implementation domain exactly the five worker tools", () => {
-    const coding = getAssistantTaskDomain("coding");
-    const names = taskRuntimeTeamToolNames(coding.id, true);
-    expect(names).toHaveLength(5);
-    expect(names).toEqual([...TASK_RUNTIME_TEAM_TOOL_NAMES]);
-    expect(names).not.toContain("team_create");
-    expect(names).not.toContain("team_close");
-    expect(names).not.toContain("team_goal");
-
-    // Non-implementation domains and a disabled layer get no team tools.
-    expect(taskRuntimeTeamToolNames(getAssistantTaskDomain("analysis").id, true)).toEqual([]);
-    expect(taskRuntimeTeamToolNames(getAssistantTaskDomain("coding").id, false)).toEqual([]);
-  });
-
-  it("filters the model catalog and the executor allowlist to those five tools", () => {
-    const coding = getAssistantTaskDomain("coding");
-    const teamToolNames = taskRuntimeTeamToolNames(coding.id, true);
-    const catalog = [
-      { name: "read" },
-      { name: "write" },
-      ...teamWorkerTools,
-      { name: "team_create" },
-      { name: "team_close" },
-    ];
-    const { tools, allowed } = filterTaskRuntimeTools(catalog, coding.toolNames, teamToolNames);
-    const exposedTeamTools = tools
-      .map((tool) => tool.name)
-      .filter((name) => name.startsWith("team_"))
-      .sort();
-    expect(exposedTeamTools).toEqual([...TASK_RUNTIME_TEAM_TOOL_NAMES].sort());
-    expect(allowed.has("team_create")).toBe(false);
-    expect(allowed.has("team_close")).toBe(false);
-    expect(allowed.has("team_goal")).toBe(false);
-    for (const name of TASK_RUNTIME_TEAM_TOOL_NAMES) expect(allowed.has(name)).toBe(true);
-    // The base domain allowlist is unchanged and still governs other tools.
-    expect(tools.map((tool) => tool.name)).toContain("read");
-    expect(tools.map((tool) => tool.name)).not.toContain("write");
-  });
-});

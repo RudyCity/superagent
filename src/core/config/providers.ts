@@ -63,7 +63,12 @@ export function isProviderSelfContained(profile?: { provider?: string; baseUrl?:
   return false;
 }
 
-export function switchActiveProvider(name: string): boolean {
+/**
+ * Switch the active provider profile on all tiers of the active preset.
+ * @param name Provider id or name to activate
+ * @param options Optional; pass `{ persist: false }` for a session-only switch (no disk write)
+ */
+export function switchActiveProvider(name: string, options?: { persist?: boolean }): boolean {
   const config = loadModelConfig();
   const provider = config.providers.find(
     (p) => p.id === name || p.name.toLowerCase() === name.toLowerCase()
@@ -79,6 +84,27 @@ export function switchActiveProvider(name: string): boolean {
   }
 
   const tierUpdate = { providerProfileId: provider.id };
+
+  if (options?.persist === false) {
+    const preset = getActivePreset<any>("single");
+    if (preset?.models) {
+      if (preset.models.superagent) {
+        preset.models.superagent = { ...preset.models.superagent, ...tierUpdate };
+      }
+      if (preset.models.subagentDefault) {
+        preset.models.subagentDefault = { ...preset.models.subagentDefault, ...tierUpdate };
+      }
+      if (preset.models.subagentDetails) {
+        for (const key of Object.keys(preset.models.subagentDetails)) {
+          if (preset.models.subagentDetails[key]) {
+            preset.models.subagentDetails[key] = { ...preset.models.subagentDetails[key], ...tierUpdate };
+          }
+        }
+      }
+      setActivePreset("single", preset);
+    }
+    return true;
+  }
 
   // Reload latest config and patch providerProfileId fields inside the active preset.
   mutateModelConfig((freshConfig) => {
@@ -319,13 +345,15 @@ export function getTierModelWithProvider(mode: ModelMode | "auto", tier: string)
  * @param modelName The model string to set
  * @param providerProfileId Optional provider profile ID
  * @param supportsVision Optional boolean to indicate if model supports vision
+ * @param options Optional; pass `{ persist: false }` for a session-only update (no disk write)
  */
 export function setTierModel(
   mode: ModelMode | "auto",
   tier: string,
   modelName: string,
   providerProfileId?: string,
-  supportsVision?: boolean
+  supportsVision?: boolean,
+  options?: { persist?: boolean }
 ): void {
   const key = tier.toLowerCase();
 
@@ -341,21 +369,23 @@ export function setTierModel(
   if (parsedProviderId) update.providerProfileId = parsedProviderId;
   if (supportsVision !== undefined) update.supportsVision = supportsVision;
 
-  mutateModelConfig((config) => {
-    const activeId = config.activePresetId?.single;
-    const presetsList = config.presets?.single as any[] | undefined;
-    const preset = presetsList?.find((p) => p.id === activeId) || presetsList?.[0];
-    if (!preset?.models) return;
+  if (options?.persist !== false) {
+    mutateModelConfig((config) => {
+      const activeId = config.activePresetId?.single;
+      const presetsList = config.presets?.single as any[] | undefined;
+      const preset = presetsList?.find((p) => p.id === activeId) || presetsList?.[0];
+      if (!preset?.models) return;
 
-    if (key === "superagent") {
-      preset.models.superagent = { ...preset.models.superagent, ...update };
-    } else if (key === "subagent") {
-      preset.models.subagentDefault = { ...preset.models.subagentDefault, ...update };
-    } else {
-      if (!preset.models.subagentDetails) preset.models.subagentDetails = {};
-      preset.models.subagentDetails[key] = { ...preset.models.subagentDetails[key], ...update };
-    }
-  });
+      if (key === "superagent") {
+        preset.models.superagent = { ...preset.models.superagent, ...update };
+      } else if (key === "subagent") {
+        preset.models.subagentDefault = { ...preset.models.subagentDefault, ...update };
+      } else {
+        if (!preset.models.subagentDetails) preset.models.subagentDetails = {};
+        preset.models.subagentDetails[key] = { ...preset.models.subagentDetails[key], ...update };
+      }
+    });
+  }
 
   const activeSessionPreset = getActivePreset<any>("single");
   if (activeSessionPreset?.models) {
@@ -377,12 +407,14 @@ export function setTierModel(
  * @param modelName The model string to set
  * @param providerProfileId Optional provider profile ID
  * @param supportsVision Optional boolean to indicate if model supports vision
+ * @param options Optional; pass `{ persist: false }` for a session-only update (no disk write)
  */
 export function setAllTierModels(
   mode: ModelMode | "auto",
   modelName: string,
   providerProfileId?: string,
-  supportsVision?: boolean
+  supportsVision?: boolean,
+  options?: { persist?: boolean }
 ): void {
   let parsedModel = modelName;
   let parsedProviderId = providerProfileId;
@@ -396,20 +428,22 @@ export function setAllTierModels(
   if (parsedProviderId) update.providerProfileId = parsedProviderId;
   if (supportsVision !== undefined) update.supportsVision = supportsVision;
 
-  mutateModelConfig((config) => {
-    const activeId = config.activePresetId?.single;
-    const presetsList = config.presets?.single as any[] | undefined;
-    const preset = presetsList?.find((p) => p.id === activeId) || presetsList?.[0];
-    if (!preset?.models) return;
+  if (options?.persist !== false) {
+    mutateModelConfig((config) => {
+      const activeId = config.activePresetId?.single;
+      const presetsList = config.presets?.single as any[] | undefined;
+      const preset = presetsList?.find((p) => p.id === activeId) || presetsList?.[0];
+      if (!preset?.models) return;
 
-    preset.models.superagent = { ...preset.models.superagent, ...update };
-    preset.models.subagentDefault = { ...preset.models.subagentDefault, ...update };
-    if (preset.models.subagentDetails) {
-      for (const key of Object.keys(preset.models.subagentDetails)) {
-        preset.models.subagentDetails[key] = { ...preset.models.subagentDetails[key], ...update };
+      preset.models.superagent = { ...preset.models.superagent, ...update };
+      preset.models.subagentDefault = { ...preset.models.subagentDefault, ...update };
+      if (preset.models.subagentDetails) {
+        for (const key of Object.keys(preset.models.subagentDetails)) {
+          preset.models.subagentDetails[key] = { ...preset.models.subagentDetails[key], ...update };
+        }
       }
-    }
-  });
+    });
+  }
 
   const activeSessionPreset = getActivePreset<any>("single");
   if (activeSessionPreset?.models) {

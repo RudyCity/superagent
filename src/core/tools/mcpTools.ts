@@ -1,7 +1,11 @@
-import { Tool } from "./types.js";
-import { loadModelConfig, saveModelConfig } from "../config/jsonConfig.js";
-import { initMcpServers, refreshMcpServerTools, reconnectMcpServer, connectedServers, getMcpConnectionDiagnostics } from "../mcp/McpManager.js";
-import { mcpToolMetrics } from "../mcp/mcpToolMetrics.js";
+import type { Tool } from "./types.js";
+
+let jsonConfigPromise: Promise<typeof import("../config/jsonConfig.js")> | undefined;
+let mcpManagerPromise: Promise<typeof import("../mcp/McpManager.js")> | undefined;
+let mcpToolMetricsPromise: Promise<typeof import("../mcp/mcpToolMetrics.js")> | undefined;
+const loadJsonConfig = () => (jsonConfigPromise ??= import("../config/jsonConfig.js"));
+const loadMcpManager = () => (mcpManagerPromise ??= import("../mcp/McpManager.js"));
+const loadMcpToolMetrics = () => (mcpToolMetricsPromise ??= import("../mcp/mcpToolMetrics.js"));
 
 export const manageMcpTool: Tool = {
   name: "manage_mcp",
@@ -58,6 +62,9 @@ export const manageMcpTool: Tool = {
     required: ["action"],
   },
   execute: async (args) => {
+    const { loadModelConfig, saveModelConfig } = await loadJsonConfig();
+    const { initMcpServers, refreshMcpServerTools, reconnectMcpServer, connectedServers, getMcpConnectionDiagnostics } = await loadMcpManager();
+    const { mcpToolMetrics } = await loadMcpToolMetrics();
     const action = args.action as string;
     const name = args.name as string | undefined;
 

@@ -37,6 +37,8 @@ export const DOCTOR_SUGGESTION_DESCRIPTIONS: Record<string, string> = {
   "/doctor tools fast": "Run the MCP tool audit without smoke tests",
 };
 
+
+
 export const MUSE_TUNNEL_SUGGESTIONS = [
   "/muse tunnel list",
   "/muse tunnel start",

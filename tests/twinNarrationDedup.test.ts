@@ -35,6 +35,18 @@ describe("isDuplicateNarration", () => {
     expect(isDuplicateNarration("Saya baca file advisorHelpers sekarang.", [PREAMBLE])).toBe(false);
   });
 
+  it("detects a paraphrased near-duplicate preamble", () => {
+    const prev = "Lanjutkan verifikasi fix Ctrl+V bracketed paste di ChatTextInput sekarang";
+    const curr = "Lanjutkan audit fix Ctrl+V bracketed paste di ChatTextInput sekarang";
+    expect(isDuplicateNarration(curr, [prev])).toBe(true);
+  });
+
+  it("does not flag narration that only shares some tokens", () => {
+    const prev = "Saya periksa jalur paste gambar dari input menuju model sekarang";
+    const curr = "Saya periksa jalur teks biasa dari berkas menuju dasar sekarang";
+    expect(isDuplicateNarration(curr, [prev])).toBe(false);
+  });
+
   it("never flags short legitimate text", () => {
     expect(isDuplicateNarration("Baik.", ["Baik."])).toBe(false);
     expect(isDuplicateNarration("Oke, lanjut.", ["Oke, lanjut."])).toBe(false);

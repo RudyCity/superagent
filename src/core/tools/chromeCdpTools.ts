@@ -12,7 +12,6 @@
 import { Tool } from "./types.js";
 import { createHash } from "node:crypto";
 import { get as httpGet, request as httpRequest } from "http";
-import { ensureCdpRunning } from "./chromeCommon.js";
 import {
   CdpTarget, SnapshotEntry, PageOverview, snapshotStore, snapshotPrevStore,
   SNAPSHOT_JS, READ_PAGE_JS, buildExtractLinksJs, READY_STATE_JS,
@@ -21,71 +20,22 @@ import {
   waitForInPage, handleIncomingCdpEvent, getRecentDialogs, clearCdpDialogs,
   formatDialogEntry, executeGetDialogsCommand, executeHandleDialogCommand,
 } from "./chromeCdpHelpers.js";
-import {
-  captureCdpScreenshot,
-  formatScreenshotResult,
-  attachScreenshotIfRequested,
-} from "./chromeCdpScreenshot.js";
-import {
-  executeVerifyAction,
-  captureDomState,
-  observeActionTransition,
-  formatTransitionSummary,
-  DomStateSnapshot,
-} from "./chromeCdpTransition.js";
-import { executeInspectMediaDevices, executeMockDisplayMedia, executeHandleScreenSharePrompt } from "./chromeCdpMedia.js";
-import { executeCursorCommand, dispatchHumanMouseMove, dispatchHumanMouseClick, resolveElementCenterPoint, executeDragAndDropCommand,
-  forgetPersistentCursorRegistrations, removePersistentCursorOverlay } from "./chromeCdpCursor.js";
-import { executeDeviceEmulationCommand } from "./chromeCdpEmulation.js";
-import { executeTargetHighlightCommand } from "./chromeCdpTargetHighlight.js";
-import { showManagedCdpTabIndicator, hideManagedCdpTabIndicator,
-  forgetManagedCdpTabIndicatorRegistration } from "./chromeCdpTabIndicator.js";
-import {inspectCdpFrameTree,executeQualifiedFrameAction} from "./chromeCdpFrames.js";
-import {executeFrameUtility} from "./chromeCdpFrameExtras.js";
-import { prepareReplayClick, consumeApprovedReplayClick } from "./chromeCdpReplayApprovals.js";
-import { startRecordedWorkflow, getRecordedWorkflow, activeRecordedWorkflowId,
-  assertNextWorkflowStep, consumeNextWorkflowStep, skipManualWorkflowStep } from "./chromeCdpWorkflowReplay.js";
-import { getCursorPosition } from "./chromeCdpCursor.js";
-import { publishCdpCursorPresence, removeCdpCursorPresence, type CdpCursorKind } from "./chromeCdpCursorPresence.js";
-import {
-  beginBrowserActionRecording, stopBrowserActionRecording, browserActionRecordingStatus,
-  appendBrowserActionRecord, hasActiveBrowserActionRecording,
-  readBrowserActionRecording, previewSafeCursorReplay,
-} from "./chromeCdpActionRecorder.js";
-import { executeSelectOptionCommand, executeCheckFormCommand } from "./chromeCdpForm.js";
-import { CDP_AUDIT_COMMANDS, executeCdpAuditCommand, type CdpAuditCommand } from "./chromeCdpAudits.js";
-import { CDP_DIAGNOSTIC_COMMANDS, executeCdpDiagnosticsCommand, recordCdpDebugEvent, isCdpDebugCaptureActive, type CdpDiagnosticCommand } from "./chromeCdpDiagnostics.js";
-import { saveCdpPdfArtifact } from "./chromeCdpArtifacts.js";
-import { startCdpSessionArchive, stopCdpSessionArchive, getCdpSessionArchiveStatus,
-  recordCdpSessionCommand, recordCdpSessionDiagnostic } from "./chromeCdpSessionArchive.js";
-
-import { executeCdpTerminalCommand } from "./chromeCdpTerminalCommands.js";
-import { captureFileChooserEvent, executeFileUploadCommand, type FileUploadCommand } from "./chromeCdpFileUpload.js";
-import { discoverDesktopTargets } from "./chromeCdpDesktop.js";
+import type { DomStateSnapshot } from "./chromeCdpTransition.js";
+import { forgetPersistentCursorRegistrations } from "./chromeCdpCursor.js";
+import { forgetManagedCdpTabIndicatorRegistration } from "./chromeCdpTabIndicator.js";
+import type { CdpCursorKind } from "./chromeCdpCursorPresence.js";
+import { CDP_AUDIT_COMMANDS, type CdpAuditCommand } from "./chromeCdpAudits.js";
+import { CDP_DIAGNOSTIC_COMMANDS, recordCdpDebugEvent, type CdpDiagnosticCommand } from "./chromeCdpDiagnostics.js";
+import { recordCdpSessionDiagnostic } from "./chromeCdpSessionArchive.js";
+import { captureFileChooserEvent, type FileUploadCommand } from "./chromeCdpFileUpload.js";
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { claimCdpTarget, listCdpSessions, releaseCdpTarget, withCdpTargetWrite, withCdpTargetRead, cdpCoordinatorStatus, rebindCdpTarget,
-  setCdpSharing, inviteCdpAgent, joinCdpTarget, leaveCdpTarget, revokeCdpAgent, handoverCdpTarget, getCdpParticipation,
-  type CdpParticipantRole, heartbeatCdpSession, getCdpExecutionState,
-  pauseCdpTarget, resumeCdpTarget, withCdpOwnedTabIndicator } from "./chromeCdpSessionManager.js";
-import { classifyCdpCommand } from "./chromeCdpCommandPolicy.js";
-import { executeDelegateChromeCommand } from "../delegate/cdpTransport.js";
-import {
-  isDelegateMcpBoundary, assertDelegateMcpActorForCommand,
-} from "../browserTransport/delegatePrincipalPolicy.js";
-import { getBrowserTransport, resolveBrowserTransport } from "../browserTransport/router.js";
-import { parseBrowserTargetId, serializeBrowserTarget } from "../browserTransport/targetIdentity.js";
-import {
-  detectGoogleWorkspaceApp,
-  buildWorkspaceReadRoute,
-  buildWorkspaceReadExpression,
-  INSPECT_FRAMES_JS,
-  paginateWorkspaceValue,
-  detectWorkspaceFailure,
-  WORKSPACE_FAILURE_DETECTION_JS,
-  type GoogleWorkspaceApp,
-  type DocsVerificationScopes,
-  type WorkspaceFailureReason,
+import { listCdpSessions, getCdpExecutionState,
+  type CdpParticipantRole } from "./chromeCdpSessionManager.js";
+import type {
+  GoogleWorkspaceApp,
+  DocsVerificationScopes,
+  WorkspaceFailureReason,
 } from "./googleWorkspaceReader.js";
 
 /**
@@ -93,6 +43,10 @@ import {
  * server by setting env vars before each call.
  */
 let resolvedHost: string | null = null;
+let chromeCommonMod: typeof import("./chromeCommon.js") | null = null;
+async function loadChromeCommon(): Promise<typeof import("./chromeCommon.js")> {
+  return chromeCommonMod ??= await import("./chromeCommon.js");
+}
 const terminalCdpConfig = new AsyncLocalStorage<{ port: number }>();
 const cdpAgentContext = new AsyncLocalStorage<{ agentId?: string; sessionToken?: string }>();
 async function recorderScope(targetId: string): Promise<{ targetKey: string; actorId: string; generation: string }> {
@@ -185,7 +139,7 @@ function httpGetJson(path: string, isRetry = false, overrideHost?: string): Prom
           }
         }
         if (!isRetry && !terminalCdpConfig.getStore()) {
-          const started = await ensureCdpRunning(cdpHost(), cdpPort());
+          const started = await (await loadChromeCommon()).ensureCdpRunning(cdpHost(), cdpPort());
           if (started) {
             try {
               const retryRes = await httpGetJson(path, true);
@@ -242,7 +196,7 @@ function httpPutJson(path: string, isRetry = false, overrideHost?: string): Prom
           } catch {}
         }
         if (!isRetry && !terminalCdpConfig.getStore()) {
-          const started = await ensureCdpRunning(cdpHost(), cdpPort());
+          const started = await (await loadChromeCommon()).ensureCdpRunning(cdpHost(), cdpPort());
           if (started) {
             try {
               const retryRes = await httpPutJson(path, true);
@@ -907,6 +861,65 @@ export const controlChromeCdpTool: Tool = {
     required: ["command"],
   },
   execute: async (args: Record<string, unknown>, _cwd: string, signal?: AbortSignal) => {
+    const [
+      { captureCdpScreenshot, formatScreenshotResult, attachScreenshotIfRequested },
+      { executeVerifyAction, captureDomState, observeActionTransition, formatTransitionSummary },
+      { executeInspectMediaDevices, executeMockDisplayMedia, executeHandleScreenSharePrompt },
+      { executeDeviceEmulationCommand },
+      { executeTargetHighlightCommand },
+      { inspectCdpFrameTree, executeQualifiedFrameAction },
+      { executeFrameUtility },
+      { prepareReplayClick, consumeApprovedReplayClick },
+      { startRecordedWorkflow, getRecordedWorkflow, activeRecordedWorkflowId, assertNextWorkflowStep, consumeNextWorkflowStep, skipManualWorkflowStep },
+      { publishCdpCursorPresence, removeCdpCursorPresence },
+      { executeCursorCommand, dispatchHumanMouseMove, dispatchHumanMouseClick, resolveElementCenterPoint, executeDragAndDropCommand, removePersistentCursorOverlay, getCursorPosition },
+      { showManagedCdpTabIndicator, hideManagedCdpTabIndicator },
+      { beginBrowserActionRecording, stopBrowserActionRecording, browserActionRecordingStatus, appendBrowserActionRecord, hasActiveBrowserActionRecording, readBrowserActionRecording, previewSafeCursorReplay },
+      { executeSelectOptionCommand, executeCheckFormCommand },
+      { executeCdpAuditCommand },
+      { executeCdpDiagnosticsCommand, isCdpDebugCaptureActive },
+      { saveCdpPdfArtifact },
+      { startCdpSessionArchive, stopCdpSessionArchive, getCdpSessionArchiveStatus, recordCdpSessionCommand },
+      { executeCdpTerminalCommand },
+      { executeFileUploadCommand },
+      { discoverDesktopTargets },
+      { claimCdpTarget, releaseCdpTarget, withCdpTargetWrite, withCdpTargetRead, cdpCoordinatorStatus, rebindCdpTarget, setCdpSharing, inviteCdpAgent, joinCdpTarget, leaveCdpTarget, revokeCdpAgent, handoverCdpTarget, getCdpParticipation, heartbeatCdpSession, pauseCdpTarget, resumeCdpTarget, withCdpOwnedTabIndicator },
+      { classifyCdpCommand },
+      { executeDelegateChromeCommand },
+      { isDelegateMcpBoundary, assertDelegateMcpActorForCommand },
+      { getBrowserTransport, resolveBrowserTransport },
+      { parseBrowserTargetId, serializeBrowserTarget },
+      { detectGoogleWorkspaceApp, buildWorkspaceReadRoute, buildWorkspaceReadExpression, INSPECT_FRAMES_JS, paginateWorkspaceValue, detectWorkspaceFailure, WORKSPACE_FAILURE_DETECTION_JS },
+    ] = await Promise.all([
+      import("./chromeCdpScreenshot.js"),
+      import("./chromeCdpTransition.js"),
+      import("./chromeCdpMedia.js"),
+      import("./chromeCdpEmulation.js"),
+      import("./chromeCdpTargetHighlight.js"),
+      import("./chromeCdpFrames.js"),
+      import("./chromeCdpFrameExtras.js"),
+      import("./chromeCdpReplayApprovals.js"),
+      import("./chromeCdpWorkflowReplay.js"),
+      import("./chromeCdpCursorPresence.js"),
+      import("./chromeCdpCursor.js"),
+      import("./chromeCdpTabIndicator.js"),
+      import("./chromeCdpActionRecorder.js"),
+      import("./chromeCdpForm.js"),
+      import("./chromeCdpAudits.js"),
+      import("./chromeCdpDiagnostics.js"),
+      import("./chromeCdpArtifacts.js"),
+      import("./chromeCdpSessionArchive.js"),
+      import("./chromeCdpTerminalCommands.js"),
+      import("./chromeCdpFileUpload.js"),
+      import("./chromeCdpDesktop.js"),
+      import("./chromeCdpSessionManager.js"),
+      import("./chromeCdpCommandPolicy.js"),
+      import("../delegate/cdpTransport.js"),
+      import("../browserTransport/delegatePrincipalPolicy.js"),
+      import("../browserTransport/router.js"),
+      import("../browserTransport/targetIdentity.js"),
+      import("./googleWorkspaceReader.js"),
+    ]);
     let command = String(args.command || args.cmd || "");
     if (!command) {
       if (args.preset || args.device || args.orientation) command = "emulate_device";

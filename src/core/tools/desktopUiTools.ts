@@ -14,47 +14,58 @@
  */
 
 import crypto from "node:crypto";
-import {
-  createNativeDesktopUiAdapter,
-  createDesktopUiSession,
-  findDiscoveredWindows,
-  getDiscoveredActiveWindow,
-  listDiscoveredWindows,
-  MAX_WINDOW_DISCOVERY_LIMIT,
-  requireFreshWindowTarget,
-  createLocalUiDetrVisionDetector,
-  DesktopUiError,
-  type DesktopActionReceipt,
-  type DesktopDiscoveredWindow,
-  type DesktopKey,
-  type DesktopModifier,
-  type DesktopMonitorDiscoveryResult,
-  type DesktopPoint,
-  type DesktopScreenshotIdentity,
-  type DesktopUiAdapter,
-  type DesktopUiCapabilities,
-  type DesktopUiElement,
-  type DesktopUiSchema,
-  type DesktopVisionDetector,
-  type DesktopWindowDiscoveryResult,
-  type DesktopWindowTarget,
-  type NativeCapture,
-  type DesktopWindowCaptureSource,
-} from "../desktopUi/index.js";
+import { DesktopUiError } from "../desktopUi/errors.js";
+import { findDiscoveredWindows, getDiscoveredActiveWindow, listDiscoveredWindows, MAX_WINDOW_DISCOVERY_LIMIT, requireFreshWindowTarget } from "../desktopUi/discovery.js";
+import { createLocalUiDetrVisionDetector } from "../desktopUi/vision.js";
+import type {
+  DesktopActionReceipt,
+  DesktopDiscoveredWindow,
+  DesktopKey,
+  DesktopModifier,
+  DesktopMonitorDiscoveryResult,
+  DesktopPoint,
+  DesktopScreenshotIdentity,
+  DesktopUiAdapter,
+  DesktopUiCapabilities,
+  DesktopUiElement,
+  DesktopUiSchema,
+  DesktopVisionDetector,
+  DesktopWindowDiscoveryResult,
+  DesktopWindowTarget,
+  NativeCapture,
+  DesktopWindowCaptureSource,
+} from "../desktopUi/types.js";
+import type { DesktopUiSession } from "../desktopUi/session.js";
 import type { Tool } from "./types.js";
-import { DesktopAppManager } from "../desktopApp/index.js";
-import { resolveWindowsStartAppExecutable } from "../desktopApp/windows.js";
-import { inspectSecurityPrompts } from "../desktopSecurity/index.js";
 import {readTrustedInputPolicy,trustedWindowMatch,
   type TrustedInputPolicy,type TrustedInputTarget} from "./desktopTrustedInput.js";
-import {createTrustedInputPrompt,type TrustedInputPrompt} from "../desktopUi/trustedInputPrompt.js";
+import type { TrustedInputPrompt } from "../desktopUi/trustedInputPrompt.js";
 import {readPermanentAccessRegistry} from "../desktopUi/permanentRegistryStore.js";
 import {evaluatePersistentAccess,hasRegisteredDesktopInputCandidate,
   desktopAccessRequiresExactTitle,
   type ExecutableIdentity,type PersistentAccessPolicy}
   from "../desktopUi/persistentAccessPolicy.js";
-import {resolveNativeDesktopExecutable} from "../desktopUi/nativeExecutableIdentity.js";
-import { desktopUiSessionAccessRequests, type DesktopUiSessionAccessRequest } from "../desktopUi/desktopUiSessionAccessRequests.js";
+import type { DesktopUiSessionAccessRequest } from "../desktopUi/desktopUiSessionAccessRequests.js";
+
+let nativeAdapterPromise: Promise<typeof import("../desktopUi/nativeAdapter.js")> | undefined;
+let desktopUiSessionPromise: Promise<typeof import("../desktopUi/session.js")> | undefined;
+let desktopAppServicePromise: Promise<typeof import("../desktopApp/service.js")> | undefined;
+let desktopAppWindowsPromise: Promise<typeof import("../desktopApp/windows.js")> | undefined;
+let desktopSecurityPromptsPromise: Promise<typeof import("../desktopSecurity/prompts.js")> | undefined;
+let trustedInputPromptModulePromise: Promise<typeof import("../desktopUi/trustedInputPrompt.js")> | undefined;
+let trustedInputPromptPromise: Promise<TrustedInputPrompt> | undefined;
+let nativeExecutableIdentityPromise: Promise<typeof import("../desktopUi/nativeExecutableIdentity.js")> | undefined;
+let sessionAccessRequestsPromise: Promise<typeof import("../desktopUi/desktopUiSessionAccessRequests.js")> | undefined;
+const loadNativeDesktopUiAdapter = () => (nativeAdapterPromise ??= import("../desktopUi/nativeAdapter.js"));
+const loadDesktopUiSession = () => (desktopUiSessionPromise ??= import("../desktopUi/session.js"));
+const loadDesktopAppService = () => (desktopAppServicePromise ??= import("../desktopApp/service.js"));
+const loadDesktopAppWindows = () => (desktopAppWindowsPromise ??= import("../desktopApp/windows.js"));
+const loadDesktopSecurityPrompts = () => (desktopSecurityPromptsPromise ??= import("../desktopSecurity/prompts.js"));
+const loadTrustedInputPromptModule = () => (trustedInputPromptModulePromise ??= import("../desktopUi/trustedInputPrompt.js"));
+const loadTrustedInputPrompt = () => (trustedInputPromptPromise ??= (async () => (await loadTrustedInputPromptModule()).createTrustedInputPrompt())());
+const loadNativeExecutableIdentity = () => (nativeExecutableIdentityPromise ??= import("../desktopUi/nativeExecutableIdentity.js"));
+const loadSessionAccessRequests = () => (sessionAccessRequestsPromise ??= import("../desktopUi/desktopUiSessionAccessRequests.js"));
+type DesktopAppManagerInstance = InstanceType<typeof import("../desktopApp/service.js").DesktopAppManager>;
 import {
   getDesktopUiMetricsSnapshot,
   recordCarrierPrewarm,
@@ -332,44 +343,57 @@ export class DesktopUiConsentManager {
 }
 
 export const desktopUiConsentManager = new DesktopUiConsentManager();
-export const desktopAppManager = new DesktopAppManager({
-  consentVerifier: (target) => desktopUiConsentManager.hasConsent(target),
-  permanentConsentVerifier: async (target) => {
-    const permanent = readPermanentAccessRegistry();
-    if (!permanent || !Number.isInteger(target.pid) || target.pid <= 0 || typeof target.nativeId !== "string" || !target.nativeId) {
-      return false;
-    }
-    try {
-      const discovery = await desktopUiSessionManager.listWindows({ limit: MAX_WINDOW_DISCOVERY_LIMIT });
-      const observed = requireFreshWindowTarget(discovery, target.pid, target.nativeId);
-      const identity = await resolveNativeDesktopExecutable(target.pid);
-      if (!identity || !hasRegisteredDesktopInputCandidate(permanent, identity, observed.title)) {
+let desktopAppManagerPromise: Promise<DesktopAppManagerInstance> | undefined;
+const loadDesktopAppManager = () => (desktopAppManagerPromise ??= (async () => {
+  const { DesktopAppManager } = await loadDesktopAppService();
+  return new DesktopAppManager({
+    consentVerifier: (target) => desktopUiConsentManager.hasConsent(target),
+    permanentConsentVerifier: async (target) => {
+      const permanent = readPermanentAccessRegistry();
+      if (!permanent || !Number.isInteger(target.pid) || target.pid <= 0 || typeof target.nativeId !== "string" || !target.nativeId) {
+        return false;
+      }
+      try {
+        const discovery = await desktopUiSessionManager.listWindows({ limit: MAX_WINDOW_DISCOVERY_LIMIT });
+        const observed = requireFreshWindowTarget(discovery, target.pid, target.nativeId);
+        const identity = await (await loadNativeExecutableIdentity()).resolveNativeDesktopExecutable(target.pid);
+        if (!identity || !hasRegisteredDesktopInputCandidate(permanent, identity, observed.title)) {
+          return false;
+        }
+        const fresh = readPermanentAccessRegistry();
+        return Boolean(fresh && hasRegisteredDesktopInputCandidate(fresh, identity, observed.title));
+      } catch {
+        return false;
+      }
+    },
+    launchConsentVerifier: async (appId) => {
+      const permanent = readPermanentAccessRegistry();
+      if (!permanent) return true;
+      const identity = await (await loadDesktopAppWindows()).resolveWindowsStartAppExecutable(appId);
+      if (!identity || !hasRegisteredDesktopInputCandidate(permanent, identity, appId)) {
         return false;
       }
       const fresh = readPermanentAccessRegistry();
-      return Boolean(fresh && hasRegisteredDesktopInputCandidate(fresh, identity, observed.title));
-    } catch {
-      return false;
-    }
-  },
-  launchConsentVerifier: async (appId) => {
-    const permanent = readPermanentAccessRegistry();
-    if (!permanent) return true;
-    const identity = await resolveWindowsStartAppExecutable(appId);
-    if (!identity || !hasRegisteredDesktopInputCandidate(permanent, identity, appId)) {
-      return false;
-    }
-    const fresh = readPermanentAccessRegistry();
-    return Boolean(fresh && hasRegisteredDesktopInputCandidate(fresh, identity, appId));
-  },
-});
+      return Boolean(fresh && hasRegisteredDesktopInputCandidate(fresh, identity, appId));
+    },
+  });
+})());
+export const desktopAppManager = {
+  listInstalledApps: async (...args: Parameters<DesktopAppManagerInstance["listInstalledApps"]>) => (await loadDesktopAppManager()).listInstalledApps(...args),
+  launchApp: async (...args: Parameters<DesktopAppManagerInstance["launchApp"]>) => (await loadDesktopAppManager()).launchApp(...args),
+  focusWindow: async (...args: Parameters<DesktopAppManagerInstance["focusWindow"]>) => (await loadDesktopAppManager()).focusWindow(...args),
+  closeApp: async (...args: Parameters<DesktopAppManagerInstance["closeApp"]>) => (await loadDesktopAppManager()).closeApp(...args),
+  restartApp: async (...args: Parameters<DesktopAppManagerInstance["restartApp"]>) => (await loadDesktopAppManager()).restartApp(...args),
+  planPackageChange: async (...args: Parameters<DesktopAppManagerInstance["planPackageChange"]>) => (await loadDesktopAppManager()).planPackageChange(...args),
+  applyPackageChange: async (...args: Parameters<DesktopAppManagerInstance["applyPackageChange"]>) => (await loadDesktopAppManager()).applyPackageChange(...args),
+} as unknown as DesktopAppManagerInstance;
 
 export interface ActiveSessionRecord {
   token: string;
   ownerPrincipal: string;
   /** `title` is canonicalized from fresh OS discovery; it is metadata, not authority. */
   target: DesktopWindowTarget & { nativeId: string; title: string };
-  session: ReturnType<typeof createDesktopUiSession>;
+  session: DesktopUiSession;
   createdAt: number;
   lastAccessedAt: number;
   expiresAt: number;
@@ -518,9 +542,11 @@ export class DesktopUiSessionManager {
   } = {}) {
     this.consentManager = consentManager;
     this.trustedPolicy = trusted.policy ?? readTrustedInputPolicy;
-    this.trustedPrompt = trusted.prompt ?? createTrustedInputPrompt();
+    this.trustedPrompt = trusted.prompt ?? {
+      confirm: async (request: Parameters<TrustedInputPrompt["confirm"]>[0]) => (await loadTrustedInputPrompt()).confirm(request),
+    };
     this.permanentRegistry = trusted.permanentRegistry ?? readPermanentAccessRegistry;
-    this.executableIdentity = trusted.executableIdentity ?? resolveNativeDesktopExecutable;
+    this.executableIdentity = trusted.executableIdentity ?? (async (pid: number) => (await loadNativeExecutableIdentity()).resolveNativeDesktopExecutable(pid));
   }
 
   private trustedEntryStillActive(entry: TrustedInputTarget): boolean {
@@ -591,17 +617,17 @@ export class DesktopUiSessionManager {
   }
 
   async probe(adapter?: DesktopUiAdapter): Promise<DesktopUiCapabilities> {
-    const activeAdapter = adapter ?? createNativeDesktopUiAdapter();
+    const activeAdapter = adapter ?? (await loadNativeDesktopUiAdapter()).createNativeDesktopUiAdapter();
     return activeAdapter.probe();
   }
 
   async listWindows(params: { limit?: number; adapter?: DesktopUiAdapter } = {}): Promise<DesktopWindowDiscoveryResult> {
-    const adapter = params.adapter ?? createNativeDesktopUiAdapter();
+    const adapter = params.adapter ?? (await loadNativeDesktopUiAdapter()).createNativeDesktopUiAdapter();
     return listDiscoveredWindows(adapter, params.limit);
   }
 
   async listMonitors(adapter?: DesktopUiAdapter): Promise<DesktopMonitorDiscoveryResult> {
-    const activeAdapter = adapter ?? createNativeDesktopUiAdapter();
+    const activeAdapter = adapter ?? (await loadNativeDesktopUiAdapter()).createNativeDesktopUiAdapter();
     if (typeof activeAdapter.listMonitors !== "function") {
       throw new DesktopUiError("DESKTOP_UI_UNAVAILABLE", "Monitor discovery is not supported on this platform adapter.");
     }
@@ -609,7 +635,7 @@ export class DesktopUiSessionManager {
   }
 
   async getActiveWindow(adapter?: DesktopUiAdapter): Promise<DesktopDiscoveredWindow | null> {
-    return getDiscoveredActiveWindow(adapter ?? createNativeDesktopUiAdapter());
+    return getDiscoveredActiveWindow(adapter ?? (await loadNativeDesktopUiAdapter()).createNativeDesktopUiAdapter());
   }
 
   async findWindow(params: { query: unknown; pid?: number; limit?: number; adapter?: DesktopUiAdapter }): Promise<DesktopWindowDiscoveryResult> {
@@ -619,7 +645,7 @@ export class DesktopUiSessionManager {
 
   async inspectWindow(params: { pid: number; nativeId: unknown; ownerPrincipal?: string; includeScreenshotImage?: boolean; maxImageBytes?: number; adapter?: DesktopUiAdapter }): Promise<{ window: DesktopDiscoveredWindow; schema: DesktopUiSchema; screenshotImage?: string; screenshotImageOmitted?: string }> {
     const ownerPrincipal = normalizeOwnerPrincipal(params.ownerPrincipal);
-    const adapter = params.adapter ?? createNativeDesktopUiAdapter();
+    const adapter = params.adapter ?? (await loadNativeDesktopUiAdapter()).createNativeDesktopUiAdapter();
     const discovery = await listDiscoveredWindows(adapter, MAX_WINDOW_DISCOVERY_LIMIT);
     const target = requireFreshWindowTarget(discovery, params.pid, params.nativeId);
     const opened = await this.openSession({ pid: target.pid, nativeId: target.nativeId, title: target.title, ownerPrincipal, allowInput: false, adapter, ttlMs: MIN_SESSION_TTL_MS, prewarmCarriers: false });
@@ -687,7 +713,7 @@ export class DesktopUiSessionManager {
     let inputRequested = params.allowInput === true ||
       (params.allowInput === undefined && (registeredCandidate || trustedCandidate));
     let backgroundReadOnlyFallback = false;
-    const baseAdapter = params.adapter ?? createNativeDesktopUiAdapter();
+    const baseAdapter = params.adapter ?? (await loadNativeDesktopUiAdapter()).createNativeDesktopUiAdapter();
     let registeredViewIdentity: ExecutableIdentity | undefined;
     let allowViewTitleDrift = false;
     let allowInputTitleDrift = false;
@@ -884,7 +910,7 @@ export class DesktopUiSessionManager {
       }
     }
 
-    const nativeSession = createDesktopUiSession({
+    const nativeSession = (await loadDesktopUiSession()).createDesktopUiSession({
       adapter,
       target,
       vision,
@@ -1281,7 +1307,7 @@ async function createDesktopUiSessionAccessRequest(input: {
   if (input.accessMode === "input" && !target.active) {
     throw new DesktopUiError("INPUT_DISABLED", "Native input requests require the exact target window to be foreground.");
   }
-  return desktopUiSessionAccessRequests.create({
+  return (await loadSessionAccessRequests()).desktopUiSessionAccessRequests.create({
     principalId: LOCAL_DESKTOP_UI_OWNER,
     pid: target.pid,
     nativeId: target.nativeId,
@@ -1521,7 +1547,7 @@ export const desktopUiTool: Tool = {
             });
             return JSON.stringify({ success: true, approvalPending: true, request }, null, 2);
           }
-          const approved = desktopUiSessionAccessRequests.consumeApproved(
+          const approved = (await loadSessionAccessRequests()).desktopUiSessionAccessRequests.consumeApproved(
             approvalRequestId, LOCAL_DESKTOP_UI_OWNER, {
               pid: Number(args.pid), nativeId: String(args.nativeId ?? ""), accessMode: "view",
             },
@@ -1550,7 +1576,7 @@ export const desktopUiTool: Tool = {
         case "apply_package_change":
           return JSON.stringify({ success: true, result: await desktopAppManager.applyPackageChange({ principalId: LOCAL_DESKTOP_UI_OWNER, approvalRequestId: args.approvalRequestId, operationDigest: args.operationDigest, invocationId: args.invocationId }) }, null, 2);
         case "inspect_security_prompts":
-          return JSON.stringify({ success: true, report: await inspectSecurityPrompts() }, null, 2);
+          return JSON.stringify({ success: true, report: await (await loadDesktopSecurityPrompts()).inspectSecurityPrompts() }, null, 2);
         case "open": {
           if (args.enableVision === true) {
             throw new DesktopUiError("INPUT_DISABLED",
@@ -1567,7 +1593,7 @@ export const desktopUiTool: Tool = {
             });
             return JSON.stringify({ success: true, approvalPending: true, request }, null, 2);
           }
-          const approved = desktopUiSessionAccessRequests.consumeApproved(
+          const approved = (await loadSessionAccessRequests()).desktopUiSessionAccessRequests.consumeApproved(
             approvalRequestId, LOCAL_DESKTOP_UI_OWNER, {
               pid: Number(args.pid), nativeId: String(args.nativeId ?? ""),
               accessMode: args.allowInput === true ? "input" : "view",

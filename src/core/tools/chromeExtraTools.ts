@@ -1,5 +1,11 @@
 import { Tool } from "./types.js";
-import { callBrowser } from "./chromeCommon.js";
+// PERF: chromeCommon is heavy; lazy-load (cached) on first tool execution.
+type ChromeCommon = typeof import("./chromeCommon.js");
+let _chromeCommon: ChromeCommon | null = null;
+async function getChromeCommon(): Promise<ChromeCommon> {
+  if (!_chromeCommon) _chromeCommon = await import("./chromeCommon.js");
+  return _chromeCommon;
+}
 
 export const manageBrowserCookiesStorageTool: Tool = {
   name: "manage_browser_cookies_storage",
@@ -24,6 +30,7 @@ export const manageBrowserCookiesStorageTool: Tool = {
     },
   },
   execute: async ({ action = "get", targetType = "all", instanceId }: { action?: "get" | "clear"; targetType?: string; instanceId?: string }) => {
+    const { callBrowser } = await getChromeCommon();
     return callBrowser("manage_storage", "Failed to manage browser cookies/storage", [action, targetType, instanceId], {
       emptyFallback: `Successfully executed ${action} on storage/cookies.`,
     });
@@ -72,6 +79,7 @@ export const setBrowserEmulationTool: Tool = {
     userAgent?: string;
     instanceId?: string;
   }) => {
+    const { callBrowser } = await getChromeCommon();
     const modeStr = device === "custom" && width && height ? `${width}x${height}` : device;
     return callBrowser("emulate_viewport", "Failed to update browser emulation", [modeStr, userAgent, instanceId], {
       emptyFallback: `Successfully updated browser emulation settings to '${modeStr}'.`,
@@ -115,6 +123,7 @@ export const setNetworkConditionsTool: Tool = {
     blockAds?: boolean;
     instanceId?: string;
   }) => {
+    const { callBrowser } = await getChromeCommon();
     return callBrowser("set_network_conditions", "Failed to update network conditions", [throttling, "", instanceId], {
       emptyFallback: `Updated network conditions: Throttling=${throttling}, BlockImages=${blockImages}, BlockAds=${blockAds}.`,
     });
@@ -139,6 +148,7 @@ export const captureTabFullpagePdfTool: Tool = {
     },
   },
   execute: async ({ instanceId, mode = "screenshot" }: { instanceId?: string; mode?: string }) => {
+    const { callBrowser } = await getChromeCommon();
     const actionName = mode === "screenshot" ? "capture_pdf" : "html";
     return callBrowser(actionName, "Failed to capture tab PDF/content", ["", "", instanceId], {
       emptyFallback: `Captured ${mode} of current tab.`,
@@ -159,6 +169,7 @@ export const getBrowserConsoleLogsTool: Tool = {
     },
   },
   execute: async ({ instanceId }: { instanceId?: string }) => {
+    const { callBrowser } = await getChromeCommon();
     return callBrowser("errors", "Failed to retrieve browser console logs", ["", "", instanceId], {
       emptyFallback: "No console logs recorded.",
     });
@@ -182,6 +193,7 @@ export const getBrowserNetworkLogsTool: Tool = {
     },
   },
   execute: async ({ filterPattern = "", instanceId }: { filterPattern?: string; instanceId?: string }) => {
+    const { callBrowser } = await getChromeCommon();
     return callBrowser("network_logs", "Failed to retrieve browser network logs", [filterPattern, "", instanceId], {
       emptyFallback: "No network requests recorded.",
     });

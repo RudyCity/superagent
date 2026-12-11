@@ -25,7 +25,6 @@ import {
   isTunnelClientAvailable,
   ensureTunnelClientInstalled,
 } from "../core/androidSetup.js";
-import { initMcpServers } from "../core/mcp/McpManager.js";
 import { checkLocalModelDownloadStatus, DEFAULT_LOCAL_EMBEDDING_MODEL } from "../core/rmemoryUtil.js";
 import { runRmemorySetup } from "../core/rmemorySetup.js";
 import { getSettings } from "../core/config/jsonConfig.js";
@@ -346,7 +345,7 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
         updateTask("mcpServers", { status: "checking" });
         try {
           await Promise.race([
-            initMcpServers(),
+            (async () => { const { initMcpServers } = await import("../core/mcp/McpManager.js"); return initMcpServers(); })(),
             new Promise((_, reject) => setTimeout(() => reject(new Error("MCP startup check timed out")), 10000)),
           ]);
           updateTask("mcpServers", { status: "ready" });

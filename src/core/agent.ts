@@ -129,6 +129,8 @@ export class Agent {
   public initialPreferParallel?: boolean;
   /** Deterministic reason behind initialPreferParallel (shown in /mode and the system prompt). */
   public initialPreferParallelReason?: string;
+  /** Persistent user toggle from /mode parallel|solo; wins over the classifier until changed. */
+  public preferParallelOverride?: boolean;
   /** Lifetime counter: turns classified prefer-parallel. */
   public preferParallelTurns = 0;
   /** Lifetime counter: prefer-parallel turns that delegated at least once. */
@@ -136,6 +138,8 @@ export class Agent {
   /** Per-turn runtime nudge tracking (reset in sendMessage). */
   public hasDelegatedThisTurn = false;
   public parallelNudgeInjectedThisTurn = false;
+  /** Solo work steps this turn (discovery/management excluded); drives the parallel nudge. */
+  public soloWorkStepsThisTurn = 0;
   public lastFailureSignature = "";
   public consecutiveSameFailureCount = 0;
   public circuitBreakerNudgedSignatures = new Set<string>();
@@ -586,8 +590,8 @@ export class Agent {
     this.initialMode = mode;
     this.initialModeSource = "override";
     this.initialModeReason = reason ?? "Manual mode override";
-    this.initialPreferParallel = false;
-    this.initialPreferParallelReason = "none";
+    this.initialPreferParallel = this.preferParallelOverride ?? false;
+    this.initialPreferParallelReason = this.preferParallelOverride !== undefined ? "user-toggle" : "none";
     this._activeToolsCache = null;
     this.toolDiscoveryState.reset();
 
@@ -665,6 +669,7 @@ export class Agent {
     this.stepCount = 0;
     this.hasDelegatedThisTurn = false;
     this.parallelNudgeInjectedThisTurn = false;
+    this.soloWorkStepsThisTurn = 0;
     this.lastFailureSignature = "";
     this.consecutiveSameFailureCount = 0;
     this.circuitBreakerNudgedSignatures.clear();
@@ -906,7 +911,7 @@ export class Agent {
         if (
           shouldInjectParallelNudge({
             preferParallel: this.initialPreferParallel ?? false,
-            stepsThisTurn: this.stepCount,
+            stepsThisTurn: this.soloWorkStepsThisTurn,
             hasDelegatedThisTurn: this.hasDelegatedThisTurn,
             alreadyNudged: this.parallelNudgeInjectedThisTurn,
           })

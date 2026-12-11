@@ -303,6 +303,7 @@ export function App({
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
   const [tempInput, setTempInput] = useState("");
   const agentRef = useRef<Agent | null>(null);
+  const pendingPreferParallelOverrideRef = useRef<boolean | undefined>(undefined);
 
   // Footer counters are session-scoped: /new resets them via the slash
   // command context so token/step/cache stats start from zero.
@@ -1170,6 +1171,10 @@ export function App({
           setHistory,
           setContextLimit,
           setActiveModel,
+          setPreferParallelOverride: (val: boolean) => {
+            pendingPreferParallelOverrideRef.current = val;
+            if (agentRef.current) agentRef.current.preferParallelOverride = val;
+          },
           setInputHistory: setHistory,
           clearLines: () => {
             setLines([]);
@@ -1238,6 +1243,10 @@ export function App({
           setHistory,
           setContextLimit,
           setActiveModel,
+          setPreferParallelOverride: (val: boolean) => {
+            pendingPreferParallelOverrideRef.current = val;
+            if (agentRef.current) agentRef.current.preferParallelOverride = val;
+          },
           setInputHistory: setHistory,
           clearLines: () => {
             setLines([]);
@@ -1341,6 +1350,10 @@ export function App({
           setHistory,
           setContextLimit,
           setActiveModel,
+          setPreferParallelOverride: (val: boolean) => {
+            pendingPreferParallelOverrideRef.current = val;
+            if (agentRef.current) agentRef.current.preferParallelOverride = val;
+          },
           setInputHistory: setHistory,
           clearLines: () => {
             setLines([]);
@@ -2721,6 +2734,11 @@ export function App({
     registerQuestionHandler(questionHandler);
     const agent = new Agent(handleEvent, permissionHandler, questionHandler);
     agent.tier = "single";
+    if (pendingPreferParallelOverrideRef.current !== undefined) {
+      agent.preferParallelOverride = pendingPreferParallelOverrideRef.current;
+      agent.initialPreferParallel = pendingPreferParallelOverrideRef.current;
+      agent.initialPreferParallelReason = "user-toggle";
+    }
     agentRef.current = agent;
     void reloadInputHistoryForWorkspace();
     try {
@@ -2824,6 +2842,10 @@ export function App({
               setHistory,
               setContextLimit,
               setActiveModel,
+              setPreferParallelOverride: (val: boolean) => {
+                pendingPreferParallelOverrideRef.current = val;
+                agent.preferParallelOverride = val;
+              },
               setInputHistory: setHistory,
               clearLines: () => {
                 setLines([]);

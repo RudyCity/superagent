@@ -3,9 +3,26 @@ import { exec } from "child_process";
 import { promisify } from "util";
 import { Tool } from "./types.js";
 import { detectChromeProfiles } from "./chromeProfileTools.js";
-import { runPsEncoded } from "./chromeCommon.js";
-import { applyProcessIntent } from "../process/processSpawnPolicy.js";
-import { assertNoExternalBrowserMutation, withBrowserLifecycleOperation } from "./chromeCdpSessionManager.js";
+// PERF: chromeCommon/processSpawnPolicy/chromeCdpSessionManager are heavy;
+// lazy-load (cached) on first use, not at registry import time.
+type ChromeCommon = typeof import("./chromeCommon.js");
+let _chromeCommon: ChromeCommon | null = null;
+async function getChromeCommon(): Promise<ChromeCommon> {
+  if (!_chromeCommon) _chromeCommon = await import("./chromeCommon.js");
+  return _chromeCommon;
+}
+type ProcessSpawnPolicy = typeof import("../process/processSpawnPolicy.js");
+let _processSpawnPolicy: ProcessSpawnPolicy | null = null;
+async function getProcessSpawnPolicy(): Promise<ProcessSpawnPolicy> {
+  if (!_processSpawnPolicy) _processSpawnPolicy = await import("../process/processSpawnPolicy.js");
+  return _processSpawnPolicy;
+}
+type ChromeCdpSessionManager = typeof import("./chromeCdpSessionManager.js");
+let _chromeCdpSessionManager: ChromeCdpSessionManager | null = null;
+async function getChromeCdpSessionManager(): Promise<ChromeCdpSessionManager> {
+  if (!_chromeCdpSessionManager) _chromeCdpSessionManager = await import("./chromeCdpSessionManager.js");
+  return _chromeCdpSessionManager;
+}
 
 const execAsync = promisify(exec);
 
@@ -166,6 +183,7 @@ async function loadProfileDisplayNames(): Promise<Map<string, string>> {
  * and numeric type mismatch silently misses hashtable keys.
  */
 async function scanWindowsBrowsers(): Promise<ChromeBrowserInfo[]> {
+  const { runPsEncoded } = await getChromeCommon();
   const psScript = [
     `Add-Type @"`,
     `using System;`,
@@ -253,6 +271,7 @@ export function decodeTabTitles(raw: unknown[]): string[] {
  * Note: titles only — UI Automation does not expose tab URLs.
  */
 async function enrichWindowsTabs(browsers: ChromeBrowserInfo[]): Promise<void> {
+  const { runPsEncoded } = await getChromeCommon();
   if (os.platform() !== "win32") return;
   const hwnds: number[] = [];
   for (const b of browsers)
@@ -320,6 +339,7 @@ async function enrichWindowsTabs(browsers: ChromeBrowserInfo[]): Promise<void> {
 
 /** Scan running Chrome browser processes on macOS/Linux via ps. */
 async function scanPosixBrowsers(): Promise<ChromeBrowserInfo[]> {
+  const { applyProcessIntent } = await getProcessSpawnPolicy();
   const { stdout } = await execAsync("ps -ax -o pid,lstart,command", applyProcessIntent({
     maxBuffer: 10 * 1024 * 1024,
     timeout: SCAN_TIMEOUT_MS,
@@ -458,6 +478,8 @@ export const closeChromeProfileTool: Tool = {
     required: ["profileName"],
   },
   execute: async ({ profileName }: { profileName?: string }) => {
+    const { assertNoExternalBrowserMutation, withBrowserLifecycleOperation } = await getChromeCdpSessionManager();
+    const { applyProcessIntent } = await getProcessSpawnPolicy();
     const target = (profileName || "").trim();
     if (!target) {
       return "profileName is required and must not be empty.";
@@ -550,6 +572,7 @@ export function findWindowsByTitle(
  * PowerShell via -EncodedCommand (UTF-16LE base64) avoids quoting pitfalls.
  */
 async function sendWmClose(hwnd: number): Promise<void> {
+  const { runPsEncoded } = await getChromeCommon();
   const ps = [
     `Add-Type @"`,
     `using System;`,
@@ -589,6 +612,7 @@ export const closeChromeWindowTool: Tool = {
     hwnd?: number;
     titleSubstring?: string;
   }) => {
+    const { withBrowserLifecycleOperation } = await getChromeCdpSessionManager();
     const sub = (titleSubstring || "").trim();
     // Validate untrusted arguments independently of host OS, before any scan
     // or window-control attempt.

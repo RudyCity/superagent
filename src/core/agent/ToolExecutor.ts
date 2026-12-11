@@ -16,7 +16,7 @@ import {
 } from "../permissions.js";
 import type { ToolCall, ToolResult } from "../conversation.js";
 import type { QuestionItem } from "./AgentEvents.js";
-import { failureSignature } from "./ParallelNudgePolicy.js";
+import { failureSignature, isSoloWorkStepTool } from "./ParallelNudgePolicy.js";
 import type { Agent } from "../agent.js";
 import { mapConcurrentOrdered } from "../concurrency.js";
 import { registeredFileToolGate } from "../tools/registeredFileToolGate.js";
@@ -674,18 +674,34 @@ export class ToolExecutor {
         throw err;
       }
       toolResults.push(toolResult);
-      // Runtime tracking for preferParallel counters + circuit breaker.
+      agent.onEvent({ type: "tool_end", toolResult, description, toolCall: tc });
+    }
+
+    // Centralized runtime tracking for preferParallel counters + circuit breaker.
+    // Runs for every result (executed and blocked/denied alike): the sequential
+    // loop pushes exactly one result per tool call, in order, so index pairing
+    // with toolCalls is exact. The parallel path above recurses into this
+    // function per group, so it is tracked there and must not be re-tracked.
+    for (let i = 0; i < toolResults.length; i++) {
+      const trackedResult = toolResults[i];
+      const trackedCall = toolCalls[i];
+      if (!trackedCall) continue;
       // Delegation: first invoke_subagent on a prefer-parallel turn counts once.
-      if (tc.name === "invoke_subagent") {
+      if (trackedCall.name === "invoke_subagent") {
         if (!agent.hasDelegatedThisTurn && agent.initialPreferParallel) {
           agent.parallelDelegatedTurns++;
         }
         agent.hasDelegatedThisTurn = true;
       }
+      // Solo work steps: discovery/management iterations do not count toward
+      // the parallel-delegation nudge threshold.
+      if (isSoloWorkStepTool(trackedCall.name)) {
+        agent.soloWorkStepsThisTurn++;
+      }
       // Circuit breaker: track consecutive identical failures.
-      if (toolResult.isError) {
-        const resultText = typeof toolResult.result === "string" ? toolResult.result : JSON.stringify(toolResult.result ?? "");
-        const signature = failureSignature(tc.name, resultText);
+      if (trackedResult.isError) {
+        const resultText = typeof trackedResult.result === "string" ? trackedResult.result : JSON.stringify(trackedResult.result ?? "");
+        const signature = failureSignature(trackedCall.name, resultText);
         if (signature === agent.lastFailureSignature) {
           agent.consecutiveSameFailureCount++;
         } else {
@@ -696,7 +712,6 @@ export class ToolExecutor {
         agent.lastFailureSignature = "";
         agent.consecutiveSameFailureCount = 0;
       }
-      agent.onEvent({ type: "tool_end", toolResult, description, toolCall: tc });
     }
 
     return toolResults;

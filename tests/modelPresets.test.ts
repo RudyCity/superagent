@@ -16,7 +16,10 @@ import {
   getCustomPresetsPath,
   getRootConfigDir,
   ensureGlobalConfigDir,
-  getActivePresetId
+  getActivePresetId,
+  switchActiveProvider,
+  setTierModel,
+  setAllTierModels
 } from "../src/core/config.js";
 import { handleSlashCommand, getDefaultModel } from "../src/core/slash-commands.js";
 import { getModelConfigPath } from "../src/core/config/paths.js";
@@ -239,6 +242,199 @@ describe("Model Presets", () => {
     const persistedActivePreset = diskAfterPersist.presets.single.find((p: any) => p.id === diskAfterPersist.activePresetId.single);
     expect(persistedActivePreset.models.superagent.providerProfileId).toBe("anthropic");
     expect(persistedActivePreset.models.superagent.model).toBe("claude-sonnet-4");
+  });
+
+  it("should not write cross-provider switchActiveProvider to disk when persist is false", () => {
+    const testConfig = {
+      settings: { concurrencyLimit: 0, rateLimitRpm: 60, rateLimitCapacity: 60 },
+      providers: [
+        { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" },
+        { id: "anthropic", name: "Anthropic", provider: "anthropic", apiKey: "sk-ant-test", baseUrl: "" }
+      ],
+      presets: {
+        single: [{
+          id: "test-single",
+          name: "Test Single",
+          description: "Test",
+          models: {
+            superagent: { providerProfileId: "openai", model: "gpt-4o" },
+            subagentDefault: { providerProfileId: "openai", model: "gpt-4o-mini" },
+            subagentDetails: {}
+          }
+        }]
+      },
+      activePresetId: { single: "test-single" }
+    };
+    fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
+    clearModelConfigCache();
+    clearSessionActivePreset();
+
+    saveModelPreset("openai-preset", "OpenAI stack", {
+      MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o",
+      MODEL_SINGLE_SUBAGENT: "openai:gpt-4o-mini",
+    });
+    applyModelPreset("openai-preset", "single", false);
+
+    const rawBefore = fs.readFileSync(configPath, "utf-8");
+
+    expect(switchActiveProvider("anthropic", { persist: false })).toBe(true);
+
+    // Disk raw + parsed unchanged (cross-provider leak regression)
+    const rawAfter = fs.readFileSync(configPath, "utf-8");
+    expect(rawAfter).toBe(rawBefore);
+    expect(JSON.parse(rawAfter)).toEqual(JSON.parse(rawBefore));
+
+    // Session reflects new provider; models untouched
+    const sessionPreset = getActivePreset<any>("single");
+    expect(sessionPreset.models.superagent.providerProfileId).toBe("anthropic");
+    expect(sessionPreset.models.superagent.model).toBe("gpt-4o");
+    expect(sessionPreset.models.subagentDefault.providerProfileId).toBe("anthropic");
+    expect(sessionPreset.models.subagentDefault.model).toBe("gpt-4o-mini");
+  });
+
+  it("should not write cross-provider setTierModel to disk when persist is false", () => {
+    const testConfig = {
+      settings: { concurrencyLimit: 0, rateLimitRpm: 60, rateLimitCapacity: 60 },
+      providers: [
+        { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" },
+        { id: "anthropic", name: "Anthropic", provider: "anthropic", apiKey: "sk-ant-test", baseUrl: "" }
+      ],
+      presets: {
+        single: [{
+          id: "test-single",
+          name: "Test Single",
+          description: "Test",
+          models: {
+            superagent: { providerProfileId: "openai", model: "gpt-4o" },
+            subagentDefault: { providerProfileId: "openai", model: "gpt-4o-mini" },
+            subagentDetails: {}
+          }
+        }]
+      },
+      activePresetId: { single: "test-single" }
+    };
+    fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
+    clearModelConfigCache();
+    clearSessionActivePreset();
+
+    saveModelPreset("openai-preset", "OpenAI stack", {
+      MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o",
+      MODEL_SINGLE_SUBAGENT: "openai:gpt-4o-mini",
+    });
+    applyModelPreset("openai-preset", "single", false);
+
+    const rawBefore = fs.readFileSync(configPath, "utf-8");
+
+    setTierModel("single", "superagent", "claude-sonnet-4", "anthropic", undefined, { persist: false });
+
+    // Disk raw + parsed unchanged (cross-provider leak regression)
+    const rawAfter = fs.readFileSync(configPath, "utf-8");
+    expect(rawAfter).toBe(rawBefore);
+    expect(JSON.parse(rawAfter)).toEqual(JSON.parse(rawBefore));
+
+    // Session reflects new model + provider for the targeted tier only
+    const sessionPreset = getActivePreset<any>("single");
+    expect(sessionPreset.models.superagent.providerProfileId).toBe("anthropic");
+    expect(sessionPreset.models.superagent.model).toBe("claude-sonnet-4");
+    expect(sessionPreset.models.subagentDefault.providerProfileId).toBe("openai");
+    expect(sessionPreset.models.subagentDefault.model).toBe("gpt-4o-mini");
+  });
+
+  it("should not write cross-provider setAllTierModels to disk when persist is false", () => {
+    const testConfig = {
+      settings: { concurrencyLimit: 0, rateLimitRpm: 60, rateLimitCapacity: 60 },
+      providers: [
+        { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" },
+        { id: "anthropic", name: "Anthropic", provider: "anthropic", apiKey: "sk-ant-test", baseUrl: "" }
+      ],
+      presets: {
+        single: [{
+          id: "test-single",
+          name: "Test Single",
+          description: "Test",
+          models: {
+            superagent: { providerProfileId: "openai", model: "gpt-4o" },
+            subagentDefault: { providerProfileId: "openai", model: "gpt-4o-mini" },
+            subagentDetails: {}
+          }
+        }]
+      },
+      activePresetId: { single: "test-single" }
+    };
+    fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
+    clearModelConfigCache();
+    clearSessionActivePreset();
+
+    saveModelPreset("openai-preset", "OpenAI stack", {
+      MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o",
+      MODEL_SINGLE_SUBAGENT: "openai:gpt-4o-mini",
+    });
+    applyModelPreset("openai-preset", "single", false);
+
+    const rawBefore = fs.readFileSync(configPath, "utf-8");
+
+    setAllTierModels("single", "claude-sonnet-4", "anthropic", undefined, { persist: false });
+
+    // Disk raw + parsed unchanged (cross-provider leak regression)
+    const rawAfter = fs.readFileSync(configPath, "utf-8");
+    expect(rawAfter).toBe(rawBefore);
+    expect(JSON.parse(rawAfter)).toEqual(JSON.parse(rawBefore));
+
+    // Session reflects new model + provider on all tiers
+    const sessionPreset = getActivePreset<any>("single");
+    expect(sessionPreset.models.superagent.providerProfileId).toBe("anthropic");
+    expect(sessionPreset.models.superagent.model).toBe("claude-sonnet-4");
+    expect(sessionPreset.models.subagentDefault.providerProfileId).toBe("anthropic");
+    expect(sessionPreset.models.subagentDefault.model).toBe("claude-sonnet-4");
+  });
+
+  it("should write cross-provider setTierModel to disk by default (persist detection sanity)", () => {
+    const testConfig = {
+      settings: { concurrencyLimit: 0, rateLimitRpm: 60, rateLimitCapacity: 60 },
+      providers: [
+        { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" },
+        { id: "anthropic", name: "Anthropic", provider: "anthropic", apiKey: "sk-ant-test", baseUrl: "" }
+      ],
+      presets: {
+        single: [{
+          id: "test-single",
+          name: "Test Single",
+          description: "Test",
+          models: {
+            superagent: { providerProfileId: "openai", model: "gpt-4o" },
+            subagentDefault: { providerProfileId: "openai", model: "gpt-4o-mini" },
+            subagentDetails: {}
+          }
+        }]
+      },
+      activePresetId: { single: "test-single" }
+    };
+    fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
+    clearModelConfigCache();
+    clearSessionActivePreset();
+
+    saveModelPreset("openai-preset", "OpenAI stack", {
+      MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o",
+      MODEL_SINGLE_SUBAGENT: "openai:gpt-4o-mini",
+    });
+    applyModelPreset("openai-preset", "single", false);
+
+    const rawBefore = fs.readFileSync(configPath, "utf-8");
+
+    // No options => default persist: disk MUST change (proves detection works)
+    setTierModel("single", "superagent", "claude-sonnet-4", "anthropic");
+
+    const rawAfter = fs.readFileSync(configPath, "utf-8");
+    expect(rawAfter).not.toBe(rawBefore);
+    const diskConfig = JSON.parse(rawAfter);
+    const diskActivePreset = diskConfig.presets.single.find((p: any) => p.id === diskConfig.activePresetId.single);
+    expect(diskActivePreset.models.superagent.providerProfileId).toBe("anthropic");
+    expect(diskActivePreset.models.superagent.model).toBe("claude-sonnet-4");
+
+    // Session also reflects the change
+    const sessionPreset = getActivePreset<any>("single");
+    expect(sessionPreset.models.superagent.providerProfileId).toBe("anthropic");
+    expect(sessionPreset.models.superagent.model).toBe("claude-sonnet-4");
   });
 
   it("should execute slash commands for listing, saving and loading presets", () => {

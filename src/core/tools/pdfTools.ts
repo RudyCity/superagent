@@ -1,5 +1,4 @@
 import type { Tool } from "./types.js";
-import { readDocumentTool } from "./documentReadTools.js";
 
 type Handler = (args: Record<string, unknown>, cwd: string, signal?: AbortSignal) => Promise<unknown>;
 type EngineAction = "inspectPdf" | "extractPdf" | "renderPdf" | "editPdf" | "splitPdf" | "verifyPdf" | "redactPdfRaster";
@@ -74,6 +73,7 @@ export const pdfOcrTool = wrapped(
       return (await import("../pdf/pdfOcrAdvanced.js")).ocrPdfPretrained(args, cwd, signal);
     }
     const info = await (await import("../pdf/pdfEngine.js")).inspectPdf(args, cwd, signal);
+    const { readDocumentTool } = await import("./documentReadTools.js");
     const raw = await readDocumentTool.execute({ filePath: info.inputPath }, cwd, signal);
     if (raw.startsWith("Error:")) return { status: "failed", code: "ocr_read_failed", message: raw.slice(0, 350) };
     const missing = raw.includes("No text content found");

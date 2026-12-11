@@ -33,27 +33,6 @@ export function extractThinkingAndContent(
   return { cleanContent, reasoning: finalReasoning };
 }
 
-/**
- * First paragraph of a reasoning stream, flattened onto one row.
- *
- * Every thinking row leads with this text instead of a generic label, so the
- * reader sees what the model is actually reasoning about. Bullets and heading
- * marks are dropped because the row is prose, not the document itself, and the
- * result never contains a newline: `chat-area.tsx` maps one terminal row per
- * line entry, so a wrapping preview would break mouse hit tests.
- */
-export function firstThinkingParagraph(reasoning: string): string {
-  const text = resolveCarriageReturns(reasoning.replace(/\r\n/g, "\n")).trim();
-  if (!text) return "";
-
-  const paragraph = text.split(/\n[ \t]*\n/).map((part) => part.trim()).find(Boolean) ?? text;
-  return paragraph
-    .replace(/^#{1,6}[ \t]+/gm, "")
-    .replace(/^[ \t]*[-*+>][ \t]+/gm, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 export interface WrapThinkingOptions {
   reasoning: string;
   isExpanded: boolean;
@@ -61,13 +40,23 @@ export interface WrapThinkingOptions {
   chatWidth: number;
   hideTimeline: boolean;
   isStreaming?: boolean;
+  /**
+   * Live reasoning (still arriving): only the 3 newest source lines are
+   * shown, rotating as the stream grows, with the `[R]` mark on the first
+   * visible line. History rows omit this and show every line.
+   */
+  isLive?: boolean;
 }
 
 /**
  * Wraps reasoning / thinking process into WrappedChatLine objects with
- * support for collapsed and expanded views. The expanded view is a flat,
- * borderless block: one `[R]` header row, then body lines indented to align
- * under the header text (the timeline margin is the only rail).
+ * support for collapsed and expanded views. The expanded history view is a
+ * flat, borderless block with no header row: every reasoning line renders
+ * directly at the timeline gutter, closed by one blank separator row. The
+ * live view instead shows only the 3 newest source lines with the `[R]`
+ * mark on the first visible line. The collapsed view keeps the
+ * `[R] <preview> (N lines · Ctrl+O)` row, since there it is the whole
+ * block rather than a label over the text.
  */
 export function wrapThinkingToLines({
   reasoning,
@@ -76,6 +65,7 @@ export function wrapThinkingToLines({
   chatWidth,
   hideTimeline,
   isStreaming = false,
+  isLive = false,
 }: WrapThinkingOptions): WrappedChatLine[] {
   const cleanReasoning = resolveCarriageReturns(reasoning.replace(/\r\n/g, "\n")).trim();
   if (!cleanReasoning) {
@@ -119,48 +109,58 @@ export function wrapThinkingToLines({
     return result;
   }
 
-  // Expanded or actively streaming view. The row leads with the first paragraph
-  // of the reasoning instead of a generic title, mirroring the `[R]` mark the
-  // loading row uses before any reasoning text exists. No box borders or
-  // trailing loading word: the header suffix already states the phase, and
-  // the body below repeats nothing the header did not introduce.
-  const toggleSuffix = isStreaming ? " (streaming...)" : " [click or Ctrl+O to collapse]";
-  const toggleBudget = Math.max(12, chatWidth - displayWidth(marginSpaces) - 4 - displayWidth(toggleSuffix) - 1);
-  const togglePreview = truncateForRow(firstThinkingParagraph(cleanReasoning), toggleBudget);
-  const toggleLabel = `[R] ${togglePreview}${toggleSuffix}`;
-  const toggleNode = (
-    <Box flexDirection="row">
-      <Text color="gray" dimColor>{marginSpaces}</Text>
-      <Text color="cyan" dimColor>
-        [R] <Text italic>{togglePreview}</Text><Text dimColor>{toggleSuffix}</Text>
-      </Text>
-    </Box>
-  );
-  result.push({
-    node: toggleNode,
-    lineIndex,
-    type: "thinking",
-    isCollapsible: !isStreaming,
-    isThinking: true,
-    length: displayWidth(marginSpaces + toggleLabel),
-  });
-
-  // Body lines: indented by the width of the "[R] " mark so the text aligns
-  // under the header preview, with no second rail inside the timeline margin.
-  const bodyIndent = `${marginSpaces}    `;
-  const innerWidth = Math.max(10, chatWidth - displayWidth(bodyIndent));
-  for (const rLine of rLines) {
+  // Expanded view: the reasoning text directly, with no header row. The
+  // old `[R] <first paragraph> ...` toggle row only repeated the first body
+  // line, so history text now starts at the timeline gutter, the same
+  // column the answer text uses. Clicking any thinking row still toggles
+  // collapse (the mouse handler keys off `isThinking`), and Ctrl+O works
+  // through the keyboard handler.
+  //
+  // Live view (`isLive`) differs: only the 3 newest source lines are shown
+  // (lines here means newline-delimited entries, before wrapping), rotating
+  // as the stream grows so the block never floods the chat area. The first
+  // visible row carries the `[R]` mark; following rows indent by its width
+  // so their text aligns under the first row's text.
+  const visibleSourceLines = isLive ? rLines.slice(-3) : rLines;
+  if (isLive) {
+    // Leading blank lines would strand the `[R]` mark on an empty row.
+    while (visibleSourceLines.length > 1 && !visibleSourceLines[0].trim()) {
+      visibleSourceLines.shift();
+    }
+  }
+  const markWidth = isLive ? 4 : 0; // "[R] " / "    "
+  const innerWidth = Math.max(10, chatWidth - displayWidth(marginSpaces) - markWidth);
+  let isFirstVisibleRow = true;
+  for (const rLine of visibleSourceLines) {
     const subLines = wrapTextForDisplay(rLine, innerWidth);
     for (const subLine of subLines) {
+      const showMark = isLive && isFirstVisibleRow;
       const lineNode = (
         <Box flexDirection="row">
-          <Text color="gray" dimColor>{bodyIndent}</Text>
+          <Text color="gray" dimColor>{marginSpaces}</Text>
+          {isLive ? (
+            showMark ? (
+              <Text color="cyan" dimColor>[R] </Text>
+            ) : (
+              <Text dimColor>{"    "}</Text>
+            )
+          ) : null}
           <Text color="gray" dimColor italic>{subLine || " "}</Text>
         </Box>
       );
       result.push({ node: lineNode, lineIndex, type: "thinking", isThinking: true });
+      isFirstVisibleRow = false;
     }
   }
+
+  // Bottom spacing: one blank row closes the block so the answer (history)
+  // or stream/tool row (live) below is not glued to the last reasoning line.
+  const spacerNode = (
+    <Box flexDirection="row">
+      <Text color="gray" dimColor>{marginSpaces}</Text>
+    </Box>
+  );
+  result.push({ node: spacerNode, lineIndex, type: "thinking", isSeparator: true });
 
   return result;
 }

@@ -5,6 +5,7 @@ import {
   PARALLEL_NUDGE_MESSAGE,
   CIRCUIT_BREAKER_NUDGE_MESSAGE,
   shouldInjectParallelNudge,
+  isSoloWorkStepTool,
   shouldInjectCircuitBreakerNudge,
   failureSignature,
   isParallelNudgeMessage,
@@ -39,6 +40,22 @@ describe("ParallelNudgePolicy", () => {
 
     it("does not inject twice in the same turn", () => {
       expect(shouldInjectParallelNudge({ ...base, alreadyNudged: true })).toBe(false);
+    });
+  });
+
+  describe("isSoloWorkStepTool", () => {
+    it("counts work tools as solo steps", () => {
+      expect(isSoloWorkStepTool("read")).toBe(true);
+      expect(isSoloWorkStepTool("bash")).toBe(true);
+      expect(isSoloWorkStepTool("invoke_subagent")).toBe(true);
+    });
+
+    it("excludes discovery and subagent-management bookkeeping", () => {
+      expect(isSoloWorkStepTool("describe_tool")).toBe(false);
+      expect(isSoloWorkStepTool("list_tools")).toBe(false);
+      expect(isSoloWorkStepTool("manage_subagents")).toBe(false);
+      expect(isSoloWorkStepTool("manage_superagents")).toBe(false);
+      expect(isSoloWorkStepTool("default_api:manage_subagents")).toBe(false);
     });
   });
 

@@ -100,19 +100,7 @@ import { listDetailedCapacitySlots, recoverProvenOrphanSlot } from "./cliBridgeC
 import { MAX_CLI_BRIDGE_PARALLEL_JOBS } from "./cliBridgeScheduler.js";
 import { inspectAgyBridgeOutput, AGY_PERMISSION_RECOVERY } from "./cliBridgeAgyPermissions.js";
 import { listRoleProfiles, getRoleProfile } from "./cliBridgeRoleProfiles.js";
-import {
-  createDagGraph,
-  saveDagGraph,
-  loadDagGraph,
-  listDags,
-  executeDagGraph,
-  runSpeculativeWorkflow,
-  runConsensusWorkflow,
-  type CreateDagOptions,
-  type SpeculativeCandidateSpec,
-  type ReviewerSpec,
-} from "./cliBridgeDag.js";
-import { registerActiveDag, cancelActiveDag } from "./cliBridgeOrchestrationFeed.js";
+import type { CreateDagOptions, SpeculativeCandidateSpec, ReviewerSpec } from "./cliBridgeDag.js";
 import type { JobPriority } from "./cliBridgeScheduler.js";
 import type { ResourceClaimRequest } from "./cliBridgeResourceClaims.js";
 import {
@@ -464,6 +452,8 @@ export const cliBridgeTool: Tool = {
     required: ["action"],
   },
   async execute(args, cwd, signal) {
+    const { createDagGraph, saveDagGraph, loadDagGraph, listDags, executeDagGraph, runSpeculativeWorkflow, runConsensusWorkflow } = await import("./cliBridgeDag.js");
+    const { registerActiveDag, cancelActiveDag } = await import("./cliBridgeOrchestrationFeed.js");
     const action = String(args.action ?? "") as Action;
     if (!action) {
       return formatUnknownActionError("", [...ACTIONS]);

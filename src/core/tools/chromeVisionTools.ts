@@ -18,18 +18,49 @@
  *  6. `click_label` / `type_label` — Fuzzy matching by label text (backward-compatible).
  *  7. `status` / `setup` — Readiness checks and weight verification.
  */
-import { Tool } from "./types.js";
+import type { Tool } from "./types.js";
 import { get as httpGet, request as httpRequest } from "http";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { withCdpTargetWrite, withCdpTargetRead } from "./chromeCdpSessionManager.js";
 import { createHash } from "node:crypto";
-import { delegateCdpTransport } from "../delegate/cdpTransport.js";
-import { delegateTargetId, parseBrowserTargetId } from "../browserTransport/targetIdentity.js";
-import { resolveBrowserTransport } from "../browserTransport/router.js";
-import {resolveVisionPython, visionModelCacheDir, visionWeightsPath, visionWeightsReady} from "../runtime/visionPythonRuntime.js";
-import { ensureVisionDaemon, probeVisionDaemon } from "../runtime/visionDaemonWake.js";
-import { authorizeDelegateTarget, noteDelegateWriteSuccess, withDelegateTargetLock } from "../browserTransport/sessionCoordinator.js";
-import { collectDomSom, shouldFallbackToUiDetr, annotateDomScreenshot } from "./chromeVisionDom.js";
+
+// Lazy loaders: heavy modules load on first use so importing this registry
+// module stays cheap (RSS slimming). Each loader caches after first load.
+let _cdpSession: typeof import("./chromeCdpSessionManager.js") | undefined;
+async function loadCdpSession() {
+  return (_cdpSession ??= await import("./chromeCdpSessionManager.js"));
+}
+let _cdpTransport: typeof import("../delegate/cdpTransport.js") | undefined;
+async function loadCdpTransport() {
+  return (_cdpTransport ??= await import("../delegate/cdpTransport.js"));
+}
+let _targetIdentity: typeof import("../browserTransport/targetIdentity.js") | undefined;
+async function loadTargetIdentity() {
+  return (_targetIdentity ??= await import("../browserTransport/targetIdentity.js"));
+}
+let _browserRouter: typeof import("../browserTransport/router.js") | undefined;
+async function loadBrowserRouter() {
+  return (_browserRouter ??= await import("../browserTransport/router.js"));
+}
+let _visionPython: typeof import("../runtime/visionPythonRuntime.js") | undefined;
+async function loadVisionPython() {
+  return (_visionPython ??= await import("../runtime/visionPythonRuntime.js"));
+}
+let _visionDaemon: typeof import("../runtime/visionDaemonWake.js") | undefined;
+async function loadVisionDaemon() {
+  return (_visionDaemon ??= await import("../runtime/visionDaemonWake.js"));
+}
+let _sessionCoordinator: typeof import("../browserTransport/sessionCoordinator.js") | undefined;
+async function loadSessionCoordinator() {
+  return (_sessionCoordinator ??= await import("../browserTransport/sessionCoordinator.js"));
+}
+let _visionDom: typeof import("./chromeVisionDom.js") | undefined;
+async function loadVisionDom() {
+  return (_visionDom ??= await import("./chromeVisionDom.js"));
+}
+let _cdpMessages: typeof import("./chromeCdpMessages.js") | undefined;
+async function loadCdpMessages() {
+  return (_cdpMessages ??= await import("./chromeCdpMessages.js"));
+}
 
 function cdpHost(): string {
   return process.env.SUPERAGENT_CDP_HOST || "127.0.0.1";
@@ -48,7 +79,6 @@ function visionPort(): number {
 }
 
 export { CDP_PORT_CLOSED_MSG } from "./chromeCdpMessages.js";
-import { CDP_PORT_CLOSED_MSG } from "./chromeCdpMessages.js";
 
 export const VISION_NOT_RUNNING_MSG =
   "UI-DETR-1 Vision service could not be started automatically. " +
@@ -76,6 +106,7 @@ export function buildVisionDownloadOffer(reason?: string): string {
  * A Windows MCP owner often runs without the interactive shell's PATH.
  */
 async function findPython(): Promise<string | null> {
+  const { resolveVisionPython } = await loadVisionPython();
   return resolveVisionPython()?.executable ?? null;
 }
 
@@ -94,6 +125,7 @@ async function visionHealth(): Promise<boolean> {
 }
 
 async function ensureVisionRunning(): Promise<void> {
+  const { ensureVisionDaemon } = await loadVisionDaemon();
   await ensureVisionDaemon({ port: visionPort() });
 }
 
@@ -168,9 +200,10 @@ function httpGetJson(host: string, port: number, path: string): Promise<any> {
       req.destroy();
       reject(new Error(`Timed out reaching http://${host}:${port}${path}.`));
     });
-    req.on("error", (err: any) => {
+    req.on("error", async (err: any) => {
       if (err && (err.code === "ECONNREFUSED" || err.code === "ECONNRESET")) {
-        reject(new Error(port === cdpPort() ? CDP_PORT_CLOSED_MSG : VISION_NOT_RUNNING_MSG));
+        const msg = port === cdpPort() ? (await loadCdpMessages()).CDP_PORT_CLOSED_MSG : VISION_NOT_RUNNING_MSG;
+        reject(new Error(msg));
       } else {
         reject(err);
       }
@@ -225,6 +258,8 @@ function httpPostJson(host: string, port: number, path: string, payload: any): P
 async function listPageTargets(): Promise<CdpTarget[]> {
   const context = visionAgentContext.getStore();
   if (context?.transport === "delegate") {
+    const { delegateCdpTransport } = await loadCdpTransport();
+    const { delegateTargetId } = await loadTargetIdentity();
     const targets = await delegateCdpTransport.listTargets(context.delegateClientId);
     return targets.map((target) => ({
       id: delegateTargetId(target.connectionId, target.tabId!),
@@ -246,9 +281,11 @@ async function listPageTargets(): Promise<CdpTarget[]> {
 
 async function pickTarget(targetId?: string): Promise<CdpTarget> {
   const context = visionAgentContext.getStore();
+  const { parseBrowserTargetId, delegateTargetId } = await loadTargetIdentity();
   const parsed = targetId ? parseBrowserTargetId(targetId) : null;
   if (parsed?.kind === "delegate") {
     if (context?.transport === "managed") throw new Error("Delegate target cannot be used with managed vision transport.");
+    const { delegateCdpTransport } = await loadCdpTransport();
     const targets = await delegateCdpTransport.listTargets(parsed.connectionId);
     const selected = targets.find((target) => target.tabId === parsed.tabId);
     if (!selected) throw new Error(`No Delegate tab matches targetId '${targetId}'.`);
@@ -290,6 +327,7 @@ async function cdpSend(wsUrl: string, method: string, params: Record<string, unk
     const connectionId = decodeURIComponent(delegate[1]);
     const tabId = Number(delegate[2]);
     const target = { kind: "delegate" as const, connectionId, targetId: `tab:${tabId}`, tabId };
+    const { delegateCdpTransport } = await loadCdpTransport();
     await delegateCdpTransport.attach(target);
     try {
       return await delegateCdpTransport.command(
@@ -411,6 +449,7 @@ async function runPerception(
   // DOM/AX engine first: deterministic, instant, no model or Python needed.
   if (engine === "dom" || engine === "auto") {
     try {
+      const { collectDomSom, shouldFallbackToUiDetr, annotateDomScreenshot } = await loadVisionDom();
       const dom = await collectDomSom((method, params) => cdpSend(target.webSocketDebuggerUrl, method, params));
       const needsFallback = engine === "auto" && shouldFallbackToUiDetr(dom);
       if (!needsFallback) {
@@ -709,6 +748,7 @@ async function cmdTypeLabel(payload: any): Promise<string> {
 
 async function cmdSetup(payload: any = {}): Promise<string> {
   const python = await findPython();
+  const { visionWeightsPath, visionModelCacheDir } = await loadVisionPython();
   const weights = visionWeightsPath();
   const cacheDir = visionModelCacheDir();
   const lines = [
@@ -757,6 +797,7 @@ async function cmdStatus(): Promise<string> {
   let chromeLine: string;
   if (context?.transport === "delegate") {
     try {
+      const { delegateCdpTransport } = await loadCdpTransport();
       const health = await delegateCdpTransport.health(context.delegateClientId);
       cdpOk = health.ok;
       chromeLine = `- Chrome Delegate-CDP (${context.delegateClientId || "auto"}): ${cdpOk ? "connected" : "not ready"}`;
@@ -772,6 +813,7 @@ async function cmdStatus(): Promise<string> {
     }
     chromeLine = `- Chrome CDP (port ${cdpPort()}): ${cdpOk ? "connected" : "not reachable"}`;
   }
+  const { probeVisionDaemon } = await loadVisionDaemon();
   const daemon = await probeVisionDaemon(visionPort());
   const serviceUp = daemon.healthy;
   const serviceLine = !serviceUp
@@ -785,6 +827,7 @@ async function cmdStatus(): Promise<string> {
         ? "managed daemon never exits on its own"
         : `daemon exits after ${daemon.idleExitSeconds ?? 0}s idle and the next request restarts it`)
     : "- Idle sleep: default unload 300s / exit 1800s after the last request (never when managed)";
+  const { resolveVisionPython, visionWeightsReady } = await loadVisionPython();
   const pythonRuntime = resolveVisionPython();
   const lines = [
     "UI-DETR-1 Set-of-Mark (SoM) Vision Status:",
@@ -918,6 +961,9 @@ export const controlChromeVisionTool: Tool = {
     const sessionToken = payload.sessionToken === undefined ? undefined : String(payload.sessionToken);
     const delegateClientId = String(payload.delegateClientId ?? payload.connectionId ?? "") || undefined;
     const delegateTabId = payload.delegateTabId === undefined ? undefined : Number(payload.delegateTabId);
+    const { resolveBrowserTransport } = await loadBrowserRouter();
+    const { withCdpTargetWrite, withCdpTargetRead } = await loadCdpSession();
+    const { authorizeDelegateTarget, noteDelegateWriteSuccess, withDelegateTargetLock } = await loadSessionCoordinator();
     let route: "managed" | "delegate" | "auto";
     try {
       route = resolveBrowserTransport({

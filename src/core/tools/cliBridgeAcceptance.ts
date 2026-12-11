@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { execa } from "execa";
 import { applyProcessIntent } from "../process/processSpawnPolicy.js";
 
 export interface AcceptanceArtifactRequirement {
@@ -266,6 +265,7 @@ export async function runVerificationCommands(
     workspaceRoot?: string;
   }
 ): Promise<{ passed: boolean; results: CommandVerificationDetail[]; failureReason?: string }> {
+  const { execa } = await import("execa");
   const results: CommandVerificationDetail[] = [];
   const cappedTimeout = Math.min(Math.max(timeoutMs || 30000, 1000), 60000);
   const safeEnv = buildSafeVerificationEnv();
@@ -426,6 +426,7 @@ export async function verifyGitDiffConstraints(
   cwd: string,
   gitDiffReq: AcceptanceGitDiffRequirement
 ): Promise<{ passed: boolean; changedFiles: string[]; failureReason?: string }> {
+  const { execa } = await import("execa");
   try {
     const baseCommit = gitDiffReq.baseCommitSha || "HEAD";
     const res = await execa("git", ["diff", "--name-only", baseCommit], applyProcessIntent({

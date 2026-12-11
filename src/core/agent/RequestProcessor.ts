@@ -88,8 +88,8 @@ export class RequestProcessor {
         agent.initialMode = agent.initialMode || "implement";
         agent.initialModeSource = "heuristic";
         agent.initialModeReason = "Continuation turn";
-        agent.initialPreferParallel = previousPreferParallel ?? false;
-        agent.initialPreferParallelReason = previousPreferParallelReason ?? "none";
+        agent.initialPreferParallel = agent.preferParallelOverride ?? previousPreferParallel ?? false;
+        agent.initialPreferParallelReason = agent.preferParallelOverride !== undefined ? "user-toggle" : (previousPreferParallelReason ?? "none");
         agent.isSimpleTask = true;
         agent.simpleTaskApproved = true;
       } else {
@@ -104,9 +104,9 @@ export class RequestProcessor {
           agent.initialMode = decision.mode;
           agent.initialModeSource = decision.source;
           agent.initialModeReason = decision.reason;
-          agent.initialPreferParallel = decision.preferParallel;
-          agent.initialPreferParallelReason = decision.preferParallelReason ?? "none";
-          if (decision.preferParallel) agent.preferParallelTurns++;
+          agent.initialPreferParallel = agent.preferParallelOverride ?? decision.preferParallel;
+          agent.initialPreferParallelReason = agent.preferParallelOverride !== undefined ? "user-toggle" : (decision.preferParallelReason ?? "none");
+          if (agent.initialPreferParallel) agent.preferParallelTurns++;
           agent.currentClassification = {
             category: decision.category,
             confidence: decision.source === "heuristic" ? heuristicResult.confidence : "high",
@@ -153,8 +153,8 @@ export class RequestProcessor {
             agent.initialMode = heuristicMode(textInput, heuristicResult);
             agent.initialModeSource = "heuristic";
             agent.initialModeReason = `Heuristic fallback (category=${heuristicResult.category})`;
-            agent.initialPreferParallel = inferPreferParallel(textInput, heuristicResult, agent.initialMode);
-            agent.initialPreferParallelReason = inferPreferParallelReason(textInput, heuristicResult, agent.initialMode);
+            agent.initialPreferParallel = agent.preferParallelOverride ?? inferPreferParallel(textInput, heuristicResult, agent.initialMode);
+            agent.initialPreferParallelReason = agent.preferParallelOverride !== undefined ? "user-toggle" : inferPreferParallelReason(textInput, heuristicResult, agent.initialMode);
             if (agent.initialPreferParallel) agent.preferParallelTurns++;
           } catch {}
           const skipPlanningCategories = ["conversation", "question", "research"];

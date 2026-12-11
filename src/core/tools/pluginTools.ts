@@ -10,31 +10,48 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import type { Tool } from "./types.js";
-import { executeHookCommand } from "../plugins/runtime.js";
-import { pluginHost } from "../plugins/host.js";
-import { promoteStagedPlugin, setPluginActive } from "../plugins/lifecycle.js";
-import {
-  analyzePluginEntry,
-  getTrustOverride,
-  operatorTrustFindings,
-  provenanceFindings,
-  readPluginEntry,
-  resolveTrustLevel,
-  summarizePermissions,
-  validateTrustPolicy,
-} from "../plugins/trust.js";
-import { PROVENANCE_FILE, readProvenance, recordAgentProvenance } from "../plugins/pluginProvenance.js";
-import {
-  PLUGIN_SCHEMA_V2,
-  readPluginManifest,
-  type ManifestIssue,
-  type PluginManifest,
-} from "../plugins/manifest.js";
+import type { ManifestIssue, PluginManifest } from "../plugins/manifest.js";
 
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}$/;
 const TEST_TIMEOUT_MS = 10_000;
 /** Version written into a freshly scaffolded manifest and its provenance record. */
 const SCAFFOLD_VERSION = "0.1.0";
+
+let cachedRuntime: typeof import("../plugins/runtime.js") | null = null;
+async function loadRuntime(): Promise<typeof import("../plugins/runtime.js")> {
+  cachedRuntime ??= await import("../plugins/runtime.js");
+  return cachedRuntime;
+}
+
+let cachedPluginHost: typeof import("../plugins/host.js") | null = null;
+async function loadPluginHost(): Promise<typeof import("../plugins/host.js")> {
+  cachedPluginHost ??= await import("../plugins/host.js");
+  return cachedPluginHost;
+}
+
+let cachedLifecycle: typeof import("../plugins/lifecycle.js") | null = null;
+async function loadLifecycle(): Promise<typeof import("../plugins/lifecycle.js")> {
+  cachedLifecycle ??= await import("../plugins/lifecycle.js");
+  return cachedLifecycle;
+}
+
+let cachedTrust: typeof import("../plugins/trust.js") | null = null;
+async function loadTrust(): Promise<typeof import("../plugins/trust.js")> {
+  cachedTrust ??= await import("../plugins/trust.js");
+  return cachedTrust;
+}
+
+let cachedProvenance: typeof import("../plugins/pluginProvenance.js") | null = null;
+async function loadProvenance(): Promise<typeof import("../plugins/pluginProvenance.js")> {
+  cachedProvenance ??= await import("../plugins/pluginProvenance.js");
+  return cachedProvenance;
+}
+
+let cachedManifest: typeof import("../plugins/manifest.js") | null = null;
+async function loadManifest(): Promise<typeof import("../plugins/manifest.js")> {
+  cachedManifest ??= await import("../plugins/manifest.js");
+  return cachedManifest;
+}
 
 interface ResolvedPlugin {
   dir: string;
@@ -51,7 +68,7 @@ function hasManifest(dir: string): boolean {
   return fs.existsSync(path.join(dir, "plugin.json")) || fs.existsSync(path.join(dir, "hook.json"));
 }
 
-function resolvePlugin(id: string): ResolvedPlugin | null {
+async function resolvePlugin(id: string): Promise<ResolvedPlugin | null> {
   const slug = String(id || "").trim();
   if (!SLUG_PATTERN.test(slug)) return null;
 
@@ -60,6 +77,8 @@ function resolvePlugin(id: string): ResolvedPlugin | null {
     { dir: path.join(process.cwd(), "plugins", slug), staged: false },
     { dir: path.join(process.cwd(), "internal-hooks", slug), staged: false },
   ];
+
+  const { readPluginManifest } = await loadManifest();
 
   for (const candidate of candidates) {
     if (!fs.existsSync(candidate.dir) || !hasManifest(candidate.dir)) continue;
@@ -70,7 +89,8 @@ function resolvePlugin(id: string): ResolvedPlugin | null {
   return null;
 }
 
-function renderScaffold(id: string, kinds: string[], description: string): Record<string, string> {
+async function renderScaffold(id: string, kinds: string[], description: string): Promise<Record<string, string>> {
+  const { PLUGIN_SCHEMA_V2 } = await loadManifest();
   const kind = kinds.length ? kinds : ["tool"];
   const contributes: Record<string, unknown> = {};
   if (kind.includes("tool")) {
@@ -177,7 +197,7 @@ function scaffoldTool(): Tool {
       if (!SLUG_PATTERN.test(id)) {
         return JSON.stringify({ ok: false, error: "id must match ^[a-z0-9][a-z0-9-]{1,48}$" });
       }
-      if (resolvePlugin(id)) {
+      if (await resolvePlugin(id)) {
         return JSON.stringify({ ok: false, error: `plugin '${id}' already exists` });
       }
 
@@ -188,7 +208,7 @@ function scaffoldTool(): Tool {
       }
 
       const dir = path.join(stagingRoot(), id);
-      const files = renderScaffold(id, kinds, String(args.description || `Plugin ${id}.`));
+      const files = await renderScaffold(id, kinds, String(args.description || `Plugin ${id}.`));
       for (const [relative, content] of Object.entries(files)) {
         const target = path.join(dir, relative);
         fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -198,6 +218,7 @@ function scaffoldTool(): Tool {
       // Bind agent authorship to the scaffolded id+version with an HMAC. If this
       // fails the plugin must not stage: without the record a later manifest edit
       // would demote it to user trust.
+      const { recordAgentProvenance, PROVENANCE_FILE } = await loadProvenance();
       const provenance = recordAgentProvenance(dir, { id, version: SCAFFOLD_VERSION });
       if (!provenance) {
         try {
@@ -236,9 +257,10 @@ function validateTool(): Tool {
       required: ["id"],
     },
     async execute(args: Record<string, unknown>) {
-      const resolved = resolvePlugin(String(args.id || ""));
+      const resolved = await resolvePlugin(String(args.id || ""));
       if (!resolved) return JSON.stringify({ ok: false, error: "plugin not found" });
 
+      const { analyzePluginEntry } = await loadTrust();
       const { manifest, issues } = resolved;
       const staticFindings = analyzePluginEntry(manifest);
       const errors = [
@@ -288,7 +310,7 @@ function testTool(): Tool {
       required: ["id"],
     },
     async execute(args: Record<string, unknown>) {
-      const resolved = resolvePlugin(String(args.id || ""));
+      const resolved = await resolvePlugin(String(args.id || ""));
       if (!resolved) return JSON.stringify({ ok: false, error: "plugin not found" });
 
       const contributionName = String(args.contribution || "");
@@ -314,6 +336,7 @@ function testTool(): Tool {
 
       const startedAt = Date.now();
       try {
+        const { executeHookCommand } = await loadRuntime();
         const result = await executeHookCommand(
           contribution.run.exec,
           process.cwd(),
@@ -362,9 +385,10 @@ function diffTool(): Tool {
       required: ["id"],
     },
     async execute(args: Record<string, unknown>) {
-      const resolved = resolvePlugin(String(args.id || ""));
+      const resolved = await resolvePlugin(String(args.id || ""));
       if (!resolved) return JSON.stringify({ ok: false, error: "plugin not found" });
 
+      const { readPluginEntry } = await loadTrust();
       const source = readPluginEntry(resolved.manifest);
       const detected = {
         spawnsChildProcess: !!source && /child_process/.test(source.content),
@@ -409,8 +433,10 @@ function diffTool(): Tool {
  * operator override under `plugins.trust.<id>`. A human running `/plugin enable`
  * makes the trust decision directly and is not gated here.
  */
-function provenanceRequiredErrors(manifest: PluginManifest, dir: string): string[] {
+async function provenanceRequiredErrors(manifest: PluginManifest, dir: string): Promise<string[]> {
+  const { readProvenance, PROVENANCE_FILE } = await loadProvenance();
   if (readProvenance(dir)) return [];
+  const { getTrustOverride } = await loadTrust();
   if (getTrustOverride(manifest.id)) return [];
   return [
     `provenance_required: project-scope plugin "${manifest.id}" has no signed ${PROVENANCE_FILE} record; ` +
@@ -429,9 +455,17 @@ function enableTool(): Tool {
       required: ["id"],
     },
     async execute(args: Record<string, unknown>) {
-      const resolved = resolvePlugin(String(args.id || ""));
+      const resolved = await resolvePlugin(String(args.id || ""));
       if (!resolved) return JSON.stringify({ ok: false, error: "plugin not found" });
 
+      const {
+        analyzePluginEntry,
+        resolveTrustLevel,
+        provenanceFindings,
+        operatorTrustFindings,
+        validateTrustPolicy,
+        summarizePermissions,
+      } = await loadTrust();
       const { manifest, issues } = resolved;
       const staticFindings = analyzePluginEntry(manifest);
       const expectedTrust = resolveTrustLevel({ staged: false, scope: "project", manifest });
@@ -441,7 +475,7 @@ function enableTool(): Tool {
         ...provenanceFindings(manifest),
         ...operatorTrustFindings({ scope: "project", manifest }),
       ];
-      const provenanceErrors = provenanceRequiredErrors(manifest, resolved.dir);
+      const provenanceErrors = await provenanceRequiredErrors(manifest, resolved.dir);
       const errors = [
         ...issues.filter((issue) => issue.severity === "error").map((issue) => `${issue.code}: ${issue.message}`),
         ...staticFindings.errors,
@@ -464,6 +498,9 @@ function enableTool(): Tool {
           2,
         );
       }
+
+      const { pluginHost } = await loadPluginHost();
+      const { promoteStagedPlugin, setPluginActive } = await loadLifecycle();
 
       const alreadyActive = !resolved.staged
         && pluginHost.getStatuses().some((status) => (status.id === manifest.id || status.dirName === manifest.id) && status.active);

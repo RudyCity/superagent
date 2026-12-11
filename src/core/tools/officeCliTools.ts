@@ -1,5 +1,4 @@
-import { execa } from "execa";
-import { Tool } from "./types.js";
+import type { Tool } from "./types.js";
 import { workspaceMode } from "../ssh/workspaceMode.js";
 
 export const officeCliTool: Tool = {
@@ -76,6 +75,7 @@ export const officeCliTool: Tool = {
     }
 
     try {
+      const { execa } = await import("execa");
       const { stdout, stderr } = await execa(localBin, cleanParts, {
         cwd,
         reject: false,

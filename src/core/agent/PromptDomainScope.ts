@@ -1,4 +1,4 @@
-import type { AssistantTaskDomain } from "../assistantRouting.js";
+import type { AssistantDomain } from "../assistantRouting.js";
 
 /**
  * Removes engineering-only workflow mandates for recognized non-programming tasks.
@@ -14,7 +14,7 @@ const ENGINEERING_ONLY = [
   "- WORKTREE_PROTECTED:",
 ];
 
-export function scopeSystemPromptForDomain(prompt: string, domain?: AssistantTaskDomain): string {
+export function scopeSystemPromptForDomain(prompt: string, domain?: AssistantDomain): string {
   if (!domain || !["writing", "creative", "productivity", "knowledge", "research", "conversation"].includes(domain)) {
     return prompt;
   }

@@ -5,11 +5,9 @@
  * and safely freeing ports without blanket-killing unrelated services.
  */
 
-import { execSync } from "child_process";
 import fs from "fs";
 import path from "path";
-import { execa } from "execa";
-import { Tool } from "./types.js";
+import type { Tool } from "./types.js";
 import { killProcessTree } from "./shellTools.js";
 import { backgroundTasks, notifyTasksChanged } from "./state.js";
 import {
@@ -78,6 +76,7 @@ export async function getProcessDetails(pid: number): Promise<{
   isSuperagentTask: boolean;
   taskId?: string;
 }> {
+  const { execa } = await import("execa");
   // Check Superagent backgroundTasks map first
   for (const [id, task] of backgroundTasks.entries()) {
     if (task.process?.pid === pid) {
@@ -173,6 +172,7 @@ export async function getProcessDetails(pid: number): Promise<{
  * Inspects a specific TCP port to find listening processes cross-platform.
  */
 export async function inspectPort(port: number): Promise<PortInspectionResult> {
+  const { execa } = await import("execa");
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`Invalid port number: ${port}. Port must be an integer between 1 and 65535.`);
   }
@@ -384,6 +384,7 @@ export async function searchProcesses(
   query: string,
   limit: number = 10
 ): Promise<{ query: string; results: ProcessSearchResult[] }> {
+  const { execa } = await import("execa");
   const clean = (query || "").trim();
   if (!clean) {
     return { query, results: [] };

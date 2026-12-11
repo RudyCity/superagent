@@ -1,5 +1,4 @@
 import path from "path";
-import { execa } from "execa";
 import { getWorkspaceId } from "./paths.js";
 import { saveWorkspaceToDb, getWorkspacesFromDb, getWorkspaceFromDb, deleteWorkspaceFromDb } from "../storage/historyDb.js";
 
@@ -42,6 +41,7 @@ export async function ensureDirectoryTrusted(dirPath: string, cwd: string = proc
     const normalizedPath = resolvedPath.replace(/\\/g, "/");
 
     // Check if it's already in safe.directory to avoid duplicates
+    const { execa } = await import("execa");
     const { stdout } = await execa("git", ["config", "--global", "--get-all", "safe.directory"], { cwd, reject: false, windowsHide: true });
     const safeDirectories = stdout.split(/\r?\n/).map(d => d.trim().replace(/\\/g, "/"));
 
