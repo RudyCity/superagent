@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.69] - 2026-12-11
+
+### Fixed
+
+- Validator docstring coverage bullet now names the coverage-section-must-exist hard failure the checker enforces.
+
 ## [2.5.68] - 2026-12-11
 
 ### Fixed

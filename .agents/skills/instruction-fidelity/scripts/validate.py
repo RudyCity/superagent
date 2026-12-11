@@ -11,7 +11,8 @@ Hard failures (exit 1):
 - Coverage map in references/verification-protocols-and-evidence-ledger.md:
   bidirectional eval-ID consistency (every eval mapped, no unknown IDs),
   heading range matches the max eval ID, no empty Eval(s) cell marked Full,
-  no unclassified coverage rows
+  no unclassified coverage rows, and the coverage section must exist
+  before the Evidence section
 - README version tokens (vX.Y.Z), if any, match the frontmatter version
 - Tier 1 section of the verification-protocols reference references
   scripts/validate.py (validator self-guard)
