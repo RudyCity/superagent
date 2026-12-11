@@ -25,7 +25,14 @@ import { SUBAGENT_SYSTEM_PROMPTS } from "../src/core/prompts.js";
 // and the result-led TOOL_FIRST / progress-update wording (base.ts,
 // READ_ONLY_GATEWAY_RULES), so pre-tool text audits the previous tool result
 // instead of restating intent/scope per step.
-const baselines = { base: 17000, researcher: 7400, coder: 15750 };
+// base: raised for intentional post-1.29.13 growth that was never
+// recalibrated — the native r-memory v3 tool list (rmemory_native/doctor/
+// stats/consolidate/archive/migrate bullets, 44506e8c) and MEMORY_HANDOFF
+// (1.29.42). researcher/coder: raised for PARENT_APPROVAL_RULE (68b329f8)
+// and the MEMORY_CANDIDATES report contract (1.29.42). All three values are
+// the exact rendered sizes measured 2026-12-11 (the first failing assertion
+// previously masked the researcher/coder overages).
+const baselines = { base: 18755, researcher: 8058, coder: 16380 };
 const prompts = {
   base: getSystemPrompt(),
   researcher: SUBAGENT_SYSTEM_PROMPTS.researcher,
