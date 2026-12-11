@@ -61,7 +61,7 @@ This reference documents the psychological and cognitive rationalization pattern
 - **Tripwire Warning**: The presence of `TODO`, `// implement here`, `...`, `pass`, or conversational handoffs like *"You can now implement the rest of the endpoints following this pattern"*.
 - **Antidote**:
   - Implement 100% of the in-scope requirements.
-  - If a task is genuinely too large for a single context turn, explicitly report the task as `PARTIAL`, state exactly what was finished, and outline the exact next step to continue in the subsequent turn.
+  - Report `PARTIAL` only at a genuine hard boundary (SKILL.md Phase 5): turn/context exhaustion **after substantial verified progress**, or a remainder gated on a user decision — never as a shortcut for executable work stopped early. When that boundary is truly reached, state exactly what was finished with evidence, what is blocked and why, and the exact next step to continue in the subsequent turn.
 
 ---
 
