@@ -11,10 +11,10 @@ import {
 const DISCOVERY_TOOL_NAMES = new Set(["list_tools", "describe_tool"]);
 
 /**
- * Core file/search/shell and memory tools that are always model-visible
- * without a prior describe_tool call. Visibility only — execution still
- * passes the normal mode/permission gates, and tools outside the
- * authorized catalog never show.
+ * Core file/search/shell, memory, and Chrome CDP/vision tools that are
+ * always model-visible without a prior describe_tool call. Visibility
+ * only — execution still passes the normal mode/permission gates, and
+ * tools outside the authorized catalog never show.
  */
 export const PRE_EXPOSED_TOOL_NAMES = new Set([
   "read",
@@ -41,6 +41,7 @@ export const PRE_EXPOSED_TOOL_NAMES = new Set([
   "rmemory_migrate_legacy",
   "rmemory_read_cos",
   "rmemory_retention_review",
+  "rmemory_retry",
   "rmemory_review",
   "rmemory_revise",
   "rmemory_save",
@@ -50,6 +51,14 @@ export const PRE_EXPOSED_TOOL_NAMES = new Set([
   "rmemory_task_summary",
   "save_shared_memory",
   "read_shared_memory",
+  // Chrome CDP/vision tools — always visible so browser automation can
+  // start without a discovery round-trip. control_isolated_cdp stays
+  // catalog-gated: filterExtensionChatTools removes it outside
+  // chrome-extension chat mode, so this entry only takes effect where
+  // the tool is actually authorized.
+  "control_chrome_cdp",
+  "control_chrome_vision",
+  "control_isolated_cdp",
 ]);
 
 function getToolSignature(tool: Tool): string {

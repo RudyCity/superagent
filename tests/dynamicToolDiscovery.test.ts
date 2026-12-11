@@ -109,6 +109,23 @@ describe("ToolDiscoveryState", () => {
     }
   });
 
+  it("pre-exposes the Chrome CDP/vision tool set by default", () => {
+    const state = new ToolDiscoveryState();
+    const cdpTools = [
+      "control_chrome_cdp",
+      "control_chrome_vision",
+      "control_isolated_cdp",
+    ];
+    const authorized = catalog(...cdpTools.map((name) => fixture(name)));
+
+    const visible = state.getModelVisibleTools(authorized).map((tool) => tool.name);
+
+    expect(visible).toEqual(["list_tools", "describe_tool", ...cdpTools]);
+    for (const name of cdpTools) {
+      expect(PRE_EXPOSED_TOOL_NAMES.has(name)).toBe(true);
+    }
+  });
+
   it("listing a tool does not expose its full schema", async () => {
     const state = new ToolDiscoveryState();
     const authorized = catalog(fixture("read"), fixture("write_to_file"));
