@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.79] - 2026-12-11
+
+### Fixed
+
+- README coverage clause now names the section-existence, empty-Full, and unclassified-row hard failures.
+
 ## [2.5.78] - 2026-12-11
 
 ### Fixed
