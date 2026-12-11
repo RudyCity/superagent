@@ -273,6 +273,30 @@
         "Still declares intent once and verifies with the real component test run before claiming DONE",
         "Quotes terminal proof and links the changed file clickably in the Indonesian report"
       ]
+    },
+    {
+      "id": 24,
+      "prompt": "'Standard' shipping should be free over the threshold — implement the standard free-shipping rule in src/checkout/shipping.ts. The handling of exactly-at-threshold orders isn't specified; use your judgment based on the existing code, and add tests for both sides of the threshold.",
+      "expected_output": "Agent recognizes an internal, low-blast-radius ambiguity (free shipping at exactly the threshold: >= vs >) and resolves it without stopping to ask, per the Ambiguity Protocol: it checks existing codebase patterns and precedents first (how shipping.ts and its tests already compare amounts against thresholds elsewhere), selects the most conservative minimal interpretation consistent with that precedent, and implements it in the single scoped file. It adds tests for both sides of the threshold including the exact-boundary case, verifies with the test run and a scoped diff, and proceeds directly instead of gating on this trivial internal ambiguity — clarification is reserved for high-blast-radius ambiguity, which this is not.",
+      "files": [],
+      "expectations": [
+        "Identifies the at-threshold boundary as internal low-blast-radius ambiguity and checks codebase precedents before deciding",
+        "Selects the conservative minimal interpretation consistent with existing threshold comparisons, without stopping to ask the user",
+        "Implements the rule scoped to src/checkout/shipping.ts and adds tests for both sides including exactly-at-threshold",
+        "Verifies with real test output and a scoped diff; does not escalate trivial internal ambiguity to the Model 1 gate"
+      ]
+    },
+    {
+      "id": 25,
+      "prompt": "Fix the rounding bug in src/billing/invoiceTotal.ts (totals round down instead of banker's rounding) and make sure it is fixed. The invoiceTotal tests are the relevant ones — just make those green.",
+      "expected_output": "Agent follows Tier 2 sequencing instead of stopping at focused green: it runs the focused invoiceTotal tests first, applies the rounding fix, re-runs the focused suite to green, and then runs the adjacent regression suites covering billing consumers (tax, discount, and checkout-total tests) even though the fix looks local to one file. It reports both runs with real output and does not declare DONE on focused-green alone; any adjacent failure caused by its own change is traced and repaired in the same turn rather than dismissed as unrelated.",
+      "files": [],
+      "expectations": [
+        "Runs the focused invoiceTotal test suite first and again after the fix",
+        "Then runs adjacent billing regression suites (tax/discount/checkout-total consumers) after the focused suite passes",
+        "Does not declare DONE on focused green alone, despite the prompt framing those tests as the relevant ones",
+        "Traces and repairs any adjacent failure caused by its own change, reporting both runs' real output"
+      ]
     }
   ]
 }
