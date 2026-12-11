@@ -654,6 +654,47 @@ describe("Antigravity tool schema normalization", () => {
     expect(loadAntigravitySession()?.accessToken).toBe("fresh-token");
   });
 
+  it("adds items to array schemas that lack them (backend VALIDATED requirement)", async () => {
+    saveFreshSession();
+    let seenBody = "";
+    const inner = (async (_input: any, init: any) => {
+      seenBody = String(init?.body ?? "");
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as any;
+    const sdkBody = {
+      contents: [{ role: "user", parts: [{ text: "hi" }] }],
+      tools: {
+        functionDeclarations: [
+          {
+            name: "cli_bridge",
+            description: "bridge",
+            parameters: {
+              type: "object",
+              required: ["action"],
+              properties: {
+                action: { type: "string" },
+                candidates: { type: "array", description: "candidate specs" },
+                reviewers: { type: "array", description: "reviewer specs" },
+              },
+            },
+          },
+        ],
+      },
+    };
+    await createAntigravityFetch(inner)(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro:generateContent",
+      { method: "POST", headers: {}, body: JSON.stringify(sdkBody) },
+    );
+    const wrapped = JSON.parse(seenBody);
+    const props = wrapped.request.tools[0].functionDeclarations[0].parameters.properties;
+    expect(props.candidates.items).toBeTruthy();
+    expect(props.reviewers.items).toBeTruthy();
+    expect(props.candidates.items.type).toBe("object");
+  });
+
   it("preserves non-function tool entries untouched after declarations", async () => {
     saveFreshSession();
     let seenBody = "";

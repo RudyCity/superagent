@@ -1,3 +1,10 @@
+## [1.29.26] - 2026-12-11
+### Antigravity tools: array schemas now always carry `items` (VALIDATED-mode fix)
+- **Bug (live)**: with all tools exposed, Antigravity turns failed fatally with `GenerateContentRequest.tools[0].function_declarations[3].parameters.properties[candidates].items: missing field` (and the same for `reviewers`). An audit of all 169 registered tools shows exactly two array properties without an `items` schema — `cli_bridge.candidates` and `cli_bridge.reviewers` — which the backend's VALIDATED-mode schema check rejects.
+- **Source fix (`cliBridgeTool.ts`)**: both properties now declare proper object item schemas matching `SpeculativeCandidateSpec` (candidateId/prompt/acceptance required) and `ReviewerSpec` (agentId required).
+- **Safety net (`antigravityThinking.ts`)**: the schema cleaner now defaults any array schema missing `items` to a placeholder-filled object item schema, so future tool definitions cannot reintroduce this class of backend rejection. Re-audit after the fix: 0 array-without-items across all 169 tools.
+- **Tests**: new antigravityAuth case covering the missing-items default; cliBridgeTool/cliBridgeDag/chatgptOAuthWizard suites 86/86; `bun run build` exit 0.
+
 ## [1.29.25] - 2026-12-11
 ### Antigravity 401 handling: force-refresh replay + wizard re-login hint
 - **Bug (live)**: selecting an existing Antigravity profile (`datangnikah-agy`) in `/login` → List failed its connection test with `Request had invalid authentication credentials` (HTTP 401). Diagnosis on the machine showed the stored session held a stale test token (written by an earlier debugging probe that shared the real config dir — since removed, and the auth test suite is now isolated under a temp config dir): the cached-token path returns it without ever refreshing because its nominal expiry is still in the future, so every call 401s until expiry.

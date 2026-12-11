@@ -439,10 +439,32 @@ export const cliBridgeTool: Tool = {
       candidates: {
         type: "array",
         description: "Candidate specifications array for action=speculative.run.",
+        items: {
+          type: "object",
+          properties: {
+            candidateId: { type: "string", description: "Stable candidate identifier." },
+            prompt: { type: "string", description: "Prompt given to the candidate CLI." },
+            cliAlias: { type: "string", description: "CLI alias for the candidate (default: agy)." },
+            roleId: { type: "string", description: "Optional role profile id." },
+            worktree: { type: "boolean", description: "Run in an isolated worktree (default: true)." },
+            acceptance: { type: "object", description: "Acceptance contract: artifacts/commands/tests/build/gitDiff/customVerifier (same shape as delegate acceptance)." },
+          },
+          required: ["candidateId", "prompt", "acceptance"],
+        },
       },
       reviewers: {
         type: "array",
         description: "Reviewer specifications array for action=consensus.review.",
+        items: {
+          type: "object",
+          properties: {
+            agentId: { type: "string", description: "Reviewer agent identifier." },
+            roleId: { type: "string", description: "Optional role profile id." },
+            cliAlias: { type: "string", description: "CLI alias for the reviewer." },
+            prompt: { type: "string", description: "Optional reviewer prompt override." },
+          },
+          required: ["agentId"],
+        },
       },
       diff: {
         type: "string",

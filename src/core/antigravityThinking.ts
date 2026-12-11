@@ -555,6 +555,12 @@ function cleanAntigravitySchema(node: any): any {
     const hintText = hints.map((h) => `(${h})`).join(" ");
     out.description = existing ? `${existing} ${hintText}` : hintText;
   }
+  // Backend VALIDATED mode rejects array schemas without an items field
+  // ("parameters.properties[X].items: missing field"). Default to an
+  // object item schema (placeholder-filled by the cleanup below).
+  if (out.type === "array" && !out.items) {
+    out.items = cleanAntigravitySchema({ type: "object" });
+  }
   if (Array.isArray(out.required) && out.properties && typeof out.properties === "object") {
     const valid = out.required.filter((r: string) => Object.prototype.hasOwnProperty.call(out.properties, r));
     if (valid.length > 0) out.required = valid;
