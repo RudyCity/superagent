@@ -108,6 +108,7 @@ Every task must adhere to Instruction Fidelity:
 2. Respect all negative constraints and forbidden boundaries.
 3. Verify every modification with live terminal commands (exit code 0).
 4. Stage only explicitly modified files; avoid blanket `git add .` commands.
+5. Follow the full contract in this skill's `SKILL.md` (declare-once/lead-with-basis, scoped gate, `Bukti SC` bila perlu, and Opsi C reporting); this block is a summary and `SKILL.md` governs on conflict.
 ```
 
 ### Option 3: Claude Code, Cursor & Codex

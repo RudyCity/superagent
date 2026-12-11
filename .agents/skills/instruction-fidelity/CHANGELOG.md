@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.41] - 2026-12-11
+
+### Fixed
+
+- README Option 2 AGENTS rule block now points to `SKILL.md` as the governing full contract; the block alone was only a 4-rule subset.
+
 ## [2.5.40] - 2026-12-11
 
 ### Fixed
