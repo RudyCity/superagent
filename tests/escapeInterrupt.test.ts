@@ -49,3 +49,33 @@ describe("shouldInterruptOnEscape", () => {
     expect(shouldInterruptOnEscape({ ...idle, activeSubagents: 5 })).toBe(true);
   });
 });
+
+describe("shouldInterruptOnEscape scrolled-away guard", () => {
+  it("does not interrupt on first Esc while scrolled away from the tail", () => {
+    expect(
+      shouldInterruptOnEscape({
+        isEscape: true,
+        wizardActive: false,
+        isProcessing: true,
+        isExecutingTool: false,
+        leadRunning: false,
+        activeSubagents: 0,
+        scrolledAway: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("interrupts on Esc at the tail while processing", () => {
+    expect(
+      shouldInterruptOnEscape({
+        isEscape: true,
+        wizardActive: false,
+        isProcessing: true,
+        isExecutingTool: false,
+        leadRunning: false,
+        activeSubagents: 0,
+        scrolledAway: false,
+      }),
+    ).toBe(true);
+  });
+});

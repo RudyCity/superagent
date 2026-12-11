@@ -216,7 +216,7 @@ describe("Keyboard Abort Interrupt Tests", () => {
     expect(setIsProcessingMock).toHaveBeenCalledWith(false);
   });
 
-  it("should call agent.abort(), setScrollOffset(0), and set isProcessing to false when ESC is pressed during processing with scrollOffset > 0", () => {
+  it("should snap back to the latest response without aborting on first ESC when scrolled away (scrollOffset > 0)", () => {
     let isProcessing = true;
     const setIsProcessingMock = vi.fn((val) => { isProcessing = val; });
     const setScrollOffsetMock = vi.fn();
@@ -305,9 +305,12 @@ describe("Keyboard Abort Interrupt Tests", () => {
       cb("", { escape: true } as any);
     }
 
+    // First Esc while scrolled away only returns to the latest response;
+    // it must not abort the running turn. A second Esc at the tail aborts
+    // (covered by the scrollOffset === 0 test above).
     expect(setScrollOffsetMock).toHaveBeenCalledWith(0);
-    expect(abortMock).toHaveBeenCalled();
-    expect(setIsProcessingMock).toHaveBeenCalledWith(false);
+    expect(abortMock).not.toHaveBeenCalled();
+    expect(setIsProcessingMock).not.toHaveBeenCalledWith(false);
   });
 
   it("should NOT abort on ESC while the queue/insert submit dialog is open during processing", () => {

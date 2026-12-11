@@ -20,10 +20,16 @@ export interface EscapeInterruptContext {
   leadRunning: boolean;
   /** Workers in `running` or `waiting`, the two states a cancel can stop. */
   activeSubagents: number;
+  /**
+   * The view is scrolled away from the tail (scrollOffset > 0 or a focused
+   * older response). The first Esc only snaps back to the latest response;
+   * it must not abort the running turn. A second Esc at the tail interrupts.
+   */
+  scrolledAway?: boolean;
 }
 
 export function shouldInterruptOnEscape(context: EscapeInterruptContext): boolean {
-  if (!context.isEscape || context.wizardActive || context.submitDialogOpen) return false;
+  if (!context.isEscape || context.wizardActive || context.submitDialogOpen || context.scrolledAway) return false;
   return context.isProcessing ||
     context.isExecutingTool ||
     context.leadRunning ||

@@ -340,8 +340,20 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
     // Interrupt an active turn before panel-specific Escape handlers consume the key.
     // Without this, ESC in history/chat only changes focus while the
     // agent keeps running. Wizard navigation retains its existing precedence.
+    // First Esc while scrolled away from the tail only snaps back to the
+    // latest response; it must not abort the running turn. A second Esc
+    // at the tail falls through to the interrupt handling below.
+    if (isEscape && (scrollOffset > 0 || (focusedResponseIndex !== null && focusedResponseIndex !== undefined)) && focusMode === "input") {
+      setScrollOffset(0);
+      setFocusedResponseIndex(null);
+      setFocusedResponseOffset(0);
+      setFocusMode("input");
+      return;
+    }
+
     const escapeInterrupt = shouldInterruptOnEscape({
       isEscape,
+      scrolledAway: focusMode === "input" && (scrollOffset > 0 || (focusedResponseIndex !== null && focusedResponseIndex !== undefined)),
       wizardActive: !!activeWizard,
       submitDialogOpen,
       isProcessing: !!isProcessing,
