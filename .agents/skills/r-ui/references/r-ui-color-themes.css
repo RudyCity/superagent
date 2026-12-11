@@ -1,22 +1,28 @@
 /**
- * r-ui Modular Color Themes & Accent Palette Engine (v1.8.0)
+ * r-ui Modular Accent Engine (v4.7.7)
  * Namespace: --r-ui-*
+ * Accents (12): cyan | emerald | violet | crimson | amber | monochrome | frost | coral | indigo | plum | copper | olive
+ * Usage: <html data-r-ui-accent="cyan">
  * Principles: Zero-Neon, Calibrated Optical Contrast, W3C Compliant
- * Usage: <html data-r-ui-accent="cyan | emerald | violet | crimson | amber | monochrome | frost | coral">
+ * Each accent ships an 11-step ramp (50-950). The base rule carries the
+ * dark-canvas tuning; light canvases swap to the darker end of the ramp.
+ * Canvas themes live in r-ui-themes.css and never declare accent tokens
+ * (except the two high-contrast themes, which force their accent).
  */
 
 /* ==========================================================================
-   1. COLOR THEME: CYAN (PRECISION SKY - SAAS & CLOUD DEFAULT)
+   1. ACCENT: PRECISION CYAN (cyan)
    ========================================================================== */
 :root,
 [data-r-ui-accent="cyan"] {
   --r-ui-accent-name: "cyan";
   --r-ui-color-accent-primary: #38bdf8;
+  --r-ui-color-accent-primary-rgb: 56, 189, 248;
   --r-ui-color-accent-primary-hover: #0284c7;
   --r-ui-color-accent-secondary: #818cf8;
   --r-ui-color-focus-ring: #38bdf8;
 
-  --r-ui-color-accent-50:  #f0f9ff;
+  --r-ui-color-accent-50: #f0f9ff;
   --r-ui-color-accent-100: #e0f2fe;
   --r-ui-color-accent-200: #bae6fd;
   --r-ui-color-accent-300: #7dd3fc;
@@ -29,24 +35,32 @@
   --r-ui-color-accent-950: #082f49;
 }
 
-[data-r-ui-theme="clean-light"][data-r-ui-accent="cyan"],
-[data-r-ui-theme="warm-sepia"][data-r-ui-accent="cyan"] {
-  --r-ui-color-accent-primary: #0284c7;
-  --r-ui-color-accent-primary-hover: #0369a1;
-  --r-ui-color-focus-ring: #0284c7;
+/* Light canvases need the darker end of the ramp for 4.5:1 text contrast */
+:is(
+  [data-r-ui-theme="clean-light"],
+  [data-r-ui-theme="warm-sepia"],
+  [data-r-ui-theme="glass-frosted"],
+  [data-r-ui-theme="porcelain"],
+  [data-r-ui-theme="sand-dune"]
+)[data-r-ui-accent="cyan"] {
+  --r-ui-color-accent-primary: #0369a1;
+  --r-ui-color-accent-primary-rgb: 3, 105, 161;
+  --r-ui-color-accent-primary-hover: #075985;
+  --r-ui-color-focus-ring: #0369a1;
 }
 
 /* ==========================================================================
-   2. COLOR THEME: EMERALD (PRECISION FINTECH & ENVIRONMENTAL TECH)
+   2. ACCENT: CALIBRATED EMERALD (emerald)
    ========================================================================== */
 [data-r-ui-accent="emerald"] {
   --r-ui-accent-name: "emerald";
   --r-ui-color-accent-primary: #10b981;
+  --r-ui-color-accent-primary-rgb: 16, 185, 129;
   --r-ui-color-accent-primary-hover: #059669;
   --r-ui-color-accent-secondary: #34d399;
   --r-ui-color-focus-ring: #10b981;
 
-  --r-ui-color-accent-50:  #ecfdf5;
+  --r-ui-color-accent-50: #ecfdf5;
   --r-ui-color-accent-100: #d1fae5;
   --r-ui-color-accent-200: #a7f3d0;
   --r-ui-color-accent-300: #6ee7b7;
@@ -59,24 +73,32 @@
   --r-ui-color-accent-950: #022c22;
 }
 
-[data-r-ui-theme="clean-light"][data-r-ui-accent="emerald"],
-[data-r-ui-theme="warm-sepia"][data-r-ui-accent="emerald"] {
-  --r-ui-color-accent-primary: #059669;
-  --r-ui-color-accent-primary-hover: #047857;
-  --r-ui-color-focus-ring: #059669;
+/* Light canvases need the darker end of the ramp for 4.5:1 text contrast */
+:is(
+  [data-r-ui-theme="clean-light"],
+  [data-r-ui-theme="warm-sepia"],
+  [data-r-ui-theme="glass-frosted"],
+  [data-r-ui-theme="porcelain"],
+  [data-r-ui-theme="sand-dune"]
+)[data-r-ui-accent="emerald"] {
+  --r-ui-color-accent-primary: #065f46;
+  --r-ui-color-accent-primary-rgb: 6, 95, 70;
+  --r-ui-color-accent-primary-hover: #064e3b;
+  --r-ui-color-focus-ring: #065f46;
 }
 
 /* ==========================================================================
-   3. COLOR THEME: VIOLET (ROYAL DEEP / CREATIVE STUDIO)
+   3. ACCENT: ROYAL VIOLET (violet)
    ========================================================================== */
 [data-r-ui-accent="violet"] {
   --r-ui-accent-name: "violet";
-  --r-ui-color-accent-primary: #a855f7;
-  --r-ui-color-accent-primary-hover: #9333ea;
+  --r-ui-color-accent-primary: #c084fc;
+  --r-ui-color-accent-primary-rgb: 192, 132, 252;
+  --r-ui-color-accent-primary-hover: #a855f7;
   --r-ui-color-accent-secondary: #c084fc;
-  --r-ui-color-focus-ring: #a855f7;
+  --r-ui-color-focus-ring: #c084fc;
 
-  --r-ui-color-accent-50:  #faf5ff;
+  --r-ui-color-accent-50: #faf5ff;
   --r-ui-color-accent-100: #f3e8ff;
   --r-ui-color-accent-200: #e9d5ff;
   --r-ui-color-accent-300: #d8b4fe;
@@ -89,24 +111,32 @@
   --r-ui-color-accent-950: #3b0764;
 }
 
-[data-r-ui-theme="clean-light"][data-r-ui-accent="violet"],
-[data-r-ui-theme="warm-sepia"][data-r-ui-accent="violet"] {
-  --r-ui-color-accent-primary: #7c3aed;
-  --r-ui-color-accent-primary-hover: #6d28d9;
-  --r-ui-color-focus-ring: #7c3aed;
+/* Light canvases need the darker end of the ramp for 4.5:1 text contrast */
+:is(
+  [data-r-ui-theme="clean-light"],
+  [data-r-ui-theme="warm-sepia"],
+  [data-r-ui-theme="glass-frosted"],
+  [data-r-ui-theme="porcelain"],
+  [data-r-ui-theme="sand-dune"]
+)[data-r-ui-accent="violet"] {
+  --r-ui-color-accent-primary: #7e22ce;
+  --r-ui-color-accent-primary-rgb: 126, 34, 206;
+  --r-ui-color-accent-primary-hover: #6b21a8;
+  --r-ui-color-focus-ring: #7e22ce;
 }
 
 /* ==========================================================================
-   4. COLOR THEME: CRIMSON (CALIBRATED RUBY & HIGH-URGENCY)
+   4. ACCENT: RUBY CRIMSON (crimson)
    ========================================================================== */
 [data-r-ui-accent="crimson"] {
   --r-ui-accent-name: "crimson";
-  --r-ui-color-accent-primary: #f43f5e;
-  --r-ui-color-accent-primary-hover: #e11d48;
-  --r-ui-color-accent-secondary: #fb7185;
-  --r-ui-color-focus-ring: #f43f5e;
+  --r-ui-color-accent-primary: #fb7185;
+  --r-ui-color-accent-primary-rgb: 251, 113, 133;
+  --r-ui-color-accent-primary-hover: #f43f5e;
+  --r-ui-color-accent-secondary: #fda4af;
+  --r-ui-color-focus-ring: #fb7185;
 
-  --r-ui-color-accent-50:  #fff1f2;
+  --r-ui-color-accent-50: #fff1f2;
   --r-ui-color-accent-100: #ffe4e6;
   --r-ui-color-accent-200: #fecdd3;
   --r-ui-color-accent-300: #fda4af;
@@ -119,24 +149,32 @@
   --r-ui-color-accent-950: #4c0519;
 }
 
-[data-r-ui-theme="clean-light"][data-r-ui-accent="crimson"],
-[data-r-ui-theme="warm-sepia"][data-r-ui-accent="crimson"] {
-  --r-ui-color-accent-primary: #e11d48;
-  --r-ui-color-accent-primary-hover: #be123c;
-  --r-ui-color-focus-ring: #e11d48;
+/* Light canvases need the darker end of the ramp for 4.5:1 text contrast */
+:is(
+  [data-r-ui-theme="clean-light"],
+  [data-r-ui-theme="warm-sepia"],
+  [data-r-ui-theme="glass-frosted"],
+  [data-r-ui-theme="porcelain"],
+  [data-r-ui-theme="sand-dune"]
+)[data-r-ui-accent="crimson"] {
+  --r-ui-color-accent-primary: #be123c;
+  --r-ui-color-accent-primary-rgb: 190, 18, 60;
+  --r-ui-color-accent-primary-hover: #9f1239;
+  --r-ui-color-focus-ring: #be123c;
 }
 
 /* ==========================================================================
-   5. COLOR THEME: AMBER (WARM SUNLIGHT & CAUTION)
+   5. ACCENT: SOLAR AMBER (amber)
    ========================================================================== */
 [data-r-ui-accent="amber"] {
   --r-ui-accent-name: "amber";
   --r-ui-color-accent-primary: #f59e0b;
+  --r-ui-color-accent-primary-rgb: 245, 158, 11;
   --r-ui-color-accent-primary-hover: #d97706;
   --r-ui-color-accent-secondary: #fbbf24;
   --r-ui-color-focus-ring: #f59e0b;
 
-  --r-ui-color-accent-50:  #fffbeb;
+  --r-ui-color-accent-50: #fffbeb;
   --r-ui-color-accent-100: #fef3c7;
   --r-ui-color-accent-200: #fde68a;
   --r-ui-color-accent-300: #fcd34d;
@@ -149,24 +187,32 @@
   --r-ui-color-accent-950: #451a03;
 }
 
-[data-r-ui-theme="clean-light"][data-r-ui-accent="amber"],
-[data-r-ui-theme="warm-sepia"][data-r-ui-accent="amber"] {
-  --r-ui-color-accent-primary: #d97706;
-  --r-ui-color-accent-primary-hover: #b45309;
-  --r-ui-color-focus-ring: #d97706;
+/* Light canvases need the darker end of the ramp for 4.5:1 text contrast */
+:is(
+  [data-r-ui-theme="clean-light"],
+  [data-r-ui-theme="warm-sepia"],
+  [data-r-ui-theme="glass-frosted"],
+  [data-r-ui-theme="porcelain"],
+  [data-r-ui-theme="sand-dune"]
+)[data-r-ui-accent="amber"] {
+  --r-ui-color-accent-primary: #92400e;
+  --r-ui-color-accent-primary-rgb: 146, 64, 14;
+  --r-ui-color-accent-primary-hover: #78350f;
+  --r-ui-color-focus-ring: #92400e;
 }
 
 /* ==========================================================================
-   6. COLOR THEME: MONOCHROME (TITANIUM SLATE / SWISS MINIMALIST)
+   6. ACCENT: TITANIUM SLATE (monochrome)
    ========================================================================== */
 [data-r-ui-accent="monochrome"] {
   --r-ui-accent-name: "monochrome";
   --r-ui-color-accent-primary: #94a3b8;
+  --r-ui-color-accent-primary-rgb: 148, 163, 184;
   --r-ui-color-accent-primary-hover: #64748b;
   --r-ui-color-accent-secondary: #cbd5e1;
   --r-ui-color-focus-ring: #94a3b8;
 
-  --r-ui-color-accent-50:  #f8fafc;
+  --r-ui-color-accent-50: #f8fafc;
   --r-ui-color-accent-100: #f1f5f9;
   --r-ui-color-accent-200: #e2e8f0;
   --r-ui-color-accent-300: #cbd5e1;
@@ -179,24 +225,32 @@
   --r-ui-color-accent-950: #020617;
 }
 
-[data-r-ui-theme="clean-light"][data-r-ui-accent="monochrome"],
-[data-r-ui-theme="warm-sepia"][data-r-ui-accent="monochrome"] {
-  --r-ui-color-accent-primary: #475569;
-  --r-ui-color-accent-primary-hover: #334155;
-  --r-ui-color-focus-ring: #475569;
+/* Light canvases need the darker end of the ramp for 4.5:1 text contrast */
+:is(
+  [data-r-ui-theme="clean-light"],
+  [data-r-ui-theme="warm-sepia"],
+  [data-r-ui-theme="glass-frosted"],
+  [data-r-ui-theme="porcelain"],
+  [data-r-ui-theme="sand-dune"]
+)[data-r-ui-accent="monochrome"] {
+  --r-ui-color-accent-primary: #334155;
+  --r-ui-color-accent-primary-rgb: 51, 65, 85;
+  --r-ui-color-accent-primary-hover: #1e293b;
+  --r-ui-color-focus-ring: #334155;
 }
 
 /* ==========================================================================
-   7. COLOR THEME: FROST (NORDIC TEAL & CALM WELLNESS)
+   7. ACCENT: NORDIC TEAL (frost)
    ========================================================================== */
 [data-r-ui-accent="frost"] {
   --r-ui-accent-name: "frost";
   --r-ui-color-accent-primary: #2dd4bf;
+  --r-ui-color-accent-primary-rgb: 45, 212, 191;
   --r-ui-color-accent-primary-hover: #0d9488;
   --r-ui-color-accent-secondary: #5eead4;
   --r-ui-color-focus-ring: #2dd4bf;
 
-  --r-ui-color-accent-50:  #f0fdfa;
+  --r-ui-color-accent-50: #f0fdfa;
   --r-ui-color-accent-100: #ccfbf1;
   --r-ui-color-accent-200: #99f6e4;
   --r-ui-color-accent-300: #5eead4;
@@ -209,24 +263,32 @@
   --r-ui-color-accent-950: #042f2e;
 }
 
-[data-r-ui-theme="clean-light"][data-r-ui-accent="frost"],
-[data-r-ui-theme="warm-sepia"][data-r-ui-accent="frost"] {
-  --r-ui-color-accent-primary: #0d9488;
-  --r-ui-color-accent-primary-hover: #0f766e;
-  --r-ui-color-focus-ring: #0d9488;
+/* Light canvases need the darker end of the ramp for 4.5:1 text contrast */
+:is(
+  [data-r-ui-theme="clean-light"],
+  [data-r-ui-theme="warm-sepia"],
+  [data-r-ui-theme="glass-frosted"],
+  [data-r-ui-theme="porcelain"],
+  [data-r-ui-theme="sand-dune"]
+)[data-r-ui-accent="frost"] {
+  --r-ui-color-accent-primary: #115e59;
+  --r-ui-color-accent-primary-rgb: 17, 94, 89;
+  --r-ui-color-accent-primary-hover: #134e4a;
+  --r-ui-color-focus-ring: #115e59;
 }
 
 /* ==========================================================================
-   8. COLOR THEME: CORAL (SUNSET REFINED PEACH / LIFESTYLE)
+   8. ACCENT: SUNSET CORAL (coral)
    ========================================================================== */
 [data-r-ui-accent="coral"] {
   --r-ui-accent-name: "coral";
-  --r-ui-color-accent-primary: #fb7185;
-  --r-ui-color-accent-primary-hover: #e11d48;
-  --r-ui-color-accent-secondary: #fda4af;
-  --r-ui-color-focus-ring: #fb7185;
+  --r-ui-color-accent-primary: #fda4af;
+  --r-ui-color-accent-primary-rgb: 253, 164, 175;
+  --r-ui-color-accent-primary-hover: #fb7185;
+  --r-ui-color-accent-secondary: #fecdd3;
+  --r-ui-color-focus-ring: #fda4af;
 
-  --r-ui-color-accent-50:  #fff1f2;
+  --r-ui-color-accent-50: #fff1f2;
   --r-ui-color-accent-100: #ffe4e6;
   --r-ui-color-accent-200: #fecdd3;
   --r-ui-color-accent-300: #fda4af;
@@ -239,9 +301,168 @@
   --r-ui-color-accent-950: #4c0519;
 }
 
-[data-r-ui-theme="clean-light"][data-r-ui-accent="coral"],
-[data-r-ui-theme="warm-sepia"][data-r-ui-accent="coral"] {
-  --r-ui-color-accent-primary: #e11d48;
-  --r-ui-color-accent-primary-hover: #be123c;
-  --r-ui-color-focus-ring: #e11d48;
+/* Light canvases need the darker end of the ramp for 4.5:1 text contrast */
+:is(
+  [data-r-ui-theme="clean-light"],
+  [data-r-ui-theme="warm-sepia"],
+  [data-r-ui-theme="glass-frosted"],
+  [data-r-ui-theme="porcelain"],
+  [data-r-ui-theme="sand-dune"]
+)[data-r-ui-accent="coral"] {
+  --r-ui-color-accent-primary: #be123c;
+  --r-ui-color-accent-primary-rgb: 190, 18, 60;
+  --r-ui-color-accent-primary-hover: #9f1239;
+  --r-ui-color-focus-ring: #be123c;
+}
+
+/* ==========================================================================
+   9. ACCENT: DEEP INDIGO (indigo)
+   ========================================================================== */
+[data-r-ui-accent="indigo"] {
+  --r-ui-accent-name: "indigo";
+  --r-ui-color-accent-primary: #818cf8;
+  --r-ui-color-accent-primary-rgb: 129, 140, 248;
+  --r-ui-color-accent-primary-hover: #6366f1;
+  --r-ui-color-accent-secondary: #a5b4fc;
+  --r-ui-color-focus-ring: #818cf8;
+
+  --r-ui-color-accent-50: #eef2ff;
+  --r-ui-color-accent-100: #e0e7ff;
+  --r-ui-color-accent-200: #c7d2fe;
+  --r-ui-color-accent-300: #a5b4fc;
+  --r-ui-color-accent-400: #818cf8;
+  --r-ui-color-accent-500: #6366f1;
+  --r-ui-color-accent-600: #4f46e5;
+  --r-ui-color-accent-700: #4338ca;
+  --r-ui-color-accent-800: #3730a3;
+  --r-ui-color-accent-900: #312e81;
+  --r-ui-color-accent-950: #1e1b4b;
+}
+
+/* Light canvases need the darker end of the ramp for 4.5:1 text contrast */
+:is(
+  [data-r-ui-theme="clean-light"],
+  [data-r-ui-theme="warm-sepia"],
+  [data-r-ui-theme="glass-frosted"],
+  [data-r-ui-theme="porcelain"],
+  [data-r-ui-theme="sand-dune"]
+)[data-r-ui-accent="indigo"] {
+  --r-ui-color-accent-primary: #4338ca;
+  --r-ui-color-accent-primary-rgb: 67, 56, 202;
+  --r-ui-color-accent-primary-hover: #3730a3;
+  --r-ui-color-focus-ring: #4338ca;
+}
+
+/* ==========================================================================
+   10. ACCENT: MULBERRY PLUM (plum)
+   ========================================================================== */
+[data-r-ui-accent="plum"] {
+  --r-ui-accent-name: "plum";
+  --r-ui-color-accent-primary: #e879f9;
+  --r-ui-color-accent-primary-rgb: 232, 121, 249;
+  --r-ui-color-accent-primary-hover: #d946ef;
+  --r-ui-color-accent-secondary: #f0abfc;
+  --r-ui-color-focus-ring: #e879f9;
+
+  --r-ui-color-accent-50: #fdf4ff;
+  --r-ui-color-accent-100: #fae8ff;
+  --r-ui-color-accent-200: #f5d0fe;
+  --r-ui-color-accent-300: #f0abfc;
+  --r-ui-color-accent-400: #e879f9;
+  --r-ui-color-accent-500: #d946ef;
+  --r-ui-color-accent-600: #c026d3;
+  --r-ui-color-accent-700: #a21caf;
+  --r-ui-color-accent-800: #86198f;
+  --r-ui-color-accent-900: #701a75;
+  --r-ui-color-accent-950: #4a044e;
+}
+
+/* Light canvases need the darker end of the ramp for 4.5:1 text contrast */
+:is(
+  [data-r-ui-theme="clean-light"],
+  [data-r-ui-theme="warm-sepia"],
+  [data-r-ui-theme="glass-frosted"],
+  [data-r-ui-theme="porcelain"],
+  [data-r-ui-theme="sand-dune"]
+)[data-r-ui-accent="plum"] {
+  --r-ui-color-accent-primary: #a21caf;
+  --r-ui-color-accent-primary-rgb: 162, 28, 175;
+  --r-ui-color-accent-primary-hover: #86198f;
+  --r-ui-color-focus-ring: #a21caf;
+}
+
+/* ==========================================================================
+   11. ACCENT: BRUSHED COPPER (copper)
+   ========================================================================== */
+[data-r-ui-accent="copper"] {
+  --r-ui-accent-name: "copper";
+  --r-ui-color-accent-primary: #d18753;
+  --r-ui-color-accent-primary-rgb: 209, 135, 83;
+  --r-ui-color-accent-primary-hover: #b96a35;
+  --r-ui-color-accent-secondary: #e3a97f;
+  --r-ui-color-focus-ring: #d18753;
+
+  --r-ui-color-accent-50: #fdf6f1;
+  --r-ui-color-accent-100: #f9e7da;
+  --r-ui-color-accent-200: #f0cbb1;
+  --r-ui-color-accent-300: #e3a97f;
+  --r-ui-color-accent-400: #d18753;
+  --r-ui-color-accent-500: #b96a35;
+  --r-ui-color-accent-600: #9c5528;
+  --r-ui-color-accent-700: #7d421f;
+  --r-ui-color-accent-800: #63341a;
+  --r-ui-color-accent-900: #4f2a16;
+  --r-ui-color-accent-950: #2d170c;
+}
+
+/* Light canvases need the darker end of the ramp for 4.5:1 text contrast */
+:is(
+  [data-r-ui-theme="clean-light"],
+  [data-r-ui-theme="warm-sepia"],
+  [data-r-ui-theme="glass-frosted"],
+  [data-r-ui-theme="porcelain"],
+  [data-r-ui-theme="sand-dune"]
+)[data-r-ui-accent="copper"] {
+  --r-ui-color-accent-primary: #7d421f;
+  --r-ui-color-accent-primary-rgb: 125, 66, 31;
+  --r-ui-color-accent-primary-hover: #63341a;
+  --r-ui-color-focus-ring: #7d421f;
+}
+
+/* ==========================================================================
+   12. ACCENT: FIELD OLIVE (olive)
+   ========================================================================== */
+[data-r-ui-accent="olive"] {
+  --r-ui-accent-name: "olive";
+  --r-ui-color-accent-primary: #a7bf42;
+  --r-ui-color-accent-primary-rgb: 167, 191, 66;
+  --r-ui-color-accent-primary-hover: #8aa52a;
+  --r-ui-color-accent-secondary: #c3d46d;
+  --r-ui-color-focus-ring: #a7bf42;
+
+  --r-ui-color-accent-50: #f7f9ec;
+  --r-ui-color-accent-100: #eef3d0;
+  --r-ui-color-accent-200: #dce6a3;
+  --r-ui-color-accent-300: #c3d46d;
+  --r-ui-color-accent-400: #a7bf42;
+  --r-ui-color-accent-500: #8aa52a;
+  --r-ui-color-accent-600: #6b8320;
+  --r-ui-color-accent-700: #52641c;
+  --r-ui-color-accent-800: #42501b;
+  --r-ui-color-accent-900: #39431b;
+  --r-ui-color-accent-950: #1d2308;
+}
+
+/* Light canvases need the darker end of the ramp for 4.5:1 text contrast */
+:is(
+  [data-r-ui-theme="clean-light"],
+  [data-r-ui-theme="warm-sepia"],
+  [data-r-ui-theme="glass-frosted"],
+  [data-r-ui-theme="porcelain"],
+  [data-r-ui-theme="sand-dune"]
+)[data-r-ui-accent="olive"] {
+  --r-ui-color-accent-primary: #52641c;
+  --r-ui-color-accent-primary-rgb: 82, 100, 28;
+  --r-ui-color-accent-primary-hover: #42501b;
+  --r-ui-color-focus-ring: #52641c;
 }

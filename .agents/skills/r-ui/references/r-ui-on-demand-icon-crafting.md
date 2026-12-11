@@ -28,7 +28,7 @@ Rather than installing bulky, generic third-party icon libraries (Lucide, FontAw
    - Terminals and corners must declare `stroke-linecap="round"` and `stroke-linejoin="round"`.
    - Never mix stroke weights (e.g. combining 1px with 3px strokes) within the same icon unless creating intentional duotone optical accents.
 3. **Law 3: 100% `currentColor` Theme Reactivity**:
-   All strokes and accent fills must consume `currentColor`. This guarantees instant, zero-recalculation reactivity to all 5 Canvas Themes (`dark-nebula`, `clean-light`, `slate-obsidian`, `warm-sepia`, `glass-frosted`) and all 8 Calibrated Color Themes (`cyan`, `emerald`, `violet`, `crimson`, `amber`, `monochrome`, `frost`, `coral`).
+   All strokes and accent fills must consume `currentColor`. This guarantees instant, zero-recalculation reactivity to all 12 Canvas Themes (`dark-nebula`, `clean-light`, `slate-obsidian`, `warm-sepia`, `high-contrast`, `glass-frosted`, `midnight-navy`, `forest-moss`, `porcelain`, `sand-dune`, `carbon-mono`, `high-contrast-light`) and all 12 Calibrated Color Themes (`cyan`, `emerald`, `violet`, `crimson`, `amber`, `monochrome`, `frost`, `coral`, `indigo`, `plum`, `copper`, `olive`).
 4. **Law 4: Absolute Ban on Filter/Neon Slop**:
    Never include `<filter>`, `<feGaussianBlur>`, or inline `drop-shadow(...)` filters inside an SVG icon. Elevation and focus are handled cleanly by container classes (`.r-ui-btn`, `.r-ui-card`), not by embedding blur inside vector paths.
 5. **Law 5: Integer Pixel Snapping (Anti-Fuzziness)**:
@@ -686,3 +686,28 @@ export const SearchWithClearMorph: React.FC<{
   );
 };
 ```
+
+---
+
+## Appendix: Ready-Made Core Icon Set (v4.7.7)
+
+`references/r-ui-icons.tsx` ships 38 glyphs on the 24x24 grid, so no surface renders a text glyph like `▾`, `✓`, or `✕` as UI chrome.
+
+```tsx
+import { RUiIcon } from './r-ui-icons';
+
+<button type="button" aria-label="Close drawer">
+  <RUiIcon name="x" size={14} />
+</button>
+
+<RUiIcon name="check-circle" size={16} label="Synced" />
+```
+
+**Names**: chevron-down, chevron-up, chevron-right, chevron-left, check, x, plus, minus, arrow-right, arrow-left, arrow-up, arrow-down, dot, more-horizontal, more-vertical, menu, filter, search, calendar, clock, download, upload, trash, pencil, eye, lock, bell, user, settings, refresh, copy, info, alert, check-circle, x-circle, external-link, panel-left, panel-right.
+
+**Usage rules**
+1. Decorative icons stay `aria-hidden` (the component default). Only an icon that is the sole label of a control receives `label`.
+2. Stroke stays 1.5 at 16px and above, 2.0 at 12-14px inside dense controls so the mark keeps its optical weight.
+3. Size follows the multi-tier scale: 12-14 micro, 16 compact, 20 standard, 24 prominent, 32 hero.
+4. Fill is allowed only for the `dot` and `more-horizontal` marks; every other glyph is an open stroke.
+5. Never import an icon package, never inline a one-off path in a component when the set already names it.

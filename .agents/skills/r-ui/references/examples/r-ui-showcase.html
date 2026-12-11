@@ -3,7 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>r-ui Interactive Showcase (v3.5.0)</title>
+  <meta name="description" content="r-ui interactive showcase: live demos of the 70+ component dashboard kit, 12 canvas themes x 12 accents, charts, data table, command palette, and componentized forms.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23090a0f'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%2338bdf8'/%3E%3C/svg%3E">
+  <title>r-ui Interactive Showcase (v4.7.7)</title>
   <link rel="stylesheet" href="../r-ui-tokens.css">
   <link rel="stylesheet" href="../r-ui-themes.css">
   <link rel="stylesheet" href="../r-ui-color-themes.css">
@@ -13,6 +15,29 @@
       box-sizing: border-box;
       margin: 0;
       padding: 0;
+    }
+
+    /* Author display rules must never resurrect [hidden] elements (e.g.
+       .r-ui-empty-state is display:flex — its hidden state needs this). */
+    [hidden] { display: none !important; }
+
+    /* Semantic intent text must clear 4.5:1 at small sizes on BOTH kind
+       surfaces: 400-level hues on dark canvases, 700-level on light. */
+    :root[data-r-ui-theme="dark-nebula"], :root[data-r-ui-theme="slate-obsidian"],
+    :root[data-r-ui-theme="midnight-navy"], :root[data-r-ui-theme="forest-moss"],
+    :root[data-r-ui-theme="carbon-mono"], :root[data-r-ui-theme="high-contrast"] {
+      --r-ui-color-error: #f87171;
+      --r-ui-color-success: #10b981;
+      --r-ui-color-warning: #f59e0b;
+      --r-ui-color-info: #0ea5e9;
+    }
+    :root[data-r-ui-theme="clean-light"], :root[data-r-ui-theme="glass-frosted"],
+    :root[data-r-ui-theme="porcelain"], :root[data-r-ui-theme="warm-sepia"],
+    :root[data-r-ui-theme="sand-dune"], :root[data-r-ui-theme="high-contrast-light"] {
+      --r-ui-color-error: #b91c1c;
+      --r-ui-color-success: #047857;
+      --r-ui-color-warning: #b45309;
+      --r-ui-color-info: #0369a1;
     }
 
     body {
@@ -32,6 +57,11 @@
       flex-direction: column;
       gap: var(--r-ui-space-8);
     }
+
+    /* Flex-column children must be able to shrink below content min-width,
+       otherwise one wide demo (e.g. the cockpit fade rail) forces every
+       card — and the whole page — wider than small viewports. */
+    .r-ui-container > * { min-width: 0; }
 
     /* Navbar */
     .r-ui-navbar {
@@ -91,16 +121,23 @@
       max-width: 680px;
     }
 
-    /* Bento Grid */
+    /* Bento Grid — minmax(0, 1fr) tracks so a wide demo inside one card
+       can never force the grid (and the page) wider than the viewport. */
     .r-ui-bento {
       display: grid;
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
       gap: var(--r-ui-space-6);
     }
+    .r-ui-bento > * { min-width: 0; }
+
+    /* Offscreen cards skip style/layout/paint until scrolled near.
+       contain-intrinsic-size estimates prevent scroll-position jumps;
+       `auto` remembers each card's last rendered size after first view. */
+    .r-ui-bento > article { content-visibility: auto; contain-intrinsic-size: auto 600px; }
 
     @media (min-width: 768px) {
       .r-ui-bento {
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(3, minmax(0, 1fr));
       }
       .r-ui-bento-hero {
         grid-column: span 2;
@@ -206,13 +243,22 @@
     .r-ui-btn-group {
       display: inline-flex;
       align-items: center;
+      flex-wrap: wrap;
+      max-width: 100%;
       gap: var(--r-ui-space-2);
     }
     .r-ui-btn-group > .r-ui-btn {
       flex-shrink: 0;
     }
     .r-ui-btn-group--attached {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      overflow-x: auto;
       gap: 0;
+    }
+    .r-ui-btn-group--attached > .r-ui-btn {
+      flex-shrink: 0;
     }
     .r-ui-btn-group--attached > .r-ui-btn:not(:first-child) {
       margin-left: -1px;
@@ -257,7 +303,7 @@
     .r-ui-btn--destructive {
       background: rgba(239, 68, 68, 0.12);
       border-color: rgba(239, 68, 68, 0.3);
-      color: #ef4444;
+      color: var(--r-ui-color-error);
     }
     .r-ui-btn--destructive:hover {
       background: rgba(239, 68, 68, 0.2);
@@ -402,6 +448,11 @@
     }
 
     /* TV Spatial Nav Items */
+    .r-ui-tv-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    @media (max-width: 480px) {
+      .r-ui-tv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
     .r-ui-tv-box {
       background-color: var(--r-ui-color-surface-elevated);
       border: 1px solid var(--r-ui-color-border-standard);
@@ -464,10 +515,11 @@
     }
 
     /* ==========================================================================
-       v3.4.0 Single-Screen Cockpit, Icon Scroll Rail & Dropdowns
+       v4.7.7 Single-Screen Cockpit, Icon Scroll Rail & Dropdowns
        ========================================================================== */
     .r-ui-cockpit-demo {
       width: 100%;
+      min-width: 0;
       height: 520px;
       display: flex;
       flex-direction: column;
@@ -543,6 +595,7 @@
 
     .r-ui-cockpit-scroll-pane {
       flex: 1 1 0;
+      min-width: 0;
       min-height: 0;
       overflow-y: auto;
       overscroll-behavior: contain;
@@ -571,6 +624,7 @@
       display: flex;
       align-items: center;
       gap: 6px;
+      min-width: 0;
       overflow-x: auto;
       scroll-behavior: smooth;
       scrollbar-width: none;
@@ -659,7 +713,7 @@
       border: 1px solid var(--r-ui-color-border-standard);
       border-radius: var(--r-ui-radius-sm);
       box-shadow: var(--r-ui-shadow-md);
-      backdrop-filter: blur(12px);
+      backdrop-filter: blur(8px);
       padding: 4px;
       z-index: 50;
     }
@@ -695,7 +749,7 @@
     }
 
     /* ==========================================================================
-       v3.5.0 Actionable Toast Stack & Tactile Copy Styling
+       v4.7.7 Actionable Toast Stack & Tactile Copy Styling
        ========================================================================== */
     .r-ui-toast-container {
       position: fixed;
@@ -719,12 +773,12 @@
       align-items: flex-start;
       gap: var(--r-ui-space-3);
       font-size: 13px;
-      min-width: 300px;
+      min-width: min(300px, 100%);
       max-width: 440px;
       animation: r-ui-slide-toast 0.24s var(--r-ui-ease-spring-snappy);
       transition: transform var(--r-ui-duration-fast) var(--r-ui-ease-spring-snappy), opacity 0.2s ease;
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
     }
     .r-ui-toast--success { border-color: rgba(16, 185, 129, 0.45); }
     .r-ui-toast--success .r-ui-toast__icon { color: #10b981; }
@@ -865,22 +919,22 @@
       border-color: rgba(14, 165, 233, 0.4);
       background-color: rgba(14, 165, 233, 0.08);
     }
-    .r-ui-alert--info .r-ui-alert__title { color: #0ea5e9; }
+    .r-ui-alert--info .r-ui-alert__title { color: var(--r-ui-color-info); }
     .r-ui-alert--warning {
       border-color: rgba(245, 158, 11, 0.4);
       background-color: rgba(245, 158, 11, 0.08);
     }
-    .r-ui-alert--warning .r-ui-alert__title { color: #f59e0b; }
+    .r-ui-alert--warning .r-ui-alert__title { color: var(--r-ui-color-warning); }
     .r-ui-alert--error {
       border-color: rgba(239, 68, 68, 0.45);
       background-color: rgba(239, 68, 68, 0.08);
     }
-    .r-ui-alert--error .r-ui-alert__title { color: #ef4444; }
+    .r-ui-alert--error .r-ui-alert__title { color: var(--r-ui-color-error); }
     .r-ui-alert--success {
       border-color: rgba(16, 185, 129, 0.4);
       background-color: rgba(16, 185, 129, 0.08);
     }
-    .r-ui-alert--success .r-ui-alert__title { color: #10b981; }
+    .r-ui-alert--success .r-ui-alert__title { color: var(--r-ui-color-success); }
 
     @keyframes r-ui-slide-toast {
       from { opacity: 0; transform: translateY(12px) scale(0.97); }
@@ -890,6 +944,340 @@
       from { opacity: 0; transform: translateY(-6px); }
       to { opacity: 1; transform: translateY(0); }
     }
+
+    /* v4.7.7 Unified Componentized Form & Date/Date-Range Picker */
+    .r-ui-form { display: flex; flex-direction: column; gap: var(--r-ui-space-4); width: 100%; }
+    .r-ui-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--r-ui-space-4); }
+    @media (max-width: 720px) { .r-ui-form-grid { grid-template-columns: 1fr; } }
+    .r-ui-form-actions {
+      display: flex; align-items: center; justify-content: flex-end; gap: var(--r-ui-space-2);
+      padding-top: var(--r-ui-space-3); border-top: 1px solid var(--r-ui-color-border-subtle);
+    }
+    .r-ui-field-group { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+    .r-ui-field-label {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; font-weight: 600; color: var(--r-ui-color-text-primary);
+    }
+    .r-ui-field-hint { font-size: 11px; color: var(--r-ui-color-text-tertiary); }
+    .r-ui-field-error { font-size: 11px; color: #ef4444; display: none; }
+    .r-ui-field-group.is-error .r-ui-field-error { display: block; }
+    .r-ui-input {
+      width: 100%; height: var(--r-ui-control-h-md, 34px); min-height: var(--r-ui-control-h-md, 34px);
+      padding: 0 12px; background: var(--r-ui-color-surface-elevated);
+      border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs);
+      color: var(--r-ui-color-text-primary); font-size: 13px; font-family: inherit; outline: none;
+      transition: border-color var(--r-ui-duration-fast) ease, box-shadow var(--r-ui-duration-fast) ease;
+    }
+    .r-ui-input:focus {
+      border-color: var(--r-ui-color-accent-primary);
+      box-shadow: 0 0 0 1px var(--r-ui-color-accent-primary);
+    }
+    .r-ui-input.is-error { border-color: #ef4444; box-shadow: 0 0 0 1px #ef4444; }
+    .r-ui-input-group {
+      display: flex; align-items: center; width: 100%; min-height: var(--r-ui-control-h-md, 34px);
+      background: var(--r-ui-color-surface-elevated); border: 1px solid var(--r-ui-color-border-standard);
+      border-radius: var(--r-ui-radius-xs);
+    }
+    .r-ui-input-group:focus-within {
+      border-color: var(--r-ui-color-accent-primary);
+      box-shadow: 0 0 0 1px var(--r-ui-color-accent-primary);
+    }
+    .r-ui-input-group__addon {
+      padding: 0 10px; font-size: 12px; color: var(--r-ui-color-text-tertiary);
+      font-family: ui-monospace, monospace; white-space: nowrap;
+    }
+    .r-ui-input-group .r-ui-input { border: none; box-shadow: none; background: transparent; height: 32px; min-height: 32px; }
+    .r-ui-textarea {
+      width: 100%; min-height: 76px; padding: 8px 12px; background: var(--r-ui-color-surface-elevated);
+      border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs);
+      color: var(--r-ui-color-text-primary); font-size: 13px; font-family: inherit; resize: vertical; outline: none;
+    }
+    .r-ui-textarea:focus { border-color: var(--r-ui-color-accent-primary); box-shadow: 0 0 0 1px var(--r-ui-color-accent-primary); }
+    .r-ui-textarea-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--r-ui-color-text-tertiary); }
+    .r-ui-number-stepper {
+      display: inline-flex; align-items: center; height: var(--r-ui-control-h-md, 34px); width: fit-content;
+      border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs);
+      background: var(--r-ui-color-surface-elevated); overflow: hidden;
+    }
+    .r-ui-number-stepper__btn {
+      width: 32px; height: 100%; border: none; background: transparent; color: var(--r-ui-color-text-secondary);
+      cursor: pointer; font-size: 14px; font-weight: 600;
+    }
+    .r-ui-number-stepper__btn:hover { background: var(--r-ui-color-surface-overlay); color: var(--r-ui-color-text-primary); }
+    .r-ui-number-stepper__input {
+      width: 56px; height: 100%; border: none; border-left: 1px solid var(--r-ui-color-border-subtle);
+      border-right: 1px solid var(--r-ui-color-border-subtle); background: transparent;
+      color: var(--r-ui-color-text-primary); text-align: center; font-family: ui-monospace, monospace; font-size: 13px; outline: none;
+    }
+    .r-ui-multi-select { position: relative; width: 100%; }
+    .r-ui-multi-trigger {
+      width: 100%; min-height: var(--r-ui-control-h-md, 34px); padding: 4px 10px;
+      background: var(--r-ui-color-surface-elevated); border: 1px solid var(--r-ui-color-border-standard);
+      border-radius: var(--r-ui-radius-xs); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; cursor: pointer;
+    }
+    .r-ui-chip {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 3px;
+      background: var(--r-ui-color-surface-overlay); border: 1px solid var(--r-ui-color-border-standard);
+      font-size: 11px; font-weight: 500; color: var(--r-ui-color-text-primary);
+    }
+    .r-ui-chip__close { cursor: pointer; opacity: 0.7; }
+    .r-ui-chip__close:hover { opacity: 1; }
+    .r-ui-date-picker, .r-ui-date-range-picker { position: relative; width: 100%; }
+    .r-ui-date-trigger {
+      width: 100%; height: var(--r-ui-control-h-md, 34px); min-height: var(--r-ui-control-h-md, 34px);
+      padding: 0 10px; background: var(--r-ui-color-surface-elevated);
+      border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs);
+      color: var(--r-ui-color-text-primary); font-size: 12px; font-family: ui-monospace, monospace;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer;
+    }
+    .r-ui-date-trigger:hover { border-color: var(--r-ui-color-border-strong); background: var(--r-ui-color-surface-overlay); }
+    .r-ui-date-popover {
+      position: absolute; top: calc(100% + 4px); left: 0; z-index: 70; min-width: 280px;
+      background: var(--r-ui-color-surface); border: 1px solid var(--r-ui-color-border-strong);
+      border-radius: var(--r-ui-radius-sm); box-shadow: var(--r-ui-shadow-lg); padding: 12px;
+      display: none; flex-direction: column; gap: 10px;
+    }
+    .r-ui-date-range-picker .r-ui-date-popover { min-width: 310px; }
+    .r-ui-date-picker.is-open .r-ui-date-popover,
+    .r-ui-date-range-picker.is-open .r-ui-date-popover { display: flex; }
+    .r-ui-date-presets { display: flex; flex-wrap: wrap; gap: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--r-ui-color-border-subtle); }
+    .r-ui-date-preset-btn {
+      height: 24px; padding: 0 8px; border-radius: var(--r-ui-radius-xs);
+      border: 1px solid var(--r-ui-color-border-standard); background: var(--r-ui-color-surface-elevated);
+      color: var(--r-ui-color-text-secondary); font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .r-ui-date-preset-btn.is-active {
+      border-color: var(--r-ui-color-accent-primary); color: var(--r-ui-color-accent-primary);
+      background: rgba(56, 189, 248, 0.12);
+    }
+    .r-ui-calendar-header { display: flex; align-items: center; justify-content: space-between; }
+    .r-ui-calendar-title { font-size: 12px; font-weight: 700; }
+    .r-ui-calendar-nav-btn {
+      width: 24px; height: 24px; border-radius: var(--r-ui-radius-xs);
+      border: 1px solid var(--r-ui-color-border-standard); background: var(--r-ui-color-surface-elevated);
+      color: var(--r-ui-color-text-primary); cursor: pointer;
+    }
+    .r-ui-calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+    .r-ui-calendar-weekday { text-align: center; font-size: 10px; font-weight: 700; color: var(--r-ui-color-text-tertiary); padding: 3px 0; }
+    .r-ui-calendar-day {
+      height: 28px; border-radius: var(--r-ui-radius-xs); border: 1px solid transparent; background: transparent;
+      color: var(--r-ui-color-text-primary); font-family: ui-monospace, monospace; font-size: 12px; cursor: pointer;
+    }
+    .r-ui-calendar-day:hover { background: var(--r-ui-color-surface-elevated); }
+    .r-ui-calendar-day.is-outside { color: var(--r-ui-color-text-muted); }
+    .r-ui-calendar-day.is-in-range { background: rgba(56, 189, 248, 0.16); border-radius: 0; }
+    .r-ui-calendar-day.is-selected,
+    .r-ui-calendar-day.is-range-start,
+    .r-ui-calendar-day.is-range-end {
+      background: var(--r-ui-color-accent-primary); color: var(--r-ui-color-text-inverse); font-weight: 700;
+    }
+    .r-ui-date-footer { display: flex; justify-content: space-between; padding-top: 8px; border-top: 1px solid var(--r-ui-color-border-subtle); }
+    .r-ui-radio-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+    .r-ui-radio-card {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 10px 12px;
+      border-radius: var(--r-ui-radius-xs); border: 1px solid var(--r-ui-color-border-standard);
+      background: var(--r-ui-color-surface-elevated); cursor: pointer;
+    }
+    .r-ui-radio-card.is-selected {
+      border-color: var(--r-ui-color-accent-primary);
+      background: rgba(56, 189, 248, 0.08);
+    }
+    .r-ui-checkbox { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12px; user-select: none; }
+    .r-ui-checkbox__box {
+      width: 16px; height: 16px; border-radius: 3px; border: 1px solid var(--r-ui-color-border-strong);
+      background: var(--r-ui-color-surface-elevated); display: inline-flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 800; color: transparent;
+    }
+    .r-ui-checkbox.is-checked .r-ui-checkbox__box {
+      background: var(--r-ui-color-accent-primary); border-color: var(--r-ui-color-accent-primary); color: var(--r-ui-color-text-inverse);
+    }
+    /* Input + Select Combo, TagInput, SwitchField, ColorSwatch, OtpInput */
+    .r-ui-input-select-combo {
+      display: flex; align-items: stretch; width: 100%;
+      height: var(--r-ui-control-h-md, 34px); min-height: var(--r-ui-control-h-md, 34px);
+      background: var(--r-ui-color-surface-elevated); border: 1px solid var(--r-ui-color-border-standard);
+      border-radius: var(--r-ui-radius-xs);
+    }
+    .r-ui-input-select-combo:focus-within {
+      border-color: var(--r-ui-color-accent-primary);
+      box-shadow: 0 0 0 1px var(--r-ui-color-accent-primary);
+    }
+    .r-ui-input-select-combo .r-ui-input { flex: 1 1 auto; min-width: 0; border: none; box-shadow: none; background: transparent; height: 32px; min-height: 32px; }
+    .r-ui-input-select-combo .r-ui-custom-select { width: auto; flex-shrink: 0; }
+    .r-ui-input-select-combo .r-ui-custom-select__trigger {
+      height: 32px; min-height: 32px; border: none; border-radius: 0; padding: 0 10px; font-size: 12px;
+      background: var(--r-ui-color-surface-overlay); border-left: 1px solid var(--r-ui-color-border-standard);
+    }
+    .r-ui-input-select-combo--left .r-ui-custom-select__trigger {
+      border-left: none; border-right: 1px solid var(--r-ui-color-border-standard);
+    }
+    .r-ui-switch-field {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px;
+      border-radius: var(--r-ui-radius-xs); border: 1px solid var(--r-ui-color-border-standard);
+      background: var(--r-ui-color-surface-elevated);
+    }
+    .r-ui-tag-input {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+      min-height: var(--r-ui-control-h-md, 34px); padding: 4px 8px;
+      background: var(--r-ui-color-surface-elevated); border: 1px solid var(--r-ui-color-border-standard);
+      border-radius: var(--r-ui-radius-xs);
+    }
+    .r-ui-tag-input__field {
+      flex: 1 1 100px; min-width: 80px; height: 24px; border: none; background: transparent;
+      color: var(--r-ui-color-text-primary); font-size: 12px; outline: none;
+    }
+    .r-ui-color-swatch-picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .r-ui-color-swatch-btn {
+      width: 24px; height: 24px; border-radius: var(--r-ui-radius-xs);
+      border: 1px solid var(--r-ui-color-border-strong); cursor: pointer; padding: 0;
+    }
+    .r-ui-color-swatch-btn.is-selected {
+      box-shadow: 0 0 0 2px var(--r-ui-color-canvas), 0 0 0 4px var(--r-ui-color-accent-primary);
+    }
+    .r-ui-otp-group { display: inline-flex; align-items: center; gap: 6px; }
+    .r-ui-otp-cell {
+      width: 34px; height: 38px; text-align: center; font-family: ui-monospace, monospace; font-size: 14px; font-weight: 700;
+      background: var(--r-ui-color-surface-elevated); border: 1px solid var(--r-ui-color-border-standard);
+      border-radius: var(--r-ui-radius-xs); color: var(--r-ui-color-text-primary); outline: none;
+    }
+    .r-ui-otp-cell:focus { border-color: var(--r-ui-color-accent-primary); box-shadow: 0 0 0 1px var(--r-ui-color-accent-primary); }
+    .r-ui-dual-range { position: relative; width: 100%; height: 24px; display: flex; align-items: center; }
+    .r-ui-dual-range__track { position: relative; width: 100%; height: 6px; border-radius: 9999px; background: var(--r-ui-color-surface-overlay); border: 1px solid var(--r-ui-color-border-subtle); }
+    .r-ui-dual-range__fill { position: absolute; top: -1px; bottom: -1px; border-radius: 9999px; background: var(--r-ui-color-accent-primary); }
+    .r-ui-dual-range__input { position: absolute; inset: 0; width: 100%; margin: 0; background: transparent; pointer-events: none; -webkit-appearance: none; appearance: none; }
+    .r-ui-dual-range__input::-webkit-slider-thumb { pointer-events: auto; -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--r-ui-color-accent-primary); border: 2px solid var(--r-ui-color-canvas); cursor: pointer; }
+    .r-ui-month-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .r-ui-month-cell { height: 30px; border-radius: var(--r-ui-radius-xs); border: 1px solid var(--r-ui-color-border-standard); background: var(--r-ui-color-surface-elevated); color: var(--r-ui-color-text-secondary); font-size: 12px; font-weight: 600; cursor: pointer; }
+    .r-ui-month-cell.is-selected { background: var(--r-ui-color-accent-primary); border-color: var(--r-ui-color-accent-primary); color: var(--r-ui-color-text-inverse); }
+    .r-ui-checkbox-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+    .r-ui-checkbox-card { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 10px 12px; border-radius: var(--r-ui-radius-xs); border: 1px solid var(--r-ui-color-border-standard); background: var(--r-ui-color-surface-elevated); cursor: pointer; }
+    .r-ui-checkbox-card.is-selected { border-color: var(--r-ui-color-accent-primary); background: rgba(56, 189, 248, 0.08); }
+    .r-ui-toggle-group { display: inline-flex; align-items: center; border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs); background: var(--r-ui-color-surface-elevated); padding: 2px; gap: 2px; width: fit-content; }
+    .r-ui-toggle-group__item { height: 28px; padding: 0 10px; border: none; border-radius: 2px; background: transparent; color: var(--r-ui-color-text-secondary); font-size: 12px; font-weight: 600; cursor: pointer; }
+    .r-ui-toggle-group__item.is-selected { background: var(--r-ui-color-accent-primary); color: var(--r-ui-color-text-inverse); }
+    .r-ui-tooltip-wrap { position: relative; display: inline-flex; }
+    .r-ui-tooltip { position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); padding: 4px 8px; border-radius: var(--r-ui-radius-xs); background: var(--r-ui-color-surface-overlay); border: 1px solid var(--r-ui-color-border-strong); color: var(--r-ui-color-text-primary); font-size: 11px; white-space: nowrap; opacity: 0; pointer-events: none; z-index: 60; }
+    .r-ui-tooltip-wrap:hover .r-ui-tooltip,
+    .r-ui-tooltip-wrap:focus-within .r-ui-tooltip { opacity: 1; }
+    .r-ui-tree { display: flex; flex-direction: column; gap: 2px; }
+    .r-ui-tree-node { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 4px 8px; border-radius: var(--r-ui-radius-xs); border: 1px solid transparent; font-size: 12px; color: var(--r-ui-color-text-secondary); cursor: pointer; background: transparent; width: 100%; text-align: left; }
+    .r-ui-tree-node.is-selected { border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.08); color: var(--r-ui-color-text-primary); font-weight: 600; }
+    .r-ui-tree-children { padding-left: 16px; margin-left: 8px; border-left: 1px solid var(--r-ui-color-border-subtle); display: flex; flex-direction: column; gap: 2px; }
+    .r-ui-spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--r-ui-color-border-strong); border-top-color: var(--r-ui-color-accent-primary); border-radius: 50%; animation: r-ui-spin 0.7s linear infinite; }
+    @keyframes r-ui-spin { to { transform: rotate(360deg); } }
+    /* v4.7.7: Visualization (Pillar 4), Extended Suite & Command Surface */
+    .r-ui-chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 12px; }
+    .r-ui-chart { border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-md); background: var(--r-ui-color-surface-elevated); padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+    .r-ui-chart__title { font-size: 13px; font-weight: 600; color: var(--r-ui-color-text-primary); display: flex; justify-content: space-between; align-items: baseline; }
+    .r-ui-chart__value { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .r-ui-chart__caption { font-size: 11px; color: var(--r-ui-color-text-muted); }
+    .r-ui-chart__legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--r-ui-color-text-secondary); }
+    .r-ui-chart__legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .r-ui-chart__swatch { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+    .r-ui-bar-chart { display: flex; align-items: flex-end; gap: 8px; height: 104px; padding-top: 8px; }
+    .r-ui-bar-chart__col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; justify-content: flex-end; }
+    .r-ui-bar-chart__bar { width: 100%; max-width: 28px; border-radius: 3px 3px 0 0; background: var(--r-ui-color-accent-primary); }
+    .r-ui-bar-chart__bar.is-muted { background: var(--r-ui-color-border-strong); }
+    .r-ui-bar-chart__label { font-size: 10px; color: var(--r-ui-color-text-muted); font-variant-numeric: tabular-nums; }
+    .r-ui-stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .r-ui-stat-card { border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-md); background: var(--r-ui-color-surface-elevated); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
+    .r-ui-stat-card__label { font-size: 11px; color: var(--r-ui-color-text-secondary); font-weight: 600; }
+    .r-ui-stat-card__value { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }
+    .r-ui-stat-card__delta { font-size: 11px; font-weight: 600; }
+    .r-ui-stat-card__delta.is-good { color: var(--r-ui-color-success); }
+    .r-ui-stat-card__delta.is-bad { color: var(--r-ui-color-error); }
+    .r-ui-sparkline { display: block; margin-top: 6px; }
+    .r-ui-avatar-group { display: inline-flex; align-items: center; }
+    .r-ui-avatar { position: relative; width: 32px; height: 32px; border-radius: var(--r-ui-radius-full); border: 1px solid var(--r-ui-color-border-standard); background: var(--r-ui-color-surface-overlay); color: var(--r-ui-color-text-primary); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; margin-left: -8px; }
+    .r-ui-avatar:first-child { margin-left: 0; }
+    .r-ui-avatar__status { position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: var(--r-ui-radius-full); background: var(--r-ui-color-success); border: 2px solid var(--r-ui-color-surface-elevated); }
+    .r-ui-avatar__status.is-away { background: var(--r-ui-color-warning); }
+    .r-ui-tabs-nav { display: inline-flex; gap: 2px; border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs); background: var(--r-ui-color-surface-elevated); padding: 2px; }
+    .r-ui-tab-btn { height: 28px; padding: 0 12px; border: none; border-radius: 2px; background: transparent; color: var(--r-ui-color-text-secondary); font-size: 12px; font-weight: 600; cursor: pointer; }
+    .r-ui-tab-btn.is-selected { background: var(--r-ui-color-accent-primary); color: var(--r-ui-color-text-inverse); }
+    .r-ui-accordion-item { border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs); background: var(--r-ui-color-surface-elevated); }
+    .r-ui-accordion-header { width: 100%; display: flex; justify-content: space-between; align-items: center; min-height: 36px; padding: 0 12px; background: transparent; border: none; color: var(--r-ui-color-text-primary); font-size: 13px; font-weight: 600; cursor: pointer; text-align: left; }
+    .r-ui-accordion-content { padding: 0 12px 12px; font-size: 12px; color: var(--r-ui-color-text-secondary); }
+    .r-ui-timeline { display: flex; flex-direction: column; gap: 12px; }
+    .r-ui-timeline__item { display: flex; gap: 10px; align-items: flex-start; font-size: 12px; }
+    .r-ui-timeline__dot { flex: none; width: 9px; height: 9px; margin-top: 4px; border-radius: var(--r-ui-radius-full); background: var(--r-ui-color-accent-primary); }
+    .r-ui-timeline__time { color: var(--r-ui-color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .r-ui-stepper { display: flex; align-items: center; gap: 0; flex-wrap: wrap; }
+    .r-ui-stepper__step { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--r-ui-color-text-secondary); }
+    .r-ui-stepper__node { width: 22px; height: 22px; border-radius: var(--r-ui-radius-full); border: 1px solid var(--r-ui-color-border-strong); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; background: var(--r-ui-color-surface-elevated); }
+    .r-ui-stepper__step.is-done { color: var(--r-ui-color-text-primary); }
+    .r-ui-stepper__step.is-done .r-ui-stepper__node { background: var(--r-ui-color-accent-primary); border-color: var(--r-ui-color-accent-primary); color: var(--r-ui-color-text-inverse); }
+    .r-ui-stepper__step.is-current { color: var(--r-ui-color-text-primary); }
+    .r-ui-stepper__step.is-current .r-ui-stepper__node { border-color: var(--r-ui-color-accent-primary); color: var(--r-ui-color-accent-primary); }
+    .r-ui-stepper__line { width: 28px; height: 1px; background: var(--r-ui-color-border-strong); margin: 0 8px; }
+    .r-ui-json-viewer { border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs); background: var(--r-ui-color-surface-elevated); padding: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.55; color: var(--r-ui-color-text-secondary); overflow-x: auto; margin: 0; }
+    .r-ui-command { border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-md); background: var(--r-ui-color-surface-elevated); overflow: hidden; max-width: 560px; }
+    .r-ui-command-input-wrapper { display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--r-ui-color-border-subtle); }
+    .r-ui-command-input { flex: 1; height: 40px; border: none; background: transparent; color: var(--r-ui-color-text-primary); font-size: 13px; outline: none; }
+    .r-ui-command-list { display: flex; flex-direction: column; padding: 6px; gap: 2px; max-height: 240px; overflow-y: auto; }
+    .r-ui-command-group-heading { padding: 6px 8px 2px; font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--r-ui-color-text-muted); }
+    .r-ui-command-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 34px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--r-ui-radius-xs); background: transparent; color: var(--r-ui-color-text-primary); font-size: 13px; cursor: pointer; text-align: left; }
+    .r-ui-command-item.is-active { background: rgba(56, 189, 248, 0.10); border-color: rgba(56, 189, 248, 0.35); }
+    .r-ui-command-item kbd { font-size: 10px; color: var(--r-ui-color-text-muted); border: 1px solid var(--r-ui-color-border-standard); border-radius: 4px; padding: 1px 5px; font-family: ui-monospace, monospace; }
+    .r-ui-command-empty { padding: 16px 8px; font-size: 12px; color: var(--r-ui-color-text-muted); text-align: center; }
+    .r-ui-drawer-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); opacity: 0; pointer-events: none; transition: opacity var(--r-ui-duration-normal) ease; z-index: 80; }
+    .r-ui-drawer-overlay.is-open { opacity: 1; pointer-events: auto; }
+    .r-ui-drawer { position: fixed; top: 0; right: 0; height: 100dvh; width: min(320px, 88vw); background: var(--r-ui-color-surface-elevated); border-left: 1px solid var(--r-ui-color-border-standard); transform: translateX(100%); transition: transform var(--r-ui-duration-normal) ease; z-index: 81; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .r-ui-drawer.is-open { transform: translateX(0); }
+    /* v4.7.7: DataTable (Pillar 3), TreeView demo & remaining form-suite demos */
+    .r-ui-table-container { border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-md); overflow: auto; background: var(--r-ui-color-surface-elevated); }
+    .r-ui-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .r-ui-table th { text-align: left; padding: 8px 10px; color: var(--r-ui-color-text-secondary); font-weight: 600; border-bottom: 1px solid var(--r-ui-color-border-standard); white-space: nowrap; background: var(--r-ui-color-surface-elevated); }
+    .r-ui-table th[data-sort] { cursor: pointer; }
+    .r-ui-table td { padding: 8px 10px; border-bottom: 1px solid var(--r-ui-color-border-subtle); color: var(--r-ui-color-text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .r-ui-table td:first-child, .r-ui-table th:first-child { width: 36px; text-align: center; }
+    .r-ui-table tbody tr:hover { background: rgba(56, 189, 248, 0.04); }
+    .r-ui-table tbody tr.is-selected { background: rgba(56, 189, 248, 0.08); }
+    .r-ui-check { width: 16px; height: 16px; border: 1px solid var(--r-ui-color-border-strong); border-radius: 4px; background: var(--r-ui-color-surface); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; vertical-align: middle; color: var(--r-ui-color-text-inverse); font-size: 10px; line-height: 1; }
+    .r-ui-check.is-checked { background: var(--r-ui-color-accent-primary); border-color: var(--r-ui-color-accent-primary); }
+    .r-ui-progress { height: 6px; border-radius: var(--r-ui-radius-full); background: var(--r-ui-color-border-subtle); overflow: hidden; min-width: 72px; }
+    .r-ui-progress__bar { height: 100%; background: var(--r-ui-color-accent-primary); border-radius: var(--r-ui-radius-full); }
+    .r-ui-progress__bar.is-warning { background: var(--r-ui-color-warning); }
+    .r-ui-progress__bar.is-error { background: var(--r-ui-color-error); }
+    .r-ui-bulk-bar { display: none; align-items: center; gap: 10px; margin-top: 10px; padding: 8px 12px; border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--r-ui-radius-xs); background: rgba(56, 189, 248, 0.08); font-size: 12px; font-weight: 600; }
+    .r-ui-bulk-bar.is-visible { display: flex; }
+    .r-ui-pagination { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--r-ui-color-text-secondary); }
+    .r-ui-page-btn { height: 28px; min-width: 28px; padding: 0 8px; border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs); background: var(--r-ui-color-surface-elevated); color: var(--r-ui-color-text-primary); font-size: 12px; font-weight: 600; cursor: pointer; }
+    .r-ui-page-btn.is-current { background: var(--r-ui-color-accent-primary); border-color: var(--r-ui-color-accent-primary); color: var(--r-ui-color-text-inverse); }
+    .r-ui-page-btn:disabled { opacity: 0.45; cursor: default; }
+    .r-ui-filter-chip { height: 26px; padding: 0 10px; border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-full); background: var(--r-ui-color-surface-elevated); color: var(--r-ui-color-text-secondary); font-size: 11px; font-weight: 600; cursor: pointer; }
+    .r-ui-filter-chip.is-selected { background: rgba(56, 189, 248, 0.10); border-color: rgba(56, 189, 248, 0.35); color: var(--r-ui-color-text-primary); }
+    .r-ui-empty-state { padding: 28px 16px; text-align: center; color: var(--r-ui-color-text-secondary); font-size: 12.5px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .r-ui-breadcrumb { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; }
+    .r-ui-breadcrumb a, .r-ui-breadcrumb button { color: var(--r-ui-color-text-secondary); background: none; border: none; cursor: pointer; font-size: inherit; padding: 0; }
+    .r-ui-breadcrumb .is-current { color: var(--r-ui-color-text-primary); font-weight: 600; }
+    .r-ui-breadcrumb__sep { color: var(--r-ui-color-text-muted); }
+    .r-ui-segmented { display: inline-flex; gap: 2px; border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs); background: var(--r-ui-color-surface-elevated); padding: 2px; }
+    .r-ui-segmented__item { height: 26px; padding: 0 10px; border: none; border-radius: 2px; background: transparent; color: var(--r-ui-color-text-secondary); font-size: 11.5px; font-weight: 600; cursor: pointer; }
+    .r-ui-segmented__item.is-selected { background: var(--r-ui-color-accent-primary); color: var(--r-ui-color-text-inverse); }
+    .r-ui-dropzone { border: 1px dashed var(--r-ui-color-border-strong); border-radius: var(--r-ui-radius-md); padding: 18px 12px; text-align: center; font-size: 12.5px; color: var(--r-ui-color-text-secondary); cursor: pointer; background: var(--r-ui-color-surface-elevated); }
+    .r-ui-dropzone:hover, .r-ui-dropzone.is-over { border-color: var(--r-ui-color-accent-primary); color: var(--r-ui-color-text-primary); }
+    .r-ui-kv-row { display: flex; gap: 8px; align-items: center; }
+    .r-ui-choice-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--r-ui-color-text-primary); cursor: pointer; padding: 3px 0; }
+    .r-ui-popover-panel { display: none; border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs); background: var(--r-ui-color-surface-overlay); padding: 8px; margin-top: 6px; flex-direction: column; gap: 4px; }
+    .r-ui-popover-panel.is-open { display: flex; }
+    .r-ui-popover-option { min-height: 30px; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--r-ui-color-text-primary); font-size: 12.5px; text-align: left; cursor: pointer; }
+    .r-ui-popover-option:hover { background: rgba(56, 189, 248, 0.08); }
+    .r-ui-popover-option.is-active { background: rgba(56, 189, 248, 0.10); border-color: rgba(56, 189, 248, 0.35); }
+    /* v4.7.7 a11y: keyboard-operable sortable headers */
+    .r-ui-table-sort { display: inline-flex; align-items: center; gap: 4px; background: none; border: none; padding: 0; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+    .r-ui-table-sort__arrow { font-size: 10px; color: var(--r-ui-color-accent-primary); min-width: 10px; }
+    .r-ui-table-sort:focus-visible, .r-ui-tree-node:focus-visible, .r-ui-filter-chip:focus-visible, .r-ui-popover-option:focus-visible { outline: 2px solid var(--r-ui-color-accent-primary); outline-offset: 2px; }
+    /* v4.7.7: FormSection, FormErrorSummary, SearchableSelect & framework-adapter snippets */
+    .r-ui-form-section { border-top: 1px solid var(--r-ui-color-border-subtle); padding-top: 12px; margin-top: 4px; }
+    .r-ui-form-section__title { font-size: 13px; font-weight: 700; color: var(--r-ui-color-text-primary); margin-bottom: 10px; }
+    .r-ui-form-section__hint { font-size: 11.5px; color: var(--r-ui-color-text-muted); margin-top: 4px; }
+    .r-ui-error-summary { border: 1px solid rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.08); border-radius: var(--r-ui-radius-xs); padding: 10px 12px; font-size: 12.5px; color: var(--r-ui-color-text-primary); margin-top: 12px; }
+    .r-ui-error-summary ul { margin: 6px 0 0; padding-left: 18px; color: var(--r-ui-color-text-secondary); }
+    .r-ui-error-summary a { color: var(--r-ui-color-error); }
+    .r-ui-form-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .r-ui-adapter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px; }
+    .r-ui-adapter__title { font-size: 12.5px; font-weight: 700; color: var(--r-ui-color-text-primary); margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   </style>
 </head>
 <body>
@@ -898,29 +1286,46 @@
     <header class="r-ui-navbar">
       <div class="r-ui-brand">
         <span>r-ui</span>
-        <span class="r-ui-badge">v3.5.0 Live</span>
+        <span class="r-ui-badge">v4.7.7 Live</span>
       </div>
 
       <div style="display: flex; align-items: center; gap: var(--r-ui-space-3); flex-wrap: wrap;">
-        <!-- Canvas Theme Selector -->
-        <select id="canvasSelector" aria-label="Select Canvas Theme" style="padding: 6px 12px; border-radius: var(--r-ui-radius-sm); background: var(--r-ui-color-surface-elevated); color: var(--r-ui-color-text-primary); border: 1px solid var(--r-ui-color-border-standard); font-size: 13px; cursor: pointer; outline: none;">
-          <option value="dark-nebula">Dark Nebula</option>
-          <option value="clean-light">Clean Light</option>
-          <option value="slate-obsidian">Slate Obsidian</option>
-          <option value="warm-sepia">Warm Sepia</option>
-          <option value="high-contrast">High Contrast</option>
-        </select>
+        <!-- Canvas Theme Selector (100% Law 9 Custom Select, Zero Native <select>) -->
+        <div class="r-ui-custom-select" id="canvasCustomSelect" style="width: 170px;">
+          <button type="button" class="r-ui-custom-select__trigger" id="canvasSelectTrigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Select Canvas Theme: Dark Nebula" style="min-height: 34px; height: 34px; padding: 0 10px; font-size: 12px;">
+            <span id="canvasSelectLabel">Dark Nebula</span>
+            <span style="display:inline-flex; color: var(--r-ui-color-text-muted);"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+          </button>
+          <div class="r-ui-custom-select__popover" id="canvasSelectPopover" role="listbox">
+            <div class="r-ui-custom-select__option is-selected" role="option" data-value="dark-nebula">Dark Nebula</div>
+            <div class="r-ui-custom-select__option" role="option" data-value="slate-obsidian">Slate Obsidian</div>
+            <div class="r-ui-custom-select__option" role="option" data-value="midnight-navy">Midnight Navy</div>
+            <div class="r-ui-custom-select__option" role="option" data-value="forest-moss">Forest Moss</div>
+            <div class="r-ui-custom-select__option" role="option" data-value="carbon-mono">Carbon Mono</div>
+            <div class="r-ui-custom-select__option" role="option" data-value="high-contrast">High Contrast</div>
+            <div class="r-ui-custom-select__option" role="option" data-value="clean-light">Clean Light</div>
+            <div class="r-ui-custom-select__option" role="option" data-value="glass-frosted">Glass Frosted</div>
+            <div class="r-ui-custom-select__option" role="option" data-value="porcelain">Porcelain</div>
+            <div class="r-ui-custom-select__option" role="option" data-value="warm-sepia">Warm Sepia</div>
+            <div class="r-ui-custom-select__option" role="option" data-value="sand-dune">Sand Dune</div>
+            <div class="r-ui-custom-select__option" role="option" data-value="high-contrast-light">High Contrast Light</div>
+          </div>
+        </div>
 
-        <!-- 8 Color Accent Swatches -->
-        <div id="swatchGroup" style="display: flex; align-items: center; gap: 6px;" role="radiogroup" aria-label="Select Accent Color">
+        <!-- 12 Color Accent Swatches -->
+        <div id="swatchGroup" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 360px;" role="radiogroup" aria-label="Select Accent Color">
           <button type="button" data-accent="cyan" style="width: 20px; height: 20px; border-radius: 50%; background: #38bdf8; border: 2px solid white; cursor: pointer;" aria-label="Cyan"></button>
           <button type="button" data-accent="emerald" style="width: 20px; height: 20px; border-radius: 50%; background: #10b981; border: 1px solid transparent; cursor: pointer;" aria-label="Emerald"></button>
-          <button type="button" data-accent="violet" style="width: 20px; height: 20px; border-radius: 50%; background: #a855f7; border: 1px solid transparent; cursor: pointer;" aria-label="Violet"></button>
-          <button type="button" data-accent="crimson" style="width: 20px; height: 20px; border-radius: 50%; background: #f43f5e; border: 1px solid transparent; cursor: pointer;" aria-label="Crimson"></button>
+          <button type="button" data-accent="violet" style="width: 20px; height: 20px; border-radius: 50%; background: #c084fc; border: 1px solid transparent; cursor: pointer;" aria-label="Violet"></button>
+          <button type="button" data-accent="crimson" style="width: 20px; height: 20px; border-radius: 50%; background: #fb7185; border: 1px solid transparent; cursor: pointer;" aria-label="Crimson"></button>
           <button type="button" data-accent="amber" style="width: 20px; height: 20px; border-radius: 50%; background: #f59e0b; border: 1px solid transparent; cursor: pointer;" aria-label="Amber"></button>
           <button type="button" data-accent="monochrome" style="width: 20px; height: 20px; border-radius: 50%; background: #94a3b8; border: 1px solid transparent; cursor: pointer;" aria-label="Monochrome"></button>
           <button type="button" data-accent="frost" style="width: 20px; height: 20px; border-radius: 50%; background: #2dd4bf; border: 1px solid transparent; cursor: pointer;" aria-label="Frost"></button>
-          <button type="button" data-accent="coral" style="width: 20px; height: 20px; border-radius: 50%; background: #fb7185; border: 1px solid transparent; cursor: pointer;" aria-label="Coral"></button>
+          <button type="button" data-accent="coral" style="width: 20px; height: 20px; border-radius: 50%; background: #fda4af; border: 1px solid transparent; cursor: pointer;" aria-label="Coral"></button>
+          <button type="button" data-accent="indigo" style="width: 20px; height: 20px; border-radius: 50%; background: #818cf8; border: 1px solid transparent; cursor: pointer;" aria-label="Indigo"></button>
+          <button type="button" data-accent="plum" style="width: 20px; height: 20px; border-radius: 50%; background: #e879f9; border: 1px solid transparent; cursor: pointer;" aria-label="Plum"></button>
+          <button type="button" data-accent="copper" style="width: 20px; height: 20px; border-radius: 50%; background: #d18753; border: 1px solid transparent; cursor: pointer;" aria-label="Copper"></button>
+          <button type="button" data-accent="olive" style="width: 20px; height: 20px; border-radius: 50%; background: #a7bf42; border: 1px solid transparent; cursor: pointer;" aria-label="Olive"></button>
         </div>
       </div>
     </header>
@@ -945,12 +1350,12 @@
 
     <!-- Bento Grid Modules -->
     <main class="r-ui-bento" id="bentoContainer">
-      <!-- Card 0: Viewport-Fit Single-Screen Cockpit Studio (v3.4.0) -->
+      <!-- Card 0: Viewport-Fit Single-Screen Cockpit Studio (v4.7.7) -->
       <article class="r-ui-card r-ui-bento-full" style="padding: var(--r-ui-space-5);">
         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 8px;">
           <div>
             <div style="display: flex; align-items: center; gap: 8px;">
-              <span class="r-ui-badge" style="background: rgba(56, 189, 248, 0.12);">v3.4.0 Innovation</span>
+              <span class="r-ui-badge" style="background: rgba(56, 189, 248, 0.12);">v4.7.7 Innovation</span>
               <h2 style="font-size: var(--r-ui-font-h3); font-weight: 700;">Single-Screen Cockpit Studio</h2>
             </div>
             <p style="color: var(--r-ui-color-text-secondary); font-size: 13px; margin-top: 4px;">
@@ -958,7 +1363,7 @@
             </p>
           </div>
           <!-- Device Mode Selector -->
-          <div style="display: flex; align-items: center; gap: 6px;" role="group" aria-label="Viewport Simulator">
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;" role="group" aria-label="Viewport Simulator">
             <button class="r-ui-btn r-ui-btn-secondary" id="modeDesktopBtn" style="padding: 4px 10px; min-height: 28px; font-size: 11px;">Desktop 3-Pane</button>
             <button class="r-ui-btn r-ui-btn-secondary" id="modeLaptopBtn" style="padding: 4px 10px; min-height: 28px; font-size: 11px;">Laptop Mini-Rail</button>
             <button class="r-ui-btn r-ui-btn-secondary" id="modeMobileBtn" style="padding: 4px 10px; min-height: 28px; font-size: 11px;">Mobile Preview</button>
@@ -1030,19 +1435,19 @@
               <div class="r-ui-cockpit-scroll-pane">
                 <!-- 1. Horizontal Fade-Masked Icon Scroll Rail -->
                 <div class="r-ui-fade-rail">
-                  <button type="button" class="r-ui-rail-btn r-ui-rail-btn--prev" id="railPrevBtn" aria-label="Scroll left">‹</button>
+                  <button type="button" class="r-ui-rail-btn r-ui-rail-btn--prev" id="railPrevBtn" aria-label="Scroll left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
                   <div class="r-ui-fade-rail-track" id="railTrack">
-                    <span class="r-ui-rail-pill is-active">⚡ All Systems</span>
+                    <span class="r-ui-rail-pill is-active"><span style="display:inline-flex;vertical-align:-2px;margin-right:4px;"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z"/></svg></span> All Systems</span>
                     <span class="r-ui-rail-pill">📊 Telemetry</span>
                     <span class="r-ui-rail-pill">🔒 Security</span>
                     <span class="r-ui-rail-pill">🚀 Deploys</span>
                     <span class="r-ui-rail-pill">👥 Workspaces</span>
                     <span class="r-ui-rail-pill">📈 Analytics</span>
                     <span class="r-ui-rail-pill">🔑 Secrets & Keys</span>
-                    <span class="r-ui-rail-pill">⚙️ Architecture</span>
+                    <span class="r-ui-rail-pill"><span style="display:inline-flex;vertical-align:-2px;margin-right:4px;"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h8M16 8h4M4 16h4M12 16h8"/><circle cx="14" cy="8" r="2"/><circle cx="10" cy="16" r="2"/></svg></span> Architecture</span>
                     <span class="r-ui-rail-pill">📡 Edge Nodes</span>
                   </div>
-                  <button type="button" class="r-ui-rail-btn r-ui-rail-btn--next" id="railNextBtn" aria-label="Scroll right">›</button>
+                  <button type="button" class="r-ui-rail-btn r-ui-rail-btn--next" id="railNextBtn" aria-label="Scroll right"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
                 </div>
 
                 <!-- 2. Architectural Telemetry Ribbon (Besar-Kecil Text) -->
@@ -1147,10 +1552,10 @@
 
           <!-- Mobile Bottom Dock (Active when in mobile view) -->
           <footer class="r-ui-demo-bottom-dock">
-            <span style="font-size: 10px; font-weight: 700; color: var(--r-ui-color-accent-primary);">⚡ Cockpit</span>
+            <span style="font-size: 10px; font-weight: 700; color: var(--r-ui-color-accent-primary);"><span style="display:inline-flex;vertical-align:-2px;margin-right:4px;"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z"/></svg></span> Cockpit</span>
             <span style="font-size: 10px; font-weight: 600; color: var(--r-ui-color-text-muted);">📊 Metrics</span>
             <span style="font-size: 10px; font-weight: 600; color: var(--r-ui-color-text-muted);">🔒 Sec</span>
-            <span style="font-size: 10px; font-weight: 600; color: var(--r-ui-color-text-muted);">⚙️ Config</span>
+            <span style="font-size: 10px; font-weight: 600; color: var(--r-ui-color-text-muted);"><span style="display:inline-flex;vertical-align:-2px;margin-right:4px;"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h8M16 8h4M4 16h4M12 16h8"/><circle cx="14" cy="8" r="2"/><circle cx="10" cy="16" r="2"/></svg></span> Config</span>
           </footer>
         </div>
       </article>
@@ -1193,7 +1598,7 @@
           <div class="r-ui-custom-select" id="demoSelect">
             <button type="button" class="r-ui-custom-select__trigger" id="demoSelectTrigger" aria-haspopup="listbox" aria-expanded="false">
               <span id="demoSelectValue">Production Region: US-East (Virginia)</span>
-              <span style="font-size: 10px; color: var(--r-ui-color-text-muted);">▼</span>
+              <span style="display:inline-flex; color: var(--r-ui-color-text-muted);"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
             </button>
             <div class="r-ui-custom-select__popover" id="demoSelectPopover" role="listbox">
               <div class="r-ui-custom-select__option is-selected" role="option" data-value="us-east">US-East (Virginia)</div>
@@ -1269,7 +1674,7 @@
           Buttons enforce calibrated height tiers (<code style="color: var(--r-ui-color-accent-primary);">24px / 30px / 34px / 40px</code>) and 100% matched heights across sibling buttons in toolbars, footers, and modal actions.
         </p>
 
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--r-ui-space-4); margin-top: var(--r-ui-space-3);">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: var(--r-ui-space-4); margin-top: var(--r-ui-space-3);">
           <!-- Panel 1: Height Tiers -->
           <div style="display: flex; flex-direction: column; gap: 8px; padding: var(--r-ui-space-3); background: var(--r-ui-color-surface-elevated); border-radius: var(--r-ui-radius-xs); border: 1px solid var(--r-ui-color-border-standard);">
             <span style="font-size: 11px; text-transform: uppercase; color: var(--r-ui-color-text-muted); font-weight: 600;">Standard Height Scale</span>
@@ -1308,7 +1713,7 @@
       <article class="r-ui-card r-ui-bento-hero">
         <h3 style="font-size: var(--r-ui-font-h3); font-weight: 700;">Smart TV Spatial Navigation (10-Foot UI)</h3>
         <p style="color: var(--r-ui-color-text-secondary);">Use directional arrow keys (Up, Down, Left, Right) to navigate across the tiles below. Features high-contrast outlines without blur glow:</p>
-        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--r-ui-space-3); margin-top: var(--r-ui-space-2);" class="r-ui-tv-grid">
+        <div style="display: grid; gap: var(--r-ui-space-3); margin-top: var(--r-ui-space-2);" class="r-ui-tv-grid">
           <div tabindex="0" class="r-ui-tv-box">Node 1</div>
           <div tabindex="0" class="r-ui-tv-box">Node 2</div>
           <div tabindex="0" class="r-ui-tv-box">Node 3</div>
@@ -1325,12 +1730,12 @@
         </div>
       </article>
 
-      <!-- Card 6: v3.5.0 Actionable Notification Architecture -->
+      <!-- Card 6: v4.7.7 Actionable Notification Architecture -->
       <article class="r-ui-card r-ui-bento-hero" style="grid-column: 1 / -1;">
         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--r-ui-space-3); margin-bottom: var(--r-ui-space-3);">
           <div>
             <div style="display: flex; align-items: center; gap: 8px;">
-              <span class="r-ui-badge" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.3);">v3.5.0 Pillar 6</span>
+              <span class="r-ui-badge" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.3);">v4.7.7 Pillar 6</span>
               <h3 style="font-size: var(--r-ui-font-h3); font-weight: 700; margin: 0;">Actionable Notifications & Above-Form Context Anchoring</h3>
             </div>
             <p style="color: var(--r-ui-color-text-secondary); font-size: 13px; margin-top: 4px;">
@@ -1339,7 +1744,7 @@
           </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: var(--r-ui-space-6); margin-top: var(--r-ui-space-4);">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: var(--r-ui-space-6); margin-top: var(--r-ui-space-4);">
           <!-- Panel A: Toast Stack Demonstration -->
           <div style="display: flex; flex-direction: column; gap: var(--r-ui-space-4); background: var(--r-ui-color-surface-elevated); padding: var(--r-ui-space-4); border-radius: var(--r-ui-radius-sm); border: 1px solid var(--r-ui-color-border-standard);">
             <div>
@@ -1351,16 +1756,16 @@
 
             <div style="display: flex; flex-wrap: wrap; gap: var(--r-ui-space-2);">
               <button type="button" class="r-ui-btn r-ui-btn-secondary" id="triggerSuccessToastBtn" style="font-size: 12px; padding: 6px 12px;">
-                <span style="color: #10b981;">●</span> Trigger Success Toast
+                <span style="color: #10b981; display: inline-flex; vertical-align: -1px;"><svg viewBox="0 0 24 24" width="8" height="8" fill="currentColor" stroke="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/></svg></span> Trigger Success Toast
               </button>
               <button type="button" class="r-ui-btn r-ui-btn-secondary" id="triggerErrorToastBtn" style="font-size: 12px; padding: 6px 12px;">
-                <span style="color: #ef4444;">●</span> Trigger Error Toast
+                <span style="color: #ef4444; display: inline-flex; vertical-align: -1px;"><svg viewBox="0 0 24 24" width="8" height="8" fill="currentColor" stroke="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/></svg></span> Trigger Error Toast
               </button>
               <button type="button" class="r-ui-btn r-ui-btn-secondary" id="triggerWarningToastBtn" style="font-size: 12px; padding: 6px 12px;">
-                <span style="color: #f59e0b;">●</span> Trigger Warning Toast
+                <span style="color: #f59e0b; display: inline-flex; vertical-align: -1px;"><svg viewBox="0 0 24 24" width="8" height="8" fill="currentColor" stroke="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/></svg></span> Trigger Warning Toast
               </button>
               <button type="button" class="r-ui-btn r-ui-btn-secondary" id="triggerInfoToastBtn" style="font-size: 12px; padding: 6px 12px;">
-                <span style="color: #0ea5e9;">●</span> Trigger Info Toast
+                <span style="color: #0ea5e9; display: inline-flex; vertical-align: -1px;"><svg viewBox="0 0 24 24" width="8" height="8" fill="currentColor" stroke="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/></svg></span> Trigger Info Toast
               </button>
             </div>
 
@@ -1423,15 +1828,15 @@
                 </div>
               </div>
 
-              <!-- Form Fields -->
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: var(--r-ui-space-3);">
-                <div style="display: flex; flex-direction: column; gap: 4px;">
-                  <label for="clusterNameInput" style="font-size: 11px; font-weight: 600; color: var(--r-ui-color-text-secondary); text-transform: uppercase;">Cluster ID</label>
-                  <input id="clusterNameInput" type="text" value="us-east-prod-04" style="background: var(--r-ui-color-surface); border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs); padding: 8px 12px; font-size: 13px; color: var(--r-ui-color-text-primary); outline: none;">
+              <!-- Form Fields (Unified FieldGroup + Input) -->
+              <div class="r-ui-form-grid">
+                <div class="r-ui-field-group">
+                  <label class="r-ui-field-label" for="clusterNameInput">Cluster ID</label>
+                  <input id="clusterNameInput" type="text" class="r-ui-input" value="us-east-prod-04">
                 </div>
-                <div style="display: flex; flex-direction: column; gap: 4px;">
-                  <label for="gatewayPortInput" style="font-size: 11px; font-weight: 600; color: var(--r-ui-color-text-secondary); text-transform: uppercase;">Gateway Port</label>
-                  <input id="gatewayPortInput" type="number" value="8443" style="background: var(--r-ui-color-surface); border: 1px solid var(--r-ui-color-border-standard); border-radius: var(--r-ui-radius-xs); padding: 8px 12px; font-size: 13px; color: var(--r-ui-color-text-primary); outline: none;">
+                <div class="r-ui-field-group">
+                  <label class="r-ui-field-label" for="gatewayPortInput">Gateway Port</label>
+                  <input id="gatewayPortInput" type="number" class="r-ui-input" value="8443">
                 </div>
               </div>
 
@@ -1440,6 +1845,806 @@
                 <button type="submit" class="r-ui-btn r-ui-btn-primary" style="font-size: 12px; padding: 6px 16px;">Deploy Gateway</button>
               </div>
             </form>
+          </div>
+        </div>
+      </article>
+
+      <!-- Card 7: v4.7.7 Unified Componentized Form Suite (Law 9: Zero Native Forms) -->
+      <article class="r-ui-card r-ui-bento-full">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="r-ui-badge">Law 9 • v4.7.7</span>
+            <h3 style="font-size: var(--r-ui-font-h3); font-weight: 700; margin: 0;">Consistent Componentized Form Suite (Zero Native Controls)</h3>
+          </div>
+          <span style="font-size: 12px; color: var(--r-ui-color-text-muted);">Unified 34px control height across Date, Date-Range, Select, Multi-Select, Stepper & Inputs</span>
+        </div>
+
+        <form class="r-ui-form" id="consistentFormDemo" onsubmit="event.preventDefault();">
+          <div class="r-ui-form-grid">
+            <!-- Custom Date Picker -->
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label">Maintenance Date (Custom DatePicker)</label>
+              <div class="r-ui-date-picker" id="showcaseDatePicker">
+                <button type="button" class="r-ui-date-trigger" id="showcaseDateTrigger" aria-expanded="false">
+                  <span id="showcaseDateValue">2026-11-25</span>
+                  <span style="display:inline-flex;"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+                </button>
+                <div class="r-ui-date-popover" id="showcaseDatePopover" role="dialog" aria-label="Choose date"></div>
+              </div>
+              <span class="r-ui-field-hint">Bans native &lt;input type="date"&gt;. Supports Today &amp; Clear.</span>
+            </div>
+
+            <!-- Custom Date-Range Picker -->
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label">Telemetry Window (DateRangePicker)</label>
+              <div class="r-ui-date-range-picker" id="showcaseRangePicker">
+                <button type="button" class="r-ui-date-trigger" id="showcaseRangeTrigger" aria-expanded="false">
+                  <span id="showcaseRangeValue">2026-11-19 – 2026-11-25</span>
+                  <span style="display:inline-flex;"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+                </button>
+                <div class="r-ui-date-popover" id="showcaseRangePopover" role="dialog" aria-label="Choose date range"></div>
+              </div>
+              <span class="r-ui-field-hint">Includes quick presets (Today, 7D, 30D) + interactive calendar range.</span>
+            </div>
+
+            <!-- Prefix/Suffix Input -->
+            <div class="r-ui-field-group" id="endpointFieldGroup">
+              <label class="r-ui-field-label" for="endpointHostInput">Endpoint Hostname</label>
+              <div class="r-ui-input-group">
+                <span class="r-ui-input-group__addon">https://</span>
+                <input id="endpointHostInput" type="text" class="r-ui-input" value="edge-eu-01.rudy.dev" placeholder="host.domain">
+                <span class="r-ui-input-group__addon">:8443</span>
+              </div>
+              <span class="r-ui-field-error">Hostname cannot be empty.</span>
+            </div>
+
+            <!-- Multi-Select Chips -->
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label">Target Zones (Multi-Select)</label>
+              <div class="r-ui-multi-select" id="showcaseMultiSelect">
+                <div class="r-ui-multi-trigger" id="showcaseMultiTrigger" tabindex="0"></div>
+                <div class="r-ui-custom-select__popover" id="showcaseMultiPopover" role="listbox"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="r-ui-form-grid">
+            <!-- Number Stepper -->
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label">Worker Replicas (NumberStepper)</label>
+              <div class="r-ui-number-stepper" id="showcaseStepper">
+                <button type="button" class="r-ui-number-stepper__btn" id="stepperDecBtn" aria-label="Decrease">−</button>
+                <input type="text" class="r-ui-number-stepper__input" id="stepperValInput" value="4" readonly aria-label="Worker Replicas">
+                <button type="button" class="r-ui-number-stepper__btn" id="stepperIncBtn" aria-label="Increase">+</button>
+              </div>
+            </div>
+
+            <!-- Radio Cards -->
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label">Rollout Strategy (RadioCardGroup)</label>
+              <div class="r-ui-radio-cards" id="showcaseRadioCards">
+                <div class="r-ui-radio-card is-selected" data-val="canary" role="radio" aria-checked="true" tabindex="0">
+                  <div>
+                    <div style="font-size: 12px; font-weight: 600;">Canary 10%</div>
+                    <div class="r-ui-field-hint">Gradual traffic shift</div>
+                  </div>
+                </div>
+                <div class="r-ui-radio-card" data-val="bluegreen" role="radio" aria-checked="false" tabindex="0">
+                  <div>
+                    <div style="font-size: 12px; font-weight: 600;">Blue-Green</div>
+                    <div class="r-ui-field-hint">Instant atomic swap</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="r-ui-form-grid">
+            <!-- Input + Custom Select Combo (Left & Right) -->
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label" for="quotaAmountInput">Rate Quota (Input + Unit Select)</label>
+              <div class="r-ui-input-select-combo r-ui-input-select-combo--right" id="quotaCombo">
+                <input id="quotaAmountInput" type="number" class="r-ui-input" value="2500">
+                <div class="r-ui-custom-select" id="quotaUnitSelect">
+                  <button type="button" class="r-ui-custom-select__trigger" id="quotaUnitTrigger" aria-expanded="false">
+                    <span id="quotaUnitLabel">req/s</span>
+                    <span style="display:inline-flex;"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+                  </button>
+                  <div class="r-ui-custom-select__popover" id="quotaUnitPopover" role="listbox">
+                    <div class="r-ui-custom-select__option is-selected" data-val="req/s">req/s</div>
+                    <div class="r-ui-custom-select__option" data-val="Mbps">Mbps</div>
+                    <div class="r-ui-custom-select__option" data-val="Gbps">Gbps</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Inline Tag Input -->
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label">Routing Tags (TagInput – Enter to add)</label>
+              <div class="r-ui-tag-input" id="showcaseTagInput">
+                <span class="r-ui-chip"><span>tls-1.3</span><span class="r-ui-chip__close" data-tag="tls-1.3"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></span></span>
+                <span class="r-ui-chip"><span>anycast</span><span class="r-ui-chip__close" data-tag="anycast"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></span></span>
+                <input type="text" class="r-ui-tag-input__field" id="showcaseTagDraft" placeholder="Add tag...">
+              </div>
+            </div>
+          </div>
+
+          <div class="r-ui-form-grid">
+            <!-- SwitchField Row -->
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label">Policy Guardrail (SwitchField)</label>
+              <div class="r-ui-switch-field">
+                <div>
+                  <div style="font-size: 12px; font-weight: 600;">Zero-Downtime Drain</div>
+                  <div class="r-ui-field-hint">Wait for active HTTP/3 streams before swap</div>
+                </div>
+                <button type="button" class="r-ui-switch is-active" id="showcaseSwitchField" role="switch" aria-checked="true" aria-label="Zero-Downtime Drain">
+                  <span class="r-ui-switch__thumb"></span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Color Swatch & OTP -->
+            <div class="r-ui-form-grid" style="gap: 10px;">
+              <div class="r-ui-field-group">
+                <label class="r-ui-field-label">Cluster Badge Color</label>
+                <div class="r-ui-color-swatch-picker" id="showcaseColorSwatches">
+                  <button type="button" class="r-ui-color-swatch-btn is-selected" data-color="#38bdf8" style="background: #38bdf8;" aria-label="Sky"></button>
+                  <button type="button" class="r-ui-color-swatch-btn" data-color="#10b981" style="background: #10b981;" aria-label="Emerald"></button>
+                  <button type="button" class="r-ui-color-swatch-btn" data-color="#f59e0b" style="background: #f59e0b;" aria-label="Amber"></button>
+                  <button type="button" class="r-ui-color-swatch-btn" data-color="#f43f5e" style="background: #f43f5e;" aria-label="Crimson"></button>
+                </div>
+              </div>
+              <div class="r-ui-field-group">
+                <label class="r-ui-field-label">Approval PIN (OtpInput)</label>
+                <div class="r-ui-otp-group" id="showcaseOtpGroup">
+                  <input type="text" maxlength="1" class="r-ui-otp-cell" value="4" aria-label="PIN 1">
+                  <input type="text" maxlength="1" class="r-ui-otp-cell" value="8" aria-label="PIN 2">
+                  <input type="text" maxlength="1" class="r-ui-otp-cell" value="2" aria-label="PIN 3">
+                  <input type="text" maxlength="1" class="r-ui-otp-cell" value="9" aria-label="PIN 4">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="r-ui-form-grid">
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label">Billing Cycle (MonthPicker – Zero native month)</label>
+              <div class="r-ui-date-picker" id="showcaseMonthPicker">
+                <button type="button" class="r-ui-date-trigger" id="showcaseMonthTrigger" aria-expanded="false">
+                  <span id="showcaseMonthVal">2026-11</span><span style="display:inline-flex;"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+                </button>
+                <div class="r-ui-date-popover" id="showcaseMonthPopover" role="dialog" aria-label="Choose month"></div>
+              </div>
+            </div>
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label">Protocol Mode (ToggleGroup)</label>
+              <div class="r-ui-toggle-group" id="showcaseToggleGroup" role="radiogroup">
+                <button type="button" class="r-ui-toggle-group__item is-selected" data-val="http3">HTTP/3</button>
+                <button type="button" class="r-ui-toggle-group__item" data-val="grpc">gRPC</button>
+                <button type="button" class="r-ui-toggle-group__item" data-val="ws">WebSocket</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="r-ui-form-grid">
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label">Security Modules (CheckboxCardGroup)</label>
+              <div class="r-ui-checkbox-cards" id="showcaseCheckboxCards">
+                <div class="r-ui-checkbox-card is-selected" role="checkbox" aria-checked="true" tabindex="0">
+                  <div><div style="font-size:12px;font-weight:600;">TLS 1.3 Strict</div><div class="r-ui-field-hint">0-RTT handshakes</div></div>
+                  <span class="r-ui-checkbox is-checked"><span class="r-ui-checkbox__box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg></span></span>
+                </div>
+                <div class="r-ui-checkbox-card" role="checkbox" aria-checked="false" tabindex="0">
+                  <div><div style="font-size:12px;font-weight:600;">WAF Shield</div><div class="r-ui-field-hint">L7 bot mitigation</div></div>
+                  <span class="r-ui-checkbox"><span class="r-ui-checkbox__box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg></span></span>
+                </div>
+              </div>
+            </div>
+            <div class="r-ui-field-group">
+              <div class="r-ui-field-label">
+                <span>Latency SLA Window (DualRangeSlider)</span>
+                <strong class="r-ui-mono" id="showcaseDualRangeReadout">15ms – 65ms</strong>
+              </div>
+              <div class="r-ui-dual-range">
+                <div class="r-ui-dual-range__track"><div class="r-ui-dual-range__fill" id="showcaseDualFill" style="left: 15%; width: 50%;"></div></div>
+                <input type="range" min="0" max="100" value="15" id="showcaseDualMin" class="r-ui-dual-range__input" aria-label="Min SLA">
+                <input type="range" min="0" max="100" value="65" id="showcaseDualMax" class="r-ui-dual-range__input" aria-label="Max SLA">
+              </div>
+              <div style="display:flex;align-items:center;gap:12px;margin-top:4px;">
+                <span class="r-ui-tooltip-wrap"><span class="r-ui-badge">Hover Tooltip</span><span class="r-ui-tooltip">WCAG 2.2 AA Micro-Tooltip</span></span>
+                <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--r-ui-color-text-secondary);"><span class="r-ui-spinner"></span> Syncing Schema</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Textarea with Character Counter -->
+          <div class="r-ui-field-group">
+            <label class="r-ui-field-label" for="releaseNotesInput">Deployment Notes</label>
+            <textarea id="releaseNotesInput" class="r-ui-textarea" maxlength="160" placeholder="Describe rollout scope...">Zero-downtime TLS & routing policy update.</textarea>
+            <div class="r-ui-textarea-meta">
+              <span>Audit log entry attached to deployment</span>
+              <span class="r-ui-textarea-counter" id="releaseNotesCounter">42 / 160</span>
+            </div>
+          </div>
+
+          <div class="r-ui-form-actions">
+            <label class="r-ui-checkbox is-checked" id="showcaseConfirmCheck" style="margin-right: auto;">
+              <span class="r-ui-checkbox__box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg></span>
+              <span>Verify checksum before rollout</span>
+            </label>
+            <button type="reset" class="r-ui-btn r-ui-btn--secondary" id="resetConsistentFormBtn">Reset</button>
+            <button type="submit" class="r-ui-btn r-ui-btn--primary" id="submitConsistentFormBtn">Schedule Rollout</button>
+          </div>
+        </form>
+      </article>
+      <!-- Card 8: Pillar 4 Visualization — AreaChart, BarChart, DonutChart, Gauge, Sparkline & StatCard (dependency-free SVG) -->
+      <article class="r-ui-card r-ui-bento-full">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="r-ui-badge">Pillar 4 — v4.7.7</span>
+            <h3 style="font-size: var(--r-ui-font-h3); font-weight: 700; margin: 0;">Visualization &amp; Telemetry (Charts, Sparklines, Stat Cards)</h3>
+          </div>
+          <span style="font-size: 12px; color: var(--r-ui-color-text-muted);">Zero-dependency SVG charts driven by canvas/accent tokens — no charting library</span>
+        </div>
+
+        <div class="r-ui-stat-row">
+          <div class="r-ui-stat-card">
+            <span class="r-ui-stat-card__label">p95 Latency — edge-eu-01</span>
+            <span class="r-ui-stat-card__value">142<span style="font-size: 13px; color: var(--r-ui-color-text-secondary);"> ms</span></span>
+            <span class="r-ui-stat-card__delta is-good">↓ 12% vs yesterday</span>
+            <svg class="r-ui-sparkline" width="100%" height="28" viewBox="0 0 160 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,20 22,17 44,19 66,13 88,15 110,9 132,11 160,6" fill="none" stroke="var(--r-ui-color-accent-primary)" stroke-width="2" stroke-linejoin="round"/></svg>
+          </div>
+          <div class="r-ui-stat-card">
+            <span class="r-ui-stat-card__label">Error Rate — checkout API</span>
+            <span class="r-ui-stat-card__value">0.8%</span>
+            <span class="r-ui-stat-card__delta is-bad">↑ 0.2pt vs yesterday</span>
+            <svg class="r-ui-sparkline" width="100%" height="28" viewBox="0 0 160 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,14 22,16 44,12 66,18 88,15 110,20 132,17 160,21" fill="none" stroke="var(--r-ui-color-error)" stroke-width="2" stroke-linejoin="round"/></svg>
+          </div>
+          <div class="r-ui-stat-card">
+            <span class="r-ui-stat-card__label">Uptime — 90 days</span>
+            <span class="r-ui-stat-card__value">99.98%</span>
+            <span class="r-ui-stat-card__delta is-good">2 incidents resolved</span>
+            <svg class="r-ui-sparkline" width="100%" height="28" viewBox="0 0 160 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,10 30,10 55,10 70,18 95,10 125,10 160,10" fill="none" stroke="var(--r-ui-color-success)" stroke-width="2" stroke-linejoin="round"/></svg>
+          </div>
+        </div>
+
+        <div class="r-ui-chart-grid">
+          <figure class="r-ui-chart" style="margin: 0;">
+            <span class="r-ui-chart__title">AreaChart <span style="font-size: 11px; color: var(--r-ui-color-text-muted);">requests / min</span></span>
+            <svg viewBox="0 0 320 110" width="100%" height="110" role="img" aria-label="Area chart of requests per minute rising from 820 to 1240 over 24 hours">
+              <path d="M0,82 C40,70 70,60 110,64 S190,40 230,44 S290,18 320,26 L320,110 L0,110 Z" fill="var(--r-ui-color-accent-primary)" opacity="0.16"/>
+              <path d="M0,82 C40,70 70,60 110,64 S190,40 230,44 S290,18 320,26" fill="none" stroke="var(--r-ui-color-accent-primary)" stroke-width="2" stroke-linejoin="round"/>
+            </svg>
+            <figcaption class="r-ui-chart__caption">Gateway ingress, edge-eu-01 — last 24h (820 — 1,240 req/min, peak 18:40).</figcaption>
+          </figure>
+
+          <figure class="r-ui-chart" style="margin: 0;">
+            <span class="r-ui-chart__title">BarChart <span style="font-size: 11px; color: var(--r-ui-color-text-muted);">orders / day</span></span>
+            <div class="r-ui-bar-chart" role="img" aria-label="Bar chart of completed orders per day, Saturday highest at 8.8 thousand">
+              <div class="r-ui-bar-chart__col"><div class="r-ui-bar-chart__bar is-muted" style="height: 44px;"></div><span class="r-ui-bar-chart__label">Mon</span></div>
+              <div class="r-ui-bar-chart__col"><div class="r-ui-bar-chart__bar" style="height: 61px;"></div><span class="r-ui-bar-chart__label">Tue</span></div>
+              <div class="r-ui-bar-chart__col"><div class="r-ui-bar-chart__bar is-muted" style="height: 53px;"></div><span class="r-ui-bar-chart__label">Wed</span></div>
+              <div class="r-ui-bar-chart__col"><div class="r-ui-bar-chart__bar" style="height: 78px;"></div><span class="r-ui-bar-chart__label">Thu</span></div>
+              <div class="r-ui-bar-chart__col"><div class="r-ui-bar-chart__bar" style="height: 69px;"></div><span class="r-ui-bar-chart__label">Fri</span></div>
+              <div class="r-ui-bar-chart__col"><div class="r-ui-bar-chart__bar" style="height: 92px;"></div><span class="r-ui-bar-chart__label">Sat</span></div>
+              <div class="r-ui-bar-chart__col"><div class="r-ui-bar-chart__bar is-muted" style="height: 83px;"></div><span class="r-ui-bar-chart__label">Sun</span></div>
+            </div>
+            <figcaption class="r-ui-chart__caption">Completed checkouts this week — 46.1k total, Saturday peak 8.8k.</figcaption>
+          </figure>
+
+          <figure class="r-ui-chart" style="margin: 0;">
+            <span class="r-ui-chart__title">DonutChart <span style="font-size: 11px; color: var(--r-ui-color-text-muted);">traffic split</span></span>
+            <div style="position: relative; width: 118px; height: 118px; margin: 4px auto;" role="img" aria-label="Donut chart: API 68 percent, webhooks 22 percent, batch jobs 10 percent">
+              <svg viewBox="0 0 118 118" width="118" height="118">
+                <circle cx="59" cy="59" r="44" fill="none" stroke="var(--r-ui-color-border-strong)" stroke-width="13"/>
+                <circle cx="59" cy="59" r="44" fill="none" stroke="var(--r-ui-color-accent-primary)" stroke-width="13" stroke-dasharray="188 88" transform="rotate(-90 59 59)"/>
+                <circle cx="59" cy="59" r="44" fill="none" stroke="var(--r-ui-color-success)" stroke-width="13" stroke-dasharray="61 215" stroke-dashoffset="-188" transform="rotate(-90 59 59)"/>
+              </svg>
+              <div style="position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;">
+                <span style="font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums;">68%</span>
+                <span style="font-size: 10px; color: var(--r-ui-color-text-muted);">API</span>
+              </div>
+            </div>
+            <figcaption class="r-ui-chart__caption">
+              <span class="r-ui-chart__legend">
+                <span><i class="r-ui-chart__swatch" style="background: var(--r-ui-color-accent-primary);"></i>API 68%</span>
+                <span><i class="r-ui-chart__swatch" style="background: var(--r-ui-color-success);"></i>Webhooks 22%</span>
+                <span><i class="r-ui-chart__swatch" style="background: var(--r-ui-color-border-strong);"></i>Batch 10%</span>
+              </span>
+            </figcaption>
+          </figure>
+
+          <figure class="r-ui-chart" style="margin: 0;">
+            <span class="r-ui-chart__title">Gauge <span style="font-size: 11px; color: var(--r-ui-color-text-muted);">monthly API quota</span></span>
+            <svg viewBox="0 0 180 100" width="100%" height="104" role="img" aria-label="Gauge showing 72 percent of monthly API quota used">
+              <path d="M20,90 A70,70 0 0 1 160,90" fill="none" stroke="var(--r-ui-color-border-strong)" stroke-width="11" stroke-linecap="round"/>
+              <path d="M20,90 A70,70 0 0 1 160,90" fill="none" stroke="var(--r-ui-color-accent-primary)" stroke-width="11" stroke-linecap="round" stroke-dasharray="158 220"/>
+              <line x1="90" y1="90" x2="127" y2="45" stroke="var(--r-ui-color-text-primary)" stroke-width="2.5" stroke-linecap="round"/>
+              <circle cx="90" cy="90" r="5" fill="var(--r-ui-color-text-primary)"/>
+            </svg>
+            <figcaption class="r-ui-chart__caption"><strong style="color: var(--r-ui-color-text-primary); font-variant-numeric: tabular-nums;">72%</strong> — 1.8M of 2.5M requests used, resets 1 Dec.</figcaption>
+          </figure>
+        </div>
+      </article>
+
+      <!-- Card 9: Extended Suite — Badge, AvatarGroup, Tabs, Accordion, Timeline, Stepper, JsonViewer -->
+      <article class="r-ui-card r-ui-bento-full">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="r-ui-badge">Extended Suite — v4.7.7</span>
+            <h3 style="font-size: var(--r-ui-font-h3); font-weight: 700; margin: 0;">Identity, Navigation &amp; Read-Only Inspection</h3>
+          </div>
+          <span style="font-size: 12px; color: var(--r-ui-color-text-muted);">Badge — AvatarGroup — Tabs — Accordion — Timeline — Stepper — JsonViewer</span>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 16px;">
+          <div style="display: flex; flex-direction: column; gap: 14px;">
+            <div>
+              <div style="font-size: 12px; font-weight: 600; color: var(--r-ui-color-text-secondary); margin-bottom: 6px;">Badge intents</div>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <span class="r-ui-badge">Default</span>
+                <span class="r-ui-badge r-ui-badge--accent">Accent</span>
+                <span class="r-ui-badge r-ui-badge--success"><span class="r-ui-badge-dot"></span>Healthy</span>
+                <span class="r-ui-badge r-ui-badge--warning"><span class="r-ui-badge-pulse"></span>Degraded</span>
+                <span class="r-ui-badge r-ui-badge--error">Outage</span>
+                <span class="r-ui-badge r-ui-badge--info">Info</span>
+              </div>
+            </div>
+            <div>
+              <div style="font-size: 12px; font-weight: 600; color: var(--r-ui-color-text-secondary); margin-bottom: 6px;">AvatarGroup — on-call rotation</div>
+              <span class="r-ui-avatar-group" aria-label="Rafi Cahyadi online, Amelia Mahesa online, Bagus Prasetyo away, and 3 more">
+                <span class="r-ui-avatar">RC<span class="r-ui-avatar__status"></span></span>
+                <span class="r-ui-avatar">AM<span class="r-ui-avatar__status"></span></span>
+                <span class="r-ui-avatar">BP<span class="r-ui-avatar__status is-away"></span></span>
+                <span class="r-ui-avatar">+3</span>
+              </span>
+            </div>
+            <div>
+              <div style="font-size: 12px; font-weight: 600; color: var(--r-ui-color-text-secondary); margin-bottom: 6px;">Tabs — gateway edge-eu-01</div>
+              <div class="r-ui-tabs-nav" role="tablist" aria-label="Gateway detail tabs">
+                <button type="button" class="r-ui-tab-btn is-selected" data-tab="overview" role="tab" aria-selected="true">Overview</button>
+                <button type="button" class="r-ui-tab-btn" data-tab="telemetry" role="tab" aria-selected="false">Telemetry</button>
+                <button type="button" class="r-ui-tab-btn" data-tab="access" role="tab" aria-selected="false">Access</button>
+              </div>
+              <p id="showcaseTabPanel" style="font-size: 12px; color: var(--r-ui-color-text-secondary); margin-top: 8px;">2 vCPU / 4 GB — eu-west-1a — uptime 41 days, firmware 2026.11.</p>
+            </div>
+          </div>
+
+          <div style="display: flex; flex-direction: column; gap: 14px;">
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <div style="font-size: 12px; font-weight: 600; color: var(--r-ui-color-text-secondary);">Accordion — retention &amp; encryption</div>
+              <div class="r-ui-accordion-item">
+                <button type="button" class="r-ui-accordion-header" data-accordion aria-expanded="true">Retention policy <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+                <div class="r-ui-accordion-content">Telemetry retained 30 days hot, 13 months cold archive. Raw payloads purged after 72h.</div>
+              </div>
+              <div class="r-ui-accordion-item">
+                <button type="button" class="r-ui-accordion-header" data-accordion aria-expanded="false">Encryption at rest <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+                <div class="r-ui-accordion-content" hidden>AES-256 with per-tenant keys, rotated every 90 days. TLS 1.3 in transit.</div>
+              </div>
+            </div>
+            <div>
+              <div style="font-size: 12px; font-weight: 600; color: var(--r-ui-color-text-secondary); margin-bottom: 8px;">Timeline — today</div>
+              <div class="r-ui-timeline">
+                <div class="r-ui-timeline__item"><span class="r-ui-timeline__dot"></span><span><strong>Deploy 2.14.1</strong> finished on edge-eu-01 <span class="r-ui-timeline__time">09:41</span></span></div>
+                <div class="r-ui-timeline__item"><span class="r-ui-timeline__dot" style="background: var(--r-ui-color-warning);"></span><span>p95 latency alert fired, auto-resolved <span class="r-ui-timeline__time">10:07</span></span></div>
+                <div class="r-ui-timeline__item"><span class="r-ui-timeline__dot" style="background: var(--r-ui-color-success);"></span><span>Autoscaler added 1 replica (eu-west-1a) <span class="r-ui-timeline__time">10:19</span></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-top: 16px; display: flex; flex-direction: column; gap: 14px;">
+          <div>
+            <div style="font-size: 12px; font-weight: 600; color: var(--r-ui-color-text-secondary); margin-bottom: 8px;">Stepper — provision new edge node</div>
+            <div class="r-ui-stepper" aria-label="Provisioning progress">
+              <span class="r-ui-stepper__step is-done"><span class="r-ui-stepper__node">✓</span>Cluster</span><span class="r-ui-stepper__line"></span>
+              <span class="r-ui-stepper__step is-done"><span class="r-ui-stepper__node">✓</span>Profile</span><span class="r-ui-stepper__line"></span>
+              <span class="r-ui-stepper__step is-current"><span class="r-ui-stepper__node">3</span>Review</span><span class="r-ui-stepper__line"></span>
+              <span class="r-ui-stepper__step"><span class="r-ui-stepper__node">4</span>Provision</span>
+            </div>
+          </div>
+          <div>
+            <div style="font-size: 12px; font-weight: 600; color: var(--r-ui-color-text-secondary); margin-bottom: 6px;">JsonViewer — node payload</div>
+            <pre class="r-ui-json-viewer">{
+  "node": "edge-eu-01",
+  "region": "eu-west-1a",
+  "status": "healthy",
+  "p95_ms": 142,
+  "replicas": 4,
+  "quota_used_pct": 72
+}</pre>
+          </div>
+        </div>
+      </article>
+
+      <!-- Card 10: Command Surface — CommandPalette (Ctrl+K) & Drawer -->
+      <article class="r-ui-card r-ui-bento-full">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="r-ui-badge">Pillar 7 — v4.7.7</span>
+            <h3 style="font-size: var(--r-ui-font-h3); font-weight: 700; margin: 0;">Command Palette &amp; Drawer</h3>
+          </div>
+          <span style="font-size: 12px; color: var(--r-ui-color-text-muted);">Press <kbd style="border: 1px solid var(--r-ui-color-border-standard); border-radius: 4px; padding: 1px 5px;">Ctrl</kbd> + <kbd style="border: 1px solid var(--r-ui-color-border-standard); border-radius: 4px; padding: 1px 5px;">K</kbd> to focus the palette</span>
+        </div>
+
+        <div class="r-ui-command" id="showcaseCommand">
+          <div class="r-ui-command-input-wrapper">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <input class="r-ui-command-input" id="showcaseCommandInput" type="text" placeholder="Search commands, pages, nodes…" aria-label="Command search" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="showcaseCommandList" aria-autocomplete="list" aria-activedescendant="cmd-opt-0">
+            <kbd style="font-size: 10px; color: var(--r-ui-color-text-muted); border: 1px solid var(--r-ui-color-border-standard); border-radius: 4px; padding: 1px 5px;">ESC</kbd>
+          </div>
+          <div class="r-ui-command-list" id="showcaseCommandList" role="listbox" aria-label="Commands">
+            <div class="r-ui-command-group-heading">Navigate</div>
+            <button type="button" class="r-ui-command-item is-active" role="option" id="cmd-opt-0" aria-selected="true" data-command="telemetry dashboard metrics latency">Open telemetry dashboard <kbd>⌘1</kbd></button>
+            <button type="button" class="r-ui-command-item" role="option" id="cmd-opt-1" aria-selected="false" data-command="edge nodes fleet gateway">Edge nodes <kbd>⌘2</kbd></button>
+            <button type="button" class="r-ui-command-item" role="option" id="cmd-opt-2" aria-selected="false" data-command="billing quota invoice usage">Billing &amp; quota <kbd>⌘3</kbd></button>
+            <div class="r-ui-command-group-heading">Actions</div>
+            <button type="button" class="r-ui-command-item" role="option" id="cmd-opt-3" aria-selected="false" data-command="restart gateway edge-eu-01 reboot">Restart gateway edge-eu-01</button>
+            <button type="button" class="r-ui-command-item" role="option" id="cmd-opt-4" aria-selected="false" data-command="export audit log json download">Export audit log (.json)</button>
+            <div class="r-ui-command-empty" id="showcaseCommandEmpty" hidden>No commands match your search.</div>
+          </div>
+        </div>
+
+        <div style="margin-top: 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <button type="button" class="r-ui-btn r-ui-btn-secondary" id="showcaseDrawerBtn">Open node inspector (Drawer)</button>
+          <span style="font-size: 12px; color: var(--r-ui-color-text-muted);">Slide-over inspector keeps table context; read-only fields never use modal CRUD (Law 13).</span>
+        </div>
+        <div class="r-ui-drawer-overlay" id="showcaseDrawerOverlay"></div>
+        <aside class="r-ui-drawer" id="showcaseDrawer" aria-label="Node inspector drawer">
+          <div style="display: flex; align-items: center; justify-content: space-between;">
+            <strong style="font-size: 14px;">edge-eu-01</strong>
+            <button type="button" class="r-ui-btn r-ui-btn-secondary" id="showcaseDrawerClose" style="height: 28px; padding: 0 10px;">Close</button>
+          </div>
+          <span class="r-ui-badge r-ui-badge--success" style="width: fit-content;"><span class="r-ui-badge-dot"></span>Healthy</span>
+          <div style="font-size: 12px; color: var(--r-ui-color-text-secondary); display: flex; flex-direction: column; gap: 6px;">
+            <span>Region <strong style="color: var(--r-ui-color-text-primary);">eu-west-1a</strong></span>
+            <span>p95 latency <strong style="color: var(--r-ui-color-text-primary); font-variant-numeric: tabular-nums;">142 ms</strong></span>
+            <span>Replicas <strong style="color: var(--r-ui-color-text-primary); font-variant-numeric: tabular-nums;">4 / 6</strong></span>
+            <span>Version <strong style="color: var(--r-ui-color-text-primary);">2026.11</strong></span>
+          </div>
+        </aside>
+      </article>
+
+      <!-- Card 11: Pillar 3 Data — DataTable (sort, faceted filter, search, bulk actions, pagination, empty state) -->
+      <article class="r-ui-card r-ui-bento-full">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="r-ui-badge">Pillar 3 — v4.7.7</span>
+            <h3 style="font-size: var(--r-ui-font-h3); font-weight: 700; margin: 0;">DataTable — Fleet Nodes</h3>
+          </div>
+          <span style="font-size: 12px; color: var(--r-ui-color-text-muted);">Sortable headers — faceted filter chips — bulk bar — Pagination — EmptyState</span>
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+          <button type="button" class="r-ui-filter-chip is-selected" data-table-filter="all" aria-pressed="true">All nodes</button>
+          <button type="button" class="r-ui-filter-chip" data-table-filter="Healthy" aria-pressed="false">Healthy</button>
+          <button type="button" class="r-ui-filter-chip" data-table-filter="Degraded" aria-pressed="false">Degraded</button>
+          <button type="button" class="r-ui-filter-chip" data-table-filter="Critical" aria-pressed="false">Critical</button>
+          <input type="text" class="r-ui-input" id="showcaseTableSearch" placeholder="Filter by node or region…" aria-label="Filter table rows" style="height: 30px; max-width: 220px; margin-left: auto;">
+        </div>
+
+        <div class="r-ui-table-container">
+          <table class="r-ui-table" aria-label="Edge fleet nodes">
+            <thead>
+              <tr>
+                <th><button type="button" class="r-ui-check" id="showcaseTableCheckAll" role="checkbox" aria-checked="false" aria-label="Select all rows on this page"></button></th>
+                <th aria-sort="none"><button type="button" class="r-ui-table-sort" data-sort-btn="node">Node <span class="r-ui-table-sort__arrow" data-sort-arrow aria-hidden="true"></span></button></th>
+                <th aria-sort="none"><button type="button" class="r-ui-table-sort" data-sort-btn="region">Region <span class="r-ui-table-sort__arrow" data-sort-arrow aria-hidden="true"></span></button></th>
+                <th aria-sort="none"><button type="button" class="r-ui-table-sort" data-sort-btn="p95">p95 latency <span class="r-ui-table-sort__arrow" data-sort-arrow aria-hidden="true"></span></button></th>
+                <th aria-sort="none"><button type="button" class="r-ui-table-sort" data-sort-btn="err">Errors <span class="r-ui-table-sort__arrow" data-sort-arrow aria-hidden="true"></span></button></th>
+                <th aria-sort="none"><button type="button" class="r-ui-table-sort" data-sort-btn="quota">Quota used <span class="r-ui-table-sort__arrow" data-sort-arrow aria-hidden="true"></span></button></th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="showcaseTableBody"></tbody>
+          </table>
+          <div class="r-ui-empty-state" id="showcaseTableEmpty" hidden>
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5M8.5 11h5"/></svg>
+            <strong style="color: var(--r-ui-color-text-primary);">No nodes match these filters</strong>
+            <span>Try a different status chip or clear the search text.</span>
+            <button type="button" class="r-ui-btn r-ui-btn-secondary" id="showcaseTableReset" style="height: 30px;">Reset filters</button>
+          </div>
+        </div>
+
+        <div class="r-ui-bulk-bar" id="showcaseBulkBar">
+          <span id="showcaseBulkCount">0 selected</span>
+          <button type="button" class="r-ui-btn r-ui-btn-secondary" id="showcaseBulkClear" style="height: 26px; padding: 0 10px; margin-left: auto;">Clear selection</button>
+        </div>
+
+        <div class="r-ui-pagination">
+          <button type="button" class="r-ui-page-btn" id="showcasePagePrev">Prev</button>
+          <span id="showcasePageLabel">Page 1 of 2</span>
+          <button type="button" class="r-ui-page-btn" id="showcasePageNext">Next</button>
+          <span style="margin-left: auto; color: var(--r-ui-color-text-muted);" id="showcasePageCount">8 nodes</span>
+        </div>
+      </article>
+
+      <!-- Card 12: Remaining suite — Breadcrumb, SegmentedControl, Combobox, form demos, TreeView, Dropzone, destructive confirm -->
+      <article class="r-ui-card r-ui-bento-full">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="r-ui-badge">Suite completion — v4.7.7</span>
+            <h3 style="font-size: var(--r-ui-font-h3); font-weight: 700; margin: 0;">Navigation, Form Controls &amp; TreeView</h3>
+          </div>
+          <span style="font-size: 12px; color: var(--r-ui-color-text-muted);">Breadcrumb — Segmented — Combobox — Currency/Password/Time/DateTime — Dropzone — Destructive confirm</span>
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
+          <nav class="r-ui-breadcrumb" aria-label="Breadcrumb">
+            <button type="button">Fleet</button><span class="r-ui-breadcrumb__sep">/</span>
+            <button type="button">Regions</button><span class="r-ui-breadcrumb__sep">/</span>
+            <button type="button">eu-west-1a</button><span class="r-ui-breadcrumb__sep">/</span>
+            <span class="is-current" aria-current="page">edge-eu-01</span>
+          </nav>
+          <div class="r-ui-segmented" role="tablist" aria-label="Time range">
+            <button type="button" class="r-ui-segmented__item" role="tab" aria-selected="false" data-seg>24h</button>
+            <button type="button" class="r-ui-segmented__item is-selected" role="tab" aria-selected="true" data-seg>7d</button>
+            <button type="button" class="r-ui-segmented__item" role="tab" aria-selected="false" data-seg>30d</button>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 16px;">
+          <div style="display: flex; flex-direction: column; gap: 12px;">
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label" for="showcaseComboboxInput">Region (Combobox)</label>
+              <input type="text" class="r-ui-input" id="showcaseComboboxInput" placeholder="Type to filter regions…" autocomplete="off">
+              <div class="r-ui-popover-panel is-open" id="showcaseComboboxPanel" role="listbox" aria-label="Regions">
+                <button type="button" class="r-ui-popover-option" role="option" aria-selected="false" data-combo="eu-west-1a">eu-west-1a</button>
+                <button type="button" class="r-ui-popover-option" role="option" aria-selected="false" data-combo="us-east-1">us-east-1</button>
+                <button type="button" class="r-ui-popover-option" role="option" aria-selected="false" data-combo="ap-southeast-2">ap-southeast-2</button>
+                <button type="button" class="r-ui-popover-option" role="option" aria-selected="false" data-combo="sa-east-1">sa-east-1</button>
+              </div>
+            </div>
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label" for="showcaseCurrencyInput">Monthly budget (CurrencyInput)</label>
+              <div class="r-ui-input-group">
+                <span class="r-ui-input-group__addon">IDR</span>
+                <input type="text" inputmode="numeric" class="r-ui-input" id="showcaseCurrencyInput" value="12.500.000">
+              </div>
+              <span class="r-ui-field-hint">Thousand-grouped with tabular numerals; stored value stays numeric.</span>
+            </div>
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label" for="showcasePasswordInput">Gateway token (PasswordField)</label>
+              <div class="r-ui-input-group">
+                <input type="password" class="r-ui-input" id="showcasePasswordInput" value="gw-live-51f8c2" autocomplete="off">
+                <button type="button" class="r-ui-input-group__addon" id="showcasePasswordToggle" style="cursor: pointer; border: none; background: transparent; border-left: 1px solid var(--r-ui-color-border-standard);" aria-pressed="false">Show</button>
+              </div>
+            </div>
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label">Maintenance window (TimePicker / DateTimePicker)</label>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button type="button" class="r-ui-btn r-ui-btn-secondary" id="showcaseTimeBtn" style="height: 34px;">09:30</button>
+                <button type="button" class="r-ui-btn r-ui-btn-secondary" id="showcaseDateTimeBtn" style="height: 34px;">2026-12-12 09:30</button>
+              </div>
+              <div class="r-ui-popover-panel" id="showcaseTimePanel" aria-label="Times">
+                <button type="button" class="r-ui-popover-option" data-time="08:00">08:00</button>
+                <button type="button" class="r-ui-popover-option" data-time="09:30">09:30</button>
+                <button type="button" class="r-ui-popover-option" data-time="13:15">13:15</button>
+                <button type="button" class="r-ui-popover-option" data-time="17:45">17:45</button>
+              </div>
+              <div class="r-ui-popover-panel" id="showcaseDateTimePanel" aria-label="Date and time presets">
+                <button type="button" class="r-ui-popover-option" data-datetime="2026-12-12 08:00">Today 08:00</button>
+                <button type="button" class="r-ui-popover-option" data-datetime="2026-12-12 09:30">Today 09:30</button>
+                <button type="button" class="r-ui-popover-option" data-datetime="2026-12-13 13:15">Tomorrow 13:15</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="display: flex; flex-direction: column; gap: 12px;">
+            <div>
+              <div class="r-ui-field-label" style="margin-bottom: 4px;">Alert channels (CheckboxGroup)</div>
+              <label class="r-ui-choice-row"><button type="button" class="r-ui-check is-checked" data-choice role="checkbox" aria-checked="true" aria-label="Email alerts">✓</button>Email on-call alias</label>
+              <label class="r-ui-choice-row"><button type="button" class="r-ui-check is-checked" data-choice role="checkbox" aria-checked="true" aria-label="PagerDuty">✓</button>PagerDuty service</label>
+              <label class="r-ui-choice-row"><button type="button" class="r-ui-check" data-choice role="checkbox" aria-checked="false" aria-label="SMS escalation"></button>SMS escalation (2nd tier)</label>
+            </div>
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label" for="showcaseSlider">p95 budget alert threshold (SliderField)</label>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <input type="range" id="showcaseSlider" min="50" max="500" step="10" value="200" aria-label="Latency threshold in milliseconds">
+                <span id="showcaseSliderOut" style="font-variant-numeric: tabular-nums; font-size: 12.5px; min-width: 64px;">200 ms</span>
+              </div>
+            </div>
+            <div>
+              <div class="r-ui-field-label" style="margin-bottom: 4px;">Tags (KeyValueListInput)</div>
+              <div id="showcaseKvList" style="display: flex; flex-direction: column; gap: 6px;">
+                <div class="r-ui-kv-row"><input type="text" class="r-ui-input" value="env" aria-label="Tag key"><input type="text" class="r-ui-input" value="production" aria-label="Tag value"><button type="button" class="r-ui-btn r-ui-btn-secondary" data-kv-remove style="height: 30px; padding: 0 8px;">Remove</button></div>
+                <div class="r-ui-kv-row"><input type="text" class="r-ui-input" value="owner" aria-label="Tag key"><input type="text" class="r-ui-input" value="platform-team" aria-label="Tag value"><button type="button" class="r-ui-btn r-ui-btn-secondary" data-kv-remove style="height: 30px; padding: 0 8px;">Remove</button></div>
+              </div>
+              <button type="button" class="r-ui-btn r-ui-btn-secondary" id="showcaseKvAdd" style="height: 30px; margin-top: 8px;">Add tag</button>
+            </div>
+            <div>
+              <div class="r-ui-field-label" style="margin-bottom: 4px;">Danger zone (DestructiveConfirmDialog)</div>
+              <button type="button" class="r-ui-btn r-ui-btn-secondary" id="showcaseDestructiveBtn" style="height: 34px; color: var(--r-ui-color-error); border-color: rgba(239, 68, 68, 0.45);">Deactivate edge-sa-01…</button>
+              <div class="r-ui-popover-panel" id="showcaseDestructivePanel" role="alertdialog" aria-label="Confirm deactivation" style="border-color: rgba(239, 68, 68, 0.45);">
+                <span style="font-size: 12.5px;">Deactivate <strong>edge-sa-01</strong>? Traffic shifts to edge-us-02 within 60s. This can be reverted from Fleet.</span>
+                <span style="display: flex; gap: 8px; margin-top: 4px;">
+                  <button type="button" class="r-ui-btn r-ui-btn-secondary" id="showcaseDestructiveCancel" style="height: 30px;">Cancel</button>
+                  <button type="button" class="r-ui-btn r-ui-btn-secondary" id="showcaseDestructiveConfirm" style="height: 30px; color: var(--r-ui-color-error); border-color: rgba(239, 68, 68, 0.45);">Deactivate node</button>
+                </span>
+                <span id="showcaseDestructiveDone" style="font-size: 12px; color: var(--r-ui-color-success);" hidden>Deactivation scheduled — edge-sa-01 drains in 60s.</span>
+              </div>
+            </div>
+          </div>
+
+          <div style="display: flex; flex-direction: column; gap: 12px;">
+            <div>
+              <div class="r-ui-field-label" style="margin-bottom: 4px;">Fleet directory (TreeView)</div>
+              <div class="r-ui-tree" role="tree" aria-label="Fleet directory">
+                <button type="button" class="r-ui-tree-node" role="treeitem" aria-selected="false" data-tree-toggle aria-expanded="true">eu-west-1a</button>
+                <div class="r-ui-tree-children" role="group">
+                  <button type="button" class="r-ui-tree-node is-selected" role="treeitem" aria-selected="true">edge-eu-01</button>
+                  <button type="button" class="r-ui-tree-node" role="treeitem" aria-selected="false">edge-eu-02</button>
+                  <button type="button" class="r-ui-tree-node" role="treeitem" aria-selected="false">batch-runner-03</button>
+                </div>
+                <button type="button" class="r-ui-tree-node" role="treeitem" aria-selected="false" data-tree-toggle aria-expanded="false">us-east-1</button>
+                <div class="r-ui-tree-children" role="group" hidden>
+                  <button type="button" class="r-ui-tree-node" role="treeitem" aria-selected="false">edge-us-01</button>
+                  <button type="button" class="r-ui-tree-node" role="treeitem" aria-selected="false">edge-us-02</button>
+                </div>
+              </div>
+              <span class="r-ui-field-hint">↑/↓ move, → expand, ← collapse — full keyboard tree navigation.</span>
+            </div>
+            <div>
+              <div class="r-ui-field-label" style="margin-bottom: 4px;">Evidence bundle (Dropzone)</div>
+              <div class="r-ui-dropzone" id="showcaseDropzone" tabindex="0" role="button" aria-label="Drop audit evidence here, or click to add .csv / .json / .log — max 25 MB">
+                Drop audit evidence here, or click to add<br>
+                <span style="font-size: 11px; color: var(--r-ui-color-text-muted);">.csv / .json / .log — max 25 MB</span>
+              </div>
+              <div id="showcaseDropzoneFiles" style="display: flex; flex-direction: column; gap: 4px; margin-top: 6px; font-size: 12px;"></div>
+            </div>
+            <div>
+              <div class="r-ui-field-label" style="margin-bottom: 4px;">Quota (ProgressBar)</div>
+              <div class="r-ui-progress" role="progressbar" aria-valuenow="72" aria-valuemin="0" aria-valuemax="100" aria-label="Monthly API quota used">
+                <div class="r-ui-progress__bar" style="width: 72%;"></div>
+              </div>
+              <span style="font-size: 11.5px; color: var(--r-ui-color-text-muted); font-variant-numeric: tabular-nums;">72% — 1.8M / 2.5M requests</span>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- Card 13: Suite completion II — SearchableSelect, structured form (FormSection/TextField/FormErrorSummary/FormActions), Spinner, ToastStack -->
+      <article class="r-ui-card r-ui-bento-full">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="r-ui-badge">Suite completion II — v4.7.7</span>
+            <h3 style="font-size: var(--r-ui-font-h3); font-weight: 700; margin: 0;">SearchableSelect &amp; Structured Form Page</h3>
+          </div>
+          <span style="font-size: 12px; color: var(--r-ui-color-text-muted);">FormSection — TextField — FormGrid — FormErrorSummary — FormActions — Spinner — ToastStack</span>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px;">
+          <div style="display: flex; flex-direction: column; gap: 14px;">
+            <div class="r-ui-field-group">
+              <label class="r-ui-field-label" id="searchableLabel">Assignee (SearchableSelect)</label>
+              <button type="button" class="r-ui-input" id="showcaseSearchableTrigger" aria-labelledby="searchableLabel showcaseSearchableTriggerLabel" aria-haspopup="listbox" aria-expanded="false" style="display: flex; align-items: center; justify-content: space-between; text-align: left; cursor: pointer; width: 100%;">
+                <span id="showcaseSearchableTriggerLabel">Amelia Mahesa — ops</span>
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="r-ui-popover-panel" id="showcaseSearchablePanel" role="listbox" aria-label="People" style="margin-top: 6px;">
+                <input type="text" class="r-ui-input" id="showcaseSearchableSearch" placeholder="Search 2,400 people…" aria-label="Search people" role="combobox" aria-expanded="false" aria-controls="showcaseSearchablePanel" aria-autocomplete="list" aria-activedescendant="" style="height: 32px;">
+                <button type="button" class="r-ui-popover-option is-active" role="option" id="searchable-opt-0" aria-selected="true" data-person="Amelia Mahesa — ops">Amelia Mahesa — ops</button>
+                <button type="button" class="r-ui-popover-option" role="option" id="searchable-opt-1" aria-selected="false" data-person="Rafi Cahyadi — platform">Rafi Cahyadi — platform</button>
+                <button type="button" class="r-ui-popover-option" role="option" id="searchable-opt-2" aria-selected="false" data-person="Bagus Prasetyo — sre">Bagus Prasetyo — sre</button>
+                <button type="button" class="r-ui-popover-option" role="option" id="searchable-opt-3" aria-selected="false" data-person="Sinta Nugraha — design">Sinta Nugraha — design</button>
+                <span class="r-ui-command-empty" id="showcaseSearchableEmpty" hidden>No people match that search.</span>
+              </div>
+              <span class="r-ui-field-hint">In-popover search + keyboard listbox semantics — the plain Select (Card 2) has no search field.</span>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--r-ui-color-text-secondary);">
+              <span class="r-ui-spinner" id="showcaseSpinner" aria-hidden="true"></span>
+              <span><strong style="color: var(--r-ui-color-text-primary);">Spinner</strong> — syncing fleet…</span>
+              <button type="button" class="r-ui-btn r-ui-btn-secondary" id="showcaseSpinnerToggle" style="height: 28px; padding: 0 10px; margin-left: auto;" aria-pressed="false">Pause</button>
+            </div>
+            <p style="font-size: 12px; color: var(--r-ui-color-text-muted); margin: 0;">Already live in earlier cards: <strong>DropdownMenu</strong> popover (Cockpit studio), <strong>FadeRail</strong> (Card 0), <strong>InputWithSelect</strong> quota combo (Card 7), <strong>ColorSwatchPicker</strong> (Card 7), <strong>CopyButton</strong> inside every toast (Card 6).</p>
+          </div>
+
+          <form id="showcaseGatewayForm" novalidate>
+            <div class="r-ui-form-section">
+              <div class="r-ui-form-section__title">Connection</div>
+              <div class="r-ui-form-grid">
+                <div class="r-ui-field-group">
+                  <label class="r-ui-field-label" for="gwName">Gateway name (TextField) *</label>
+                  <input type="text" class="r-ui-input" id="gwName" placeholder="edge-eu-03">
+                  <span class="r-ui-field-hint">Lowercase, region-prefixed. Shown in fleet lists.</span>
+                </div>
+                <div class="r-ui-field-group">
+                  <label class="r-ui-field-label" for="gwToken">Bootstrap token (TextField) *</label>
+                  <input type="text" class="r-ui-input" id="gwToken" placeholder="Min. 8 characters">
+                </div>
+              </div>
+              <p class="r-ui-form-section__hint">FormSection groups related fields on the dedicated form page — never inside a modal (Law 13).</p>
+            </div>
+
+            <div class="r-ui-error-summary" id="gwErrorSummary" role="alert" hidden>
+              <strong>2 fields need attention</strong>
+              <ul>
+                <li><a href="#gwName">Gateway name</a> is required and must start with “edge-”.</li>
+                <li><a href="#gwToken">Bootstrap token</a> must be at least 8 characters.</li>
+              </ul>
+            </div>
+
+            <div class="r-ui-form-actions">
+              <button type="button" class="r-ui-btn r-ui-btn-secondary" style="height: 34px;">Cancel</button>
+              <button type="submit" class="r-ui-btn r-ui-btn-primary" style="height: 34px;">Save gateway</button>
+            </div>
+            <p style="font-size: 11.5px; color: var(--r-ui-color-text-muted); margin-top: 8px;">Valid submit pushes a <strong>ToastItem</strong> through the Card 6 <strong>ToastStack</strong> (<strong>ToastProvider</strong> + <strong>useToast</strong> in React) — try empty fields first, then fill them.</p>
+          </form>
+        </div>
+      </article>
+
+      <!-- Card 14: Framework adapters — React, Vue 3, Svelte 5, Ink & Tailwind v4 -->
+      <article class="r-ui-card r-ui-bento-full">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="r-ui-badge">Adapters — v4.7.7</span>
+            <h3 style="font-size: var(--r-ui-font-h3); font-weight: 700; margin: 0;">Framework Adapters (React — Vue — Svelte — Ink — Tailwind)</h3>
+          </div>
+          <span style="font-size: 12px; color: var(--r-ui-color-text-muted);">Full guide: references/r-ui-framework-adapters.md</span>
+        </div>
+
+        <div class="r-ui-adapter-grid">
+          <div>
+            <div class="r-ui-adapter__title">React / Next.js
+              <button type="button" class="r-ui-btn r-ui-btn-secondary" id="copyReactSnippetBtn" style="height: 26px; padding: 0 10px;">CopyButton</button>
+            </div>
+            <pre class="r-ui-json-viewer" id="reactSnippetPre">&lt;StatCard label="p95 latency — edge-eu-01" value="142 ms" delta={-12} hint="vs yesterday" /&gt;
+&lt;AreaChart
+  series={[{ label: 'Requests/min', values: [820, 940, 1180, 1240] }]}
+  labels={['00:00', '06:00', '12:00', '18:00']}
+  label="Gateway ingress, last 24 hours"
+/&gt;</pre>
+          </div>
+          <div>
+            <div class="r-ui-adapter__title">Vue 3 (SFC, token classes)</div>
+            <pre class="r-ui-json-viewer">&lt;script setup lang="ts"&gt;
+defineProps&lt;{ quota: number }&gt;();
+&lt;/script&gt;
+&lt;template&gt;
+  &lt;div class="r-ui-progress" role="progressbar" :aria-valuenow="quota"&gt;
+    &lt;div class="r-ui-progress__bar" :style="{ width: quota + '%' }" /&gt;
+  &lt;/div&gt;
+&lt;/template&gt;</pre>
+          </div>
+          <div>
+            <div class="r-ui-adapter__title">Svelte 5 (runes)</div>
+            <pre class="r-ui-json-viewer">&lt;script lang="ts"&gt;
+  let { label, value }: { label: string; value: number } = $props();
+&lt;/script&gt;
+&lt;div class="r-ui-stat-card"&gt;
+  &lt;span class="r-ui-stat-card__label"&gt;{label}&lt;/span&gt;
+  &lt;span class="r-ui-stat-card__value"&gt;{value}&lt;/span&gt;
+&lt;/div&gt;</pre>
+          </div>
+          <div>
+            <div class="r-ui-adapter__title">Ink (terminal UI)</div>
+            <pre class="r-ui-json-viewer">import { Box, Text } from 'ink';
+
+export function NodeRow({ name, p95 }: { name: string; p95: number }) {
+  return (
+    &lt;Box&gt;
+      &lt;Text&gt;{name} · p95 {p95}ms&lt;/Text&gt;
+    &lt;/Box&gt;
+  );
+}</pre>
+          </div>
+          <div>
+            <div class="r-ui-adapter__title">Tailwind CSS v4 (@theme)</div>
+            <pre class="r-ui-json-viewer">@import "tailwindcss";
+
+@theme inline {
+  --color-canvas: var(--r-ui-color-canvas);
+  --color-surface: var(--r-ui-color-surface-elevated);
+  --color-accent: var(--r-ui-color-accent-primary);
+}</pre>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--r-ui-color-text-secondary);">
+            <strong style="color: var(--r-ui-color-text-primary); font-size: 12.5px;">One token system, every stack</strong>
+            <span>React consumes the compound components directly. Vue, Svelte, and Ink consume the same <code>--r-ui-*</code> tokens and class contracts, so canvas/accent switching (12 × 12) works identically everywhere.</span>
+            <span>The full adapter guide — variant prop contracts, Tailwind v3 config, and Ink layout rules — lives in <code>references/r-ui-framework-adapters.md</code>.</span>
           </div>
         </div>
       </article>
@@ -1459,12 +2664,37 @@
   </div>
 
   <script>
-    // Theme Switcher Logic
-    const canvasSelector = document.getElementById('canvasSelector');
+    // Theme Switcher Logic (Custom Select – Zero Native <select>)
+    const canvasCustomSelect = document.getElementById('canvasCustomSelect');
+    const canvasSelectTrigger = document.getElementById('canvasSelectTrigger');
+    const canvasSelectLabel = document.getElementById('canvasSelectLabel');
+    const canvasOptions = document.querySelectorAll('#canvasSelectPopover .r-ui-custom-select__option');
     const swatchButtons = document.querySelectorAll('#swatchGroup button');
 
-    canvasSelector.addEventListener('change', (e) => {
-      document.documentElement.setAttribute('data-r-ui-theme', e.target.value);
+    canvasSelectTrigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isOpen = canvasCustomSelect.classList.toggle('is-open');
+      canvasSelectTrigger.setAttribute('aria-expanded', String(isOpen));
+    });
+
+    canvasOptions.forEach(opt => {
+      opt.addEventListener('click', () => {
+        const themeVal = opt.getAttribute('data-value');
+        document.documentElement.setAttribute('data-r-ui-theme', themeVal);
+        canvasSelectLabel.textContent = opt.textContent;
+        canvasSelectTrigger.setAttribute('aria-label', `Select Canvas Theme: ${opt.textContent.trim()}`);
+        canvasOptions.forEach(o => o.classList.remove('is-selected'));
+        opt.classList.add('is-selected');
+        canvasCustomSelect.classList.remove('is-open');
+        canvasSelectTrigger.setAttribute('aria-expanded', 'false');
+      });
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!canvasCustomSelect.contains(e.target)) {
+        canvasCustomSelect.classList.remove('is-open');
+        canvasSelectTrigger.setAttribute('aria-expanded', 'false');
+      }
     });
 
     swatchButtons.forEach(btn => {
@@ -1520,7 +2750,7 @@
     const copyTokenText = document.getElementById('copyTokenText');
     copyTokenBtn.addEventListener('click', () => {
       navigator.clipboard.writeText('var(--r-ui-color-accent-primary)');
-      copyTokenText.textContent = '✓ Copied Token!';
+      copyTokenText.textContent = 'Copied Token';
       setTimeout(() => {
         copyTokenText.textContent = 'Copy Color Token';
       }, 1600);
@@ -1573,10 +2803,10 @@
       const activeElement = document.activeElement;
       let currentIndex = tvBoxes.indexOf(activeElement);
 
-      if (currentIndex === -1) {
-        tvBoxes[0].focus();
-        return;
-      }
+      // Only drive the TV grid when focus is already inside it. Arrow keys
+      // pressed in any other widget (tabs, tree, comboboxes, sliders) must
+      // keep their own roving/active-descendant behavior untouched.
+      if (currentIndex === -1) return;
 
       e.preventDefault();
       if (e.key === 'ArrowRight' && currentIndex < tvBoxes.length - 1) {
@@ -1587,7 +2817,7 @@
     });
 
     // ==========================================================================
-    // v3.4.0 Single-Screen Cockpit Interactive Logic
+    // v4.7.7 Single-Screen Cockpit Interactive Logic
     // ==========================================================================
     const cockpitDemo = document.getElementById('cockpitDemo');
     const cockpitSidebar = document.getElementById('cockpitSidebar');
@@ -1677,7 +2907,7 @@
     });
 
     // ==========================================================================
-    // v3.5.0 Actionable Toast & Above-Form Notification Logic
+    // v4.7.7 Actionable Toast & Above-Form Notification Logic
     // ==========================================================================
     function copyTextToClipboard(text, btn) {
       if (!text) return;
@@ -1851,6 +3081,817 @@
     dismissFormAlertBtn?.addEventListener('click', () => {
       formAboveAlert.style.display = 'none';
     });
+
+    // ==========================================================================
+    // v4.7.7 Componentized Form Suite (DatePicker, DateRangePicker, MultiSelect, Stepper)
+    // ==========================================================================
+    (function initShowcaseForms() {
+      const toIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const buildCells = (year, month) => {
+        const first = new Date(year, month, 1).getDay();
+        const dim = new Date(year, month + 1, 0).getDate();
+        const prevDim = new Date(year, month, 0).getDate();
+        const out = [];
+        for (let i = first - 1; i >= 0; i--) out.push({ iso: toIso(new Date(year, month - 1, prevDim - i)), day: prevDim - i, outside: true });
+        for (let i = 1; i <= dim; i++) out.push({ iso: toIso(new Date(year, month, i)), day: i, outside: false });
+        while (out.length < 42) {
+          const n = out.length - (first + dim) + 1;
+          out.push({ iso: toIso(new Date(year, month + 1, n)), day: n, outside: true });
+        }
+        return out;
+      };
+
+      // 1. DatePicker
+      const dp = document.getElementById('showcaseDatePicker');
+      const dpTrigger = document.getElementById('showcaseDateTrigger');
+      const dpValEl = document.getElementById('showcaseDateValue');
+      const dpPop = document.getElementById('showcaseDatePopover');
+      let dpDate = '2026-11-25', dpYear = 2026, dpMonth = 10;
+
+      function renderDp() {
+        const label = new Date(dpYear, dpMonth, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
+        const cells = buildCells(dpYear, dpMonth);
+        dpPop.innerHTML = `
+          <div class="r-ui-calendar-header">
+            <button type="button" class="r-ui-calendar-nav-btn" data-nav="-1"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+            <span class="r-ui-calendar-title">${label}</span>
+            <button type="button" class="r-ui-calendar-nav-btn" data-nav="1"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+          </div>
+          <div class="r-ui-calendar-grid">
+            ${['Su','Mo','Tu','We','Th','Fr','Sa'].map(w => `<span class="r-ui-calendar-weekday">${w}</span>`).join('')}
+            ${cells.map(c => `<button type="button" class="r-ui-calendar-day ${c.outside ? 'is-outside' : ''} ${dpDate === c.iso ? 'is-selected' : ''}" data-iso="${c.iso}">${c.day}</button>`).join('')}
+          </div>
+          <div class="r-ui-date-footer">
+            <button type="button" class="r-ui-btn r-ui-btn--ghost r-ui-btn--xs" data-act="clear">Clear</button>
+            <button type="button" class="r-ui-btn r-ui-btn--secondary r-ui-btn--xs" data-act="today">Today</button>
+          </div>`;
+      }
+      renderDp();
+
+      dpTrigger?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = dp.classList.toggle('is-open');
+        dpTrigger.setAttribute('aria-expanded', String(open));
+      });
+      dpPop?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nav = e.target.closest('[data-nav]');
+        if (nav) { const d = new Date(dpYear, dpMonth + Number(nav.dataset.nav), 1); dpYear = d.getFullYear(); dpMonth = d.getMonth(); renderDp(); return; }
+        const day = e.target.closest('[data-iso]');
+        if (day) { dpDate = day.dataset.iso; dpValEl.textContent = dpDate; dp.classList.remove('is-open'); renderDp(); return; }
+        const act = e.target.closest('[data-act]');
+        if (act?.dataset.act === 'today') { dpDate = toIso(new Date()); dpValEl.textContent = dpDate; dp.classList.remove('is-open'); renderDp(); }
+        if (act?.dataset.act === 'clear') { dpDate = ''; dpValEl.textContent = 'Select date...'; dp.classList.remove('is-open'); renderDp(); }
+      });
+
+      // 2. DateRangePicker
+      const rp = document.getElementById('showcaseRangePicker');
+      const rpTrigger = document.getElementById('showcaseRangeTrigger');
+      const rpValEl = document.getElementById('showcaseRangeValue');
+      const rpPop = document.getElementById('showcaseRangePopover');
+      let rStart = '2026-11-19', rEnd = '2026-11-25', rPreset = '7d', rpYear = 2026, rpMonth = 10;
+
+      function updateRangeLabel() {
+        rpValEl.textContent = (rStart && rEnd) ? `${rStart} – ${rEnd}` : (rStart ? `${rStart} – ...` : 'Select date range...');
+      }
+      function renderRp() {
+        const label = new Date(rpYear, rpMonth, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
+        const cells = buildCells(rpYear, rpMonth);
+        rpPop.innerHTML = `
+          <div class="r-ui-date-presets">
+            <button type="button" class="r-ui-date-preset-btn ${rPreset === 'today' ? 'is-active' : ''}" data-preset="today">Today</button>
+            <button type="button" class="r-ui-date-preset-btn ${rPreset === '7d' ? 'is-active' : ''}" data-preset="7d">Last 7D</button>
+            <button type="button" class="r-ui-date-preset-btn ${rPreset === '30d' ? 'is-active' : ''}" data-preset="30d">Last 30D</button>
+          </div>
+          <div class="r-ui-calendar-header">
+            <button type="button" class="r-ui-calendar-nav-btn" data-nav="-1"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+            <span class="r-ui-calendar-title">${label}</span>
+            <button type="button" class="r-ui-calendar-nav-btn" data-nav="1"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+          </div>
+          <div class="r-ui-calendar-grid">
+            ${['Su','Mo','Tu','We','Th','Fr','Sa'].map(w => `<span class="r-ui-calendar-weekday">${w}</span>`).join('')}
+            ${cells.map(c => {
+              const inRange = rStart && rEnd && c.iso > rStart && c.iso < rEnd;
+              const isStart = c.iso === rStart;
+              const isEnd = c.iso === rEnd;
+              return `<button type="button" class="r-ui-calendar-day ${c.outside ? 'is-outside' : ''} ${inRange ? 'is-in-range' : ''} ${isStart ? 'is-range-start' : ''} ${isEnd ? 'is-range-end' : ''}" data-iso="${c.iso}">${c.day}</button>`;
+            }).join('')}
+          </div>
+          <div class="r-ui-date-footer">
+            <button type="button" class="r-ui-btn r-ui-btn--ghost r-ui-btn--xs" data-act="reset">Reset</button>
+            <button type="button" class="r-ui-btn r-ui-btn--primary r-ui-btn--xs" data-act="apply">Apply</button>
+          </div>`;
+      }
+      renderRp();
+
+      rpTrigger?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = rp.classList.toggle('is-open');
+        rpTrigger.setAttribute('aria-expanded', String(open));
+      });
+      rpPop?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const presetBtn = e.target.closest('[data-preset]');
+        if (presetBtn) {
+          rPreset = presetBtn.dataset.preset;
+          const end = new Date(2026, 10, 25);
+          const start = new Date(end);
+          if (rPreset === '7d') start.setDate(end.getDate() - 6);
+          if (rPreset === '30d') start.setDate(end.getDate() - 29);
+          rStart = toIso(start); rEnd = toIso(end);
+          updateRangeLabel(); renderRp(); rp.classList.remove('is-open'); return;
+        }
+        const nav = e.target.closest('[data-nav]');
+        if (nav) { const d = new Date(rpYear, rpMonth + Number(nav.dataset.nav), 1); rpYear = d.getFullYear(); rpMonth = d.getMonth(); renderRp(); return; }
+        const day = e.target.closest('[data-iso]');
+        if (day) {
+          const iso = day.dataset.iso;
+          rPreset = 'custom';
+          if (!rStart || (rStart && rEnd)) { rStart = iso; rEnd = ''; }
+          else if (iso < rStart) { rEnd = rStart; rStart = iso; }
+          else { rEnd = iso; }
+          updateRangeLabel(); renderRp(); return;
+        }
+        const act = e.target.closest('[data-act]');
+        if (act?.dataset.act === 'reset') { rStart = ''; rEnd = ''; rPreset = ''; updateRangeLabel(); renderRp(); }
+        if (act?.dataset.act === 'apply') { rp.classList.remove('is-open'); }
+      });
+
+      // 3. Multi-Select
+      const ms = document.getElementById('showcaseMultiSelect');
+      const msTrig = document.getElementById('showcaseMultiTrigger');
+      const msPop = document.getElementById('showcaseMultiPopover');
+      const zones = ['US-East', 'EU-Central', 'AP-Southeast', 'SA-East'];
+      let selectedZones = ['US-East', 'EU-Central'];
+
+      function renderMs() {
+        msTrig.innerHTML = selectedZones.length
+          ? selectedZones.map(z => `<span class="r-ui-chip"><span>${z}</span><span class="r-ui-chip__close" data-remove="${z}"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></span></span>`).join('')
+          : `<span class="r-ui-field-hint">Select zones...</span>`;
+        msPop.innerHTML = zones.map(z => `<div class="r-ui-custom-select__option ${selectedZones.includes(z) ? 'is-selected' : ''}" data-opt="${z}"><span>${z}</span><span>${selectedZones.includes(z) ? '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>' : ''}</span></div>`).join('');
+        msPop.style.display = ms.classList.contains('is-open') ? 'flex' : 'none';
+      }
+      renderMs();
+      msTrig?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const rem = e.target.closest('[data-remove]');
+        if (rem) { selectedZones = selectedZones.filter(z => z !== rem.dataset.remove); renderMs(); return; }
+        ms.classList.toggle('is-open'); renderMs();
+      });
+      msPop?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const opt = e.target.closest('[data-opt]');
+        if (!opt) return;
+        const v = opt.dataset.opt;
+        selectedZones = selectedZones.includes(v) ? selectedZones.filter(z => z !== v) : [...selectedZones, v];
+        renderMs();
+      });
+
+      // 4. Stepper, Radio Cards, Checkbox, Textarea Counter & Form Submit
+      const stepInput = document.getElementById('stepperValInput');
+      document.getElementById('stepperDecBtn')?.addEventListener('click', () => { stepInput.value = Math.max(1, Number(stepInput.value) - 1); });
+      document.getElementById('stepperIncBtn')?.addEventListener('click', () => { stepInput.value = Math.min(32, Number(stepInput.value) + 1); });
+
+      document.querySelectorAll('#showcaseRadioCards .r-ui-radio-card').forEach(card => {
+        card.addEventListener('click', () => {
+          document.querySelectorAll('#showcaseRadioCards .r-ui-radio-card').forEach(c => { c.classList.remove('is-selected'); c.setAttribute('aria-checked', 'false'); });
+          card.classList.add('is-selected'); card.setAttribute('aria-checked', 'true');
+        });
+      });
+
+      // Input + Custom Select Combo (Quota Unit)
+      const qSelect = document.getElementById('quotaUnitSelect');
+      const qTrig = document.getElementById('quotaUnitTrigger');
+      const qLabel = document.getElementById('quotaUnitLabel');
+      qTrig?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = qSelect.classList.toggle('is-open');
+        qTrig.setAttribute('aria-expanded', String(open));
+      });
+      document.querySelectorAll('#quotaUnitPopover .r-ui-custom-select__option').forEach(opt => {
+        opt.addEventListener('click', (e) => {
+          e.stopPropagation();
+          qLabel.textContent = opt.dataset.val;
+          document.querySelectorAll('#quotaUnitPopover .r-ui-custom-select__option').forEach(o => o.classList.remove('is-selected'));
+          opt.classList.add('is-selected');
+          qSelect.classList.remove('is-open');
+        });
+      });
+
+      // TagInput
+      const tagWrap = document.getElementById('showcaseTagInput');
+      const tagDraft = document.getElementById('showcaseTagDraft');
+      tagWrap?.addEventListener('click', (e) => {
+        const closeBtn = e.target.closest('.r-ui-chip__close');
+        if (closeBtn) closeBtn.closest('.r-ui-chip')?.remove();
+      });
+      tagDraft?.addEventListener('keydown', (e) => {
+        if ((e.key === 'Enter' || e.key === ',') && tagDraft.value.trim()) {
+          e.preventDefault();
+          const val = tagDraft.value.trim();
+          const chip = document.createElement('span');
+          chip.className = 'r-ui-chip';
+          chip.innerHTML = `<span>${val}</span><span class="r-ui-chip__close" data-tag="${val}"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></span>`;
+          tagWrap.insertBefore(chip, tagDraft);
+          tagDraft.value = '';
+        }
+      });
+
+      // SwitchField, ColorSwatch & OTP Auto-Advance
+      document.getElementById('showcaseSwitchField')?.addEventListener('click', (e) => {
+        const on = e.currentTarget.classList.toggle('is-active');
+        e.currentTarget.setAttribute('aria-checked', String(on));
+      });
+      document.querySelectorAll('#showcaseColorSwatches .r-ui-color-swatch-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#showcaseColorSwatches .r-ui-color-swatch-btn').forEach(b => b.classList.remove('is-selected'));
+          btn.classList.add('is-selected');
+        });
+      });
+      const otpCells = Array.from(document.querySelectorAll('#showcaseOtpGroup .r-ui-otp-cell'));
+      otpCells.forEach((cell, idx) => {
+        cell.addEventListener('input', () => { if (cell.value && idx < otpCells.length - 1) otpCells[idx + 1].focus(); });
+        cell.addEventListener('keydown', (e) => { if (e.key === 'Backspace' && !cell.value && idx > 0) otpCells[idx - 1].focus(); });
+      });
+
+      document.getElementById('showcaseConfirmCheck')?.addEventListener('click', (e) => {
+        e.currentTarget.classList.toggle('is-checked');
+      });
+
+      const notesEl = document.getElementById('releaseNotesInput');
+      const notesCount = document.getElementById('releaseNotesCounter');
+      notesEl?.addEventListener('input', () => { notesCount.textContent = `${notesEl.value.length} / 160`; });
+
+      document.getElementById('consistentFormDemo')?.addEventListener('submit', () => {
+        const host = document.getElementById('endpointHostInput').value.trim();
+        const grp = document.getElementById('endpointFieldGroup');
+        if (!host) { grp.classList.add('is-error'); return; }
+        grp.classList.remove('is-error');
+        triggerToast({
+          intent: 'success',
+          title: 'Rollout Scheduled',
+          message: `Target ${host} (${stepInput.value} replicas) scheduled for ${dpDate || 'unscheduled'} (${rStart} – ${rEnd}).`,
+          copyText: `${host} | ${dpDate} | ${rStart}->${rEnd}`
+        });
+      });
+
+      document.addEventListener('click', () => {
+        dp?.classList.remove('is-open');
+        rp?.classList.remove('is-open');
+        ms?.classList.remove('is-open');
+        qSelect?.classList.remove('is-open');
+        mp?.classList.remove('is-open');
+        if (msPop) msPop.style.display = 'none';
+      });
+
+      // MonthPicker, ToggleGroup, CheckboxCardGroup, DualRangeSlider
+      const mp = document.getElementById('showcaseMonthPicker');
+      const mpTrig = document.getElementById('showcaseMonthTrigger');
+      const mpValEl = document.getElementById('showcaseMonthVal');
+      const mpPop = document.getElementById('showcaseMonthPopover');
+      let mpYear = 2026, mpVal = '2026-11';
+      const mpMonths = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+      function renderMp() {
+        if (!mpPop) return;
+        mpPop.innerHTML = `<div class="r-ui-calendar-header"><button type="button" class="r-ui-calendar-nav-btn" data-ynav="-1"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button><span class="r-ui-calendar-title">${mpYear}</span><button type="button" class="r-ui-calendar-nav-btn" data-ynav="1"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></div><div class="r-ui-month-grid">${mpMonths.map((m, i) => { const ym = `${mpYear}-${String(i + 1).padStart(2, '0')}`; return `<button type="button" class="r-ui-month-cell ${mpVal === ym ? 'is-selected' : ''}" data-ym="${ym}">${m}</button>`; }).join('')}</div>`;
+      }
+      renderMp();
+      mpTrig?.addEventListener('click', (e) => { e.stopPropagation(); mp.classList.toggle('is-open'); });
+      mpPop?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const yn = e.target.closest('[data-ynav]'); if (yn) { mpYear += Number(yn.dataset.ynav); renderMp(); return; }
+        const mc = e.target.closest('[data-ym]'); if (mc) { mpVal = mc.dataset.ym; mpValEl.textContent = mpVal; mp.classList.remove('is-open'); renderMp(); }
+      });
+
+      document.querySelectorAll('#showcaseToggleGroup .r-ui-toggle-group__item').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#showcaseToggleGroup .r-ui-toggle-group__item').forEach(b => b.classList.remove('is-selected'));
+          btn.classList.add('is-selected');
+        });
+      });
+      document.querySelectorAll('#showcaseCheckboxCards .r-ui-checkbox-card').forEach(card => {
+        card.addEventListener('click', () => {
+          const on = card.classList.toggle('is-selected');
+          card.setAttribute('aria-checked', String(on));
+          card.querySelector('.r-ui-checkbox')?.classList.toggle('is-checked', on);
+        });
+      });
+      const dMin = document.getElementById('showcaseDualMin'), dMax = document.getElementById('showcaseDualMax');
+      const dFill = document.getElementById('showcaseDualFill'), dOut = document.getElementById('showcaseDualRangeReadout');
+      function syncDual() {
+        if (!dMin || !dMax) return;
+        let a = Number(dMin.value), b = Number(dMax.value);
+        if (a > b - 5) { a = b - 5; dMin.value = a; }
+        if (dFill) { dFill.style.left = `${a}%`; dFill.style.width = `${b - a}%`; }
+        if (dOut) dOut.textContent = `${a}ms – ${b}ms`;
+      }
+      dMin?.addEventListener('input', syncDual);
+      dMax?.addEventListener('input', syncDual);
+    })();
+  </script>
+  <script>
+    // v4.7.7 Showcase: Tabs, Accordion, CommandPalette filter, Drawer
+    (() => {
+      const tabPanels = {
+        overview: '2 vCPU / 4 GB — eu-west-1a — uptime 41 days, firmware 2026.11.',
+        telemetry: 'p95 142 ms, error rate 0.8%, ingress 1,240 req/min at peak (18:40).',
+        access: '4 members: Rafi (admin), Amelia (ops), Bagus (viewer), +1 invited.'
+      };
+      const tabPanel = document.getElementById('showcaseTabPanel');
+      document.querySelectorAll('.r-ui-tab-btn[data-tab]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.r-ui-tab-btn[data-tab]').forEach((b) => {
+            const selected = b === btn;
+            b.classList.toggle('is-selected', selected);
+            b.setAttribute('aria-selected', String(selected));
+          });
+          if (tabPanel) tabPanel.textContent = tabPanels[btn.dataset.tab] || '';
+        });
+      });
+
+      document.querySelectorAll('[data-accordion]').forEach((header) => {
+        header.addEventListener('click', () => {
+          const content = header.nextElementSibling;
+          const expanded = header.getAttribute('aria-expanded') === 'true';
+          header.setAttribute('aria-expanded', String(!expanded));
+          if (content) content.hidden = expanded;
+        });
+      });
+
+      const cmdInput = document.getElementById('showcaseCommandInput');
+      const cmdItems = Array.from(document.querySelectorAll('#showcaseCommandList .r-ui-command-item'));
+      const cmdEmpty = document.getElementById('showcaseCommandEmpty');
+      document.addEventListener('keydown', (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+          event.preventDefault();
+          cmdInput?.focus();
+          cmdInput?.select();
+        }
+      });
+      cmdInput?.addEventListener('input', () => {
+        const query = cmdInput.value.trim().toLowerCase();
+        let visible = 0;
+        let firstVisible = null;
+        cmdItems.forEach((item) => {
+          const match = !query || `${item.textContent} ${item.dataset.command || ''}`.toLowerCase().includes(query);
+          item.style.display = match ? '' : 'none';
+          if (match) { visible += 1; if (!firstVisible) firstVisible = item; }
+        });
+        if (cmdEmpty) cmdEmpty.hidden = visible !== 0;
+        cmdItems.forEach((item) => {
+          const isActive = item === firstVisible;
+          item.classList.toggle('is-active', isActive);
+          item.setAttribute('aria-selected', String(isActive));
+        });
+        cmdInput.setAttribute('aria-activedescendant', firstVisible ? firstVisible.id : '');
+      });
+      cmdInput?.addEventListener('keydown', (event) => {
+        const visibleItems = cmdItems.filter((item) => item.style.display !== 'none');
+        const activeIndex = visibleItems.findIndex((item) => item.classList.contains('is-active'));
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const next = event.key === 'ArrowDown'
+            ? Math.min(activeIndex + 1, visibleItems.length - 1)
+            : Math.max(activeIndex - 1, 0);
+          visibleItems.forEach((item, index) => {
+            const isActive = index === next;
+            item.classList.toggle('is-active', isActive);
+            item.setAttribute('aria-selected', String(isActive));
+          });
+          cmdInput.setAttribute('aria-activedescendant', visibleItems[next]?.id || '');
+        } else if (event.key === 'Enter' && visibleItems[activeIndex]) {
+          event.preventDefault();
+          visibleItems[activeIndex].click();
+        }
+      });
+
+      const drawer = document.getElementById('showcaseDrawer');
+      const drawerOverlay = document.getElementById('showcaseDrawerOverlay');
+      const setDrawer = (open) => {
+        drawer?.classList.toggle('is-open', open);
+        drawerOverlay?.classList.toggle('is-open', open);
+      };
+      const drawerTrigger = document.getElementById('showcaseDrawerBtn');
+      const closeDrawer = () => {
+        const wasOpen = drawer?.classList.contains('is-open');
+        setDrawer(false);
+        if (wasOpen) drawerTrigger?.focus();
+      };
+      drawerTrigger?.addEventListener('click', () => setDrawer(true));
+      document.getElementById('showcaseDrawerClose')?.addEventListener('click', closeDrawer);
+      drawerOverlay?.addEventListener('click', closeDrawer);
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') closeDrawer();
+      });
+    })();
+  </script>
+  <script>
+    // v4.7.7 Showcase: DataTable (Card 11) & remaining-suite demos (Card 12)
+    (() => {
+      const TABLE_DATA = [
+        { node: 'edge-eu-01', region: 'eu-west-1a', p95: 142, err: 0.8, quota: 72, status: 'Healthy' },
+        { node: 'edge-eu-02', region: 'eu-west-1b', p95: 188, err: 1.2, quota: 64, status: 'Healthy' },
+        { node: 'edge-us-01', region: 'us-east-1', p95: 96, err: 0.4, quota: 41, status: 'Healthy' },
+        { node: 'edge-us-02', region: 'us-east-1', p95: 231, err: 2.9, quota: 88, status: 'Degraded' },
+        { node: 'edge-ap-01', region: 'ap-southeast-2', p95: 174, err: 1.6, quota: 57, status: 'Healthy' },
+        { node: 'edge-ap-02', region: 'ap-northeast-1', p95: 205, err: 0.9, quota: 79, status: 'Degraded' },
+        { node: 'batch-runner-03', region: 'eu-west-1a', p95: 320, err: 0.2, quota: 33, status: 'Healthy' },
+        { node: 'edge-sa-01', region: 'sa-east-1', p95: 260, err: 3.8, quota: 91, status: 'Critical' },
+      ];
+      const PAGE_SIZE = 4;
+      const tableState = { sortKey: null, dir: 1, filter: 'all', query: '', page: 1, selected: new Set() };
+      const tbody = document.getElementById('showcaseTableBody');
+      const emptyEl = document.getElementById('showcaseTableEmpty');
+      const pageLabel = document.getElementById('showcasePageLabel');
+      const pageCount = document.getElementById('showcasePageCount');
+      const checkAll = document.getElementById('showcaseTableCheckAll');
+      const bulkBar = document.getElementById('showcaseBulkBar');
+      const bulkCount = document.getElementById('showcaseBulkCount');
+      const badgeClass = (status) => (status === 'Healthy' ? 'r-ui-badge--success' : status === 'Degraded' ? 'r-ui-badge--warning' : 'r-ui-badge--error');
+      const barClass = (quota) => (quota >= 85 ? 'is-error' : quota >= 65 ? 'is-warning' : '');
+      function filteredRows() {
+        let rows = TABLE_DATA.filter((row) => tableState.filter === 'all' || row.status === tableState.filter);
+        rows = rows.filter((row) => `${row.node} ${row.region}`.toLowerCase().includes(tableState.query));
+        if (tableState.sortKey) {
+          const key = tableState.sortKey;
+          rows = [...rows].sort((a, b) => {
+            const av = a[key];
+            const bv = b[key];
+            return (typeof av === 'string' ? av.localeCompare(bv) : av - bv) * tableState.dir;
+          });
+        }
+        return rows;
+      }
+      function renderTable() {
+        const rows = filteredRows();
+        const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+        tableState.page = Math.min(tableState.page, pages);
+        const start = (tableState.page - 1) * PAGE_SIZE;
+        const pageRows = rows.slice(start, start + PAGE_SIZE);
+        tbody.innerHTML = pageRows.map((row) => {
+          const selected = tableState.selected.has(row.node);
+          return `<tr class="${selected ? 'is-selected' : ''}">
+            <td><button type="button" class="r-ui-check ${selected ? 'is-checked' : ''}" data-node="${row.node}" role="checkbox" aria-checked="${selected}" aria-label="Select ${row.node}">${selected ? '✓' : ''}</button></td>
+            <td><strong style="color: var(--r-ui-color-text-primary);">${row.node}</strong></td>
+            <td>${row.region}</td><td>${row.p95} ms</td><td>${row.err.toFixed(1)}%</td>
+            <td><span style="display: flex; align-items: center; gap: 8px;"><span class="r-ui-progress"><span class="r-ui-progress__bar ${barClass(row.quota)}" style="display: block; width: ${row.quota}%;"></span></span>${row.quota}%</span></td>
+            <td><span class="r-ui-badge ${badgeClass(row.status)}">${row.status}</span></td></tr>`;
+        }).join('');
+        const tableEl = emptyEl?.previousElementSibling;
+        if (tableEl) tableEl.style.display = rows.length ? '' : 'none';
+        if (emptyEl) emptyEl.hidden = rows.length !== 0;
+        if (pageLabel) pageLabel.textContent = `Page ${tableState.page} of ${pages}`;
+        if (pageCount) pageCount.textContent = `${rows.length} of ${TABLE_DATA.length} nodes`;
+        const prev = document.getElementById('showcasePagePrev');
+        const next = document.getElementById('showcasePageNext');
+        if (prev) prev.disabled = tableState.page <= 1;
+        if (next) next.disabled = tableState.page >= pages;
+        const pageNodes = pageRows.map((row) => row.node);
+        const selectedOnPage = pageNodes.filter((node) => tableState.selected.has(node)).length;
+        if (checkAll) {
+          const all = pageNodes.length > 0 && selectedOnPage === pageNodes.length;
+          checkAll.classList.toggle('is-checked', all);
+          checkAll.textContent = all ? '✓' : '';
+          checkAll.setAttribute('aria-checked', selectedOnPage === 0 ? 'false' : all ? 'true' : 'mixed');
+        }
+        if (bulkBar) bulkBar.classList.toggle('is-visible', tableState.selected.size > 0);
+        if (bulkCount) bulkCount.textContent = `${tableState.selected.size} selected`;
+      }
+      document.querySelectorAll('[data-sort-btn]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.sortBtn;
+          if (tableState.sortKey === key) tableState.dir *= -1;
+          else { tableState.sortKey = key; tableState.dir = 1; }
+          document.querySelectorAll('.r-ui-table th[aria-sort]').forEach((th) => {
+            const isCurrent = th.contains(btn);
+            th.setAttribute('aria-sort', isCurrent ? (tableState.dir === 1 ? 'ascending' : 'descending') : 'none');
+            const arrow = th.querySelector('[data-sort-arrow]');
+            if (arrow) arrow.textContent = isCurrent ? (tableState.dir === 1 ? '↑' : '↓') : '';
+          });
+          renderTable();
+        });
+      });
+      document.querySelectorAll('[data-table-filter]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          document.querySelectorAll('[data-table-filter]').forEach((c) => {
+            const selected = c === chip;
+            c.classList.toggle('is-selected', selected);
+            c.setAttribute('aria-pressed', String(selected));
+          });
+          tableState.filter = chip.dataset.tableFilter;
+          tableState.page = 1;
+          renderTable();
+        });
+      });
+      document.getElementById('showcaseTableSearch')?.addEventListener('input', (event) => {
+        tableState.query = event.target.value.trim().toLowerCase();
+        tableState.page = 1;
+        renderTable();
+      });
+      document.getElementById('showcasePagePrev')?.addEventListener('click', () => { tableState.page -= 1; renderTable(); });
+      document.getElementById('showcasePageNext')?.addEventListener('click', () => { tableState.page += 1; renderTable(); });
+      checkAll?.addEventListener('click', () => {
+        const rows = filteredRows().slice((tableState.page - 1) * PAGE_SIZE, tableState.page * PAGE_SIZE);
+        const allSelected = rows.every((row) => tableState.selected.has(row.node));
+        rows.forEach((row) => (allSelected ? tableState.selected.delete(row.node) : tableState.selected.add(row.node)));
+        renderTable();
+      });
+      tbody?.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-node]');
+        if (!btn) return;
+        const node = btn.dataset.node;
+        if (tableState.selected.has(node)) tableState.selected.delete(node);
+        else tableState.selected.add(node);
+        renderTable();
+      });
+      document.getElementById('showcaseBulkClear')?.addEventListener('click', () => {
+        tableState.selected.clear();
+        renderTable();
+      });
+      document.getElementById('showcaseTableReset')?.addEventListener('click', () => {
+        tableState.filter = 'all';
+        tableState.query = '';
+        tableState.page = 1;
+        document.querySelectorAll('[data-table-filter]').forEach((c) => {
+          const selected = c.dataset.tableFilter === 'all';
+          c.classList.toggle('is-selected', selected);
+          c.setAttribute('aria-pressed', String(selected));
+        });
+        const search = document.getElementById('showcaseTableSearch');
+        if (search) search.value = '';
+        renderTable();
+      });
+      renderTable();
+
+      // Card 12 interactions
+      document.querySelectorAll('[data-seg]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('[data-seg]').forEach((b) => {
+            const selected = b === btn;
+            b.classList.toggle('is-selected', selected);
+            b.setAttribute('aria-selected', String(selected));
+          });
+        });
+      });
+      const comboInput = document.getElementById('showcaseComboboxInput');
+      const comboOptions = Array.from(document.querySelectorAll('[data-combo]'));
+      comboInput?.addEventListener('input', () => {
+        const query = comboInput.value.trim().toLowerCase();
+        comboOptions.forEach((opt) => { opt.style.display = opt.dataset.combo.toLowerCase().includes(query) ? '' : 'none'; });
+      });
+      comboOptions.forEach((opt) => opt.addEventListener('click', () => {
+        if (comboInput) comboInput.value = opt.dataset.combo;
+        comboOptions.forEach((o) => o.setAttribute('aria-selected', String(o === opt)));
+      }));
+
+      const currencyInput = document.getElementById('showcaseCurrencyInput');
+      currencyInput?.addEventListener('input', () => {
+        const digits = currencyInput.value.replace(/\D/g, '').slice(0, 15);
+        currencyInput.value = digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+      });
+
+      const passwordInput = document.getElementById('showcasePasswordInput');
+      const passwordToggle = document.getElementById('showcasePasswordToggle');
+      passwordToggle?.addEventListener('click', () => {
+        const showing = passwordInput?.type === 'text';
+        if (passwordInput) passwordInput.type = showing ? 'password' : 'text';
+        passwordToggle.textContent = showing ? 'Show' : 'Hide';
+        passwordToggle.setAttribute('aria-pressed', String(!showing));
+      });
+
+      const timeBtn = document.getElementById('showcaseTimeBtn');
+      const timePanel = document.getElementById('showcaseTimePanel');
+      const dateTimeBtn = document.getElementById('showcaseDateTimeBtn');
+      const dateTimePanel = document.getElementById('showcaseDateTimePanel');
+      timeBtn?.addEventListener('click', () => { timePanel?.classList.toggle('is-open'); dateTimePanel?.classList.remove('is-open'); });
+      dateTimeBtn?.addEventListener('click', () => { dateTimePanel?.classList.toggle('is-open'); timePanel?.classList.remove('is-open'); });
+      document.querySelectorAll('[data-time]').forEach((opt) => opt.addEventListener('click', () => {
+        if (timeBtn) timeBtn.textContent = opt.dataset.time;
+        timePanel?.classList.remove('is-open');
+      }));
+      document.querySelectorAll('[data-datetime]').forEach((opt) => opt.addEventListener('click', () => {
+        if (dateTimeBtn) dateTimeBtn.textContent = opt.dataset.datetime;
+        dateTimePanel?.classList.remove('is-open');
+      }));
+
+      document.querySelectorAll('[data-choice]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const checked = btn.classList.toggle('is-checked');
+          btn.textContent = checked ? '✓' : '';
+          btn.setAttribute('aria-checked', String(checked));
+        });
+      });
+
+      const slider = document.getElementById('showcaseSlider');
+      const sliderOut = document.getElementById('showcaseSliderOut');
+      slider?.addEventListener('input', () => { if (sliderOut) sliderOut.textContent = `${slider.value} ms`; });
+
+      const kvList = document.getElementById('showcaseKvList');
+      document.getElementById('showcaseKvAdd')?.addEventListener('click', () => {
+        const row = document.createElement('div');
+        row.className = 'r-ui-kv-row';
+        row.innerHTML = '<input type="text" class="r-ui-input" placeholder="key" aria-label="Tag key"><input type="text" class="r-ui-input" placeholder="value" aria-label="Tag value"><button type="button" class="r-ui-btn r-ui-btn-secondary" data-kv-remove style="height: 30px; padding: 0 8px;">Remove</button>';
+        kvList?.appendChild(row);
+      });
+      kvList?.addEventListener('click', (event) => {
+        if (event.target.closest('[data-kv-remove]')) event.target.closest('.r-ui-kv-row')?.remove();
+      });
+
+      const destructivePanel = document.getElementById('showcaseDestructivePanel');
+      document.getElementById('showcaseDestructiveBtn')?.addEventListener('click', () => destructivePanel?.classList.toggle('is-open'));
+      document.getElementById('showcaseDestructiveCancel')?.addEventListener('click', () => destructivePanel?.classList.remove('is-open'));
+      document.getElementById('showcaseDestructiveConfirm')?.addEventListener('click', (event) => {
+        const done = document.getElementById('showcaseDestructiveDone');
+        if (done) done.hidden = false;
+        event.currentTarget.disabled = true;
+        event.currentTarget.textContent = 'Scheduled';
+      });
+
+      const treeRoot = document.querySelector('.r-ui-tree[role="tree"]');
+      const setTreeExpanded = (btn, expanded) => {
+        btn.setAttribute('aria-expanded', String(expanded));
+        const children = btn.nextElementSibling;
+        if (children) children.hidden = !expanded;
+      };
+      const selectTreeItem = (item) => {
+        treeRoot?.querySelectorAll('[role="treeitem"]').forEach((node) => {
+          const selected = node === item;
+          node.classList.toggle('is-selected', selected);
+          node.setAttribute('aria-selected', String(selected));
+        });
+      };
+      document.querySelectorAll('[data-tree-toggle]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          setTreeExpanded(btn, btn.getAttribute('aria-expanded') !== 'true');
+          selectTreeItem(btn);
+        });
+      });
+      treeRoot?.querySelectorAll('[role="treeitem"]:not([data-tree-toggle])').forEach((item) => {
+        item.addEventListener('click', () => selectTreeItem(item));
+      });
+      treeRoot?.addEventListener('keydown', (event) => {
+        const item = event.target.closest('[role="treeitem"]');
+        if (!item) return;
+        const visible = Array.from(treeRoot.querySelectorAll('[role="treeitem"]')).filter((node) => !node.closest('[hidden]') && getComputedStyle(node).display !== 'none');
+        const index = visible.indexOf(item);
+        if (event.key === 'ArrowDown' && index < visible.length - 1) { event.preventDefault(); visible[index + 1].focus(); }
+        else if (event.key === 'ArrowUp' && index > 0) { event.preventDefault(); visible[index - 1].focus(); }
+        else if (event.key === 'ArrowRight' && item.hasAttribute('data-tree-toggle')) {
+          event.preventDefault();
+          setTreeExpanded(item, true);
+          item.nextElementSibling?.querySelector('[role="treeitem"]')?.focus();
+        } else if (event.key === 'ArrowLeft') {
+          event.preventDefault();
+          if (item.hasAttribute('data-tree-toggle') && item.getAttribute('aria-expanded') === 'true') setTreeExpanded(item, false);
+          else item.closest('.r-ui-tree-children')?.previousElementSibling?.focus();
+        }
+      });
+
+      const dropzone = document.getElementById('showcaseDropzone');
+      const dropFiles = document.getElementById('showcaseDropzoneFiles');
+      let dropCount = 0;
+      const addDropFile = (name) => {
+        dropCount += 1;
+        const entry = document.createElement('span');
+        entry.className = 'r-ui-badge';
+        entry.style.width = 'fit-content';
+        entry.textContent = name || `telemetry-evidence-${dropCount}.csv · 2.4 MB`;
+        dropFiles?.appendChild(entry);
+      };
+      dropzone?.addEventListener('click', () => addDropFile());
+      dropzone?.addEventListener('keydown', (event) => { if (event.key === 'Enter') addDropFile(); });
+      dropzone?.addEventListener('dragover', (event) => { event.preventDefault(); dropzone.classList.add('is-over'); });
+      dropzone?.addEventListener('dragleave', () => dropzone.classList.remove('is-over'));
+      dropzone?.addEventListener('drop', (event) => {
+        event.preventDefault();
+        dropzone.classList.remove('is-over');
+        const files = event.dataTransfer?.files;
+        if (files && files.length) Array.from(files).forEach((file) => addDropFile(`${file.name} · ${(file.size / 1024).toFixed(1)} KB`));
+        else addDropFile();
+      });
+    })();
+  </script>
+  <script>
+    // v4.7.7 Showcase: SearchableSelect, structured form + ToastStack reuse, Spinner toggle, CopyButton (Card 13-14)
+    (() => {
+      const trigger = document.getElementById('showcaseSearchableTrigger');
+      const panel = document.getElementById('showcaseSearchablePanel');
+      const search = document.getElementById('showcaseSearchableSearch');
+      const triggerLabel = document.getElementById('showcaseSearchableTriggerLabel');
+      const empty = document.getElementById('showcaseSearchableEmpty');
+      const options = Array.from(document.querySelectorAll('[data-person]'));
+      const setSearchableActive = (activeOpt) => {
+        options.forEach((opt) => {
+          const isActive = opt === activeOpt;
+          opt.classList.toggle('is-active', isActive);
+          opt.setAttribute('aria-selected', String(isActive));
+        });
+        if (search) search.setAttribute('aria-activedescendant', activeOpt ? activeOpt.id : '');
+      };
+      const selectSearchable = (opt) => {
+        if (triggerLabel && opt) triggerLabel.textContent = opt.dataset.person;
+        panel?.classList.remove('is-open');
+        trigger?.setAttribute('aria-expanded', 'false');
+        search?.setAttribute('aria-expanded', 'false');
+        trigger?.focus();
+      };
+      const visibleOptions = () => options.filter((opt) => opt.style.display !== 'none');
+      trigger?.addEventListener('click', () => {
+        const open = panel?.classList.toggle('is-open');
+        trigger.setAttribute('aria-expanded', String(open));
+        search?.setAttribute('aria-expanded', String(open));
+        if (open) search?.focus();
+      });
+      search?.addEventListener('input', () => {
+        const query = search.value.trim().toLowerCase();
+        let firstVisible = null;
+        options.forEach((opt) => {
+          const match = opt.dataset.person.toLowerCase().includes(query);
+          opt.style.display = match ? '' : 'none';
+          if (match && !firstVisible) firstVisible = opt;
+        });
+        if (empty) empty.hidden = Boolean(firstVisible);
+        setSearchableActive(firstVisible);
+      });
+      search?.addEventListener('keydown', (event) => {
+        const visible = visibleOptions();
+        if (!visible.length) return;
+        const activeIndex = visible.findIndex((opt) => opt.classList.contains('is-active'));
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const next = event.key === 'ArrowDown'
+            ? Math.min(activeIndex + 1, visible.length - 1)
+            : Math.max(activeIndex - 1, 0);
+          setSearchableActive(visible[next]);
+        } else if (event.key === 'Enter') {
+          event.preventDefault();
+          selectSearchable(visible[activeIndex] || visible[0]);
+        } else if (event.key === 'Escape') {
+          panel?.classList.remove('is-open');
+          trigger?.setAttribute('aria-expanded', 'false');
+          search.setAttribute('aria-expanded', 'false');
+          trigger?.focus();
+        }
+      });
+      options.forEach((opt) => opt.addEventListener('click', () => selectSearchable(opt)));
+
+      const spinner = document.getElementById('showcaseSpinner');
+      const spinnerToggle = document.getElementById('showcaseSpinnerToggle');
+      spinnerToggle?.addEventListener('click', () => {
+        const paused = spinnerToggle.getAttribute('aria-pressed') === 'true';
+        spinnerToggle.setAttribute('aria-pressed', String(!paused));
+        spinnerToggle.textContent = paused ? 'Pause' : 'Resume';
+        if (spinner) spinner.style.animationPlayState = paused ? 'running' : 'paused';
+      });
+
+      const gatewayForm = document.getElementById('showcaseGatewayForm');
+      const errorSummary = document.getElementById('gwErrorSummary');
+      gatewayForm?.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const name = document.getElementById('gwName')?.value.trim() || '';
+        const token = document.getElementById('gwToken')?.value.trim() || '';
+        const valid = name.startsWith('edge-') && token.length >= 8;
+        if (errorSummary) errorSummary.hidden = valid;
+        if (valid) document.getElementById('triggerSuccessToastBtn')?.click();
+      });
+
+      const copyBtn = document.getElementById('copyReactSnippetBtn');
+      copyBtn?.addEventListener('click', async () => {
+        const snippet = document.getElementById('reactSnippetPre')?.innerText || '';
+        try {
+          await navigator.clipboard.writeText(snippet);
+        } catch {
+          const area = document.createElement('textarea');
+          area.value = snippet;
+          document.body.appendChild(area);
+          area.select();
+          document.execCommand('copy');
+          area.remove();
+        }
+        const original = copyBtn.textContent;
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => { copyBtn.textContent = original; }, 1500);
+      });
+
+      // v4.7.7 a11y: arrow-key roaming for Tabs & SegmentedControl, Space on Dropzone
+      const rovingKeyboard = (container, itemSelector, activate) => {
+        container?.addEventListener('keydown', (event) => {
+          if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+          const items = Array.from(container.querySelectorAll(itemSelector));
+          const index = items.indexOf(document.activeElement);
+          if (index < 0) return;
+          event.preventDefault();
+          const next = items[(index + (event.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length];
+          next.focus();
+          activate(next);
+        });
+      };
+      rovingKeyboard(document.querySelector('.r-ui-tabs-nav'), '[data-tab]', (btn) => btn.click());
+      rovingKeyboard(document.querySelector('.r-ui-segmented'), '[data-seg]', (btn) => btn.click());
+      document.getElementById('showcaseDropzone')?.addEventListener('keydown', (event) => {
+        if (event.key === ' ') { event.preventDefault(); event.currentTarget.click(); }
+      });
+    })();
   </script>
 </body>
 </html>

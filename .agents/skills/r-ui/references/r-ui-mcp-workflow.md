@@ -15,9 +15,9 @@ Panduan operasional pemanfaatan **Model Context Protocol (MCP)** untuk menarik b
 │  2. MOBBIN MCP (https://api.mobbin.com/mcp / plugin: mobbin)                │
 │     └── Tarik: Real app screens, multi-step flows, state transitions        │
 │  3. r-ui FILTER & SYNTHESIS ENGINE                                          │
-│     ├── Terapkan 8 Anti-Slop Visual Laws (No purple haze, no neon glow)     │
+│     ├── Terapkan 13 Anti-Slop Visual Laws (No purple haze, no neon glow)    │
 │     ├── Petakan ke CSS Tokens orisinal (--r-ui-*)                           │
-│     └── Terapkan Dual-Layer Theming (5 Canvas + 8 Color Accents)            │
+│     └── Terapkan Dual-Layer Theming (12 Canvas + 12 Accents)                │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 

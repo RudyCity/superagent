@@ -1,18 +1,27 @@
 /**
- * r-ui Multi-Theme Engine (v1.8.0)
+ * r-ui Multi-Theme Engine (v4.7.7)
  * Namespace: --r-ui-*
- * Usage: <html data-r-ui-theme="dark-nebula | clean-light | slate-obsidian | warm-sepia | high-contrast" data-r-ui-accent="cyan | emerald | violet | crimson | amber | monochrome | frost | coral">
- * Principles: Zero-Neon, Anti-Heavy Shadows, Timeless Agency Refinement
+ * Canvas themes (12): dark-nebula | clean-light | slate-obsidian | warm-sepia | high-contrast | glass-frosted | midnight-navy | forest-moss | porcelain | sand-dune | carbon-mono | high-contrast-light
+ * Accent themes (12): authored in r-ui-color-themes.css
+ * Usage: <html data-r-ui-theme="dark-nebula" data-r-ui-accent="cyan">
+ * Include: link r-ui-tokens.css, r-ui-themes.css and r-ui-color-themes.css
+ *          (parallel fetch — this file intentionally has no @import, which
+ *          would serialize the accent sheet behind the canvas sheet).
+ * Principles: Zero-Neon, Anti-Heavy Shadows, Timeless Agency Refinement,
+ *             strict separation between canvas tokens and accent tokens.
+ * Contrast: every one of the 144 pairings passes WCAG 2.2 AA
+ *           text contrast (4.5:1 accent, secondary, tertiary and muted text
+ *           on canvas/surface/elevated/overlay; 7:1 primary text).
  */
 
-@import "./r-ui-color-themes.css";
-
 /* ==========================================================================
-   1. BASE CANVAS THEME: DARK NEBULA (DEFAULT REFINED DARK TECH)
+   1. CANVAS THEME: DARK NEBULA (Refined modern dark tech (default).)
    ========================================================================== */
 :root,
 [data-r-ui-theme="dark-nebula"] {
   --r-ui-theme-name: "dark-nebula";
+  --r-ui-theme-kind: "dark";
+  color-scheme: dark;
   --r-ui-color-canvas: #090a0f;
   --r-ui-color-surface: #12141c;
   --r-ui-color-surface-elevated: #1a1d28;
@@ -25,22 +34,18 @@
 
   --r-ui-color-text-primary: #f8fafc;
   --r-ui-color-text-secondary: #94a3b8;
-  --r-ui-color-text-tertiary: #64748b;
-  --r-ui-color-text-muted: #475569;
+  --r-ui-color-text-tertiary: #8694a8;
+  --r-ui-color-text-muted: #8494ac;
   --r-ui-color-text-inverse: #090a0f;
-
-  /* Calibrated primary accent */
-  --r-ui-color-accent-primary: #38bdf8;
-  --r-ui-color-accent-primary-hover: #0284c7;
-  --r-ui-color-accent-secondary: #818cf8;
-  --r-ui-color-focus-ring: #38bdf8;
 }
 
 /* ==========================================================================
-   2. BASE CANVAS THEME: CLEAN LIGHT (WARM MODERN EDITORIAL LIGHT)
+   2. CANVAS THEME: CLEAN LIGHT (Neutral daylight for B2B SaaS.)
    ========================================================================== */
 [data-r-ui-theme="clean-light"] {
   --r-ui-theme-name: "clean-light";
+  --r-ui-theme-kind: "light";
+  color-scheme: light;
   --r-ui-color-canvas: #f8fafc;
   --r-ui-color-surface: #ffffff;
   --r-ui-color-surface-elevated: #f1f5f9;
@@ -53,26 +58,28 @@
 
   --r-ui-color-text-primary: #0f172a;
   --r-ui-color-text-secondary: #475569;
-  --r-ui-color-text-tertiary: #64748b;
-  --r-ui-color-text-muted: #94a3b8;
+  --r-ui-color-text-tertiary: #576579;
+  --r-ui-color-text-muted: #54657e;
   --r-ui-color-text-inverse: #ffffff;
-
-  /* Calibrated accent for light surface */
-  --r-ui-color-accent-primary: #0284c7;
-  --r-ui-color-accent-primary-hover: #0369a1;
-  --r-ui-color-accent-secondary: #6366f1;
-  --r-ui-color-focus-ring: #0284c7;
+  /* Default accent when no data-r-ui-accent is present. A selected accent
+     overrides this block through the :is(...) rules in r-ui-color-themes.css. */
+  --r-ui-color-accent-primary: #0369a1;
+  --r-ui-color-accent-primary-rgb: 3, 105, 161;
+  --r-ui-color-accent-primary-hover: #075985;
+  --r-ui-color-focus-ring: #0369a1;
 }
 
 /* ==========================================================================
-   3. BASE CANVAS THEME: SLATE OBSIDIAN (MINIMALIST HIGH-END DARK TECH)
+   3. CANVAS THEME: SLATE OBSIDIAN (Minimalist high-end dark tech.)
    ========================================================================== */
 [data-r-ui-theme="slate-obsidian"] {
   --r-ui-theme-name: "slate-obsidian";
+  --r-ui-theme-kind: "dark";
+  color-scheme: dark;
   --r-ui-color-canvas: #0b0f19;
   --r-ui-color-surface: #111827;
   --r-ui-color-surface-elevated: #1f2937;
-  --r-ui-color-surface-overlay: #374151;
+  --r-ui-color-surface-overlay: #262d39;
   --r-ui-color-surface-pressed: #4b5563;
 
   --r-ui-color-border-subtle: rgba(255, 255, 255, 0.08);
@@ -81,26 +88,22 @@
 
   --r-ui-color-text-primary: #f9fafb;
   --r-ui-color-text-secondary: #cbd5e1;
-  --r-ui-color-text-tertiary: #94a3b8;
-  --r-ui-color-text-muted: #64748b;
+  --r-ui-color-text-tertiary: #a6b2c4;
+  --r-ui-color-text-muted: #a8b2c0;
   --r-ui-color-text-inverse: #0b0f19;
-
-  /* Calibrated refined accent */
-  --r-ui-color-accent-primary: #38bdf8;
-  --r-ui-color-accent-primary-hover: #0ea5e9;
-  --r-ui-color-accent-secondary: #818cf8;
-  --r-ui-color-focus-ring: #38bdf8;
 }
 
 /* ==========================================================================
-   4. BASE CANVAS THEME: WARM SEPIA (CLASSIC PAPER & EDITORIAL NOVEL)
+   4. CANVAS THEME: WARM SEPIA (Classic paper and editorial long-read.)
    ========================================================================== */
 [data-r-ui-theme="warm-sepia"] {
   --r-ui-theme-name: "warm-sepia";
+  --r-ui-theme-kind: "light";
+  color-scheme: light;
   --r-ui-color-canvas: #fbf8f2;
   --r-ui-color-surface: #f3eee3;
   --r-ui-color-surface-elevated: #eae3d5;
-  --r-ui-color-surface-overlay: #dfd6c4;
+  --r-ui-color-surface-overlay: #e9e2d6;
   --r-ui-color-surface-pressed: #d3c7b2;
 
   --r-ui-color-border-subtle: rgba(60, 48, 36, 0.08);
@@ -109,22 +112,24 @@
 
   --r-ui-color-text-primary: #2c251e;
   --r-ui-color-text-secondary: #5c4f42;
-  --r-ui-color-text-tertiary: #877665;
-  --r-ui-color-text-muted: #b5a492;
+  --r-ui-color-text-tertiary: #64574b;
+  --r-ui-color-text-muted: #675746;
   --r-ui-color-text-inverse: #fbf8f2;
-
-  /* Terracotta earthy accent */
-  --r-ui-color-accent-primary: #b45309;
-  --r-ui-color-accent-primary-hover: #92400e;
-  --r-ui-color-accent-secondary: #0f766e;
-  --r-ui-color-focus-ring: #b45309;
+  /* Default accent when no data-r-ui-accent is present. A selected accent
+     overrides this block through the :is(...) rules in r-ui-color-themes.css. */
+  --r-ui-color-accent-primary: #0369a1;
+  --r-ui-color-accent-primary-rgb: 3, 105, 161;
+  --r-ui-color-accent-primary-hover: #075985;
+  --r-ui-color-focus-ring: #0369a1;
 }
 
 /* ==========================================================================
-   5. BASE CANVAS THEME: HIGH CONTRAST (WCAG 2.2 AAA ACCESSIBILITY)
+   5. CANVAS THEME: HIGH CONTRAST (WCAG 2.2 AAA black canvas, forced yellow accent.)
    ========================================================================== */
 [data-r-ui-theme="high-contrast"] {
   --r-ui-theme-name: "high-contrast";
+  --r-ui-theme-kind: "dark";
+  color-scheme: dark;
   --r-ui-color-canvas: #000000;
   --r-ui-color-surface: #0a0a0a;
   --r-ui-color-surface-elevated: #171717;
@@ -140,9 +145,233 @@
   --r-ui-color-text-tertiary: #e5e5e5;
   --r-ui-color-text-muted: #d4d4d4;
   --r-ui-color-text-inverse: #000000;
-
+  /* Forced accent for AAA legibility: this canvas ignores the accent attribute */
   --r-ui-color-accent-primary: #ffe600;
+  --r-ui-color-accent-primary-rgb: 255, 230, 0;
   --r-ui-color-accent-primary-hover: #ffcc00;
   --r-ui-color-accent-secondary: #ffffff;
   --r-ui-color-focus-ring: #ffe600;
 }
+
+/* ==========================================================================
+   6. CANVAS THEME: GLASS FROSTED (Frosted daylight glass; blur 6-8px on overlays only.)
+   ========================================================================== */
+[data-r-ui-theme="glass-frosted"] {
+  --r-ui-theme-name: "glass-frosted";
+  --r-ui-theme-kind: "light";
+  color-scheme: light;
+  --r-ui-color-canvas: #e9eef6;
+  --r-ui-color-surface: #f7fafd;
+  --r-ui-color-surface-elevated: #ffffff;
+  --r-ui-color-surface-overlay: #dde5ef;
+  --r-ui-color-surface-pressed: #cbd6e3;
+
+  --r-ui-color-border-subtle: rgba(15, 23, 42, 0.06);
+  --r-ui-color-border-standard: rgba(15, 23, 42, 0.12);
+  --r-ui-color-border-strong: rgba(15, 23, 42, 0.22);
+
+  --r-ui-color-text-primary: #0b1220;
+  --r-ui-color-text-secondary: #45536a;
+  --r-ui-color-text-tertiary: #556377;
+  --r-ui-color-text-muted: #52637a;
+  --r-ui-color-text-inverse: #ffffff;
+  /* Default accent when no data-r-ui-accent is present. A selected accent
+     overrides this block through the :is(...) rules in r-ui-color-themes.css. */
+  --r-ui-color-accent-primary: #0369a1;
+  --r-ui-color-accent-primary-rgb: 3, 105, 161;
+  --r-ui-color-accent-primary-hover: #075985;
+  --r-ui-color-focus-ring: #0369a1;
+}
+
+/* ==========================================================================
+   7. CANVAS THEME: MIDNIGHT NAVY (Deep blue enterprise night shift.)
+   ========================================================================== */
+[data-r-ui-theme="midnight-navy"] {
+  --r-ui-theme-name: "midnight-navy";
+  --r-ui-theme-kind: "dark";
+  color-scheme: dark;
+  --r-ui-color-canvas: #060b16;
+  --r-ui-color-surface: #0b1322;
+  --r-ui-color-surface-elevated: #111c30;
+  --r-ui-color-surface-overlay: #18263d;
+  --r-ui-color-surface-pressed: #223351;
+
+  --r-ui-color-border-subtle: rgba(255, 255, 255, 0.07);
+  --r-ui-color-border-standard: rgba(255, 255, 255, 0.12);
+  --r-ui-color-border-strong: rgba(255, 255, 255, 0.22);
+
+  --r-ui-color-text-primary: #f5f8ff;
+  --r-ui-color-text-secondary: #a9b9d3;
+  --r-ui-color-text-tertiary: #8093ad;
+  --r-ui-color-text-muted: #8093af;
+  --r-ui-color-text-inverse: #060b16;
+}
+
+/* ==========================================================================
+   8. CANVAS THEME: FOREST MOSS (Calm green ops and monitoring canvas.)
+   ========================================================================== */
+[data-r-ui-theme="forest-moss"] {
+  --r-ui-theme-name: "forest-moss";
+  --r-ui-theme-kind: "dark";
+  color-scheme: dark;
+  --r-ui-color-canvas: #07110c;
+  --r-ui-color-surface: #0c1811;
+  --r-ui-color-surface-elevated: #122219;
+  --r-ui-color-surface-overlay: #1a2f23;
+  --r-ui-color-surface-pressed: #24402f;
+
+  --r-ui-color-border-subtle: rgba(255, 255, 255, 0.07);
+  --r-ui-color-border-standard: rgba(255, 255, 255, 0.12);
+  --r-ui-color-border-strong: rgba(255, 255, 255, 0.22);
+
+  --r-ui-color-text-primary: #f2f8f3;
+  --r-ui-color-text-secondary: #a7bdad;
+  --r-ui-color-text-tertiary: #839d8a;
+  --r-ui-color-text-muted: #7e9e89;
+  --r-ui-color-text-inverse: #07110c;
+}
+
+/* ==========================================================================
+   9. CANVAS THEME: PORCELAIN (Cool industrial daylight with crisp hairlines.)
+   ========================================================================== */
+[data-r-ui-theme="porcelain"] {
+  --r-ui-theme-name: "porcelain";
+  --r-ui-theme-kind: "light";
+  color-scheme: light;
+  --r-ui-color-canvas: #f2f4f7;
+  --r-ui-color-surface: #ffffff;
+  --r-ui-color-surface-elevated: #e9edf2;
+  --r-ui-color-surface-overlay: #dbe1e9;
+  --r-ui-color-surface-pressed: #c8d0db;
+
+  --r-ui-color-border-subtle: rgba(15, 23, 42, 0.06);
+  --r-ui-color-border-standard: rgba(15, 23, 42, 0.12);
+  --r-ui-color-border-strong: rgba(15, 23, 42, 0.22);
+
+  --r-ui-color-text-primary: #0d131b;
+  --r-ui-color-text-secondary: #44505f;
+  --r-ui-color-text-tertiary: #55606d;
+  --r-ui-color-text-muted: #536171;
+  --r-ui-color-text-inverse: #ffffff;
+  /* Default accent when no data-r-ui-accent is present. A selected accent
+     overrides this block through the :is(...) rules in r-ui-color-themes.css. */
+  --r-ui-color-accent-primary: #0369a1;
+  --r-ui-color-accent-primary-rgb: 3, 105, 161;
+  --r-ui-color-accent-primary-hover: #075985;
+  --r-ui-color-focus-ring: #0369a1;
+}
+
+/* ==========================================================================
+   10. CANVAS THEME: SAND DUNE (Warm sand surface for hospitality and field tools.)
+   ========================================================================== */
+[data-r-ui-theme="sand-dune"] {
+  --r-ui-theme-name: "sand-dune";
+  --r-ui-theme-kind: "light";
+  color-scheme: light;
+  --r-ui-color-canvas: #f6f1e6;
+  --r-ui-color-surface: #fffcf5;
+  --r-ui-color-surface-elevated: #ede4d1;
+  --r-ui-color-surface-overlay: #eae2d1;
+  --r-ui-color-surface-pressed: #cfbf9f;
+
+  --r-ui-color-border-subtle: rgba(63, 50, 33, 0.07);
+  --r-ui-color-border-standard: rgba(63, 50, 33, 0.14);
+  --r-ui-color-border-strong: rgba(63, 50, 33, 0.28);
+
+  --r-ui-color-text-primary: #231d15;
+  --r-ui-color-text-secondary: #574c3c;
+  --r-ui-color-text-tertiary: #605749;
+  --r-ui-color-text-muted: #615644;
+  --r-ui-color-text-inverse: #fffcf5;
+  /* Default accent when no data-r-ui-accent is present. A selected accent
+     overrides this block through the :is(...) rules in r-ui-color-themes.css. */
+  --r-ui-color-accent-primary: #0369a1;
+  --r-ui-color-accent-primary-rgb: 3, 105, 161;
+  --r-ui-color-accent-primary-hover: #075985;
+  --r-ui-color-focus-ring: #0369a1;
+}
+
+/* ==========================================================================
+   11. CANVAS THEME: CARBON MONO (Pure neutral graphite, zero blue tint.)
+   ========================================================================== */
+[data-r-ui-theme="carbon-mono"] {
+  --r-ui-theme-name: "carbon-mono";
+  --r-ui-theme-kind: "dark";
+  color-scheme: dark;
+  --r-ui-color-canvas: #0b0b0c;
+  --r-ui-color-surface: #131315;
+  --r-ui-color-surface-elevated: #1b1b1e;
+  --r-ui-color-surface-overlay: #252529;
+  --r-ui-color-surface-pressed: #333338;
+
+  --r-ui-color-border-subtle: rgba(255, 255, 255, 0.08);
+  --r-ui-color-border-standard: rgba(255, 255, 255, 0.13);
+  --r-ui-color-border-strong: rgba(255, 255, 255, 0.2);
+
+  --r-ui-color-text-primary: #fafafa;
+  --r-ui-color-text-secondary: #babac0;
+  --r-ui-color-text-tertiary: #909097;
+  --r-ui-color-text-muted: #909098;
+  --r-ui-color-text-inverse: #0b0b0c;
+}
+
+/* ==========================================================================
+   12. CANVAS THEME: HIGH CONTRAST LIGHT (WCAG 2.2 AAA paper canvas, forced navy accent.)
+   ========================================================================== */
+[data-r-ui-theme="high-contrast-light"] {
+  --r-ui-theme-name: "high-contrast-light";
+  --r-ui-theme-kind: "light";
+  color-scheme: light;
+  --r-ui-color-canvas: #ffffff;
+  --r-ui-color-surface: #ffffff;
+  --r-ui-color-surface-elevated: #f2f2f2;
+  --r-ui-color-surface-overlay: #e6e6e6;
+  --r-ui-color-surface-pressed: #d6d6d6;
+
+  --r-ui-color-border-subtle: #000000;
+  --r-ui-color-border-standard: #000000;
+  --r-ui-color-border-strong: #000000;
+
+  --r-ui-color-text-primary: #000000;
+  --r-ui-color-text-secondary: #000000;
+  --r-ui-color-text-tertiary: #1a1a1a;
+  --r-ui-color-text-muted: #333333;
+  --r-ui-color-text-inverse: #ffffff;
+  /* Forced accent for AAA legibility: this canvas ignores the accent attribute */
+  --r-ui-color-accent-primary: #003ea8;
+  --r-ui-color-accent-primary-rgb: 0, 62, 168;
+  --r-ui-color-accent-primary-hover: #002b74;
+  --r-ui-color-accent-secondary: #000000;
+  --r-ui-color-focus-ring: #003ea8;
+}
+
+/* Forced accents (AAA canvases) outrank accent blocks at any link order:
+   the extra attribute selector raises specificity above [data-r-ui-accent]. */
+:root[data-r-ui-theme="high-contrast"][data-r-ui-accent] {
+  --r-ui-color-accent-primary: #ffe600;
+  --r-ui-color-accent-primary-rgb: 255, 230, 0;
+  --r-ui-color-accent-primary-hover: #ffcc00;
+  --r-ui-color-accent-secondary: #ffffff;
+  --r-ui-color-focus-ring: #ffe600;
+}
+
+:root[data-r-ui-theme="high-contrast-light"][data-r-ui-accent] {
+  --r-ui-color-accent-primary: #003ea8;
+  --r-ui-color-accent-primary-rgb: 0, 62, 168;
+  --r-ui-color-accent-primary-hover: #002b74;
+  --r-ui-color-accent-secondary: #000000;
+  --r-ui-color-focus-ring: #003ea8;
+}
+
+/* ==========================================================================
+   LAYER RULES
+   ========================================================================== */
+
+/* Glass Frosted: blur belongs to overlays only, never to the base canvas. */
+[data-r-ui-theme="glass-frosted"] .r-ui-overlay-backdrop,
+[data-r-ui-theme="glass-frosted"] .r-ui-modal-surface {
+  backdrop-filter: blur(8px) saturate(120%);
+}
+
+/* High-contrast canvases ignore the accent attribute on purpose: legibility
+   outranks brand colour. The accent ramp variables still follow the accent. */

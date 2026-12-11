@@ -49,12 +49,38 @@
       "properties": {
         "defaultCanvas": {
           "type": "string",
-          "enum": ["dark-nebula", "clean-light", "slate-obsidian", "warm-sepia", "high-contrast"],
+          "enum": [
+            "dark-nebula",
+            "clean-light",
+            "slate-obsidian",
+            "warm-sepia",
+            "high-contrast",
+            "glass-frosted",
+            "midnight-navy",
+            "forest-moss",
+            "porcelain",
+            "sand-dune",
+            "carbon-mono",
+            "high-contrast-light"
+          ],
           "default": "dark-nebula"
         },
         "defaultAccent": {
           "type": "string",
-          "enum": ["cyan", "emerald", "violet", "crimson", "amber", "monochrome", "frost", "coral"],
+          "enum": [
+            "cyan",
+            "emerald",
+            "violet",
+            "crimson",
+            "amber",
+            "monochrome",
+            "frost",
+            "coral",
+            "indigo",
+            "plum",
+            "copper",
+            "olive"
+          ],
           "default": "cyan"
         },
         "customAccentHex": {

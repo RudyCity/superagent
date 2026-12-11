@@ -1,4 +1,4 @@
-# r-ui Interaction Physics, Accessibility & State Exhaustiveness Specification (v3.0.0)
+# r-ui Interaction Physics, Accessibility & State Exhaustiveness Specification (v4.7.7)
 
 > **Namespace**: `--r-ui-*`  
 > **Standard**: WCAG 2.2 AAA, WAI-ARIA 1.2, Design Spells Micro-Interactions, 60fps GPU Hardware Acceleration.

@@ -2,17 +2,17 @@
 
 # 💎 r-ui
 
-**Universal UI/UX Design System, Dual-Layer Theme Engine & 9-Pillar (45+ Component) Production Suite**
+**Universal UI/UX Design System, Dual-Layer Theme Engine & 9-Pillar (70+ Component) Production Suite**
 
 *A production-grade, anti-slop, project-adaptive design system & AI skill. Zero-dependency, zero-neon, anti-heavy shadows, strict componentized form policy, kinetic spring physics, WCAG 2.2 AAA accessibility, and 100% intellectual property (HAKI) compliant.*
 
-[![Version](https://img.shields.io/badge/version-3.5.0-blue.svg?style=flat-square)](https://github.com/RudyCity/r-ui)
+[![Version](https://img.shields.io/badge/version-4.7.7-blue.svg?style=flat-square)](https://github.com/RudyCity/r-ui)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg?style=flat-square)](LICENSE)
 [![Zero Dependency](https://img.shields.io/badge/dependencies-0-violet.svg?style=flat-square)](#)
 [![WCAG](https://img.shields.io/badge/WCAG-2.2_AAA-yellow.svg?style=flat-square)](#)
 [![Anti-Slop](https://img.shields.io/badge/Anti--Slop-Certified-rose.svg?style=flat-square)](#)
 
-[Live Interactive Playground](references/examples/r-ui-showcase.html) • [On-Demand Icon Crafting](references/r-ui-on-demand-icon-crafting.md) • [Dashboard Kit Spec](references/r-ui-dashboard-kit-spec.md) • [Kinetic & A11y Spec](references/r-ui-interaction-and-accessibility-spec.md) • [Color & Typography](references/r-ui-color-and-typography-doctrine.md) • [Design Tokens](references/r-ui-tokens.css) • [Themes](references/r-ui-themes.css) • [Component Specs](references/r-ui-component-specs.md) • [Framework Adapters](references/r-ui-framework-adapters.md)
+[Live Interactive Playground](references/examples/r-ui-showcase.html) • [On-Demand Icon Crafting](references/r-ui-on-demand-icon-crafting.md) • [Dashboard Kit Spec](references/r-ui-dashboard-kit-spec.md) • [Kinetic & A11y Spec](references/r-ui-interaction-and-accessibility-spec.md) • [Color & Typography](references/r-ui-color-and-typography-doctrine.md) • [Design Tokens](references/r-ui-tokens.css) • [Themes](references/r-ui-themes.css) • [Component Specs](references/r-ui-component-specs.md) • [Framework Adapters](references/r-ui-framework-adapters.md) • [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -32,11 +32,11 @@ All tokens and classes operate under the original `--r-ui-*` namespace for green
 
 ---
 
-## 🛡️ The 12 Anti-Slop Visual Laws
+## 🛡️ The 13 Anti-Slop Visual Laws
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                       THE 12 ANTI-SLOP DESIGN LAWS                          │
+│                       THE 13 ANTI-SLOP DESIGN LAWS                          │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  1. BAN THE PURPLE HAZE     ──► No generic AI-purple/pink mesh gradients    │
 │  2. BAN SYMMETRIC BENTO     ──► Asymmetric weights & hierarchy (2:1 spans)  │
@@ -46,16 +46,17 @@ All tokens and classes operate under the original `--r-ui-*` namespace for green
 │  6. BAN MOCK DATA VAGUENESS ──► Realistic domain data, zero "Lorem Ipsum"   │
 │  7. BAN HEAVY MUDDY SHADOWS ──► Zero thick black blur; crisp micro-elevate  │
 │  8. BAN NEON & CYBERPUNK    ──► Calibrated optical tones; zero glow rings   │
-│  9. BAN RAW NATIVE FORMS    ──► Zero unstyled <select>; 100% componentized  │
+│  9. BAN RAW NATIVE FORMS    ──► Zero native select/date/time; r-ui only     |
 │ 10. BAN COLOR HIJACKING     ──► Honor existing color system; zero rogue hex │
 │ 11. BAN THICK LEFT BORDERS  ──► Zero border-l-4/asymmetric strips; 1px frame│
 │ 12. BAN BLOATED BUTTONS     ──► No oversized buttons; strict height harmony │
+│ 13. BAN SINGLE-PAGE CRUD    ──► List + form page; back nav; no modal CRUD   │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 🏛️ The 9-Pillar (45+ Component) Complete Dashboard Kit Architecture
+## 🏛️ The 9-Pillar (70+ Component) Complete Dashboard Kit Architecture
 
 When generating analytical consoles, SaaS backends, or dashboard kits, `r-ui` enforces the **9 Architectural Pillars**:
 
@@ -77,9 +78,9 @@ flowchart TD
     P2 --> P2_items["KPI Stat Cards, Telemetry Ribbon, Sparklines, 90-Day Uptime Strip"]
     P3 --> P3_items["Data Grid, Sortable Headers, Bulk Action Bar, Pagination, Filter Facets & Chips"]
     P4 --> P4_items["Area Curves, Bar Grids, Donut Distribution, Histograms, Chart Tooltips"]
-    P5 --> P5_items["Custom Select, Multi-Select Chips, Date Range Picker, Spring Switch, Dropzone"]
-    P6 --> P6_items["Modal Dialogs, Slide-Over Drawers, Toast Stack with Tactile Copy, Above-Form Alerts, Tooltips"]
-    P7 --> P7_items["Command Palette Ctrl+K, Segmented Controls, Steppers, Tree Views"]
+    P5 --> P5_items["Form Envelope, TextField, InputWithSelect, CurrencyInput, Combobox, MultiSelect, Date/DateRange/Month/Time/DateTime, DualRangeSlider, NumberStepper, TagInput, SwitchField, CheckboxCards, RadioCards, ToggleGroup, KeyValueListInput, ColorSwatchPicker, OtpInput, FormErrorSummary, Dropzone"]
+    P6 --> P6_items["Modal Dialogs, Slide-Over Drawers, Toast Stack with Tactile Copy, Above-Form Alerts, DestructiveConfirmDialog, Tooltip, DropdownMenu"]
+    P7 --> P7_items["Command Palette Ctrl+K, Segmented Controls, Line Tabs, Breadcrumbs, Stepper, TreeView, FadeRail"]
     P8 --> P8_items["Avatar Groups, Status Badges with Pulse Dot, Audit Timeline, Key-Value Grid"]
     P9 --> P9_items["Live Terminal Stream, Latency Pulse, Env Var Editor, Metric Dials"]
 ```
@@ -88,13 +89,44 @@ flowchart TD
 
 ---
 
-## ⚡ Kinetic Micro-Interactions, Accessibility & State Exhaustiveness (v3.0.0)
+## 🧩 Extended Component Suite
 
-In version 3.0.0, `r-ui` introduces an enterprise kinetic physics engine, rigorous focus management, and complete visual state exhaustiveness:
+Eleven primitives fill the gaps between the pillars. Token driven, `unstyled` capable, keyboard complete:
+
+- **Badge**: intent tints and an optional pulse dot for live status.
+- **Avatar / AvatarGroup**: initials or image, presence ring, stacked overflow count.
+- **Tabs**: line and pill variants with roving tabindex and optional count badges.
+- **Accordion**: single or multiple panels with real ARIA regions.
+- **StatCard**: KPI value, signed delta, and comparison hint.
+- **Sparkline**: dependency-free SVG trend in four semantic tones.
+- **Timeline**: audit feed with intent dots and timestamps.
+- **Stepper**: horizontal or vertical wizard progress with `aria-current`.
+- **Drawer**: side sheet with focus return and Escape handling.
+- **JsonViewer**: collapsible inspector with depth control.
+
+*Specs:* section 22 of [r-ui-component-specs.md](references/r-ui-component-specs.md). *Exports:* [r-ui-compound-components.tsx](references/r-ui-compound-components.tsx).
+
+## 📊 Visualization & Command Surface
+
+Pillar 4 and Pillar 7 shipped without a charting dependency:
+
+- **AreaChart**: multi-series area and line, optional grid, axis and legend.
+- **BarChart**: vertical bars with per-bar tone and axis labels.
+- **DonutChart**: segmented ring with center value and legend.
+- **Gauge**: semicircle quota meter with a numeric caption.
+- **CommandPalette**: Ctrl+K or Cmd+K surface with fuzzy filter and full keyboard control.
+
+All five use inline SVG, `currentColor`, and theme tokens only, so they recolour with the canvas and accent layer. *Specs:* section 23 of [r-ui-component-specs.md](references/r-ui-component-specs.md).
+
+---
+
+## ⚡ Kinetic Micro-Interactions, Accessibility & State Exhaustiveness
+
+The interaction layer adds an enterprise kinetic physics engine, rigorous focus management, and complete visual state exhaustiveness:
 
 ```text
 +-----------------------------------------------------------------------------------------+
-|                       THE v3.0.0 ADVANCED INTERACTION TRIAD                             |
+|                       THE ADVANCED INTERACTION TRIAD                                    |
 +-----------------------------+-----------------------------+-----------------------------+
 | 1. KINETIC PHYSICS          | 2. ACCESSIBILITY & FOCUS    | 3. 6-STATE EXHAUSTIVENESS   |
 | Snappy Springs (cubic-bezier| WCAG 2.2 AAA Double-Ring    | Idle, Hover, Active, Focus, |
@@ -147,22 +179,32 @@ Whenever building new components or modifying existing UI, the agent **MUST DISC
 
 ## 🎨 Dual-Layer Theming Engine
 
-`r-ui` decouples **Canvas Themes** from **Accent Color Themes**, unlocking 40 clean visual pairings:
+`r-ui` decouples **Canvas Themes** from **Accent Color Themes**, unlocking **144 validated visual pairings** (12 canvases x 12 accents). Every pairing is contrast checked, not eyeballed:
 
 ```html
-<!-- Combine Canvas Theme and Color Accent freely -->
+<!-- Every canvas pairs with every accent -->
 <html data-r-ui-theme="slate-obsidian" data-r-ui-accent="cyan">
 ```
 
 ### 1. Canvas Themes (`data-r-ui-theme`)
-- **`dark-nebula`**: Refined modern dark tech (deep slate background `#07090e`).
-- **`clean-light`**: Warm editorial paper light (`#f6f8fb`).
-- **`slate-obsidian`**: Minimalist high-end dark tech (`#090c15`, zero-neon).
-- **`warm-sepia`**: Classic editorial book & publication palette (`#fbf8f2`).
-- **`high-contrast`**: Maximum accessibility WCAG 2.2 AAA black/white mode.
+**Dark canvases**
+- **`dark-nebula`**: Refined modern dark tech, default (`#090a0f`).
+- **`slate-obsidian`**: Minimalist high-end dark tech (`#0b0f19`, zero-neon).
+- **`midnight-navy`**: Deep blue enterprise night shift (`#060b16`).
+- **`forest-moss`**: Calm green ops and monitoring canvas (`#07110c`).
+- **`carbon-mono`**: Pure neutral graphite, zero blue tint (`#0b0b0c`).
+- **`high-contrast`**: WCAG 2.2 AAA black canvas with a forced amber accent.
+
+**Light canvases**
+- **`clean-light`**: Neutral daylight for B2B SaaS (`#f8fafc`).
+- **`glass-frosted`**: Frosted daylight glass, blur on overlays only (`#e9eef6`).
+- **`porcelain`**: Cool industrial daylight with crisp hairlines (`#f2f4f7`).
+- **`warm-sepia`**: Classic editorial paper palette (`#fbf8f2`).
+- **`sand-dune`**: Warm sand surface for hospitality and field tools (`#f6f1e6`).
+- **`high-contrast-light`**: WCAG 2.2 AAA paper canvas with a forced navy accent.
 
 ### 2. Calibrated Color Themes (`data-r-ui-accent`)
-8 optical-grade scales with 50–950 brightness ramps:
+12 optical-grade scales with 50–950 brightness ramps:
 - **`cyan`**: Precision Sky Blue
 - **`emerald`**: Calibrated Emerald
 - **`violet`**: Royal Studio Violet
@@ -171,6 +213,10 @@ Whenever building new components or modifying existing UI, the agent **MUST DISC
 - **`monochrome`**: Titanium Slate
 - **`frost`**: Nordic Teal
 - **`coral`**: Sunset Coral
+- **`indigo`**: Deep Indigo
+- **`plum`**: Mulberry Plum
+- **`copper`**: Brushed Copper
+- **`olive`**: Field Olive
 
 ---
 
@@ -227,6 +273,7 @@ Import the base CSS files in your HTML or CSS entry point:
 @import "tailwindcss";
 @import "./references/r-ui-tokens.css";
 @import "./references/r-ui-themes.css";
+@import "./references/r-ui-color-themes.css";
 
 @theme {
   --color-r-ui-canvas: var(--r-ui-color-canvas);
@@ -256,7 +303,7 @@ Strip all opinionated styles and apply pure utility classes without conflict:
 
 Open [`references/examples/r-ui-showcase.html`](references/examples/r-ui-showcase.html) directly in any modern browser—no server or build tools required:
 
-- **Theme & Accent Switcher**: Switch canvas and 8 accents live with zero-flicker transitions.
+- **Theme & Accent Switcher**: Switch 12 canvases and 12 accents live with zero-flicker transitions.
 - **Law 9 Custom Select**: Test accessible combobox popover with full keyboard support.
 - **Kinetic Switches & Micro-Press**: Feel tactile `scale(0.975)` click depression and spring transitions.
 - **6 Universal Visual States**: Side-by-side inspection of Idle, Hover, Active, Double-Ring Focus, Disabled, and Shimmer Skeleton.
@@ -349,9 +396,9 @@ Typography accounts for 90% of UI design. `r-ui` enforces strict mathematical sc
 
 ---
 
-## 📋 The 25-Point Master UI/UX Audit Gate
+## 📋 The 35-Point Master UI/UX Audit Gate
 
-Every UI component, screen, or dashboard kit engineered with `r-ui` must pass the **25-Point Quality Gate**:
+Every UI component, screen, or dashboard kit engineered with `r-ui` must pass the **35-Point Quality Gate**:
 
 1. [x] **Zero Raw `<select>` Elements**: Every dropdown is an accessible custom popover component.
 2. [x] **Zero Rogue Hex/RGB**: 100% of styles consume registered `--r-ui-*` or existing project variables.
@@ -378,6 +425,16 @@ Every UI component, screen, or dashboard kit engineered with `r-ui` must pass th
 23. [x] **Kinetic Physics & Springs**: Snappy spring curves and tactile `scale(0.975)` micro-press.
 24. [x] **WCAG 2.2 AAA Double-Ring Focus**: 2px inner canvas offset + 2px outer accent outline.
 25. [x] **6-State Exhaustiveness**: Idle, Hover, Active, Focus, Disabled, and Shimmer Skeleton.
+26. [x] **Crisp 1px Perimeter, Zero Thick Left Borders**: No asymmetric accent strips on cards, nav items, or alerts.
+27. [x] **Unified Canvas Workspace**: Sidebar and workspace share one canvas; no boxy dividers.
+28. [x] **Bespoke SVG Icons**: 24x24 optical grid, 1.5px stroke, `stroke="currentColor"`, zero icon library.
+29. [x] **Single-Screen Containment**: 100dvh outer shell with internal bounded scroll zones.
+30. [x] **Optical Type Hierarchy**: Distinct display, page, section, body, and micro tiers.
+31. [x] **Multi-Tier Icon Scale**: 12 to 40px tiers with stroke weights tuned per tier.
+32. [x] **Progressive Disclosure**: Secondary actions and filters live in popovers or inspector sheets.
+33. [x] **Fade-Masked Scroll Rails**: Overflow rails use gradient edge masks and arrow controls.
+34. [x] **Instant Multi-Device Responsiveness**: Desktop, laptop, tablet, mobile, and foldable all reflow without breakage.
+35. [x] **Page Split & Back Navigation**: Every entity has a menu entry, a read-only list page, and a separate form page with a labelled back control. No single-page CRUD.
 
 ---
 
@@ -396,16 +453,20 @@ Every UI component, screen, or dashboard kit engineered with `r-ui` must pass th
 
 ```text
 r-ui/
-├── SKILL.md                                        # Main operational AI skill manual (v3.0.0)
-├── README.md                                       # Public repository documentation (v3.0.0)
+├── SKILL.md                                        # Main operational AI skill manual (v4.7.7)
+├── README.md                                       # Public repository documentation (v4.7.7)
+├── CHANGELOG.md                                    # Keep a Changelog history and release rules
 ├── LICENSE                                         # MIT License
+├── scripts/
+│   ├── gen-themes.mjs                              # 12 theme x 12 accent generator + contrast validator
+│   └── version.mjs                                 # Version bump and consistency check
 └── references/
-    ├── r-ui-dashboard-kit-spec.md                  # 9-Pillar (45+ Component) Master Blueprint
+    ├── r-ui-dashboard-kit-spec.md                  # 9-Pillar (70+ Component) Master Blueprint
     ├── r-ui-interaction-and-accessibility-spec.md  # Kinetic physics, WCAG 2.2 AAA & 6-state engine
     ├── r-ui-color-and-typography-doctrine.md       # Color science, 60-30-10 rule & typography spec
     ├── r-ui-tokens.css                             # Core W3C CSS design tokens
-    ├── r-ui-themes.css                             # 5 Canvas themes
-    ├── r-ui-color-themes.css                       # 8 Calibrated accent color themes
+    ├── r-ui-themes.css                             # 12 Canvas themes
+    ├── r-ui-color-themes.css                       # 12 Calibrated accent color themes
     ├── r-ui-component-specs.md                     # 14 Visual component specifications
     ├── r-ui-project-adapter.md                     # 4 Project dials & 5 archetypes guide
     ├── r-ui-config-schema.json                     # Formal JSON Schema for project configuration
@@ -414,6 +475,7 @@ r-ui/
     ├── r-ui-modular-architecture.md                # 5-level atomic modular hierarchy
     ├── r-ui-contract-types.ts                      # Zero-dependency TypeScript contracts
     ├── r-ui-compound-components.tsx                # Production Compound Components (Select, Card, Modal, etc.)
+    ├── r-ui-icons.tsx                              # Core icon set (38 glyphs, 24px grid, currentColor)
     ├── r-ui-theme-switcher.tsx                     # Interactive Theme & Accent Switcher widget
     └── examples/
         ├── r-ui-showcase.html                      # Zero-dependency interactive live playground

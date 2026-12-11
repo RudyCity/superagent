@@ -1,7 +1,7 @@
-# r-ui Universal Dashboard Kit Architecture Specification (v2.4.0)
+# r-ui Universal Dashboard Kit Architecture Specification (v4.7.7)
 
 > **The Definitive Industry Blueprint for High-Agency, Production-Grade Analytical Consoles & SaaS Dashboards**  
-> Built upon the **10 Anti-Slop Visual Laws**, **Dual-Layer Theming**, **Dashboard Hardening**, and **Strict Componentized Form Policy**.
+> Built upon the **13 Anti-Slop Visual Laws**, **Dual-Layer Theming**, **Dashboard Hardening**, and **Strict Componentized Form Policy**.
 
 ---
 
@@ -13,9 +13,11 @@ A modern dashboard is not merely an arbitrary cluster of metric cards with gener
 3. **Zero Raw Native Forms**: 100% of form components (especially Select, Multi-Select, Checkbox, Toggle) utilize custom accessible DOM popovers adhering to theme tokens and WCAG 2.2 AA.
 4. **Actionable Workflows**: Data tables featuring instant search, faceted filters, bulk action floating bars, responsive pagination, and slide-over inspector drawers.
 
+> **Class-name authority:** classes emitted by components (`r-ui-compound-components.tsx`) are authoritative and documented in `r-ui-component-specs.md`. Shell/pattern classes in §§1–3 and §9 below (`.r-ui-sidebar`, `.r-ui-header`, `.r-ui-page-header`, `.r-ui-filter-bar`, `.r-ui-telemetry-ribbon`, `.r-ui-uptime-strip`, `.r-ui-terminal`) are consumer-authored layout patterns, not component-emitted classes; where the showcase demonstrates the same anatomy it uses demo-scoped names (`.r-ui-cockpit-demo-sidebar`, `.r-ui-cockpit-demo-header`, `.r-ui-telemetry-strip`).
+
 ---
 
-## 🧩 The 9 Architectural Pillars (45+ Component Taxonomy)
+## 🧩 The 9 Architectural Pillars (70+ Component Taxonomy)
 
 ```mermaid
 flowchart TD
@@ -93,7 +95,7 @@ Dense KPI visualization free from unnecessary card isolation.
 - Separated by crisp 1px vertical hairline dividers (`--r-ui-color-border-standard`).
 - Dramatically conserves vertical viewport space (*high-density agency craft*).
 
-### 2.3 Progress & Quota Gauges (`.r-ui-gauge-bar`, `.r-ui-radial-gauge`)
+### 2.3 Progress & Quota Gauges (ProgressBar `.r-ui-progress-track`; Gauge component `.r-ui-chart`)
 - **Segmented Bar**: Visualizes quota and capacity utilization (e.g. Storage 72/100 GB) with smooth state transitions.
 - **Radial Donut Meter**: Displays CPU / RAM utilization percentage with optical status colors.
 
@@ -142,16 +144,16 @@ The command center for data management in production applications.
 
 Integrated SVG charts respecting canvas and accent theme tokens.
 
-### 4.1 Time-Series Area & Line Charts (`.r-ui-chart-area`)
+### 4.1 Time-Series Area & Line Charts (`AreaChart` · `.r-ui-chart`)
 - Smooth cubic Bezier curves with low-opacity gradient fills (maximum 15% opacity).
 - Interactive vertical crosshair ruler tracking mouse position.
 - Floating tooltip card following cursor, detailing timestamps and series values.
 
-### 4.2 Grouped & Stacked Bar Charts (`.r-ui-chart-bar`)
+### 4.2 Grouped & Stacked Bar Charts (`BarChart` · `.r-ui-chart`)
 - Vertical or horizontal bars with subtle rounded caps (2–3px radius).
 - Distinct negative value rendering below the baseline axis.
 
-### 4.3 Donut & Radial Distribution Charts (`.r-ui-chart-donut`)
+### 4.3 Donut & Radial Distribution Charts (`DonutChart` · `.r-ui-chart`)
 - SVG donut ring with centered aggregate label (*"Total 100%"* or *"4,821 Requests"*).
 - Interactive legend chips positioned beside or below chart canvas.
 
@@ -161,35 +163,37 @@ Integrated SVG charts respecting canvas and accent theme tokens.
 
 ---
 
-## PILLAR 5: COMPONENTIZED FORM CONTROLS (ZERO NATIVE FORMS)
+## PILLAR 5: COMPONENTIZED FORM CONTROLS (ZERO NATIVE FORMS & UNIFIED CONSISTENCY)
 
-Per **r-ui Law 9**: All form controls must utilize custom, isolated, and accessible DOM components.
+Per **r-ui Law 9**: 100% of form controls MUST utilize custom, isolated, accessible `r-ui` DOM components sharing unified height tokens (`--r-ui-control-h-sm: 30px`, `--r-ui-control-h-md: 34px`, `--r-ui-control-h-lg: 40px`), `FieldGroup` envelopes, and dual-layer theme reactivity. Raw native `<select>`, `<input type="date|time|datetime-local|month|week">`, and unstyled checkboxes/radios/range/file inputs are strictly banned.
 
-### 5.1 Custom Accessible Select (`.r-ui-custom-select`)
-- Trigger button displaying active selection, status indicator, and rotating SVG chevron.
-- Floating popover menu matching active canvas theme, micro-elevated, scrollable, with full keyboard navigation and W3C ARIA combobox/listbox attributes.
+### 5.1 Structured Form Envelope & Layout (`.r-ui-form`, `.r-ui-form-grid`, `.r-ui-form-actions`)
+- **Form Container**: Vertical rhythm (`gap: 16px`), optional `.r-ui-alert--above-form` summary banner, logical `.r-ui-form-section` headers, responsive 1–2 column `.r-ui-form-grid`, and aligned `.r-ui-form-actions` footer where all buttons share identical height.
 
-### 5.2 Multi-Select with Removable Chips (`.r-ui-multi-select`)
-- Selected items rendered as compact removable chips (`×`) inside trigger button.
-- Popover menu with real-time search, "Select All" toggle, and individual option checkboxes.
+### 5.2 Custom Accessible Select & Searchable Select (`.r-ui-custom-select`)
+- Trigger button displaying active selection, optional leading icon, clear button, and rotating SVG chevron.
+- Floating popover menu matching active canvas theme, micro-elevated, optional real-time search input, scrollable, with full keyboard navigation and W3C ARIA combobox/listbox attributes.
 
-### 5.3 Date & Date-Range Picker (`.r-ui-date-picker`)
-- Quick preset range buttons: *"Today"*, *"Last 7 Days"*, *"Last 30 Days"*, *"This Month"*, *"Custom"*.
-- Dual calendar popover for start and end date selection with highlighted visual range.
+### 5.3 Multi-Select with Removable Chips (`.r-ui-multi-select`)
+- Selected items rendered as compact removable chips (`×`) inside trigger button (matching `34px` min-height).
+- Popover menu with real-time search, "Select All / Clear" bar, and individual option checkboxes.
 
-### 5.4 Text, Search & Number Inputs (`.r-ui-input`)
-- Prefix slots (icons / currency symbols) and suffix slots (clear button, copy action, unit indicators `ms`, `GB`).
-- Precision number steppers with increment/decrement buttons.
-- Standardized visual validation states: `.is-error`, `.is-warning`, `.is-success` with helper micro-text.
+### 5.4 Custom Date, Date-Range, Time & DateTime Pickers (`.r-ui-date-picker`, `.r-ui-date-range-picker`, `.r-ui-time-picker`; DateTimePicker composes the latter two)
+- **Date Picker**: Custom trigger (`34px` default) with calendar icon, formatted tabular date (`YYYY-MM-DD`), clear action, and interactive calendar popover (month/year navigation, Today/Clear footer, `minDate`/`maxDate` constraints).
+- **Date-Range Picker**: Custom trigger displaying `Start → End` range, quick preset pills (*Today*, *Last 7D*, *Last 30D*, *This Month*, *Quarter*), and interactive calendar range grid with start/in-range/end visual band, hover preview, and Apply/Reset footer.
+- **Time & DateTime Picker**: Custom popover with hour/minute selection columns (`.r-ui-time-picker`); DateTimePicker composes DatePicker + TimePicker inside `.r-ui-form-grid` and emits no wrapper class of its own.
 
-### 5.5 Tactile Spring Switch, Checkbox & Radio Cards
-- **Spring Switch**: Tactile toggle slider with physical spring curve.
-- **Custom Checkbox**: Accessible checkbox with crisp SVG checkmark and indeterminate state.
-- **Radio Cards**: Outlined card options featuring title, description, badge, and integrated radio ring.
+### 5.5 TextField, InputWithSelect Combo, Number Stepper, TagInput & Textarea
+- **TextField & PasswordField**: Integrated `FieldGroup` wrapper combining Label, required `*`, prefix/suffix addons, clear button, password visibility eye toggle, hint, and inline validation (`.is-error`, `.is-success`).
+- **InputWithSelect (`.r-ui-input-select-combo`)**: Unified single-border container attaching an Input cleanly to a Custom Select trigger on either left or right (e.g., Protocol `https://` | `host` | Port, Amount + Currency `USD`/`IDR`, Phone + Country Code `+62`, Search + Scope) with exact 34px height parity.
+- **NumberStepper & Textarea**: Precision `NumberStepper` (`-` / tabular numeric input / `+`) and `Textarea` with live tabular character counter (`0 / 280`).
+- **TagInput (`.r-ui-tag-input`)**: Inline chip editor supporting `Enter`/comma creation and `Backspace`/click removal.
 
-### 5.6 Drag-and-Drop File Upload Zone (`.r-ui-dropzone`)
-- Dashed border dropzone with upload icon, allowed MIME type descriptions, and size limits.
-- Uploaded file list with progress bar, filename, file size, and remove/cancel action.
+### 5.6 SwitchField, CheckboxGroup, Radio Cards, Slider, ColorSwatchPicker, OtpInput & Dropzone
+- **SwitchField (`.r-ui-switch-field`)**: 1px bordered row pairing Label + helper description with a tactile spring switch (`role="switch"`).
+- **CheckboxGroup & RadioCardGroup**: Accessible checkbox groups (with indeterminate support) and 1px uniform perimeter Radio Cards (zero thick left border).
+- **RangeSlider & ColorSwatchPicker**: Custom track slider with tabular readout; calibrated color swatch selector + hex input replacing `<input type="color">`.
+- **OtpInput (`.r-ui-otp-group`) & Dropzone (`.r-ui-dropzone`)**: Segmented verification boxes with auto-advance and paste support; drag-and-drop file zone with file list & remove actions.
 
 ---
 
@@ -215,7 +219,7 @@ Non-intrusive notifications, dialogs, and contextual inspection panels.
 - Failsafe modal for irreversible operations (e.g. database drop or terminating production instance).
 - Requires explicit entity name typing before enabling the destructive confirmation button.
 
-### 6.5 Tooltips & Context Menus (`.r-ui-tooltip`, `.r-ui-popover`)
+### 6.5 Tooltips & Context Menus (`.r-ui-tooltip`, DropdownMenu `.r-ui-dropdown-menu`)
 - Micro-tooltips with directional pointer arrows, appearing instantly on hover/keyboard focus.
 - Context menu popovers for right-click or kebab actions (`...`).
 
@@ -266,11 +270,11 @@ Technical metadata, user identity, and structured display formatting.
 - Vertical timeline track with status icon nodes at each event.
 - Displays actor avatar, action summary (*"Deploy build #8942 to production"*), commit hash badge, and relative timestamp (*"4 minutes ago"*).
 
-### 8.4 Key-Value / Description List (`.r-ui-kv-list`)
+### 8.4 Key-Value / Description List (`KeyValueListInput` · `.r-ui-kv-editor`)
 - Clean two-column grid pairing metadata keys with values.
 - One-click copy button for IDs, API keys, or public endpoints.
 
-### 8.5 Code Snippet & JSON Inspector (`.r-ui-code-box`)
+### 8.5 Code Snippet & JSON Inspector (`JsonViewer` · `.r-ui-json`)
 - Terminal-styled monospace code block with syntax highlighting, line numbers, and copy-to-clipboard button.
 
 ---

@@ -75,6 +75,7 @@ Di Tailwind CSS v4, petakan langsung token `--r-ui-*` ke variabel tema:
 @import "tailwindcss";
 @import "./r-ui-tokens.css";
 @import "./r-ui-themes.css";
+@import "./r-ui-color-themes.css";
 
 @theme {
   --color-r-ui-canvas: var(--r-ui-color-canvas);

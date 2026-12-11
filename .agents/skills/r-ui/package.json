@@ -1,0 +1,58 @@
+{
+  "name": "r-ui",
+  "version": "4.7.7",
+  "description": "Universal UI/UX design system and AI skill: 70+ token-driven React components, 12 canvas themes x 12 accents, zero-dependency CSS theming.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RudyCity/r-ui.git"
+  },
+  "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    ".": "./references/r-ui-compound-components.tsx",
+    "./components": "./references/r-ui-compound-components.tsx",
+    "./icons": "./references/r-ui-icons.tsx",
+    "./theme-switcher": "./references/r-ui-theme-switcher.tsx",
+    "./types": "./references/r-ui-contract-types.ts",
+    "./tokens.css": "./references/r-ui-tokens.css",
+    "./themes.css": "./references/r-ui-themes.css",
+    "./color-themes.css": "./references/r-ui-color-themes.css",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "references/r-ui-compound-components.tsx",
+    "references/r-ui-icons.tsx",
+    "references/r-ui-theme-switcher.tsx",
+    "references/r-ui-contract-types.ts",
+    "references/r-ui-tokens.css",
+    "references/r-ui-themes.css",
+    "references/r-ui-color-themes.css",
+    "SKILL.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "version:check": "bun scripts/version.mjs",
+    "themes:check": "bun scripts/gen-themes.mjs",
+    "themes:write": "bun scripts/gen-themes.mjs --write",
+    "typecheck": "bun scripts/check-types.mjs",
+    "dom-audit": "node scripts/dom-audit.mjs",
+    "visual-audit": "node scripts/visual-audit.mjs",
+    "react-audit": "node scripts/react-audit.mjs",
+    "lighthouse": "node scripts/lighthouse-audit.mjs"
+  },
+  "peerDependencies": {
+    "react": ">=18.0.0"
+  },
+  "keywords": [
+    "ui",
+    "design-system",
+    "react",
+    "components",
+    "dashboard",
+    "theming",
+    "accessibility"
+  ]
+}

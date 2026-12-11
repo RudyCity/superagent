@@ -1,4 +1,4 @@
-# r-ui: Project DNA Adaptation & Flexibility Engine (v3.0.0)
+# r-ui: Project DNA Adaptation & Flexibility Engine (v4.7.7)
 
 An adaptive, **anti-rigid** system engineered to precisely tailor components to unique project requirements. Focused directly on **visual-first** presentation, free from wall-of-text copy, free from murky heavy shadows, free from neon/cyberpunk clichés, and **100% adaptive to existing project tokens and conventions**.
 

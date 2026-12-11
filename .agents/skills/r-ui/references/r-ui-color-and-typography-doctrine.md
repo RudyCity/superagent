@@ -1,4 +1,4 @@
-# r-ui Color Science & Typographic Composition Master Specification (v2.4.0)
+# r-ui Color Science & Typographic Composition Master Specification (v4.7.7)
 
 > **Namespace**: `--r-ui-*`  
 > **Philosophy**: Zero-Slop, Zero-Neon, Anti-Monoculture, Mathematically Precise, WCAG 2.2 AAA Compliant.
@@ -61,18 +61,22 @@ Every accent and neutral ramp in `r-ui` follows perceptually calibrated lightnes
 
 ---
 
-### 1.4. The 8 Calibrated Accent Palettes (Zero-Neon Discipline)
+### 1.4. The 12 Calibrated Accent Palettes (Zero-Neon Discipline)
 
-`r-ui` bans fluorescent RGB neon values (`#00ff00`, `#ff00ff`, `#00ffff`) in favor of optically balanced, high-legibility shades:
+`r-ui` bans fluorescent RGB neon values (`#00ff00`, `#ff00ff`, `#00ffff`) in favor of optically balanced, high-legibility shades. Each palette ships an 11-step ramp; the hex below is the dark-canvas primary, and light canvases automatically switch to the 700 to 800 step so accent text keeps 4.5:1 contrast.
 
 1. **Cyan (`#38bdf8`)**: Precision Sky — Cloud infrastructure, data analytics, real-time telemetry.
 2. **Emerald (`#10b981`)**: Deep Mint/Forest — Fintech, environmental tech, transaction ledgers.
-3. **Violet (`#818cf8` / `#6366f1`)**: Electric Iris — AI workflows, developer tools, creative studios.
-4. **Crimson (`#f43f5e`)**: Rich Carmine — Security consoles, incident ops, critical infrastructure.
-5. **Amber (`#f59e0b`)**: Warm Honey — Analytics, logistics, operations, energy management.
-6. **Coral (`#fb7185`)**: Sunset Rose — Modern consumer apps, community platforms, creative portfolios.
-7. **Frost (`#67e8f9`)**: Arctic Glacier — Deep-sea telemetry, scientific tools, ambient instrumentation.
-8. **Monochrome (`#e2e8f0` / `#94a3b8`)**: Editorial Slate — Minimalist portfolios, brutalist print aesthetic, legal tech.
+3. **Violet (`#c084fc`)**: Royal Studio — AI workflows, developer tools, creative studios.
+4. **Crimson (`#fb7185`)**: Ruby Carmine — Security consoles, incident ops, critical infrastructure.
+5. **Amber (`#f59e0b`)**: Solar Honey — Analytics, logistics, operations, energy management.
+6. **Monochrome (`#94a3b8`)**: Titanium Slate — Minimalist portfolios, editorial, legal tech.
+7. **Frost (`#2dd4bf`)**: Nordic Teal — Wellness, scientific tools, ambient instrumentation.
+8. **Coral (`#fda4af`)**: Sunset Peach — Modern consumer apps, community platforms, creative portfolios.
+9. **Indigo (`#818cf8`)**: Deep Indigo — Enterprise workspaces, finance, long focused sessions.
+10. **Plum (`#e879f9`)**: Mulberry Plum — AI product surfaces, creative tooling, community products.
+11. **Copper (`#d18753`)**: Brushed Copper — Craft marketplaces, hospitality, editorial commerce.
+12. **Olive (`#a7bf42`)**: Field Olive — Logistics, agriculture, field operations, sustainability reporting.
 
 ---
 
