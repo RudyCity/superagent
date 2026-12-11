@@ -77,7 +77,7 @@ flowchart TD
     B --> C["Step 2: Intent Classification"]
     C --> D["Step 3: Constraint Extraction Matrix"]
     D --> E["Step 4: Blast Radius Assessment"]
-    E --> F{"Ambiguous or Risky?"}
+    E --> F{"Ambiguous, destructive, external, irreversible, costly, or shared-owner/credential?"}
     F -- Yes --> G["Stop & Wait for Confirmation ('Lanjut')"]
     F -- No --> H["Populate Task Execution Ledger & Execute"]
 ```

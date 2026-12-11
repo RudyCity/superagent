@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.42] - 2026-12-11
+
+### Fixed
+
+- Taxonomy §2 flowchart gate label expanded to the full QTC stop conditions (destructive/external/irreversible/costly/shared-owner), matching its own Step 1 text.
+
 ## [2.5.41] - 2026-12-11
 
 ### Fixed
