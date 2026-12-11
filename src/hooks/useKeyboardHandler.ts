@@ -2017,6 +2017,16 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         }
 
         if (activeWizard.type === "model" && activeWizard.step !== 1) {
+          if (activeWizard.step === 70) {
+            // ChatGPT OAuth loading screen — the login is already in flight;
+            // leaving would orphan it and resurrect the wizard on completion.
+            addLine({
+              type: "system",
+              content: "ChatGPT login in progress — complete the sign-in in your browser. This screen updates automatically.",
+              timestamp: Date.now(),
+            });
+            return;
+          }
           if (activeWizard.step === 50) {
             handleWizardSubmit("back");
           } else {
@@ -2139,6 +2149,15 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
             setWizardOptions([]);
             setWizardSelectedIndex(0);
             setInput("");
+            return;
+          } else if (activeWizard.step === 20) {
+            // ChatGPT OAuth loading screen — the login is already in flight;
+            // leaving would orphan it and resurrect the wizard on completion.
+            addLine({
+              type: "system",
+              content: "ChatGPT login in progress — complete the sign-in in your browser. This screen updates automatically.",
+              timestamp: Date.now(),
+            });
             return;
           } else if (activeWizard.step === 3) {
             // Back to step 2: Select provider template

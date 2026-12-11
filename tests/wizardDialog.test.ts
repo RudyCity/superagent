@@ -89,6 +89,41 @@ describe("WizardDialog scroll and indicator rendering", () => {
     expect(output).toContain("▼ ... (2 more options below) ...");
   });
 
+  it("shows the animated spinner with the default loading text while isLoading", async () => {
+    const wizard = await renderWizard({
+      title: "Loading Wizard",
+      borderColor: "cyan",
+      options: [],
+      selectedIndex: 0,
+      isLoading: true,
+      marginTop: 0,
+      marginBottom: 0,
+    });
+
+    const output = wizard.output();
+    expect(output).toContain("Fetching models from API...");
+    expect(output).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
+  });
+
+  it("shows custom loadingText instead of the default while isLoading", async () => {
+    const wizard = await renderWizard({
+      title: "ChatGPT Login",
+      description: "Complete the sign-in in your browser.",
+      borderColor: "cyan",
+      options: [],
+      selectedIndex: 0,
+      isLoading: true,
+      loadingText: "Waiting for ChatGPT login in your browser...",
+      marginTop: 0,
+      marginBottom: 0,
+    });
+
+    const output = wizard.output();
+    expect(output).toContain("Waiting for ChatGPT login in your browser...");
+    expect(output).not.toContain("Fetching models from API...");
+    expect(output).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
+  });
+
   it("normalizes a string selectedIndex and highlights the matching option", async () => {
     const wizard = await renderWizard({
       title: "Test String Index",

@@ -1999,6 +1999,7 @@ export function App({
       if (activeWizard.step === 13) return "Describe the project you want to build; AI will create a specification.";
       if (activeWizard.step === 14) return "Select the provider to remove using arrows and Enter.";
       if (activeWizard.step === 15) return "Confirm deletion of the selected provider.";
+      if (activeWizard.step === 20) return "Waiting for the ChatGPT login in your browser — this screen updates automatically.";
 
     }
     if (activeWizard.type === "model") {
@@ -2009,6 +2010,7 @@ export function App({
       if (activeWizard.step === 7) return "Enter the custom endpoint base URL.";
       if (activeWizard.step === 8) return "Paste the API key for the new provider profile.";
       if (activeWizard.step === 15 || activeWizard.step === 24 || activeWizard.step === 34) return "Select an available model (type to filter).";
+      if (activeWizard.step === 70) return "Waiting for the ChatGPT login in your browser — this screen updates automatically.";
       if (activeWizard.step === 60 || activeWizard.step === 61 || activeWizard.step === 62) {
         const modelName = activeWizard.data.tempModelName || activeWizard.data.tempFinalModelName || "";
         const cleanName = modelName.includes("@") ? modelName.split("@")[1] : modelName;

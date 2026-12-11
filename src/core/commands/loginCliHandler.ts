@@ -9,6 +9,65 @@ import {
 } from "../config.js";
 import { CHATGPT_BASE_URL, loginWithChatGPT } from "../chatgptAuth.js";
 
+const TERMINAL_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/**
+ * Animated braille spinner on stdout (same frames as the TUI WizardSpinner).
+ * Each tick rewrites the current line (CR + clear-line), so it works in a
+ * plain terminal. stop() clears the line and halts updates; safe to repeat.
+ */
+export function createTerminalSpinner(text: string): { stop: () => void } {
+  let frame = 0;
+  let stopped = false;
+  const render = () => {
+    process.stdout.write(`\r\x1b[K${TERMINAL_SPINNER_FRAMES[frame]} ${text}`);
+  };
+  render();
+  const timer = setInterval(() => {
+    frame = (frame + 1) % TERMINAL_SPINNER_FRAMES.length;
+    render();
+  }, 80);
+  return {
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(timer);
+      process.stdout.write("\r\x1b[K");
+    },
+  };
+}
+
+async function runChatGPTLoginCli(): Promise<never> {
+  let spinner = createTerminalSpinner("Opening your browser for ChatGPT login...");
+  try {
+    await loginWithChatGPT({
+      onAuthorizeUrl: (url) => {
+        spinner.stop();
+        console.log(`\nIf your browser did not open, complete the ChatGPT login here:\n${url.toString()}`);
+        spinner = createTerminalSpinner("Waiting for ChatGPT login in your browser...");
+      },
+    });
+    spinner.stop();
+    addProvider({
+      id: "chatgpt",
+      name: "ChatGPT",
+      provider: "chatgpt",
+      apiKey: "",
+      baseUrl: CHATGPT_BASE_URL,
+    });
+    switchActiveProvider("chatgpt");
+    try { setAllTierModels("single", "gpt-5-codex", "chatgpt"); } catch {}
+    console.log("✅ ChatGPT login successful. Provider 'chatgpt' configured and activated.");
+    try { closeHistoryDb(); } catch {}
+    process.exit(0);
+  } catch (err: any) {
+    spinner.stop();
+    console.error(`❌ ChatGPT login failed: ${err.message}`);
+    try { closeHistoryDb(); } catch {}
+    process.exit(1);
+  }
+}
+
 export function printLoginHelp(): void {
   console.log(`
 Usage: superagent login <command> [options]
@@ -133,26 +192,7 @@ export async function handleLoginCliCommand(args: string[]): Promise<void> {
   }
 
   if (subcommand === "chatgpt") {
-    try {
-      console.log("Opening your browser for ChatGPT login...");
-      await loginWithChatGPT();
-      addProvider({
-        id: "chatgpt",
-        name: "ChatGPT",
-        provider: "chatgpt",
-        apiKey: "",
-        baseUrl: CHATGPT_BASE_URL,
-      });
-      switchActiveProvider("chatgpt");
-      try { setAllTierModels("single", "gpt-5-codex", "chatgpt"); } catch {}
-      console.log("✅ ChatGPT login successful. Provider 'chatgpt' configured and activated.");
-      try { closeHistoryDb(); } catch {}
-      process.exit(0);
-    } catch (err: any) {
-      console.error(`❌ ChatGPT login failed: ${err.message}`);
-      try { closeHistoryDb(); } catch {}
-      process.exit(1);
-    }
+    await runChatGPTLoginCli();
   }
 
   if (subcommand === "add") {
@@ -171,26 +211,7 @@ export async function handleLoginCliCommand(args: string[]): Promise<void> {
     let baseUrl = "";
 
     if (subArgs[0].toLowerCase() === "chatgpt") {
-      try {
-        console.log("Opening your browser for ChatGPT login...");
-        await loginWithChatGPT();
-        addProvider({
-          id: "chatgpt",
-          name: "ChatGPT",
-          provider: "chatgpt",
-          apiKey: "",
-          baseUrl: CHATGPT_BASE_URL,
-        });
-        switchActiveProvider("chatgpt");
-        try { setAllTierModels("single", "gpt-5-codex", "chatgpt"); } catch {}
-        console.log("✅ ChatGPT login successful. Provider 'chatgpt' configured and activated.");
-        try { closeHistoryDb(); } catch {}
-        process.exit(0);
-      } catch (err: any) {
-        console.error(`❌ ChatGPT login failed: ${err.message}`);
-        try { closeHistoryDb(); } catch {}
-        process.exit(1);
-      }
+      await runChatGPTLoginCli();
     }
 
     if (subArgs[0].toLowerCase() === "custom") {

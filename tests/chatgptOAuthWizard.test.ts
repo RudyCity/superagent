@@ -405,4 +405,184 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
       data: { provider: "chatgpt" },
     });
   });
+
+  it("/login chatgpt shows the loading step 20 while waiting, including the authorize URL once available", async () => {
+    const authUrl = "https://auth.openai.com/oauth/authorize?state=test";
+    mocks.loginWithChatGPT.mockImplementation(async (opts: any) => {
+      opts?.onAuthorizeUrl?.(new URL(authUrl));
+      return { accessToken: "oauth-token", expiresAt: Date.now() + 3600_000 };
+    });
+    const handler = useLoginWizard(mockCtx as any);
+
+    await handler("", 3, { provider: "chatgpt" });
+
+    const loadingIdx = wizardHistory.findIndex((w) => w?.type === "login" && w?.step === 20);
+    const authUrlIdx = wizardHistory.findIndex((w) => w?.type === "login" && w?.step === 20 && w?.data?.authUrl === authUrl);
+    const doneIdx = wizardHistory.findIndex((w) => w?.type === "login" && w?.step === 7);
+    expect(loadingIdx).toBeGreaterThanOrEqual(0);
+    expect(authUrlIdx).toBeGreaterThan(loadingIdx);
+    expect(doneIdx).toBeGreaterThan(authUrlIdx);
+    expect(wizardHistory.some((w) => w?.type === "login" && w?.step === 5)).toBe(false);
+  });
+
+  it("/model chatgpt shows the loading step 70 while waiting, including the authorize URL once available", async () => {
+    const authUrl = "https://auth.openai.com/oauth/authorize?state=model";
+    mocks.loginWithChatGPT.mockImplementation(async (opts: any) => {
+      opts?.onAuthorizeUrl?.(new URL(authUrl));
+      return { accessToken: "oauth-token", expiresAt: Date.now() + 3600_000 };
+    });
+    const modelCtx = {
+      setActiveWizard: (w: any) => { activeWizard = w; wizardHistory.push(w); },
+      setWizardOptions: (opts: string[]) => { wizardOptions = opts; },
+      setWizardAllOptions: (opts: string[]) => { wizardOptions = opts; },
+      setWizardSelectedIndex: (idx: number) => { wizardSelectedIndex = idx; },
+      addLine: (line: ChatLine) => { addedLines.push(line); },
+      setInput: (val: any) => { currentInput = val; },
+      setContextLimit: vi.fn(),
+      setActiveModel: vi.fn(),
+      setWizardIsLoadingModels: vi.fn(),
+      wizardSelectedIndex: 0,
+      wizardOptions: [] as string[],
+      wizardIsLoadingModels: false,
+      agentRef: { current: null },
+    };
+    const extra = {
+      presetMode: "single" as const,
+      modeLabel: "Single",
+      now: Date.now(),
+      syncContextManagerModel: vi.fn(),
+      getPresetOptionsList: () => [],
+      getStep1Options: () => [],
+      getProfilePickerOptions: () => [],
+      cleanFetchUrl: (url: string | undefined) => url || "",
+    };
+
+    await handleProviderStep(6, "chatgpt-main", { providerType: "chatgpt", tier: "superagent" }, modelCtx as any, extra as any);
+
+    const loadingIdx = wizardHistory.findIndex((w) => w?.type === "model" && w?.step === 70);
+    const authUrlIdx = wizardHistory.findIndex((w) => w?.type === "model" && w?.step === 70 && w?.data?.authUrl === authUrl);
+    const doneIdx = wizardHistory.findIndex((w) => w?.type === "model" && w?.step === 15);
+    expect(loadingIdx).toBeGreaterThanOrEqual(0);
+    expect(authUrlIdx).toBeGreaterThan(loadingIdx);
+    expect(doneIdx).toBeGreaterThan(authUrlIdx);
+    expect(wizardHistory.some((w) => w?.type === "model" && w?.step === 8)).toBe(false);
+  });
+
+  it("submitting on the /model loading step 70 is a no-op (fallback must not close the wizard)", async () => {
+    const modelCtx = {
+      setActiveWizard: (w: any) => { activeWizard = w; wizardHistory.push(w); },
+      setWizardOptions: (opts: string[]) => { wizardOptions = opts; },
+      setWizardAllOptions: (opts: string[]) => { wizardOptions = opts; },
+      setWizardSelectedIndex: (idx: number) => { wizardSelectedIndex = idx; },
+      addLine: (line: ChatLine) => { addedLines.push(line); },
+      setInput: (val: any) => { currentInput = val; },
+      setContextLimit: vi.fn(),
+      setActiveModel: vi.fn(),
+      setWizardIsLoadingModels: vi.fn(),
+      wizardSelectedIndex: 0,
+      wizardOptions: [] as string[],
+      wizardIsLoadingModels: false,
+      agentRef: { current: null },
+    };
+    const extra = {
+      presetMode: "single" as const,
+      modeLabel: "Single",
+      now: Date.now(),
+      syncContextManagerModel: vi.fn(),
+      getPresetOptionsList: () => [],
+      getStep1Options: () => [],
+      getProfilePickerOptions: () => [],
+      cleanFetchUrl: (url: string | undefined) => url || "",
+    };
+
+    const handled = await handleProviderStep(70, "gpt-5-codex", { providerType: "chatgpt", tier: "superagent" }, modelCtx as any, extra as any);
+
+    expect(handled).toBe(true);
+    expect(wizardHistory).toHaveLength(0);
+    expect(mocks.loginWithChatGPT).not.toHaveBeenCalled();
+  });
+
+  it("Esc during the /login ChatGPT loading step 20 is ignored with a hint (OAuth keeps waiting)", async () => {
+    useKeyboardHandler({
+      activeWizard: { type: "login", step: 20, data: { provider: "chatgpt", name: "chatgpt" } },
+      setActiveWizard: (w: any) => { activeWizard = w; wizardHistory.push(w); },
+      setWizardOptions: (opts: string[]) => { wizardOptions = opts; },
+      setWizardSelectedIndex: (idx: number) => { wizardSelectedIndex = idx; },
+      wizardOptions: [],
+      wizardSelectedIndex: 0,
+      setInput: mockCtx.setInput,
+      addLine: mockCtx.addLine,
+      agentRef: mockCtx.agentRef,
+      focusedResponseIndex: null,
+      focusMode: "input",
+      scrollOffset: 0,
+      focusedResponseOffset: 0,
+      handleWizardSubmit: vi.fn(),
+      input: "",
+      isPasted: false,
+      pastePrefixLength: 0,
+      pasteSuffixLength: 0,
+    } as any);
+
+    for (const cb of [...inputCallbacks]) {
+      cb("escape", { upArrow: false, downArrow: false, return: false, escape: true, tab: false } as any);
+    }
+
+    expect(wizardHistory).toHaveLength(0);
+    expect(addedLines.some((line) => line.content.includes("ChatGPT login in progress"))).toBe(true);
+  });
+
+  it("Esc during the /model ChatGPT loading step 70 is ignored with a hint (OAuth keeps waiting)", async () => {
+    useKeyboardHandler({
+      activeWizard: { type: "model", step: 70, data: { providerType: "chatgpt", tier: "superagent" } },
+      setActiveWizard: (w: any) => { activeWizard = w; wizardHistory.push(w); },
+      setWizardOptions: (opts: string[]) => { wizardOptions = opts; },
+      setWizardSelectedIndex: (idx: number) => { wizardSelectedIndex = idx; },
+      wizardOptions: [],
+      wizardSelectedIndex: 0,
+      setInput: mockCtx.setInput,
+      addLine: mockCtx.addLine,
+      agentRef: mockCtx.agentRef,
+      focusedResponseIndex: null,
+      focusMode: "input",
+      scrollOffset: 0,
+      focusedResponseOffset: 0,
+      handleWizardSubmit: vi.fn(),
+      input: "",
+      isPasted: false,
+      pastePrefixLength: 0,
+      pasteSuffixLength: 0,
+    } as any);
+
+    for (const cb of [...inputCallbacks]) {
+      cb("escape", { upArrow: false, downArrow: false, return: false, escape: true, tab: false } as any);
+    }
+
+    expect(wizardHistory).toHaveLength(0);
+    expect(addedLines.some((line) => line.content.includes("ChatGPT login in progress"))).toBe(true);
+  });
+
+  it("CLI `login chatgpt` animates a spinner while waiting, prints the authorize URL, then succeeds", async () => {
+    const { handleLoginCliCommand } = await import("../src/core/commands/loginCliHandler.js");
+    const authUrl = "https://auth.openai.com/oauth/authorize?state=cli";
+    mocks.loginWithChatGPT.mockImplementation(async (opts: any) => {
+      opts?.onAuthorizeUrl?.(new URL(authUrl));
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      return { accessToken: "oauth-token", expiresAt: Date.now() + 3600_000 };
+    });
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {}) as any);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((() => true) as any);
+
+    await handleLoginCliCommand(["chatgpt"]);
+
+    const writes = writeSpy.mock.calls.map((c) => String(c[0]));
+    expect(writes.some((w) => w.includes("Opening your browser for ChatGPT login"))).toBe(true);
+    expect(writes.some((w) => w.includes("Waiting for ChatGPT login"))).toBe(true);
+    expect(new Set(writes.filter((w) => w.includes("Waiting for ChatGPT login"))).size).toBeGreaterThan(1);
+    expect(logSpy.mock.calls.some((c) => String(c[0]).includes(authUrl))).toBe(true);
+    expect(logSpy.mock.calls.some((c) => String(c[0]).includes("ChatGPT login successful"))).toBe(true);
+    expect(exitSpy).toHaveBeenCalledWith(0);
+    expect(getProviders().some((p) => p.id === "chatgpt")).toBe(true);
+  });
 });

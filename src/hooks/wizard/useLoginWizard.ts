@@ -76,7 +76,22 @@ export function useLoginWizard(ctx: LoginWizardContext) {
             content: "Opening your browser for ChatGPT login...",
             timestamp: now,
           });
-          await loginWithChatGPT();
+          // Loading step (20) with animated spinner while the browser
+          // sign-in is pending; the authorize URL appears once known.
+          setActiveWizard({
+            type: "login",
+            step: 20,
+            data: { provider, name: profileName },
+          });
+          await loginWithChatGPT({
+            onAuthorizeUrl: (url) => {
+              setActiveWizard({
+                type: "login",
+                step: 20,
+                data: { provider, name: profileName, authUrl: url.toString() },
+              });
+            },
+          });
           apiKey = "";
         } catch (err: any) {
           addLine({

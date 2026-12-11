@@ -61,6 +61,13 @@ export async function handleProviderStep(
     return false;
   }
 
+  // Step 70 is the ChatGPT OAuth loading screen owned by the step-6 flow;
+  // a submit landing here (e.g. Enter while waiting) must be a no-op, not
+  // fall through to the model-name fallback below.
+  if (step === 70) {
+    return true;
+  }
+
   const {
     setActiveWizard,
     setWizardOptions,
@@ -493,8 +500,23 @@ export async function handleProviderStep(
         content: `Profile name: ${profileName}. ChatGPT uses browser OAuth login — no API key needed. Opening your browser...`,
         timestamp: now,
       });
+      // Loading step (70) with animated spinner while the browser sign-in
+      // is pending; the authorize URL appears once known.
+      setActiveWizard({
+        type: "model",
+        step: 70,
+        data: { ...data, name: profileName },
+      });
       try {
-        await loginWithChatGPT();
+        await loginWithChatGPT({
+          onAuthorizeUrl: (url) => {
+            setActiveWizard({
+              type: "model",
+              step: 70,
+              data: { ...data, name: profileName, authUrl: url.toString() },
+            });
+          },
+        });
       } catch (err: any) {
         addLine({
           type: "error",

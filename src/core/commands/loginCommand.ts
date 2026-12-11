@@ -288,10 +288,18 @@ export const loginCommand: SlashCommand = {
         try {
           ctx.addLine({
             type: "system",
-            content: "Opening your browser for ChatGPT login...",
+            content: "Opening your browser for ChatGPT login... waiting for the browser callback",
             timestamp: now,
           });
-          await loginWithChatGPT();
+          await loginWithChatGPT({
+            onAuthorizeUrl: (url) => {
+              ctx.addLine({
+                type: "system",
+                content: `If your browser did not open, complete the ChatGPT login here:\n${url.toString()}`,
+                timestamp: Date.now(),
+              });
+            },
+          });
           addProvider({
             id: "chatgpt",
             name: "ChatGPT",

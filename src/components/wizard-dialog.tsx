@@ -17,6 +17,7 @@ interface WizardDialogProps {
   marginTop?: number;
   marginBottom?: number;
   isLoading?: boolean;
+  loadingText?: string;
   searchQuery?: string;
   searchPlaceholder?: string;
   terminalWidth?: number;
@@ -82,6 +83,7 @@ export function WizardDialog({
   marginTop,
   marginBottom,
   isLoading = false,
+  loadingText = "Fetching models from API...",
   searchQuery,
   searchPlaceholder = "Type to filter...",
   terminalWidth,
@@ -262,7 +264,7 @@ export function WizardDialog({
           <Text color={borderColor}>{marginPrefix}</Text>
           <WizardSpinner color={borderColor} />
           <Box flexShrink={1}>
-            <Text color="yellow" wrap="truncate-end">  Fetching models from API...</Text>
+            <Text color="yellow" wrap="truncate-end">  {loadingText}</Text>
           </Box>
         </Box>
       )}

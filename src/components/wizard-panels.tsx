@@ -185,6 +185,20 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
           />
         )}
 
+        {activeWizard && activeWizard.type === "login" && activeWizard.step === 20 && (
+          <WizardDialog
+            title="🔑 CHATGPT LOGIN — WAITING FOR BROWSER:"
+            description={activeWizard.data.authUrl
+              ? `Complete the ChatGPT sign-in in your browser window.\nIf it did not open, sign in here:\n${activeWizard.data.authUrl}\nThis screen updates automatically when the login finishes.`
+              : "Opening your browser for the ChatGPT login..."}
+            borderColor="cyan"
+            options={[]}
+            selectedIndex={0}
+            isLoading={true}
+            loadingText="Waiting for ChatGPT login in your browser..."
+          />
+        )}
+
 
         {activeWizard && activeWizard.type === "login" && activeWizard.step === 10 && wizardOptions.length > 0 && (
           <WizardDialog
@@ -707,6 +721,20 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
             borderColor="cyan"
             options={wizardOptions}
             selectedIndex={wizardSelectedIndex}
+          />
+        )}
+
+        {activeWizard && activeWizard.type === "model" && activeWizard.step === 70 && (
+          <WizardDialog
+            title="🔑 CHATGPT LOGIN — WAITING FOR BROWSER:"
+            description={activeWizard.data.authUrl
+              ? `Complete the ChatGPT sign-in in your browser window.\nIf it did not open, sign in here:\n${activeWizard.data.authUrl}\nThis screen updates automatically when the login finishes.`
+              : "Opening your browser for the ChatGPT login..."}
+            borderColor="cyan"
+            options={[]}
+            selectedIndex={0}
+            isLoading={true}
+            loadingText="Waiting for ChatGPT login in your browser..."
           />
         )}
 
