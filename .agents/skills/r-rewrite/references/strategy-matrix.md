@@ -87,6 +87,14 @@ and never declare the rewrite DONE with dual implementations in place.
 Deletion blocked by agent reluctance is a Law 8 violation: finish the sweep
 (Phase 6 commands in the playbook) in the same task.
 
+**Named case — adapter-forever:** the polite form of F4 is keeping legacy
+files as thin adapters over the new core. It ships green tests and correct
+behavior, so it *feels* complete; it is not: the old surface persists and
+every reader pays for two layers. Measured as the default stopping point of
+fix-it framing in both weak-model baselines (iterations 4 and 5, two models,
+two domains). Complete = adapters deleted; retained adapters carry a Kill
+List expiry date.
+
 ### F5 — The proof table loses (after ≤ baseline on targets)
 Law 7: revert to baseline and report the numbers. A reverted rewrite with a
 published table is a successful use of this skill — it bought knowledge at
