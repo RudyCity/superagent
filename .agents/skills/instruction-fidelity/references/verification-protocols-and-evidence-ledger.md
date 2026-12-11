@@ -86,7 +86,7 @@ To prove that a software task is faithfully completed, verification must progres
 
 ## 2. The Formal Execution Ledger Standard
 
-For all multi-step, multi-file, or complex tasks, agents must track progress using a structured **Execution Ledger**.
+For every task, agents must track progress using a structured **Execution Ledger** (scaled to the task: a compact table for small tasks, the full schema below for multi-step, multi-file, or complex tasks).
 
 ### Ledger Schema
 
