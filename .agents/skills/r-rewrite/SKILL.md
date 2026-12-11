@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 1.7.0
+version: 1.8.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -102,7 +102,7 @@ largest files as a ready-made Markdown table) — then fill the remaining rows:
 Write the baseline table into the task report (and the plan doc if one exists). No baseline ⇒ stop; go capture it.
 
 ### Phase 2 — Characterization Lock (Law 6)
-Before replacing anything, pin current *observable* behavior with tests that run against the old implementation: happy paths, error paths, edge cases callers actually hit. These tests are the parity contract for Phase 5. If behavior is genuinely unknowable in some corner, document the unknown explicitly — parity claims then exclude that corner by name, never by silence.
+Before replacing anything, pin current *observable* behavior with tests that run against the old implementation: happy paths, error paths, edge cases callers actually hit. These tests are the parity contract for Phase 5. If behavior is genuinely unknowable in some corner, document the unknown explicitly — parity claims then exclude that corner by name, never by silence. Cross-boundary visibility (who may read whose data, which backend wins) is likewise a characterization decision to *name and declare* in the new contract — inheriting it accidentally from old backend silos is how Dial 3 rewrites preserve the silos with fresh paint (iteration 7).
 
 ### Phase 3 — Clean-Slate Design (Laws 1, 3, 4)
 Design from requirements outward, on paper before code:
@@ -256,6 +256,7 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [evals/fixture/](evals/fixture/) | Reproducing iteration-3 numbers | Runnable 3-formatter fixture: `node harness.mjs` before; rewrite on a copy, re-run after |
 | [evals/fixture-config/](evals/fixture-config/) · [evals/iteration-5-results.md](evals/iteration-5-results.md) | Second-domain reproduction | 3 divergent config parsers fixture + iteration-5 grading (second weak model, adapter-forever replicated) |
 | [evals/fixture-dispatch/](evals/fixture-dispatch/) · [evals/iteration-6-results.md](evals/iteration-6-results.md) | Dial 2 (subsystem) reproduction | Notification subsystem across 3 feature modules/callers + iteration-6 grading (Dial 2 end-to-end) |
+| [evals/fixture-storage/](evals/fixture-storage/) · [evals/iteration-7-results.md](evals/iteration-7-results.md) | Dial 3 (system) reproduction | Cross-cutting storage layer fixture + iteration-7 grading (Dial 3; baseline matched — delta downgraded to probabilistic floor) |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
 reference only when its phase arrives. Do not load both references up front
@@ -301,7 +302,16 @@ exact shape** on a second fixture (config parsers) with a second weak model
 two fixtures / two weak models / strong-model iterations 1–3; Dial 2
 (subsystem, multi-module) tested end-to-end in iteration 6 (`evals/fixture-dispatch/`,
 `evals/iteration-6-results.md` — same completion/artifact delta at subsystem
-scale). Remaining limit: Dial 3 (system/cross-cutting shapes). The larger the
-rewrite and the weaker/more-varied the executing agent, the more this skill
-earns. Re-run `evals/evals.json` assertions after any change to §2/§4/§5
-before claiming this section still holds.
+scale). Iteration 7 then tested Dial 3 (cross-cutting storage layer,
+`evals/fixture-storage/`, `evals/iteration-7-results.md`) — and its baseline
+**matched** with-skill completion and artifacts (7/8 markers, total deletion,
+even a simpler declared semantics choice). Honest synthesis across iterations
+1–7: the delta is **probabilistic, not universal**. Weak-model baselines in
+iterations 4–6 reliably stopped at adapters with thin artifacts (2/8, 3/8,
+0/8); iteration 7's baseline spontaneously produced the full workflow.
+This skill therefore guarantees a **raised, reproducible floor** — same gate,
+artifacts, and proof bar regardless of agent/session — it does not promise
+superiority over any given strong execution. Remaining limits: multi-session
+/long-duration rewrites and production-scale fixtures (real IO); all fixtures
+so far are in-memory simulations, labeled as such. Re-run `evals/evals.json`
+assertions after any change to §2/§4/§5 before claiming this section holds.
