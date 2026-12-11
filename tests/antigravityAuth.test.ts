@@ -616,6 +616,44 @@ describe("Antigravity tool schema normalization", () => {
     expect(emptyParams.required).toEqual(["_placeholder"]);
   });
 
+  it("force-refreshes the token and replays the request once on 401", async () => {
+    saveFreshSession({ refreshToken: "rt-old" });
+    const calls: Array<{ url: string; auth: string | null }> = [];
+    let targetCalls = 0;
+    const inner = (async (input: any, init: any) => {
+      const url = String(input);
+      const auth = new Headers(init?.headers || undefined).get("Authorization");
+      calls.push({ url, auth });
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ access_token: "fresh-token", expires_in: 3600 }),
+        };
+      }
+      targetCalls++;
+      if (targetCalls === 1) {
+        return new Response(JSON.stringify({ error: { message: "invalid credentials" } }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as any;
+    const res = await createAntigravityFetch(inner)(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro:generateContent",
+      { method: "POST", headers: {}, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }) },
+    );
+    expect(res.status).toBe(200);
+    expect(targetCalls).toBe(2);
+    const targetAuths = calls.filter((c) => c.url.includes("daily-cloudcode-pa")).map((c) => c.auth);
+    expect(targetAuths).toEqual(["Bearer cached-token", "Bearer fresh-token"]);
+    expect(loadAntigravitySession()?.accessToken).toBe("fresh-token");
+  });
+
   it("preserves non-function tool entries untouched after declarations", async () => {
     saveFreshSession();
     let seenBody = "";

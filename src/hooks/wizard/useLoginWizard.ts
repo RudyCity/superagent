@@ -731,6 +731,16 @@ Generate ONLY a raw markdown document that maps precisely to this structure:
           content: `❌ Connection failed: ${err.message || String(err)}`,
           timestamp: Date.now(),
         });
+        if (
+          providerUsesOAuthLogin(pType) &&
+          /401|invalid authentication|UNAUTHENTICATED|not logged in/i.test(err.message || String(err))
+        ) {
+          addLine({
+            type: "system",
+            content: `${oauthProviderLabel(pType)} session is no longer valid. Press Esc, then choose Create / Log in → ${oauthProviderLabel(pType)} (OAuth) to sign in again.`,
+            timestamp: Date.now(),
+          });
+        }
       }
 
       // Load model options and proceed to step 8

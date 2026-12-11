@@ -703,7 +703,23 @@ export function createAntigravityFetch(fetchFn: FetchFn = fetch): FetchFn {
     }
 
     const target = `${ANTIGRAVITY_ENDPOINT_DAILY}/v1internal:${rawAction}${streaming ? "?alt=sse" : ""}`;
-    const response = await fetchFn(target, { ...(init || {}), headers, body });
+    let response = await fetchFn(target, { ...(init || {}), headers, body });
+    // A cached access token can be revoked/rotated before its nominal
+    // expiry (another client signing in, server-side invalidation). On
+    // 401, force one refresh and replay the identical request once; if
+    // refresh itself fails, surface the original 401 untouched.
+    if ((response as Response)?.status === 401 && typeof body === "string") {
+      try {
+        const session = loadAntigravitySession();
+        if (session?.refreshToken) {
+          const refreshed = await refreshAntigravitySession(session, fetchFn);
+          headers.set("Authorization", `Bearer ${refreshed.accessToken}`);
+          response = await fetchFn(target, { ...(init || {}), headers, body });
+        }
+      } catch {
+        // Keep the original 401 response for the SDK to surface.
+      }
+    }
     return captureAntigravitySignatures(response as Response, sessionKey, streaming);
   }) as FetchFn;
 }
