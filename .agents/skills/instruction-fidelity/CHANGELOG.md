@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.40] - 2026-12-11
+
+### Fixed
+
+- Tier 4 diff audit protocol now starts with `git status --short` so newly created untracked files are scope-checked too, not only tracked changes.
+
 ## [2.5.39] - 2026-12-11
 
 ### Changed

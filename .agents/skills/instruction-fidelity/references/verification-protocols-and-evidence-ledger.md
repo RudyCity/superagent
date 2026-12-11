@@ -74,8 +74,8 @@ To prove that a software task is faithfully completed, verification must progres
 ### Tier 4: Diff & Non-Interference Audit
 - **Purpose**: Prove that changes are strictly isolated to authorized requirements and that no concurrent work was clobbered.
 - **Protocol**:
-  1. Run `git diff --stat` to inspect the list of modified files. Confirm every file in the list is strictly in-scope.
-  2. Run `git diff <file>` on each changed file.
+  1. Run `git status --short` to list modified **and untracked** files (created files are invisible to `git diff --stat`), then run `git diff --stat` for tracked changes. Confirm every file in both lists is strictly in-scope.
+  2. Run `git diff <file>` on each tracked changed file and read each new untracked file in full.
   3. Inspect every added (`+`) and removed (`-`) line:
      - Is this line strictly required to satisfy the user prompt?
      - Did I accidentally reformat whitespace or alter untouched code?
