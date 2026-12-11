@@ -1,0 +1,12 @@
+{
+  "name": "fixture-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "test": "node test-all.mjs"
+  }
+}

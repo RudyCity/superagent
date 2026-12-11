@@ -1,0 +1,13 @@
+{
+  "name": "@fixture/auth",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "dependencies": {
+    "@fixture/billing": "*"
+  },
+  "scripts": {
+    "build": "node build.mjs"
+  }
+}
