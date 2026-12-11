@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, mock } from "vitest";
 
-vi.mock("../src/core/config.js", async (importOriginal) => {
+vi.mock("../src/core/config/paths.js", async (importOriginal) => {
   const original = await importOriginal<any>();
   return {
     ...original,

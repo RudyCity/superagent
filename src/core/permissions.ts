@@ -2,10 +2,10 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import type { ToolCall, ToolResult } from "./conversation.js";
-import { getRootConfigDir } from "./config.js";
-import { agentLocalStorage } from "./agent.js";
-import { runEventHooks, runEventDecision } from "./tools/dynamicHooks.js";
-import { runDetachedToolPreflight, runDetachedToolReceipt } from "./assistant/assistantToolPreflight.js";
+import { getRootConfigDir } from "./config/paths.js";
+import { agentLocalStorage } from "./agentLocalStorage.js";
+import { BLANKET_KILL_PATTERNS, SYSTEM_DESTRUCTIVE_PATTERNS, isSystemDestructiveCommand } from "./destructiveCommandPatterns.js";
+export { BLANKET_KILL_PATTERNS, SYSTEM_DESTRUCTIVE_PATTERNS, isSystemDestructiveCommand };
 import { workspaceMode } from "./ssh/workspaceMode.js";
 import { workspaceChainManager } from "./workspace/WorkspaceChainManager.js";
 
@@ -70,11 +70,6 @@ const DANGEROUS_PATTERNS = [
   /\b(rotate|delete)\s+(secret|key)\b/i,
 ];
 
-export const BLANKET_KILL_PATTERNS = [
-  /(?:^|[;&|`\n]\s*|\$\(\s*)taskkill(?:\.exe)?\s+.*[\/\-]+im\s+(?:bun|node|deno|python\d*|java|go|cargo|rustc)(?:\.exe)?\b/i,
-  /(?:^|[;&|`\n]\s*|\$\(\s*)(?:killall|pkill)\s+(?:-9\s+)?(?:-f\s+)?(?:bun|node|deno|python\d*|java|go|cargo|rustc)\b/i,
-  /(?:^|[;&|`\n]\s*|\$\(\s*)Stop-Process\s+.*-(?:Name|ProcessName)\s+(?:bun|node|deno|python\d*|java)\b/i,
-];
 
 export function isBlanketKillCommand(command: string): { isBlanketKill: boolean; reason?: string } {
   if (!command || typeof command !== "string") return { isBlanketKill: false };
@@ -94,32 +89,6 @@ export function isDangerousCommand(command: string): boolean {
   return DANGEROUS_PATTERNS.some((p) => p.test(command));
 }
 
-export const SYSTEM_DESTRUCTIVE_PATTERNS = [
-  /rm\s+-rf\s+[\/~]/i,
-  /rmdir\s+[\/~]/i,
-  /mkfs/i,
-  /dd\s+if=/i,
-  /:{ *:.+}/,
-  /chmod\s+-R\s+777/i,
-  /(curl|wget).*\|\s*(ba)?sh/i,
-  /eval\(/i,
-  /base64\s+-(d|-decode).*\|\s*(ba)?sh/i,
-  /Invoke-Expression|iex/i,
-  /rmdir\s+\/[sS]\s+\/[qQ]\s+[cC]:\\/i,
-  /del\s+\/[fF]\s+\/[sS]\s+\/[qQ]\s+[cC]:\\/i,
-  /(shutdown|reboot|halt|poweroff)(\s|$)/i,
-  /Remove-Item\s+.*-(Recurse|Force)/i,
-  /Format-Volume/i,
-  /Initialize-Disk/i,
-  /Stop-Process\s+.*-Force/i,
-  /Stop-Computer/i,
-  ...BLANKET_KILL_PATTERNS,
-];
-
-export function isSystemDestructiveCommand(command: string): boolean {
-  if (!command || typeof command !== "string") return false;
-  return SYSTEM_DESTRUCTIVE_PATTERNS.some((p) => p.test(command));
-}
 
 export const SHELL_DELETE_PATTERNS = [
   // rm, rmdir, unlink, shred (supports full paths /bin/rm, prefixes after ;, &&, |, `, $( )
@@ -1559,6 +1528,8 @@ export async function executeToolCall(
   }
 
   try {
+    const { runDetachedToolPreflight, runDetachedToolReceipt } = await import("./assistant/assistantToolPreflight.js");
+    const { runEventHooks, runEventDecision } = await import("./tools/dynamicHooks.js");
     // Detached tasks must durably journal a pre-execution receipt before any
     // tool or pre-tool hook can perform work. No callback = generic agent.
     await runDetachedToolPreflight(currentAgent, {
