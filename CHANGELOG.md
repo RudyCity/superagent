@@ -1,3 +1,8 @@
+## [1.29.43] - 2026-12-11
+### Prompt-size baselines recalibrated — `promptOptimization` green again
+- **Fix (`tests/promptOptimization.test.ts`)**: ceilings refreshed to the exact rendered prompt sizes measured 2026-12-11 — base 17000→18755, researcher 7400→8058, coder 15750→16380. The growth since the 1.29.13 baseline was intentional and never recalibrated: the native r-memory v3 tool list and `MEMORY_HANDOFF` on the base prompt, `PARENT_APPROVAL_RULE` and the `MEMORY_CANDIDATES` report contract on researcher/coder. The loop's first failing assertion (`base`) previously masked the researcher/coder overages. No prompt content was trimmed or changed — only the ceilings, with the provenance recorded in the test file per its existing convention.
+- **Tests**: `promptOptimization` + `basePrompt` + `subagentMemoryCandidates` + `instructionFidelityPrompt` + `memoryWriteTierGuard` — 49/49 passed. `bun run build` exit 0.
+
 ## [1.29.42] - 2026-12-11
 ### Structured memory-candidate handoff from subagents (read-only preserved)
 - **Subagent side (`prompts.ts`)**: `SUBAGENT_REPORT_BASE` now requires every subagent report to end with exactly one `MEMORY_CANDIDATES <json-array>` line (`content`, `scope` global|project|team, `confidence`, `evidence` — evidence required, propose only >=0.7 durable facts, `[]` when none) and restates that subagents are read-only for long-term memory and must never claim they saved memory. Permission posture unchanged (M4/M5).
