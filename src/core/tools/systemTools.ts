@@ -276,10 +276,12 @@ export const applyPatchTool: Tool = {
             patchContent: { type: "string", description: "Unified diff or search-replace format block" },
           },
           required: ["filePath", "patchContent"],
+          additionalProperties: false,
         },
       },
     },
     required: ["patches"],
+    additionalProperties: false,
   },
   execute: async (args, cwd, signal) => {
     const m = await import("./fileEditTools.js");

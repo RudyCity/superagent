@@ -2185,10 +2185,12 @@ export const applyPatchTool: Tool = {
             },
           },
           required: ["filePath", "patchContent"],
+          additionalProperties: false,
         },
       },
     },
     required: ["patches"],
+    additionalProperties: false,
   },
   async execute(args, cwd, signal) {
     if (args?.patches !== undefined) {

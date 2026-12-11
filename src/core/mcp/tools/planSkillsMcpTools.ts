@@ -247,10 +247,12 @@ export const PLAN_SKILLS_MCP_TOOL_DEFS = [
               patchContent: { type: "string" },
             },
             required: ["filePath", "patchContent"],
+            additionalProperties: false,
           },
           description: "List of patches to apply across multiple files in bulk.",
         },
       },
+      additionalProperties: false,
     },
   },
 ];

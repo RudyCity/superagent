@@ -177,6 +177,48 @@ describe("ChatGPT token exchange / refresh", () => {
     expect(parsed.max_output_tokens).toBe(16);
   });
 
+  it("createChatGPTFetch drops strict:true from function tools and closes object schemas (Codex backend strict-schema rejection)", async () => {
+    saveChatGPTSession({
+      accessToken: "cached-token",
+      refreshToken: "rt-1",
+      accountId: "acct-123",
+      expiresAt: Date.now() + 3600_000,
+    });
+    let seenBody: any;
+    const inner = (async (_input: any, init: any) => {
+      seenBody = init?.body;
+      return { ok: true };
+    }) as any;
+    const payload = JSON.stringify({
+      model: "gpt-6-luna",
+      input: "hi",
+      tools: [{
+        type: "function",
+        name: "apply_patch",
+        strict: true,
+        parameters: {
+          type: "object",
+          properties: {
+            patches: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: { filePath: { type: "string" }, patchContent: { type: "string" } },
+                required: ["filePath", "patchContent"],
+              },
+            },
+          },
+          required: ["patches"],
+        },
+      }],
+    });
+    await createChatGPTFetch(inner)("https://chatgpt.com/backend-api/codex/responses", { method: "POST", body: payload });
+    const parsed = JSON.parse(seenBody);
+    expect(parsed.tools[0].strict).toBeUndefined();
+    expect(parsed.tools[0].parameters.additionalProperties).toBe(false);
+    expect(parsed.tools[0].parameters.properties.patches.items.additionalProperties).toBe(false);
+  });
+
   it("createChatGPTFetch forces stream:true on Responses bodies and aggregates SSE back to JSON for non-streaming callers", async () => {
     saveChatGPTSession({
       accessToken: "cached-token",

@@ -458,6 +458,39 @@ export function createChatGPTFetch(fetchFn: FetchFn = fetch): FetchFn {
           // Codex backend rejects sampling params the AI SDK sends by default.
           delete parsed.temperature;
           delete parsed.top_p;
+          // The AI SDK sends strict:true on every function tool by default.
+          // Strict schemas require additionalProperties:false on every object
+          // level, which SuperAgent's loose tool schemas (optional props,
+          // minItems, …) don't satisfy, so the backend rejects the request
+          // ("additionalProperties must be false for a strict schema").
+          // Opt out of strict and close plain object schemas defensively.
+          const visitSchema = (schema: any): void => {
+            if (!schema || typeof schema !== "object" || Array.isArray(schema)) return;
+            if (schema.type === "object" && schema.properties && typeof schema.properties === "object" && schema.additionalProperties === undefined) {
+              schema.additionalProperties = false;
+            }
+            if (schema.properties && typeof schema.properties === "object") Object.values(schema.properties).forEach(visitSchema);
+            if (schema.items) visitSchema(schema.items);
+            if (schema.additionalProperties && typeof schema.additionalProperties === "object") visitSchema(schema.additionalProperties);
+            for (const key of ["allOf", "anyOf", "oneOf"] as const) {
+              const subs = schema[key];
+              if (Array.isArray(subs)) subs.forEach(visitSchema);
+            }
+            if (schema.not) visitSchema(schema.not);
+            for (const key of ["$defs", "definitions"] as const) {
+              const defs = schema[key];
+              if (defs && typeof defs === "object") Object.values(defs).forEach(visitSchema);
+            }
+          };
+          if (Array.isArray(parsed.tools)) {
+            for (const tool of parsed.tools) {
+              if (!tool || typeof tool !== "object") continue;
+              delete tool.strict;
+              if (tool.function && typeof tool.function === "object") delete tool.function.strict;
+              visitSchema(tool.parameters ?? tool.function?.parameters);
+            }
+          }
+          if (parsed.text?.format && typeof parsed.text.format === "object") delete parsed.text.format.strict;
           // ...and enforces a minimum output-token budget.
           if (typeof parsed.max_output_tokens === "number" && parsed.max_output_tokens < 16) {
             parsed.max_output_tokens = 16;
