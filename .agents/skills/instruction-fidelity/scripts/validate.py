@@ -45,6 +45,7 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parent.parent
 failures: list[str] = []
 warnings: list[str] = []
+_failed_reads: set[Path] = set()
 
 
 def fail(msg: str) -> None:
@@ -62,7 +63,17 @@ def warn(msg: str) -> None:
 
 
 def read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        if path not in _failed_reads:
+            _failed_reads.add(path)
+            try:
+                label = str(path.relative_to(ROOT))
+            except ValueError:
+                label = str(path)
+            fail(f"missing/unreadable file: {label} ({exc})")
+        return ""
 
 
 # --- CLI arguments (parsed first so --help exits before checks) -------------

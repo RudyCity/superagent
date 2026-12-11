@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.93] - 2026-12-11
+
+### Fixed
+
+- Validator now reports missing/unreadable input files as FAIL lines with a SUMMARY instead of crashing with a traceback.
+
 ## [2.5.92] - 2026-12-11
 
 ### Fixed
