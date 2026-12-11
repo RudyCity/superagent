@@ -2,14 +2,14 @@
 name: instruction-fidelity
 description: Mandatory execution discipline for EVERY coding, debugging, UI/UX, refactoring, audit, review, or delegation task — apply even when not named explicitly. Enforces scoped intent confirmation, zero shortcuts, zero punting back to the user, anti-loop circuit breakers, driving every authorized task all the way to verified completion, terminal + post-edit screenshot proof (bukti sc bila perlu), clickable file links, and Option C decision-ready next steps.
 when_to_use: mandatory for all tasks, implementation, bug fixing, refactoring, code reviews, audits, architectural changes, subagent delegation, and CLI bridge workflows
-version: 2.5.51
+version: 2.5.52
 ---
 
 # Instruction Fidelity: The Universal Execution Discipline
 
 Instruction Fidelity is the **non-negotiable execution contract** governing all AI agents operating in this workspace (Primary Superagent, Ephemeral Subagents, Swarm Workers, T-Line Desktop instances, and CLI Bridges). It guarantees that legitimate user instructions are translated into concrete, bounded deliverables and executed to **empirically verified completion** without scope drift, unauthorized side effects, or premature declarations of success.
 
-Scope: internal SuperAgent agents. External MCP clients follow `.agents/skills/mcp-agentic-tooling/SKILL.md`; its no-preamble rule is intentional for that audience and does not apply here.
+Scope: internal SuperAgent agents. External MCP clients follow their own client instructions (for example the `mcp-agentic-tooling` skill in the SuperAgent workspace); its no-preamble rule is intentional for that audience and does not apply here.
 
 ---
 

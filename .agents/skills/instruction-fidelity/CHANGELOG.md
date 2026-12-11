@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.52] - 2026-12-11
+
+### Fixed
+
+- SKILL.md scope sentence no longer points at a SuperAgent-workspace-relative path that does not exist in this standalone repo; the external-MCP example is now named descriptively.
+
 ## [2.5.51] - 2026-12-11
 
 ### Fixed
