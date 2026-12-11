@@ -16,6 +16,7 @@ Hard failures (exit 1):
   scripts/validate.py (validator self-guard)
 - Trap heading count in the rationalization reference matches the trap
   count claimed in README and referenced in the coverage map
+- CHANGELOG.md contains a heading for the current frontmatter version
 - With --embedded <path>: payload file hashes match the embedded copy
   byte-for-byte (missing files, extra/missing references, or drift fail)
 
@@ -217,6 +218,13 @@ if trap_n in map_refs:
     ok(f"coverage map references Trap {trap_n}")
 else:
     fail(f"coverage map does not reference Trap {trap_n} (refs={map_refs})")
+
+# --- Changelog current-version heading ---------------------------------------
+changelog_text = read(ROOT / "CHANGELOG.md")
+if version and f"## [{version}]" in changelog_text:
+    ok(f"CHANGELOG contains heading for current version ({version})")
+else:
+    fail(f"CHANGELOG missing heading for current version ({version})")
 
 # --- Embedded copy drift (--embedded) --------------------------------------
 parser = argparse.ArgumentParser(description="Validate instruction-fidelity repo artifacts.")

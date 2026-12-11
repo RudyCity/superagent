@@ -2,6 +2,31 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.30] - 2026-12-11
+
+### Added
+
+- Validator check that CHANGELOG.md contains a heading for the current SKILL.md version.
+- Changelog entries for 2.5.27–2.5.29 backfilled from git history.
+
+## [2.5.29] - 2026-12-11
+
+### Changed
+
+- Trap 3 ("Stub & Punt") antidote aligned with the strict Phase 5 PARTIAL wording (hard boundary only).
+
+## [2.5.28] - 2026-12-11
+
+### Added
+
+- Validator trap-count consistency check (headings 1..13 match the README claim and the coverage-map Trap 13 reference).
+
+## [2.5.27] - 2026-12-11
+
+### Added
+
+- Validator `--embedded` payload list now includes CHANGELOG.md (11 files byte-compared).
+
 ## [2.5.26] - 2026-12-11
 
 ### Added
