@@ -4,13 +4,8 @@ import path from "path";
 import { createHash } from "crypto";
 import { Tool } from "./types.js";
 import { normalizeForMatching, verifySyntax, mapNormToOrigIndices, countOccurrences, fileLockManager } from "./helpers.js";
-import { normalizePath, resolveFilePathFromArgs, isLocalConfigOrSessionPath } from "./pathHelpers.js";
 import { checkFileLock, lockFile, releaseFile } from "../storage/sharedMemory.js";
-import { workspaceMode } from "../ssh/workspaceMode.js";
-import { sshWriteToolExecute, sshEditToolExecute, sshMultiEditToolExecute } from "../ssh/sshCommands.js";
-import { sshLogger } from "../ssh/sshLogger.js";
 import { mapConcurrentOrdered } from "../concurrency.js";
-import { normalizeBatchArg } from "../permissions.js";
 
 function fuzzyMatch(text: string, pattern: string): boolean {
   const cleanText = text.replace(/\s+/g, ' ');
@@ -280,6 +275,9 @@ export const writeTool: Tool = {
     required: ["filePath", "content"],
   },
   async execute(args, cwd, signal) {
+    const { resolveFilePathFromArgs, isLocalConfigOrSessionPath } = await import("./pathHelpers.js");
+    const { workspaceMode } = await import("../ssh/workspaceMode.js");
+    const { sshWriteToolExecute } = await import("../ssh/sshCommands.js");
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
     const sessionId = currentAgent?.sessionId;
@@ -392,6 +390,10 @@ export const editTool: Tool = {
     },
   },
   async execute(args, cwd, signal) {
+    const { normalizePath, resolveFilePathFromArgs, isLocalConfigOrSessionPath } = await import("./pathHelpers.js");
+    const { workspaceMode } = await import("../ssh/workspaceMode.js");
+    const { sshLogger } = await import("../ssh/sshLogger.js");
+    const { sshEditToolExecute } = await import("../ssh/sshCommands.js");
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
     const sessionId = currentAgent?.sessionId;
@@ -740,6 +742,11 @@ export const writeToFileTool: Tool = {
     required: ["files"],
   },
   async execute(args, cwd, signal) {
+    const { normalizeBatchArg } = await import("../permissions.js");
+    const { normalizePath, resolveFilePathFromArgs, isLocalConfigOrSessionPath } = await import("./pathHelpers.js");
+    const { workspaceMode } = await import("../ssh/workspaceMode.js");
+    const { sshLogger } = await import("../ssh/sshLogger.js");
+    const { sshWriteToolExecute } = await import("../ssh/sshCommands.js");
     if (args?.files !== undefined) {
       const normalized = normalizeBatchArg(args.files);
       if (normalized.length > 0) {
@@ -994,6 +1001,11 @@ export const replaceFileContentTool: Tool = {
     required: ["edits"],
   },
   async execute(args, cwd, signal) {
+    const { normalizeBatchArg } = await import("../permissions.js");
+    const { normalizePath, resolveFilePathFromArgs, isLocalConfigOrSessionPath } = await import("./pathHelpers.js");
+    const { workspaceMode } = await import("../ssh/workspaceMode.js");
+    const { sshLogger } = await import("../ssh/sshLogger.js");
+    const { sshEditToolExecute } = await import("../ssh/sshCommands.js");
     if (args?.edits !== undefined) {
       const normalized = normalizeBatchArg(args.edits);
       if (normalized.length > 0) {
@@ -1404,6 +1416,11 @@ export const multiReplaceFileContentTool: Tool = {
     required: ["files"],
   },
   async execute(args, cwd, signal) {
+    const { normalizeBatchArg } = await import("../permissions.js");
+    const { normalizePath, resolveFilePathFromArgs, isLocalConfigOrSessionPath } = await import("./pathHelpers.js");
+    const { workspaceMode } = await import("../ssh/workspaceMode.js");
+    const { sshLogger } = await import("../ssh/sshLogger.js");
+    const { sshMultiEditToolExecute } = await import("../ssh/sshCommands.js");
     if (args?.files !== undefined) {
       const normalized = normalizeBatchArg(args.files);
       if (normalized.length > 0) {
@@ -2193,6 +2210,9 @@ export const applyPatchTool: Tool = {
     additionalProperties: false,
   },
   async execute(args, cwd, signal) {
+    const { normalizeBatchArg } = await import("../permissions.js");
+    const { normalizePath, resolveFilePathFromArgs } = await import("./pathHelpers.js");
+    const { workspaceMode } = await import("../ssh/workspaceMode.js");
     if (args?.patches !== undefined) {
       const normalized = normalizeBatchArg(args.patches);
       if (normalized.length > 0) {

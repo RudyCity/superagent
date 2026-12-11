@@ -6,24 +6,8 @@
  * 2. cross_workspace_exec — Execute commands/read/write files on specific chain nodes
  */
 
-import { Tool } from "../tools/types.js";
-import { formatUnknownActionError } from "../tools/helpers.js";
-import {
-  getWorkspaceChains,
-  getWorkspaceChain,
-  createWorkspaceChain,
-  updateWorkspaceChain,
-  deleteWorkspaceChain,
-  addNodeToChain,
-  removeNodeFromChain,
-  getActiveChainId,
-} from "./WorkspaceChainConfig.js";
-import { workspaceChainManager } from "./WorkspaceChainManager.js";
-import {
-  WorkspaceNode,
-  formatChainTopology,
-  generateNodeId,
-} from "./WorkspaceChainTypes.js";
+import type { Tool } from "../tools/types.js";
+import type { WorkspaceNode } from "./WorkspaceChainTypes.js";
 
 // ─── manage_workspace_chain Tool ──────────────────────────────────────────────
 
@@ -114,7 +98,20 @@ export const manageWorkspaceChainTool: Tool = {
     required: ["action"],
   },
   async execute(args, _cwd, _signal) {
+    const { workspaceChainManager } = await import("./WorkspaceChainManager.js");
     return workspaceChainManager.runWithRequestContext(async () => {
+      const { formatUnknownActionError } = await import("../tools/helpers.js");
+      const {
+        getWorkspaceChains,
+        getWorkspaceChain,
+        createWorkspaceChain,
+        updateWorkspaceChain,
+        deleteWorkspaceChain,
+        addNodeToChain,
+        removeNodeFromChain,
+        getActiveChainId,
+      } = await import("./WorkspaceChainConfig.js");
+      const { formatChainTopology, generateNodeId } = await import("./WorkspaceChainTypes.js");
     const action = args.action as string;
     const validActions = ["create", "list", "activate", "deactivate", "delete", "add-node", "remove-node", "status", "topology", "update", "health"];
     if (!validActions.includes(action)) {
@@ -348,7 +345,9 @@ export const crossWorkspaceExecTool: Tool = {
     required: ["operation"],
   },
   async execute(args, _cwd, _signal) {
+    const { workspaceChainManager } = await import("./WorkspaceChainManager.js");
     return workspaceChainManager.runWithRequestContext(async () => {
+      const { formatUnknownActionError } = await import("../tools/helpers.js");
     const operation = args.operation as string;
     const validOps = ["exec", "read", "write", "exec-all", "exec-deps", "connect", "disconnect", "switch-node", "health", "diff", "sync"];
     if (!validOps.includes(operation)) {

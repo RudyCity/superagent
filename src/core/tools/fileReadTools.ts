@@ -3,18 +3,7 @@ import fsSync from "fs";
 import path from "path";
 import { scanWorkspaceGlob, createWorkspaceGlobMatcher } from "./nativeGlob.js";
 import { validateGlobPattern } from "./globPatternGuard.js";
-import { execa } from "execa";
 import { Tool } from "./types.js";
-import { normalizePath, resolveFilePathFromArgs, getImageMimeType, isLocalConfigOrSessionPath } from "./pathHelpers.js";
-import { getLocalRgPath, isRgInstalledGlobally, ensureRgInstalled } from "../androidSetup.js";
-import { getWorkspaceCachePath } from "../workspaceDiscovery.js";
-import { workspaceMode } from "../ssh/workspaceMode.js";
-import { sshReadToolExecute, sshGlobToolExecute, sshGrepToolExecute } from "../ssh/sshCommands.js";
-import { sshLogger } from "../ssh/sshLogger.js";
-import { workspaceChainManager } from "../workspace/WorkspaceChainManager.js";
-import { setIntentSoftLock } from "../storage/sharedMemory.js";
-import { readFilesInProcessPool } from "../agent/ProcessPool.js";
-import { normalizeBatchArg, extractFilePath } from "../permissions.js";
 import { formatReadTruncationNotice } from "./readTruncation.js";
 
 export const readTool: Tool = {
@@ -56,6 +45,13 @@ export const readTool: Tool = {
     required: ["filePaths"],
   },
   async execute(args, cwd, signal) {
+    const { normalizePath, resolveFilePathFromArgs, getImageMimeType, isLocalConfigOrSessionPath } = await import("./pathHelpers.js");
+    const { workspaceMode } = await import("../ssh/workspaceMode.js");
+    const { sshLogger } = await import("../ssh/sshLogger.js");
+    const { sshReadToolExecute } = await import("../ssh/sshCommands.js");
+    const { setIntentSoftLock } = await import("../storage/sharedMemory.js");
+    const { readFilesInProcessPool } = await import("../agent/ProcessPool.js");
+    const { normalizeBatchArg, extractFilePath } = await import("../permissions.js");
     if (args?.filePaths !== undefined) {
       const normalized = normalizeBatchArg(args.filePaths);
       if (normalized.length > 0) {
@@ -227,6 +223,10 @@ export const globTool: Tool = {
     required: ["pattern"],
   },
   async execute(args, cwd, signal) {
+    const { workspaceMode } = await import("../ssh/workspaceMode.js");
+    const { sshLogger } = await import("../ssh/sshLogger.js");
+    const { sshGlobToolExecute } = await import("../ssh/sshCommands.js");
+    const { getWorkspaceCachePath } = await import("../workspaceDiscovery.js");
     if (workspaceMode.isSsh()) {
       sshLogger.toolUse("glob", "routing glob tool to SSH remote", { meta: { pattern: args.pattern } });
       return await sshGlobToolExecute(args.pattern as string, signal);
@@ -296,6 +296,11 @@ export const grepTool: Tool = {
     required: ["pattern"],
   },
   async execute(args, cwd, signal) {
+    const { workspaceMode } = await import("../ssh/workspaceMode.js");
+    const { sshLogger } = await import("../ssh/sshLogger.js");
+    const { sshGrepToolExecute } = await import("../ssh/sshCommands.js");
+    const { workspaceChainManager } = await import("../workspace/WorkspaceChainManager.js");
+    const { getWorkspaceCachePath } = await import("../workspaceDiscovery.js");
     if (workspaceMode.isSsh()) {
       sshLogger.toolUse("grep", "routing grep tool to SSH remote", { meta: { pattern: args.pattern, include: args.include } });
       return await sshGrepToolExecute(args.pattern as string, args.include as string | undefined, signal);
@@ -445,6 +450,11 @@ export const ripgrepSearchTool: Tool = {
     required: ["pattern"],
   },
   async execute(args, cwd, signal) {
+    const { workspaceMode } = await import("../ssh/workspaceMode.js");
+    const { sshLogger } = await import("../ssh/sshLogger.js");
+    const { sshGrepToolExecute } = await import("../ssh/sshCommands.js");
+    const { workspaceChainManager } = await import("../workspace/WorkspaceChainManager.js");
+    const { getLocalRgPath, isRgInstalledGlobally, ensureRgInstalled } = await import("../androidSetup.js");
     // Accept the same `query` alias as the grep tool for consistency.
     const effectivePattern = (args.pattern ?? args.query) as string | undefined;
     if (workspaceMode.isSsh()) {
@@ -507,6 +517,7 @@ export const ripgrepSearchTool: Tool = {
       const showNodePrefix = targetNodes.length > 1;
       const allLines: string[] = [];
 
+      const { execa } = await import("execa");
       await Promise.all(
         targetNodes.map(async (node) => {
           const result = await execa(

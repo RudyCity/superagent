@@ -1,4 +1,3 @@
-import { registerSubagentType } from "./state.js";
 
 /**
  * Default subagent roles registered before any subagent is spawned.
@@ -21,6 +20,7 @@ async function loadPrompts() {
 }
 
 export async function bootstrapSubagentTypes(): Promise<void> {
+  const { registerSubagentType } = await import("./state.js");
   if (_defaultTypesRegistered) return;
   const { SUBAGENT_SYSTEM_PROMPTS } = await loadPrompts();
   registerSubagentType(

@@ -1,6 +1,6 @@
 import path from "path";
 import fs from "fs";
-import { getGlobalConfigDir, ensureGlobalConfigDir, getRootConfigDir, getWorkspaceTasksFilePath, getWorkspaceId } from "../config.js";
+import { getGlobalConfigDir, ensureGlobalConfigDir, getRootConfigDir, getWorkspaceTasksFilePath, getWorkspaceId } from "../config/paths.js";
 import { 
   BackgroundTask, 
   TaskChangeListener, 
@@ -13,7 +13,84 @@ import {
 import { saveWorkspaceTaskToDb, getWorkspaceTasksFromDb, deleteWorkspaceTaskFromDb, deleteWorkspaceDataFromDb } from "../storage/historyWorkspaces.js";
 import { resolveCarriageReturns } from "../../utils/terminalStream.js";
 
-export const backgroundTasks = new Map<string, BackgroundTask>();
+let backgroundTasksHydrated = false;
+let backgroundTasksHydrating = false;
+let backgroundTaskSyncStarted = false;
+
+function startBackgroundTaskSync(): void {
+  if (backgroundTaskSyncStarted || isTestEnv) return;
+  backgroundTaskSyncStarted = true;
+  setInterval(loadAndSyncPersistedTasks, 3000).unref();
+  setInterval(cleanupStaleInstances, 5 * 60 * 1000).unref();
+  setTimeout(() => { cleanupStaleWorkspaceDirs(); }, 5000).unref();
+  setInterval(cleanupStaleWorkspaceDirs, 24 * 60 * 60 * 1000).unref();
+}
+
+function ensureBackgroundTasksHydrated(): void {
+  if (backgroundTasksHydrated || backgroundTasksHydrating) return;
+  if (isTestEnv) {
+    backgroundTasksHydrated = true;
+    return;
+  }
+  backgroundTasksHydrating = true;
+  try {
+    loadAndSyncPersistedTasks();
+  } catch {
+    // Hydration is best-effort; in-memory state remains usable.
+  } finally {
+    backgroundTasksHydrating = false;
+    backgroundTasksHydrated = true;
+  }
+}
+
+class BackgroundTasksMap extends Map<string, BackgroundTask> {
+  override get(key: string): BackgroundTask | undefined {
+    ensureBackgroundTasksHydrated();
+    return super.get(key);
+  }
+  override has(key: string): boolean {
+    ensureBackgroundTasksHydrated();
+    return super.has(key);
+  }
+  override set(key: string, value: BackgroundTask): this {
+    ensureBackgroundTasksHydrated();
+    return super.set(key, value);
+  }
+  override delete(key: string): boolean {
+    ensureBackgroundTasksHydrated();
+    return super.delete(key);
+  }
+  override clear(): void {
+    ensureBackgroundTasksHydrated();
+    super.clear();
+  }
+  override entries() {
+    ensureBackgroundTasksHydrated();
+    return super.entries();
+  }
+  override keys() {
+    ensureBackgroundTasksHydrated();
+    return super.keys();
+  }
+  override values() {
+    ensureBackgroundTasksHydrated();
+    return super.values();
+  }
+  override forEach(callbackfn: (value: BackgroundTask, key: string, map: Map<string, BackgroundTask>) => void, thisArg?: unknown): void {
+    ensureBackgroundTasksHydrated();
+    super.forEach(callbackfn, thisArg);
+  }
+  override get size(): number {
+    ensureBackgroundTasksHydrated();
+    return super.size;
+  }
+  override [Symbol.iterator]() {
+    ensureBackgroundTasksHydrated();
+    return super[Symbol.iterator]();
+  }
+}
+
+export const backgroundTasks = new BackgroundTasksMap();
 export const taskChangeListeners = new Set<TaskChangeListener>();
 export const activeOutputListeners = new Set<ActiveOutputListener>();
 export let activeToolOutput = "";
@@ -134,6 +211,8 @@ export function savePersistedTasks(): void {
 
 export function loadAndSyncPersistedTasks(): void {
   if (isSyncing) return;
+  backgroundTasksHydrated = true;
+  startBackgroundTaskSync();
   isSyncing = true;
 
   try {
@@ -271,6 +350,7 @@ function notifyListenerSafely(invoke: () => void): void {
 }
 
 export function subscribeToTasks(listener: TaskChangeListener) {
+  ensureBackgroundTasksHydrated();
   taskChangeListeners.add(listener);
   return () => {
     taskChangeListeners.delete(listener);
@@ -678,11 +758,6 @@ export function cleanupStaleWorkspaceDirs(): void {
 
 const isTestEnv = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST) || Boolean(process.env.BUN_ENV) || Boolean(process.env.BUN_TEST) || typeof (globalThis as any).it !== "undefined";
 
-if (!isTestEnv) {
-  // Run cleanup every 5 minutes
-  setInterval(cleanupStaleInstances, 5 * 60 * 1000).unref();
-}
-
 export function isTaskInWorkspace(taskCwd: string | undefined, workspacePath: string): boolean {
   if (!taskCwd) {
     return false;
@@ -701,17 +776,7 @@ export function isTaskInWorkspace(taskCwd: string | undefined, workspacePath: st
   }
 }
 
-if (!isTestEnv) {
-  // Cleanup stale workspace dirs once on startup and then daily
-  setTimeout(() => { cleanupStaleWorkspaceDirs(); }, 5000).unref();
-  setInterval(cleanupStaleWorkspaceDirs, 24 * 60 * 60 * 1000).unref();
-}
-
-// Initial load and periodic synchronization of background tasks
-if (!isTestEnv) {
-  try {
-    migrateGlobalTasksToWorkspace();
-    loadAndSyncPersistedTasks();
-    setInterval(loadAndSyncPersistedTasks, 3000).unref();
-  } catch {}
-}
+// Background-task hydration and periodic sync start lazily on first
+// backgroundTasks access (see BackgroundTasksMap) instead of opening the
+// SQLite DB at import time. Explicit loadAndSyncPersistedTasks() calls
+// (e.g. desktopTerminalManager) also start the sync timers.

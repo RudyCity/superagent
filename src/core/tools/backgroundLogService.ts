@@ -5,7 +5,7 @@
 import fs from "fs";
 import path from "path";
 import { backgroundTasks } from "./state.js";
-import { getWorkspaceTasksLogDir, getWorkspaceId } from "../config.js";
+import { getWorkspaceTasksLogDir, getWorkspaceId } from "../config/paths.js";
 import { getWorkspaceTasksFromDb } from "../storage/historyWorkspaces.js";
 
 // Canonical ANSI helper: imported for local use and re-exported so existing

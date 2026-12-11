@@ -5,7 +5,6 @@ import {
   getDelegateHistoryIndexStats,
   syncDelegateHistoryIndex,
 } from "../delegate/historySync.js";
-import { historySearchService } from "../historySearchService.js";
 import { runDelegateUntilDone } from "../delegate/runUntilDone.js";
 import { delegateMultiTabOrchestrator } from "../delegate/multiTabOrchestrator.js";
 import { hasDelegateClaim, withDelegateTargetLock } from "../browserTransport/sessionCoordinator.js";
@@ -520,6 +519,7 @@ export const delegateSearchIndexTool: Tool = {
       }
       const selectedClient = typeof args.clientId === "string" ? args.clientId : undefined;
       const warm = await ensureDelegateHistoryIndexWarm(selectedClient, signal);
+      const { historySearchService } = await import("../historySearchService.js");
       return JSON.stringify({
         ...(await historySearchService.searchDelegate(
           selectedClient,

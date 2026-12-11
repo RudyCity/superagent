@@ -1,18 +1,23 @@
 import { Tool, SubagentInstance } from "./types.js";
 import { classifyDelegationReport, delegationReportFailed, verifyDelegationCompletion } from "./delegationOutcome.js";
 import { formatUnknownActionError } from "./helpers.js";
-import {
-  subagentTypes,
-  subagentInstances,
-  notifySubagentsChanged,
-  getMasterAgent,
-  getActiveQuestionHandler,
-  appendMasterLog,
-  appendCapped
-} from "./state.js";
-import { Agent, agentLocalStorage } from "../agent.js";
+import { agentLocalStorage } from "../agentLocalStorage.js";
+
+const MAX_LOG_ENTRIES = 500;
+
+function appendCapped<T>(arr: T[], item: T, max: number = MAX_LOG_ENTRIES): void {
+  arr.push(item);
+  if (arr.length > max) {
+    arr.splice(0, arr.length - max);
+  }
+}
 import { inheritTlineChildScope, recordTlineChildToolEvent } from "../channels/tlineAgentTimeline.js";
-import { contentToString } from "../conversation.js";
+function contentToString(content: unknown): string {
+  if (!content) return "";
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((p: any) => (p && p.type === "text" ? p.text : "[image]")).join(" ");
+}
 import { resolveCarriageReturns } from "../../utils/text.js";
 import fs from "fs";
 import path from "path";
@@ -182,7 +187,8 @@ export function resolveSubagentTimeoutMs(raw: unknown): number | undefined {
  * Resolve a subagent instance by ID first, then by typeName or role.
  * Returns undefined if no match found.
  */
-function resolveSubagentInstance(identifier: string): SubagentInstance | undefined {
+async function resolveSubagentInstance(identifier: string): Promise<SubagentInstance | undefined> {
+  const { subagentInstances } = await import("./state.js");
   // 1. Try direct ID lookup
   const byId = subagentInstances.get(identifier);
   if (byId) return byId;
@@ -233,6 +239,7 @@ export const defineSubagentTool: Tool = {
     required: ["name", "description", "systemPrompt"],
   },
   async execute(args, cwd, signal) {
+    const { subagentTypes, subagentInstances, notifySubagentsChanged, getMasterAgent, getActiveQuestionHandler, appendMasterLog } = await import("./state.js");
     const name = args.name as string;
     const description = args.description as string;
     const systemPrompt = args.systemPrompt as string;
@@ -359,6 +366,7 @@ export const invokeSubagentTool: Tool = {
     required: ["typeName", "role", "prompt"],
   },
   async execute(args, cwd, signal) {
+    const { subagentTypes, subagentInstances, notifySubagentsChanged, getMasterAgent, getActiveQuestionHandler, appendMasterLog } = await import("./state.js");
     const typeName = (args.typeName ?? args.agent_name ?? args.name) as string;
     const role = (args.role ?? args.agent_role ?? typeName ?? "subagent") as string;
     const prompt = (args.prompt ?? args.initial_message ?? args.message) as string;
@@ -742,7 +750,7 @@ export const invokeSubagentTool: Tool = {
       }
     };
 
-    const agentInstance = new Agent(
+    const agentInstance = new (await import("../agent.js")).Agent(
       (event) => {
         lastActivityAt = Date.now();
         if (event.type === "text" || event.type === "reasoning") {
@@ -1373,12 +1381,13 @@ export const sendMessageTool: Tool = {
     required: ["recipientId", "message"],
   },
   async execute(args, cwd, signal) {
+    const { subagentTypes, subagentInstances, notifySubagentsChanged, getMasterAgent, getActiveQuestionHandler, appendMasterLog } = await import("./state.js");
     const recipientId = (args.recipientId ?? args.recipient_id ?? args.recipient ?? args.conversationId ?? args.conversation_id) as string;
     const message = (args.message ?? args.prompt ?? args.initial_message) as string;
     const wait = args.wait !== false;
     const sendParentAgent = agentLocalStorage.getStore();
 
-    const instance = resolveSubagentInstance(recipientId);
+    const instance = await resolveSubagentInstance(recipientId);
     if (!instance) {
       return `Error: Subagent instance "${recipientId}" not found. Use 'list' action to see available IDs and role names.`;
     }
@@ -1462,7 +1471,7 @@ export const sendMessageTool: Tool = {
         ? `${baseSystemPrompt}${writeMandate}${approvalRuleBlock}`
         : `${baseSystemPrompt}${writeMandate}\n\n${resumeReportInstruction}${approvalRuleBlock}`;
 
-      agentInstance = new Agent(
+      agentInstance = new (await import("../agent.js")).Agent(
         (event) => {
           if (event.type === "text" || event.type === "reasoning") {
             appendToThinkingNode(event.content);
@@ -1786,6 +1795,7 @@ export const manageSubagentsTool: Tool = {
     required: ["action"],
   },
   async execute(args, cwd, signal) {
+    const { subagentTypes, subagentInstances, notifySubagentsChanged, getMasterAgent, getActiveQuestionHandler, appendMasterLog } = await import("./state.js");
     const action = args.action as string;
     const rawIds = args.conversationIds ?? args.conversation_ids ?? args.conversation_id ?? args.conversationId;
     const conversationIds = Array.isArray(rawIds) ? (rawIds as string[]) : (rawIds ? [String(rawIds)] : []);
@@ -1816,7 +1826,7 @@ export const manageSubagentsTool: Tool = {
       if (conversationIds.length > 0) {
         const lines: string[] = [];
         for (const id of conversationIds) {
-          const inst = resolveSubagentInstance(id);
+          const inst = await resolveSubagentInstance(id);
           if (!inst) {
             lines.push(`Error: Subagent instance "${id}" not found. Use 'list' action to see available IDs and role names.`);
           } else {
@@ -1855,7 +1865,7 @@ export const manageSubagentsTool: Tool = {
         return "Error: conversationIds is required to retrieve logs.";
       }
       const id = conversationIds[0];
-      const inst = resolveSubagentInstance(id);
+      const inst = await resolveSubagentInstance(id);
       if (!inst) {
         return `Error: Subagent instance "${id}" not found. Use 'list' action to see available IDs and role names.`;
       }
@@ -1867,7 +1877,7 @@ export const manageSubagentsTool: Tool = {
         return "Error: conversationIds is required to retrieve the report.";
       }
       const id = conversationIds[0];
-      const inst = resolveSubagentInstance(id);
+      const inst = await resolveSubagentInstance(id);
       if (!inst) {
         return `Error: Subagent instance "${id}" not found. Use 'list' action to see available IDs and role names.`;
       }
@@ -1900,7 +1910,7 @@ export const manageSubagentsTool: Tool = {
       const done: string[] = [];
       const errors: string[] = [];
       for (const id of conversationIds) {
-        const inst = resolveSubagentInstance(id);
+        const inst = await resolveSubagentInstance(id);
         if (!inst) {
           errors.push(`"${id}" not found`);
           continue;
@@ -1930,7 +1940,7 @@ export const manageSubagentsTool: Tool = {
       const { cancelSubagent } = await import("./subagentCancel.js");
       const cancelled: string[] = [];
       for (const id of conversationIds) {
-        const inst = resolveSubagentInstance(id);
+        const inst = await resolveSubagentInstance(id);
         if (inst && cancelSubagent(inst.id, "kill")) cancelled.push(inst.id);
       }
       return cancelled.length > 0

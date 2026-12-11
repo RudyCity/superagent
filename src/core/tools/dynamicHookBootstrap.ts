@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getPackageRootDir, getRootConfigDir } from "../config.js";
+import { getPackageRootDir, getRootConfigDir } from "../config/paths.js";
 import { bumpToolRegistryVersion } from "./toolRegistryVersion.js";
 
 /**

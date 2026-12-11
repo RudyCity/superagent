@@ -8,8 +8,7 @@
 import fs from "fs";
 import path from "path";
 import type { Tool } from "./types.js";
-import { killProcessTree } from "./shellTools.js";
-import { backgroundTasks, notifyTasksChanged } from "./state.js";
+import { killProcessTree } from "./helpers.js";
 import {
   applyProcessIntent,
   execHiddenTaskkillSync,
@@ -77,6 +76,7 @@ export async function getProcessDetails(pid: number): Promise<{
   taskId?: string;
 }> {
   const { execa } = await import("execa");
+  const { backgroundTasks } = await import("./state.js");
   // Check Superagent backgroundTasks map first
   for (const [id, task] of backgroundTasks.entries()) {
     if (task.process?.pid === pid) {
@@ -294,6 +294,7 @@ export async function freePort(
   port: number,
   force: boolean = true
 ): Promise<{ success: boolean; message: string; killedProcesses: PortProcessInfo[] }> {
+  const { backgroundTasks, notifyTasksChanged } = await import("./state.js");
   const inspection = await inspectPort(port);
   if (inspection.status === "free" || inspection.processes.length === 0) {
     return {
@@ -385,6 +386,7 @@ export async function searchProcesses(
   limit: number = 10
 ): Promise<{ query: string; results: ProcessSearchResult[] }> {
   const { execa } = await import("execa");
+  const { backgroundTasks } = await import("./state.js");
   const clean = (query || "").trim();
   if (!clean) {
     return { query, results: [] };
@@ -497,6 +499,7 @@ export async function killSpecificProcess(
   pid: number,
   force: boolean = true
 ): Promise<{ success: boolean; message: string }> {
+  const { backgroundTasks, notifyTasksChanged } = await import("./state.js");
   if (!Number.isInteger(pid) || pid <= 0) {
     return { success: false, message: `Invalid Process ID: ${pid}. PID must be a positive integer.` };
   }

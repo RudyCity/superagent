@@ -3,7 +3,7 @@ import { exec, execSync } from "child_process";
 import path from "path";
 import fs from "fs";
 import type { Tool, BackgroundTask } from "./types.js";
-import { getGlobalConfigDir, getRootConfigDir, getWorkspaceTasksLogDir } from "../config.js";
+import { getGlobalConfigDir, getRootConfigDir, getWorkspaceTasksLogDir } from "../config/paths.js";
 import {
   applyProcessIntent,
   traceChildProcess,
@@ -21,20 +21,6 @@ import {
 } from "./helpers.js";
 
 import { workspaceMode } from "../ssh/workspaceMode.js";
-import { 
-  sshRunCommandExecute, 
-  sshRunBackgroundProcessExecute,
-  sshKillBackgroundProcessExecute,
-  sshViewBackgroundProcessesExecute,
-  sshManageBackgroundProcessExecute
-} from "../ssh/sshCommands.js";
-import {
-  backgroundTasks,
-  notifyTasksChanged,
-  clearActiveToolOutput,
-  appendActiveToolOutput,
-  appendCapped
-} from "./state.js";
 import { createCommandLog, formatOutputWithLogReference } from "./commandLogger.js";
 import { rollingCommandOutput } from "./commandOutputPaging.js";
 import { agentLocalStorage } from "../agentLocalStorage.js";
@@ -158,6 +144,8 @@ export const bashTool: Tool = {
     required: ["command"],
   },
   async execute(args, cwd, signal) {
+    const { sshRunCommandExecute } = await import("../ssh/sshCommands.js");
+    const { clearActiveToolOutput, appendActiveToolOutput } = await import("./state.js");
     const rawCommand = (args.command ?? args.cmd) as string | undefined;
     if (!rawCommand || typeof rawCommand !== "string" || rawCommand.trim() === "") {
       return "Error: Missing required parameter 'command'. Provide the shell command to execute.";
@@ -374,6 +362,8 @@ export const runCommandTool: Tool = {
     required: ["command"],
   },
   async execute(args, cwd, signal) {
+    const { sshRunCommandExecute } = await import("../ssh/sshCommands.js");
+    const { clearActiveToolOutput, appendActiveToolOutput } = await import("./state.js");
     const rawCommand = (args.command ?? args.cmd) as string | undefined;
     if (!rawCommand || typeof rawCommand !== "string" || rawCommand.trim() === "") {
       return "Error: Missing required parameter 'command'. Provide the shell command to execute.";
@@ -657,6 +647,8 @@ export const runBackgroundProcessTool: Tool = {
     required: ["command"],
   },
   async execute(args, cwd, signal) {
+    const { sshRunBackgroundProcessExecute } = await import("../ssh/sshCommands.js");
+    const { backgroundTasks, notifyTasksChanged, appendCapped } = await import("./state.js");
     const rawCommand = (args.command ?? args.cmd) as string | undefined;
     if (!rawCommand || typeof rawCommand !== "string" || rawCommand.trim() === "") {
       return "Error: Missing required parameter 'command'. Provide the command to run in the background.";

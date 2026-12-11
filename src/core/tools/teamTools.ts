@@ -9,7 +9,7 @@
 
 import { Tool } from "./types.js";
 import { formatUnknownActionError } from "./helpers.js";
-import { agentLocalStorage } from "../agent.js";
+import { agentLocalStorage } from "../agentLocalStorage.js";
 import {
   addTasks,
   advanceInboxCursor,

@@ -1,5 +1,4 @@
 import { Tool, ScheduleJob } from "./types.js";
-import { scheduledJobs, notifyScheduleTriggered } from "./state.js";
 
 export const askQuestionTool: Tool = {
   name: "ask_question",
@@ -233,6 +232,7 @@ export const scheduleTool: Tool = {
     required: ["prompt"],
   },
   async execute(args, cwd, signal) {
+    const { scheduledJobs, notifyScheduleTriggered } = await import("./state.js");
     const prompt = args.prompt as string;
     const durationSeconds = args.durationSeconds as number;
     const cronExpression = args.cronExpression as string;

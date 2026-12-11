@@ -1,5 +1,4 @@
 import type { Tool } from "./types.js";
-import { getActivePlanHandler } from "./state.js";
 
 /**
  * The only way an agent asks a human to approve a plan. It never mutates files:
@@ -27,12 +26,13 @@ export const presentPlanTool: Tool = {
     if (!plan) return "Error: 'plan' is required.";
     if (plan.length > 60_000) return "Error: plan is too long (limit 60,000 characters).";
 
+    const { getActivePlanHandler } = await import("./state.js");
     const handler = getActivePlanHandler();
     if (!handler) {
       return "Error: plan approval needs an interactive client. No plan handler is registered.";
     }
 
-    const { agentLocalStorage } = await import("../agent.js");
+    const { agentLocalStorage } = await import("../agentLocalStorage.js");
     const currentAgent = agentLocalStorage.getStore();
     if (currentAgent && (currentAgent as any).tier === "subagent") {
       return "Error: only the primary agent can request plan approval.";

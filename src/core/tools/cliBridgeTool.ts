@@ -34,7 +34,7 @@
  */
 
 import { Tool } from "./types.js";
-import { getRootConfigDir } from "../config.js";
+import { getRootConfigDir } from "../config/paths.js";
 import {
   CliDescriptor,
   DelegateResult,

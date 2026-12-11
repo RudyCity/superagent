@@ -33,7 +33,6 @@ import path from "path";
 import crypto from "crypto";
 import { summarizedPrompt, redactCliBridgeOutput } from "./cliBridgeObservability.js";
 import { getRootConfigDir } from "../config/paths.js";
-import { appendActiveToolOutput } from "./state.js";
 import {
   applyProcessIntent,
   resolveWindowsDirectExecutable,
@@ -611,6 +610,7 @@ export async function runDelegate(opts: {
   signal?: AbortSignal;
 }): Promise<DelegateResult> {
   const { execa } = await import("execa");
+  const { appendActiveToolOutput } = await import("./state.js");
   const start = Date.now();
   const timeout = opts.timeoutMs ?? DEFAULT_DELEGATE_TIMEOUT_MS;
   const logDir = await ensureLogDir();
@@ -803,6 +803,7 @@ export async function createSession(opts: {
   initialMessage?: string;
 }): Promise<{ ok: true; session: CliSession } | { ok: false; error: SessionError }> {
   const { execa } = await import("execa");
+  const { appendActiveToolOutput } = await import("./state.js");
   const sessionId = newSessionId();
   const logDir = await ensureLogDir();
   const logPath = path.join(logDir, `session-${sessionId}.log`);

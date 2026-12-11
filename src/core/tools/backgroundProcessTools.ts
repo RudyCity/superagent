@@ -6,38 +6,11 @@
 
 import { Tool } from "./types.js";
 import { workspaceMode } from "../ssh/workspaceMode.js";
-import {
-  sshKillBackgroundProcessExecute,
-  sshViewBackgroundProcessesExecute,
-  sshManageBackgroundProcessExecute,
-} from "../ssh/sshCommands.js";
-import {
-  backgroundTasks,
-  notifyTasksChanged,
-  clearActiveToolOutput,
-  appendActiveToolOutput,
-} from "./state.js";
-import { killProcessTree, formatAndTruncateOutput } from "./shellTools.js";
-import { formatUnknownActionError } from "./helpers.js";
-import {
-  resolveTaskLogInfo,
-  performLogGrep,
-  performLogSlice,
-  performLogTail,
-  performLogHead,
-  performListLogs,
-  stripAnsi,
-} from "./backgroundLogService.js";
+import { formatAndTruncateOutput } from "./shellTools.js";
+import { formatUnknownActionError, killProcessTree } from "./helpers.js";
+import { stripAnsi } from "./ansi.js";
 
-export {
-  resolveTaskLogInfo,
-  performLogGrep,
-  performLogSlice,
-  performLogTail,
-  performLogHead,
-  performListLogs,
-  stripAnsi,
-};
+export { stripAnsi };
 
 export const killBackgroundProcessTool: Tool = {
   name: "kill_background_process",
@@ -53,8 +26,10 @@ export const killBackgroundProcessTool: Tool = {
     required: ["processId"],
   },
   async execute(args, cwd, signal) {
+    const { backgroundTasks, notifyTasksChanged } = await import("./state.js");
     const processId = args.processId as string;
     if (workspaceMode.isSsh()) {
+      const { sshKillBackgroundProcessExecute } = await import("../ssh/sshCommands.js");
       return await sshKillBackgroundProcessExecute(processId);
     }
     const task = backgroundTasks.get(processId);
@@ -87,8 +62,10 @@ export const viewBackgroundProcessesTool: Tool = {
     },
   },
   async execute(args, cwd, signal) {
+    const { backgroundTasks } = await import("./state.js");
     const processId = args.processId as string;
     if (workspaceMode.isSsh()) {
+      const { sshViewBackgroundProcessesExecute } = await import("../ssh/sshCommands.js");
       return await sshViewBackgroundProcessesExecute(processId);
     }
     if (processId) {
@@ -170,11 +147,14 @@ export const manageBackgroundProcessTool: Tool = {
     required: ["action"],
   },
   async execute(args, cwd, signal) {
+    const { backgroundTasks, notifyTasksChanged, clearActiveToolOutput, appendActiveToolOutput } = await import("./state.js");
+    const { resolveTaskLogInfo, performLogGrep, performLogSlice, performLogTail, performLogHead, performListLogs } = await import("./backgroundLogService.js");
     const action = args.action as string;
     const processId = args.processId as string;
     const input = args.input as string;
 
     if (workspaceMode.isSsh()) {
+      const { sshManageBackgroundProcessExecute } = await import("../ssh/sshCommands.js");
       return await sshManageBackgroundProcessExecute(action, processId, input, {
         query: (args.query || args.pattern) as string | undefined,
         offset: args.offset as number | undefined,
@@ -528,6 +508,7 @@ export const inspectBackgroundLogTool: Tool = {
     required: ["action"],
   },
   async execute(args, cwd, signal) {
+    const { resolveTaskLogInfo, performLogGrep, performLogSlice, performLogTail, performLogHead, performListLogs } = await import("./backgroundLogService.js");
     const action = args.action as string;
     if (action === "list_logs") {
       return performListLogs(args.limit as number | undefined);
