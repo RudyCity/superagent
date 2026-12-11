@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.92] - 2026-12-11
+
+### Fixed
+
+- Validator all-evals PASS now depends only on failures within the evals section, not unrelated earlier failures.
+
 ## [2.5.91] - 2026-12-11
 
 ### Fixed

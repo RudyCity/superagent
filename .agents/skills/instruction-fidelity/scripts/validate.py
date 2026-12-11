@@ -106,6 +106,7 @@ except Exception as exc:  # noqa: BLE001 - report any parse failure as FAIL
     fail(f"evals/evals.json invalid JSON: {exc}")
     data = {}
 
+eval_failures_before = len(failures)
 if data:
     if data.get("skill_name") == name and name:
         ok(f"evals skill_name matches frontmatter ({name!r})")
@@ -131,7 +132,7 @@ if data:
         exps = ev.get("expectations") or []
         if not exps or not all(str(x).strip() for x in exps):
             fail(f"eval {ev.get('id')}: expectations missing/empty")
-    if evals and not failures:
+    if evals and len(failures) == eval_failures_before:
         ok(f"all {len(evals)} evals have prompt/expected_output/expectations")
 
 # --- Local links -----------------------------------------------------------
