@@ -10,7 +10,8 @@ Hard failures (exit 1):
   (http(s)/file/anchor/absolute targets are skipped as external/examples)
 - Coverage map in references/verification-protocols-and-evidence-ledger.md:
   bidirectional eval-ID consistency (every eval mapped, no unknown IDs),
-  heading range matches the max eval ID, no empty Eval(s) cell marked Full
+  heading range matches the max eval ID, no empty Eval(s) cell marked Full,
+  no unclassified coverage rows
 - README version tokens (vX.Y.Z), if any, match the frontmatter version
 - Tier 1 section of the verification-protocols reference references
   scripts/validate.py (validator self-guard)
