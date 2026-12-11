@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 3.8.0
+version: 3.9.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -431,7 +431,13 @@ canonical single source) equal to full-skill on the same task — the workflow
 machinery's measured delta is the *evidence record* (7/8 vs 3/8 artifacts),
 not the outcome. Stated plainly: **laws → completion; workflow → evidence
 reproducibility** (which multi-session/audit/cross-agent work consumes).
-(`evals/iteration-27-results.md`.) Recorded
+(`evals/iteration-27-results.md`.) Iteration 28 replicated that
+decomposition on a second domain at Dial 2 (notification dispatch):
+laws-only again reached completion outcome (2/3 legacy deleted, third kept
+only as a harness-required queue buffer, semantics unified) while same-model
+baseline stopped at thin adapters (3/3 present); the grader-executed
+full-skill arm deleted all three via a declared contract delta
+(`evals/iteration-28-results.md`). Recorded
 limits now: true multi-machine *physical* deployment (separate hosts), and
 zero-exposure executors (untestable inside this harness). The physical-deployment limit remains: true
 multi-machine *physical* deployment
