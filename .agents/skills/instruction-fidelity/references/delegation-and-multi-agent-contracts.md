@@ -76,7 +76,6 @@ Whenever invoking a child agent, background worker, or external CLI tool, the de
 > - **Allowed Paths**: `src/core/context/TokenTracker.ts`, `tests/core/context/TokenTracker.test.ts`
 > - **Forbidden Paths**: `src/core/context/ContextManager.ts`, `package.json`, and all other core files.
 > - **Isolation**: Ephemeral session working directory; modify ONLY the allowed paths above and do not touch concurrent files.
-> - **Non-Interference**: Run `git status` before touching files; never `git add .` / `git checkout .` / `git restore .`; touch only the allowed paths above.
 >
 > ### Constraints
 > - Do not change the public method signature of `countTokens()`.
@@ -87,6 +86,9 @@ Whenever invoking a child agent, background worker, or external CLI tool, the de
 > ### Acceptance & Verification
 > - Add a test case for image token counting with multiple dimensions.
 > - Verification Command: `bun test tests/core/context/TokenTracker.test.ts` (all tests must pass with exit code 0).
+>
+> ### Non-Interference Directives
+> - Run `git status` before touching files; never `git add .` / `git checkout .` / `git restore .`; touch only the allowed paths above.
 >
 > ### Required Receipt
 > Return status, changed files, git diff summary, the raw test output, a concise summary of key changes, and (visual/UI work only) verified screenshot paths or an explicit omission reason before requesting merge."*
