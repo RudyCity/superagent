@@ -2561,9 +2561,91 @@ fn find_superagent_executable() -> Result<(PathBuf, Vec<String>), String> {
     Ok((PathBuf::from("superagent"), vec![]))
 }
 
-async fn launch_server_process(port: u16) -> Result<u32, String> {
+/// Ask a verified Core owner to shut itself down over its authenticated
+/// channel. Returns true only when the owner accepted the request; the
+/// caller must still confirm the port is free before spawning a fresh Core.
+/// Never signals a PID directly.
+async fn request_verified_core_shutdown(dir: &std::path::Path, port: u16, pid: u32) -> bool {
+    let creds = match runtime_detection::server_info_for_port(dir, port) {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    if creds.pid != Some(pid) || creds.auth_token.is_empty() {
+        return false;
+    }
+    let token = creds.auth_token.clone();
+    let result = tokio::task::spawn_blocking(move || -> bool {
+        use std::io::{Read, Write};
+        let mut stream = match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        let body = "{}";
+        let req = format!(
+            "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            port,
+            token,
+            body.len(),
+            body
+        );
+        if stream.write_all(req.as_bytes()).is_err() {
+            return false;
+        }
+        let mut resp = String::new();
+        let _ = stream.read_to_string(&mut resp);
+        resp.contains("200")
+    })
+    .await;
+    matches!(result, Ok(true))
+}
+
+async fn launch_server_process(port: u16, allow_restart_existing: bool) -> Result<u32, String> {
     let dir = config_dir()?;
-    if core_startup::preflight(&dir, port).await? { return Ok(0); }
+    if core_startup::preflight(&dir, port).await? {
+        if !allow_restart_existing {
+            return Ok(0);
+        }
+        // Verified owner already running and the user explicitly asked to
+        // (re)start: stop-and-rerun instead of a no-op. Supervised Cores
+        // restart in place (generation-preserving; the public port never
+        // drops). Other verified owners are asked to shut down over their
+        // authenticated channel, bound to the verified PID; the port must
+        // be confirmed free before a fresh spawn. No PID is ever signalled
+        // directly and no recovery evidence is removed here.
+        // Unverified/foreign owners never reach here: preflight fails
+        // closed first and nothing is stopped.
+        let pid = core_startup::verified_owner(&dir, port).await?;
+        match runtime_control::control(&dir, "core-supervisor", "restart", port, pid).await {
+            Ok(_) => return Ok(0),
+            Err(_) => {
+                if !request_verified_core_shutdown(&dir, port, pid).await {
+                    return Err(format!(
+                        "Core on port {} is running (PID {}) but is not supervised and did not accept an authenticated shutdown. Stop it explicitly (drain/manual shutdown) or use generation-preserving Restart for supervised Cores. No process was stopped and no recovery files were removed.",
+                        port, pid
+                    ));
+                }
+                let mut freed = false;
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    match core_startup::preflight(&dir, port).await {
+                        Ok(false) => {
+                            freed = true;
+                            break;
+                        }
+                        _ => continue,
+                    }
+                }
+                if !freed {
+                    return Err(format!(
+                        "Core on port {} accepted shutdown (PID {}) but the port is still occupied after 5s. Review the original owner before starting again; no process was force-stopped and no recovery files were removed.",
+                        port, pid
+                    ));
+                }
+            }
+        }
+    }
 
     let (exe, extra_args) = find_superagent_executable()?;
     let mut cmd = Command::new(&exe);
@@ -2872,11 +2954,11 @@ async fn stop_core_server_inner(target: u16) -> Result<Value, String> {
 #[tauri::command]
 async fn start_core_server(app: tauri::AppHandle, port: Option<u16>) -> Result<Value, String> {
     let target = port.unwrap_or(7888);
-    match launch_server_process(target).await {
+    match launch_server_process(target, true).await {
         Ok(pid) => {
             let already_running = pid == 0;
             let message = if already_running {
-                "SuperAgent Core server is already running".to_string()
+                "SuperAgent Core server was restarted (stop-and-rerun)".to_string()
             } else {
                 format!("SuperAgent Core server started on port {}", target)
             };
@@ -4619,7 +4701,7 @@ fn main() {
                     "start_server" => {
                         let handle = app.clone();
                         tauri::async_runtime::spawn(async move {
-                            match launch_server_process(7888).await {
+                            match launch_server_process(7888, true).await {
                                 Ok(_pid) => {
                                     show_main(&handle, false);
                                     record_core_notification(&handle, "info", "Core started", "Core is active.");
@@ -4637,9 +4719,11 @@ fn main() {
                     "restart_server" => {
                         let handle = app.clone();
                         tauri::async_runtime::spawn(async move {
-                            let _ = stop_core_server_inner(7888).await;
-                            tokio::time::sleep(Duration::from_millis(600)).await;
-                            match launch_server_process(7888).await {
+                            // Verified stop-and-rerun lives in launch_server_process:
+                            // supervised Cores restart in place; other verified
+                            // owners shut down over the authenticated channel.
+                            // No force-kill pre-step here.
+                            match launch_server_process(7888, true).await {
                                 Ok(_pid) => {
                                     show_main(&handle, false);
                                     record_core_notification(&handle, "info", "Core restarted", "Core was restarted from the notification area.");
