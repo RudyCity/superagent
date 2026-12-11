@@ -37,7 +37,7 @@
       "updatedAt": "2026-08-15T02:09:42.094Z"
     }
   },
-  "lastSync": "2026-12-11T01:55:22.488Z",
+  "lastSync": "2026-12-11T02:09:07.401Z",
   "workspaces": [
     {
       "name": "superagent",
@@ -49,29 +49,23 @@
     }
   ],
   "lastModifiedFiles": [
-    "[superagent] docs/wiki/03-api-and-contracts.md",
+    "[superagent] .agents/AGENTS.md",
+    "[superagent] .agents/skills/r-rewrite/README.md",
+    "[superagent] .agents/skills/r-rewrite/SKILL.md",
+    "[superagent] .agents/skills/r-rewrite/evals/evals.json",
+    "[superagent] CHANGELOG.md",
     "[superagent] docs/wiki/04-features-and-workflows.md",
+    "[superagent] package.json",
     "[superagent] src/components/common/LoadingIndicators.tsx",
     "[superagent] src/core/agent.ts",
-    "[superagent] src/core/agent/ToolExecutor.ts",
-    "[superagent] src/core/agent/fileScopeGuard.ts",
-    "[superagent] src/core/prompts.ts",
-    "[superagent] src/core/tools/index.ts",
-    "[superagent] src/core/tools/registeredFileToolGate.ts",
-    "[superagent] src/core/tools/subagentTools.ts",
-    "[superagent] src/core/tools/toolsets.ts",
-    "[superagent] tests/idleFooterUpdates.test.ts",
-    "[superagent] tests/subagentDelegationOutcome.test.ts",
-    "[superagent] tests/subagentFailureReport.test.ts",
-    "[superagent] tests/subagentGeneralAndFullToolset.test.ts",
-    "[superagent] tests/subagentTeamScope.test.ts",
-    "[superagent] tests/teamIdWorkspaceBoundary.test.ts",
-    "[superagent] .agents/skills/r-rewrite/evals/fixture-httpstore/",
-    "[superagent] .agents/skills/r-rewrite/evals/iteration-10-results.md",
-    "[superagent] docs/plans/2026-12-11-subagent-parent-approval-prompt.md",
+    "[superagent] src/core/agent/LoopIterationProcessor.ts",
     "[superagent] src/core/agent/parentApproval.ts",
-    "[superagent] src/core/tools/parentApprovalTool.ts",
+    "[superagent] tests/antigravityAuth.test.ts",
+    "[superagent] tests/idleFooterUpdates.test.ts",
     "[superagent] tests/subagentParentApproval.test.ts",
+    "[superagent] .agents/skills/r-rewrite/evals/fixture-multinode/",
+    "[superagent] .agents/skills/r-rewrite/evals/iteration-11-results.md",
+    "[superagent] docs/plans/2026-12-11-subagent-parent-approval-prompt.md",
     "[t-line] .agents/skills/hundred-minds-collective/SKILL.md",
     "[t-line] .agents/skills/non-linear-debugging/SKILL.md",
     "[t-line] .agents/skills/pragmatic-minimalism/SKILL.md",
@@ -99,14 +93,14 @@
     "[t-line] frontend/src/components/useSuperAgentSessions.ts"
   ],
   "impactSummary": {
-    "architecture": false,
+    "architecture": true,
     "domainData": false,
     "apiContracts": false,
     "features": true,
     "devops": false,
-    "onboarding": false,
+    "onboarding": true,
     "skillsCatalog": true,
-    "moduleGraph": false,
+    "moduleGraph": true,
     "index": true
   }
 }

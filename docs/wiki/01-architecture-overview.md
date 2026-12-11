@@ -177,17 +177,20 @@ The transports remain intentionally separate: the client calls Superagent's MCP 
 
 Auto-generated from build manifests — **do not edit by hand**. Regenerate with `node .agents/skills/codebase-wiki-generator/scripts/extract-module-graph.cjs --update-wiki`.
 
-Discovered **7 module(s)** across 4 stack(s) and **0 internal dependency edge(s)** at scan depth 3. Arrows point from a dependent module to the module it consumes.
+Discovered **10 module(s)** across 4 stack(s) and **0 internal dependency edge(s)** at scan depth 3. Arrows point from a dependent module to the module it consumes.
 
 ## Module Inventory
 
 | Module | Stack | Version | Path | Runtime Deps | Dev Deps |
 |:---|:---|:---|:---|:---|:---|
-| `superagent (root)` | node | 1.28.6 | `.` | 0 | 0 |
+| `superagent (root)` | node | 1.29.24 | `.` | 0 | 0 |
+| `superagent (.worktrees/git-safety-hardening)` | node | 1.28.13 | `.worktrees/git-safety-hardening` | 0 | 0 |
+| `Super Agent R - AI Autonomous your working. (.worktrees/git-safety-hardening/chrome-extension)` | browser-extension | 2.1.0 | `.worktrees/git-safety-hardening/chrome-extension` | 0 | 0 |
+| `SuperAgent Delegate (.worktrees/git-safety-hardening/chrome-extension-delegate)` | browser-extension | 1.10.2 | `.worktrees/git-safety-hardening/chrome-extension-delegate` | 0 | 0 |
 | `superagent-lan-windows` | rust | 0.2.2 | `apps/superagent-lan-windows/src-tauri` | 0 | 0 |
-| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.27.1 | `apps/superagent-tray/src-tauri` | 0 | 0 |
-| `Super Agent R - AI Autonomous your working.` | browser-extension | 2.1.0 | `chrome-extension` | 0 | 0 |
-| `SuperAgent Delegate` | browser-extension | 1.10.2 | `chrome-extension-delegate` | 0 | 0 |
+| `superagent (apps/superagent-tray/src-tauri)` | rust | 1.29.0 | `apps/superagent-tray/src-tauri` | 0 | 0 |
+| `Super Agent R - AI Autonomous your working. (chrome-extension)` | browser-extension | 2.1.0 | `chrome-extension` | 0 | 0 |
+| `SuperAgent Delegate (chrome-extension-delegate)` | browser-extension | 1.10.2 | `chrome-extension-delegate` | 0 | 0 |
 | `superagent-mcp-client` | python | 0.1.0 | `integrations/python-mcp-client` | 0 | 0 |
 | `wp-hook` | node | 1.0.0 | `plugins/wp` | 0 | 0 |
 
@@ -197,22 +200,23 @@ Code mass is measured by footprint, not by intent: a large number is a hint that
 
 | Directory | Files | Code Files | Size (MB) | Code Files per 100 Files |
 |:---|:---|:---|:---|:---|
-| `tests/` | 1328 | 1300 | 12.41 | 98 |
-| `integrations/` | 1672 | 1173 | 39.65 | 70 |
-| `src/` | 1117 | 1101 | 13.64 | 99 |
-| `scripts/` | 179 | 162 | 0.96 | 91 |
+| `tests/` | 1367 | 1333 | 13.16 | 98 |
+| `integrations/` | 1676 | 1174 | 39.68 | 70 |
+| `src/` | 1131 | 1115 | 14.00 | 99 |
+| `scripts/` | 182 | 164 | 0.97 | 90 |
 | `apps/` | 325 | 106 | 174.55 | 33 |
-| `chrome-extension/` | 30 | 22 | 0.47 | 73 |
+| `chrome-extension/` | 30 | 22 | 0.48 | 73 |
 | `scratch/` | 130 | 14 | 12.23 | 11 |
 | `native/` | 21 | 11 | 0.57 | 52 |
 | `chrome-extension-delegate/` | 10 | 6 | 0.16 | 60 |
 | `bridge/` | 5 | 3 | 0.01 | 60 |
 | `muse-bridge-kit/` | 8 | 2 | 0.03 | 25 |
-| `plugins/` | 13 | 2 | 0.02 | 15 |
+| `plugins/` | 14 | 2 | 0.02 | 14 |
 | `models/` | 60 | 1 | 1110.89 | 2 |
 | `tools/` | 1 | 1 | 0.01 | 100 |
 | `assets/` | 1 | 0 | 0.15 | 0 |
-| `docs/` | 426 | 0 | 4.23 | 0 |
+| `docs/` | 429 | 0 | 4.27 | 0 |
 | `patches/` | 3 | 0 | 0.00 | 0 |
+| `screenshots/` | 1 | 0 | 0.04 | 0 |
 
 <!-- MODULE_GRAPH_END -->

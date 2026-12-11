@@ -87,14 +87,18 @@ graph TD
 ## 🔄 Real-time Codebase Sync Status
 
 <!-- RECENT_SYNC_LOG_START -->
-### 🕒 Last Sync Event: 2026-12-11 01:55:22 UTC (Multi-Workspace: superagent, t-line)
+### 🕒 Last Sync Event: 2026-12-11 02:09:07 UTC (Multi-Workspace: superagent, t-line)
 | Modified Source File | Impacted Wiki Section | Change Trigger |
 |:---|:---|:---|
-| `src/core/agent/ToolExecutor.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/agent/fileScopeGuard.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `.agents/skills/r-rewrite/evals/fixture-httpstore/` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
-| `.agents/skills/r-rewrite/evals/iteration-10-results.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
+| `.agents/AGENTS.md` | [06-developer-onboarding.md](./06-developer-onboarding.md) | AI-agent instructions or contributor workflow modified |
+| `.agents/skills/r-rewrite/README.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
+| `.agents/skills/r-rewrite/SKILL.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
+| `.agents/skills/r-rewrite/evals/evals.json` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
+| `package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |
+| `src/core/agent/LoopIterationProcessor.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
 | `src/core/agent/parentApproval.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
+| `.agents/skills/r-rewrite/evals/fixture-multinode/` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
+| `.agents/skills/r-rewrite/evals/iteration-11-results.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
 | `.agents/skills/hundred-minds-collective/SKILL.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
 | `.agents/skills/non-linear-debugging/SKILL.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
 | `.agents/skills/pragmatic-minimalism/SKILL.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |

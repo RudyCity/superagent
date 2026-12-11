@@ -15,9 +15,12 @@
  *    side, so `parentWaiting: true` (inline spawn) and background spawns both
  *    resolve through the same prompt; a busy background parent simply lets the
  *    request time out instead of auto-approving.
- *  - Manual retry: approval only records grants on the child. The subagent
- *    must re-issue its original blocked call itself, keeping the audit trail
- *    (who asked, who approved, what ran) unambiguous.
+ *  - Manual retry + continuation guard: approval only records grants on the
+ *    child; the executor never fabricates a retry tool call the model did not
+ *    make. But a fresh approval arms `pendingParentApprovalContinuation`, and
+ *    if the subagent then tries to end its turn text-only instead of using
+ *    the granted access, the agent loop nudges it back into the work
+ *    (bounded, 2x) — approved access must not strand the task behind it.
  *  - Grants live in separate agent fields (`grantedFileScope` /
  *    `grantedTools` / `grantedShellPatterns`) for this session only. The
  *    immutable spawn `fileScope` is never mutated, and grants are not
@@ -39,6 +42,32 @@ import { findScopeConflict, type ScopeOccupancy } from "../team/teamScopeLock.js
 export const REQUEST_PARENT_APPROVAL_TOOL_NAME = "request_parent_approval";
 export const PARENT_APPROVAL_TIMEOUT_MS = 120_000;
 export const PARENT_APPROVAL_MAX_REQUESTS = 3;
+/**
+ * How many times the agent loop may force-continue a subagent that tries to
+ * stop text-only right after a parent approval granted it new access. The
+ * approval already unlocked the blocked work; ending the turn there would
+ * strand that work (the exact waste this channel exists to prevent).
+ */
+export const PARENT_APPROVAL_CONTINUATION_NUDGES = 2;
+
+export interface PendingParentApprovalContinuation {
+  requestId: string;
+  grantedPaths: string[];
+  grantedTools: string[];
+  grantedShellPatterns: string[];
+  nudgesLeft: number;
+}
+
+export function buildParentApprovalContinuationMessage(
+  pending: Pick<PendingParentApprovalContinuation, "requestId" | "grantedPaths" | "grantedTools" | "grantedShellPatterns">
+): string {
+  return (
+    `[SYS] Parent approval ${pending.requestId} was granted (paths=[${pending.grantedPaths.join(", ")}] ` +
+    `tools=[${pending.grantedTools.join(", ")}] shellPatterns=[${pending.grantedShellPatterns.join(", ")}]) so the access that blocked you is now open. ` +
+    `Continue your assigned task NOW in this same turn: retry the original blocked call yourself, then finish the remaining work and report once at the end. ` +
+    `Do not stop here and do not report blocked solely because of the earlier denial — that block no longer exists.`
+  );
+}
 
 export type ParentApprovalRiskTier = "read" | "shell" | "write";
 export type ParentApprovalDecisionKind = "approved" | "denied" | "timeout";
@@ -102,6 +131,7 @@ export interface ParentApprovalAgentLike {
   parentApprovalTimeoutMs?: number;
   parentApprovalRequestCount?: number;
   parentApprovalDecisionCache?: Map<string, ParentApprovalToolResult>;
+  pendingParentApprovalContinuation?: PendingParentApprovalContinuation | null;
   workingDirectory?: string;
   worktreePath?: string | null;
   invalidateActiveToolsCache?: () => void;
@@ -452,6 +482,15 @@ export async function handleParentApprovalRequest(
   agent.parentApprovalDecisionCache ??= new Map();
   const cached = agent.parentApprovalDecisionCache.get(signature);
   if (cached) {
+    if (cached.decision === "approved") {
+      agent.pendingParentApprovalContinuation = {
+        requestId: cached.requestId,
+        grantedPaths: [...cached.grantedPaths],
+        grantedTools: [...cached.grantedTools],
+        grantedShellPatterns: [...cached.grantedShellPatterns],
+        nudgesLeft: PARENT_APPROVAL_CONTINUATION_NUDGES,
+      };
+    }
     return finish(
       {
         ...cached,
@@ -613,9 +652,21 @@ export async function handleParentApprovalRequest(
     message:
       `Parent approved: paths=[${grantedPaths.join(", ")}] tools=[${grantedTools.join(", ")}] ` +
       `shellPatterns=[${grantedShellPatterns.join(", ")}]. Grants apply to this subagent session only; ` +
-      `retry your original blocked call yourself now.` +
+      `continue your assigned task NOW in this same turn — retry your original blocked call yourself, ` +
+      `then finish the remaining work. Do not end your turn with a text-only or blocked report while ` +
+      `the granted work remains undone.` +
       (parentDecision.reason ? ` Parent note: ${parentDecision.reason}` : "") +
       (stripped.length > 0 ? ` Stripped before asking: ${stripped.join("; ")}.` : ""),
+  };
+  // Arm the loop-level continuation guard: if the subagent tries to stop
+  // text-only next instead of using the granted access, LoopIterationProcessor
+  // nudges it back into the work (bounded) rather than ending the turn.
+  agent.pendingParentApprovalContinuation = {
+    requestId,
+    grantedPaths: [...grantedPaths],
+    grantedTools: [...grantedTools],
+    grantedShellPatterns: [...grantedShellPatterns],
+    nudgesLeft: PARENT_APPROVAL_CONTINUATION_NUDGES,
   };
   agent.parentApprovalDecisionCache.set(signature, {
     ...result,

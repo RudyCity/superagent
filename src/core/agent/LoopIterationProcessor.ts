@@ -1080,6 +1080,32 @@ export class LoopIterationProcessor {
         await agent.saveHistory();
         return { shouldBreak: true, goalStatus: "incomplete", taskIncomplete: true };
       }
+      // Parent-approval continuation guard: a fresh approval already unlocked
+      // the access that blocked this subagent. Stopping text-only here would
+      // strand that granted access (and the work behind it), so nudge the
+      // subagent back into its task — bounded, and only until it resumes with
+      // tool calls (which clear the pending flag below) or genuinely finishes.
+      const pendingApproval = (agent as any).pendingParentApprovalContinuation as
+        | import("./parentApproval.js").PendingParentApprovalContinuation
+        | null
+        | undefined;
+      if (!isInformational && pendingApproval && pendingApproval.nudgesLeft > 0) {
+        pendingApproval.nudgesLeft--;
+        const { buildParentApprovalContinuationMessage } = await import("./parentApproval.js");
+        agent.writeToLogFile(
+          "INFO",
+          `Parent approval ${pendingApproval.requestId} granted access but the subagent stopped text-only; auto-continuing with approval nudge (remaining budget: ${pendingApproval.nudgesLeft}).`
+        );
+        agent.conversation.addAssistantMessage(textContent || "Continuing after parent approval.", undefined, undefined, reasoningContent);
+        agent.conversation.addMessage({
+          role: "system",
+          content: buildParentApprovalContinuationMessage(pendingApproval),
+          timestamp: Date.now(),
+        });
+        await agent.saveHistory();
+        return { shouldBreak: false };
+      }
+
       if (textContent.trim()) {
         const isEarlyIteration = i < 3;
         const hasActionNarration = /\b(let me|i will|i'll|going to|will check|will search|will look|will inspect|will find|checking|searching|inspecting|examining|scanning|investigating|mencari|memeriksa|mengecek|saya akan|mari kita|mari periksa|sedang mencari)\b/i.test(textContent);
@@ -1175,6 +1201,12 @@ export class LoopIterationProcessor {
       }
       const goalStatus = goalComplete ? "complete" : "incomplete";
       return { shouldBreak: true, goalStatus };
+    }
+
+    // The subagent resumed work with tool calls: any parent-approval
+    // continuation pending flag has served its purpose.
+    if ((agent as any).pendingParentApprovalContinuation) {
+      (agent as any).pendingParentApprovalContinuation = null;
     }
 
     const rawToolResults = await ToolExecutor.executeTools(

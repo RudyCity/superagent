@@ -116,6 +116,8 @@ export class Agent {
   /** Per-agent override for the parent-approval wait (default 120s). */
   public parentApprovalTimeoutMs?: number;
   public parentApprovalRequestCount = 0;
+  /** Set on a fresh parent approval; consumed by the loop's continuation guard. */
+  public pendingParentApprovalContinuation: import("./agent/parentApproval.js").PendingParentApprovalContinuation | null = null;
   public parentApprovalDecisionCache = new Map<string, import("./agent/parentApproval.js").ParentApprovalToolResult>();
   /** Absolute path to an isolated git worktree (set by callers that run in one). */
   public worktreePath: string | null = null;
@@ -926,6 +928,7 @@ export class Agent {
 
   private async runAgentLoop(): Promise<"completed" | "incomplete"> {
     this.textOnlyContinuationNudges = 0;
+    this.pendingParentApprovalContinuation = null;
     this.lastToolProgressSignature = "";
     this.loopProgressGuard.reset();
     this.advisor.reset();

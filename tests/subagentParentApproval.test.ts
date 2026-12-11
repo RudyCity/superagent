@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import "./mocks/optionalEsmSpies.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,6 +20,9 @@ import { Agent } from "../src/core/agent.js";
 import { readTool } from "../src/core/tools/systemTools.js";
 import { runCommandTool } from "../src/core/tools/shellTools.js";
 import { requestParentApprovalTool } from "../src/core/tools/parentApprovalTool.js";
+import { LoopIterationProcessor } from "../src/core/agent/LoopIterationProcessor.js";
+import * as aiModule from "ai";
+import * as configModule from "../src/core/config.js";
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "superagent-parent-approval-"));
 const ws = path.join(tmpRoot, "workspace");
@@ -136,6 +140,19 @@ describe("handleParentApprovalRequest (child-side sanitization + fail-closed)", 
     expect(agent.grantedFileScope).toEqual([]);
   });
 
+  it("a denied request does not arm the continuation guard", async () => {
+    const agent = mockSubagent({
+      onParentApprovalRequest: async () => ({ decision: "denied" as const, reason: "no" }),
+    });
+    const result = await handleParentApprovalRequest(agent, {
+      reason: "need package.json",
+      requestedPaths: ["package.json"],
+      riskTier: "read",
+    });
+    expect(result.decision).toBe("denied");
+    expect(agent.pendingParentApprovalContinuation ?? null).toBeNull();
+  });
+
   it("approved grants union with the original scope without mutating it", async () => {
     const agent = mockSubagent({ onParentApprovalRequest: approveAll });
     const originalScope = agent.fileScope;
@@ -150,6 +167,10 @@ describe("handleParentApprovalRequest (child-side sanitization + fail-closed)", 
     expect(agent.fileScope).toBe(originalScope);
     expect([...agent.fileScope]).toEqual(["src/auth/**"]);
     expect(agent.grantedFileScope).toEqual(["package.json"]);
+    // Fresh approval arms the loop continuation guard so a text-only stop
+    // right after the grant nudges the subagent back into its task.
+    expect(agent.pendingParentApprovalContinuation?.grantedPaths).toEqual(["package.json"]);
+    expect(agent.pendingParentApprovalContinuation?.nudgesLeft).toBeGreaterThan(0);
     expect(validateWithGrants(agent, readCall("package.json")).allowed).toBe(true);
     expect(validateWithGrants(agent, readCall("tsconfig.json")).allowed).toBe(false);
     expect(validateWithGrants(agent, readCall("src/auth/login.ts")).allowed).toBe(true);
@@ -568,5 +589,126 @@ describe("ToolExecutor integration: incident scenario w6m4oea/4f5c98j", () => {
     const connected = makeResearcher(approveAll);
     const connectedTools = await connected.getActiveTools();
     expect(connectedTools.some((t: any) => t.name === "request_parent_approval")).toBe(true);
+  });
+});
+
+describe("parent approval continuation guard (loop keeps the granted subagent working)", () => {
+  const contHome = path.join(os.tmpdir(), `superagent-parent-approval-cont-${process.pid}`);
+  let streamTextSpy: any;
+
+  function mockTextStream(text: string) {
+    return {
+      fullStream: (async function* () {
+        yield { type: "text-delta", textDelta: text };
+      })(),
+      usage: Promise.resolve({ promptTokens: 10, completionTokens: 10 }),
+    } as any;
+  }
+
+  function mockToolCallStream(toolName: string, args: Record<string, unknown>) {
+    return {
+      fullStream: (async function* () {
+        yield { type: "tool-call", toolCallId: "call-cont-1", toolName, args };
+      })(),
+      usage: Promise.resolve({ promptTokens: 10, completionTokens: 10 }),
+    } as any;
+  }
+
+  beforeEach(() => {
+    vi.spyOn(os, "homedir").mockReturnValue(contHome);
+    vi.spyOn(configModule, "getConfig").mockReturnValue({
+      provider: "openai",
+      model: "gpt-4",
+      apiKey: "fake-key",
+      disableStreaming: false,
+      workingDirectory: ws,
+      systemPrompt: "Base Agent Prompt Content",
+    } as any);
+    streamTextSpy = vi.spyOn(aiModule, "streamText");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(contHome, { recursive: true, force: true });
+  });
+
+  async function makeApprovedResearcher() {
+    const agent: any = new Agent(
+      vi.fn(),
+      vi.fn(async () => true),
+      vi.fn(async () => ""),
+      "test prompt",
+      [readTool, requestParentApprovalTool],
+      ws
+    );
+    agent.tier = "subagent";
+    agent.delegationDepth = 1;
+    agent.subagentType = "researcher";
+    agent.agentId = "sub-cont";
+    agent.fileScope = Object.freeze(["src/auth/**"]);
+    agent.disableAmbientYoloMode = true;
+    agent.onParentApprovalRequest = async (req: ParentApprovalRequest) => ({
+      decision: "approved" as const,
+      grantedPaths: req.requestedPaths,
+      grantedTools: req.requestedTools,
+      grantedShellPatterns: req.requestedShellPatterns,
+    });
+    agent.conversation.addUserMessage("Verify the build configuration and report your findings");
+    const approval = await handleParentApprovalRequest(agent, {
+      reason: "verify build config",
+      requestedPaths: ["package.json"],
+      riskTier: "read",
+    });
+    expect(approval.decision).toBe("approved");
+    return agent;
+  }
+
+  it("text-only stop right after approval is nudged back into the task (bounded)", async () => {
+    const agent = await makeApprovedResearcher();
+    expect(agent.pendingParentApprovalContinuation?.grantedPaths).toEqual(["package.json"]);
+    const budget = agent.pendingParentApprovalContinuation.nudgesLeft;
+    expect(budget).toBeGreaterThan(0);
+
+    // The model tries to end its turn with a blocked-style report instead of
+    // using the granted access. Without the guard this breaks the turn and
+    // the granted work is stranded.
+    // mockImplementation (not mockReturnValue): every iteration needs a fresh
+    // single-use stream generator.
+    streamTextSpy.mockImplementation(() =>
+      mockTextStream("The earlier read was blocked, so I cannot continue with this task.")
+    );
+    const first = await LoopIterationProcessor.processIteration(agent, 1, 50);
+    expect(first.shouldBreak).toBe(false);
+    expect(agent.pendingParentApprovalContinuation.nudgesLeft).toBe(budget - 1);
+    const messages = agent.conversation.getMessages();
+    const last = messages[messages.length - 1];
+    expect(last.role).toBe("system");
+    expect(String(last.content)).toContain("Continue your assigned task NOW");
+    expect(String(last.content)).toContain("package.json");
+
+    // Still text-only: nudged again while budget remains, then finally stops.
+    let result = first;
+    for (let n = 0; n < budget; n++) {
+      result = await LoopIterationProcessor.processIteration(agent, 2 + n, 50);
+    }
+    expect(result.shouldBreak).toBe(true);
+    agent.dispose();
+  });
+
+  it("resuming with a tool call clears the pending continuation", async () => {
+    const agent = await makeApprovedResearcher();
+    expect(agent.pendingParentApprovalContinuation).not.toBeNull();
+
+    streamTextSpy.mockReturnValue(mockToolCallStream("read", { filePaths: ["package.json"] }));
+    const executeSpy = vi
+      .spyOn(ToolExecutor, "executeTools")
+      .mockResolvedValue([
+        { toolCallId: "call-cont-1", name: "read", result: "{\"name\":\"incident-fixture\"}", isError: false } as any,
+      ]);
+
+    await LoopIterationProcessor.processIteration(agent, 1, 50);
+    expect(executeSpy).toHaveBeenCalled();
+    expect(agent.pendingParentApprovalContinuation).toBeNull();
+    agent.dispose();
   });
 });
