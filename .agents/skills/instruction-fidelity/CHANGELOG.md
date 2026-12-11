@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.85] - 2026-12-11
+
+### Fixed
+
+- README validation intro now advises running the validator before any commit, matching its repo-wide inputs including validator script changes.
+
 ## [2.5.84] - 2026-12-11
 
 ### Fixed

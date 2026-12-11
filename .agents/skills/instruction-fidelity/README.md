@@ -131,7 +131,7 @@ Every task tracks progress and evidence using a structured execution ledger:
 
 ## Validation
 
-Run the repo validator before committing docs or eval changes:
+Run the repo validator before committing changes:
 
 ```bash
 python scripts/validate.py
