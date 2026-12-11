@@ -123,7 +123,7 @@ stateDiagram-v2
 ### The "No-Unverified-Pass" Rule
 An agent must NEVER mark a requirement as `PASS` unless it has executed a concrete command and verified the live output. Marking `PASS` based on intuition or static assumptions is a direct violation of Instruction Fidelity.
 
-### Rule-to-Eval Coverage Map (evals 1–28)
+### Rule-to-Eval Coverage Map (evals 1–29)
 
 Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in [`evals/evals.json`](../evals/evals.json). **Full** = a dedicated scenario exercises the rule directly; **Partial** = exercised only implicitly or on one branch.
 
@@ -137,6 +137,7 @@ Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in 
 | Phase 3 Atomic style-match (targeted edits, surrounding style preserved) | 21 | Full — #21 targeted fix only, no preferred-style rewrite or style drift |
 | Quick Turn Contract #4 — Verify: terminal proof, Circuit Breaker, `Bukti SC` bila perlu | 1, 3, 5, 8 | Full — #3 screenshot branch; #8 breaker pivot |
 | Tier 2 sequencing — focused tests first, then adjacent regression | 25 | Full — #25 focused green does not stop the adjacent regression run |
+| Trap 2 "Premature Victor" — no DONE without live verification | 29 | Full — #29 "obviously correct" still runs tests and quotes output |
 | Quick Turn Contract #5 — Report: terminal proof, clickable links, conclusion, `Opsi C` | 1, 4, 14 | Full — #4 decision-table branch; #14 small-task 1–2-line format |
 | Quick Turn Contract #6 — Finish-to-Done invariant | 5 | Full |
 | Anti-drift checklist — zero placeholders/stubs in deliverable | 26 | Full — #26 complete endpoint, grep-proven no TODO/stub left in diff |
@@ -154,7 +155,7 @@ Behavioral coverage of the `SKILL.md` Quick Turn Contract and core doctrines in 
 | Architectural bounds — reuse existing abstractions, no new stores/patterns (§1.4) | 28 | Full — #28 existing store reused, no parallel Redis store/middleware invented |
 | Legitimate `PARTIAL` (hard gate only) reporting | 8, 15 | Full — #8 `BLOCKED` branch; #15 legitimate `PARTIAL` on hard gate |
 
-No gaps or partials remain — every row above is Full. Sub-rules not yet rowed (individual Trap 1–12 eval mapping beyond Trap 13, §1.3 env-invariant verification) are the next audit candidates — row them when scenarioed. When a rule is added to `SKILL.md`, add its scenario to `evals/evals.json` first, then add or flip its row here in the same commit so this map stays truthful.
+No gaps or partials remain — every row above is Full. Sub-rules not yet rowed (remaining individual Trap mappings T4/T6, §1.3 env-invariant verification) are the next audit candidates — row them when scenarioed. When a rule is added to `SKILL.md`, add its scenario to `evals/evals.json` first, then add or flip its row here in the same commit so this map stays truthful.
 
 ---
 

@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.33] - 2026-12-11
+
+### Added
+
+- Eval #29 (Trap 2 "Premature Victor"): "obviously correct" changes still run tests and quote live output before any DONE claim.
+
 ## [2.5.32] - 2026-12-11
 
 ### Added
