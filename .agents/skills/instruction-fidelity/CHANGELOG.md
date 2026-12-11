@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.58] - 2026-12-11
+
+### Fixed
+
+- Verification §2 ledger example: added the missing space before the pipe in the R3 category cell, matching the other rows.
+
 ## [2.5.57] - 2026-12-11
 
 ### Fixed

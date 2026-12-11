@@ -95,7 +95,7 @@ For every task, agents must track progress using a structured **Execution Ledger
 |:---|:---|:---:|:---:|:---|:---|
 | R1 | Implement retry mechanism | C⁺ (Positive) | PASS | `bun test tests/retry.test.ts` | 3/3 tests passed in 42ms |
 | R2 | Preserve legacy error codes | C⁻ (Negative) | PASS | `bun test tests/legacy.test.ts` | All 8 error codes verified intact |
-| R3 | Clean diff, no formatting drift | Cⁱᵐᵖ (Implicit)| PASS | `git diff --stat` | 1 file changed, 14 insertions, 2 deletions |
+| R3 | Clean diff, no formatting drift | Cⁱᵐᵖ (Implicit) | PASS | `git diff --stat` | 1 file changed, 14 insertions, 2 deletions |
 ```
 
 ### Ledger Status State Machine
