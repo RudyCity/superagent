@@ -228,7 +228,7 @@ else:
 
 # --- Changelog current-version heading ---------------------------------------
 changelog_text = read(ROOT / "CHANGELOG.md")
-if version and f"## [{version}]" in changelog_text:
+if version and re.search(rf"^## \[{re.escape(version)}\]", changelog_text, re.MULTILINE):
     ok(f"CHANGELOG contains heading for current version ({version})")
 else:
     fail(f"CHANGELOG missing heading for current version ({version})")
