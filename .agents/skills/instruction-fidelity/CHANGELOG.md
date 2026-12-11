@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.31] - 2026-12-11
+
+### Added
+
+- Eval #27 (backward compatibility): additive `avatarUrl` change preserving the mobile v1 contract tests unmodified.
+
 ## [2.5.30] - 2026-12-11
 
 ### Added

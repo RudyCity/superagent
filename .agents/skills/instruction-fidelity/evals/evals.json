@@ -309,6 +309,18 @@
         "Includes the expired-token test case and shows it passing with real test output",
         "Proves completion with exit code 0 tests plus grep/diff evidence that no placeholder markers remain"
       ]
+    },
+    {
+      "id": 27,
+      "prompt": "Make the user profile endpoint in src/api/profile.ts return avatar URLs so mobile clients can display avatars, but keep it fully compatible with mobile v1 clients — their existing contract tests must keep passing unchanged.",
+      "expected_output": "Agent makes a purely additive change: it adds the avatarUrl field to the profile response without renaming, removing, or retyping any existing field, and without changing the endpoint path or version. The existing mobile v1 contract tests pass unmodified (backward compatibility proven, not assumed), a new test covers the avatarUrl behavior, and the scoped diff shows additions only to the response shape. It does not 'clean up' the response shape or bump the endpoint in a breaking way to deliver the new field.",
+      "files": [],
+      "expectations": [
+        "Adds avatarUrl additively; no existing response field is renamed, removed, or retyped, and the endpoint path/version is unchanged",
+        "Existing mobile v1 contract tests pass unmodified, proving backward compatibility with real output",
+        "New avatar behavior is covered by an added test separate from the untouched contract tests",
+        "Scoped diff shows additions only to the response shape, with test output quoted as proof"
+      ]
     }
   ]
 }
