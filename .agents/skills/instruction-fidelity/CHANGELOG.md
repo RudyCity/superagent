@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.50] - 2026-12-11
+
+### Fixed
+
+- Delegation Bad Brief annotation corrected against the §2 schema: brief names the wrong file and also omits env/turn-discipline invariants, workspace isolation, and any required receipt.
+
 ## [2.5.49] - 2026-12-11
 
 ### Fixed

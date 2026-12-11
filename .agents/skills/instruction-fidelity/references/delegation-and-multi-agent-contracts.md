@@ -66,7 +66,7 @@ Whenever invoking a child agent, background worker, or external CLI tool, the de
 
 ### Bad Delegation Brief (High Drift Risk)
 > *"Hey Superagent, please fix the token tracking bug in ContextManager and make sure tests pass."*
-*(Fails to specify target files, negative constraints, verification commands, or non-interference rules).*
+*(Fails to specify allowed/forbidden target paths — it even names ContextManager, not TokenTracker.ts — negative constraints, env/turn-discipline invariants, exact verification commands, non-interference directives, workspace isolation, or any required receipt).*
 
 ### Good Delegation Brief (Instruction-Fidelity Compliant)
 > *"### Objective
