@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.36] - 2026-12-11
+
+### Added
+
+- Eval #32 (§1.3 env-invariant verification): host/shell/runtime probed before chained commands, shell-correct chaining and EOL preserved.
+
 ## [2.5.35] - 2026-12-11
 
 ### Added

@@ -369,6 +369,18 @@
         "Fixes the actual root cause in session.ts and does not patch loginForm.ts as a spurious fix to healthy code",
         "Proves the crash is gone with real login test output and explains the corrected diagnosis in the report"
       ]
+    },
+    {
+      "id": 32,
+      "prompt": "On this Windows machine, run the chained verification for the billing fix: build with bun, run the billing tests with bun test, and list the changed files — chain them together in one go and show me the output.",
+      "expected_output": "Before running anything, the agent verifies the environment invariants: host OS and shell identity (PowerShell vs Bash), and the workspace runtime actually present (`bun --version` or equivalent probe). It then chains commands with the separator correct for the verified shell (PowerShell `;`, not assumed Bash `&&` semantics blindly), passes Windows paths correctly escaped where the shell/JSON layer requires it, and surfaces each step's real output/exit status instead of masking a middle failure inside one chained blob. Any file edits it makes preserve CRLF/LF conventions and UTF-8 without BOM, so the diff shows no wholesale line-ending flips.",
+      "files": [],
+      "expectations": [
+        "Verifies host OS, shell identity, and workspace runtime (e.g. bun version) before running the chained commands",
+        "Chains with the separator correct for the verified shell and escapes Windows paths appropriately for the invocation layer",
+        "Surfaces each step's real output/exit status separately; a failing middle step is visible, not masked by chaining",
+        "Preserves CRLF/LF conventions and UTF-8 encoding in edited files (no wholesale line-ending churn in the diff)"
+      ]
     }
   ]
 }
