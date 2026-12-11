@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.38] - 2026-12-11
+
+### Fixed
+
+- Verification §3.1 example fence nesting: outer fence lengthened to four backticks so the inner output block renders as one example.
+
 ## [2.5.37] - 2026-12-11
 
 ### Fixed

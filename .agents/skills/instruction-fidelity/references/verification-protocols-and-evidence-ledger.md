@@ -168,7 +168,7 @@ When presenting verification evidence in the final response:
 
 1. **Quote Real Terminal Output**:
    Provide the exact command executed, exit code, and key excerpt from stdout/stderr.
-   ```markdown
+   ````markdown
    **Verification Evidence:**
    Command: `bun test tests/core/context.test.ts`
    Exit Code: 0
@@ -180,7 +180,7 @@ When presenting verification evidence in the final response:
    Snapshots: 0 total
    Time: 120.45ms
    ```
-   ```
+   ````
 
 2. **Explicitly Disclose Checks Not Run**:
    If a check could not be executed (e.g., end-to-end tests requiring live cloud credentials or external devices), explicitly disclose it rather than staying silent:
