@@ -2,7 +2,7 @@
 name: r-rewrite
 description: Force bigger, measurably better changes instead of timid incremental patches. Use whenever the user asks to rewrite, rebuild from scratch, overhaul, rombak total, bongkar pasang, tulis ulang dari nol, jangan ditambal, refactor besar, replace a subsystem, redesign an architecture, "make it properly different/better, not just patched", or when a fix keeps failing because the underlying structure is the root cause. Enforces first-principles redesign, net-negative deletion, anti-parallel-implementation discipline, characterization-test parity, and a quantitative before/after proof gate — a rewrite that cannot prove it is better is rolled back, not shipped. Also use for rewrite audits (planning a rewrite without executing it) and for rejecting rewrites that are not justified.
 when_to_use: Use whenever a change is structural rather than a localized bugfix — rewrite/rebuild/overhaul requests (in English or Indonesian), repeated failed patches on the same area, duplicated parallel implementations, god-files, dead legacy paths coexisting with replacements, or any task where the honest fix is "replace this, don't patch this". Do NOT use for single-bug fixes, typo/config tweaks, or stable code with no measurable defect — those stay surgical.
-version: 1.9.0
+version: 2.0.0
 ---
 
 # r-rewrite: Force Big, Provably Better Change
@@ -259,6 +259,7 @@ When the gate evidence (§2) says the root cause is wider than the authorized sc
 | [evals/fixture-dispatch/](evals/fixture-dispatch/) · [evals/iteration-6-results.md](evals/iteration-6-results.md) | Dial 2 (subsystem) reproduction | Notification subsystem across 3 feature modules/callers + iteration-6 grading (Dial 2 end-to-end) |
 | [evals/fixture-storage/](evals/fixture-storage/) · [evals/iteration-7-results.md](evals/iteration-7-results.md) | Dial 3 (system) reproduction | Cross-cutting storage layer fixture + iteration-7 grading (Dial 3; baseline matched — delta downgraded to probabilistic floor) |
 | [evals/fixture-fsstore/](evals/fixture-fsstore/) · [evals/iteration-8-results.md](evals/iteration-8-results.md) | Production-scale + multi-session reproduction | Real-fs storage fixture (restart harness) + iteration-8 grading (3-session artifact chain end-to-end) |
+| [evals/fixture-concurrent/](evals/fixture-concurrent/) · [evals/iteration-9-results.md](evals/iteration-9-results.md) | Scale (12 files) + concurrency reproduction | Multi-process writer race fixture (corruption → 90/90) + iteration-9 grading; §11 synthesis: variance reduction across 9 iterations |
 
 Progressive disclosure rule: `SKILL.md` is the doctrine and workflow; open a
 reference only when its phase arrives. Do not load both references up front
@@ -319,7 +320,22 @@ data stranded in an on-disk queue) and a **3-session execution chain**
 linked only by a persisted handoff artifact (`evals/iteration-8-results.md`;
 handoff template now in playbook §8) — its single-session baseline again
 matched artifacts/completion, but the multi-session claim rests on verified
-chain completion, not delta. Remaining limits: multi-day duration,
-concurrency/network IO, and fixture scale (all fixtures <10 files; labeled
-simulations where in-memory). Re-run `evals/evals.json` assertions after any
-change to §2/§4/§5 before claiming this section holds.
+chain completion, not delta. Iteration 9 closed the scale/concurrency
+limits: a 12-file fixture whose unlocked whole-file RMW **corrupted its
+JSON store under 6 parallel writer processes** was rewritten to per-key
+atomic files (`race survived 90/90`, verified) — and its baseline converged
+again (6/8 markers, same architecture chosen independently,
+`evals/iteration-9-results.md`).
+
+**Cross-iteration synthesis (v2.0.0):** across 9 graded iterations the
+skill's value is **variance reduction**. Weak-model baselines sometimes
+match it fully (iterations 7–9: 7/8, 7/8, 6/8 markers, complete deletion)
+and sometimes reliably stop at permanent adapters with thin artifacts
+(iterations 4–6: 2/8, 3/8, 0/8). The skill converts the good outcome from a
+sometimes-happening best case into the reproducible floor — same gate,
+artifacts, proof bar, and completion discipline for every agent, model,
+and session. Remaining limits: network IO / multi-machine contention,
+multi-day duration, production-scale dependency graphs (real packages and
+build systems); all fixtures are labeled simulations below that scale.
+Re-run `evals/evals.json` assertions after any change to §2/§4/§5 before
+claiming this section holds.
