@@ -169,9 +169,9 @@ describe("formatClients", () => {
   });
 
   it("handles empty and non-array input", () => {
-    expect(formatClients([])).toContain("Tidak ada client");
-    expect(formatClients(undefined)).toContain("Tidak ada client");
-    expect(formatClients(null)).toContain("Tidak ada client");
+    expect(formatClients([])).toContain("No Delegate clients connected");
+    expect(formatClients(undefined)).toContain("No Delegate clients connected");
+    expect(formatClients(null)).toContain("No Delegate clients connected");
   });
 });
 
@@ -205,8 +205,8 @@ describe("formatDiagnostics", () => {
   });
 
   it("handles empty input", () => {
-    expect(formatDiagnostics([])).toMatch(/tidak ada/i);
-    expect(formatDiagnostics(undefined)).toMatch(/tidak ada/i);
+    expect(formatDiagnostics([])).toContain("No action diagnostics");
+    expect(formatDiagnostics(undefined)).toContain("No action diagnostics");
   });
 });
 

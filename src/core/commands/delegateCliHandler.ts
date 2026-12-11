@@ -334,7 +334,7 @@ function formatConnectedAt(value: unknown): string | null {
 
 export function formatClients(profiles: unknown): string {
   if (!Array.isArray(profiles) || profiles.length === 0) {
-    return "Tidak ada client Delegate yang terhubung.";
+    return "No Delegate clients connected.";
   }
   const lines: string[] = [`Connected Delegate clients: ${profiles.length}`];
   profiles.forEach((entry, index) => {
@@ -398,7 +398,7 @@ export function formatOrchestratorStatus(snapshot: unknown): string {
 
 export function formatDiagnostics(diagnostics: unknown): string {
   if (!Array.isArray(diagnostics) || diagnostics.length === 0) {
-    return "Tidak ada action diagnostics.";
+    return "No action diagnostics.";
   }
   const lines: string[] = [`Action diagnostics: ${diagnostics.length}`];
   diagnostics.forEach((entry, index) => {
@@ -418,7 +418,7 @@ export function formatDiagnostics(diagnostics: unknown): string {
 
 function formatTabs(profiles: unknown): string {
   if (!Array.isArray(profiles) || profiles.length === 0) {
-    return "Tidak ada tab Delegate.";
+    return "No Delegate tabs.";
   }
   const lines: string[] = [];
   profiles.forEach((entry, index) => {
@@ -628,7 +628,7 @@ async function coreRequest(
     });
   } catch (error) {
     throw new Error(
-      `Core tidak terjangkau di 127.0.0.1:${port}. Jalankan dulu: superagent core start` +
+      `Core unreachable at 127.0.0.1:${port}. Start it first: superagent core start` +
         ` (${error instanceof Error ? error.message : String(error)})`,
     );
   }
@@ -654,7 +654,7 @@ function assertOk(status: number, body: any, fallback: string): void {
   if (status >= 200 && status < 300 && body?.success !== false) return;
   const detail = typeof body?.error === "string" ? body.error : fallback;
   if (detail === "DELEGATE_LISTENER_NOT_RUNNING") {
-    throw new Error("Delegate listener belum berjalan. Jalankan: superagent delegate start");
+    throw new Error("Delegate listener is not running. Start it: superagent delegate start");
   }
   throw new Error(`${detail} (HTTP ${status})`);
 }
