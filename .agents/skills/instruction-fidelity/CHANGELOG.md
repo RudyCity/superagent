@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.80] - 2026-12-11
+
+### Fixed
+
+- README eval clause now names the object-entry and non-blank-field hard failures.
+
 ## [2.5.79] - 2026-12-11
 
 ### Fixed
