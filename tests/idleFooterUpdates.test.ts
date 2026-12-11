@@ -65,6 +65,38 @@ describe("idle CPU fix keeps the footer alive", () => {
     unmount();
   });
 
+  it("rotates a spinner beside a steady RUNNING label without shifting the footer text after it", async () => {
+    const { lastFrame, unmount } = render(
+      React.createElement(StatusBar, { ...baseProps, isProcessing: true })
+    );
+    const columnOfModel = (frame: string) =>
+      frame.split("\n").find((line) => line.includes(baseProps.modelName))?.indexOf(baseProps.modelName);
+    const spinnerGlyphs = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    const glyphOf = (frame: string) => spinnerGlyphs.find((glyph) => frame.includes(glyph));
+
+    const first = lastFrame() ?? "";
+    expect(first).toContain("RUNNING");
+    expect(first).not.toContain("READY");
+    expect(glyphOf(first)).toBeDefined();
+    const firstColumn = columnOfModel(first);
+
+    // The label never blinks off and the footer layout never shifts, while
+    // the 1-char spinner glyph keeps rotating.
+    const seenGlyphs = new Set([glyphOf(first)]);
+    await vi.waitFor(
+      () => {
+        const frame = lastFrame() ?? "";
+        expect(frame).toContain("RUNNING");
+        expect(columnOfModel(frame)).toBe(firstColumn);
+        seenGlyphs.add(glyphOf(frame));
+        expect(seenGlyphs.size).toBeGreaterThan(1);
+      },
+      { timeout: 3000, interval: 50 }
+    );
+
+    unmount();
+  });
+
   it("does not repaint an idle footer on a timer", async () => {
     const { lastFrame, unmount } = render(
       React.createElement(StatusBar, { ...baseProps, isProcessing: false })

@@ -222,11 +222,27 @@ export function BlinkingCursor() {
   return <Text color="green" bold>{activeBlink ? "█" : " "}</Text>;
 }
 
+const BRAILLE_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
 export function SessionSpinner() {
-  // Footer processing mark: plain text, uniform dark gray to match the status bar palette.
+  // Footer processing mark: a 1-char braille spinner beside a static RUNNING
+  // label (same frames/tick as WizardSpinner). No blink: the word never
+  // disappears and the mark only rotates in place, so the footer stays
+  // readable at a glance and the model name after it keeps a fixed column.
+  // Colour stays the footer's uniform gray.
+  const [frame, setFrame] = useState(0);
+
+  useEffect(() => {
+    const timer = setInterval(
+      () => setFrame((prev) => (prev + 1) % BRAILLE_SPINNER_FRAMES.length),
+      80
+    );
+    return () => clearInterval(timer);
+  }, []);
+
   return (
     <Text color="gray" bold>
-      RUNNING
+      {BRAILLE_SPINNER_FRAMES[frame]} RUNNING
     </Text>
   );
 }

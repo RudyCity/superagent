@@ -1,3 +1,8 @@
+## [1.29.27] - 2026-12-11
+### Footer processing mark: braille spinner beside a steady RUNNING label
+- **Change (`LoadingIndicators.tsx`)**: `SessionSpinner` now renders a 1-character braille spinner (same frames and 80ms tick as `WizardSpinner`) beside a static `RUNNING` label instead of plain text. No blink: the word never disappears, the mark only rotates in place, and the model name after it keeps a fixed column. Colour stays the footer's uniform gray.
+- **Tests**: new `idleFooterUpdates` case pins `RUNNING` always visible while processing, a spinner glyph present and rotating, and the model-name column unchanged across frames. Suite 5/5.
+
 ## [1.29.26] - 2026-12-11
 ### Antigravity tools: array schemas now always carry `items` (VALIDATED-mode fix)
 - **Bug (live)**: with all tools exposed, Antigravity turns failed fatally with `GenerateContentRequest.tools[0].function_declarations[3].parameters.properties[candidates].items: missing field` (and the same for `reviewers`). An audit of all 169 registered tools shows exactly two array properties without an `items` schema — `cli_bridge.candidates` and `cli_bridge.reviewers` — which the backend's VALIDATED-mode schema check rejects.
