@@ -143,6 +143,17 @@ if (process.argv[2] === "lifecycle") {
     process.exit(1);
   }
 }
+
+if (process.argv[2] === "delegate") {
+  try {
+    const { handleDelegateCliCommand } = await import("./core/commands/delegateCliHandler.js");
+    await handleDelegateCliCommand(process.argv.slice(3));
+    process.exit(0);
+  } catch (error) {
+    console.error("[Delegate] " + String(error));
+    process.exit(1);
+  }
+}
 if (process.argv[2] === "deps" || process.argv[2] === "dependencies") {
   const { handleDependenciesCli } = await import("./core/runtime/nativeDependencies.js");
   process.exit(await handleDependenciesCli(process.argv.slice(3)));
