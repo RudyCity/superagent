@@ -2,6 +2,12 @@
 
 All notable changes to the instruction-fidelity skill are documented here, newest first. Versions 2.5.0 onward map one-to-one to git commits on `main`.
 
+## [2.5.48] - 2026-12-11
+
+### Fixed
+
+- Taxonomy Step 1 declaration now includes the Identified Constraints field (item 4), matching SKILL.md's 4-field declaration structure.
+
 ## [2.5.47] - 2026-12-11
 
 ### Fixed

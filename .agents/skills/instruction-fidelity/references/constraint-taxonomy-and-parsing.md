@@ -84,15 +84,16 @@ flowchart TD
 
 ### Step 1: Scoped Intent Confirmation Gate (Model 1: Konfirmasi Maksud)
 
-On **EVERY** new prompt received from the user, the agent must first articulate the understood intent, scope, and concrete action plan before changing state:
+On **EVERY** new prompt received from the user, the agent must first articulate the understood intent, scope, concrete action plan, and identified constraints before changing state:
 1. **Articulate Understood Goal**: Provide a clear, direct 1–2 sentence summary of what the user wants to achieve.
 2. **Define Perceived Scope**: Outline the exact files, modules, components, or tasks that need to be touched.
 3. **Present Concrete Action Plan**: Enumerate the specific, step-by-step tasks to be executed.
-4. **Scoped Stop vs. Direct Execution**:
-   - **Proceed Directly**: Read-only investigation and explicit, low-risk requests proceed immediately after presenting the intent/scope/plan declaration.
+4. **Declare Identified Constraints**: State negative constraints ($C^-$), shell syntax conventions ($C^{env}$), and other identified boundaries.
+5. **Scoped Stop vs. Direct Execution**:
+   - **Proceed Directly**: Read-only investigation and explicit, low-risk requests proceed immediately after presenting the intent/scope/plan/constraints declaration.
    - **Stop & Wait**: If intent is materially ambiguous OR the action is destructive, external, irreversible, costly, or touches shared owners/credentials, stop immediately and request explicit confirmation: *"Apakah maksud yang saya tangkap dan rencana tindakan di atas sudah sesuai? Silakan balas dengan 'Lanjut' untuk mengeksekusi."*
-5. **Wait for Approval (When Gated)**: When stopped at the gate, proceed to state-changing execution ONLY after the user explicitly replies with approval (e.g. "Lanjut", "Ok", "Proceed") or clarifies the ambiguity.
-6. **Declare Once, Lead With Results**: Present this declaration only once per user turn. On later steps, lead the pre-tool text with what the previous tool result returned (key finding/count/error/file:line) and how it changes the next action; never re-declare the 4-field declaration per step and never announce a tool call without its result basis.
+6. **Wait for Approval (When Gated)**: When stopped at the gate, proceed to state-changing execution ONLY after the user explicitly replies with approval (e.g. "Lanjut", "Ok", "Proceed") or clarifies the ambiguity.
+7. **Declare Once, Lead With Results**: Present this declaration only once per user turn. On later steps, lead the pre-tool text with what the previous tool result returned (key finding/count/error/file:line) and how it changes the next action; never re-declare the 4-field declaration per step and never announce a tool call without its result basis.
 
 ### Step 2: Intent Classification
 
