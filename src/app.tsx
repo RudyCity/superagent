@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef, useEffect, useMemo } from "react";
+import React, { useState, useCallback, useRef, useEffect, useMemo, Suspense } from "react";
 import { Box, Text, useApp } from "ink";
 import ChatTextInput, { ChatTextInputRef } from "./components/ChatTextInput.js";
 import { Agent } from "./core/agent.js";
@@ -27,7 +27,10 @@ import { backgroundTasks, subagentInstances, subscribeToTasks, subscribeToSubage
 import { cancelAllSubagents } from "./core/tools/subagentCancel.js";
 import { ProcessingIndicator } from "./components/common/LoadingIndicators.js";
 import { ActiveAgentsList } from "./components/active-agents-list.js";
-import { SubagentChatView } from "./components/subagent-chat-view.js";
+// Subagent chat view only renders when inspecting a worker; defer its graph.
+const SubagentChatView = React.lazy(() =>
+  import("./components/subagent-chat-view.js").then((m) => ({ default: m.SubagentChatView }))
+);
 import { HistoryPanel } from "./components/history-panel.js";
 import { execa } from "execa";
 import { resolveCarriageReturns, formatArgs, formatCompactNumber, filterSuggestions, getInsertion, getPasteSplit, stripSgrMouseSequences, updatePasteState, getActiveCommandContext, isRetryStatusBanner, stripTrailingRetryStatusLines, applyRetryCountdownTick } from "./utils/text.js";
@@ -50,12 +53,27 @@ import { logCli, logInput, logDispatch, logHang } from "./core/utils/unifiedLogg
 
 // Hook & Component Baru
 import { StatusBar } from "./components/status-bar.js";
-import { WizardPanels } from "./components/wizard-panels.js";
-import { MessageSubmitDialog, type MessageSubmitChoice } from "./components/message-submit-dialog.js";
+// Wizard panels (login/model/permission/question dialogs) only render in
+// specific flows; defer their module graph until first use instead of paying
+// for it in every terminal at startup.
+const WizardPanels = React.lazy(() =>
+  import("./components/wizard-panels.js").then((m) => ({ default: m.WizardPanels }))
+);
+import type { MessageSubmitChoice } from "./components/message-submit-dialog.js";
+
+// Submit-while-processing dialog only renders on that specific interaction.
+const MessageSubmitDialog = React.lazy(() =>
+  import("./components/message-submit-dialog.js").then((m) => ({ default: m.MessageSubmitDialog }))
+);
 import { QueuedMessagesPreview } from "./components/queued-messages-preview.js";
-import { TunnelMenuDialog, type TunnelMenuChoice } from "./components/tunnel-menu-dialog.js";
+import type { TunnelMenuChoice } from "./components/tunnel-menu-dialog.js";
+
+// ESC tunnel menu only renders while a tunnel is active.
+const TunnelMenuDialog = React.lazy(() =>
+  import("./components/tunnel-menu-dialog.js").then((m) => ({ default: m.TunnelMenuDialog }))
+);
 import { ChatArea, computeWrappedLines } from "./components/chat-area.js";
-import { WizardHeaderRowsContext } from "./components/wizard-dialog.js";
+import { WizardHeaderRowsContext } from "./components/wizardHeaderContext.js";
 import { useWizardSubmit } from "./hooks/useWizardSubmit.js";
 import { useKeyboardHandler } from "./hooks/useKeyboardHandler.js";
 import { useMouseScroll, type SectionBoundary, type ChatLinePosition } from "./hooks/useMouseScroll.js";
@@ -3561,13 +3579,15 @@ export function App({
           
           {/* Subagent chat view — Enter sends to the worker, Esc returns to the main chat */}
           {viewedSubagentId && (
-            <SubagentChatView
-              subagentId={viewedSubagentId}
-              terminalHeight={terminalHeight}
-              scroll={subagentViewScroll}
-              busy={subagentChatBusy}
-              notice={subagentChatNotice}
-            />
+            <Suspense fallback={null}>
+              <SubagentChatView
+                subagentId={viewedSubagentId}
+                terminalHeight={terminalHeight}
+                scroll={subagentViewScroll}
+                busy={subagentChatBusy}
+                notice={subagentChatNotice}
+              />
+            </Suspense>
           )}
 
           {/* Render Chat & Logs */}
@@ -3638,6 +3658,7 @@ export function App({
             />
 
             <WizardHeaderRowsContext.Provider value={handleWizardHeaderRowsChange}>
+              <Suspense fallback={null}>
               <WizardPanels
                 activeWizard={activeWizard}
                 wizardOptions={wizardOptions}
@@ -3651,21 +3672,24 @@ export function App({
                 goalMode={goalMode}
                 suggestions={suggestions}
               />
+              </Suspense>
             </WizardHeaderRowsContext.Provider>
 
             {/* MessageSubmitDialog — shown when the user submits a new message
                 while the AI is still processing. Offers Queue / Insert / Back. */}
             {pendingSubmitMessage && (
-              <MessageSubmitDialog
-                messagePreview={pendingSubmitMessage.text}
-                attachmentCount={pendingSubmitMessage.attachments.length}
-                queuedCount={
-                  (agentRef.current as any)?.pendingMessagesQueue?.length ?? 0
-                }
-                activeToolName={activeToolName || undefined}
-                startedAt={runStartedAt}
-                onChoose={handleMessageSubmitChoice}
-              />
+              <Suspense fallback={null}>
+                <MessageSubmitDialog
+                  messagePreview={pendingSubmitMessage.text}
+                  attachmentCount={pendingSubmitMessage.attachments.length}
+                  queuedCount={
+                    (agentRef.current as any)?.pendingMessagesQueue?.length ?? 0
+                  }
+                  activeToolName={activeToolName || undefined}
+                  startedAt={runStartedAt}
+                  onChoose={handleMessageSubmitChoice}
+                />
+              </Suspense>
             )}
 
             {/* QueuedMessagesPreview — persistent preview of messages waiting
@@ -3682,10 +3706,12 @@ export function App({
 
             {/* TunnelMenuDialog — ESC menu while a tunnel is active */}
             {tunnelMenuOpen && (
-              <TunnelMenuDialog
-                tunnelCount={tunnelMenuCount}
-                onChoose={handleTunnelMenuChoice}
-              />
+              <Suspense fallback={null}>
+                <TunnelMenuDialog
+                  tunnelCount={tunnelMenuCount}
+                  onChoose={handleTunnelMenuChoice}
+                />
+              </Suspense>
             )}
 
             {/* CommandLine Input — hidden for selection-only wizard steps */}

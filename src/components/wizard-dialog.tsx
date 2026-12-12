@@ -2,6 +2,9 @@ import React, { useState, useEffect } from "react";
 import { Box, Text, useInput } from "ink";
 import { wrapTextForDisplay } from "../utils/responseScroll.js";
 import { getSettings } from "../core/config.js";
+import { WizardHeaderRowsContext } from "./wizardHeaderContext.js";
+
+export { WizardHeaderRowsContext } from "./wizardHeaderContext.js";
 
 interface WizardDialogProps {
   title: string;
@@ -66,8 +69,6 @@ export function renderDialogBodyText(text: string): React.ReactNode {
     </>
   );
 }
-
-export const WizardHeaderRowsContext = React.createContext<((rows: number) => void) | undefined>(undefined);
 
 export function WizardDialog({
   title,

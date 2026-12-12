@@ -3,7 +3,14 @@ import path from "node:path";
 import os from "node:os";
 import vm from "node:vm";
 import { createHash, randomUUID } from "node:crypto";
-import * as ts from "typescript";
+
+// The typescript compiler is ~40MB RSS; load it only when a replay actually
+// verifies syntax instead of paying for it whenever the skill graph loads.
+let tsCompilerPromise: Promise<typeof import("typescript")> | null = null;
+function loadTsCompiler(): Promise<typeof import("typescript")> {
+  tsCompilerPromise ??= import("typescript");
+  return tsCompilerPromise;
+}
 import type {
   SafeReplayAction,
   SkillReplayCheckResult,
@@ -144,12 +151,13 @@ function shortError(error: unknown, sandboxRoot?: string): string {
     .slice(0, 240);
 }
 
-function parseSyntax(filePath: string, source: string): void {
+async function parseSyntax(filePath: string, source: string): Promise<void> {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === ".json") {
     JSON.parse(source);
     return;
   }
+  const ts = await loadTsCompiler();
   const scriptKind = ext === ".tsx" ? ts.ScriptKind.TSX
     : ext === ".jsx" ? ts.ScriptKind.JSX
     : [".js", ".mjs", ".cjs", ".jsm"].includes(ext) ? ts.ScriptKind.JS
@@ -157,7 +165,9 @@ function parseSyntax(filePath: string, source: string): void {
     : undefined;
   if (scriptKind === undefined) throw new Error("Syntax verification supports only JSON, JS/JSX, and TS/TSX files.");
   const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, scriptKind);
-  const parseDiagnostics = (sourceFile as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics;
+  const parseDiagnostics = (sourceFile as unknown as {
+    parseDiagnostics: readonly { messageText: import("typescript").DiagnosticMessageChain | string }[]
+  }).parseDiagnostics;
   if (parseDiagnostics.length) {
     const first = parseDiagnostics[0];
     throw new Error("Syntax parse failed: " + ts.flattenDiagnosticMessageText(first.messageText, " ").slice(0, 180));
@@ -284,7 +294,7 @@ export async function runSandboxSkillReplay(
         const target = await safeTarget(sandboxRoot, relativePath);
         const stat = await fs.lstat(target);
         if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_FILE_BYTES) throw new Error("Syntax target is not a bounded regular file.");
-        parseSyntax(relativePath, await fs.readFile(target, "utf8"));
+        await parseSyntax(relativePath, await fs.readFile(target, "utf8"));
       },
     };
 
@@ -347,7 +357,7 @@ export async function runSandboxSkillReplay(
           } else if (action.type === "verify_syntax") {
             const stat = await fs.lstat(target);
             if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_FILE_BYTES) throw new Error("Expected a bounded regular file.");
-            parseSyntax(action.target, await fs.readFile(target, "utf8"));
+            await parseSyntax(action.target, await fs.readFile(target, "utf8"));
           }
           checks.push({ action: action.type + ":" + action.target, status: "pass", detail: "Postcondition passed in disposable sandbox." });
         } catch (error) {
