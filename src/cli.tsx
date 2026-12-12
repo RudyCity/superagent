@@ -579,8 +579,8 @@ const attachIndex = process.argv.findIndex(arg => arg === "--attach" || arg.star
 if (attachIndex !== -1) {
   // Thin-terminal mode: attach to an already-running Core instead of booting
   // a full local runtime in this process.
-  const { runThinClient } = await import("./core/remote/thinClient.js");
-  process.exit(await runThinClient(process.argv.slice(attachIndex)));
+  const { runThinTerminal } = await import("./core/remote/thinTerminal.js");
+  process.exit(await runThinTerminal(process.argv.slice(attachIndex)));
 }
 
 const serverIndex = process.argv.findIndex(arg => arg === "--server" || arg === "-s" || arg === "--server-only");
