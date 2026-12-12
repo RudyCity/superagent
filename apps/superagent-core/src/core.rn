@@ -1064,6 +1064,71 @@ fn accept_turn(session_id, workspace, client_mode, turn_id, msg_json) {
     #{ok: true, error: "", state: state, duplicate: false}
 }
 
+fn build_system_prompt(workspace) {
+    // Bounded port of GuidelineLoader project-context assembly: workspace
+    // grounding, scoped rules (.agents/AGENTS.md full), project overview
+    // (first 60 lines), package metadata. Skill headers omitted (U41).
+    let parts = [];
+    parts.push("# ACTIVE WORKSPACE: \"" + workspace + "\"");
+    parts.push("- WORKSPACE_GROUNDING: The active workspace directory is \"" + workspace + "\". NEVER invent, guess, or hallucinate other workspace paths (such as default user home directories) or claim there is no active project when project files exist in this workspace.");
+    parts.push("You are SuperAgent, a terminal-based AI coding assistant. Help the user by inspecting the workspace, using tools when they own the next step, verifying results, and reporting outcomes with evidence (file:line, command output). Match the user's language. Lead with the direct answer, then rationale and evidence. Finish multi-step work with a structured completion conclusion.");
+    let cwd = sa_cwd();
+    let loaded_path = "";
+    let scoped = [workspace + "/.agents/AGENTS.md", workspace + "/.agents/agents.md", cwd + "/.agents/AGENTS.md", cwd + "/.agents/agents.md"];
+    for p in scoped {
+        if loaded_path == "" {
+            let content = sa_read_file(p);
+            if content != "" {
+                parts.push("PROJECT-SCOPED RULES (.agents/AGENTS.md):\n" + content);
+                loaded_path = p;
+            }
+        }
+    }
+    let overview_done = false;
+    let overview_paths = [workspace + "/agents.md", workspace + "/AGENTS.md", workspace + "/.agents/agents.md", workspace + "/.agents/AGENTS.md"];
+    for p in overview_paths {
+        if !overview_done && p != loaded_path {
+            let content = sa_read_file(p);
+            if content != "" {
+                let lines = s_split(content, "\n");
+                let head = [];
+                let i = 0;
+                while i < lines.len() && i < 60 {
+                    head.push(lines[i]);
+                    i += 1;
+                }
+                let text = s_trim(s_join(head, "\n"));
+                if text != "" {
+                    parts.push("PROJECT OVERVIEW (agents.md):\n" + text);
+                    overview_done = true;
+                }
+            }
+        }
+    }
+    let meta_done = false;
+    for p in [workspace + "/package.json", cwd + "/package.json"] {
+        if !meta_done {
+            let content = sa_read_file(p);
+            if content != "" {
+                let name = js(jget(content, "name"));
+                let desc = js(jget(content, "description"));
+                if name != "" || desc != "" {
+                    let raw_version = jget(content, "version");
+                    let version = if jtype(raw_version) == "string" && js(raw_version) != "" { js(raw_version) } else { "unknown" };
+                    let display_name = if name == "" { "unknown" } else { name };
+                    let section = "PROJECT METADATA (package.json):\n- Name: " + display_name + "\n- Version: " + version;
+                    if desc != "" {
+                        section = section + "\n- Description: " + desc;
+                    }
+                    parts.push(section);
+                    meta_done = true;
+                }
+            }
+        }
+    }
+    s_join(parts, "\n\n")
+}
+
 fn dispatch_turn(session_id, workspace, client_mode, turn_id, msg_json) {
     let acc = accept_turn(session_id, workspace, client_mode, turn_id, msg_json);
     if !acc.ok {
@@ -1073,8 +1138,11 @@ fn dispatch_turn(session_id, workspace, client_mode, turn_id, msg_json) {
         if acc.state == "queued" {
             sa_broadcast("{\"type\":\"chat_turn_status\",\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"turnId\":" + jstr(turn_id) + ",\"state\":\"queued\"}");
         }
-        let prov = resolve_provider(load_config());
-        let req = "{\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"clientMode\":" + jstr(client_mode) + ",\"provider\":{\"baseUrl\":" + jstr(prov.base_url) + ",\"apiKey\":" + jstr(prov.api_key) + ",\"model\":" + jstr(prov.model) + ",\"type\":" + jstr(prov.ptype) + ",\"error\":" + jstr(prov.error) + "}}";
+        let config = load_config();
+        let prov = resolve_provider(config);
+        let s = jget(config, "settings");
+        let system_prompt = build_system_prompt(workspace);
+        let req = "{\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"clientMode\":" + jstr(client_mode) + ",\"systemPrompt\":" + jstr(system_prompt) + ",\"modelLimit\":" + format!("{}", ji(jget(s, "contextWindowLimit"))) + ",\"workingLimit\":" + format!("{}", ji(jget(s, "contextWorkingLimit"))) + ",\"provider\":{\"baseUrl\":" + jstr(prov.base_url) + ",\"apiKey\":" + jstr(prov.api_key) + ",\"model\":" + jstr(prov.model) + ",\"type\":" + jstr(prov.ptype) + ",\"error\":" + jstr(prov.error) + "}}";
         sa_start_turn(req);
     }
     acc

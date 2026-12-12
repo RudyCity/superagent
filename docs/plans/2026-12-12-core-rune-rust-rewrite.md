@@ -132,6 +132,18 @@ contracts below, captured from source and live responses:
   Tool events: `tool_start {toolCall:{id,name,args}, description}`,
   `tool_end {toolResult:{toolCallId,name,result,isError}, description,
   toolCall?}` (`AgentEvents.ts`, `ToolExecutor.ts:303`).
+- **C17 Agent context assembly + compaction** (slice 6): system prompt =
+  workspace grounding + scoped rules (`.agents/AGENTS.md` full) + project
+  overview (`agents.md`/`AGENTS.md` first 60 lines) + package metadata
+  (`GuidelineLoader.ts`); compaction threshold ported from
+  `compactionThreshold.ts` (80% cap below 100k, working-limit override,
+  buffer math); retention = budget-walked recent keep (min 20) with
+  summary-overhead reservation, previous summaries rolled in exactly once,
+  latest-user pin; summary via provider (`summarizeChunked.ts` prompts
+  verbatim) with heuristic fallback; `token_usage` agent events with
+  prompt/completion/cached tokens + duration. Sources:
+  `GuidelineLoader.ts:223`, `SummarizationStrategy.ts:37`,
+  `summarizeChunked.ts:22`, `messageRetention.ts:11`, `AgentEvents.ts:32`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -216,6 +228,20 @@ contracts below, captured from source and live responses:
   initialCheckedIndices) is approximate for the ask_question tool.
 - **U35** Provider request defaults (temperature etc.) are the provider's;
   TS AI-SDK defaults are not replicated.
+- **U36** System prompt is a condensed port (role text summarized; TS
+  ContextBuilder sections beyond guidelines — memory digests, skill headers,
+  time-context blocks — not replicated).
+- **U37** Compaction rewrites only the provider-bound message list; durable
+  history rows are not rewritten (TS strategies likewise return a new list,
+  but downstream persistence/pinning differs).
+- **U38** Compaction reserve factor is always 1 (TS drops to 0.9 after a
+  heuristic-fallback compaction).
+- **U39** Heuristic summary fallback omits SemanticAnalyzer key points and
+  file-path extraction from the TS version.
+- **U40** Empty project-rule files do not shadow later candidates in the
+  slice (read-"" ambiguity), unlike the TS existsSync-first semantics.
+- **U41** Mandatory-skills header injection (`buildFastPathSkillHeaders`)
+  not ported.
 - **U29** `initialPrompt` dispatch implemented but not yet live-verified.
 - **U30** `engine` switching and `browserTimeZone` handling ignored in
   slice 4.
@@ -368,6 +394,17 @@ Slice 5 (measured 2026-12-12):
 New host surface: prompt registries (permission/question, 5-min TTL),
 tool executor (`run_command`/`read_file`/`write_file`/`ask_question`),
 provider tool-call streaming loop (25-round cap). U31–U35 recorded.
+
+Slice 6 (measured 2026-12-12):
+
+| Target | Baseline | Slice 6 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `agent_context_and_compaction` | — | 1/1 pass (system prompt carries scoped+overview markers, summarize call fires, main request compacted with SUMMARY-TEXT, `token_usage` 123 prompt tokens, compaction_events row) | PARITY ✓ (slice scope) |
+| Live marker proof (real provider) | — | model answered `SLICE6-MARKER-42` from workspace AGENTS.md via assembled system prompt; `token_usage` observed; terminal completed | ✓ |
+| Regression: slices 1–5 contract tests | — | still green (6/6 suite) | ✓ |
+
+New host surface: compaction engine (threshold/retention/summarize/heuristic
++ ledger row), reasoning-delta forwarding, usage capture. U36–U41 recorded.
 System-level targets T1/T2/T5 are judged at S7 cutover.
 
 ## Cutover (Phase 6) - deletions, dead-ref sweep result, data migration evidence
@@ -376,7 +413,8 @@ Not started. No deletions on `main` until S7.
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4, Slice 5 DONE (tool execution + permission/question
-prompts, live parity vs TS Core proven with a real model tool call); next
-slice S6 (agent loop semantics: system prompt, context, compaction).**
-U1–U35 open by name; parity claims exclude them.
+**IN PROGRESS — Phase 4, Slice 6 DONE (system prompt assembly, compaction,
+token usage; live marker proof via real provider); next slice S7 (cutover
+interoperability: attach-client interop proof, supervisor/tray launch
+contract, deletion plan execution on main).**
+U1–U41 open by name; parity claims exclude them.

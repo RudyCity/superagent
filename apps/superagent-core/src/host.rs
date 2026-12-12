@@ -804,6 +804,9 @@ fn sa_start_turn(req_json: &str) -> String {
         provider_model: pget("model"),
         provider_type: pget("type"),
         provider_error: pget("error"),
+        system_prompt: get("systemPrompt"),
+        model_limit: parsed.get("modelLimit").and_then(|v| v.as_i64()).unwrap_or(0),
+        working_limit: parsed.get("workingLimit").and_then(|v| v.as_i64()).unwrap_or(0),
     };
     if req.session_id.is_empty() {
         return serde_json::json!({"ok": false, "error": "missing sessionId"}).to_string();
@@ -1186,6 +1189,20 @@ CREATE TABLE IF NOT EXISTS chat_event_journal (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_chat_journal_session ON chat_event_journal(session_id, id);
+CREATE TABLE IF NOT EXISTS compaction_events (
+  id TEXT PRIMARY KEY,
+  session_id TEXT,
+  timestamp INTEGER NOT NULL,
+  strategy TEXT NOT NULL,
+  messages_before INTEGER NOT NULL,
+  messages_after INTEGER NOT NULL,
+  tokens_before INTEGER NOT NULL,
+  tokens_after INTEGER NOT NULL,
+  summary TEXT,
+  summary_tokens INTEGER,
+  pinned_messages TEXT,
+  reason TEXT NOT NULL
+);
 ";
 
 /// Create the chat runtime ledger tables if absent (chatRuntimeLedger.db()).
@@ -1205,6 +1222,9 @@ pub struct TurnRequest {
     provider_model: String,
     provider_type: String,
     provider_error: String,
+    system_prompt: String,
+    model_limit: i64,
+    working_limit: i64,
 }
 
 fn trim_end_slashes_all(text: &str) -> String {
@@ -1738,6 +1758,287 @@ fn persist_assistant_message(
     );
 }
 
+fn new_uuid() -> String {
+    let mut b = rand_bytes(16);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: Vec<String> = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        hex[0..4].join(""),
+        hex[4..6].join(""),
+        hex[6..8].join(""),
+        hex[8..10].join(""),
+        hex[10..16].join("")
+    )
+}
+
+fn est_tokens_text(text: &str) -> i64 {
+    ((text.chars().count() as i64) + 3) / 4
+}
+
+fn content_text_of(m: &Value) -> String {
+    m.get("content")
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn msg_est(m: &Value) -> i64 {
+    est_tokens_text(&content_text_of(m))
+}
+
+/// Port of computeCompactionThreshold with reserve=1 (anthropic=false in slice).
+fn compute_threshold(model_limit_in: i64, working_override: i64) -> i64 {
+    let model_limit = if model_limit_in <= 0 {
+        128_000
+    } else {
+        model_limit_in.max(1000)
+    };
+    let max_buffer_total = model_limit * 35 / 100;
+    let mut response_buffer = (model_limit * 5 / 100).clamp(1000, 8000);
+    let mut tool_buffer = (model_limit * 5 / 100).clamp(1500, 10000);
+    if response_buffer + tool_buffer > max_buffer_total {
+        let denom = response_buffer + tool_buffer;
+        response_buffer = response_buffer * max_buffer_total / denom;
+        tool_buffer = tool_buffer * max_buffer_total / denom;
+    }
+    let threshold = model_limit - response_buffer - tool_buffer;
+    let cap_pct = if model_limit >= 100_000 { 80 } else { 70 };
+    let safe_min = (model_limit * 50 / 100).max(1000);
+    let calculated = safe_min.max((model_limit * cap_pct / 100).min(threshold));
+    let working = if working_override > 0 {
+        working_override
+    } else if model_limit >= 500_000 {
+        300_000
+    } else {
+        model_limit
+    };
+    calculated.min(working).max(1000)
+}
+
+fn is_summary_text_value(m: &Value) -> bool {
+    let t = content_text_of(m);
+    t.contains("[System Conversation Summary") || t.contains("[Emergency Summary - Context Pruned")
+}
+
+fn select_keep_count(ests: &[i64], min_keep: i64, keep_budget: i64) -> i64 {
+    let total = ests.len() as i64;
+    let floor = min_keep.clamp(0, total.max(0));
+    if total == 0 || keep_budget <= 0 {
+        return floor;
+    }
+    let mut count = 0i64;
+    let mut tokens = 0i64;
+    for i in (0..total).rev() {
+        let cost = ests[i as usize].max(0);
+        if count >= floor && tokens + cost > keep_budget {
+            break;
+        }
+        count += 1;
+        tokens += cost;
+    }
+    count.min(total).max(floor)
+}
+
+const SUMMARY_SYSTEM_PROMPT: &str =
+    "You are a helpful system agent that summarizes conversation history logs to save token context window space.";
+
+fn build_final_prompt(material: &str) -> String {
+    format!(
+        "You are a helper system node. Summarize the assistant conversation history into a clear, human-readable summary.\n\nStructure:\n### 🎯 User Goal\n- What the user requested.\n\n### 🛠️ Key Actions Taken\n- Key actions, research, writing, artifacts, commands, and decisions where relevant.\n\n### 🔍 Current State\n- Current state, open questions, and test/build status where relevant.\n\n### 📌 Decisions, Pending Work & Blockers\n- Explicit decisions and their reasons.\n- Unfinished tasks, pending checklist items, and next steps.\n- Blockers, errors, and failed attempts with their cause.\n\nKeep the summary natural, clear, direct, and formatted with clean Markdown bullet points. Preserve key file paths, function names, and technical decisions. Do not invent details that are absent below.\n\n---\nCONVERSATION MATERIAL:\n{material}"
+    )
+}
+
+fn format_summary_input(msgs: &[Value]) -> String {
+    let joined = msgs
+        .iter()
+        .map(|m| {
+            let role = m
+                .get("role")
+                .and_then(|r| r.as_str())
+                .unwrap_or("")
+                .to_uppercase();
+            format!("[{role}]: {}", content_text_of(m))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let max_chars = 160_000usize;
+    if joined.chars().count() <= max_chars {
+        return joined;
+    }
+    let head_chars = max_chars * 70 / 100;
+    let tail_chars = max_chars - head_chars;
+    let head: String = joined.chars().take(head_chars).collect();
+    let skip = joined.chars().count() - tail_chars;
+    let tail: String = joined.chars().skip(skip).collect();
+    format!("{head}\n[... middle omitted for summary input ...]\n{tail}")
+}
+
+fn heuristic_summary(msgs: &[Value]) -> String {
+    let user_count = msgs
+        .iter()
+        .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+        .count();
+    let assistant_count = msgs
+        .iter()
+        .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("assistant"))
+        .count();
+    let error_count = msgs
+        .iter()
+        .filter(|m| {
+            let t = content_text_of(m).to_lowercase();
+            t.contains("error") || t.contains("failed") || t.contains("exception")
+        })
+        .count();
+    let mut parts: Vec<String> = vec![format!(
+        "Conversation had {} messages ({} user, {} assistant).",
+        msgs.len(),
+        user_count,
+        assistant_count
+    )];
+    let previous: Vec<&Value> = msgs.iter().filter(|m| is_summary_text_value(m)).collect();
+    if !previous.is_empty() {
+        let joined = previous
+            .iter()
+            .rev()
+            .take(2)
+            .rev()
+            .map(|m| content_text_of(m).chars().take(1000).collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        parts.push(format!("Earlier compacted context: {joined}"));
+    }
+    let actual_users: Vec<&Value> = msgs
+        .iter()
+        .filter(|m| {
+            m.get("role").and_then(|r| r.as_str()) == Some("user") && !is_summary_text_value(m)
+        })
+        .collect();
+    if let Some(last) = actual_users.last() {
+        let text: String = content_text_of(last).chars().take(600).collect();
+        parts.push(format!("Last user request: {text}"));
+    }
+    if error_count > 0 {
+        parts.push(format!("{error_count} error-related messages encountered."));
+    }
+    parts.join("\n")
+}
+
+fn summarize_messages(req: &TurnRequest, to_summarize: &[Value]) -> String {
+    let material = format_summary_input(to_summarize);
+    let body = serde_json::json!({
+        "model": req.provider_model,
+        "stream": false,
+        "messages": [
+            {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
+            {"role": "user", "content": build_final_prompt(&material)},
+        ],
+    })
+    .to_string();
+    match provider_http(req, &body, false, &mut |_, _| {}) {
+        Ok(outcome) if !outcome.text.trim().is_empty() => outcome.text,
+        _ => heuristic_summary(to_summarize),
+    }
+}
+
+/// SummarizationStrategy port (provider summary with heuristic fallback).
+/// Rewrites the provider message list to [summary, ...kept] and records a
+/// compaction_events row. DB history itself is left untouched (U37).
+fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
+    if messages.len() <= 10 {
+        return;
+    }
+    let sys_est = est_tokens_text(&req.system_prompt);
+    let total: i64 = sys_est + messages.iter().map(msg_est).sum::<i64>();
+    let threshold = compute_threshold(req.model_limit, req.working_limit);
+    if total <= threshold {
+        return;
+    }
+    let previous: Vec<Value> = messages
+        .iter()
+        .filter(|m| is_summary_text_value(m))
+        .cloned()
+        .collect();
+    let filtered: Vec<Value> = messages
+        .iter()
+        .filter(|m| !is_summary_text_value(m))
+        .cloned()
+        .collect();
+    let keep_budget = (threshold * 75 / 100) - 4000;
+    let ests: Vec<i64> = filtered.iter().map(msg_est).collect();
+    let keep_count = if total > threshold {
+        select_keep_count(&ests, 20, keep_budget)
+    } else {
+        20.min(filtered.len() as i64)
+    };
+    let mut keep_index = (filtered.len() as i64 - keep_count).max(0) as usize;
+    while keep_index < filtered.len()
+        && filtered[keep_index].get("role").and_then(|r| r.as_str()) == Some("tool")
+    {
+        keep_index += 1;
+    }
+    let mut to_summarize: Vec<Value> = previous;
+    to_summarize.extend(filtered[..keep_index].iter().cloned());
+    let mut to_keep: Vec<Value> = filtered[keep_index..].to_vec();
+    let mut keep_tokens: i64 = to_keep.iter().map(msg_est).sum();
+    while keep_tokens > keep_budget && !to_keep.is_empty() {
+        let moved = to_keep.remove(0);
+        keep_tokens -= msg_est(&moved);
+        to_summarize.push(moved);
+    }
+    while !to_keep.is_empty()
+        && to_keep[0].get("role").and_then(|r| r.as_str()) == Some("tool")
+    {
+        let moved = to_keep.remove(0);
+        to_summarize.push(moved);
+    }
+    if let Some(latest_user) = messages.iter().rev().find(|m| {
+        m.get("role").and_then(|r| r.as_str()) == Some("user") && !is_summary_text_value(m)
+    }) {
+        let lu_text = content_text_of(latest_user);
+        let present = to_keep.iter().any(|m| {
+            m.get("role").and_then(|r| r.as_str()) == Some("user")
+                && content_text_of(m) == lu_text
+        });
+        if !present {
+            to_keep.push(serde_json::json!({
+                "role": "user",
+                "content": lu_text.chars().take(1200).collect::<String>(),
+            }));
+        }
+    }
+    let summary = if to_summarize.is_empty() {
+        "No earlier messages needed summarization.".to_string()
+    } else {
+        summarize_messages(req, &to_summarize)
+    };
+    let before_count = messages.len();
+    let mut result: Vec<Value> = vec![serde_json::json!({
+        "role": "user",
+        "content": format!("[System Conversation Summary]:\n{summary}"),
+    })];
+    result.extend(to_keep.iter().cloned());
+    let tokens_after: i64 = sys_est + result.iter().map(msg_est).sum::<i64>();
+    if let Ok(conn) = open_rw() {
+        let _ = conn.execute(
+            "INSERT INTO compaction_events (id,session_id,timestamp,strategy,messages_before,messages_after,tokens_before,tokens_after,summary,summary_tokens,reason) VALUES (?1,?2,?3,'summarization',?4,?5,?6,?7,?8,?9,'token_threshold')",
+            rusqlite::params![
+                new_uuid(),
+                req.session_id,
+                now_ms_i64(),
+                before_count as i64,
+                result.len() as i64,
+                total,
+                tokens_after,
+                summary,
+                est_tokens_text(&summary),
+            ],
+        );
+    }
+    *messages = result;
+}
+
 fn run_provider_turn(req: &TurnRequest) -> Result<(String, String, String), String> {
     if !req.provider_error.is_empty() {
         return Err(req.provider_error.clone());
@@ -1781,29 +2082,59 @@ fn run_provider_turn(req: &TurnRequest) -> Result<(String, String, String), Stri
         out
     };
 
+    maybe_compact(req, &mut messages);
+
     let mut final_text = String::new();
     let mut all_calls: Vec<Value> = Vec::new();
     let mut all_results: Vec<Value> = Vec::new();
     for round in 0..25 {
+        let mut req_messages: Vec<Value> = Vec::new();
+        if !req.system_prompt.is_empty() {
+            req_messages.push(serde_json::json!({
+                "role": "system",
+                "content": req.system_prompt,
+            }));
+        }
+        req_messages.extend(messages.iter().cloned());
         let body = serde_json::json!({
             "model": req.provider_model,
             "stream": true,
-            "messages": messages,
+            "stream_options": {"include_usage": true},
+            "messages": req_messages,
             "tools": tool_schemas(),
         })
         .to_string();
-        let mut on_chunk = |chunk: &str| {
+        let round_start = std::time::Instant::now();
+        let mut on_event = |kind: &str, chunk: &str| {
+            let ev_type = if kind == "reasoning" { "reasoning" } else { "text" };
             broadcast_event_json(
                 &serde_json::json!({
                     "type": "agent_event",
-                    "event": {"type": "text", "content": chunk},
+                    "event": {"type": ev_type, "content": chunk},
                     "sessionId": req.session_id,
                     "workspace": req.workspace,
                 })
                 .to_string(),
             );
         };
-        let outcome = provider_stream(req, &body, &mut on_chunk)?;
+        let outcome = provider_http(req, &body, true, &mut on_event)?;
+        if let Some((prompt_tokens, completion_tokens, cached)) = outcome.usage {
+            let mut usage_event = serde_json::json!({
+                "type": "agent_event",
+                "event": {
+                    "type": "token_usage",
+                    "promptTokens": prompt_tokens,
+                    "completionTokens": completion_tokens,
+                    "durationMs": round_start.elapsed().as_millis() as i64,
+                },
+                "sessionId": req.session_id,
+                "workspace": req.workspace,
+            });
+            if let Some(cached_tokens) = cached {
+                usage_event["event"]["cachedPromptTokens"] = serde_json::json!(cached_tokens);
+            }
+            broadcast_event_json(&usage_event.to_string());
+        }
         final_text.push_str(&outcome.text);
         if outcome.tool_calls.is_empty() {
             break;
@@ -2293,12 +2624,24 @@ struct ToolCallAccum {
 struct RoundOutcome {
     text: String,
     tool_calls: Vec<ToolCallAccum>,
+    usage: Option<(i64, i64, Option<i64>)>,
 }
 
-fn provider_stream(
+fn parse_usage(value: &Value) -> Option<(i64, i64, Option<i64>)> {
+    let usage = value.get("usage")?;
+    let prompt = usage.get("prompt_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+    let completion = usage.get("completion_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+    let cached = usage
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .and_then(|v| v.as_i64());
+    Some((prompt, completion, cached))
+}
+
+fn provider_http(
     req: &TurnRequest,
     body: &str,
-    on_chunk: &mut dyn FnMut(&str),
+    stream: bool,
+    on_event: &mut dyn FnMut(&str, &str),
 ) -> Result<RoundOutcome, String> {
     let (https, host, port, prefix) = parse_provider_url(&req.provider_base_url)?;
     let mut path = prefix.trim_end_matches('/').to_string();
@@ -2397,9 +2740,50 @@ fn provider_stream(
         let snippet: String = text.chars().take(300).collect();
         return Err(format!("Provider HTTP {status}: {snippet}"));
     }
+    if !stream {
+        let mut full = String::new();
+        let _ = body_reader.by_ref().take(1_000_000).read_to_string(&mut full);
+        let value: Value = serde_json::from_str(&full)
+            .map_err(|e| format!("Provider returned invalid JSON: {e}"))?;
+        let text_out = value
+            .pointer("/choices/0/message/content")
+            .and_then(|c| c.as_str())
+            .or_else(|| value.pointer("/choices/0/text").and_then(|c| c.as_str()))
+            .unwrap_or("")
+            .to_string();
+        let mut calls: Vec<ToolCallAccum> = Vec::new();
+        if let Some(items) = value
+            .pointer("/choices/0/message/tool_calls")
+            .and_then(|v| v.as_array())
+        {
+            for item in items {
+                calls.push(ToolCallAccum {
+                    id: item.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    name: item
+                        .pointer("/function/name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    args_text: item
+                        .pointer("/function/arguments")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+        }
+        let usage = parse_usage(&value);
+        return Ok(RoundOutcome {
+            text: text_out,
+            tool_calls: calls,
+            usage,
+        });
+    }
+
     let _ = content_length;
 
     let mut tool_acc: Vec<ToolCallAccum> = Vec::new();
+    let mut usage_captured: Option<(i64, i64, Option<i64>)> = None;
     let mut br = BufReader::with_capacity(8192, body_reader);
     let mut acc = String::new();
     loop {
@@ -2425,8 +2809,19 @@ fn provider_stream(
         {
             if !content.is_empty() {
                 acc.push_str(content);
-                on_chunk(content);
+                on_event("text", content);
             }
+        }
+        if let Some(reasoning) = value
+            .pointer("/choices/0/delta/reasoning_content")
+            .and_then(|c| c.as_str())
+        {
+            if !reasoning.is_empty() {
+                on_event("reasoning", reasoning);
+            }
+        }
+        if let Some(parsed_usage) = parse_usage(&value) {
+            usage_captured = Some(parsed_usage);
         }
         if let Some(calls) = value
             .pointer("/choices/0/delta/tool_calls")
@@ -2461,6 +2856,7 @@ fn provider_stream(
             .into_iter()
             .filter(|tc| !tc.name.is_empty() || !tc.id.is_empty())
             .collect(),
+        usage: usage_captured,
     })
 }
 
@@ -2547,7 +2943,14 @@ mod tests {
                         .and_then(|c| c.as_str())
                         .unwrap_or("")
                         .to_string();
-                    let sse = if last_role == "tool" {
+                    let (ctype, resp_body) = if body_text.contains("summarizes conversation history") {
+                        (
+                            "application/json",
+                            serde_json::json!({"choices": [{"message": {"role": "assistant", "content": "SUMMARY-TEXT"}}]})
+                                .to_string(),
+                        )
+                    } else {
+                        let sse = if last_role == "tool" {
                         if last_content.is_empty() {
                             sse_text("created-ok")
                         } else {
@@ -2568,12 +2971,15 @@ mod tests {
                     } else {
                         let hel = serde_json::json!({"choices": [{"delta": {"content": "Hel"}}]});
                         let lo = serde_json::json!({"choices": [{"delta": {"content": "lo"}}]});
-                        format!("data: {hel}\n\ndata: {lo}\n\ndata: [DONE]\n\n")
+                        let usage = serde_json::json!({"choices": [], "usage": {"prompt_tokens": 123, "completion_tokens": 7}});
+                        format!("data: {hel}\n\ndata: {lo}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
+                    };
+                        ("text/event-stream", sse)
                     };
                     let response = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                        sse.len(),
-                        sse
+                        "HTTP/1.1 200 OK\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
                     );
                     let _ = stream.write_all(response.as_bytes());
                 }
@@ -2712,6 +3118,7 @@ mod tests {
             "activePresetId": {"single": "p1"},
             "settings": {
                 "concurrencyLimit": 4,
+                "contextWorkingLimit": 1000,
                 "rmemoryEmbeddingProvider": "openai",
                 "loopStagnationHintAt": 0,
                 "selfdev": {"enabled": false, "maxBatchSize": 99999, "storePath": "  "}
@@ -3480,6 +3887,123 @@ mod tests {
             )
             .unwrap();
         assert!(tool_calls.contains("run_command"), "tool_calls: {tool_calls}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_context_and_compaction() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            dir.join("AGENTS.md"),
+            "Project marker word: MARKER-XYZZY-123\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join(".agents")).unwrap();
+        std::fs::write(
+            dir.join(".agents").join("AGENTS.md"),
+            "Scoped rules marker SCOPED-999\n",
+        )
+        .unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+
+        // Seed a long durable history so compaction must fire (working limit
+        // 1000 tokens in the fixture config; each row is ~500 tokens).
+        {
+            let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+            for seq in 0..40 {
+                let role = if seq % 2 == 0 { "user" } else { "assistant" };
+                let content = format!("filler-{seq} {}", "x".repeat(2000));
+                conn.execute(
+                    "INSERT INTO messages (session_id, role, content, timestamp, sequence_order) VALUES (?1,?2,?3,?4,?5)",
+                    rusqlite::params![sid, role, content, 1000 + seq, seq],
+                )
+                .unwrap();
+            }
+        }
+
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let chat = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "hello there",
+                    "sessionId": sid,
+                    "clientMessageId": "ctx-turn-001",
+                }),
+            ),
+        );
+        assert_eq!(chat["status"], 200, "chat: {chat}");
+
+        let events = collect_events(&rx, 30, |e| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        });
+        unsubscribe_events(sub_id);
+        assert!(
+            events.iter().any(|e| {
+                event_type(e) == "agent_event"
+                    && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("token_usage")
+                    && e.pointer("/event/promptTokens").and_then(|v| v.as_i64()) == Some(123)
+            }),
+            "token_usage event: {events:?}"
+        );
+
+        let requests = captured.lock().unwrap().clone();
+        let summarize_req = requests
+            .iter()
+            .find(|r| r.contains("summarizes conversation history"))
+            .expect("summarize request captured");
+        assert!(summarize_req.contains("filler-"), "summarize prompt carries transcript material");
+        let main_req = requests
+            .last()
+            .expect("main completion request captured");
+        assert!(main_req.contains("SUMMARY-TEXT"), "compacted summary in main request");
+        assert!(main_req.contains("MARKER-XYZZY-123"), "AGENTS.md overview in system prompt");
+        assert!(main_req.contains("SCOPED-999"), "scoped rules in system prompt");
+        assert!(main_req.contains("# ACTIVE WORKSPACE"), "workspace grounding in system prompt");
+        let main_body_text = main_req
+            .split("\r\n\r\n")
+            .nth(1)
+            .unwrap_or("");
+        let main_body: Value = serde_json::from_str(main_body_text).unwrap();
+        let main_messages = main_body["messages"].as_array().unwrap();
+        assert!(
+            main_messages.len() < 40,
+            "compacted message count: {}",
+            main_messages.len()
+        );
+
+        let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+        let compaction_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM compaction_events WHERE session_id = ?1 AND strategy = 'summarization'",
+                rusqlite::params![sid],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(compaction_rows, 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

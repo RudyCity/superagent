@@ -70,3 +70,9 @@ an `ask_question` round-trip against a scripted stub provider; live script
 showed identical 404 shapes on both cores and a real model tool call on the
 slice core (permission auto-approved, side effect verified, `toolCalls`
 persisted in history).
+
+Slice 6 (agent context) evidence: fixture test seeds a long history and
+proves compaction (summarize call, SUMMARY-TEXT in the main request,
+`token_usage` event, `compaction_events` row) with AGENTS.md markers
+reaching the provider in the system prompt; live script answered the
+workspace marker word exactly through a real provider turn.
