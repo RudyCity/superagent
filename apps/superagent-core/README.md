@@ -18,6 +18,8 @@ Slice 1 of the Core rewrite tracked in
 |:---|:---|
 | `GET /api/ping` | `{status:"ok", version, timestamp}` (matches TS Core) |
 | `GET /api/history/sessions` | `{success, sessions, totalCount, hasMore}` with workspace subpath filtering, `mode=single`, `crossSession`, `limit`/`offset`, `firstChat`/`lastChat` fallbacks — ported from `listHistorySessionsPaginated`/`listSessionsFromDb` |
+| `GET /api/history` | `{success, messages, totalCount, hasMore}` — stored-content decoding (`parseStoredHistoryContent` semantics), toolCalls/toolResults JSON decoding, workspace guard 403. No active-session fallback yet (U9) |
+| `GET /api/history/search` | `{success, results}` — FTS5 prefix search with LIKE fallback, then workspace filtering — ported from `searchMessagesInDb` + route filter |
 
 Auth: `Authorization: Bearer <token>` or `x-auth-token`, token read from
 `~/.superagent-r/server-info-<port>.json` (generated at boot when absent).
@@ -38,3 +40,9 @@ Measured slice-1 evidence: contract test green; live against the real
 `history.db` the sessions route reproduced the TS Core exactly
 (`totalCount=224`, same top-5 ids/order) at 16.6 MB WorkingSet, vs the
 TypeScript Core's 136.1 MB idle.
+
+Slice 2 (history + search) evidence: fixture contract test green (history
+order/decoding/toolCalls/turnId, 403 guard, pagination, FTS + LIKE fallback,
+workspace filtering); live TS-vs-Rune parity script passed all checks on the
+real database (history first page deep-equal incl. verbatim `[RMemory]…`
+content, guard 403 on both, search session-id sequence equal).

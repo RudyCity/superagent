@@ -316,6 +316,55 @@ fn jstr(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
 }
 
+fn parse_envelope(ok: bool, json: &str) -> String {
+    serde_json::json!({"ok": ok, "json": json}).to_string()
+}
+
+/// Plain JSON.parse attempt. Envelope: `{"ok":bool,"json":"<decoded>"}`.
+#[rune::function(keep)]
+fn jparse_any(text: &str) -> String {
+    match serde_json::from_str::<Value>(text) {
+        Ok(v) => parse_envelope(true, &v.to_string()),
+        Err(_) => parse_envelope(false, "null"),
+    }
+}
+
+/// Mirror of TS `parseStoredHistoryContent`: decode only when the trimmed
+/// text looks like a JSON object/array and actually parses to one.
+#[rune::function(keep)]
+fn jparse_obj(text: &str) -> String {
+    let leading = text.trim_start();
+    let looks_like_object = leading
+        .strip_prefix('{')
+        .map(|rest| {
+            let rest = rest.trim_start();
+            rest.starts_with('"') || rest.starts_with('}')
+        })
+        .unwrap_or(false);
+    let looks_like_array = leading
+        .strip_prefix('[')
+        .map(|rest| {
+            let rest = rest.trim_start();
+            rest.starts_with('{')
+                || rest.starts_with('[')
+                || rest.starts_with('"')
+                || rest.starts_with('-')
+                || rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+                || rest.starts_with("true")
+                || rest.starts_with("false")
+                || rest.starts_with("null")
+                || rest.starts_with(']')
+        })
+        .unwrap_or(false);
+    if !looks_like_object && !looks_like_array {
+        return parse_envelope(false, "null");
+    }
+    match serde_json::from_str::<Value>(leading) {
+        Ok(v) if v.is_object() || v.is_array() => parse_envelope(true, &v.to_string()),
+        _ => parse_envelope(false, "null"),
+    }
+}
+
 // --- String helpers ----------------------------------------------------------
 
 #[rune::function(keep)]
@@ -441,6 +490,8 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(jat__meta)?;
     m.function_meta(jtype__meta)?;
     m.function_meta(jstr__meta)?;
+    m.function_meta(jparse_any__meta)?;
+    m.function_meta(jparse_obj__meta)?;
     m.function_meta(s_len__meta)?;
     m.function_meta(s_slice__meta)?;
     m.function_meta(s_byte__meta)?;
@@ -538,8 +589,27 @@ mod tests {
              );
              CREATE TABLE messages (
                id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
-               role TEXT NOT NULL, content TEXT NOT NULL, sequence_order INTEGER NOT NULL
-             );",
+               role TEXT NOT NULL, content TEXT NOT NULL, sequence_order INTEGER NOT NULL,
+               timestamp INTEGER NOT NULL DEFAULT 0, turn_id TEXT,
+               tool_calls TEXT, tool_results TEXT
+             );
+             CREATE VIRTUAL TABLE messages_fts USING fts5(
+               session_id UNINDEXED, role UNINDEXED, content, display_name
+             );
+             INSERT INTO messages (id, session_id, role, content, sequence_order, timestamp, turn_id, tool_calls, tool_results) VALUES
+               (1, 'sess_a', 'user', 'first-a needle', 0, 1000, 't1', NULL, NULL),
+               (2, 'sess_a', 'assistant', 'ans', 1, 2000, NULL, '[{\"id\":\"c1\",\"name\":\"run\"}]', NULL),
+               (3, 'sess_a', 'user', 'last-a', 2, 3000, NULL, NULL, NULL),
+               (4, 'sess_d', 'user', 'delta needle', 0, 1500, NULL, NULL, NULL),
+               (5, 'sess_d', 'assistant', 'delta reply', 1, 1600, NULL, NULL, NULL),
+               (6, 'sess_b', 'user', 'other needle', 0, 2500, NULL, NULL, NULL);
+             INSERT INTO messages_fts (rowid, session_id, role, content, display_name) VALUES
+               (1, 'sess_a', 'user', 'first-a needle', 'Alpha'),
+               (2, 'sess_a', 'assistant', 'ans', 'Alpha'),
+               (3, 'sess_a', 'user', 'last-a', 'Alpha'),
+               (4, 'sess_d', 'user', 'delta needle', 'Delta'),
+               (5, 'sess_d', 'assistant', 'delta reply', 'Delta'),
+               (6, 'sess_b', 'user', 'other needle', 'Other ws');",
         )
         .unwrap();
         let insert = "INSERT INTO sessions (id,file_path,display_name,message_count,last_modified,preview,working_directory,first_chat,last_chat) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)";
@@ -603,13 +673,6 @@ mod tests {
             ],
         )
         .unwrap();
-        for (seq, role, content) in [(0, "user", "first-a"), (1, "assistant", "ans"), (2, "user", "last-a")] {
-            conn.execute(
-                "INSERT INTO messages (session_id, role, content, sequence_order) VALUES ('sess_a', ?1, ?2, ?3)",
-                rusqlite::params![role, content, seq],
-            )
-            .unwrap();
-        }
         drop(conn);
         std::fs::write(
             dir.join("server-info-17931.json"),
@@ -658,7 +721,7 @@ mod tests {
 
     #[test]
     fn ping_and_sessions_match_typescript_contract() {
-        let _guard = RUN_LOCK.lock().unwrap();
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (dir, _config_dir) = fixture();
         let mut engine = build_engine(include_str!("core.rn")).expect("engine");
 
@@ -689,7 +752,7 @@ mod tests {
         assert_eq!(sessions[0]["displayName"], "Alpha");
         assert_eq!(sessions[0]["messageCount"], 2);
         assert_eq!(sessions[0]["lastModified"], "1970-01-01T00:00:03.000Z");
-        assert_eq!(sessions[0]["firstChat"], "first-a");
+        assert_eq!(sessions[0]["firstChat"], "first-a needle");
         assert_eq!(sessions[0]["lastChat"], "last-a");
         assert_eq!(sessions[1]["id"], "sess_d");
         assert_eq!(sessions[1]["firstChat"], "Chat d");
@@ -708,6 +771,184 @@ mod tests {
             serde_json::json!({"method":"GET","path":"/nope","query":{},"headers":{},"body":""}),
         );
         assert_eq!(missing["status"], 404);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn req(method: &str, path: &str, query: Value, headers: Value) -> Value {
+        serde_json::json!({
+            "method": method,
+            "path": path,
+            "query": query,
+            "headers": headers,
+            "body": "",
+        })
+    }
+
+    fn auth_headers(extra: Value) -> Value {
+        let mut headers = serde_json::json!({
+            "authorization": "Bearer test-token",
+            "x-client-mode": "tline",
+        });
+        if let Value::Object(map) = &extra {
+            for (k, v) in map {
+                headers[k] = v.clone();
+            }
+        }
+        headers
+    }
+
+    fn body_of(resp: &Value) -> Value {
+        serde_json::from_str(resp["body"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn history_and_search_match_typescript_contract() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir) = fixture();
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+
+        // History happy path: order, decoded content, toolCalls, turnId.
+        let resp = dispatch(
+            &mut engine,
+            req("GET", "/api/history", serde_json::json!({"sessionId": "sess_a"}), auth_headers(serde_json::json!({}))),
+        );
+        assert_eq!(resp["status"], 200, "resp: {resp}");
+        let body = body_of(&resp);
+        assert_eq!(body["totalCount"], 3);
+        assert_eq!(body["hasMore"], false);
+        let msgs = body["messages"].as_array().unwrap();
+        assert_eq!(msgs[0]["content"], "first-a needle");
+        assert_eq!(msgs[0]["turnId"], "t1");
+        assert_eq!(msgs[1]["toolCalls"][0]["name"], "run");
+        assert_eq!(msgs[1]["turnId"], Value::Null);
+        assert_eq!(msgs[1]["timestamp"], 2000);
+        assert_eq!(msgs[2]["content"], "last-a");
+
+        // sameChatWorkspace normalization: case/slash-insensitive equality.
+        let ok_ws = dispatch(
+            &mut engine,
+            req(
+                "GET",
+                "/api/history",
+                serde_json::json!({"sessionId": "sess_a"}),
+                auth_headers(serde_json::json!({"x-workspace-path": "d:/WORK/proj"})),
+            ),
+        );
+        assert_eq!(ok_ws["status"], 200);
+
+        // Workspace guard: 403 for a different workspace.
+        let denied = dispatch(
+            &mut engine,
+            req(
+                "GET",
+                "/api/history",
+                serde_json::json!({"sessionId": "sess_a"}),
+                auth_headers(serde_json::json!({"x-workspace-path": "D:\\other"})),
+            ),
+        );
+        assert_eq!(denied["status"], 403);
+        assert!(body_of(&denied)["error"]
+            .as_str()
+            .unwrap()
+            .contains("different workspace"));
+
+        // Pagination from offset (TS slices from the start, not the tail).
+        let page = dispatch(
+            &mut engine,
+            req(
+                "GET",
+                "/api/history",
+                serde_json::json!({"sessionId": "sess_a", "limit": "1", "offset": "1"}),
+                auth_headers(serde_json::json!({})),
+            ),
+        );
+        let page_body = body_of(&page);
+        assert_eq!(page_body["totalCount"], 3);
+        assert_eq!(page_body["hasMore"], true);
+        assert_eq!(page_body["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(page_body["messages"][0]["content"], "ans");
+
+        // Unknown session and missing sessionId both yield the empty shape.
+        for query in [
+            serde_json::json!({"sessionId": "nope"}),
+            serde_json::json!({}),
+        ] {
+            let empty = dispatch(
+                &mut engine,
+                req("GET", "/api/history", query, auth_headers(serde_json::json!({}))),
+            );
+            let empty_body = body_of(&empty);
+            assert_eq!(empty["status"], 200);
+            assert_eq!(empty_body["totalCount"], 0);
+            assert_eq!(empty_body["messages"].as_array().unwrap().len(), 0);
+        }
+
+        // Auth gate applies.
+        let unauth = dispatch(
+            &mut engine,
+            req("GET", "/api/history", serde_json::json!({"sessionId": "sess_a"}), serde_json::json!({})),
+        );
+        assert_eq!(unauth["status"], 401);
+
+        // Search: empty query short-circuits.
+        let empty_search = dispatch(
+            &mut engine,
+            req(
+                "GET",
+                "/api/history/search",
+                serde_json::json!({"q": "  "}),
+                auth_headers(serde_json::json!({"x-workspace-path": "D:\\work"})),
+            ),
+        );
+        assert_eq!(body_of(&empty_search)["results"].as_array().unwrap().len(), 0);
+
+        // Search FTS + workspace filter: sess_b lives in another workspace.
+        let found = dispatch(
+            &mut engine,
+            req(
+                "GET",
+                "/api/history/search",
+                serde_json::json!({"q": "needle"}),
+                auth_headers(serde_json::json!({"x-workspace-path": "D:\\work"})),
+            ),
+        );
+        let found_body = body_of(&found);
+        let ids: Vec<&str> = found_body["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["sessionId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["sess_d", "sess_a"], "body: {found_body}");
+
+        // Without a workspace header there is no filtering.
+        let unfiltered = dispatch(
+            &mut engine,
+            req(
+                "GET",
+                "/api/history/search",
+                serde_json::json!({"q": "needle"}),
+                auth_headers(serde_json::json!({})),
+            ),
+        );
+        assert_eq!(body_of(&unfiltered)["results"].as_array().unwrap().len(), 3);
+
+        // LIKE fallback: substring spanning token boundaries misses FTS prefix.
+        let liked = dispatch(
+            &mut engine,
+            req(
+                "GET",
+                "/api/history/search",
+                serde_json::json!({"q": "elta nee"}),
+                auth_headers(serde_json::json!({"x-workspace-path": "D:\\work"})),
+            ),
+        );
+        let liked_body = body_of(&liked);
+        let liked_results = liked_body["results"].as_array().unwrap();
+        assert_eq!(liked_results.len(), 1, "body: {liked_body}");
+        assert_eq!(liked_results[0]["sessionId"], "sess_d");
+        assert_eq!(liked_results[0]["content"], "delta needle");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

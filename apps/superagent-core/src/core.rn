@@ -309,6 +309,224 @@ fn sessions_route(req) {
     resp(200, body)
 }
 
+fn normalize_chat_ws(value) {
+    // Mirrors sessionBinding.normalizeChatWorkspace.
+    let t = s_replace_all(s_trim(value), "\\", "/");
+    let lower = s_lower(t);
+    if s_starts_with(lower, "ssh:") || s_starts_with(lower, "ssh://") || s_starts_with(lower, "chain:") {
+        return lower;
+    }
+    s_lower(sa_resolve_path(t))
+}
+
+fn same_workspace(a, b) {
+    if a == "" || b == "" {
+        return false;
+    }
+    normalize_chat_ws(a) == normalize_chat_ws(b)
+}
+
+fn empty_history_body() {
+    "{\"success\":true,\"messages\":[],\"totalCount\":0,\"hasMore\":false}"
+}
+
+fn history_route(req) {
+    let query = jget(req, "query");
+    let headers = jget(req, "headers");
+    let sid = js(jget(query, "sessionId"));
+    if sid == "" {
+        sid = js(jget(query, "id"));
+    }
+    // No sessionId: the TS Core falls back to the active in-memory session,
+    // which does not exist until slice 4 (U9). Slice behavior: empty shape.
+    if sid == "" {
+        return resp(200, empty_history_body());
+    }
+    let limit_text = js(jget(query, "limit"));
+    let has_limit = limit_text != "";
+    let limit = if has_limit { parse_leading_int(limit_text) } else { 0 };
+    let offset_text = js(jget(query, "offset"));
+    let offset = if offset_text != "" { parse_leading_int(offset_text) } else { 0 };
+
+    // Session row (loadSessionFromDb) + workspace guard.
+    let senv = db_query("SELECT working_directory as workingDirectory FROM sessions WHERE id = ?", "[" + jstr(sid) + "]");
+    if jget(senv, "ok") != "true" || jlen(jget(senv, "rows")) == 0 {
+        return resp(200, empty_history_body());
+    }
+    let sess = jat(jget(senv, "rows"), 0);
+    let wd_json = jget(sess, "workingDirectory");
+    let wd = if jtype(wd_json) == "string" { js(wd_json) } else { "" };
+    let requested_ws = js(jget(headers, "x-workspace-path"));
+    if wd != "" && requested_ws != "" && !same_workspace(wd, requested_ws) {
+        return resp(403, "{\"error\":\"Chat history belongs to a different workspace.\"}");
+    }
+
+    let menv = db_query("SELECT role, content, tool_calls as toolCalls, tool_results as toolResults, timestamp, turn_id as turnId FROM messages WHERE session_id = ? ORDER BY sequence_order ASC", "[" + jstr(sid) + "]");
+    if jget(menv, "ok") != "true" {
+        return resp(200, empty_history_body());
+    }
+    let mrows = jget(menv, "rows");
+    let total = jlen(mrows);
+    if total == 0 {
+        return resp(200, empty_history_body());
+    }
+
+    let items = [];
+    let i = 0;
+    while i < total {
+        let m = jat(mrows, i);
+        let raw_content = js(jget(m, "content"));
+        let dec = jparse_obj(raw_content);
+        let content_json = jstr(raw_content);
+        if js(jget(dec, "ok")) == "true" {
+            content_json = js(jget(dec, "json"));
+        }
+        let obj = "{\"role\":" + jstr(js(jget(m, "role"))) + ",\"content\":" + content_json;
+        for field in ["toolCalls", "toolResults"] {
+            let stored = jget(m, field);
+            if jtype(stored) == "string" && js(stored) != "" {
+                let parsed = jparse_any(js(stored));
+                if js(jget(parsed, "ok")) == "true" {
+                    obj = obj + ",\"" + field + "\":" + js(jget(parsed, "json"));
+                }
+            }
+        }
+        let turn_json = jget(m, "turnId");
+        let turn_text = if jtype(turn_json) == "null" { "null" } else { jstr(js(turn_json)) };
+        obj = obj + ",\"turnId\":" + turn_text;
+        obj = obj + ",\"timestamp\":" + format!("{}", ji(jget(m, "timestamp")));
+        obj = obj + "}";
+        items.push(obj);
+        i += 1;
+    }
+
+    let start = offset;
+    if start > total {
+        start = total;
+    }
+    let end = total;
+    if has_limit {
+        end = offset + limit;
+        if end > total {
+            end = total;
+        }
+        if end < start {
+            end = start;
+        }
+    }
+    let page = [];
+    let j = start;
+    while j < end {
+        page.push(items[j]);
+        j += 1;
+    }
+    let has_more = has_limit && (offset + limit) < total;
+    let has_more_text = if has_more { "true" } else { "false" };
+    let body = "{\"success\":true,\"messages\":[" + s_join(page, ",") + "],\"totalCount\":" + format!("{}", total) + ",\"hasMore\":" + has_more_text + "}";
+    resp(200, body)
+}
+
+fn clean_search_query(query) {
+    let out = "";
+    let i = 0;
+    while i < s_len(query) {
+        let ch = s_slice(query, i, 1);
+        let b = s_byte(ch, 0);
+        let alnum = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+        let ws = ch == " " || ch == "\t" || ch == "\n" || ch == "\r";
+        if alnum || ws {
+            out = out + ch;
+        } else {
+            out = out + " ";
+        }
+        i += 1;
+    }
+    s_trim(out)
+}
+
+fn session_working_dir(session_id) {
+    let env = db_query("SELECT working_directory as workingDirectory FROM sessions WHERE id = ?", "[" + jstr(session_id) + "]");
+    if jget(env, "ok") == "true" && jlen(jget(env, "rows")) > 0 {
+        let wd = jget(jat(jget(env, "rows"), 0), "workingDirectory");
+        if jtype(wd) == "string" {
+            return js(wd);
+        }
+    }
+    ""
+}
+
+fn search_route(req) {
+    let query_obj = jget(req, "query");
+    let headers = jget(req, "headers");
+    let raw_q = js(jget(query_obj, "q"));
+    if raw_q == "" {
+        raw_q = js(jget(query_obj, "query"));
+    }
+    let query = s_trim(raw_q);
+    if query == "" {
+        return resp(200, "{\"success\":true,\"results\":[]}");
+    }
+    let limit_text = js(jget(query_obj, "limit"));
+    let limit = if limit_text != "" { parse_leading_int(limit_text) } else { 50 };
+    let fetch_limit = limit * 3;
+
+    let rows = [];
+    let cleaned = clean_search_query(query);
+    if cleaned != "" {
+        let tokens = s_words(cleaned);
+        let parts = [];
+        let t = 0;
+        while t < tokens.len() {
+            parts.push(tokens[t] + "*");
+            t += 1;
+        }
+        let fts_query = s_join(parts, " ");
+        let fts_env = db_query("SELECT f.session_id as sessionId, f.role, f.content, m.timestamp, s.display_name as displayName FROM messages_fts f JOIN messages m ON f.rowid = m.id JOIN sessions s ON f.session_id = s.id WHERE messages_fts MATCH ? ORDER BY m.timestamp DESC LIMIT ?", "[" + jstr(fts_query) + "," + format!("{}", fetch_limit) + "]");
+        if jget(fts_env, "ok") == "true" {
+            rows = jget(fts_env, "rows");
+        }
+    }
+    if jlen(rows) == 0 {
+        let pattern = "%" + query + "%";
+        let like_env = db_query("SELECT m.session_id as sessionId, m.role, m.content, m.timestamp, s.display_name as displayName FROM messages m JOIN sessions s ON m.session_id = s.id WHERE m.content LIKE ? ORDER BY m.timestamp DESC LIMIT ?", "[" + jstr(pattern) + "," + format!("{}", fetch_limit) + "]");
+        if jget(like_env, "ok") == "true" {
+            rows = jget(like_env, "rows");
+        }
+    }
+
+    let workspace = js(jget(headers, "x-workspace-path"));
+    if workspace == "" {
+        workspace = js(jget(query_obj, "workspace"));
+    }
+    let filtered = [];
+    let i = 0;
+    while i < jlen(rows) {
+        let row = jat(rows, i);
+        let keep = true;
+        if workspace != "" {
+            let wd = session_working_dir(js(jget(row, "sessionId")));
+            if wd == "" || !is_subpath(wd, workspace_identifier(workspace)) {
+                keep = false;
+            }
+        }
+        if keep {
+            filtered.push(row);
+        }
+        i += 1;
+    }
+
+    let take = if filtered.len() < limit { filtered.len() } else { limit };
+    let items = [];
+    let j = 0;
+    while j < take {
+        let row = filtered[j];
+        let obj = "{\"sessionId\":" + jstr(js(jget(row, "sessionId"))) + ",\"role\":" + jstr(js(jget(row, "role"))) + ",\"content\":" + jstr(js(jget(row, "content"))) + ",\"timestamp\":" + format!("{}", ji(jget(row, "timestamp"))) + ",\"displayName\":" + jstr(js(jget(row, "displayName"))) + "}";
+        items.push(obj);
+        j += 1;
+    }
+    resp(200, "{\"success\":true,\"results\":[" + s_join(items, ",") + "]}")
+}
+
 pub fn handle_request(req) {
     let method = js(jget(req, "method"));
     let path = js(jget(req, "path"));
@@ -320,6 +538,18 @@ pub fn handle_request(req) {
             return resp(401, "{\"error\":\"Unauthorized\"}");
         }
         return sessions_route(req);
+    }
+    if method == "GET" && path == "/api/history" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return history_route(req);
+    }
+    if method == "GET" && path == "/api/history/search" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return search_route(req);
     }
     resp(404, "{\"error\":\"not found\"}")
 }

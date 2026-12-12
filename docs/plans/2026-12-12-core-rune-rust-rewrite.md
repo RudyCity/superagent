@@ -77,6 +77,20 @@ contracts below, captured from source and live responses:
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
+- **C6 `GET /api/history`** (slice 2): `loadSessionFromDb` messages in
+  `sequence_order ASC`; content via `parseStoredHistoryContent` (decode only
+  JSON-looking object/array payloads, else verbatim); `toolCalls`/`toolResults`
+  JSON-decoded or omitted; fields `role, content, toolCalls?, toolResults?,
+  turnId, timestamp`; workspace guard `sameChatWorkspace` equality → **403**
+  `{error:"Chat history belongs to a different workspace."}`; pagination
+  `slice(offset, offset+limit)` from the start. Sources: `serverRoutes.ts:4202`,
+  `historySessions.ts:183`, `parseStoredHistoryContent.ts:9`,
+  `sessionBinding.ts:59`.
+- **C7 `GET /api/history/search`** (slice 2): FTS5 prefix query on
+  `messages_fts` (cleaned to `[a-zA-Z0-9\s]`, `token*` joined by space,
+  `ORDER BY timestamp DESC`), LIKE `%q%` fallback on empty/error; then
+  workspace subpath filter; `limit` default 50 (fetch `limit*3` first).
+  Sources: `serverRoutes.ts:4310`, `historySessions.ts:396`.
 
 ## Unknowns U1..Un - open questions Phase 3 must resolve by name
 
@@ -95,6 +109,13 @@ contracts below, captured from source and live responses:
   hide older workspace sessions. Ported faithfully (same SQL LIMIT).
 - **U7** Provider streaming, tool execution, MCP ownership, SSE replay
   semantics — future slices, each with its own characterization capture.
+- **U8** `attachVisualBlocks` (chart/card/diagram extraction) is not ported;
+  slice-2 messages never carry `blocks`. Parity claims exclude visual-block
+  content.
+- **U9** `/api/history` active-session fallback (in-memory newer messages)
+  starts at slice 4 when chat sessions exist in the host.
+- **U10** Search route's `lastActiveWorkspace` fallback (parts of TS state)
+  is not ported; slice filters only by header/`?workspace`.
 
 ## Design record (Phase 3) - decision per U-item, Kill/Keep lists, targets T1..Tn, strategy+dial, rollback
 
@@ -179,6 +200,17 @@ Slice 1 (measured 2026-12-12, this machine):
 Slice 1 LOC (measured): `core.rn` 302 + `main.rs` 319 + `host.rs` 643
 (incl. tests) ≈ 1.26k lines replacing the TS surface end-to-end (route +
 `listHistorySessionsPaginated` + storage query across three modules).
+
+Slice 2 (measured 2026-12-12):
+
+| Target | Baseline | Slice 2 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `history_and_search_match_typescript_contract` | — | 1/1 pass (order, content decode, toolCalls, turnId null/value, 403 guard, pagination, FTS, LIKE fallback, workspace filter) | PARITY ✓ (slice scope) |
+| Live TS-vs-Rune parity script (real DB) | TS Core @17932 | history page deep-equal, totalCount 196 both, guard 403 both, search ids equal | PARITY ✓ |
+| Regression: slice-1 contract test | — | still green (2/2 suite) | ✓ |
+
+New host natives: `jparse_any`/`jparse_obj` (stored-content decoding).
+U8/U9/U10 recorded above; parity claims exclude them by name.
 System-level targets T1/T2/T5 are judged at S7 cutover.
 
 ## Cutover (Phase 6) - deletions, dead-ref sweep result, data migration evidence
@@ -187,6 +219,6 @@ Not started. No deletions on `main` until S7.
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4, Slice 1 DONE (read-only history API, parity proven
-live vs the real `history.db`); next slice S2 (history read + FTS search).**
-U1–U7 open by name; parity claims exclude them.
+**IN PROGRESS — Phase 4, Slice 2 DONE (history read + FTS search, live
+parity vs TS Core proven); next slice S3 (config read paths).**
+U1–U10 open by name; parity claims exclude them.
