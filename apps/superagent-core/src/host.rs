@@ -122,6 +122,7 @@ struct HostState {
     session_grants: Vec<String>,
     running_sessions: Vec<String>,
     sub_counter: u64,
+    stale_cleaned: i64,
 }
 
 static STATE: OnceLock<Mutex<HostState>> = OnceLock::new();
@@ -143,6 +144,7 @@ fn state() -> &'static Mutex<HostState> {
             session_grants: Vec::new(),
             running_sessions: Vec::new(),
             sub_counter: 0,
+            stale_cleaned: 0,
         })
     })
 }
@@ -163,6 +165,7 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.mcp_sessions.clear();
     guard.session_grants.clear();
     guard.running_sessions.clear();
+    guard.stale_cleaned = 0;
 }
 
 fn current_config() -> CoreConfig {
@@ -1731,6 +1734,7 @@ pub fn ensure_runtime_tables() {
         let _ = conn.execute_batch(LEDGER_SCHEMA);
         let _ = conn.execute_batch(HISTORY_SCHEMA);
         let _ = conn.execute_batch(MEMORY_SCHEMA);
+        let _ = conn.execute_batch(LOCK_SCHEMA);
     }
 }
 
@@ -1764,6 +1768,41 @@ CREATE TABLE IF NOT EXISTS memory_records (
 );
 CREATE INDEX IF NOT EXISTS idx_memory_kind_seq ON memory_records(kind, seq);
 CREATE INDEX IF NOT EXISTS idx_memory_kind_ts ON memory_records(kind, entry_timestamp DESC);
+";
+
+const LOCK_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS file_locks_current (
+  file_path TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  owner_pid INTEGER NOT NULL,
+  owner_ppid INTEGER,
+  acquired_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  project_path TEXT,
+  line_range TEXT,
+  is_intent_soft_lock INTEGER NOT NULL DEFAULT 0,
+  remote_node_id TEXT,
+  terminal_type TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_file_locks_session ON file_locks_current(session_id);
+CREATE INDEX IF NOT EXISTS idx_file_locks_expires ON file_locks_current(expires_at);
+CREATE TABLE IF NOT EXISTS file_lock_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_path TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  terminal_type TEXT,
+  event_type TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  project_path TEXT,
+  line_range TEXT,
+  ttl_ms INTEGER,
+  is_intent_soft_lock INTEGER NOT NULL DEFAULT 0,
+  remote_node_id TEXT,
+  locked_at INTEGER,
+  released_at INTEGER,
+  force_unlock INTEGER NOT NULL DEFAULT 0,
+  details TEXT
+);
 ";
 
 const HISTORY_SCHEMA: &str = "
@@ -3325,6 +3364,57 @@ fn tool_schemas() -> Value {
                     }
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "unlock_file",
+                "description": "Manually unlock a locked file across terminal sessions. By default, the unlock only succeeds when the calling session owns the lock. To force-override a lock held by a different session, set `force: true` and provide a non-empty `reason`. Force-override is audit-logged and visible to the lock owner.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "filePath": {"type": "string"},
+                        "force": {"type": "boolean"},
+                        "reason": {"type": "string"}
+                    },
+                    "required": ["filePath"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_lock_stats",
+                "description": "Get lock health dashboard statistics, active locks, and terminal breakdown.",
+                "parameters": {"type": "object", "properties": {}}
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "resolve_lock_conflict",
+                "description": "Interactive 3-way merge conflict resolver for blocked file edits across multi-terminal sessions.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "filePath": {"type": "string"},
+                        "resolutionStrategy": {"type": "string", "enum": ["force_override", "take_ours", "take_theirs", "merge_adjacent"]},
+                        "reason": {"type": "string"}
+                    },
+                    "required": ["filePath"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "generate_lock_report",
+                "description": "Generate a markdown lock health and audit analytics report.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"targetFile": {"type": "string"}}
+                }
+            }
         }
     ])
 }
@@ -3384,6 +3474,10 @@ fn tool_description(name: &str, args: &Value) -> String {
         }
         "save_shared_memory" => format!("Save shared memory: {}", get("key")),
         "read_shared_memory" => format!("Read shared memory: {}", get("query")),
+        "unlock_file" => format!("Unlock file: {}", get("filePath")),
+        "get_lock_stats" => "Get lock stats".to_string(),
+        "resolve_lock_conflict" => format!("Resolve lock conflict: {}", get("filePath")),
+        "generate_lock_report" => format!("Generate lock report: {}", get("targetFile")),
         "call_mcp_tool" => format!("Call MCP tool: {}/{}", get("server"), get("tool")),
         "list_tools" => "List tools".to_string(),
         "define_subagent" => format!("Define subagent: {}", get("name")),
@@ -4040,11 +4134,17 @@ fn apply_edits_grouped(
     let mut any_error = false;
     for (display, edits) in &groups {
         let resolved = resolve_against_workspace(&req.workspace, display);
+        if let Err(msg) = acquire_write_lock(req, display) {
+            any_error = true;
+            lines.push(msg);
+            continue;
+        }
         let content = match std::fs::read_to_string(&resolved) {
             Ok(c) => c,
             Err(e) => {
                 any_error = true;
                 lines.push(format!("Error editing {display}: {e}"));
+                release_write_lock(req, display);
                 continue;
             }
         };
@@ -4072,6 +4172,7 @@ fn apply_edits_grouped(
                 }
             },
         }
+        release_write_lock(req, display);
     }
     (lines.join("\n"), any_error)
 }
@@ -4295,6 +4396,11 @@ fn execute_apply_patch(
     let mut lines: Vec<String> = Vec::new();
     let mut any_error = false;
     for ((fp, patch_content), resolved) in patches.iter().zip(resolved_paths.iter()) {
+        if let Err(msg) = acquire_write_lock(req, fp) {
+            any_error = true;
+            lines.push(msg);
+            continue;
+        }
         let is_creation = patch_content.contains("--- /dev/null");
         let is_deletion = patch_content.contains("+++ /dev/null");
         let content = if is_creation {
@@ -4305,6 +4411,7 @@ fn execute_apply_patch(
                 Err(e) => {
                     any_error = true;
                     lines.push(format!("Error patching {fp}: {e}"));
+                    release_write_lock(req, fp);
                     continue;
                 }
             }
@@ -4337,6 +4444,7 @@ fn execute_apply_patch(
                 lines.push(format!("Error patching {fp}: {e}"));
             }
         }
+        release_write_lock(req, fp);
     }
     (lines.join("\n"), any_error)
 }
@@ -4625,6 +4733,8 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "inspect_background_log",
             "list_mcp_tools",
             "read_shared_memory",
+            "get_lock_stats",
+            "generate_lock_report",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -4654,6 +4764,10 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "present_plan",
             "save_shared_memory",
             "read_shared_memory",
+            "unlock_file",
+            "get_lock_stats",
+            "resolve_lock_conflict",
+            "generate_lock_report",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -6643,6 +6757,743 @@ fn execute_read_shared_memory(req: &TurnRequest, args: &Value) -> (String, bool)
     (lines.join("\n"), false)
 }
 
+#[derive(Clone)]
+struct LockRow {
+    file_path: String,
+    session_id: String,
+    owner_pid: i64,
+    acquired_at: i64,
+    expires_at: i64,
+    project_path: Option<String>,
+    line_range: Option<String>,
+    is_intent_soft_lock: bool,
+    remote_node_id: Option<String>,
+    terminal_type: Option<String>,
+}
+
+fn lock_terminal_for(req: &TurnRequest) -> String {
+    match req.client_mode.as_str() {
+        "tline" => "t-line".to_string(),
+        "" => "cli".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn ensure_lock_conn() -> Result<Connection, String> {
+    let conn = open_rw()?;
+    conn.execute_batch(LOCK_SCHEMA)
+        .map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+fn slash_norm_path(s: &str) -> String {
+    s.replace('\\', "/")
+}
+
+fn pid_alive(pid: i64) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    if pid == std::process::id() as i64 {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(out) = std::process::Command::new("tasklist")
+            .args(["/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            return text.contains(&format!("\"{pid}\""));
+        }
+        true // probe unavailable: trust TTL only
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// TS isStaleLock minus the heartbeat dimension (slice DB rows carry no
+/// heartbeat fields): TTL expiry or dead owner PID (pid 0 = legacy, TTL only).
+fn lock_is_stale(row: &LockRow, now: i64) -> bool {
+    let ttl = row.expires_at - row.acquired_at;
+    if now - row.acquired_at >= ttl {
+        return true;
+    }
+    if row.owner_pid > 0 && !pid_alive(row.owner_pid) {
+        return true;
+    }
+    false
+}
+
+fn lock_load_all(conn: &Connection) -> Vec<LockRow> {
+    let mut out: Vec<LockRow> = Vec::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT file_path, session_id, owner_pid, acquired_at, expires_at, project_path, line_range, is_intent_soft_lock, remote_node_id, terminal_type FROM file_locks_current",
+    ) else {
+        return out;
+    };
+    let Ok(mut rows) = stmt.query([]) else {
+        return out;
+    };
+    while let Ok(Some(row)) = rows.next() {
+        out.push(LockRow {
+            file_path: row.get::<_, String>(0).unwrap_or_default(),
+            session_id: row.get::<_, String>(1).unwrap_or_default(),
+            owner_pid: row.get::<_, i64>(2).unwrap_or(0),
+            acquired_at: row.get::<_, i64>(3).unwrap_or(0),
+            expires_at: row.get::<_, i64>(4).unwrap_or(0),
+            project_path: row.get::<_, Option<String>>(5).ok().flatten(),
+            line_range: row.get::<_, Option<String>>(6).ok().flatten(),
+            is_intent_soft_lock: row.get::<_, i64>(7).unwrap_or(0) != 0,
+            remote_node_id: row.get::<_, Option<String>>(8).ok().flatten(),
+            terminal_type: row.get::<_, Option<String>>(9).ok().flatten(),
+        });
+    }
+    out
+}
+
+fn lock_project_matches(row: &LockRow, project: &str) -> bool {
+    slash_norm_path(row.project_path.as_deref().unwrap_or("")) == project
+}
+
+fn lock_find(rows: &[LockRow], abs_slash: &str, project: &str) -> Option<LockRow> {
+    rows.iter()
+        .find(|r| {
+            slash_norm_path(&r.file_path) == abs_slash && lock_project_matches(r, project)
+        })
+        .cloned()
+}
+
+fn lock_prune_expired(conn: &Connection, now: i64) -> i64 {
+    let deleted = conn
+        .execute(
+            "DELETE FROM file_locks_current WHERE expires_at <= ?1",
+            rusqlite::params![now],
+        )
+        .unwrap_or(0);
+    if deleted > 0 {
+        state().lock().unwrap().stale_cleaned += deleted as i64;
+    }
+    deleted as i64
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_lock_event(
+    conn: &Connection,
+    file_path: &str,
+    session_id: &str,
+    terminal_type: Option<&str>,
+    event_type: &str,
+    project_path: Option<&str>,
+    ttl_ms: Option<i64>,
+    locked_at: Option<i64>,
+    released_at: Option<i64>,
+    force_unlock: bool,
+    details: Option<&str>,
+) {
+    let _ = conn.execute(
+        "INSERT INTO file_lock_events (file_path, session_id, terminal_type, event_type, created_at, project_path, line_range, ttl_ms, is_intent_soft_lock, remote_node_id, locked_at, released_at, force_unlock, details) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, 0, NULL, ?8, ?9, ?10, ?11)",
+        rusqlite::params![
+            file_path,
+            session_id,
+            terminal_type,
+            event_type,
+            now_ms_i64(),
+            project_path,
+            ttl_ms,
+            locked_at,
+            released_at,
+            if force_unlock { 1 } else { 0 },
+            details,
+        ],
+    );
+}
+
+fn lock_acquire(
+    abs_slash: &str,
+    session_id: &str,
+    terminal: &str,
+    ttl_ms: i64,
+    project: &str,
+) -> Result<LockRow, String> {
+    let conn = ensure_lock_conn()?;
+    let now = now_ms_i64();
+    lock_prune_expired(&conn, now);
+    let rows = lock_load_all(&conn);
+    let base = path_last_segment(abs_slash);
+    if let Some(existing) = lock_find(&rows, abs_slash, project) {
+        if !lock_is_stale(&existing, now) {
+            if existing.session_id == session_id {
+                let renewed = LockRow {
+                    acquired_at: now,
+                    expires_at: now + ttl_ms,
+                    owner_pid: std::process::id() as i64,
+                    terminal_type: Some(terminal.to_string()),
+                    ..existing.clone()
+                };
+                let _ = conn.execute(
+                    "INSERT INTO file_locks_current (file_path, session_id, owner_pid, owner_ppid, acquired_at, expires_at, project_path, line_range, is_intent_soft_lock, remote_node_id, terminal_type) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, NULL, 0, NULL, ?7) ON CONFLICT(file_path) DO UPDATE SET session_id = excluded.session_id, owner_pid = excluded.owner_pid, acquired_at = excluded.acquired_at, expires_at = excluded.expires_at, project_path = excluded.project_path, terminal_type = excluded.terminal_type",
+                    rusqlite::params![abs_slash, session_id, renewed.owner_pid, now, now + ttl_ms, project, terminal],
+                );
+                record_lock_event(
+                    &conn, abs_slash, session_id, Some(terminal), "lock_updated",
+                    Some(project), Some(ttl_ms), Some(now), None, false,
+                    Some(&format!("Lock renewed by same session {session_id} ({terminal}) on {base}")),
+                );
+                return Ok(renewed);
+            }
+            let term_label = existing
+                .terminal_type
+                .as_deref()
+                .filter(|t| !t.is_empty())
+                .unwrap_or("another");
+            record_lock_event(
+                &conn, abs_slash, session_id, Some(terminal), "conflict_blocked",
+                Some(project), Some(ttl_ms), Some(now), None, false,
+                Some(&format!("Lock conflict blocked: file locked by {term_label} session ({})", existing.session_id)),
+            );
+            return Err(format!(
+                "File/range [full] is locked by {} session ({}).",
+                term_label, existing.session_id
+            ));
+        }
+    }
+    let row = LockRow {
+        file_path: abs_slash.to_string(),
+        session_id: session_id.to_string(),
+        owner_pid: std::process::id() as i64,
+        acquired_at: now,
+        expires_at: now + ttl_ms,
+        project_path: Some(project.to_string()),
+        line_range: None,
+        is_intent_soft_lock: false,
+        remote_node_id: None,
+        terminal_type: Some(terminal.to_string()),
+    };
+    conn.execute(
+        "INSERT INTO file_locks_current (file_path, session_id, owner_pid, owner_ppid, acquired_at, expires_at, project_path, line_range, is_intent_soft_lock, remote_node_id, terminal_type) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, NULL, 0, NULL, ?7) ON CONFLICT(file_path) DO UPDATE SET session_id = excluded.session_id, owner_pid = excluded.owner_pid, acquired_at = excluded.acquired_at, expires_at = excluded.expires_at, project_path = excluded.project_path, terminal_type = excluded.terminal_type",
+        rusqlite::params![abs_slash, session_id, row.owner_pid, now, now + ttl_ms, project, terminal],
+    )
+    .map_err(|e| e.to_string())?;
+    record_lock_event(
+        &conn, abs_slash, session_id, Some(terminal), "acquired",
+        Some(project), Some(ttl_ms), Some(now), None, false,
+        Some(&format!("Lock acquired by session {session_id} ({terminal}) on {base}")),
+    );
+    Ok(row)
+}
+
+fn lock_conflict_other(
+    abs_slash: &str,
+    session_opt: Option<&str>,
+    project: &str,
+) -> Option<LockRow> {
+    let conn = ensure_lock_conn().ok()?;
+    let now = now_ms_i64();
+    let rows = lock_load_all(&conn);
+    let row = lock_find(&rows, abs_slash, project)?;
+    if lock_is_stale(&row, now) {
+        return None;
+    }
+    if let Some(sid) = session_opt {
+        if row.session_id == sid {
+            return None;
+        }
+    }
+    Some(row)
+}
+
+fn lock_release(
+    abs_slash: &str,
+    session_opt: Option<&str>,
+    project: &str,
+    force: bool,
+) -> (bool, Option<String>) {
+    let conn = match ensure_lock_conn() {
+        Ok(c) => c,
+        Err(_) => return (false, Some("lock store unavailable".to_string())),
+    };
+    let now = now_ms_i64();
+    lock_prune_expired(&conn, now);
+    let rows = lock_load_all(&conn);
+    let Some(target) = lock_find(&rows, abs_slash, project) else {
+        return (true, None);
+    };
+    let stale = lock_is_stale(&target, now);
+    if !force {
+        if let Some(sid) = session_opt {
+            if !stale && target.session_id != sid {
+                return (
+                    false,
+                    Some(format!(
+                        "Cannot unlock file locked by session {} without forceUnlock flag.",
+                        target.session_id
+                    )),
+                );
+            }
+        }
+    }
+    let _ = conn.execute(
+        "DELETE FROM file_locks_current WHERE file_path = ?1",
+        rusqlite::params![target.file_path],
+    );
+    let base = path_last_segment(abs_slash);
+    let caller = session_opt.unwrap_or(&target.session_id).to_string();
+    let term = target
+        .terminal_type
+        .as_deref()
+        .filter(|t| !t.is_empty())
+        .unwrap_or("cli")
+        .to_string();
+    let force_tag = if force { " [FORCE UNLOCK]" } else { "" };
+    record_lock_event(
+        &conn, abs_slash, &caller, Some(&term), "released",
+        Some(project),
+        Some((target.expires_at - target.acquired_at).max(0)),
+        Some(target.acquired_at), Some(now), force,
+        Some(&format!("Lock released by session {caller} ({term}){force_tag} on {base}")),
+    );
+    (true, None)
+}
+
+/// Write-path guard mirroring fileEditTools write_to_file: poll up to 2.5s
+/// for a conflicting other-session lock, then acquire (30s TTL).
+fn acquire_write_lock(req: &TurnRequest, display: &str) -> Result<(), String> {
+    let abs = slash_norm_path(&resolve_against_workspace(&req.workspace, display));
+    let project = normalized_project_path(&req.workspace);
+    let deadline = now_ms_i64() + 2500;
+    loop {
+        if lock_conflict_other(&abs, Some(&req.session_id), &project).is_none() {
+            break;
+        }
+        if now_ms_i64() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    if let Some(owner) = lock_conflict_other(&abs, Some(&req.session_id), &project) {
+        return Err(format!(
+            "Error: [LOCK_CONFLICT] File \"{}\" is locked by session {} ({}). Cannot modify.",
+            display,
+            owner.session_id,
+            owner
+                .terminal_type
+                .as_deref()
+                .filter(|t| !t.is_empty())
+                .unwrap_or("another terminal")
+        ));
+    }
+    let _ = lock_acquire(
+        &abs,
+        &req.session_id,
+        &lock_terminal_for(req),
+        30_000,
+        &project,
+    );
+    Ok(())
+}
+
+fn release_write_lock(req: &TurnRequest, display: &str) {
+    let abs = slash_norm_path(&resolve_against_workspace(&req.workspace, display));
+    let project = normalized_project_path(&req.workspace);
+    let _ = lock_release(&abs, Some(&req.session_id), &project, false);
+}
+
+struct LockStatsData {
+    total: i64,
+    by_terminal: Vec<(String, i64)>,
+    stale_cleaned: i64,
+    active: Vec<LockRow>,
+}
+
+fn lock_stats_data(project: &str) -> LockStatsData {
+    let now = now_ms_i64();
+    let mut active: Vec<LockRow> = Vec::new();
+    if let Ok(conn) = ensure_lock_conn() {
+        lock_prune_expired(&conn, now);
+        let rows = lock_load_all(&conn);
+        active = rows
+            .into_iter()
+            .filter(|r| lock_project_matches(r, project) && !lock_is_stale(r, now))
+            .collect();
+    }
+    let mut by_terminal: std::collections::BTreeMap<String, i64> =
+        std::collections::BTreeMap::new();
+    for row in &active {
+        let term = row
+            .terminal_type
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or("cli")
+            .to_string();
+        *by_terminal.entry(term).or_insert(0) += 1;
+    }
+    LockStatsData {
+        total: active.len() as i64,
+        by_terminal: by_terminal.into_iter().collect(),
+        stale_cleaned: state().lock().unwrap().stale_cleaned,
+        active,
+    }
+}
+
+fn lock_row_to_entry_value(row: &LockRow) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("filePath".to_string(), Value::String(row.file_path.clone()));
+    m.insert(
+        "sessionId".to_string(),
+        Value::String(row.session_id.clone()),
+    );
+    if let Some(t) = &row.terminal_type {
+        m.insert("terminalType".to_string(), Value::String(t.clone()));
+    }
+    m.insert(
+        "lockedAt".to_string(),
+        Value::Number(row.acquired_at.into()),
+    );
+    m.insert(
+        "ttlMs".to_string(),
+        Value::Number((row.expires_at - row.acquired_at).max(0).into()),
+    );
+    m.insert(
+        "projectPath".to_string(),
+        Value::String(row.project_path.clone().unwrap_or_default()),
+    );
+    m.insert(
+        "isIntentSoftLock".to_string(),
+        Value::Bool(row.is_intent_soft_lock),
+    );
+    if row.owner_pid > 0 {
+        m.insert("pid".to_string(), Value::Number(row.owner_pid.into()));
+    }
+    if let Some(range) = &row.line_range {
+        if !range.is_empty() {
+            if let Ok(v) = serde_json::from_str::<Value>(range) {
+                m.insert("lineRange".to_string(), v);
+            }
+        }
+    }
+    if let Some(remote) = &row.remote_node_id {
+        m.insert("remoteNodeId".to_string(), Value::String(remote.clone()));
+    }
+    Value::Object(m)
+}
+
+fn execute_unlock_file(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let file_path = args
+        .get("filePath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    if force {
+        let reason = args
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if reason.is_empty() {
+            return (
+                "Failed to unlock file: `reason` is required when `force: true`."
+                    .to_string(),
+                false,
+            );
+        }
+    }
+    let abs = slash_norm_path(&resolve_against_workspace(&req.workspace, &file_path));
+    let project = normalized_project_path(&req.workspace);
+    let (ok, msg) = lock_release(&abs, Some(&req.session_id), &project, force);
+    if ok {
+        (format!("Successfully unlocked file \"{file_path}\"."), false)
+    } else {
+        (
+            format!(
+                "Failed to unlock file \"{}\": {}",
+                file_path,
+                msg.unwrap_or_else(|| "Unknown error".to_string())
+            ),
+            false,
+        )
+    }
+}
+
+fn execute_get_lock_stats(req: &TurnRequest) -> (String, bool) {
+    let project = normalized_project_path(&req.workspace);
+    let data = lock_stats_data(&project);
+    let mut by_term = serde_json::Map::new();
+    for (term, count) in &data.by_terminal {
+        by_term.insert(term.clone(), Value::Number((*count).into()));
+    }
+    let stats = serde_json::json!({
+        "totalActiveLocks": data.total,
+        "locksByTerminal": Value::Object(by_term),
+        "staleLocksCleaned": data.stale_cleaned,
+        "activeLocks": data.active.iter().map(lock_row_to_entry_value).collect::<Vec<Value>>(),
+    });
+    (
+        serde_json::to_string_pretty(&stats).unwrap_or_else(|_| "{}".to_string()),
+        false,
+    )
+}
+
+fn execute_resolve_lock_conflict(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let file_path = args
+        .get("filePath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let strategy = match args.get("resolutionStrategy") {
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+        None => "undefined".to_string(),
+    };
+    let abs = slash_norm_path(&resolve_against_workspace(&req.workspace, &file_path));
+    let project = normalized_project_path(&req.workspace);
+    match strategy.as_str() {
+        "force_override" | "take_ours" => {
+            let _ = lock_release(&abs, None, &project, true);
+            (
+                format!(
+                    "Conflict resolved on \"{file_path}\" using strategy \"{strategy}\". File lock released for new edits."
+                ),
+                false,
+            )
+        }
+        "take_theirs" => {
+            let _ = lock_release(&abs, None, &project, true);
+            (
+                format!(
+                    "Conflict resolved on \"{file_path}\" using strategy \"take_theirs\". Lock released — the other session's version is preserved."
+                ),
+                false,
+            )
+        }
+        "merge_adjacent" => {
+            if lock_conflict_other(&abs, None, &project).is_some() {
+                let _ = lock_release(&abs, None, &project, true);
+            }
+            (
+                format!(
+                    "Conflict resolved on \"{file_path}\" using strategy \"merge_adjacent\". Lock cleared — both sessions may now edit non-overlapping ranges."
+                ),
+                false,
+            )
+        }
+        _ => (format!("Unknown resolution strategy: \"{strategy}\"."), false),
+    }
+}
+
+struct LockEventRow {
+    file_path: String,
+    session_id: String,
+    terminal_type: Option<String>,
+    event_type: String,
+    iso: String,
+    line_range: Option<String>,
+    force_unlock: bool,
+}
+
+fn lock_events_recent(limit: i64) -> Vec<LockEventRow> {
+    let mut out: Vec<LockEventRow> = Vec::new();
+    let Ok(conn) = ensure_lock_conn() else {
+        return out;
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT file_path, session_id, terminal_type, event_type, line_range, force_unlock, strftime('%Y-%m-%dT%H:%M:%fZ', created_at / 1000.0, 'unixepoch') FROM file_lock_events ORDER BY id DESC LIMIT ?1",
+    ) else {
+        return out;
+    };
+    let Ok(mut rows) = stmt.query(rusqlite::params![limit]) else {
+        return out;
+    };
+    while let Ok(Some(row)) = rows.next() {
+        out.push(LockEventRow {
+            file_path: row.get::<_, String>(0).unwrap_or_default(),
+            session_id: row.get::<_, String>(1).unwrap_or_default(),
+            terminal_type: row.get::<_, Option<String>>(2).ok().flatten(),
+            event_type: row.get::<_, String>(3).unwrap_or_default(),
+            line_range: row.get::<_, Option<String>>(4).ok().flatten(),
+            force_unlock: row.get::<_, i64>(5).unwrap_or(0) != 0,
+            iso: row.get::<_, Option<String>>(6).ok().flatten().unwrap_or_default(),
+        });
+    }
+    out
+}
+
+fn scan_import_specs(content: &str) -> Vec<String> {
+    let bytes = content.as_bytes();
+    let mut specs: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i + 6 < bytes.len() {
+        let is_import = &bytes[i..i + 6] == b"import";
+        let is_require = i + 7 <= bytes.len() && &bytes[i..i + 7] == b"require";
+        if is_import || is_require {
+            let mut j = i + if is_import { 6 } else { 7 };
+            while j < bytes.len() && (bytes[j] as char).is_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'(' {
+                j += 1;
+                while j < bytes.len() && (bytes[j] as char).is_whitespace() {
+                    j += 1;
+                }
+            }
+            if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                let quote = bytes[j];
+                let start = j + 1;
+                let mut k = start;
+                while k < bytes.len() && bytes[k] != quote {
+                    k += 1;
+                }
+                if k < bytes.len() {
+                    specs.push(
+                        String::from_utf8_lossy(&bytes[start..k]).into_owned(),
+                    );
+                    i = k + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    specs
+}
+
+/// Port of predictSemanticConflict (direct check + relative-import scan).
+/// Slice counts each locked import once (TS may count a candidate twice).
+fn predict_semantic_conflict(
+    req: &TurnRequest,
+    target: &str,
+) -> (bool, f64, Option<String>) {
+    let abs = slash_norm_path(&resolve_against_workspace(&req.workspace, target));
+    let project = normalized_project_path(&req.workspace);
+    if let Some(owner) = lock_conflict_other(&abs, Some(&req.session_id), &project) {
+        return (
+            true,
+            1.0,
+            Some(format!("Direct lock active by session {}", owner.session_id)),
+        );
+    }
+    let mut deps: i64 = 0;
+    if let Ok(content) = std::fs::read_to_string(&abs) {
+        let dir = path_parent_segment(&abs).unwrap_or_default();
+        for imp in scan_import_specs(&content) {
+            if !imp.starts_with('.') {
+                continue;
+            }
+            let base = resolve_path(&format!("{dir}/{imp}"));
+            let candidates = [
+                base.clone(),
+                format!("{base}.ts"),
+                format!("{base}.tsx"),
+                format!("{base}.js"),
+                format!("{base}/index.ts"),
+            ];
+            for cand in &candidates {
+                let cand_slash = slash_norm_path(&resolve_path(cand));
+                if lock_conflict_other(&cand_slash, Some(&req.session_id), &project).is_some()
+                {
+                    deps += 1;
+                    break;
+                }
+            }
+        }
+    }
+    if deps > 0 {
+        (
+            true,
+            0.7,
+            Some(format!(
+                "Target imports {deps} file(s) currently locked by another session."
+            )),
+        )
+    } else {
+        (false, 0.0, None)
+    }
+}
+
+fn format_risk_score(score: f64) -> String {
+    if score == score.trunc() {
+        format!("{}", score as i64)
+    } else {
+        format!("{score}")
+    }
+}
+
+fn execute_generate_lock_report(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let project = normalized_project_path(&req.workspace);
+    let data = lock_stats_data(&project);
+    let target_file = args
+        .get("targetFile")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut md = String::new();
+    md.push_str("# Multi-Terminal Lock Health & Audit Report\n\n");
+    md.push_str(&format!("- **Active Locks**: {}\n", data.total));
+    md.push_str(&format!(
+        "- **Stale Locks Cleaned**: {}\n\n",
+        data.stale_cleaned
+    ));
+    md.push_str("### Locks by Terminal\n");
+    for (term, count) in &data.by_terminal {
+        md.push_str(&format!("- **{term}**: {count}\n"));
+    }
+    if !target_file.is_empty() {
+        let (has_risk, score, reason) = predict_semantic_conflict(req, &target_file);
+        md.push_str(&format!(
+            "\n### Semantic Conflict Risk for \"{target_file}\"\n"
+        ));
+        md.push_str(&format!(
+            "- **Conflict Risk**: {}\n",
+            if has_risk { "HIGH" } else { "LOW" }
+        ));
+        md.push_str(&format!(
+            "- **Risk Score**: {}\n",
+            format_risk_score(score)
+        ));
+        if let Some(r) = &reason {
+            if !r.is_empty() {
+                md.push_str(&format!("- **Reason**: {r}\n"));
+            }
+        }
+    }
+    let recent = lock_events_recent(20);
+    if !recent.is_empty() {
+        md.push_str(&format!(
+            "\n### Recent Lock Event Audit Trail (last {})\n",
+            recent.len()
+        ));
+        md.push_str("| Time | Event | File | Session | Terminal | Line Range | Force |\n");
+        md.push_str("|------|-------|------|---------|----------|------------|-------|\n");
+        for ev in &recent {
+            let file = path_last_segment(&slash_norm_path(&ev.file_path));
+            let range = ev
+                .line_range
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("full");
+            let term = ev
+                .terminal_type
+                .as_deref()
+                .filter(|t| !t.is_empty())
+                .unwrap_or("cli");
+            md.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} |\n",
+                ev.iso,
+                ev.event_type,
+                file,
+                ev.session_id,
+                term,
+                range,
+                if ev.force_unlock { "YES" } else { "no" }
+            ));
+        }
+    }
+    (md, false)
+}
+
 fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     let get_str = |key: &str| {
         args.get(key)
@@ -6749,6 +7600,11 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             let mut lines: Vec<String> = Vec::new();
             let mut any_error = false;
             for ((path, content), resolved) in items.iter().zip(resolved_paths.iter()) {
+                if let Err(msg) = acquire_write_lock(req, path) {
+                    any_error = true;
+                    lines.push(msg);
+                    continue;
+                }
                 if let Some(parent) = Path::new(resolved).parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
@@ -6759,6 +7615,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
                         lines.push(format!("Error writing {path}: {e}"));
                     }
                 }
+                release_write_lock(req, path);
             }
             (lines.join("\n"), any_error)
         }
@@ -6999,6 +7856,10 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "present_plan" => execute_present_plan(req, args),
         "save_shared_memory" => execute_save_shared_memory(req, args),
         "read_shared_memory" => execute_read_shared_memory(req, args),
+        "unlock_file" => execute_unlock_file(req, args),
+        "get_lock_stats" => execute_get_lock_stats(req),
+        "resolve_lock_conflict" => execute_resolve_lock_conflict(req, args),
+        "generate_lock_report" => execute_generate_lock_report(req, args),
         "ask_question" => {
             let question = get_str("question");
             let options: Vec<String> = args
@@ -7567,6 +8428,20 @@ process.stdin.on("data", (chunk) => {
                             sse_text("bg-killed-ok")
                         } else if last_content.contains("MCP-ECHO:") {
                             sse_text("called-ok")
+                        } else if last_content.contains("[LOCK_CONFLICT]") {
+                            sse_text("lock-blocked-ok")
+                        } else if last_content.contains("\"totalActiveLocks\"") {
+                            sse_text("stats-ok")
+                        } else if last_content.contains("Successfully unlocked file") {
+                            sse_text("unlocked-ok")
+                        } else if last_content.contains("Cannot unlock file locked by session") {
+                            sse_text("unlock-denied-ok")
+                        } else if last_content.contains("Conflict resolved on") {
+                            sse_text("resolved-ok")
+                        } else if last_content.contains("Multi-Terminal Lock Health") {
+                            sse_text("report-ok")
+                        } else if last_content.contains("Wrote locked.txt") {
+                            sse_text("wrote-ok")
                         } else if last_content.contains("Plan approved by the user.") {
                             sse_text("plan-ok")
                         } else if last_content.contains("needs more detail") {
@@ -7751,6 +8626,42 @@ process.stdin.on("data", (chunk) => {
                             "call_55",
                             "read_shared_memory",
                             &serde_json::json!({"query": "auth-note"}),
+                        )
+                    } else if last_content.contains("force unlock") {
+                        sse_tool(
+                            "call_61",
+                            "unlock_file",
+                            &serde_json::json!({"filePath": "locked.txt", "force": true, "reason": "admin cleanup"}),
+                        )
+                    } else if last_content.contains("write the locked file") {
+                        sse_tool(
+                            "call_62",
+                            "write_file",
+                            &serde_json::json!({"files": [{"filePath": "locked.txt", "content": "evil-content"}]}),
+                        )
+                    } else if last_content.contains("show lock stats") {
+                        sse_tool(
+                            "call_63",
+                            "get_lock_stats",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("resolve the conflict") {
+                        sse_tool(
+                            "call_64",
+                            "resolve_lock_conflict",
+                            &serde_json::json!({"filePath": "locked.txt", "resolutionStrategy": "merge_adjacent"}),
+                        )
+                    } else if last_content.contains("unlock the file") {
+                        sse_tool(
+                            "call_65",
+                            "unlock_file",
+                            &serde_json::json!({"filePath": "locked.txt"}),
+                        )
+                    } else if last_content.contains("generate lock report") {
+                        sse_tool(
+                            "call_66",
+                            "generate_lock_report",
+                            &serde_json::json!({"targetFile": "locked.txt"}),
                         )
                     } else if last_content.contains("make the dir") {
                         sse_tool(
@@ -9963,6 +10874,172 @@ process.stdin.on("data", (chunk) => {
         assert!(
             assembled_of(&ev5).contains("memory-read-ok"),
             "read memory turn: {ev5:?}"
+        );
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_tools_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(dir.join("locked.txt"), "original-content").unwrap();
+        let abs = format!("{ws}/locked.txt");
+        let project = normalized_project_path(&ws);
+        let seed_other_lock = |abs: &str, project: &str| {
+            let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+            conn.execute_batch(LOCK_SCHEMA).unwrap();
+            let now = now_ms_i64();
+            conn.execute(
+                "INSERT INTO file_locks_current (file_path, session_id, owner_pid, owner_ppid, acquired_at, expires_at, project_path, line_range, is_intent_soft_lock, remote_node_id, terminal_type) VALUES (?1, 'sess_other999', ?2, NULL, ?3, ?4, ?5, NULL, 0, NULL, 'cli') ON CONFLICT(file_path) DO UPDATE SET session_id = excluded.session_id, owner_pid = excluded.owner_pid, acquired_at = excluded.acquired_at, expires_at = excluded.expires_at, project_path = excluded.project_path, terminal_type = excluded.terminal_type",
+                rusqlite::params![
+                    abs,
+                    std::process::id() as i64,
+                    now,
+                    now + 30_000,
+                    project
+                ],
+            )
+            .unwrap();
+        };
+        let lock_row_count = |abs: &str| -> i64 {
+            let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+            conn.query_row(
+                "SELECT COUNT(*) FROM file_locks_current WHERE file_path = ?1",
+                rusqlite::params![abs],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+        seed_other_lock(&abs, &project);
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str, expect_approve: bool| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            if expect_approve {
+                let until_perm =
+                    collect_events(&rx, 30, |e| event_type(e) == "permission_required");
+                let perm = until_perm
+                    .iter()
+                    .find(|e| event_type(e) == "permission_required")
+                    .expect("write_file must prompt in off mode")
+                    .clone();
+                let pid = perm["permissionId"].as_str().unwrap().to_string();
+                let approve = dispatch(
+                    engine,
+                    post(
+                        "/api/approve",
+                        serde_json::json!({"permissionId": pid, "approval": true, "sessionId": sid}),
+                    ),
+                );
+                assert_eq!(approve["status"], 200, "approve: {approve}");
+            }
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        // Turn 1: write under another session's live lock is blocked and the
+        // file on disk is untouched (after the 2.5s poll).
+        assert!(
+            run_turn(&mut engine, "write the locked file please", "lock-001", true)
+                .contains("lock-blocked-ok")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("locked.txt")).unwrap(),
+            "original-content"
+        );
+
+        // Turn 2: stats see the seeded other-session lock.
+        assert!(
+            run_turn(&mut engine, "show lock stats please", "lock-002", false)
+                .contains("stats-ok")
+        );
+
+        // Turn 3: merge_adjacent resolve clears the lock row.
+        assert!(
+            run_turn(&mut engine, "resolve the conflict please", "lock-003", false)
+                .contains("resolved-ok")
+        );
+        assert_eq!(lock_row_count(&abs), 0, "lock row must be released");
+
+        // Turn 4: write now succeeds under own lock.
+        assert!(
+            run_turn(&mut engine, "write the locked file please", "lock-004", true)
+                .contains("wrote-ok")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("locked.txt")).unwrap(),
+            "evil-content"
+        );
+
+        // Re-seed; non-force unlock by a non-owner session is denied.
+        seed_other_lock(&abs, &project);
+        assert!(
+            run_turn(&mut engine, "unlock the file please", "lock-005", false)
+                .contains("unlock-denied-ok")
+        );
+        assert_eq!(lock_row_count(&abs), 1, "denied unlock keeps the row");
+
+        // Force unlock with reason removes it.
+        assert!(
+            run_turn(&mut engine, "force unlock the file please", "lock-006", false)
+                .contains("unlocked-ok")
+        );
+        assert_eq!(lock_row_count(&abs), 0, "force unlock must remove the row");
+
+        // Turn 7: markdown report renders (stats + audit trail sections).
+        assert!(
+            run_turn(&mut engine, "generate lock report please", "lock-007", false)
+                .contains("report-ok")
         );
         unsubscribe_events(sub_id);
 

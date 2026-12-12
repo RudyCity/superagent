@@ -241,6 +241,21 @@ contracts below, captured from source and live responses:
   `promptRegistry.ts:83,150`, `server.ts:222,751`, `sharedMemoryTools.ts:17`,
   `memoryRepo.ts:36,92,152,178`, `sharedMemoryVisibility.ts:23`,
   `historySchema.ts:239`, `helpers.ts:507`.
+- **C28 File locks** (slice 17): SQLite `file_locks_current` +
+  `file_lock_events` registry (exact TS DDL). Acquisition on the write
+  path (`write_file`, grouped edits, `apply_patch`): check other-session
+  live lock → poll 2.5s/200ms → `Error: [LOCK_CONFLICT] File "<path>" is
+  locked by session <id> (<terminal>). Cannot modify.`; acquire 30s TTL,
+  release in finally-equivalent. Staleness = TTL expiry or dead owner
+  PID (legacy pid 0 trusts TTL). Tools: `unlock_file` {filePath, force?,
+  reason?} (force requires reason, TS texts), `get_lock_stats` (pretty
+  JSON dashboard), `resolve_lock_conflict` {filePath,
+  resolutionStrategy} (all strategies release; TS return texts),
+  `generate_lock_report` {targetFile?} (markdown + semantic-conflict
+  prediction + last-20 audit trail). Events recorded with TS detail
+  strings. Sources: `sharedMemory.ts:70,103,505,619,966,1129,1256`,
+  `fileEditTools.ts:293`, `lockTools.ts`, `historyLockEvents.ts:15,100`,
+  `semanticConflictPredictor.ts:17`, `historySchema.ts:120,170`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -317,9 +332,30 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 17+. Slice 5/9/10/11/12/13/14/15/16 cover
-  the tool round-trip, permission policy, twenty-eight tools (incl. MCP
-  list/call, present_plan, shared memory save/read) and typed subagents.
+  graph/memory engines) — slice 18+. Slice 5/9/10/11/12/13/14/15/16/17
+  cover the tool round-trip, permission policy, thirty-two tools (incl.
+  MCP list/call, present_plan, shared memory, file locks) and typed
+  subagents.
+- **U81** Lock store is SQLite-only in the slice; the TS dual-store
+  (file-locks.json source of truth + DB mirror) is not replicated, so
+  cross-runtime visibility is DB-mediated only.
+- **U82** No heartbeat renewal or deadlock-recovery daemon; staleness is
+  TTL + owner-PID liveness (no heartbeat dimension), and
+  `staleLocksCleaned` counts slice-process expired-row prunes only.
+- **U83** Slice write locks are whole-file (lineRange always null);
+  range-aware acquisition from edit tools is not ported.
+- **U84** `unlock_file` owner rule is stricter than TS as-implemented:
+  the TS tool passes an undefined session so non-force unlock succeeds
+  for any caller (contradicting its own description); the slice passes
+  the calling session id and enforces the documented owner rule.
+- **U85** `resolve_lock_conflict` ignores `reason`/strategy safety
+  descriptions exactly as the TS implementation does (all strategies
+  release; merge_adjacent releases despite describing retention).
+- **U86** Semantic predictor counts each locked import once (TS
+  per-candidate checks may double-count); risk scores match (1/0.7/0).
+- **U87** External DB writers can hit `database is locked` under the
+  default rollback journal while the slice serves (observed live);
+  slice lock ops use short per-op connections.
 - **U73** `present_plan` handler is always registered in the slice host;
   the TS no-handler error is unreachable. planId/TTL/feedback-truncation
   are TS-exact.
@@ -669,6 +705,14 @@ Slice 16 (measured 2026-12-13):
 | Live plan+memory turn (real provider) | — | model `present_plan` auto-approved via route (plan_required+plan_decided seen, approved text relayed); `save_shared_memory`+`read_shared_memory` round-tripped `live-note-16` exactly | ✓ |
 | Regression: slices 1–15 tests | — | still green (15/15 suite) | ✓ |
 
+Slice 17 (measured 2026-12-13):
+
+| Target | Baseline | Slice 17 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `lock_tools_flow` | — | 1/1 pass (seeded other-session lock blocks write_file with file untouched on disk; stats sees it; merge_adjacent resolve clears row; write then succeeds; non-owner unlock denied, force unlock removes; report renders) | PARITY ✓ (slice scope) |
+| Live lock conflict (real provider) | — | model `write_file` blocked, relayed `[LOCK_CONFLICT] … sess_other999 (cli)` verbatim, file untouched; after row removal same write succeeded (`Wrote locked.txt (8 bytes)`) | ✓ |
+| Regression: slices 1–16 tests | — | still green (16/16 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -708,7 +752,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–16 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–17 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

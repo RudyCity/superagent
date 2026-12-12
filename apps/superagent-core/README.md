@@ -138,3 +138,9 @@ shapes, plan_decided broadcast), empty-plan validation, and a
 save→SQLite row→read round-trip in TS formats; live run had the model
 present a plan approved over the route and relay a saved memory back
 through read_shared_memory.
+
+Slice 17 (file locks) evidence: fixture test seeds another session's
+live lock and proves write_file is blocked with the file untouched,
+stats/resolve/unlock/report flows in TS formats; live run had the real
+model relay the verbatim [LOCK_CONFLICT] error, then write successfully
+after the seeded row was removed.
