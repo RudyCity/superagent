@@ -1,0 +1,325 @@
+// SuperAgent Core application logic, written in Rune (slice 1: read-only
+// history API). The Rust host owns sockets/SQLite; this script owns routing,
+// auth decisions, and response shaping, mirroring the TypeScript contract:
+//   GET /api/ping              -> {status:"ok", version, timestamp}
+//   GET /api/history/sessions  -> {success, sessions, totalCount, hasMore}
+// Characterization and known parity exclusions (U1..U7) are recorded in
+// docs/plans/2026-12-12-core-rune-rust-rewrite.md.
+
+fn resp(code, body) {
+    "{\"status\":" + format!("{}", code) + ",\"body\":" + jstr(body) + "}"
+}
+
+fn expected_token() {
+    let dir = sa_config_dir();
+    let per_port = sa_read_file(dir + format!("/server-info-{}.json", sa_port()));
+    let token = js(jget(per_port, "authToken"));
+    if token == "" {
+        let shared = sa_read_file(dir + "/server-info.json");
+        token = js(jget(shared, "authToken"));
+    }
+    token
+}
+
+fn authorized(req) {
+    let token = expected_token();
+    if token == "" {
+        // No token readable (dev/test contexts): allow. See U3 in the handoff.
+        return true;
+    }
+    let headers = jget(req, "headers");
+    if js(jget(headers, "authorization")) == "Bearer " + token {
+        return true;
+    }
+    js(jget(headers, "x-auth-token")) == token
+}
+
+fn parse_leading_int(text) {
+    // JS parseInt prefix semantics: optional sign, then leading digits.
+    let t = s_trim(text);
+    let len = s_len(t);
+    if len == 0 {
+        return 0;
+    }
+    let i = 0;
+    let neg = false;
+    let first = s_byte(t, 0);
+    if first == 45 {
+        neg = true;
+        i = 1;
+    } else if first == 43 {
+        i = 1;
+    }
+    let start = i;
+    let value = 0;
+    while i < len {
+        let b = s_byte(t, i);
+        if b < 48 || b > 57 {
+            break;
+        }
+        value = value * 10 + (b - 48);
+        i += 1;
+    }
+    if i == start {
+        return 0;
+    }
+    if neg { -value } else { value }
+}
+
+fn trim_trailing_slash(text) {
+    let s = text;
+    while s_len(s) > 1 && s_ends_with(s, "/") {
+        s = s_slice(s, 0, s_len(s) - 1);
+    }
+    s
+}
+
+fn is_chain(text) {
+    s_starts_with(text, "chain:")
+}
+
+fn is_ssh(text) {
+    s_starts_with(text, "ssh://")
+}
+
+fn ssh_parts(text) {
+    // Returns #{prefix, path} for ssh://user@host:port/path (prefix lowercased).
+    let rest_start = s_find(text, "://") + 3;
+    let rest = s_slice(text, rest_start, s_len(text) - rest_start);
+    let slash = s_find(rest, "/");
+    if slash < 0 {
+        return #{prefix: s_lower(rest), path: ""};
+    }
+    #{prefix: s_lower(s_slice(rest, 0, slash)), path: s_slice(rest, slash, s_len(rest) - slash)}
+}
+
+fn is_subpath(child, parent) {
+    let c = s_trim(child);
+    let p = s_trim(parent);
+    if is_chain(c) || is_chain(p) {
+        return s_lower(c) == s_lower(p);
+    }
+    let cs = is_ssh(c);
+    let ps = is_ssh(p);
+    if cs && ps {
+        let cp = ssh_parts(c);
+        let pp = ssh_parts(p);
+        if cp.prefix != pp.prefix {
+            return false;
+        }
+        let cpath = cp.path;
+        let ppath = pp.path;
+        cpath = trim_trailing_slash(cpath);
+        if cpath == "" {
+            cpath = "/";
+        }
+        ppath = trim_trailing_slash(ppath);
+        if ppath == "" {
+            ppath = "/";
+        }
+        return cpath == ppath || s_starts_with(cpath, ppath + "/");
+    }
+    if cs != ps {
+        // Mixed ssh/local never matches outside an SSH workspace mode (U5).
+        return false;
+    }
+    let rc = trim_trailing_slash(s_lower(sa_resolve_path(c)));
+    let rp = trim_trailing_slash(s_lower(sa_resolve_path(p)));
+    rc == rp || s_starts_with(rc, rp + "/")
+}
+
+fn workspace_identifier(workspace) {
+    let t = s_trim(workspace);
+    if t == "" {
+        return sa_resolve_path(sa_cwd());
+    }
+    if s_starts_with(t, "ssh:") || s_starts_with(t, "ssh://") || is_chain(t) {
+        return t;
+    }
+    sa_resolve_path(t)
+}
+
+fn pad_left(text, width) {
+    let s = text;
+    while s_len(s) < width {
+        s = "0" + s;
+    }
+    s
+}
+
+fn civil_from_days(z_in) {
+    // Howard Hinnant's civil_from_days. Returns #{y, m, d}.
+    let z = z_in + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y = y + 1;
+    }
+    #{y: y, m: m, d: d}
+}
+
+fn iso_from_ms(ms) {
+    let days = ms / 86400000;
+    if ms < 0 && ms % 86400000 != 0 {
+        days = days - 1;
+    }
+    let rem = ms - days * 86400000;
+    let hh = rem / 3600000;
+    let after_h = rem % 3600000;
+    let mm = after_h / 60000;
+    let ss = (after_h % 60000) / 1000;
+    let msec = rem % 1000;
+    let date = civil_from_days(days);
+    format!(
+        "{}-{}-{}T{}:{}:{}.{}Z",
+        pad_left(format!("{}", date.y), 4),
+        pad_left(format!("{}", date.m), 2),
+        pad_left(format!("{}", date.d), 2),
+        pad_left(format!("{}", hh), 2),
+        pad_left(format!("{}", mm), 2),
+        pad_left(format!("{}", ss), 2),
+        pad_left(format!("{}", msec), 3),
+    )
+}
+
+fn sessions_route(req) {
+    let query = jget(req, "query");
+    let headers = jget(req, "headers");
+
+    let workspace = js(jget(headers, "x-workspace-path"));
+    if workspace == "" {
+        workspace = js(jget(query, "workspace"));
+    }
+    if workspace == "" {
+        workspace = sa_cwd();
+    }
+    let current = workspace_identifier(workspace);
+    let cross = js(jget(headers, "x-client-mode")) != "chrome-extension" && js(jget(query, "crossSession")) == "true";
+    let single = js(jget(query, "mode")) == "single";
+
+    let limit_text = js(jget(query, "limit"));
+    let has_limit = limit_text != "";
+    let limit = if has_limit { parse_leading_int(limit_text) } else { 0 };
+    let offset_text = js(jget(query, "offset"));
+    let offset = if offset_text != "" { parse_leading_int(offset_text) } else { 0 };
+
+    // Same scan as listSessionsFromDb(1000) in the TypeScript Core.
+    let sql = "SELECT s.id, s.file_path as filePath, s.display_name as displayName, s.message_count as messageCount, s.last_modified as lastModified, s.preview, s.working_directory as workingDirectory, s.active_preset as activePreset, s.workspace_id as workspaceId, COALESCE(NULLIF(NULLIF(s.first_chat, ''), 'New Chat'), (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.content != '' ORDER BY m.sequence_order ASC LIMIT 1)) as firstChat, COALESCE(NULLIF(NULLIF(s.last_chat, ''), 'New Chat'), (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.content != '' ORDER BY m.sequence_order DESC LIMIT 1)) as lastChat FROM sessions s ORDER BY s.last_modified DESC LIMIT 1000";
+    let env = db_query(sql, "[]");
+    let rows = "[]";
+    if jget(env, "ok") == "true" {
+        rows = jget(env, "rows");
+    }
+    // DB unavailable => empty result, mirroring the TS catch branch.
+
+    let frows = [];
+    let flms = [];
+    let n = jlen(rows);
+    let i = 0;
+    while i < n {
+        let row = jat(rows, i);
+        let fp = s_replace_all(js(jget(row, "filePath")), "\\", "/");
+        let keep = true;
+        if single && !s_contains(fp, "/single/") {
+            keep = false;
+        }
+        if s_contains(fp, "/superagents/") || s_contains(fp, "/subagents/") {
+            keep = false;
+        }
+        if keep && !cross {
+            let wd = jget(row, "workingDirectory");
+            if jtype(wd) != "string" || js(wd) == "" {
+                keep = false;
+            } else if !is_subpath(js(wd), current) {
+                keep = false;
+            }
+        }
+        if keep {
+            frows.push(row);
+            flms.push(ji(jget(row, "lastModified")));
+        }
+        i += 1;
+    }
+
+    // Stable insertion sort by lastModified DESC (SQL already orders; this
+    // mirrors the TS sort and guards equal-timestamp ordering).
+    let total = frows.len();
+    let a = 1;
+    while a < total {
+        let b = a;
+        while b > 0 && flms[b - 1] < flms[b] {
+            let tmp_row = frows[b - 1];
+            frows[b - 1] = frows[b];
+            frows[b] = tmp_row;
+            let tmp_lm = flms[b - 1];
+            flms[b - 1] = flms[b];
+            flms[b] = tmp_lm;
+            b -= 1;
+        }
+        a += 1;
+    }
+
+    let start = offset;
+    if start > total {
+        start = total;
+    }
+    let end = total;
+    if has_limit {
+        end = offset + limit;
+        if end > total {
+            end = total;
+        }
+        if end < start {
+            end = start;
+        }
+    }
+
+    let items = [];
+    let idx = start;
+    while idx < end {
+        let row = frows[idx];
+        let obj = "{\"id\":" + jstr(js(jget(row, "id")));
+        obj = obj + ",\"filePath\":" + jstr(js(jget(row, "filePath")));
+        obj = obj + ",\"displayName\":" + jstr(js(jget(row, "displayName")));
+        obj = obj + ",\"messageCount\":" + format!("{}", ji(jget(row, "messageCount")));
+        obj = obj + ",\"lastModified\":" + jstr(iso_from_ms(flms[idx]));
+        obj = obj + ",\"preview\":" + jstr(js(jget(row, "preview")));
+        let first_chat = jget(row, "firstChat");
+        if jtype(first_chat) == "string" && js(first_chat) != "" {
+            obj = obj + ",\"firstChat\":" + jstr(js(first_chat));
+        }
+        let last_chat = jget(row, "lastChat");
+        if jtype(last_chat) == "string" && js(last_chat) != "" {
+            obj = obj + ",\"lastChat\":" + jstr(js(last_chat));
+        }
+        obj = obj + "}";
+        items.push(obj);
+        idx += 1;
+    }
+
+    let has_more = has_limit && (offset + limit) < total;
+    let has_more_text = if has_more { "true" } else { "false" };
+    let body = "{\"success\":true,\"sessions\":[" + s_join(items, ",") + "],\"totalCount\":" + format!("{}", total) + ",\"hasMore\":" + has_more_text + "}";
+    resp(200, body)
+}
+
+pub fn handle_request(req) {
+    let method = js(jget(req, "method"));
+    let path = js(jget(req, "path"));
+    if method == "GET" && path == "/api/ping" {
+        return resp(200, "{\"status\":\"ok\",\"version\":" + jstr(sa_version()) + ",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
+    }
+    if method == "GET" && path == "/api/history/sessions" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return sessions_route(req);
+    }
+    resp(404, "{\"error\":\"not found\"}")
+}

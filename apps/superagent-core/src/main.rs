@@ -1,0 +1,344 @@
+//! `superagent-core` (slice 1): HTTP host for the Rune Core script.
+//!
+//! Serves the read-only history API (`GET /api/ping`,
+//! `GET /api/history/sessions`) with semantics mirrored from the TypeScript
+//! Core. Requests are dispatched, one at a time, into the embedded Rune VM
+//! (`core.rn`); this host only owns the socket, request parsing, the
+//! server-info token bootstrap, and response writing.
+
+mod host;
+
+use host::{build_engine, configure, handle_request, CoreConfig, Engine};
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const SCRIPT: &str = include_str!("core.rn");
+const DEFAULT_PORT: u16 = 7888;
+
+struct Cli {
+    port: u16,
+    config_dir: Option<String>,
+    db_path: Option<String>,
+}
+
+fn parse_cli(args: &[String]) -> Cli {
+    let mut port = DEFAULT_PORT;
+    let mut config_dir: Option<String> = None;
+    let mut db_path: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        let next = args.get(i + 1);
+        if arg == "--server" || arg == "--port" {
+            if let Some(value) = next {
+                if let Ok(p) = value.parse::<u16>() {
+                    port = p;
+                }
+            }
+        } else if let Some(value) = arg.strip_prefix("--server=").or_else(|| arg.strip_prefix("--port=")) {
+            if let Ok(p) = value.parse::<u16>() {
+                port = p;
+            }
+        } else if arg == "--config-dir" {
+            config_dir = next.cloned();
+        } else if let Some(value) = arg.strip_prefix("--config-dir=") {
+            config_dir = Some(value.to_string());
+        } else if arg == "--db" {
+            db_path = next.cloned();
+        } else if let Some(value) = arg.strip_prefix("--db=") {
+            db_path = Some(value.to_string());
+        } else if arg == "--help" || arg == "-h" {
+            println!("superagent-core (Rune slice 1: read-only history API)");
+            println!("  --server [port]   Listen port (default {DEFAULT_PORT})");
+            println!("  --config-dir <p>  Config dir (default ~/.superagent-r or $SUPERAGENT_CONFIG_DIR)");
+            println!("  --db <path>       history.db path override");
+            std::process::exit(0);
+        } else if !arg.starts_with('-') {
+            if let Ok(p) = arg.parse::<u16>() {
+                port = p;
+            }
+        }
+        i += 1;
+    }
+    Cli { port, config_dir, db_path }
+}
+
+fn default_config_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("SUPERAGENT_CONFIG_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    host::home_dir().join(".superagent-r")
+}
+
+fn read_token_file(path: &std::path::Path) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v.get("authToken").and_then(|t| t.as_str()).map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+/// Mirror the TS Core bootstrap: reuse the per-port (or matching shared)
+/// token if present, else generate one and write `server-info-<port>.json`.
+fn ensure_token(config_dir: &std::path::Path, port: u16) -> String {
+    let per_port = config_dir.join(format!("server-info-{port}.json"));
+    let token = read_token_file(&per_port);
+    if !token.is_empty() {
+        return token;
+    }
+    let shared_path = config_dir.join("server-info.json");
+    if let Ok(text) = std::fs::read_to_string(&shared_path) {
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            let port_ok = match value.get("port") {
+                None | Some(Value::Null) => true,
+                Some(v) => v.as_u64().map(|p| p == port as u64).unwrap_or(false),
+            };
+            if port_ok {
+                if let Some(t) = value.get("authToken").and_then(|t| t.as_str()).filter(|s| !s.is_empty()) {
+                    return t.to_string();
+                }
+            }
+        }
+    }
+    let generated = generate_token();
+    let _ = std::fs::create_dir_all(config_dir);
+    let _ = std::fs::write(
+        &per_port,
+        serde_json::json!({"port": port, "authToken": generated}).to_string(),
+    );
+    generated
+}
+
+fn generate_token() -> String {
+    // Slice-1 bootstrap entropy: time + pid through xorshift64*. The TS Core
+    // owns production token generation; this only covers a fresh profile.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9e3779b97f4a7c15);
+    let mut state = nanos ^ ((std::process::id() as u64) << 32) ^ 0xa0761d6478bd642f;
+    let mut out = String::with_capacity(64);
+    while out.len() < 64 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.push_str(&format!("{:016x}", state.wrapping_mul(0x2545f4914f6cdd1d)));
+    }
+    out.truncate(64);
+    out
+}
+
+fn url_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(byte) => {
+                        out.push(byte);
+                        i += 3;
+                    }
+                    Err(_) => {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn reason_phrase(status: u32) -> &'static str {
+    match status {
+        200 => "OK",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        500 => "Internal Server Error",
+        _ => "Status",
+    }
+}
+
+fn write_response(stream: &mut TcpStream, status: u32, body: &str) {
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        reason_phrase(status),
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
+    let _ = stream.flush();
+}
+
+fn handle_connection(mut stream: TcpStream, engine: &Mutex<Engine>) {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
+    let mut reader = BufReader::with_capacity(8192, stream.try_clone().unwrap_or_else(|_| {
+        // try_clone failing is unrecoverable; fall back to a dummy by exiting the handler.
+        std::process::exit(1)
+    }));
+
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let target = parts.next().unwrap_or("/").to_string();
+
+    let mut headers: HashMap<String, String> = HashMap::new();
+    let mut header_lines = 0;
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap_or(0);
+        header_lines += 1;
+        if n == 0 || line == "\r\n" || line == "\n" || header_lines > 200 {
+            break;
+        }
+        if let Some((name, value)) = line.trim_end_matches(['\r', '\n']).split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+    }
+
+    if headers
+        .get("transfer-encoding")
+        .map(|v| v.to_ascii_lowercase().contains("chunked"))
+        .unwrap_or(false)
+    {
+        write_response(&mut stream, 411, "{\"error\":\"chunked request bodies are not supported in slice 1\"}");
+        return;
+    }
+
+    let content_length: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut body_bytes = vec![0u8; content_length];
+    if content_length > 0 {
+        let _ = reader.read_exact(&mut body_bytes);
+    }
+    let body = String::from_utf8_lossy(&body_bytes).into_owned();
+
+    let (path, query_text) = match target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (target.clone(), String::new()),
+    };
+    let mut query = Map::new();
+    for pair in query_text.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = match pair.split_once('=') {
+            Some((k, v)) => (k, v),
+            None => (pair, ""),
+        };
+        query
+            .entry(url_decode(k))
+            .or_insert_with(|| Value::String(url_decode(v)));
+    }
+    let headers_json: Map<String, Value> = headers
+        .into_iter()
+        .map(|(k, v)| (k, Value::String(v)))
+        .collect();
+    let req = serde_json::json!({
+        "method": method,
+        "path": path,
+        "query": Value::Object(query),
+        "headers": Value::Object(headers_json),
+        "body": body,
+    });
+
+    let (status, response_body) = {
+        let mut engine = engine.lock().unwrap();
+        match handle_request(&mut engine, &req.to_string()) {
+            Ok(out) => match serde_json::from_str::<Value>(&out) {
+                Ok(envelope) => {
+                    let status = envelope.get("status").and_then(|s| s.as_u64()).unwrap_or(500) as u32;
+                    let body = envelope
+                        .get("body")
+                        .and_then(|b| b.as_str())
+                        .unwrap_or("{\"error\":\"invalid script envelope\"}")
+                        .to_string();
+                    (status, body)
+                }
+                Err(_) => (500, "{\"error\":\"invalid script envelope\"}".to_string()),
+            },
+            Err(error) => (500, serde_json::json!({"error": error}).to_string()),
+        }
+    };
+    write_response(&mut stream, status, &response_body);
+}
+
+fn run() -> i32 {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let cli = parse_cli(&argv);
+    let config_dir = cli
+        .config_dir
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(default_config_dir);
+    let db_path = cli
+        .db_path
+        .clone()
+        .unwrap_or_else(|| config_dir.join("history.db").to_string_lossy().replace('\\', "/"));
+
+    let _token = ensure_token(&config_dir, cli.port);
+    configure(
+        CoreConfig {
+            config_dir: config_dir.to_string_lossy().replace('\\', "/"),
+            db_path,
+            port: cli.port as i64,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        },
+        argv,
+    );
+
+    let engine = match build_engine(SCRIPT) {
+        Ok(engine) => Mutex::new(engine),
+        Err(error) => {
+            eprintln!("superagent-core: failed to build Rune script: {error}");
+            return 1;
+        }
+    };
+
+    let listener = match TcpListener::bind(("127.0.0.1", cli.port)) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("superagent-core: could not bind 127.0.0.1:{}: {error}", cli.port);
+            return 1;
+        }
+    };
+    println!("SuperAgent Core (Rune slice 1) listening on http://127.0.0.1:{}", cli.port);
+    let _ = io::stdout().flush();
+
+    // The Rune Vm is !Send and requests are dispatched serially into it, so
+    // connections are handled inline on the accept thread (slice 1 scope;
+    // streaming slices will move transport concurrency into the host).
+    for stream in listener.incoming() {
+        match stream {
+            Ok(stream) => handle_connection(stream, &engine),
+            Err(_) => continue,
+        }
+    }
+    0
+}
+
+fn main() {
+    std::process::exit(run());
+}

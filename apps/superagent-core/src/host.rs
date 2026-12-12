@@ -1,0 +1,714 @@
+//! Host natives exposed to the Core Rune script (`core.rn`).
+//!
+//! The script owns all routing/application logic; Rust provides only what
+//! Rune cannot do itself: SQLite access (`db_query`), filesystem reads, path
+//! resolution, the clock, and small string/JSON helpers. This mirrors the
+//! host split proven by the Rune attach client (`apps/superagent-attach`).
+
+use rune::{Context, Module, Source, Sources, Vm};
+use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OpenFlags};
+use serde_json::{Map, Value};
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Clone)]
+pub struct CoreConfig {
+    pub config_dir: String,
+    pub db_path: String,
+    pub port: i64,
+    pub version: String,
+}
+
+struct HostState {
+    config: Option<CoreConfig>,
+    args: Vec<String>,
+}
+
+static STATE: OnceLock<Mutex<HostState>> = OnceLock::new();
+
+fn state() -> &'static Mutex<HostState> {
+    STATE.get_or_init(|| {
+        Mutex::new(HostState {
+            config: None,
+            args: Vec::new(),
+        })
+    })
+}
+
+pub fn configure(config: CoreConfig, argv: Vec<String>) {
+    let mut guard = state().lock().unwrap();
+    guard.config = Some(config);
+    guard.args = argv;
+}
+
+fn current_config() -> CoreConfig {
+    state()
+        .lock()
+        .unwrap()
+        .config
+        .clone()
+        .unwrap_or(CoreConfig {
+            config_dir: String::new(),
+            db_path: String::new(),
+            port: 0,
+            version: String::new(),
+        })
+}
+
+pub fn home_dir() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home);
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        if !profile.is_empty() {
+            return PathBuf::from(profile);
+        }
+    }
+    PathBuf::new()
+}
+
+/// Lexically resolve a possibly-relative path against the process CWD and
+/// normalize `.`/`..` segments. Returned with `/` separators.
+pub fn resolve_path(input: &str) -> String {
+    let trimmed = input.trim();
+    let candidate = if trimmed.is_empty() {
+        std::env::current_dir().unwrap_or_default()
+    } else {
+        let p = Path::new(trimmed);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(p)
+        }
+    };
+    let mut out = PathBuf::new();
+    for component in candidate.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out.to_string_lossy().replace('\\', "/")
+}
+
+// ---------------------------------------------------------------------------
+// Natives callable from Rune.
+// ---------------------------------------------------------------------------
+
+#[rune::function(keep)]
+fn sa_print(text: &str) {
+    let mut stdout = io::stdout().lock();
+    let _ = stdout.write_all(text.as_bytes());
+    let _ = stdout.flush();
+}
+
+#[rune::function(keep)]
+fn sa_eprint(text: &str) {
+    let mut stderr = io::stderr().lock();
+    let _ = stderr.write_all(text.as_bytes());
+    let _ = stderr.flush();
+}
+
+#[rune::function(keep)]
+fn sa_args() -> Vec<String> {
+    state().lock().unwrap().args.clone()
+}
+
+#[rune::function(keep)]
+fn sa_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[rune::function(keep)]
+fn sa_version() -> String {
+    current_config().version
+}
+
+#[rune::function(keep)]
+fn sa_port() -> i64 {
+    current_config().port
+}
+
+#[rune::function(keep)]
+fn sa_config_dir() -> String {
+    current_config().config_dir
+}
+
+#[rune::function(keep)]
+fn sa_db_path() -> String {
+    current_config().db_path
+}
+
+#[rune::function(keep)]
+fn sa_home_dir() -> String {
+    home_dir().to_string_lossy().replace('\\', "/")
+}
+
+#[rune::function(keep)]
+fn sa_cwd() -> String {
+    std::env::current_dir()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default()
+}
+
+#[rune::function(keep)]
+fn sa_read_file(path: &str) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+#[rune::function(keep)]
+fn sa_resolve_path(path: &str) -> String {
+    resolve_path(path)
+}
+
+/// Run a read query against the history database.
+/// `params_json` is a JSON array text. Returns an envelope:
+/// `{"ok":bool,"rows":[...]|null,"error":"..."}` where each row is an
+/// object keyed by column name.
+#[rune::function(keep)]
+fn db_query(sql: &str, params_json: &str) -> String {
+    let envelope = run_db_query(sql, params_json);
+    envelope.to_string()
+}
+
+fn run_db_query(sql: &str, params_json: &str) -> Value {
+    let config = current_config();
+    let fail = |message: String| serde_json::json!({"ok": false, "rows": Value::Null, "error": message});
+    let conn = match Connection::open_with_flags(&config.db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(conn) => conn,
+        Err(e) => return fail(e.to_string()),
+    };
+    let params_value: Value = serde_json::from_str(params_json).unwrap_or(Value::Array(Vec::new()));
+    let params: Vec<SqlValue> = match &params_value {
+        Value::Array(items) => items.iter().map(json_to_sql).collect(),
+        _ => Vec::new(),
+    };
+    let mut stmt = match conn.prepare(sql) {
+        Ok(stmt) => stmt,
+        Err(e) => return fail(e.to_string()),
+    };
+    let column_names: Vec<String> = stmt.column_names().into_iter().map(|s| s.to_string()).collect();
+    let rows = match stmt.query(params_from_iter(params.iter())) {
+        Ok(mut rows) => {
+            let mut out = Vec::new();
+            while let Ok(Some(row)) = rows.next() {
+                let mut obj = Map::new();
+                for (idx, name) in column_names.iter().enumerate() {
+                    let value: SqlValue = row.get(idx).unwrap_or(SqlValue::Null);
+                    obj.insert(name.clone(), sql_to_json(value));
+                }
+                out.push(Value::Object(obj));
+            }
+            out
+        }
+        Err(e) => return fail(e.to_string()),
+    };
+    serde_json::json!({"ok": true, "rows": rows, "error": ""})
+}
+
+fn json_to_sql(value: &Value) -> SqlValue {
+    match value {
+        Value::Null => SqlValue::Null,
+        Value::Bool(b) => SqlValue::Integer(if *b { 1 } else { 0 }),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                SqlValue::Integer(i)
+            } else if let Some(f) = n.as_f64() {
+                SqlValue::Real(f)
+            } else {
+                SqlValue::Null
+            }
+        }
+        Value::String(s) => SqlValue::Text(s.clone()),
+        _ => SqlValue::Text(value.to_string()),
+    }
+}
+
+fn sql_to_json(value: SqlValue) -> Value {
+    match value {
+        SqlValue::Null => Value::Null,
+        SqlValue::Integer(i) => Value::Number(i.into()),
+        SqlValue::Real(f) => serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null),
+        SqlValue::Text(s) => Value::String(s),
+        SqlValue::Blob(bytes) => Value::String(String::from_utf8_lossy(&bytes).into_owned()),
+    }
+}
+
+// --- JSON helpers (operate on JSON text) ------------------------------------
+
+fn parse_json(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or(Value::Null)
+}
+
+#[rune::function(keep)]
+fn jget(json: &str, key: &str) -> String {
+    match parse_json(json).get(key) {
+        Some(v) => v.to_string(),
+        None => "null".to_string(),
+    }
+}
+
+#[rune::function(keep)]
+fn js(json: &str) -> String {
+    match parse_json(json) {
+        Value::String(s) => s,
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+#[rune::function(keep)]
+fn ji(json: &str) -> i64 {
+    match parse_json(json) {
+        Value::Number(n) => n.as_f64().map(|f| f as i64).unwrap_or(0),
+        Value::String(s) => s.parse::<i64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+#[rune::function(keep)]
+fn jlen(json: &str) -> i64 {
+    match parse_json(json) {
+        Value::Array(rows) => rows.len() as i64,
+        _ => 0,
+    }
+}
+
+#[rune::function(keep)]
+fn jat(json: &str, index: i64) -> String {
+    let value = parse_json(json);
+    if index < 0 {
+        return "null".to_string();
+    }
+    match value.get(index as usize) {
+        Some(v) => v.to_string(),
+        None => "null".to_string(),
+    }
+}
+
+#[rune::function(keep)]
+fn jtype(json: &str) -> String {
+    match parse_json(json) {
+        Value::Object(_) => "object",
+        Value::Array(_) => "array",
+        Value::String(_) => "string",
+        Value::Number(_) => "number",
+        Value::Bool(_) => "bool",
+        Value::Null => "null",
+    }
+        .to_string()
+}
+
+/// JSON-quoted string literal for building response bodies safely.
+#[rune::function(keep)]
+fn jstr(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+// --- String helpers ----------------------------------------------------------
+
+#[rune::function(keep)]
+fn s_len(text: &str) -> i64 {
+    text.chars().count() as i64
+}
+
+#[rune::function(keep)]
+fn s_slice(text: &str, start: i64, len: i64) -> String {
+    if start < 0 || len <= 0 {
+        return String::new();
+    }
+    text.chars().skip(start as usize).take(len as usize).collect()
+}
+
+#[rune::function(keep)]
+fn s_byte(text: &str, index: i64) -> i64 {
+    if index < 0 {
+        return -1;
+    }
+    text.as_bytes().get(index as usize).copied().map(|b| b as i64).unwrap_or(-1)
+}
+
+#[rune::function(keep)]
+fn s_find(text: &str, needle: &str) -> i64 {
+    // Byte index of the first match (callers search ASCII prefixes), -1 if absent.
+    text.find(needle).map(|i| i as i64).unwrap_or(-1)
+}
+
+#[rune::function(keep)]
+fn s_push(text: &str, ch: &str) -> String {
+    format!("{text}{ch}")
+}
+
+#[rune::function(keep)]
+fn s_pop(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next_back();
+    chars.collect()
+}
+
+#[rune::function(keep)]
+fn s_contains(text: &str, needle: &str) -> bool {
+    text.contains(needle)
+}
+
+#[rune::function(keep)]
+fn s_starts_with(text: &str, prefix: &str) -> bool {
+    text.starts_with(prefix)
+}
+
+#[rune::function(keep)]
+fn s_ends_with(text: &str, suffix: &str) -> bool {
+    text.ends_with(suffix)
+}
+
+#[rune::function(keep)]
+fn s_replace_all(text: &str, from: &str, to: &str) -> String {
+    if from.is_empty() {
+        return text.to_string();
+    }
+    text.replace(from, to)
+}
+
+#[rune::function(keep)]
+fn s_trim(text: &str) -> String {
+    text.trim().to_string()
+}
+
+#[rune::function(keep)]
+fn s_lower(text: &str) -> String {
+    text.to_lowercase()
+}
+
+#[rune::function(keep)]
+fn s_split(text: &str, sep: &str) -> Vec<String> {
+    if sep.is_empty() {
+        return vec![text.to_string()];
+    }
+    text.split(sep).map(|s| s.to_string()).collect()
+}
+
+#[rune::function(keep)]
+fn s_join(parts: Vec<String>, sep: &str) -> String {
+    parts.join(sep)
+}
+
+#[rune::function(keep)]
+fn s_parse_i64(text: &str) -> i64 {
+    text.trim().parse::<i64>().unwrap_or(0)
+}
+
+#[rune::function(keep)]
+fn s_is_digits(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
+}
+
+#[rune::function(keep)]
+fn s_words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(|s| s.to_string()).collect()
+}
+
+/// Build the Rune `Module` holding every host native.
+pub fn module() -> Result<Module, rune::ContextError> {
+    let mut m = Module::new();
+    m.function_meta(sa_print__meta)?;
+    m.function_meta(sa_eprint__meta)?;
+    m.function_meta(sa_args__meta)?;
+    m.function_meta(sa_now_ms__meta)?;
+    m.function_meta(sa_version__meta)?;
+    m.function_meta(sa_port__meta)?;
+    m.function_meta(sa_config_dir__meta)?;
+    m.function_meta(sa_db_path__meta)?;
+    m.function_meta(sa_home_dir__meta)?;
+    m.function_meta(sa_cwd__meta)?;
+    m.function_meta(sa_read_file__meta)?;
+    m.function_meta(sa_resolve_path__meta)?;
+    m.function_meta(db_query__meta)?;
+    m.function_meta(jget__meta)?;
+    m.function_meta(js__meta)?;
+    m.function_meta(ji__meta)?;
+    m.function_meta(jlen__meta)?;
+    m.function_meta(jat__meta)?;
+    m.function_meta(jtype__meta)?;
+    m.function_meta(jstr__meta)?;
+    m.function_meta(s_len__meta)?;
+    m.function_meta(s_slice__meta)?;
+    m.function_meta(s_byte__meta)?;
+    m.function_meta(s_find__meta)?;
+    m.function_meta(s_push__meta)?;
+    m.function_meta(s_pop__meta)?;
+    m.function_meta(s_contains__meta)?;
+    m.function_meta(s_starts_with__meta)?;
+    m.function_meta(s_ends_with__meta)?;
+    m.function_meta(s_replace_all__meta)?;
+    m.function_meta(s_trim__meta)?;
+    m.function_meta(s_lower__meta)?;
+    m.function_meta(s_split__meta)?;
+    m.function_meta(s_join__meta)?;
+    m.function_meta(s_parse_i64__meta)?;
+    m.function_meta(s_is_digits__meta)?;
+    m.function_meta(s_words__meta)?;
+    Ok(m)
+}
+
+/// A compiled Rune script ready to dispatch requests.
+pub struct Engine {
+    vm: Vm,
+}
+
+pub fn build_engine(source_text: &str) -> Result<Engine, String> {
+    let mut context = Context::with_default_modules().map_err(|e| e.to_string())?;
+    context
+        .install(module().map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let runtime = Arc::new(context.runtime().map_err(|e| e.to_string())?);
+
+    let mut sources = Sources::new();
+    sources
+        .insert(Source::memory(source_text).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+
+    let mut diagnostics = rune::Diagnostics::new();
+    let result = rune::prepare(&mut sources)
+        .with_context(&context)
+        .with_diagnostics(&mut diagnostics)
+        .build();
+    let unit = match result {
+        Ok(unit) => unit,
+        Err(error) => {
+            if !diagnostics.is_empty() {
+                use rune::termcolor::{ColorChoice, StandardStream};
+                let mut writer = StandardStream::stderr(ColorChoice::Never);
+                let _ = diagnostics.emit(&mut writer, &sources);
+            }
+            return Err(error.to_string());
+        }
+    };
+    Ok(Engine { vm: Vm::new(runtime, Arc::new(unit)) })
+}
+
+/// Dispatch one HTTP request (as JSON text) through the Rune `handle_request`.
+pub fn handle_request(engine: &mut Engine, req_json: &str) -> Result<String, String> {
+    let output = engine
+        .vm
+        .call(["handle_request"], (req_json,))
+        .map_err(|e| e.to_string())?;
+    rune::from_value::<String>(output).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    // Host state and the VM are process-global; serialize script tests.
+    static RUN_LOCK: StdMutex<()> = StdMutex::new(());
+
+    fn fixture() -> (PathBuf, String) {
+        let unique = format!(
+            "sa-core-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_dir = dir.to_string_lossy().replace('\\', "/");
+        let db_path = dir.join("history.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+               id TEXT PRIMARY KEY, file_path TEXT NOT NULL, display_name TEXT NOT NULL,
+               message_count INTEGER NOT NULL DEFAULT 0, last_modified INTEGER NOT NULL,
+               preview TEXT NOT NULL DEFAULT '', working_directory TEXT,
+               active_preset TEXT, workspace_id TEXT, first_chat TEXT, last_chat TEXT
+             );
+             CREATE TABLE messages (
+               id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+               role TEXT NOT NULL, content TEXT NOT NULL, sequence_order INTEGER NOT NULL
+             );",
+        )
+        .unwrap();
+        let insert = "INSERT INTO sessions (id,file_path,display_name,message_count,last_modified,preview,working_directory,first_chat,last_chat) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)";
+        conn.execute(
+            insert,
+            rusqlite::params![
+                "sess_a",
+                "C:/u/.superagent-r/history/single/sess_a/sess_a.json",
+                "Alpha",
+                2_i64,
+                3000_i64,
+                "pa",
+                "D:\\work\\proj",
+                "",
+                ""
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            insert,
+            rusqlite::params![
+                "sess_b",
+                "C:/u/.superagent-r/history/single/sess_b/sess_b.json",
+                "Other ws",
+                5_i64,
+                4000_i64,
+                "pb",
+                "D:\\other",
+                "Chat b",
+                ""
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            insert,
+            rusqlite::params![
+                "sess_c",
+                "C:/u/.superagent-r/history/subagents/sess_c.json",
+                "Subagent row",
+                1_i64,
+                5000_i64,
+                "pc",
+                "D:\\work",
+                "",
+                ""
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            insert,
+            rusqlite::params![
+                "sess_d",
+                "C:/u/.superagent-r/history/single/sess_d/sess_d.json",
+                "Delta",
+                7_i64,
+                2000_i64,
+                "pd",
+                "D:\\work",
+                "Chat d",
+                "Last d"
+            ],
+        )
+        .unwrap();
+        for (seq, role, content) in [(0, "user", "first-a"), (1, "assistant", "ans"), (2, "user", "last-a")] {
+            conn.execute(
+                "INSERT INTO messages (session_id, role, content, sequence_order) VALUES ('sess_a', ?1, ?2, ?3)",
+                rusqlite::params![role, content, seq],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        std::fs::write(
+            dir.join("server-info-17931.json"),
+            serde_json::json!({"port": 17931, "authToken": "test-token"}).to_string(),
+        )
+        .unwrap();
+        configure(
+            CoreConfig {
+                config_dir: config_dir.clone(),
+                db_path: db_path.to_string_lossy().replace('\\', "/"),
+                port: 17931,
+                version: "1.29.53".to_string(),
+            },
+            vec![],
+        );
+        (dir, config_dir)
+    }
+
+    fn dispatch(engine: &mut Engine, req: Value) -> Value {
+        let out = handle_request(engine, &req.to_string()).expect("handle_request");
+        serde_json::from_str(&out).expect("envelope json")
+    }
+
+    fn sessions_req(extra_query: Value, auth: bool) -> Value {
+        let mut query = serde_json::json!({"limit": "10"});
+        if let Value::Object(map) = &extra_query {
+            for (k, v) in map {
+                query[k] = v.clone();
+            }
+        }
+        let mut headers = serde_json::json!({
+            "x-workspace-path": "D:\\work",
+            "x-client-mode": "tline",
+        });
+        if auth {
+            headers["authorization"] = Value::String("Bearer test-token".to_string());
+        }
+        serde_json::json!({
+            "method": "GET",
+            "path": "/api/history/sessions",
+            "query": query,
+            "headers": headers,
+            "body": "",
+        })
+    }
+
+    #[test]
+    fn ping_and_sessions_match_typescript_contract() {
+        let _guard = RUN_LOCK.lock().unwrap();
+        let (dir, _config_dir) = fixture();
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+
+        // C1: ping shape.
+        let ping = dispatch(
+            &mut engine,
+            serde_json::json!({"method":"GET","path":"/api/ping","query":{},"headers":{},"body":""}),
+        );
+        assert_eq!(ping["status"], 200);
+        let ping_body: Value = serde_json::from_str(ping["body"].as_str().unwrap()).unwrap();
+        assert_eq!(ping_body["status"], "ok");
+        assert_eq!(ping_body["version"], "1.29.53");
+        assert!(ping_body["timestamp"].as_i64().unwrap() > 0);
+
+        // Auth gate.
+        let denied = dispatch(&mut engine, sessions_req(serde_json::json!({}), false));
+        assert_eq!(denied["status"], 401);
+
+        // C2: workspace-filtered, newest first, subagent path excluded.
+        let resp = dispatch(&mut engine, sessions_req(serde_json::json!({}), true));
+        assert_eq!(resp["status"], 200, "resp: {resp}");
+        let body: Value = serde_json::from_str(resp["body"].as_str().unwrap()).unwrap();
+        assert_eq!(body["success"], true);
+        assert_eq!(body["totalCount"], 2, "body: {body}");
+        assert_eq!(body["hasMore"], false);
+        let sessions = body["sessions"].as_array().unwrap();
+        assert_eq!(sessions[0]["id"], "sess_a");
+        assert_eq!(sessions[0]["displayName"], "Alpha");
+        assert_eq!(sessions[0]["messageCount"], 2);
+        assert_eq!(sessions[0]["lastModified"], "1970-01-01T00:00:03.000Z");
+        assert_eq!(sessions[0]["firstChat"], "first-a");
+        assert_eq!(sessions[0]["lastChat"], "last-a");
+        assert_eq!(sessions[1]["id"], "sess_d");
+        assert_eq!(sessions[1]["firstChat"], "Chat d");
+
+        // crossSession=true includes the other-workspace row (not subagents).
+        let cross = dispatch(
+            &mut engine,
+            sessions_req(serde_json::json!({"crossSession": "true"}), true),
+        );
+        let cross_body: Value = serde_json::from_str(cross["body"].as_str().unwrap()).unwrap();
+        assert_eq!(cross_body["totalCount"], 3, "body: {cross_body}");
+
+        // Unknown route.
+        let missing = dispatch(
+            &mut engine,
+            serde_json::json!({"method":"GET","path":"/nope","query":{},"headers":{},"body":""}),
+        );
+        assert_eq!(missing["status"], 404);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
