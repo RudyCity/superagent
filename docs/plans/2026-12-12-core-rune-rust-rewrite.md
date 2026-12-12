@@ -256,6 +256,20 @@ contracts below, captured from source and live responses:
   strings. Sources: `sharedMemory.ts:70,103,505,619,966,1129,1256`,
   `fileEditTools.ts:293`, `lockTools.ts`, `historyLockEvents.ts:15,100`,
   `semanticConflictPredictor.ts:17`, `historySchema.ts:120,170`.
+- **C29 Team Coordination Layer** (slice 18): separate `teams.db` SQLite
+  (exact TS schema + column migrations); store ops ported faithfully
+  (create/get/list with workspace+session scoping, goal amend with
+  revision CAS, pause/resume/close, task add with cycle rejection,
+  claim with member/cap/dependency/scope-conflict gates + lazy lease
+  sweep, update with evidence/review/asignee rules, release/remove,
+  join/leave, append-only events with 2000-row retention, message log
+  ≤500 chars, per-member inbox cursors, stale-board sweep, stall
+  detection). Eleven `team_*` tools with TS texts/formats, gated by
+  `settings.teamCoordination` at schema assembly; worker subset for
+  subagents; lead sticky binding per chat session; worker snapshot
+  injection at invoke; team-scope shared memory bound to the session's
+  team. Sources: `teamTools.ts`, `team/teamStore.ts`, `teamStoreOps.ts`,
+  `teamContext.ts`, `teamTypes.ts`, `teamScopeLock.ts`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -332,10 +346,33 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 18+. Slice 5/9/10/11/12/13/14/15/16/17
-  cover the tool round-trip, permission policy, thirty-two tools (incl.
-  MCP list/call, present_plan, shared memory, file locks) and typed
-  subagents.
+  graph/memory engines) — slice 19+. Slice 5/9/10/11/12/13/14/15/16/17/18
+  cover the tool round-trip, permission policy, forty-three tools (incl.
+  MCP list/call, present_plan, shared memory, file locks, teams) and
+  typed subagents.
+- **U88** `teamCoordination` gating applies to provider schemas; the
+  `list_tools`/`describe_tool` catalog remains ungated.
+- **U89** Actor identity: lead agentId is the chat session id and worker
+  agentId is the slice instance id (`sub_<hex>`); TS uses ALS agent ids.
+- **U90** Team workspace values are stored `/`-normalized in the slice
+  (TS stores OS-native); matching slash-normalizes both sides and is
+  case-insensitive on win32.
+- **U91** No spawn-time assignment join (teamAssignment), no finish
+  settlement (teamSettlement), and no inbox-pump push delivery;
+  workers join lazily via ensureMember. Worker invoke prompts receive
+  the team snapshot when the parent session is bound.
+- **U92** Lead system prompt receives no team snapshot injection (TS
+  ContextBuilder path); only worker invoke prompts carry it.
+- **U93** teams.db is opened per operation (WAL, short-lived) instead
+  of the TS singleton; the legacy teams status-CHECK rebuild migration
+  is not ported (fresh schema + column migrations only).
+- **U94** Team task fileScope execution enforcement (teamFileScope in
+  the tool executor) is not ported; invoke-time fileScope (slice 13)
+  remains the enforcement surface. Claim-time scope-conflict guard IS
+  ported.
+- **U95** Team-scope shared memory (U76) resolved via session binding:
+  lead `session_teams` map / worker `SubContext.team_id` replace ALS
+  sticky teamId.
 - **U81** Lock store is SQLite-only in the slice; the TS dual-store
   (file-locks.json source of truth + DB mirror) is not replicated, so
   cross-runtime visibility is DB-mediated only.
@@ -365,9 +402,9 @@ contracts below, captured from source and live responses:
 - **U75** Subagent `present_plan` is refused by role-filter exclusion
   before the tier guard runs (TS exposes the tool, then refuses); the
   executor guard is retained for custom toolsets.
-- **U76** Team scope unsupported: slice turns carry no team binding, so
-  team writes return the TS missing-team text and team entries are
-  invisible to reads until team tools land.
+- **U76 RESOLVED (slice 18)** Team scope supported via session binding:
+  team writes/reads use the bound team id (lead session map / worker
+  context). Previously: no team binding in slice turns.
 - **U77** Legacy import covers shared-memory.json only; the pinned-kind
   `pinned_knowledge` copy is not ported (no pinned surface in slice yet).
 - **U78** Shared-memory prompt injection (ContextBuilder) not ported;
@@ -713,6 +750,14 @@ Slice 17 (measured 2026-12-13):
 | Live lock conflict (real provider) | — | model `write_file` blocked, relayed `[LOCK_CONFLICT] … sess_other999 (cli)` verbatim, file untouched; after row removal same write succeeded (`Wrote locked.txt (8 bytes)`) | ✓ |
 | Regression: slices 1–16 tests | — | still green (16/16 suite) | ✓ |
 
+Slice 18 (measured 2026-12-13):
+
+| Target | Baseline | Slice 18 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `team_coordination_flow` | — | 1/1 pass (create→team-scope memory row→add→worker delegate-claim via nested invoke (auto-join, assignee=sub_<id>)→lead update→message→inbox→pause/resume→status→done→close; DB asserts on teams.db + memory_records.team_id) | PARITY ✓ (slice scope) |
+| Live board lifecycle (real provider, teamCoordination on) | — | model created team, added t1, status/message/inbox round-trip (`live hello`), claim→in_progress→done with evidence, closed (completed) — all relayed exactly | ✓ |
+| Regression: slices 1–17 tests | — | still green (17/17 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -752,7 +797,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–17 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–18 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

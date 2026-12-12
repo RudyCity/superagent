@@ -144,3 +144,9 @@ live lock and proves write_file is blocked with the file untouched,
 stats/resolve/unlock/report flows in TS formats; live run had the real
 model relay the verbatim [LOCK_CONFLICT] error, then write successfully
 after the seeded row was removed.
+
+Slice 18 (teams) evidence: fixture test drives the full board lifecycle
+including a nested worker claim through invoke_subagent (auto-join) and
+team-scope shared memory bound to the created team; live run had the
+real model create/add/status/message/inbox/claim/update/done/close a
+team on a staging profile with teamCoordination enabled.
