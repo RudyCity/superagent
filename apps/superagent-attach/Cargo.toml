@@ -1,0 +1,19 @@
+[package]
+name = "superagent-attach"
+version = "0.1.0"
+edition = "2021"
+description = "Thin attach terminal for a running SuperAgent Core (REST + SSE)"
+
+[[bin]]
+name = "superagent-attach"
+path = "src/main.rs"
+
+[dependencies]
+rune = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
