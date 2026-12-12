@@ -97,3 +97,10 @@ Slice 9 (permission policy) evidence: fixture test proves Full-YOLO
 execution without prompts, protected-path prompting under Full YOLO with
 denial preserving the file, and batch read/write forms; live staging run
 executed a real model `mkdir` tool call with zero permission prompts.
+
+Slice 10 (tool breadth + skill headers) evidence: fixture test drives
+`ripgrep_search`, `list_directory`, and `git_action status` against a real
+temp git workspace with no prompts for read-class calls; live run had the
+model answer a workspace marker through `ripgrep_search` with file:line
+evidence. Mandatory-skill headers reach the provider system prompt
+(asserted in the compaction fixture).

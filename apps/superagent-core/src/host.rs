@@ -2632,6 +2632,49 @@ fn tool_schemas() -> Value {
                     "required": ["question"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "ripgrep_search",
+                "description": "Search file contents in the workspace (substring match per line). Extremely fast.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pattern": {"type": "string", "description": "The pattern to search for"},
+                        "path": {"type": "string", "description": "Optional subpath to search within"}
+                    },
+                    "required": ["pattern"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_directory",
+                "description": "List entries of a workspace directory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}}
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "git_action",
+                "description": "Execute a structured Git action (status, log, diff, commit, add, restore, clean).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["status", "diff", "commit", "log", "add", "restore", "clean"]},
+                        "message": {"type": "string"},
+                        "limit": {"type": "number"},
+                        "files": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["action"]
+                }
+            }
         }
     ])
 }
@@ -2648,6 +2691,16 @@ fn tool_description(name: &str, args: &Value) -> String {
         "read_file" => format!("Read file: {}", get("path")),
         "write_file" => format!("Write file: {}", get("path")),
         "ask_question" => format!("Ask question: {}", get("question")),
+        "ripgrep_search" => {
+            let pattern = args
+                .get("pattern")
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            format!("Search: {pattern}")
+        }
+        "list_directory" => format!("List directory: {}", get("path")),
+        "git_action" => format!("Git {}", get("action")),
         other => format!("Call tool {other}"),
     }
 }
@@ -2681,18 +2734,11 @@ fn resolve_against_workspace(workspace: &str, path: &str) -> String {
     }
 }
 
-fn run_shell_command(workspace: &str, command: &str) -> (String, bool) {
+fn run_argv(workspace: &str, program: &str, argv: &[String]) -> (String, bool) {
     use std::process::{Command, Stdio};
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(command);
-        c
-    } else {
-        let mut c = Command::new("/bin/sh");
-        c.arg("-c").arg(command);
-        c
-    };
-    cmd.current_dir(workspace)
+    let mut cmd = Command::new(program);
+    cmd.args(argv)
+        .current_dir(workspace)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -2730,6 +2776,168 @@ fn run_shell_command(workspace: &str, command: &str) -> (String, bool) {
             Err(e) => return (format!("Failed waiting for command: {e}"), true),
         }
     }
+}
+
+fn run_shell_command(workspace: &str, command: &str) -> (String, bool) {
+    if cfg!(windows) {
+        run_argv(workspace, "cmd", &["/C".to_string(), command.to_string()])
+    } else {
+        run_argv(workspace, "/bin/sh", &["-c".to_string(), command.to_string()])
+    }
+}
+
+fn search_workspace(root: &str, pattern: &str) -> String {
+    fn walk(dir: &str, pattern: &str, lines: &mut Vec<String>, budget: &mut usize) {
+        if *budget > 100_000 || lines.len() >= 200 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for p in paths {
+            if *budget > 100_000 || lines.len() >= 200 {
+                return;
+            }
+            let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if p.is_dir() {
+                if matches!(name.as_str(), ".git" | "node_modules" | "target") {
+                    continue;
+                }
+                walk(&p.to_string_lossy(), pattern, lines, budget);
+            } else if p.is_file() {
+                if let Ok(bytes) = std::fs::read(&p) {
+                    if bytes.len() > 1_000_000 {
+                        continue;
+                    }
+                    let text = String::from_utf8_lossy(&bytes);
+                    for (i, line) in text.lines().enumerate() {
+                        if line.contains(pattern) {
+                            let shown: String = line.chars().take(250).collect();
+                            *budget += shown.len();
+                            lines.push(format!(
+                                "{}:{}: {}",
+                                p.to_string_lossy().replace('\\', "/"),
+                                i + 1,
+                                shown
+                            ));
+                            if lines.len() >= 200 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut budget = 0usize;
+    walk(root, pattern, &mut lines, &mut budget);
+    if lines.is_empty() {
+        "No matches found.".to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+fn execute_git_action(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let get_str = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let action = get_str("action");
+    let files: Vec<String> = args
+        .get("files")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if action == "log" {
+        if let Some(limit) = args.get("limit").filter(|v| !v.is_null()) {
+            let valid = limit
+                .as_f64()
+                .map(|f| f.fract() == 0.0 && (1..=50).contains(&(f as i64)))
+                .unwrap_or(false);
+            if !valid {
+                return (
+                    "Git action error: log limit must be an integer between 1 and 50.".to_string(),
+                    true,
+                );
+            }
+        }
+    }
+    let targeted = matches!(action.as_str(), "add" | "restore" | "clean");
+    if targeted {
+        let bad = files.is_empty()
+            || files.len() > 50
+            || files.iter().any(|f| {
+                f.trim().is_empty()
+                    || Path::new(f).is_absolute()
+                    || f.contains(['*', '?', '[', ']', '!', ':'])
+                    || f.split(['\\', '/'])
+                        .any(|seg| matches!(seg.to_lowercase().as_str(), "." | ".." | ".git"))
+            });
+        if bad {
+            return (
+                "Git action error: explicit file paths are required for add/restore/clean."
+                    .to_string(),
+                true,
+            );
+        }
+    }
+    let message = get_str("message");
+    if action == "commit" && message.trim().is_empty() {
+        return ("Git action error: commit requires a message.".to_string(), true);
+    }
+    let readonly = matches!(action.as_str(), "status" | "diff" | "log");
+    if !readonly && !matches!(action.as_str(), "commit" | "add" | "restore" | "clean") {
+        return (format!("Git action error: unsupported action '{action}'."), true);
+    }
+    if !readonly {
+        let mode = yolo_mode();
+        let allowed = session_granted(&req.session_id) || mode == "full" || mode == "scoped";
+        if !allowed && !ask_permission(req, tc, args, description, false) {
+            return ("Permission denied by user".to_string(), true);
+        }
+    }
+    let argv: Vec<String> = match action.as_str() {
+        "status" => vec!["status".to_string(), "--short".to_string()],
+        "diff" => vec!["diff".to_string()],
+        "log" => {
+            let n = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(5);
+            vec!["log".to_string(), "--oneline".to_string(), "-n".to_string(), n.to_string()]
+        }
+        "add" => {
+            let mut a = vec!["add".to_string(), "--".to_string()];
+            a.extend(files.iter().cloned());
+            a
+        }
+        "restore" => {
+            let mut a = vec!["restore".to_string(), "--".to_string()];
+            a.extend(files.iter().cloned());
+            a
+        }
+        "clean" => {
+            let mut a = vec!["clean".to_string(), "-n".to_string(), "--".to_string()];
+            a.extend(files.iter().cloned());
+            a
+        }
+        "commit" => vec!["commit".to_string(), "-m".to_string(), message],
+        _ => return (format!("Git action error: unsupported action '{action}'."), true),
+    };
+    run_argv(&req.workspace, "git", &argv)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3170,6 +3378,72 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             }
             (lines.join("\n"), any_error)
         }
+        "ripgrep_search" => {
+            let mut pattern = get_str("pattern");
+            if pattern.is_empty() {
+                pattern = get_str("query");
+            }
+            if pattern.is_empty() {
+                return ("Error: ripgrep_search requires a pattern".to_string(), true);
+            }
+            let root_arg = get_str("path");
+            let resolved_root = if root_arg.is_empty() {
+                resolve_path(&req.workspace)
+            } else {
+                resolve_against_workspace(&req.workspace, &root_arg)
+            };
+            if file_policy(req, std::slice::from_ref(&resolved_root), false) == Policy::Prompt
+                && !ask_permission(
+                    req,
+                    tc,
+                    args,
+                    description,
+                    is_protected_config_path(&resolved_root),
+                )
+            {
+                return ("Permission denied by user".to_string(), true);
+            }
+            (search_workspace(&resolved_root, &pattern), false)
+        }
+        "list_directory" => {
+            let path_arg = get_str("path");
+            let resolved = if path_arg.is_empty() {
+                resolve_path(&req.workspace)
+            } else {
+                resolve_against_workspace(&req.workspace, &path_arg)
+            };
+            if file_policy(req, std::slice::from_ref(&resolved), false) == Policy::Prompt
+                && !ask_permission(
+                    req,
+                    tc,
+                    args,
+                    description,
+                    is_protected_config_path(&resolved),
+                )
+            {
+                return ("Permission denied by user".to_string(), true);
+            }
+            match std::fs::read_dir(&resolved) {
+                Ok(entries) => {
+                    let mut names: Vec<String> = entries
+                        .filter_map(|e| e.ok())
+                        .map(|e| {
+                            let name = e.file_name().to_string_lossy().into_owned();
+                            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                                format!("{name}/")
+                            } else {
+                                name
+                            }
+                        })
+                        .collect();
+                    names.sort();
+                    names.truncate(500);
+                    (names.join("\n"), false)
+                }
+                Err(e) => (format!("Error listing directory: {e}"), true),
+            }
+        }
+        "git_action" => execute_git_action(req, tc, args, description),
         "ask_question" => {
             let question = get_str("question");
             let options: Vec<String> = args
@@ -3668,6 +3942,10 @@ mod tests {
                             sse_text("created-ok")
                         } else if last_content.contains("MARKER-XYZZY") {
                             sse_text("read-ok")
+                        } else if last_content.contains("??") {
+                            sse_text("git-ok")
+                        } else if last_content.contains("AGENTS.md") {
+                            sse_text("listed-ok")
                         } else {
                             sse_text(&format!("answer-was-{last_content}"))
                         }
@@ -3682,6 +3960,24 @@ mod tests {
                             "call_4",
                             "read_file",
                             &serde_json::json!({"filePaths": ["AGENTS.md"]}),
+                        )
+                    } else if last_content.contains("search for") {
+                        sse_tool(
+                            "call_5",
+                            "ripgrep_search",
+                            &serde_json::json!({"pattern": "MARKER-XYZZY"}),
+                        )
+                    } else if last_content.contains("list the files") {
+                        sse_tool(
+                            "call_6",
+                            "list_directory",
+                            &serde_json::json!({"path": "."}),
+                        )
+                    } else if last_content.contains("git status") {
+                        sse_tool(
+                            "call_7",
+                            "git_action",
+                            &serde_json::json!({"action": "status"}),
                         )
                     } else if last_content.contains("make the dir") {
                         sse_tool(
@@ -4635,6 +4931,15 @@ mod tests {
             "Scoped rules marker SCOPED-999\n",
         )
         .unwrap();
+        std::fs::create_dir_all(dir.join(".agents").join("skills").join("karpathy-guidelines")).unwrap();
+        std::fs::write(
+            dir.join(".agents")
+                .join("skills")
+                .join("karpathy-guidelines")
+                .join("SKILL.md"),
+            "---\nname: karpathy-guidelines\n---\n# Karpathy Marker Guideline\nbody text\n",
+        )
+        .unwrap();
 
         let mut engine = build_engine(include_str!("core.rn")).expect("engine");
         let post = |path: &str, body: Value| {
@@ -4711,6 +5016,8 @@ mod tests {
         assert!(main_req.contains("MARKER-XYZZY-123"), "AGENTS.md overview in system prompt");
         assert!(main_req.contains("SCOPED-999"), "scoped rules in system prompt");
         assert!(main_req.contains("# ACTIVE WORKSPACE"), "workspace grounding in system prompt");
+        assert!(main_req.contains("MANDATORY SKILLS"), "skill headers section in system prompt");
+        assert!(main_req.contains("Karpathy Marker Guideline"), "skill header text in system prompt");
         let main_body_text = main_req
             .split("\r\n\r\n")
             .nth(1)
@@ -4995,6 +5302,114 @@ mod tests {
             })
             .collect();
         assert!(assembled.contains("read-ok"), "assembled: {assembled}");
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_list_git_tools() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(dir.join("AGENTS.md"), "Project marker word: MARKER-XYZZY-123\n").unwrap();
+        let git_ok = std::process::Command::new("git")
+            .arg("init")
+            .current_dir(&dir)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        assert!(git_ok, "git init in fixture workspace");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+
+        let run_turn = |engine: &mut Engine,
+                        rx: &mpsc::Receiver<String>,
+                        message: &str,
+                        cmid: &str|
+         -> Vec<Value> {
+            let chat = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat["status"], 200, "chat {cmid}: {chat}");
+            collect_events(rx, 30, |e| {
+                event_type(e) == "chat_turn_status"
+                    && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+            })
+        };
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+
+        // ripgrep_search hits the marker line; stub echoes read-ok.
+        let ev1 = run_turn(
+            &mut engine,
+            &rx,
+            "search for the marker please",
+            "search-turn-01",
+        );
+        assert!(assembled_of(&ev1).contains("read-ok"), "search turn: {ev1:?}");
+        assert!(
+            !ev1.iter().any(|e| event_type(e) == "permission_required"),
+            "in-workspace search must not prompt: {ev1:?}"
+        );
+
+        // list_directory runs without prompting (read-class, in-workspace).
+        let ev2 = run_turn(&mut engine, &rx, "list the files", "list-turn-001");
+        assert!(assembled_of(&ev2).contains("listed-ok"), "list turn: {ev2:?}");
+        assert!(
+            !ev2.iter().any(|e| event_type(e) == "permission_required"),
+            "list must not prompt: {ev2:?}"
+        );
+
+        // git_action status executes; stub sees "??" untracked output.
+        let ev3 = run_turn(&mut engine, &rx, "run git status", "git-turn-001");
+        assert!(assembled_of(&ev3).contains("git-ok"), "git turn: {ev3:?}");
+        assert!(
+            ev3.iter().any(|e| {
+                event_type(e) == "agent_event"
+                    && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("tool_start")
+                    && e.pointer("/event/toolCall/name").and_then(|v| v.as_str()) == Some("git_action")
+            }),
+            "git_action tool_start: {ev3:?}"
+        );
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

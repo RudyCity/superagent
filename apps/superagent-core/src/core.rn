@@ -1064,10 +1064,47 @@ fn accept_turn(session_id, workspace, client_mode, turn_id, msg_json) {
     #{ok: true, error: "", state: state, duplicate: false}
 }
 
+fn extract_skill_header(content) {
+    let lines = s_split(content, "\n");
+    let start = 0;
+    if lines.len() > 0 && s_trim(lines[0]) == "---" {
+        let i = 1;
+        let found = false;
+        while i < lines.len() {
+            if s_trim(lines[i]) == "---" {
+                start = i + 1;
+                found = true;
+                break;
+            }
+            i += 1;
+        }
+        if !found {
+            start = 0;
+        }
+    }
+    let i = start;
+    while i < lines.len() {
+        let trimmed = s_trim(lines[i]);
+        if trimmed != "" {
+            let stripped = trimmed;
+            while i < lines.len() && s_starts_with(stripped, "#") {
+                stripped = s_slice(stripped, 1, s_len(stripped) - 1);
+            }
+            stripped = s_trim(stripped);
+            if s_len(stripped) > 240 {
+                return s_slice(stripped, 0, 240);
+            }
+            return stripped;
+        }
+        i += 1;
+    }
+    ""
+}
+
 fn build_system_prompt(workspace) {
     // Bounded port of GuidelineLoader project-context assembly: workspace
-    // grounding, scoped rules (.agents/AGENTS.md full), project overview
-    // (first 60 lines), package metadata. Skill headers omitted (U41).
+    // grounding, scoped rules (.agents/AGENTS.md full), mandatory skill
+    // headers, project overview (first 60 lines), package metadata.
     let parts = [];
     parts.push("# ACTIVE WORKSPACE: \"" + workspace + "\"");
     parts.push("- WORKSPACE_GROUNDING: The active workspace directory is \"" + workspace + "\". NEVER invent, guess, or hallucinate other workspace paths (such as default user home directories) or claim there is no active project when project files exist in this workspace.");
@@ -1095,6 +1132,26 @@ fn build_system_prompt(workspace) {
                 loaded_path = p;
             }
         }
+    }
+    let skill_rows = [];
+    for key in ["instruction-fidelity", "karpathy-guidelines"] {
+        let found = "";
+        let header = "";
+        for cand in [workspace + "/.agents/skills/" + key + "/SKILL.md", cwd + "/.agents/skills/" + key + "/SKILL.md"] {
+            if found == "" {
+                let content = sa_read_file(cand);
+                if content != "" {
+                    found = cand;
+                    header = extract_skill_header(content);
+                }
+            }
+        }
+        if header != "" {
+            skill_rows.push("- " + key + " (full text: " + found + "): " + header);
+        }
+    }
+    if skill_rows.len() > 0 {
+        parts.push("MANDATORY SKILLS (headers only — read the full SKILL.md before acting):\n" + s_join(skill_rows, "\n"));
     }
     let overview_done = false;
     let overview_paths = [workspace + "/agents.md", workspace + "/AGENTS.md", workspace + "/.agents/agents.md", workspace + "/.agents/AGENTS.md"];

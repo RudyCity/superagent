@@ -170,6 +170,14 @@ contracts below, captured from source and live responses:
   `write_file.files[]`) with single-path legacy fallback. Sources:
   `permissions.ts:769,793,861,876,981`, `destructiveCommandPatterns.ts:5`,
   `ToolExecutor.ts:396`.
+- **C21 Tool breadth + skill headers** (slice 10): `ripgrep_search`
+  {pattern|query, path?} (substring per line, TS name/params), `list_directory`
+  {path?}, `git_action` {action enum, message?, limit 1–50, files[] targeted
+  validation}; mandatory skill headers for `instruction-fidelity` +
+  `karpathy-guidelines` (first heading line after frontmatter, ≤240 chars)
+  injected as `MANDATORY SKILLS (headers only …)` from workspace/cwd
+  `.agents/skills/<key>/SKILL.md`. Sources: `fileReadTools.ts:436`,
+  `otherTools.ts:36`, `GuidelineLoader.ts:100,120`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -246,8 +254,9 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (subagents, browser/MCP tool surfaces,
-  context graph/memory) — slice 10+. Slice 5/9 cover the tool round-trip
-  and permission policy for the four slice tools.
+  context graph/memory, edit/patch tools) — slice 11+. Slice 5/9/10 cover
+  the tool round-trip, permission policy, and seven tools (run/read-batch/
+  write-batch/ask/ripgrep/list/git).
 - **U31** Permission policy ported (off/scoped/full, protected, sensitive,
   destructive scan) with documented deviations: Full-YOLO protected-path
   prompting is stricter than TS; ToolExecutor gate order (fileScope,
@@ -273,8 +282,16 @@ contracts below, captured from source and live responses:
   file-path extraction from the TS version.
 - **U40** Empty project-rule files do not shadow later candidates in the
   slice (read-"" ambiguity), unlike the TS existsSync-first semantics.
-- **U41** Mandatory-skills header injection (`buildFastPathSkillHeaders`)
-  not ported.
+- **U41** Mandatory-skills headers ported for the two fast-path keys from
+  workspace/cwd candidates; package-root candidate and full skill-body
+  injection are not ported.
+- **U47** `ripgrep_search` is substring-per-line (no regex), skips
+  `.git`/`node_modules`/`target`, caps at 200 matches / 1MB files.
+- **U48** `git_action` validation errors return `isError: true` (TS returns
+  the error string as a normal result).
+- **U49** `git_action clean` is dry-run only (`git clean -n`) in the slice.
+- **U50** `git` is resolved via plain PATH (no Windows git-executable
+  augmentation like TS).
 - **U29** `initialPrompt` dispatch implemented but not yet live-verified.
 - **U30** `engine` switching and `browserTimeZone` handling ignored in
   slice 4.
@@ -468,6 +485,15 @@ Slice 9 (measured 2026-12-13):
 | Live Full-YOLO turn (real provider, staging profile) | — | model `run_command` executed with **zero** permission prompts; side effect verified | ✓ |
 | Regression: slices 1–8 tests | — | still green (8/8 suite) | ✓ |
 
+Slice 10 (measured 2026-12-13):
+
+| Target | Baseline | Slice 10 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `search_list_git_tools` | — | 1/1 pass (ripgrep marker hit without prompt, list_directory without prompt, git_action status executes in a real repo) | PARITY ✓ (slice scope) |
+| Skill headers in prompt | — | compaction test asserts MANDATORY SKILLS + header text reach the provider | ✓ |
+| Live search turn (real provider) | — | model used `ripgrep_search`, answered `TRAVEL-MARKER-9` with `AGENTS.md:1` evidence, zero permission prompts | ✓ |
+| Regression: slices 1–9 tests | — | still green (9/9 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -507,7 +533,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–9 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–10 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
