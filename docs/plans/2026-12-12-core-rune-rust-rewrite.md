@@ -280,6 +280,23 @@ contracts below, captured from source and live responses:
   is now broadcast before the plan decision wakes the turn thread
   (found flaking under full-suite load). Sources: `ContextBuilder.ts:274,
   464,479`, `memoryLifecycle.ts:192`.
+- **C31 RMemory slice store** (slice 20): 16 of 20 rmemory tools ported
+  over a slice-local SQLite store (`<config>/rmemory/slice-memories.db`):
+  atomic memories (v1 metadata envelope, storage-id = `projectId:logicalId`
+  for project scope, `[scope] `-prefixed content, 8000-char truncate +
+  secret redaction, primary-tier write guards), lexical search with the
+  TS scoped/conflict/freshness filtering and render formats, inspect/
+  export/delete (question-confirmed), conversation L0 add/search with
+  deterministic sha256 ids, revise preview/apply/history/restore with
+  CAS updatedAt tokens and verified snapshots, review
+  conflicts/verify/quarantine/mark/resolve pair workflows, retention
+  preview/mark-stale, suggest extraction, status diagnostics with TS
+  settings derivations + process telemetry, stats/doctor over the slice
+  store, scenario read (`scene_blocks/*.md` containment). Deferred:
+  task_summary/archive_recovery/migrate_legacy/native/consolidate.
+  Sources: `rmemoryTools.ts`, `rmemoryUtil.ts:842+`, `memoryRecord.ts`,
+  `memoryLifecycle.ts:45,79,162,192`, `memoryTelemetry.ts:20`,
+  `memoryIntelligence.ts:13`, `jsonConfig.ts:807`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -356,10 +373,32 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 20+. Slice 5/9/10/11/12/13/14/15/16/17/18/19
-  cover the tool round-trip, permission policy, forty-three tools (incl.
-  MCP list/call, present_plan, shared memory, file locks, teams) and
-  typed subagents.
+  graph/memory engines) — slice 21+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20
+  cover the tool round-trip, permission policy, fifty-nine tools (incl.
+  MCP list/call, present_plan, shared memory, file locks, teams, rmemory)
+  and typed subagents.
+- **U100** RMemory storage is slice-local SQLite with lexical ranking;
+  the TS native r-memory engine (vectors.db, ONNX/OpenAI embeddings) is
+  not ported, so TS-written memories are invisible to slice rmemory
+  tools (projectId derivation itself is TS-identical).
+- **U101** Deferred rmemory tools absent from slice schemas:
+  rmemory_task_summary, rmemory_archive_recovery,
+  rmemory_migrate_legacy, rmemory_native, rmemory_consolidate.
+- **U102** rmemory_review legacy-mapping actions return a slice-deferral
+  error (the slice store has no legacy rows).
+- **U103** Confirmations ride the slice question prompt instead of TS
+  `agent.onQuestion`; timeouts map to the TS unavailable-confirmation
+  texts.
+- **U104** rmemory_stats/doctor return slice-store shapes, not native
+  engine payloads.
+- **U105** Conversation-search timestamps render UTC
+  `YYYY-MM-DD HH:MM:SS` instead of TS locale strings.
+- **U106** Metadata `createdAt` resets on rmemory_save upsert (TS
+  envelope+merge behavior); revisionNumber advances only via revise.
+- **U107** teamCoordination default corrected in slice 20: TS
+  getSettings defaults it true (explicit false only disables); slice 18
+  had inverted the default.
+- **U108** Length caps count chars where TS counts UTF-16 units.
 - **U96** Injection has no TS request-category gating (TS skips
   conversation-category requests); the slice injects on every turn.
 - **U97** Secret redaction is a hand-scanned subset of the TS regexes
@@ -789,6 +828,14 @@ Slice 19 (measured 2026-12-13):
 | Live recall (real provider) | — | model saved `live-inject-19`, then recalled the injected section verbatim with zero tool calls | ✓ |
 | Regression: slices 1–18 tests | — | still green (18/18 suite; includes plan_decided broadcast-order race fix) | ✓ |
 
+Slice 20 (measured 2026-12-13):
+
+| Target | Baseline | Slice 20 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `rmemory_tools_flow` | — | 1/1 pass (save→search→export→suggest→status→stats→conversation add/search→revise preview/apply with question→verify inspect+review chain→conflicts→retention preview→delete; DB asserts incl. preserved revision snapshot) | PARITY ✓ (slice scope) |
+| Live rmemory lifecycle (real provider) | — | model saved/searched `Falcon-20`, revised via preview/apply (script answered confirmation, status `revised`), status relayed `ready` + derived model name | ✓ |
+| Regression: slices 1–19 tests | — | still green (19/19 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -828,7 +875,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–19 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–20 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

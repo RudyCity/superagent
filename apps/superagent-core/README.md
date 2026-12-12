@@ -156,3 +156,9 @@ next turn's provider request carries TS-formatted global/project
 sections with secret redaction and cross-workspace quarantine; live
 run had the model recall the injected section verbatim with no tool
 calls. Also fixed a latent plan_decided broadcast-order race.
+
+Slice 20 (rmemory slice store) evidence: fixture test drives 16 rmemory
+tools end to end (incl. question-confirmed revise/verify/delete chains
+and DB assertions); live run had the real model save/search a fact,
+revise it via preview/apply, and read ready diagnostics. Also corrected
+the teamCoordination default (TS defaults true).
