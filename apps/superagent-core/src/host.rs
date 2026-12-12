@@ -3890,6 +3890,37 @@ fn tool_schemas() -> Value {
                     "required": ["path"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_runtime_status",
+                "description": "Inspect active Chromium/Chrome browser runtime health, listening CDP port, process ownership PID, and target count.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"port": {"type": "integer"}}
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "control_chrome_cdp",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "screenshot", "get_cookies"]},
+                        "payload": {"type": ["object", "string"]},
+                        "url": {"type": "string"},
+                        "debug_port": {"type": "number"},
+                        "targetId": {"type": "string"},
+                        "outputPath": {"type": "string"},
+                        "fullPage": {"type": "boolean"}
+                    },
+                    "required": ["command"]
+                }
+            }
         }
     ])
 }
@@ -3980,6 +4011,15 @@ fn tool_description(name: &str, args: &Value) -> String {
         "rmemory_stats" => "RMemory stats".to_string(),
         "rmemory_doctor" => "RMemory doctor".to_string(),
         "rmemory_read_cos" => format!("Read scenario: {}", get("path")),
+        "browser_runtime_status" => {
+            let p = get("port");
+            if p.is_empty() {
+                "Browser runtime status".to_string()
+            } else {
+                format!("Browser runtime status: {}", p)
+            }
+        }
+        "control_chrome_cdp" => format!("Chrome CDP: {}", get("command")),
         "call_mcp_tool" => format!("Call MCP tool: {}/{}", get("server"), get("tool")),
         "list_tools" => "List tools".to_string(),
         "define_subagent" => format!("Define subagent: {}", get("name")),
@@ -5251,6 +5291,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "rmemory_stats",
             "rmemory_doctor",
             "rmemory_read_cos",
+            "browser_runtime_status",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -5311,6 +5352,8 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "rmemory_stats",
             "rmemory_doctor",
             "rmemory_read_cos",
+            "browser_runtime_status",
+            "control_chrome_cdp",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -14916,6 +14959,611 @@ fn execute_rmemory_read_cos(args: &Value) -> (String, bool) {
     }
 }
 
+const CDP_PORT_CLOSED_MSG: &str = "Chrome is not running with --remote-debugging-port=9222. Launch Chrome via launch_chrome_profile(remoteDebuggingPort: 9222) or run scripts/chrome-debug.bat, then retry. launch_chrome_profile uses an isolated debug profile, so it starts without closing or killing the user's running Chrome instances. FORBIDDEN: Do NOT attempt to kill the user's running Chrome processes with taskkill or shell commands.";
+
+fn cdp_port(args: &Value) -> u16 {
+    if let Some(p) = args
+        .get("debug_port")
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f.trunc() as i64)))
+    {
+        if p > 0 && p <= 65535 {
+            return p as u16;
+        }
+    }
+    if let Ok(env_port) = std::env::var("SUPERAGENT_CDP_PORT") {
+        if let Ok(p) = env_port.trim().parse::<u16>() {
+            if p > 0 {
+                return p;
+            }
+        }
+    }
+    9222
+}
+
+fn cdp_http_get_json(port: u16, path: &str) -> Result<Value, String> {
+    let url = format!("http://127.0.0.1:{port}{path}");
+    match http_get_text(&url) {
+        Ok((status, body, _)) => {
+            if status != 200 {
+                return Err(format!(
+                    "CDP endpoint {path} returned HTTP {status}; expected 200 with a JSON body."
+                ));
+            }
+            serde_json::from_str::<Value>(&body)
+                .map_err(|e| format!("Invalid JSON from CDP endpoint {path}: {e}"))
+        }
+        Err(e) => {
+            if e.contains("10061") || e.to_lowercase().contains("connection refused") {
+                Err(CDP_PORT_CLOSED_MSG.to_string())
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+fn cdp_list_targets(port: u16) -> Result<Vec<Value>, String> {
+    let value = cdp_http_get_json(port, "/json/list")?;
+    match value {
+        Value::Array(items) => Ok(items),
+        _ => Err("Unexpected response from CDP /json/list (not an array).".to_string()),
+    }
+}
+
+struct CdpClient {
+    ws: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    next_id: i64,
+}
+
+fn cdp_connect(ws_url: &str) -> Result<CdpClient, String> {
+    let (mut ws, _) = tungstenite::connect(ws_url)
+        .map_err(|e| format!("Could not connect to CDP websocket {ws_url}: {e}"))?;
+    if let tungstenite::stream::MaybeTlsStream::Plain(stream) = ws.get_ref() {
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(15)));
+    }
+    Ok(CdpClient { ws, next_id: 0 })
+}
+
+impl CdpClient {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.next_id += 1;
+        let id = self.next_id;
+        let request = serde_json::json!({"id": id, "method": method, "params": params});
+        self.ws
+            .send(tungstenite::Message::Text(request.to_string().into()))
+            .map_err(|e| format!("CDP send failed: {e}"))?;
+        loop {
+            let frame = self
+                .ws
+                .read()
+                .map_err(|e| format!("CDP receive failed: {e}"))?;
+            let text = match frame {
+                tungstenite::Message::Text(t) => t,
+                tungstenite::Message::Ping(p) => {
+                    let _ = self.ws.send(tungstenite::Message::Pong(p));
+                    continue;
+                }
+                tungstenite::Message::Close(_) => {
+                    return Err("CDP connection closed by browser".to_string())
+                }
+                _ => continue,
+            };
+            let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if value.get("id").and_then(|v| v.as_i64()) != Some(id) {
+                continue;
+            }
+            if let Some(error) = value.get("error") {
+                let message = error
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("CDP error")
+                    .to_string();
+                return Err(message);
+            }
+            return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+        }
+    }
+}
+
+fn cdp_browser_client(port: u16) -> Result<CdpClient, String> {
+    let version = cdp_http_get_json(port, "/json/version")?;
+    let ws_url = version
+        .get("webSocketDebuggerUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if ws_url.is_empty() {
+        return Err("CDP /json/version did not return webSocketDebuggerUrl".to_string());
+    }
+    cdp_connect(&ws_url)
+}
+
+fn cdp_page_client(
+    port: u16,
+    target_id: Option<&str>,
+) -> Result<(CdpClient, String), String> {
+    let targets = cdp_list_targets(port)?;
+    let pages: Vec<&Value> = targets
+        .iter()
+        .filter(|t| {
+            let ty = t.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            (ty == "page" || ty == "webview")
+                && t.get("webSocketDebuggerUrl")
+                    .and_then(|v| v.as_str())
+                    .map(|u| !u.is_empty())
+                    .unwrap_or(false)
+        })
+        .collect();
+    let chosen = match target_id {
+        Some(want) => pages
+            .iter()
+            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(want))
+            .cloned(),
+        None => pages.first().cloned(),
+    };
+    let Some(target) = chosen else {
+        return Err(
+            "No Chrome page target is available. Open a tab with new_tab first."
+                .to_string(),
+        );
+    };
+    let tid = target
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let ws_url = target
+        .get("webSocketDebuggerUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let client = cdp_connect(&ws_url)?;
+    Ok((client, tid))
+}
+
+fn cdp_listening_pid(port: u16) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("netstat")
+            .args(["-ano", "-p", "TCP"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let needle = format!("127.0.0.1:{port}");
+        for line in text.lines() {
+            if line.contains(&needle) && line.contains("LISTENING") {
+                if let Some(last) = line.split_whitespace().last() {
+                    if let Ok(pid) = last.parse::<u32>() {
+                        return Some(pid);
+                    }
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+fn execute_browser_runtime_status(args: &Value) -> (String, bool) {
+    let port: u16 = args
+        .get("port")
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f.trunc() as i64)))
+        .filter(|p| *p > 0 && *p <= 65535)
+        .map(|p| p as u16)
+        .unwrap_or(9222);
+    let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+    let listening = std::net::TcpStream::connect_timeout(
+        &addr,
+        std::time::Duration::from_millis(500),
+    )
+    .is_ok();
+    let mut version_ok = false;
+    let mut browser_version: Option<String> = None;
+    let mut target_count: Option<usize> = None;
+    let mut error_note: Option<String> = None;
+    if listening {
+        match cdp_http_get_json(port, "/json/version") {
+            Ok(v) => {
+                version_ok = true;
+                browser_version = v
+                    .get("Browser")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string());
+            }
+            Err(e) => error_note = Some(e),
+        }
+        if let Ok(targets) = cdp_list_targets(port) {
+            target_count = Some(targets.len());
+        }
+    }
+    let status_label = if !listening {
+        "⚪ Stopped"
+    } else if version_ok {
+        "🟢 Healthy"
+    } else {
+        "🔴 Unhealthy"
+    };
+    let mut lines: Vec<String> = vec![
+        format!("### Browser Runtime Health (Port {})", port),
+        format!("**Status**: {}", status_label),
+        if listening {
+            format!("**Listening**: Yes (127.0.0.1:{})", port)
+        } else {
+            "**Listening**: No".to_string()
+        },
+    ];
+    if listening {
+        if let Some(pid) = cdp_listening_pid(port) {
+            lines.push(format!("**PID**: {}", pid));
+        }
+        if let Some(bv) = &browser_version {
+            lines.push(format!("**Browser**: {}", bv));
+        }
+        if let Some(n) = target_count {
+            lines.push(format!("**Open Targets**: {}", n));
+        }
+        if let Some(e) = &error_note {
+            lines.push(format!("**Error / Warning**: {}", e));
+        }
+    }
+    (lines.join("\n"), false)
+}
+
+fn execute_control_chrome_cdp(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let command = team_arg_string(args, "command");
+    let supported = [
+        "list_targets",
+        "new_tab",
+        "close_tab",
+        "activate",
+        "navigate",
+        "evaluate",
+        "snapshot",
+        "read_page",
+        "screenshot",
+        "get_cookies",
+    ];
+    if command.is_empty() {
+        return (
+            "control_chrome_cdp failed: command is required.".to_string(),
+            true,
+        );
+    }
+    if !supported.contains(&command.as_str()) {
+        return (
+            format!(
+                "control_chrome_cdp failed: CDP command \"{}\" is not supported by the slice host yet (supported: {}).",
+                command,
+                supported.join(", ")
+            ),
+            true,
+        );
+    }
+    if command != "list_targets"
+        && !session_granted(&req.session_id)
+        && yolo_mode() == "off"
+        && !ask_permission(req, tc, args, description, false)
+    {
+        return ("Permission denied by user".to_string(), true);
+    }
+    let payload: Value = match args.get("payload") {
+        Some(Value::String(s)) => {
+            serde_json::from_str::<Value>(s).unwrap_or(Value::Null)
+        }
+        Some(v) => v.clone(),
+        None => Value::Null,
+    };
+    let field = |key: &str| -> Value {
+        match args.get(key) {
+            Some(v) if !v.is_null() => v.clone(),
+            _ => payload.get(key).cloned().unwrap_or(Value::Null),
+        }
+    };
+    let field_str = |key: &str| -> String {
+        match field(key) {
+            Value::String(s) => s,
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            _ => String::new(),
+        }
+    };
+    let port = cdp_port(args);
+    let target_id_opt: Option<String> = {
+        let t = field_str("targetId");
+        if t.is_empty() {
+            None
+        } else {
+            Some(t)
+        }
+    };
+    let run = (|| -> Result<String, String> {
+        match command.as_str() {
+            "list_targets" => {
+                let targets = cdp_list_targets(port)?;
+                if targets.is_empty() {
+                    return Ok("No CDP targets.".to_string());
+                }
+                let lines: Vec<String> = targets
+                    .iter()
+                    .map(|t| {
+                        format!(
+                            "- {} [{}] {} — {}",
+                            t.get("id").and_then(|v| v.as_str()).unwrap_or("?"),
+                            t.get("type").and_then(|v| v.as_str()).unwrap_or("?"),
+                            t.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                            t.get("url").and_then(|v| v.as_str()).unwrap_or("")
+                        )
+                    })
+                    .collect();
+                Ok(lines.join("\n"))
+            }
+            "new_tab" => {
+                let url = {
+                    let u = field_str("url");
+                    if u.is_empty() {
+                        "about:blank".to_string()
+                    } else {
+                        u
+                    }
+                };
+                let mut browser = cdp_browser_client(port)?;
+                let result = browser.call(
+                    "Target.createTarget",
+                    serde_json::json!({"url": url}),
+                )?;
+                let tid = result
+                    .get("targetId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if tid.is_empty() {
+                    return Err("CDP Target.createTarget returned no targetId".to_string());
+                }
+                Ok(format!("Opened new tab {}: {}", tid, url))
+            }
+            "close_tab" => {
+                let tid = match &target_id_opt {
+                    Some(t) => t.clone(),
+                    None => {
+                        let targets = cdp_list_targets(port)?;
+                        let first = targets
+                            .iter()
+                            .find(|t| {
+                                t.get("type").and_then(|v| v.as_str()) == Some("page")
+                            })
+                            .and_then(|t| t.get("id").and_then(|v| v.as_str()))
+                            .unwrap_or("")
+                            .to_string();
+                        if first.is_empty() {
+                            return Err(
+                                "No Chrome page target is available to close."
+                                    .to_string(),
+                            );
+                        }
+                        first
+                    }
+                };
+                let mut browser = cdp_browser_client(port)?;
+                let result = browser.call(
+                    "Target.closeTarget",
+                    serde_json::json!({"targetId": tid}),
+                )?;
+                if result.get("success").and_then(|v| v.as_bool()) == Some(false) {
+                    return Err(format!("CDP Target.closeTarget failed for {tid}"));
+                }
+                Ok(format!("Closed tab {}", tid))
+            }
+            "activate" => {
+                let tid = match &target_id_opt {
+                    Some(t) => t.clone(),
+                    None => {
+                        let targets = cdp_list_targets(port)?;
+                        let first = targets
+                            .iter()
+                            .find(|t| {
+                                t.get("type").and_then(|v| v.as_str()) == Some("page")
+                            })
+                            .and_then(|t| t.get("id").and_then(|v| v.as_str()))
+                            .unwrap_or("")
+                            .to_string();
+                        if first.is_empty() {
+                            return Err(
+                                "No Chrome page target is available to activate."
+                                    .to_string(),
+                            );
+                        }
+                        first
+                    }
+                };
+                let mut browser = cdp_browser_client(port)?;
+                browser.call(
+                    "Target.activateTarget",
+                    serde_json::json!({"targetId": tid}),
+                )?;
+                Ok(format!("Activated tab {}", tid))
+            }
+            "navigate" => {
+                let url = field_str("url");
+                if url.is_empty() {
+                    return Err("navigate requires a url".to_string());
+                }
+                let (mut client, _tid) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let _ = client.call("Page.enable", serde_json::json!({}));
+                let result = client.call(
+                    "Page.navigate",
+                    serde_json::json!({"url": url}),
+                )?;
+                for _ in 0..10 {
+                    let ready = client.call(
+                        "Runtime.evaluate",
+                        serde_json::json!({"expression": "document.readyState", "returnByValue": true}),
+                    );
+                    match ready {
+                        Ok(v) => {
+                            if v.pointer("/result/value").and_then(|x| x.as_str())
+                                == Some("complete")
+                            {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+                let frame = result
+                    .get("frameId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if frame.is_empty() {
+                    Ok(format!("Navigated to {}", url))
+                } else {
+                    Ok(format!("Navigated to {} (frame {})", url, frame))
+                }
+            }
+            "evaluate" => {
+                let expression = field_str("expression");
+                if expression.is_empty() {
+                    return Err("evaluate requires payload.expression".to_string());
+                }
+                let (mut client, _tid) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let result = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": expression, "returnByValue": true}),
+                )?;
+                if let Some(exc) = result.get("exceptionDetails") {
+                    let text = exc
+                        .pointer("/exception/description")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| exc.get("text").and_then(|v| v.as_str()))
+                        .unwrap_or("unknown evaluation error");
+                    return Err(format!("Page evaluation failed: {text}"));
+                }
+                let inner = result.get("result").cloned().unwrap_or(Value::Null);
+                if let Some(v) = inner.get("value") {
+                    return Ok(match v {
+                        Value::String(s) => s.clone(),
+                        Value::Number(n) => n.to_string(),
+                        Value::Bool(b) => b.to_string(),
+                        other => serde_json::to_string_pretty(other)
+                            .unwrap_or_else(|_| other.to_string()),
+                    });
+                }
+                if let Some(u) = inner.get("unserializableValue") {
+                    return Ok(u.to_string());
+                }
+                if let Some(d) = inner.get("description").and_then(|v| v.as_str()) {
+                    return Ok(d.to_string());
+                }
+                Ok(inner
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string())
+            }
+            "snapshot" | "read_page" => {
+                let (mut client, _tid) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let expression = "JSON.stringify({title:document.title,url:location.href,text:(document.body?document.body.innerText:\"\").slice(0,20000)})";
+                let result = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": expression, "returnByValue": true}),
+                )?;
+                let raw = result
+                    .pointer("/result/value")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let parsed: Value =
+                    serde_json::from_str(raw).unwrap_or(Value::Null);
+                let title = parsed
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let url = parsed
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let text = parsed
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                Ok(format!("{}\n{}\n\n{}", title, url, text))
+            }
+            "screenshot" => {
+                let (mut client, _tid) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let _ = client.call("Page.enable", serde_json::json!({}));
+                let full_page = field("fullPage")
+                    .as_bool()
+                    .unwrap_or(false);
+                let result = client.call(
+                    "Page.captureScreenshot",
+                    serde_json::json!({"format": "png", "captureBeyondViewport": full_page}),
+                )?;
+                let data_b64 = result
+                    .get("data")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if data_b64.is_empty() {
+                    return Err("CDP screenshot returned no image data".to_string());
+                }
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data_b64.as_bytes())
+                    .map_err(|e| format!("Screenshot base64 decode failed: {e}"))?;
+                let out_arg = field_str("outputPath");
+                let out_path = if out_arg.is_empty() {
+                    let stamp = iso_from_ms(now_ms_i64()).replace([':', '.'], "-");
+                    format!(
+                        "{}/.superagent/screenshots/cdp-{}.png",
+                        req.workspace.trim_end_matches('/'),
+                        stamp
+                    )
+                } else {
+                    resolve_against_workspace(&req.workspace, &out_arg)
+                };
+                if let Some(parent) = Path::new(&out_path).parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::write(&out_path, &bytes)
+                    .map_err(|e| format!("Writing screenshot failed: {e}"))?;
+                Ok(format!(
+                    "Screenshot saved: {}",
+                    out_path.replace('\\', "/")
+                ))
+            }
+            "get_cookies" => {
+                let (mut client, _tid) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let _ = client.call("Network.enable", serde_json::json!({}));
+                let result =
+                    client.call("Network.getCookies", serde_json::json!({}))?;
+                let cookies = result.get("cookies").cloned().unwrap_or(result);
+                Ok(serde_json::to_string_pretty(&cookies)
+                    .unwrap_or_else(|_| cookies.to_string()))
+            }
+            _ => Err(format!("unsupported CDP command {command}")),
+        }
+    })();
+    match run {
+        Ok(text) => (text, false),
+        Err(e) => (format!("control_chrome_cdp failed: {e}"), true),
+    }
+}
+
 fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     let get_str = |key: &str| {
         args.get(key)
@@ -15309,6 +15957,8 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "rmemory_stats" => execute_rmemory_stats(),
         "rmemory_doctor" => execute_rmemory_doctor(),
         "rmemory_read_cos" => execute_rmemory_read_cos(args),
+        "browser_runtime_status" => execute_browser_runtime_status(args),
+        "control_chrome_cdp" => execute_control_chrome_cdp(req, tc, args, description),
         "ask_question" => {
             let question = get_str("question");
             let options: Vec<String> = args
@@ -15877,6 +16527,18 @@ process.stdin.on("data", (chunk) => {
                             sse_text("bg-killed-ok")
                         } else if last_content.contains("MCP-ECHO:") {
                             sse_text("called-ok")
+                        } else if last_content.contains("Browser Runtime Health") {
+                            sse_text("cdp-status-ok")
+                        } else if last_content.contains("t1 [page]") {
+                            sse_text("targets-ok")
+                        } else if last_content.contains("Opened new tab t-new") {
+                            sse_text("tab-ok")
+                        } else if last_content.contains("Navigated to http://stub.example/") {
+                            sse_text("nav-ok")
+                        } else if last_content.contains("Screenshot saved:") {
+                            sse_text("shot-ok")
+                        } else if last_content.contains("Stub Title") {
+                            sse_text("eval-ok")
                         } else if last_content.contains("\"eligibleToMarkStale\"") {
                             sse_text("retention-ok")
                         } else if last_content.contains("\"truncated\"") {
@@ -16351,6 +17013,42 @@ process.stdin.on("data", (chunk) => {
                             "call_105",
                             "rmemory_save",
                             &serde_json::json!({"id": "user-name", "content": "user name is Ada", "type": "preference", "scope": "project"}),
+                        )
+                    } else if last_content.contains("check browser status") {
+                        sse_tool(
+                            "call_111",
+                            "browser_runtime_status",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("list browser targets") {
+                        sse_tool(
+                            "call_112",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "list_targets"}),
+                        )
+                    } else if last_content.contains("navigate the browser") {
+                        sse_tool(
+                            "call_113",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "navigate", "url": "http://stub.example/"}),
+                        )
+                    } else if last_content.contains("evaluate in the page") {
+                        sse_tool(
+                            "call_114",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "evaluate", "payload": {"expression": "document.title"}}),
+                        )
+                    } else if last_content.contains("open a new tab") {
+                        sse_tool(
+                            "call_115",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "new_tab", "url": "http://stub.example/new"}),
+                        )
+                    } else if last_content.contains("take a screenshot") {
+                        sse_tool(
+                            "call_116",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "screenshot", "outputPath": "shot.png"}),
                         )
                     } else if last_content.contains("make the dir") {
                         sse_tool(
@@ -19205,6 +19903,188 @@ process.stdin.on("data", (chunk) => {
             assert_eq!(convs, 1);
         }
         unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cdp_tools_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        // Free port for the bun CDP stub.
+        let cdp_port: u16 = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let stub_source = r##"const port = Number(process.env.CDP_PORT || 19222);
+const png1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+const targets = [{ id: "t1", type: "page", title: "Stub Title", url: "about:blank", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t1` }];
+Bun.serve({
+  port,
+  fetch(req, server) {
+    const url = new URL(req.url);
+    if (url.pathname === "/json/list") return Response.json(targets);
+    if (url.pathname === "/json/version") return Response.json({ Browser: "StubChrome/1.0", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stub` });
+    if (server.upgrade(req)) return undefined;
+    return new Response("no", { status: 404 });
+  },
+  websocket: {
+    message(ws, msg) {
+      let m;
+      try { m = JSON.parse(String(msg)); } catch { return; }
+      const p = m.params || {};
+      const reply = (result) => ws.send(JSON.stringify({ id: m.id, result }));
+      switch (m.method) {
+        case "Target.createTarget": reply({ targetId: "t-new" }); break;
+        case "Target.closeTarget": reply({ success: true }); break;
+        case "Target.activateTarget": reply({}); break;
+        case "Page.navigate": reply({ frameId: "F1" }); break;
+        case "Page.enable":
+        case "Runtime.enable":
+        case "Network.enable": reply({}); break;
+        case "Page.captureScreenshot": reply({ data: png1x1 }); break;
+        case "Network.getCookies": reply({ cookies: [] }); break;
+        case "Runtime.evaluate": {
+          const e = String(p.expression || "");
+          if (e.includes("innerText")) {
+            reply({ result: { type: "string", value: JSON.stringify({ title: "Stub Title", url: "http://stub/", text: "STUB PAGE TEXT" }) } });
+          } else if (e.includes("readyState")) {
+            reply({ result: { type: "string", value: "complete" } });
+          } else {
+            reply({ result: { type: "string", value: "Stub Title" } });
+          }
+          break;
+        }
+        default: reply({});
+      }
+    },
+  },
+});
+"##;
+        let stub_path = dir.join("cdp-stub.mjs");
+        std::fs::write(&stub_path, stub_source).unwrap();
+        let mut cdp_child = std::process::Command::new("bun")
+            .arg(&stub_path)
+            .env("CDP_PORT", cdp_port.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn bun cdp stub");
+        let mut ready = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", cdp_port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(ready, "cdp stub did not start on port {cdp_port}");
+        std::env::set_var("SUPERAGENT_CDP_PORT", cdp_port.to_string());
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str, expect_approve: bool| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            if expect_approve {
+                let until_perm =
+                    collect_events(&rx, 40, |e| event_type(e) == "permission_required");
+                let perm = until_perm
+                    .iter()
+                    .find(|e| event_type(e) == "permission_required")
+                    .expect("control_chrome_cdp must prompt in off mode")
+                    .clone();
+                let pid = perm["permissionId"].as_str().unwrap().to_string();
+                let approve = dispatch(
+                    engine,
+                    post(
+                        "/api/approve",
+                        serde_json::json!({"permissionId": pid, "approval": true, "sessionId": sid}),
+                    ),
+                );
+                assert_eq!(approve["status"], 200, "approve: {approve}");
+            }
+            let events = collect_events(&rx, 40, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "check browser status please", "cdpflow-001", false)
+                .contains("cdp-status-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "list browser targets please", "cdpflow-002", false)
+                .contains("targets-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "navigate the browser please", "cdpflow-003", true)
+                .contains("nav-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "evaluate in the page please", "cdpflow-004", true)
+                .contains("eval-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "open a new tab please", "cdpflow-005", true)
+                .contains("tab-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "take a screenshot please", "cdpflow-006", true)
+                .contains("shot-ok")
+        );
+        let shot_meta = std::fs::metadata(dir.join("shot.png")).expect("screenshot file written");
+        assert!(shot_meta.len() > 0, "screenshot must be non-empty");
+        unsubscribe_events(sub_id);
+        let _ = cdp_child.kill();
+        let _ = cdp_child.wait();
+        std::env::remove_var("SUPERAGENT_CDP_PORT");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

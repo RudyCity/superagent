@@ -162,3 +162,9 @@ tools end to end (incl. question-confirmed revise/verify/delete chains
 and DB assertions); live run had the real model save/search a fact,
 revise it via preview/apply, and read ready diagnostics. Also corrected
 the teamCoordination default (TS defaults true).
+
+Slice 21 (browser CDP subset) evidence: fixture test drives a bun stub
+CDP server (HTTP discovery + WebSocket JSON-RPC) through status/list/
+navigate/evaluate/new_tab/screenshot; live run drove headless Chrome
+159 end to end (healthy status, data-URL navigation, snapshot text,
+evaluated title, PNG written to the workspace).

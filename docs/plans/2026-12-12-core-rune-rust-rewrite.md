@@ -297,6 +297,18 @@ contracts below, captured from source and live responses:
   Sources: `rmemoryTools.ts`, `rmemoryUtil.ts:842+`, `memoryRecord.ts`,
   `memoryLifecycle.ts:45,79,162,192`, `memoryTelemetry.ts:20`,
   `memoryIntelligence.ts:13`, `jsonConfig.ts:807`.
+- **C32 Browser CDP subset** (slice 21): `browser_runtime_status` {port?}
+  (TS markdown subset: status/listening/PID via netstat/Browser/target
+  count) and `control_chrome_cdp` subset — list_targets, new_tab,
+  close_tab, activate, navigate, evaluate, snapshot, read_page,
+  screenshot, get_cookies — over HTTP discovery (`/json/list`,
+  `/json/version`, port from `debug_port` arg →
+  `$SUPERAGENT_CDP_PORT` → 9222) + per-call WebSocket CDP calls
+  (tungstenite; the slice's first new dependency). Port-closed failures
+  return the TS `CDP_PORT_CLOSED_MSG` verbatim under the
+  `control_chrome_cdp failed: ` prefix; unsupported commands fail
+  closed with the supported list. Sources: `chromeCdpTools.ts:79,332,
+  732`, `chromeCdpMessages.ts:6`, `chromeBrowserTools.ts:501`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -373,10 +385,24 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 21+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20
-  cover the tool round-trip, permission policy, fifty-nine tools (incl.
-  MCP list/call, present_plan, shared memory, file locks, teams, rmemory)
-  and typed subagents.
+  graph/memory engines) — slice 22+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21
+  cover the tool round-trip, permission policy, sixty-one tools (incl.
+  MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
+  browser CDP subset) and typed subagents.
+- **U109** CDP subset only: ~90 TS commands (interactive snapshot/click/
+  type/forms, sessions/claims/sharing, terminal, recording/replay,
+  audits, emulation, upload, dialogs, cursor ops) are not ported and
+  fail closed with the supported list.
+- **U110** snapshot/read_page are evaluate-based text dumps, not the TS
+  accessibility/DOM-tree snapshots.
+- **U111** No auto-launch of Chrome on a refused CDP connection (TS
+  ensureCdpRunning may launch); the port-closed guidance is verbatim.
+- **U112** No multi-agent CDP sessions/claims/leases or tab indicators;
+  per-call fresh WS connections, first-page default targeting.
+- **U113** Slice prompts for non-list CDP commands in off mode; exact TS
+  executor classification parity is unverified.
+- **U114** browser_runtime_status omits supervisor record/mode/uptime/
+  virtual-display lines (no BrowserProcessManager in slice).
 - **U100** RMemory storage is slice-local SQLite with lexical ranking;
   the TS native r-memory engine (vectors.db, ONNX/OpenAI embeddings) is
   not ported, so TS-written memories are invisible to slice rmemory
@@ -836,6 +862,15 @@ Slice 20 (measured 2026-12-13):
 | Live rmemory lifecycle (real provider) | — | model saved/searched `Falcon-20`, revised via preview/apply (script answered confirmation, status `revised`), status relayed `ready` + derived model name | ✓ |
 | Regression: slices 1–19 tests | — | still green (19/19 suite) | ✓ |
 
+Slice 21 (measured 2026-12-13):
+
+| Target | Baseline | Slice 21 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `cdp_tools_flow` | — | 1/1 pass vs bun CDP stub (status/list/navigate/evaluate/new_tab/screenshot file written) | PARITY ✓ (slice scope) |
+| Live headless Chrome 159 (real provider) | — | status Healthy + Browser line; targets listed; navigate+snapshot found data-URL text; evaluate returned title; screenshot file written | ✓ |
+| T2 Distribution | 1.43 GB node_modules | single exe 12.80 MB (tungstenite added) | ≤25 MB ✓ |
+| Regression: slices 1–20 tests | — | still green (20/20 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -875,7 +910,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–20 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–21 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
