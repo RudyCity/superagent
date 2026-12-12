@@ -1124,7 +1124,7 @@ fn build_system_prompt(workspace) {
     parts.push("ROLE:\n- EXECUTION_MANDATE: Act promptly with authorized tools for executable requests. For conversation, questions, writing, and brainstorming, answer directly without forced tool calls.\n- ACTION_OVER_TALK: Perform requested authorized actions when tools can help; verify outcomes and be candid about limitations.");
     parts.push("# OPERATING PRINCIPLES\n- Minimal Safe Change: minimal surface area for user goal.\n- Evidence > Inference: base choices on intent, runtime output, tests, code. Never hallucinate APIs/facts.\n- Rigorous Internal Reasoning: deep private reasoning; report answers, decisions, evidence, trade-offs, residual risks.\n- Context Invariants: fix goal, constraints, affected interfaces before acting; refresh on new evidence.\n- Risk-Proportional Effort: direct answers for simple queries; inspect pre-edit; plan only when scope/risk warrants.");
     parts.push("# CRITICAL RULES\n- TOOL_FIRST: For file, template, session, or codebase questions, invoke available inspection tools before claims.\n- COMMUNICATION: Match the active renderer; markdown is fine unless the workspace defines otherwise. Lead: direct answer -> rationale -> evidence (file:line) -> trade-offs/risks. Adapt to user language.\n- PROJECT_COMPLETION_SUMMARY: after any project/feature/multi-step task, ALWAYS structured conclusion before file changes: (1) Outcome & goal, (2) Solutions & highlights, (3) Verification & tests, (4) Next steps.\n- NO_AUTO_COMMIT: Do not commit changes unless explicitly requested.\n- SECURITY: Never expose secrets, credentials, or API keys.\n- ZERO_DEFECT: Validate syntax, types, edge cases. No TODO/FIXME stubs or unverified claims.");
-    parts.push("# TOOL USAGE GUIDELINES\n- TOOL_DISCOVERY: The core file/search/shell tools are pre-exposed and can be called directly: run_command, read_file (filePaths batch), write_file (files batch), replace_file_content (edits batch), multi_replace_file_content (files batch), apply_patch (patches batch), ripgrep_search, list_directory, git_action, glob, list_tools, describe_tool, ask_question, define_subagent, invoke_subagent, manage_subagents, send_message, inspect_session, search_history, fetch_url, run_background_process, inspect_background_log, kill_process. Do not call tools that are not listed here.\n- BATCH_CONTRACT: Always use batch array arguments even when targeting 1 file.\n- SEARCH: ripgrep_search (fast; one path per call), list_directory for listings.");
+    parts.push("# TOOL USAGE GUIDELINES\n- TOOL_DISCOVERY: The core file/search/shell tools are pre-exposed and can be called directly: run_command, read_file (filePaths batch), write_file (files batch), replace_file_content (edits batch), multi_replace_file_content (files batch), apply_patch (patches batch), ripgrep_search, list_directory, git_action, glob, list_tools, describe_tool, ask_question, define_subagent, invoke_subagent, manage_subagents, send_message, inspect_session, search_history, fetch_url, run_background_process, inspect_background_log, kill_process, list_mcp_tools, call_mcp_tool. Do not call tools that are not listed here.\n- BATCH_CONTRACT: Always use batch array arguments even when targeting 1 file.\n- SEARCH: ripgrep_search (fast; one path per call), list_directory for listings.");
     let cwd = sa_cwd();
     let loaded_path = "";
     let scoped = [workspace + "/.agents/AGENTS.md", workspace + "/.agents/agents.md", cwd + "/.agents/AGENTS.md", cwd + "/.agents/agents.md"];
@@ -1594,6 +1594,52 @@ fn answer_route(req) {
     resp(200, "{\"success\":true}")
 }
 
+fn mcp_route() {
+    let config = load_config();
+    let servers_obj = jget(config, "mcpServers");
+    let servers = [];
+    if jtype(servers_obj) == "object" {
+        for name in jkeys(servers_obj) {
+            let cfg = jget(servers_obj, name);
+            let transport_raw = js(jget(cfg, "transport"));
+            let transport = "stdio";
+            if transport_raw != "" {
+                transport = transport_raw;
+            }
+            let obj = "{\"name\":" + jstr(name) + ",\"transport\":" + jstr(transport);
+            if jtype(jget(cfg, "url")) == "string" {
+                obj = obj + ",\"url\":" + jget(cfg, "url");
+                obj = obj + ",\"headersFromEnv\":" + val_or(cfg, "headersFromEnv", "{}");
+                obj = obj + ",\"oauth\":" + val_or(cfg, "oauth", "false");
+            } else {
+                obj = obj + ",\"command\":" + val_or(cfg, "command", "\"\"");
+                obj = obj + ",\"args\":" + val_or(cfg, "args", "[]");
+                obj = obj + ",\"env\":" + val_or(cfg, "env", "{}");
+            }
+            let disabled_raw = jget(cfg, "disabled");
+            let disabled_text = if jtype(disabled_raw) == "bool" { disabled_raw } else { "false" };
+            obj = obj + ",\"disabled\":" + disabled_text;
+            let st = sa_mcp_status(name);
+            obj = obj + ",\"status\":" + jstr(js(jget(st, "status")));
+            let tool_names = [];
+            let tools_arr = jget(st, "tools");
+            let ti = 0;
+            while ti < jlen(tools_arr) {
+                tool_names.push(jstr(js(jat(tools_arr, ti))));
+                ti += 1;
+            }
+            obj = obj + ",\"tools\":[" + s_join(tool_names, ",") + "]";
+            let err_raw = jget(st, "error");
+            if jtype(err_raw) == "string" && js(err_raw) != "" {
+                obj = obj + ",\"error\":" + jstr(js(err_raw));
+            }
+            obj = obj + "}";
+            servers.push(obj);
+        }
+    }
+    resp(200, "{\"success\":true,\"servers\":[" + s_join(servers, ",") + "]}")
+}
+
 pub fn handle_request(req) {
     let method = js(jget(req, "method"));
     let path = js(jget(req, "path"));
@@ -1623,6 +1669,12 @@ pub fn handle_request(req) {
             return resp(401, "{\"error\":\"Unauthorized\"}");
         }
         return config_route();
+    }
+    if method == "GET" && path == "/api/config/mcp" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return mcp_route();
     }
     if method == "POST" && path == "/api/init" {
         if !authorized(req) {

@@ -215,6 +215,14 @@ contracts below, captured from source and live responses:
   Sources: `sessionTools.ts:269`, `otherTools.ts:467`, `networkTools.ts:147`,
   `shellTools.ts:617`, `backgroundProcessTools.ts:461`,
   `processInspectionTools.ts:660`.
+- **C26 MCP client surface** (slice 15): servers configured in
+  `model-config.json` `mcpServers`; stdio transport with lazy spawn +
+  `initialize` handshake + `tools/list` caching; `list_mcp_tools` enumerates
+  without prompting (manager-equivalent connection), `call_mcp_tool`
+  prompts in off mode; `GET /api/config/mcp` mirrors the TS route shape
+  (transport normalization, url/command fields, disabled) with live status
+  from the slice session cache. Sources: `serverRoutes.ts:6377`,
+  `configTypes.ts:197`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -290,13 +298,17 @@ contracts below, captured from source and live responses:
 - **U26** Accept-turn size guard measures chars, TS measures bytes.
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
-- **U28** Full agent loop semantics (browser/MCP tool surfaces, context
-  graph/memory) — slice 15+. Slice 5/9/10/11/12/13/14 cover the tool
-  round-trip, permission policy, and nineteen tools (run/read-batch/
-  write-batch/replace-batch/multi-replace/apply-patch/ask/ripgrep/list/git/
-  glob/list_tools/describe_tool/inspect_session/search_history/fetch_url/
-  run_background_process/inspect_background_log/kill_process) plus typed
-  subagents.
+- **U28** Full agent loop semantics (browser CDP/vision tools, context
+  graph/memory engines) — slice 16+. Slice 5/9/10/11/12/13/14/15 cover the
+  tool round-trip, permission policy, twenty-one tools (incl. MCP
+  list/call) and typed subagents.
+- **U69** `GET /api/config/mcp` status reflects only sessions the slice has
+  opened (no manager-owned persistent connections, no probe-on-read).
+- **U70** `call_mcp_tool` prompting is slice policy (off→prompt,
+  scoped/full→allow); TS MCP permission isolation is not ported.
+- **U71** MCP requests serialize on a per-server lock; a hung server blocks
+  that server's calls for up to the 30s request timeout.
+- **U72** Streamable-HTTP MCP transport unsupported (stdio only).
 - **U60** `search_history` debug mode ignored; ranking is timestamp-DESC
   (route semantics), not semantic-search scoring.
 - **U61** `inspect_session` not-found/error texts are slice-defined;
@@ -603,6 +615,14 @@ Slice 14 (measured 2026-12-13):
 | Live cross-session search (real provider) | — | model `search_history` found `sess_soak01` in the slice-8 soak DB and answered with exactly that id | ✓ |
 | Regression: slices 1–13 tests | — | still green (13/13 suite) | ✓ |
 
+Slice 15 (measured 2026-12-13):
+
+| Target | Baseline | Slice 15 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `mcp_tools_roundtrip` | — | 1/1 pass (config listing not-connected → lazy connect on list → connected with tools; call prompts in off mode, echo round-trips) | PARITY ✓ (slice scope) |
+| Live MCP turn (real provider + bun stub server) | — | model `list_mcp_tools` + `call_mcp_tool` executed over stdio JSON-RPC; output relayed exactly `MCP-ECHO:LIVE-MCP-5` | ✓ |
+| Regression: slices 1–14 tests | — | still green (14/14 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -642,7 +662,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–14 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–15 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

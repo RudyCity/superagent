@@ -126,3 +126,8 @@ Slice 14 (session/background tools) evidence: fixture test drives
 inspect/search/fetch/background-spawn/log/kill against seeded DB rows and
 a stub page; live run had the model find the slice-8 soak session id via
 cross-session `search_history` on the staging profile database.
+
+Slice 15 (MCP client) evidence: fixture test round-trips a bun stub MCP
+server over stdio (list → connected status → call with permission);
+live run had the model list then call `echo_marker` on the stub server
+and relay its output exactly.

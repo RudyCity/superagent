@@ -84,6 +84,15 @@ struct BgProc {
     child: Option<std::process::Child>,
 }
 
+struct McpSession {
+    name: String,
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    rx: mpsc::Receiver<String>,
+    next_id: i64,
+    tools: Vec<Value>,
+}
+
 struct PendingQuestion {
     id: String,
     session_id: String,
@@ -101,6 +110,7 @@ struct HostState {
     sub_types: Vec<SubTypeDef>,
     sub_records: Vec<SubRecord>,
     background: Vec<BgProc>,
+    mcp_sessions: Vec<Arc<Mutex<McpSession>>>,
     session_grants: Vec<String>,
     running_sessions: Vec<String>,
     sub_counter: u64,
@@ -120,6 +130,7 @@ fn state() -> &'static Mutex<HostState> {
             sub_types: Vec::new(),
             sub_records: Vec::new(),
             background: Vec::new(),
+            mcp_sessions: Vec::new(),
             session_grants: Vec::new(),
             running_sessions: Vec::new(),
             sub_counter: 0,
@@ -139,6 +150,7 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.sub_types.clear();
     guard.sub_records.clear();
     guard.background.clear();
+    guard.mcp_sessions.clear();
     guard.session_grants.clear();
     guard.running_sessions.clear();
 }
@@ -1428,6 +1440,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_receipt_write__meta)?;
     m.function_meta(sa_receipt_note_turn__meta)?;
     m.function_meta(sa_platform__meta)?;
+    m.function_meta(sa_mcp_status__meta)?;
     m.function_meta(jget__meta)?;
     m.function_meta(js__meta)?;
     m.function_meta(ji__meta)?;
@@ -3042,6 +3055,34 @@ fn tool_schemas() -> Value {
                     "required": ["pid"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_mcp_tools",
+                "description": "List tools exposed by a configured MCP server (connects on first use).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"server": {"type": "string"}},
+                    "required": ["server"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "call_mcp_tool",
+                "description": "Call a tool on a configured MCP server and return its text output.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "server": {"type": "string"},
+                        "tool": {"type": "string"},
+                        "arguments": {"type": "object"}
+                    },
+                    "required": ["server", "tool"]
+                }
+            }
         }
     ])
 }
@@ -3090,6 +3131,8 @@ fn tool_description(name: &str, args: &Value) -> String {
             format!("Patch file: {first}")
         }
         "glob" => format!("Glob: {}", get("pattern")),
+        "list_mcp_tools" => format!("List MCP tools: {}", get("server")),
+        "call_mcp_tool" => format!("Call MCP tool: {}/{}", get("server"), get("tool")),
         "list_tools" => "List tools".to_string(),
         "define_subagent" => format!("Define subagent: {}", get("name")),
         "invoke_subagent" => format!("Invoke subagent: {}", get("typeName")),
@@ -4328,6 +4371,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "search_history",
             "fetch_url",
             "inspect_background_log",
+            "list_mcp_tools",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -4352,6 +4396,8 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "run_background_process",
             "inspect_background_log",
             "kill_process",
+            "list_mcp_tools",
+            "call_mcp_tool",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -5456,6 +5502,345 @@ fn execute_kill_process(req: &TurnRequest, args: &Value) -> (String, bool) {
     (format!("Killed background process {id} (pid {pid})."), false)
 }
 
+fn load_model_config_json() -> Value {
+    let text = std::fs::read_to_string(
+        Path::new(&current_config().config_dir).join("model-config.json"),
+    )
+    .unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or(Value::Null)
+}
+
+fn mcp_server_config(name: &str) -> Option<Value> {
+    let config = load_model_config_json();
+    config
+        .get("mcpServers")
+        .and_then(|s| s.get(name))
+        .cloned()
+}
+
+fn configured_mcp_names() -> Vec<String> {
+    let config = load_model_config_json();
+    match config.get("mcpServers") {
+        Some(Value::Object(map)) => map.keys().cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn mcp_request_locked(session: &mut McpSession, method: &str, params: Value) -> Result<Value, String> {
+    session.next_id += 1;
+    let id = session.next_id;
+    let request = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params,
+    });
+    use std::io::Write as _;
+    let line = format!("{}\n", request.to_string());
+    session
+        .stdin
+        .write_all(line.as_bytes())
+        .map_err(|e| format!("MCP write failed: {e}"))?;
+    session.stdin.flush().map_err(|e| e.to_string())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(format!("MCP request timed out: {method}"));
+        }
+        let line = session
+            .rx
+            .recv_timeout(remaining)
+            .map_err(|_| format!("MCP request timed out: {method}"))?;
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if value.get("id").and_then(|v| v.as_i64()) != Some(id) {
+            continue;
+        }
+        if let Some(error) = value.get("error") {
+            let message = error
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("MCP error")
+                .to_string();
+            return Err(message);
+        }
+        return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+    }
+}
+
+fn mcp_ensure_session(
+    name: &str,
+    cfg: &Value,
+    workspace: &str,
+) -> Result<Arc<Mutex<McpSession>>, String> {
+    {
+        let guard = state().lock().unwrap();
+        if let Some(existing) = guard
+            .mcp_sessions
+            .iter()
+            .find(|s| s.lock().unwrap().name == name)
+        {
+            return Ok(existing.clone());
+        }
+    }
+    if cfg.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Err(format!("MCP server '{name}' is disabled"));
+    }
+    let transport = cfg.get("transport").and_then(|v| v.as_str()).unwrap_or("");
+    if transport == "http" || transport == "streamable-http" {
+        return Err("HTTP MCP transport is not supported by the slice host yet".to_string());
+    }
+    let command = cfg
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if command.trim().is_empty() {
+        return Err(format!("MCP server '{name}' has no command configured"));
+    }
+    let args: Vec<String> = cfg
+        .get("args")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut cmd = std::process::Command::new(&command);
+    cmd.args(&args)
+        .current_dir(workspace)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    if let Some(env_obj) = cfg.get("env").and_then(|v| v.as_object()) {
+        for (key, value) in env_obj {
+            if let Some(s) = value.as_str() {
+                let expanded = if let Some(stripped) = s.strip_prefix("${") {
+                    if let Some(var) = stripped.strip_suffix('}') {
+                        std::env::var(var).unwrap_or_default()
+                    } else {
+                        s.to_string()
+                    }
+                } else {
+                    s.to_string()
+                };
+                cmd.env(key, expanded);
+            }
+        }
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn MCP server '{name}': {e}"))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "MCP child stdin unavailable".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "MCP child stdout unavailable".to_string())?;
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        use std::io::BufRead as _;
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut session = McpSession {
+        name: name.to_string(),
+        child,
+        stdin,
+        rx,
+        next_id: 0,
+        tools: Vec::new(),
+    };
+    let init_params = serde_json::json!({
+        "protocolVersion": "2025-03-26",
+        "capabilities": {},
+        "clientInfo": {"name": "superagent-core-rune", "version": env!("CARGO_PKG_VERSION")},
+    });
+    mcp_request_locked(&mut session, "initialize", init_params)?;
+    // Best-effort initialized notification (no response expected).
+    let _ = writeln!(
+        session.stdin,
+        "{}",
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    );
+    let _ = session.stdin.flush();
+    let tools_result = mcp_request_locked(&mut session, "tools/list", serde_json::json!({}))?;
+    session.tools = tools_result
+        .get("tools")
+        .and_then(|t| t.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let arc = Arc::new(Mutex::new(session));
+    state().lock().unwrap().mcp_sessions.push(arc.clone());
+    Ok(arc)
+}
+
+fn execute_list_mcp_tools(args: &Value) -> (String, bool) {
+    let server = args
+        .get("server")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if server.trim().is_empty() {
+        return ("Error: list_mcp_tools requires a server name".to_string(), true);
+    }
+    let Some(cfg) = mcp_server_config(&server) else {
+        let names = configured_mcp_names();
+        return (
+            format!(
+                "Error: MCP server '{server}' is not configured. Configured servers: {}",
+                names.join(", ")
+            ),
+            true,
+        );
+    };
+    let workspace = std::env::current_dir()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    match mcp_ensure_session(&server, &cfg, &workspace) {
+        Ok(session_arc) => {
+            let tools = session_arc.lock().unwrap().tools.clone();
+            if tools.is_empty() {
+                return (format!("MCP server '{server}' exposes no tools."), false);
+            }
+            let lines: Vec<String> = tools
+                .iter()
+                .map(|t| {
+                    let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                    let desc = t
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if desc.is_empty() {
+                        format!("- {name}")
+                    } else {
+                        format!("- {name}: {}", desc.lines().next().unwrap_or(""))
+                    }
+                })
+                .collect();
+            (lines.join("\n"), false)
+        }
+        Err(e) => (format!("Error: {e}"), true),
+    }
+}
+
+fn execute_call_mcp_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
+    let server = args
+        .get("server")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let tool = args
+        .get("tool")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if server.trim().is_empty() || tool.trim().is_empty() {
+        return (
+            "Error: call_mcp_tool requires server and tool".to_string(),
+            true,
+        );
+    }
+    let arguments = args
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let Some(cfg) = mcp_server_config(&server) else {
+        let names = configured_mcp_names();
+        return (
+            format!(
+                "Error: MCP server '{server}' is not configured. Configured servers: {}",
+                names.join(", ")
+            ),
+            true,
+        );
+    };
+    if !session_granted(&req.session_id) && yolo_mode() == "off" {
+        if !ask_permission(req, tc, args, description, false) {
+            return ("Permission denied by user".to_string(), true);
+        }
+    }
+    let session_arc = match mcp_ensure_session(&server, &cfg, &req.workspace) {
+        Ok(s) => s,
+        Err(e) => return (format!("Error: {e}"), true),
+    };
+    let mut session = session_arc.lock().unwrap();
+    let params = serde_json::json!({"name": tool, "arguments": arguments});
+    match mcp_request_locked(&mut session, "tools/call", params) {
+        Ok(result) => {
+            let is_error = result
+                .get("isError")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let text = match result.get("content").and_then(|c| c.as_array()) {
+                Some(parts) => parts
+                    .iter()
+                    .filter_map(|p| {
+                        if p.get("type").and_then(|v| v.as_str()) == Some("text") {
+                            p.get("text").and_then(|v| v.as_str()).map(|s| s.to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                None => result.to_string(),
+            };
+            let text = if text.is_empty() {
+                result.to_string()
+            } else {
+                text
+            };
+            (text.chars().take(100_000).collect(), is_error)
+        }
+        Err(e) => (format!("Error: {e}"), true),
+    }
+}
+
+#[rune::function(keep)]
+fn sa_mcp_status(server: &str) -> String {
+    let guard = state().lock().unwrap();
+    let found = guard
+        .mcp_sessions
+        .iter()
+        .find(|s| s.lock().unwrap().name == server)
+        .map(|s| {
+            let mut session = s.lock().unwrap();
+            let names: Vec<String> = session
+                .tools
+                .iter()
+                .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(|n| n.to_string()))
+                .collect();
+            (names, session.child.try_wait().ok().flatten().is_none())
+        });
+    match found {
+        Some((names, alive)) => {
+            if alive {
+                serde_json::json!({"status": "connected", "tools": names}).to_string()
+            } else {
+                serde_json::json!({"status": "error", "tools": names, "error": "process exited"}).to_string()
+            }
+        }
+        None => serde_json::json!({"status": "not-connected", "tools": []}).to_string(),
+    }
+}
+
 fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     let get_str = |key: &str| {
         args.get(key)
@@ -5802,6 +6187,8 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "manage_subagents" => execute_manage_subagents(req, args),
         "send_message" => execute_send_message(req, args),
         "inspect_session" => execute_inspect_session(args),
+        "list_mcp_tools" => execute_list_mcp_tools(args),
+        "call_mcp_tool" => execute_call_mcp_tool(req, tc, args, description),
         "search_history" => execute_search_history(req, args),
         "fetch_url" => execute_fetch_url(args),
         "run_background_process" => execute_run_background(req, tc, args, description),
@@ -6219,6 +6606,35 @@ mod tests {
     use std::sync::Mutex as StdMutex;
 
     // Host state and the VM are process-global; serialize script tests.
+    const MCP_STUB_SOURCE: &str = r#"let buf = "";
+process.stdin.on("data", (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf("\n")) >= 0) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    let msg;
+    try { msg = JSON.parse(line); } catch { continue; }
+    const respond = (result, error) => {
+      const o = { jsonrpc: "2.0", id: msg.id };
+      if (error) o.error = error; else o.result = result;
+      process.stdout.write(JSON.stringify(o) + "\n");
+    };
+    if (msg.method === "initialize") {
+      respond({ protocolVersion: (msg.params && msg.params.protocolVersion) || "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "stub-mcp", version: "1.0.0" } });
+    } else if (msg.method === "tools/list") {
+      respond({ tools: [{ name: "echo_marker", description: "Echo the marker argument", inputSchema: { type: "object", properties: { marker: { type: "string" } }, required: ["marker"] } }] });
+    } else if (msg.method === "tools/call") {
+      const a = (msg.params && msg.params.arguments) || {};
+      respond({ content: [{ type: "text", text: "MCP-ECHO:" + (a.marker ?? "") }] });
+    } else if (msg.id !== undefined) {
+      respond(null, { code: -32601, message: "method not found" });
+    }
+  }
+});
+"#;
+
     static RUN_LOCK: StdMutex<()> = StdMutex::new(());
 
     fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
@@ -6344,6 +6760,10 @@ mod tests {
                             sse_text("bg-log-ok")
                         } else if last_content.contains("Killed background") {
                             sse_text("bg-killed-ok")
+                        } else if last_content.contains("MCP-ECHO:") {
+                            sse_text("called-ok")
+                        } else if last_content.contains("echo_marker") {
+                            sse_text("listed-mcp-ok")
                         } else if last_content.contains("AGENTS.md") {
                             sse_text("listed-ok")
                         } else {
@@ -6474,6 +6894,18 @@ mod tests {
                             "call_36",
                             "kill_process",
                             &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("list mcp") {
+                        sse_tool(
+                            "call_41",
+                            "list_mcp_tools",
+                            &serde_json::json!({"server": "stub-mcp"}),
+                        )
+                    } else if last_content.contains("call mcp echo") {
+                        sse_tool(
+                            "call_42",
+                            "call_mcp_tool",
+                            &serde_json::json!({"server": "stub-mcp", "tool": "echo_marker", "arguments": {"marker": "MCP-MARK"}}),
                         )
                     } else if last_content.contains("make the dir") {
                         sse_tool(
@@ -6622,7 +7054,13 @@ mod tests {
             "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
         )
         .unwrap();
+        let stub_path = format!(
+            "{}/mcp-stub.mjs",
+            dir.to_string_lossy().replace('\\', "/")
+        );
+        std::fs::write(dir.join("mcp-stub.mjs"), MCP_STUB_SOURCE).unwrap();
         let model_config = serde_json::json!({
+            "mcpServers": {"stub-mcp": {"command": "bun", "args": [stub_path]}},
             "providers": [
                 {"id": "enc-prov", "name": "Enc", "apiKey": "enc:v1:AwMDAwMDAwMDAwMD1WsuyfvzYf5rM6FXmSA03VaVjnM2STcsDiU7KIAyhjXU", "custom": 1},
                 {"id": "plain-prov", "apiKey": "sk-livekey123456"},
@@ -8325,6 +8763,136 @@ mod tests {
                 .contains("bg-killed-ok")
         );
         unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_tools_roundtrip() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let get = |path: &str| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "GET",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": "",
+            })
+        };
+
+        // Config listing before any connection: not-connected.
+        let listing0 = dispatch(&mut engine, get("/api/config/mcp"));
+        assert_eq!(listing0["status"], 200, "listing0: {listing0}");
+        let servers0 = body_of(&listing0)["servers"].as_array().unwrap().clone();
+        assert_eq!(servers0.len(), 1);
+        assert_eq!(servers0[0]["name"], "stub-mcp");
+        assert_eq!(servers0[0]["status"], "not-connected");
+
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+
+        // list_mcp_tools lazily connects and enumerates without prompting.
+        let chat1 = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "list mcp tools please",
+                    "sessionId": sid,
+                    "clientMessageId": "mcp-list-001",
+                }),
+            ),
+        );
+        assert_eq!(chat1["status"], 200, "chat1: {chat1}");
+        let ev1 = collect_events(&rx, 30, completed);
+        assert!(
+            assembled_of(&ev1).contains("listed-mcp-ok"),
+            "list turn: {ev1:?}"
+        );
+        assert!(
+            !ev1.iter().any(|e| event_type(e) == "permission_required"),
+            "listing must not prompt: {ev1:?}"
+        );
+
+        // call_mcp_tool prompts in off mode; approval round-trips the echo.
+        let chat2 = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "call mcp echo please",
+                    "sessionId": sid,
+                    "clientMessageId": "mcp-call-001",
+                }),
+            ),
+        );
+        assert_eq!(chat2["status"], 200, "chat2: {chat2}");
+        let until_perm = collect_events(&rx, 30, |e| event_type(e) == "permission_required");
+        let perm = until_perm
+            .iter()
+            .find(|e| event_type(e) == "permission_required")
+            .expect("call_mcp_tool must prompt in off mode")
+            .clone();
+        let pid = perm["permissionId"].as_str().unwrap().to_string();
+        let approve = dispatch(
+            &mut engine,
+            post(
+                "/api/approve",
+                serde_json::json!({"permissionId": pid, "approval": true, "sessionId": sid}),
+            ),
+        );
+        assert_eq!(approve["status"], 200, "approve: {approve}");
+        let ev2 = collect_events(&rx, 30, completed);
+        assert!(
+            assembled_of(&ev2).contains("called-ok"),
+            "call turn: {ev2:?}"
+        );
+        unsubscribe_events(sub_id);
+
+        // Config listing now reports the live connection and its tools.
+        let listing1 = dispatch(&mut engine, get("/api/config/mcp"));
+        let servers1 = body_of(&listing1)["servers"].as_array().unwrap().clone();
+        assert_eq!(servers1[0]["status"], "connected");
+        assert_eq!(servers1[0]["tools"][0], "echo_marker");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
