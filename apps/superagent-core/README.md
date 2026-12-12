@@ -178,3 +178,8 @@ Slice 23 (PDF engine subset) evidence: fixture test inspects/extracts a
 hand-built 5-object PDF, rotates it (output verified to carry
 `/Rotate 90`), and splits it; live run had the real model run all four
 tools in one turn with outputs verified on disk.
+
+Slice 24 (media tools) evidence: fixture test inspects a generated 2×2
+PNG, probes capabilities/plan, resizes to verified 4×4 and converts to
+JPEG; live run had the real model run all five media calls in one turn
+with outputs verified by ffprobe and on disk.
