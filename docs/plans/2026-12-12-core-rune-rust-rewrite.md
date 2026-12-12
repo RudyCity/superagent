@@ -74,6 +74,16 @@ contracts below, captured from source and live responses:
   `messages` 81882 rows, `workspaces` 111 rows).
 - **C4 Auth**: Core writes `server-info-<port>.json` / `server-info.json` with
   `authToken`; clients send `Authorization: Bearer …` or `x-auth-token`.
+- **C9 (PARTIAL) Session binding rules** — `decideSessionBinding`
+  (`sessionBinding.ts:65`): explicit `allowWorkspaceMove` opt-in is the only
+  sanctioned re-home; a live binding wins over durable history and a
+  workspace mismatch against it yields **409 `SESSION_BOUND_ELSEWHERE`**;
+  `storedHistoryWorkspace` is consulted only when no live binding exists.
+  Attach-side evidence: `resolveSession` binds by `(clientMode,
+  x-workspace-path)`; supervised Core workers (`SUPERAGENT_CORE_WORKER=1`)
+  reject resume without a matching receipt (409). FULL characterization of
+  `/api/init` + `/api/chat` + SSE replay is still required before S4 code —
+  do not build S4 on this partial lock alone.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
