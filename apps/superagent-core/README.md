@@ -131,3 +131,10 @@ Slice 15 (MCP client) evidence: fixture test round-trips a bun stub MCP
 server over stdio (list → connected status → call with permission);
 live run had the model list then call `echo_marker` on the stub server
 and relay its output exactly.
+
+Slice 16 (plan approval + shared memory) evidence: fixture test drives
+present_plan approve/reject through /api/plan/respond (403/404/400
+shapes, plan_decided broadcast), empty-plan validation, and a
+save→SQLite row→read round-trip in TS formats; live run had the model
+present a plan approved over the route and relay a saved memory back
+through read_shared_memory.

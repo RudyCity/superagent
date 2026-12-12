@@ -100,6 +100,13 @@ struct PendingQuestion {
     tx: mpsc::Sender<String>,
 }
 
+struct PendingPlan {
+    id: String,
+    session_id: String,
+    workspace: String,
+    tx: mpsc::Sender<String>,
+}
+
 struct HostState {
     config: Option<CoreConfig>,
     args: Vec<String>,
@@ -107,6 +114,7 @@ struct HostState {
     subscribers: Vec<Subscriber>,
     permissions: Vec<PendingPermission>,
     questions: Vec<PendingQuestion>,
+    plans: Vec<PendingPlan>,
     sub_types: Vec<SubTypeDef>,
     sub_records: Vec<SubRecord>,
     background: Vec<BgProc>,
@@ -127,6 +135,7 @@ fn state() -> &'static Mutex<HostState> {
             subscribers: Vec::new(),
             permissions: Vec::new(),
             questions: Vec::new(),
+            plans: Vec::new(),
             sub_types: Vec::new(),
             sub_records: Vec::new(),
             background: Vec::new(),
@@ -147,6 +156,7 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.subscribers.clear();
     guard.permissions.clear();
     guard.questions.clear();
+    guard.plans.clear();
     guard.sub_types.clear();
     guard.sub_records.clear();
     guard.background.clear();
@@ -1034,6 +1044,75 @@ fn request_question(
     }
 }
 
+/// Broadcast plan_required and wait for the owning session's decision.
+/// Mirrors PromptRegistry.requestPlan: 10-minute TTL, expiry resolves to
+/// PLAN_EXPIRED {approved:false, feedback:"The plan request expired..."}.
+fn request_plan(
+    session_id: &str,
+    workspace: &str,
+    plan: &str,
+    title: Option<&str>,
+) -> (bool, Option<String>) {
+    let plan_id = new_uuid();
+    let (tx, rx) = mpsc::channel::<String>();
+    {
+        let mut guard = state().lock().unwrap();
+        guard.plans.push(PendingPlan {
+            id: plan_id.clone(),
+            session_id: session_id.to_string(),
+            workspace: workspace.to_string(),
+            tx,
+        });
+    }
+    let mut event = serde_json::json!({
+        "type": "plan_required",
+        "planId": plan_id,
+        "plan": plan,
+        "planState": "PLANNING_PENDING",
+        "sessionId": session_id,
+        "workspace": workspace,
+    });
+    if let Some(t) = title {
+        event["title"] = Value::String(t.to_string());
+    }
+    broadcast_event_json(&event.to_string());
+    let remove = |guard: &mut HostState| {
+        guard.plans.retain(|p| p.id != plan_id);
+    };
+    match rx.recv_timeout(std::time::Duration::from_secs(600)) {
+        Ok(decision_json) => {
+            remove(&mut state().lock().unwrap());
+            let decision: Value =
+                serde_json::from_str(&decision_json).unwrap_or(Value::Null);
+            let approved = decision
+                .get("approved")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let feedback = decision
+                .get("feedback")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            (approved, feedback)
+        }
+        Err(_) => {
+            remove(&mut state().lock().unwrap());
+            broadcast_event_json(
+                &serde_json::json!({
+                    "type": "plan_expired",
+                    "planId": plan_id,
+                    "sessionId": session_id,
+                    "workspace": workspace,
+                })
+                .to_string(),
+            );
+            (
+                false,
+                Some("The plan request expired without a decision.".to_string()),
+            )
+        }
+    }
+}
+
 fn pending_envelope(found: Option<(&str, &str, &str)>) -> String {
     match found {
         Some((session_id, workspace, _)) => serde_json::json!({
@@ -1104,6 +1183,91 @@ fn sa_resolve_question(question_id: &str, answer_json: &str) -> bool {
     };
     match tx {
         Some(sender) => sender.send(answer_json.to_string()).is_ok(),
+        None => false,
+    }
+}
+
+#[rune::function(keep)]
+fn sa_pending_plan(plan_id: &str) -> String {
+    let guard = state().lock().unwrap();
+    let found = guard
+        .plans
+        .iter()
+        .find(|p| p.id == plan_id)
+        .map(|p| (p.session_id.clone(), p.workspace.clone(), plan_id.to_string()));
+    let triple = found.as_ref().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()));
+    pending_envelope(triple)
+}
+
+/// JSON array of pending plan ids owned by one session (route single-candidate
+/// resolution mirrors PromptRegistry.pendingPlanIds).
+#[rune::function(keep)]
+fn sa_pending_plan_ids(session_id: &str) -> String {
+    let guard = state().lock().unwrap();
+    let ids: Vec<String> = guard
+        .plans
+        .iter()
+        .filter(|p| p.session_id == session_id)
+        .map(|p| p.id.clone())
+        .collect();
+    Value::Array(
+        ids.into_iter()
+            .map(Value::String)
+            .collect::<Vec<Value>>(),
+    )
+    .to_string()
+}
+
+/// Resolve a pending plan with decision_json {approved, feedback?}; feedback
+/// is truncated to 4000 chars (route parity) and plan_decided is broadcast
+/// like the TS /api/plan/respond route does after resolvePlan.
+#[rune::function(keep)]
+fn sa_resolve_plan(plan_id: &str, decision_json: &str) -> bool {
+    let decision: Value = serde_json::from_str(decision_json).unwrap_or(Value::Null);
+    let approved = decision
+        .get("approved")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let feedback = decision
+        .get("feedback")
+        .and_then(|v| v.as_str())
+        .map(|s| s.chars().take(4000).collect::<String>());
+    let mut payload = serde_json::json!({"approved": approved});
+    if let Some(fb) = &feedback {
+        payload["feedback"] = Value::String(fb.clone());
+    }
+    let (tx, session_id, workspace) = {
+        let mut guard = state().lock().unwrap();
+        let pos = guard.plans.iter().position(|p| p.id == plan_id);
+        match pos {
+            Some(idx) => {
+                let entry = guard.plans.remove(idx);
+                (
+                    Some(entry.tx),
+                    entry.session_id.clone(),
+                    entry.workspace.clone(),
+                )
+            }
+            None => (None, String::new(), String::new()),
+        }
+    };
+    match tx {
+        Some(sender) => {
+            let sent = sender.send(payload.to_string()).is_ok();
+            if sent {
+                broadcast_event_json(
+                    &serde_json::json!({
+                        "type": "plan_decided",
+                        "planId": plan_id,
+                        "decision": if approved { "approve" } else { "reject" },
+                        "sessionId": session_id,
+                        "workspace": workspace,
+                    })
+                    .to_string(),
+                );
+            }
+            sent
+        }
         None => false,
     }
 }
@@ -1434,6 +1598,9 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_resolve_permission__meta)?;
     m.function_meta(sa_pending_question__meta)?;
     m.function_meta(sa_resolve_question__meta)?;
+    m.function_meta(sa_pending_plan__meta)?;
+    m.function_meta(sa_pending_plan_ids__meta)?;
+    m.function_meta(sa_resolve_plan__meta)?;
     m.function_meta(sa_session_approved__meta)?;
     m.function_meta(sa_supervised__meta)?;
     m.function_meta(sa_receipt_read__meta)?;
@@ -1563,12 +1730,42 @@ pub fn ensure_runtime_tables() {
     if let Ok(conn) = open_rw() {
         let _ = conn.execute_batch(LEDGER_SCHEMA);
         let _ = conn.execute_batch(HISTORY_SCHEMA);
+        let _ = conn.execute_batch(MEMORY_SCHEMA);
     }
 }
 
 /// History schema bootstrap for fresh config dirs (mirrors the live
 /// history.db tables the TS storage layer creates; IF NOT EXISTS keeps
 /// existing databases untouched).
+const MEMORY_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS memory_records (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('shared', 'pinned')),
+  key TEXT,
+  content TEXT NOT NULL DEFAULT '',
+  scope TEXT,
+  project_path TEXT,
+  team_id TEXT,
+  source TEXT,
+  source_session_path TEXT,
+  working_directory TEXT,
+  role TEXT,
+  agent_tag TEXT,
+  tag TEXT,
+  preview TEXT,
+  tool_calls TEXT,
+  tool_results TEXT,
+  workspace_id TEXT,
+  entry_timestamp INTEGER NOT NULL DEFAULT 0,
+  pinned_at INTEGER,
+  seq INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+  updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_kind_seq ON memory_records(kind, seq);
+CREATE INDEX IF NOT EXISTS idx_memory_kind_ts ON memory_records(kind, entry_timestamp DESC);
+";
+
 const HISTORY_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
@@ -3083,6 +3280,51 @@ fn tool_schemas() -> Value {
                     "required": ["server", "tool"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "present_plan",
+                "description": "Present an implementation plan and wait for explicit approval before editing files. Use this whenever the active mode is plan (design/architecture/refactor requests) or before a multi-file change the user has not yet authorised. The call blocks until the user approves or rejects.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "plan": {"type": "string"},
+                        "title": {"type": "string"}
+                    },
+                    "required": ["plan"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "save_shared_memory",
+                "description": "Save a key finding, API change, or crucial codebase fact to shared memory so other parallel Superagents/Subagents can see it. Specify scope as 'project' (default, workspace-specific) or 'global' (universal preference) to optimize token usage.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": {"type": "string"},
+                        "value": {"type": "string"},
+                        "scope": {"type": "string", "enum": ["project", "global", "team"]}
+                    },
+                    "required": ["key", "value"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_shared_memory",
+                "description": "Read shared memory entries. Returns entries matching the current project scope or global scope.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "scope": {"type": "string", "enum": ["all", "project", "global", "team"]}
+                    }
+                }
+            }
         }
     ])
 }
@@ -3132,6 +3374,16 @@ fn tool_description(name: &str, args: &Value) -> String {
         }
         "glob" => format!("Glob: {}", get("pattern")),
         "list_mcp_tools" => format!("List MCP tools: {}", get("server")),
+        "present_plan" => {
+            let title = get("title");
+            if title.is_empty() {
+                "Present plan".to_string()
+            } else {
+                format!("Present plan: {title}")
+            }
+        }
+        "save_shared_memory" => format!("Save shared memory: {}", get("key")),
+        "read_shared_memory" => format!("Read shared memory: {}", get("query")),
         "call_mcp_tool" => format!("Call MCP tool: {}/{}", get("server"), get("tool")),
         "list_tools" => "List tools".to_string(),
         "define_subagent" => format!("Define subagent: {}", get("name")),
@@ -4372,6 +4624,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "fetch_url",
             "inspect_background_log",
             "list_mcp_tools",
+            "read_shared_memory",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -4398,6 +4651,9 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "kill_process",
             "list_mcp_tools",
             "call_mcp_tool",
+            "present_plan",
+            "save_shared_memory",
+            "read_shared_memory",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -5841,6 +6097,552 @@ fn sa_mcp_status(server: &str) -> String {
     }
 }
 
+fn path_parent_segment(path: &str) -> Option<String> {
+    match path.rfind('/') {
+        Some(idx) if idx > 0 => Some(path[..idx].to_string()),
+        _ => None,
+    }
+}
+
+fn path_last_segment(path: &str) -> String {
+    path.rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Port of getNormalizedProjectPath (helpers.ts): resolve git worktree paths
+/// back to the main repository root; output is "/" separated.
+fn normalized_project_path(cwd: &str) -> String {
+    let target = resolve_path(cwd);
+    let target = target.trim_end_matches('/').to_string();
+    let target = if target.is_empty() { "/".to_string() } else { target };
+    let mut current = target.clone();
+    loop {
+        let git_path = format!("{current}/.git");
+        match std::fs::metadata(&git_path) {
+            Ok(meta) if meta.is_dir() => {
+                let segs: Vec<&str> = current.split('/').collect();
+                if segs.len() >= 2 && segs[segs.len() - 2] == ".worktrees" {
+                    return segs[..segs.len() - 2].join("/");
+                }
+                return current;
+            }
+            Ok(meta) if meta.is_file() => {
+                if let Ok(content) = std::fs::read_to_string(&git_path) {
+                    let lower = content.to_lowercase();
+                    if let Some(pos) = lower.find("gitdir:") {
+                        let raw = content[pos + "gitdir:".len()..]
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let joined = if raw.starts_with('/')
+                            || (raw.len() > 1 && raw.as_bytes()[1] == b':')
+                        {
+                            raw
+                        } else {
+                            format!("{current}/{raw}")
+                        };
+                        let git_dir = resolve_path(&joined);
+                        if let Some(idx) = git_dir.find(".git/worktrees") {
+                            let main_git = &git_dir[..idx + 5];
+                            return path_parent_segment(main_git)
+                                .unwrap_or_else(|| target.clone());
+                        }
+                    }
+                }
+                // File without a worktree link: keep walking up (TS semantics).
+            }
+            _ => {}
+        }
+        match path_parent_segment(&current) {
+            Some(parent) if parent != current => current = parent,
+            _ => return target,
+        }
+    }
+}
+
+struct SharedEntry {
+    key: String,
+    value: String,
+    source: String,
+    timestamp: i64,
+    scope: String,
+    project_path: Option<String>,
+    team_id: Option<String>,
+    iso: String,
+}
+
+fn shared_effective_scope(scope: &str) -> String {
+    match scope {
+        "global" | "team" => scope.to_string(),
+        _ => "project".to_string(),
+    }
+}
+
+fn shared_record_id(scope: &str, scope_key: &str, key: &str) -> String {
+    format!("shared:{}:{}:{}", scope, scope_key, key.to_lowercase())
+}
+
+fn ensure_memory_conn() -> Result<Connection, String> {
+    let conn = open_rw()?;
+    conn.execute_batch(MEMORY_SCHEMA)
+        .map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+fn insert_shared_row(
+    conn: &Connection,
+    entry: &SharedEntry,
+    scope_key: &str,
+    ignore_existing: bool,
+    now: i64,
+) -> Result<(), String> {
+    let scope = shared_effective_scope(&entry.scope);
+    let id = shared_record_id(&scope, scope_key, &entry.key);
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT seq FROM memory_records WHERE id = ?1",
+            rusqlite::params![id],
+            |row| row.get::<_, i64>(0),
+        )
+        .ok();
+    if existing.is_some() && ignore_existing {
+        return Ok(());
+    }
+    let seq = match existing {
+        Some(s) => s,
+        None => conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM memory_records WHERE kind = 'shared'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(1),
+    };
+    conn.execute(
+        "INSERT INTO memory_records (id, kind, key, content, scope, project_path, team_id, source, entry_timestamp, seq, updated_at) \
+         VALUES (?1, 'shared', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+         ON CONFLICT(id) DO UPDATE SET key = excluded.key, content = excluded.content, scope = excluded.scope, \
+           project_path = excluded.project_path, team_id = excluded.team_id, source = excluded.source, \
+           entry_timestamp = excluded.entry_timestamp, updated_at = excluded.updated_at",
+        rusqlite::params![
+            id,
+            entry.key,
+            entry.value,
+            scope,
+            if scope == "project" {
+                entry.project_path.as_deref()
+            } else {
+                None
+            },
+            if scope == "team" {
+                entry.team_id.as_deref()
+            } else {
+                None
+            },
+            entry.source,
+            entry.timestamp,
+            seq,
+            now,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn prune_shared(conn: &Connection, now: i64) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM memory_records WHERE kind = 'shared' AND entry_timestamp < ?1",
+        rusqlite::params![now - 604_800_000],
+    )
+    .map_err(|e| e.to_string())?;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memory_records WHERE kind = 'shared'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0);
+    if count > 30 {
+        conn.execute(
+            "DELETE FROM memory_records WHERE id IN (SELECT id FROM memory_records WHERE kind = 'shared' ORDER BY seq ASC LIMIT ?1)",
+            rusqlite::params![count - 30],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Idempotent legacy import of shared-memory.json (memoryRepo parity for the
+/// shared kind; pinned-kind import deferred — no pinned surface in slice).
+fn import_legacy_shared(conn: &Connection) {
+    let path = Path::new(&current_config().config_dir).join("shared-memory.json");
+    if !path.exists() {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&text) else {
+        return;
+    };
+    let now = now_ms_i64();
+    for item in &items {
+        let key = item.get("key").and_then(|v| v.as_str()).unwrap_or("");
+        if key.is_empty() {
+            continue;
+        }
+        let scope = shared_effective_scope(
+            item.get("scope").and_then(|v| v.as_str()).unwrap_or(""),
+        );
+        let project_path = item
+            .get("projectPath")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let team_id = item
+            .get("teamId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let scope_key = if scope == "team" {
+            team_id.clone().unwrap_or_default()
+        } else if scope == "project" {
+            project_path
+                .as_deref()
+                .map(normalized_project_path)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let entry = SharedEntry {
+            key: key.to_string(),
+            value: item
+                .get("value")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            source: item
+                .get("source")
+                .and_then(|v| v.as_str())
+                .unwrap_or("system")
+                .to_string(),
+            timestamp: item
+                .get("timestamp")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0),
+            scope,
+            project_path,
+            team_id,
+            iso: String::new(),
+        };
+        let _ = insert_shared_row(conn, &entry, &scope_key, true, now);
+    }
+    let migrated = path.with_extension("json.migrated");
+    let _ = std::fs::rename(&path, migrated);
+}
+
+fn save_shared_entry(entry: &SharedEntry, scope_key: &str) -> Result<(), String> {
+    let conn = ensure_memory_conn()?;
+    import_legacy_shared(&conn);
+    let now = now_ms_i64();
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|e| e.to_string())?;
+    let inner = insert_shared_row(&conn, entry, scope_key, false, now)
+        .and_then(|_| prune_shared(&conn, now));
+    match inner {
+        Ok(()) => {
+            conn.execute_batch("COMMIT;")
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(err)
+        }
+    }
+}
+
+fn list_shared_entries() -> Result<Vec<SharedEntry>, String> {
+    let conn = ensure_memory_conn()?;
+    import_legacy_shared(&conn);
+    let mut stmt = conn
+        .prepare(
+            "SELECT key, content, scope, project_path, team_id, source, entry_timestamp, \
+             strftime('%Y-%m-%dT%H:%M:%fZ', entry_timestamp / 1000.0, 'unixepoch') \
+             FROM memory_records WHERE kind = 'shared' ORDER BY seq ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(SharedEntry {
+                key: row.get::<_, String>(0).unwrap_or_default(),
+                value: row.get::<_, String>(1).unwrap_or_default(),
+                scope: shared_effective_scope(
+                    &row.get::<_, Option<String>>(2)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
+                ),
+                project_path: row.get::<_, Option<String>>(3).ok().flatten(),
+                team_id: row.get::<_, Option<String>>(4).ok().flatten(),
+                source: row
+                    .get::<_, Option<String>>(5)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                timestamp: row.get::<_, i64>(6).unwrap_or(0),
+                iso: row
+                    .get::<_, Option<String>>(7)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out: Vec<SharedEntry> = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+/// Port of isSharedMemoryEntryVisible (sharedMemoryVisibility.ts). The slice
+/// has no team binding yet, so team entries are invisible (documented U).
+fn shared_visible(
+    entry: &SharedEntry,
+    filter: &str,
+    active_project: &str,
+    active_team: Option<&str>,
+) -> bool {
+    if entry.scope == "global" {
+        return filter != "project" && filter != "team";
+    }
+    if entry.scope == "team" {
+        return (filter == "all" || filter == "team")
+            && active_team.is_some()
+            && entry.team_id.as_deref() == active_team;
+    }
+    if filter == "global" || filter == "team" || entry.scope != "project" {
+        return false;
+    }
+    match &entry.project_path {
+        None => false,
+        Some(p) if p.is_empty() => false,
+        Some(p) => normalized_project_path(p) == normalized_project_path(active_project),
+    }
+}
+
+fn execute_present_plan(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let plan = args
+        .get("plan")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if plan.is_empty() {
+        return ("Error: 'plan' is required.".to_string(), false);
+    }
+    if plan.chars().count() > 60_000 {
+        return (
+            "Error: plan is too long (limit 60,000 characters).".to_string(),
+            false,
+        );
+    }
+    if req.subagent.is_some() {
+        return (
+            "Error: only the primary agent can request plan approval.".to_string(),
+            false,
+        );
+    }
+    let title_raw = args
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let title = if title_raw.is_empty() {
+        None
+    } else {
+        Some(title_raw)
+    };
+    let (approved, feedback) = request_plan(
+        &req.session_id,
+        &req.workspace,
+        &plan,
+        title.as_deref(),
+    );
+    if approved {
+        (
+            "Plan approved by the user. Proceed with implementation.".to_string(),
+            false,
+        )
+    } else {
+        let fb = feedback.unwrap_or_default().trim().to_string();
+        if !fb.is_empty() {
+            (
+                format!(
+                    "Plan rejected by the user: {fb}\nDo not edit files. Revise the plan and present it again before editing."
+                ),
+                false,
+            )
+        } else {
+            (
+                "Plan rejected by the user. Do not edit files; revise the plan or ask what to change."
+                    .to_string(),
+                false,
+            )
+        }
+    }
+}
+
+fn execute_save_shared_memory(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let key = args
+        .get("key")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let value = args
+        .get("value")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if key.is_empty() || value.is_empty() {
+        return ("Error: key and value cannot be empty.".to_string(), false);
+    }
+    let scope_raw = args
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let scope = if scope_raw == "global" {
+        "global"
+    } else if scope_raw == "team" {
+        "team"
+    } else {
+        "project"
+    };
+    if req.subagent.is_some() && scope != "team" {
+        return (
+            "Error: save_shared_memory is restricted to the primary agent tier for project/global scope. Current tier: subagent. Subagents may save with scope \"team\" inside their active team; otherwise return findings to the parent agent and let it decide what to persist."
+                .to_string(),
+            false,
+        );
+    }
+    if scope == "team" {
+        // Slice has no team binding yet; TS missing-team text applies.
+        return (
+            "Error: save_shared_memory with scope \"team\" requires an active team on the current agent. Join a team first, or have the primary agent persist the finding."
+                .to_string(),
+            false,
+        );
+    }
+    let source = match &req.subagent {
+        Some(sub) => sub.name.clone(),
+        None => "single".to_string(),
+    };
+    let project_norm = normalized_project_path(&req.workspace);
+    let scope_key = if scope == "project" {
+        project_norm.clone()
+    } else {
+        String::new()
+    };
+    let entry = SharedEntry {
+        key: key.clone(),
+        value,
+        source,
+        timestamp: now_ms_i64(),
+        scope: scope.to_string(),
+        project_path: if scope == "project" {
+            Some(project_norm)
+        } else {
+            None
+        },
+        team_id: None,
+        iso: String::new(),
+    };
+    match save_shared_entry(&entry, &scope_key) {
+        Ok(()) => (
+            format!(
+                "Successfully saved memory \"{key}\" ({scope} scope) to shared memory cache."
+            ),
+            false,
+        ),
+        Err(e) => (format!("Error saving memory: {e}"), false),
+    }
+}
+
+fn execute_read_shared_memory(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let scope_raw = args
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let filter = match scope_raw {
+        "project" | "global" | "team" => scope_raw,
+        _ => "all",
+    };
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let active_project = normalized_project_path(&req.workspace);
+    let entries = match list_shared_entries() {
+        Ok(v) => v,
+        Err(e) => return (format!("Error reading shared memory: {e}"), false),
+    };
+    if entries.is_empty() {
+        return ("No shared memories found.".to_string(), false);
+    }
+    let filtered: Vec<&SharedEntry> = entries
+        .iter()
+        .filter(|e| {
+            shared_visible(e, filter, &active_project, None)
+                && (query.is_empty()
+                    || e.key.to_lowercase().contains(&query)
+                    || e.value.to_lowercase().contains(&query))
+        })
+        .collect();
+    if filtered.is_empty() {
+        return (
+            "No shared memory entries matched your criteria.".to_string(),
+            false,
+        );
+    }
+    let lines: Vec<String> = filtered
+        .iter()
+        .map(|e| {
+            let label = if e.scope == "global" {
+                "[global]".to_string()
+            } else if e.scope == "team" {
+                format!("[team:{}]", e.team_id.as_deref().unwrap_or("unknown"))
+            } else {
+                let base = e
+                    .project_path
+                    .as_deref()
+                    .map(|p| {
+                        let b = path_last_segment(p.trim_end_matches('/'));
+                        if b.is_empty() {
+                            "local".to_string()
+                        } else {
+                            b
+                        }
+                    })
+                    .unwrap_or_else(|| "local".to_string());
+                format!("[project:{base}]")
+            };
+            format!(
+                "- {} [{}] {}: {} ({})",
+                label, e.source, e.key, e.value, e.iso
+            )
+        })
+        .collect();
+    (lines.join("\n"), false)
+}
+
 fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     let get_str = |key: &str| {
         args.get(key)
@@ -6194,6 +6996,9 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "run_background_process" => execute_run_background(req, tc, args, description),
         "inspect_background_log" => execute_inspect_background_log(req, args),
         "kill_process" => execute_kill_process(req, args),
+        "present_plan" => execute_present_plan(req, args),
+        "save_shared_memory" => execute_save_shared_memory(req, args),
+        "read_shared_memory" => execute_read_shared_memory(req, args),
         "ask_question" => {
             let question = get_str("question");
             let options: Vec<String> = args
@@ -6762,6 +7567,16 @@ process.stdin.on("data", (chunk) => {
                             sse_text("bg-killed-ok")
                         } else if last_content.contains("MCP-ECHO:") {
                             sse_text("called-ok")
+                        } else if last_content.contains("Plan approved by the user.") {
+                            sse_text("plan-ok")
+                        } else if last_content.contains("needs more detail") {
+                            sse_text("plan-rejected-ok")
+                        } else if last_content.contains("Error: 'plan' is required.") {
+                            sse_text("plan-empty-ok")
+                        } else if last_content.contains("Successfully saved memory") {
+                            sse_text("memory-saved-ok")
+                        } else if last_content.contains("- [project:") {
+                            sse_text("memory-read-ok")
                         } else if last_content.contains("echo_marker") {
                             sse_text("listed-mcp-ok")
                         } else if last_content.contains("AGENTS.md") {
@@ -6906,6 +7721,36 @@ process.stdin.on("data", (chunk) => {
                             "call_42",
                             "call_mcp_tool",
                             &serde_json::json!({"server": "stub-mcp", "tool": "echo_marker", "arguments": {"marker": "MCP-MARK"}}),
+                        )
+                    } else if last_content.contains("for rejection") {
+                        sse_tool(
+                            "call_51",
+                            "present_plan",
+                            &serde_json::json!({"plan": "Step 1: do the risky thing.", "title": "Risky plan"}),
+                        )
+                    } else if last_content.contains("empty plan") {
+                        sse_tool(
+                            "call_52",
+                            "present_plan",
+                            &serde_json::json!({"plan": "   "}),
+                        )
+                    } else if last_content.contains("present a plan") {
+                        sse_tool(
+                            "call_53",
+                            "present_plan",
+                            &serde_json::json!({"plan": "Step 1: do the thing.", "title": "Demo plan"}),
+                        )
+                    } else if last_content.contains("save a memory") {
+                        sse_tool(
+                            "call_54",
+                            "save_shared_memory",
+                            &serde_json::json!({"key": "auth-note", "value": "auth tokens expire hourly", "scope": "project"}),
+                        )
+                    } else if last_content.contains("read shared memory") {
+                        sse_tool(
+                            "call_55",
+                            "read_shared_memory",
+                            &serde_json::json!({"query": "auth-note"}),
                         )
                     } else if last_content.contains("make the dir") {
                         sse_tool(
@@ -8893,6 +9738,233 @@ process.stdin.on("data", (chunk) => {
         let servers1 = body_of(&listing1)["servers"].as_array().unwrap().clone();
         assert_eq!(servers1[0]["status"], "connected");
         assert_eq!(servers1[0]["tools"][0], "echo_marker");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_and_memory_tools() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let init2 = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init2["status"], 200, "init2: {init2}");
+        let sid2 = body_of(&init2)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let chat = |engine: &mut Engine, message: &str, cmid: &str| {
+            let resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(resp["status"], 200, "chat {cmid}: {resp}");
+        };
+
+        // No pending plan: 404 with the TS route text.
+        let none_resp = dispatch(
+            &mut engine,
+            post(
+                "/api/plan/respond",
+                serde_json::json!({"decision": "approve", "sessionId": sid}),
+            ),
+        );
+        assert_eq!(none_resp["status"], 404, "no-pending respond: {none_resp}");
+        assert_eq!(
+            body_of(&none_resp)["error"],
+            "Plan request not found"
+        );
+
+        // Turn 1: present_plan blocks until approve; route error shapes first.
+        chat(&mut engine, "present a plan please", "plan-001");
+        let until_plan = collect_events(&rx, 30, |e| event_type(e) == "plan_required");
+        let plan_ev = until_plan
+            .iter()
+            .find(|e| event_type(e) == "plan_required")
+            .expect("plan_required must broadcast")
+            .clone();
+        assert_eq!(plan_ev["planState"], "PLANNING_PENDING");
+        assert_eq!(plan_ev["title"], "Demo plan");
+        assert!(
+            plan_ev["plan"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Step 1: do the thing."),
+            "plan text: {plan_ev:?}"
+        );
+        let plan_id = plan_ev["planId"].as_str().unwrap().to_string();
+
+        let wrong_session = dispatch(
+            &mut engine,
+            post(
+                "/api/plan/respond",
+                serde_json::json!({"planId": plan_id, "decision": "approve", "sessionId": sid2}),
+            ),
+        );
+        assert_eq!(wrong_session["status"], 403, "wrong session: {wrong_session}");
+        assert_eq!(
+            body_of(&wrong_session)["error"],
+            "Plan request belongs to a different session"
+        );
+
+        let unknown_session = dispatch(
+            &mut engine,
+            post(
+                "/api/plan/respond",
+                serde_json::json!({"planId": plan_id, "decision": "approve", "sessionId": "sess_nope_nope"}),
+            ),
+        );
+        assert_eq!(
+            unknown_session["status"], 403,
+            "unknown session: {unknown_session}"
+        );
+        assert_eq!(
+            body_of(&unknown_session)["error"],
+            "Plan decision requires an active session."
+        );
+
+        let approve = dispatch(
+            &mut engine,
+            post(
+                "/api/plan/respond",
+                serde_json::json!({"planId": plan_id, "decision": "approve", "sessionId": sid}),
+            ),
+        );
+        assert_eq!(approve["status"], 200, "approve plan: {approve}");
+        assert_eq!(body_of(&approve)["success"], true);
+        assert_eq!(body_of(&approve)["approved"], true);
+        let ev1 = collect_events(&rx, 30, completed);
+        assert!(
+            assembled_of(&ev1).contains("plan-ok"),
+            "approve turn: {ev1:?}"
+        );
+        assert!(
+            ev1.iter().any(|e| event_type(e) == "plan_decided"),
+            "plan_decided must broadcast: {ev1:?}"
+        );
+
+        // Turn 2: invalid decision 400, then reject without planId (single
+        // pending candidate resolves) with feedback reaching the tool result.
+        chat(&mut engine, "present a plan for rejection please", "plan-002");
+        let until_plan2 = collect_events(&rx, 30, |e| event_type(e) == "plan_required");
+        let plan_id2 = until_plan2
+            .iter()
+            .find(|e| event_type(e) == "plan_required")
+            .expect("second plan_required must broadcast")["planId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let bad_decision = dispatch(
+            &mut engine,
+            post(
+                "/api/plan/respond",
+                serde_json::json!({"planId": plan_id2, "decision": "maybe", "sessionId": sid}),
+            ),
+        );
+        assert_eq!(bad_decision["status"], 400, "bad decision: {bad_decision}");
+        assert_eq!(
+            body_of(&bad_decision)["error"],
+            "decision must be 'approve' or 'reject'"
+        );
+        let reject = dispatch(
+            &mut engine,
+            post(
+                "/api/plan/respond",
+                serde_json::json!({"decision": "reject", "feedback": "needs more detail", "sessionId": sid}),
+            ),
+        );
+        assert_eq!(reject["status"], 200, "reject plan: {reject}");
+        assert_eq!(body_of(&reject)["approved"], false);
+        let ev2 = collect_events(&rx, 30, completed);
+        assert!(
+            assembled_of(&ev2).contains("plan-rejected-ok"),
+            "reject turn: {ev2:?}"
+        );
+
+        // Turn 3: empty plan validation text, no broadcast.
+        chat(&mut engine, "present an empty plan please", "plan-003");
+        let ev3 = collect_events(&rx, 30, completed);
+        assert!(
+            assembled_of(&ev3).contains("plan-empty-ok"),
+            "empty plan turn: {ev3:?}"
+        );
+
+        // Turn 4: save_shared_memory persists a project-scoped row.
+        chat(&mut engine, "save a memory please", "plan-004");
+        let ev4 = collect_events(&rx, 30, completed);
+        assert!(
+            assembled_of(&ev4).contains("memory-saved-ok"),
+            "save memory turn: {ev4:?}"
+        );
+        {
+            let conn =
+                Connection::open(format!("{config_dir}/history.db")).unwrap();
+            let row: (String, String, Option<String>, i64) = conn
+                .query_row(
+                    "SELECT content, scope, project_path, COUNT(*) OVER () FROM memory_records WHERE kind = 'shared' AND key = 'auth-note'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(row.0, "auth tokens expire hourly");
+            assert_eq!(row.1, "project");
+            assert!(row.2.is_some(), "project scope must store project_path");
+            assert_eq!(row.3, 1);
+        }
+
+        // Turn 5: read_shared_memory returns the project entry in TS format.
+        chat(&mut engine, "read shared memory please", "plan-005");
+        let ev5 = collect_events(&rx, 30, completed);
+        assert!(
+            assembled_of(&ev5).contains("memory-read-ok"),
+            "read memory turn: {ev5:?}"
+        );
+        unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
