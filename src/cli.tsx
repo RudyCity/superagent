@@ -444,6 +444,9 @@ Options:
   --skip-startup-check    Alias for --quick
   -s, --server [P]        Start API server (default port: 7888)
   --attach [P|URL]        Attach thin terminal to a running Core (default port: 7888)
+  --session <id>          With --attach: resume a stored session on start
+  --continue              With --attach: resume the newest stored session
+  --list-sessions         With --attach: print stored sessions and exit
   -t, --tunnel            Pair with --server to expose API server via Cloudflare HTTPS quick tunnel
   -m, --client-mode <M>   Client mode for server: 'chrome-extension' or 'tline' (default: tline)
   -v, --version           Show version number and exit

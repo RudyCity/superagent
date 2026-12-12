@@ -13,11 +13,25 @@ export interface ThinAttachConfig {
   baseUrl: string;
   port: number;
   token: string;
+  /** Session to resume on start (`--session <id>`). */
+  session?: string;
+  /** Resume the most recent session for this workspace (`--continue`). */
+  continueLatest?: boolean;
+  /** Print the session list and exit (`--list-sessions`). */
+  listSessions?: boolean;
 }
 
 export interface ThinLine {
   kind: "user" | "assistant" | "system" | "error" | "tool";
   text: string;
+}
+
+export interface ThinSessionSummary {
+  id: string;
+  displayName: string;
+  messageCount: number;
+  lastModified: number;
+  preview: string;
 }
 
 export interface ThinLinesState {
@@ -27,9 +41,19 @@ export interface ThinLinesState {
 
 const DEFAULT_PORT = 7888;
 
-export function parseAttachArgs(args: string[]): { baseUrl: string; port: number; tokenArg?: string } {
+export function parseAttachArgs(args: string[]): {
+  baseUrl: string;
+  port: number;
+  tokenArg?: string;
+  sessionArg?: string;
+  continueLatest?: boolean;
+  listSessions?: boolean;
+} {
   let value: string | undefined;
   let tokenArg: string | undefined;
+  let sessionArg: string | undefined;
+  let continueLatest = false;
+  let listSessions = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--attach") {
@@ -41,14 +65,27 @@ export function parseAttachArgs(args: string[]): { baseUrl: string; port: number
       tokenArg = args[i + 1];
     } else if (arg.startsWith("--attach-token=")) {
       tokenArg = arg.slice("--attach-token=".length);
+    } else if (arg === "--session" || arg === "--attach-session") {
+      sessionArg = args[i + 1];
+    } else if (arg.startsWith("--session=") || arg.startsWith("--attach-session=")) {
+      sessionArg = arg.slice(arg.indexOf("=") + 1);
+    } else if (arg === "--continue") {
+      continueLatest = true;
+    } else if (arg === "--list-sessions" || arg === "--sessions") {
+      listSessions = true;
     }
   }
+  const extra = {
+    ...(sessionArg ? { sessionArg } : {}),
+    ...(continueLatest ? { continueLatest } : {}),
+    ...(listSessions ? { listSessions } : {}),
+  };
   if (value && /^https?:\/\//i.test(value)) {
     const url = new URL(value);
-    return { baseUrl: value.replace(/\/$/, ""), port: Number(url.port) || DEFAULT_PORT, tokenArg };
+    return { baseUrl: value.replace(/\/$/, ""), port: Number(url.port) || DEFAULT_PORT, tokenArg, ...extra };
   }
   const port = value && /^\d+$/.test(value) ? Number(value) : DEFAULT_PORT;
-  return { baseUrl: `http://127.0.0.1:${port}`, port, tokenArg };
+  return { baseUrl: `http://127.0.0.1:${port}`, port, tokenArg, ...extra };
 }
 
 export function readServerToken(port: number, homeDir: string = os.homedir()): string {
@@ -67,8 +104,57 @@ export function readServerToken(port: number, homeDir: string = os.homedir()): s
 }
 
 export function resolveAttachConfig(args: string[], homeDir?: string): ThinAttachConfig {
-  const { baseUrl, port, tokenArg } = parseAttachArgs(args);
-  return { baseUrl, port, token: tokenArg || readServerToken(port, homeDir) };
+  const { baseUrl, port, tokenArg, sessionArg, continueLatest, listSessions } = parseAttachArgs(args);
+  return {
+    baseUrl,
+    port,
+    token: tokenArg || readServerToken(port, homeDir),
+    ...(sessionArg ? { session: sessionArg } : {}),
+    ...(continueLatest ? { continueLatest } : {}),
+    ...(listSessions ? { listSessions } : {}),
+  };
+}
+
+/** Compact age label for the session picker (`now`, `12m`, `3h`, `2d`). */
+export function formatSessionAge(lastModified: number, now = Date.now()): string {
+  const diff = Math.max(0, now - lastModified);
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+/** One-line picker row: `[1] Title · 42 msgs · 3h ago · sess_ab12`. */
+export function formatSessionRow(session: ThinSessionSummary, index: number, now = Date.now()): string {
+  const title = (session.displayName || session.preview || "Untitled").replace(/\s+/g, " ").trim();
+  return `[${index + 1}] ${title} · ${session.messageCount} msgs · ${formatSessionAge(session.lastModified, now)} ago · ${session.id}`;
+}
+
+/** Flatten stored history content (string or multimodal parts) into one display line. */
+export function historyMessageText(content: unknown): string {
+  let text = "";
+  if (typeof content === "string") {
+    text = content;
+  } else if (Array.isArray(content)) {
+    text = content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        const record = asRecord(part);
+        if (record && typeof record.text === "string") return record.text;
+        return "";
+      })
+      .filter(Boolean)
+      .join(" ");
+  } else if (content && typeof content === "object") {
+    const record = content as Record<string, unknown>;
+    if (typeof record.text === "string") text = record.text;
+  }
+  // The thin renderer is single-row per line: collapse breaks and cap length so
+  // a resumed transcript cannot blow past the scrollback budget.
+  const collapsed = text.replace(/\r/g, "").replace(/\n+/g, " ⏎ ").replace(/\s{2,}/g, " ").trim();
+  return collapsed.length > 400 ? `${collapsed.slice(0, 400)}…` : collapsed;
 }
 
 /** Split a raw SSE buffer into parsed `data:` payloads; keeps the partial tail. */
@@ -103,6 +189,31 @@ function eventText(event: Record<string, any>): string {
 
 function toolNameOf(event: Record<string, any>): string {
   return event.toolCall?.name || event.name || event.toolName || event.tool || "tool";
+}
+
+/** Map `GET /api/history` messages to transcript lines for a resumed session. */
+export function mapHistoryMessages(messages: unknown): ThinLine[] {
+  if (!Array.isArray(messages)) return [];
+  const lines: ThinLine[] = [];
+  for (const raw of messages) {
+    const message = asRecord(raw);
+    if (!message) continue;
+    const role = typeof message.role === "string" ? message.role : "";
+    if (role !== "user" && role !== "assistant") continue;
+    const text = historyMessageText(message.content);
+    if (!text) continue;
+    lines.push({ kind: role === "user" ? "user" : "assistant", text });
+  }
+  return lines;
+}
+
+function toEpoch(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
 }
 
 /** Fold one raw Core SSE event into display lines. Pure; never mutates input. */
@@ -220,6 +331,37 @@ export class ThinCoreClient {
       turnId: String(body.turnId || ""),
       state: String(body.state || ""),
     };
+  }
+
+  /** Recent sessions for this workspace, newest first (`GET /api/history/sessions`). */
+  async listSessions(limit = 20): Promise<ThinSessionSummary[]> {
+    const body = await this.json(`/api/history/sessions?limit=${limit}`);
+    const rows = Array.isArray(body?.sessions) ? body.sessions : [];
+    return rows.map((row: any) => ({
+      id: String(row?.id || ""),
+      displayName: String(row?.displayName || row?.preview || ""),
+      messageCount: Number(row?.messageCount || 0),
+      lastModified: toEpoch(row?.lastModified),
+      preview: String(row?.preview || row?.lastChat || ""),
+    })).filter((row: ThinSessionSummary) => Boolean(row.id));
+  }
+
+  /** Transcript lines for a stored session (`GET /api/history`). */
+  async loadHistory(sessionId: string, limit = 40): Promise<ThinLine[]> {
+    const body = await this.json(`/api/history?sessionId=${encodeURIComponent(sessionId)}&limit=${limit}`);
+    const lines = mapHistoryMessages(body?.messages);
+    // `limit` is applied tail-first: resuming shows the most recent context.
+    return lines.slice(-limit);
+  }
+
+  /** Bind/restore a session on the Core (`POST /api/init`). Returns its id. */
+  async initSession(resume?: string): Promise<string> {
+    const body = await this.json("/api/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspace: this.cwd, ...(resume ? { resume } : {}) }),
+    });
+    return String(body?.sessionId || resume || "");
   }
 
   async approve(permissionId: string, approval: boolean | "session", sessionId?: string): Promise<void> {

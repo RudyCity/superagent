@@ -79,6 +79,40 @@ describe("ThinTerminal against a stub Core", () => {
           received.push({ path: url.pathname, body: await req.json().catch(() => null) });
           return Response.json({ success: true });
         }
+        if (url.pathname === "/api/history/sessions") {
+          received.push({ path: url.pathname, body: null });
+          return Response.json({
+            success: true,
+            totalCount: 1,
+            hasMore: false,
+            sessions: [
+              {
+                id: "sess_old",
+                displayName: "Old chat",
+                messageCount: 2,
+                lastModified: new Date(Date.now() - 3 * 3600_000).toISOString(),
+                preview: "old",
+              },
+            ],
+          });
+        }
+        if (url.pathname === "/api/history") {
+          received.push({ path: url.pathname, body: null });
+          return Response.json({
+            success: true,
+            totalCount: 2,
+            hasMore: false,
+            messages: [
+              { role: "user", content: "earlier question" },
+              { role: "assistant", content: "earlier answer" },
+            ],
+          });
+        }
+        if (url.pathname === "/api/init" && req.method === "POST") {
+          const body = await req.json().catch(() => ({}));
+          received.push({ path: url.pathname, body });
+          return Response.json({ success: true, sessionId: body?.resume || "sess_new", workspace: body?.workspace });
+        }
         if (url.pathname === "/api/events") {
           let controller: any;
           const stream = new ReadableStream({
@@ -108,7 +142,7 @@ describe("ThinTerminal against a stub Core", () => {
     onChat = null;
   });
 
-  function attach(): Harness {
+  function attach(extra: { resume?: string; continueLatest?: boolean } = {}): Harness {
     const input = new PassThrough();
     let text = "";
     let exitCode: number | null = null;
@@ -123,6 +157,8 @@ describe("ThinTerminal against a stub Core", () => {
         },
       },
       color: false,
+      resume: extra.resume,
+      continueLatest: extra.continueLatest,
       onExit: (code) => {
         exitCode = code;
       },
@@ -249,6 +285,89 @@ describe("ThinTerminal against a stub Core", () => {
     await waitFor(() => (harness.exited() !== null ? true : false), "exit callback");
     expect(harness.exited()).toBe(0);
     expect(harness.input.listenerCount("data")).toBe(0);
+  }, 30000);
+
+  it("lists stored sessions, resumes one, and starts a new one on /new", async () => {
+    const harness = attach();
+    try {
+      await waitFor(() => clients.size > 0, "SSE subscription");
+
+      await harness.type("/sessions\r");
+      const listed = await waitFor(
+        () => (harness.output().includes("Old chat") ? harness.output() : false),
+        "session list",
+      );
+      expect(listed).toContain("[1] Old chat · 2 msgs · 3h ago · sess_old");
+      expect(listed).toContain("/resume <number|id>");
+
+      await harness.type("/resume 1\r");
+      const resumed = await waitFor(
+        () => (harness.output().includes("earlier answer") ? harness.output() : false),
+        "history replay",
+      );
+      expect(resumed).toContain("resumed sess_old · 2 history line(s)");
+      expect(resumed).toContain("earlier question");
+      expect(lastRequest("/api/init")).toEqual({ workspace: process.cwd(), resume: "sess_old" });
+      expect(harness.terminal.getSessionId()).toBe("sess_old");
+      expect(harness.terminal.getChat()).toEqual([
+        { kind: "user", text: "earlier question" },
+        { kind: "assistant", text: "earlier answer" },
+      ]);
+
+      await harness.type("/new\r");
+      await waitFor(() => (harness.output().includes("new session") ? true : false), "/new acknowledgement");
+      expect(harness.terminal.getSessionId()).toBe("");
+      expect(harness.terminal.getChat()).toEqual([]);
+    } finally {
+      harness.detach();
+    }
+  }, 30000);
+
+  it("forwards unknown slash commands to the Core instead of executing them locally", async () => {
+    const harness = attach();
+    try {
+      await waitFor(() => clients.size > 0, "SSE subscription");
+
+      await harness.type("/model gpt-5\r");
+      await waitFor(() => (lastRequest("/api/chat") ? true : false), "chat forward");
+      expect(lastRequest("/api/chat")).toEqual({ message: "/model gpt-5" });
+      expect(harness.output()).toContain("runs in the Core, not this thin terminal");
+      expect(harness.output()).toContain("/help");
+    } finally {
+      harness.detach();
+    }
+  }, 30000);
+
+  it("resumes the newest session at startup with --continue", async () => {
+    const harness = attach({ continueLatest: true });
+    try {
+      const output = await waitFor(
+        () => (harness.output().includes("earlier answer") ? harness.output() : false),
+        "startup resume",
+      );
+      expect(output).toContain("resumed sess_old");
+      expect(harness.terminal.getSessionId()).toBe("sess_old");
+    } finally {
+      harness.detach();
+    }
+  }, 30000);
+
+  it("prints the session list without a TTY for --list-sessions", async () => {
+    const original = process.stdout.write.bind(process.stdout);
+    let captured = "";
+    (process.stdout as any).write = (chunk: any) => {
+      captured += String(chunk);
+      return true;
+    };
+    try {
+      const code = await runThinTerminal(["--attach", String(server.port), "--attach-token", "stub", "--list-sessions"]);
+      expect(code).toBe(0);
+    } finally {
+      (process.stdout as any).write = original;
+    }
+    expect(captured).toContain("Sessions on");
+    expect(captured).toContain("sess_old");
+    expect(captured).toContain("--session <id>");
   }, 30000);
 
   it("refuses to run without an interactive terminal instead of emitting escapes", async () => {
