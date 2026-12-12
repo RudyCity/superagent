@@ -8,9 +8,10 @@
 use rune::{Context, Module, Source, Sources, Vm};
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OpenFlags};
 use serde_json::{Map, Value};
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone)]
@@ -19,11 +20,33 @@ pub struct CoreConfig {
     pub db_path: String,
     pub port: i64,
     pub version: String,
+    pub default_client_mode: String,
+}
+
+#[derive(Clone)]
+struct LiveSession {
+    session_id: String,
+    workspace: String,
+    client_mode: String,
+    mode: String,
+    agent_profile: Option<String>,
+    last_active_ms: i64,
+}
+
+struct Subscriber {
+    id: u64,
+    session_id: Option<String>,
+    workspace: Option<String>,
+    tx: mpsc::Sender<String>,
 }
 
 struct HostState {
     config: Option<CoreConfig>,
     args: Vec<String>,
+    sessions: Vec<LiveSession>,
+    subscribers: Vec<Subscriber>,
+    running_sessions: Vec<String>,
+    sub_counter: u64,
 }
 
 static STATE: OnceLock<Mutex<HostState>> = OnceLock::new();
@@ -33,6 +56,10 @@ fn state() -> &'static Mutex<HostState> {
         Mutex::new(HostState {
             config: None,
             args: Vec::new(),
+            sessions: Vec::new(),
+            subscribers: Vec::new(),
+            running_sessions: Vec::new(),
+            sub_counter: 0,
         })
     })
 }
@@ -41,6 +68,10 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     let mut guard = state().lock().unwrap();
     guard.config = Some(config);
     guard.args = argv;
+    // A fresh configure is a fresh server: drop live bindings/subscribers.
+    guard.sessions.clear();
+    guard.subscribers.clear();
+    guard.running_sessions.clear();
 }
 
 fn current_config() -> CoreConfig {
@@ -54,6 +85,7 @@ fn current_config() -> CoreConfig {
             db_path: String::new(),
             port: 0,
             version: String::new(),
+            default_client_mode: "tline".to_string(),
         })
 }
 
@@ -179,6 +211,39 @@ fn sa_resolve_path(path: &str) -> String {
 fn db_query(sql: &str, params_json: &str) -> String {
     let envelope = run_db_query(sql, params_json);
     envelope.to_string()
+}
+
+fn open_rw() -> Result<Connection, String> {
+    Connection::open(&current_config().db_path).map_err(|e| e.to_string())
+}
+
+/// Execute a write statement. Returns `{"ok":bool,"error":"","changes":n,
+/// "last_insert_rowid":n}`.
+#[rune::function(keep)]
+fn db_exec(sql: &str, params_json: &str) -> String {
+    let fail = |message: String| {
+        serde_json::json!({"ok": false, "error": message, "changes": 0, "last_insert_rowid": 0})
+            .to_string()
+    };
+    let conn = match open_rw() {
+        Ok(conn) => conn,
+        Err(e) => return fail(e),
+    };
+    let params_value: Value = serde_json::from_str(params_json).unwrap_or(Value::Array(Vec::new()));
+    let params: Vec<SqlValue> = match &params_value {
+        Value::Array(items) => items.iter().map(json_to_sql).collect(),
+        _ => Vec::new(),
+    };
+    match conn.execute(sql, params_from_iter(params.iter())) {
+        Ok(changes) => serde_json::json!({
+            "ok": true,
+            "error": "",
+            "changes": changes,
+            "last_insert_rowid": conn.last_insert_rowid(),
+        })
+        .to_string(),
+        Err(e) => fail(e.to_string()),
+    }
 }
 
 fn run_db_query(sql: &str, params_json: &str) -> Value {
@@ -530,6 +595,200 @@ fn s_words(text: &str) -> Vec<String> {
     text.split_whitespace().map(|s| s.to_string()).collect()
 }
 
+fn now_ms_i64() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn rand_bytes(n: usize) -> Vec<u8> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut state = (now_ms_i64() as u64)
+        ^ ((std::process::id() as u64) << 32)
+        ^ COUNTER.fetch_add(0x9e3779b97f4a7c15, Ordering::SeqCst);
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.extend_from_slice(&state.wrapping_mul(0x2545f4914f6cdd1d).to_le_bytes());
+    }
+    out.truncate(n);
+    out
+}
+
+#[rune::function(keep)]
+fn sa_random_session_id() -> String {
+    // Mirrors TS generateSessionId: sess_<epochMs>_<6 base36 chars>.
+    let chars: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let suffix: String = rand_bytes(6)
+        .iter()
+        .map(|b| chars[(*b as usize) % chars.len()] as char)
+        .collect();
+    let now = now_ms_i64();
+    format!("sess_{now}_{suffix}")
+}
+
+#[rune::function(keep)]
+fn sa_uuid() -> String {
+    let mut b = rand_bytes(16);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: Vec<String> = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        hex[0..4].join(""),
+        hex[4..6].join(""),
+        hex[6..8].join(""),
+        hex[8..10].join(""),
+        hex[10..16].join("")
+    )
+}
+
+#[rune::function(keep)]
+fn sa_sha256_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(text.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[rune::function(keep)]
+fn sa_default_client_mode() -> String {
+    current_config().default_client_mode
+}
+
+fn session_envelope(found: Option<&LiveSession>) -> String {
+    match found {
+        Some(s) => serde_json::json!({
+            "found": true,
+            "session": {
+                "sessionId": s.session_id,
+                "workspace": s.workspace,
+                "clientMode": s.client_mode,
+                "mode": s.mode,
+                "agentProfile": s.agent_profile.clone().map(Value::String).unwrap_or(Value::Null),
+            }
+        })
+        .to_string(),
+        None => serde_json::json!({"found": false, "session": Value::Null}).to_string(),
+    }
+}
+
+/// resolveSession target-id branch: id + clientMode must match, and the
+/// workspace must match when a non-empty one is supplied (case-insensitive).
+#[rune::function(keep)]
+fn sa_session_lookup(session_id: &str, client_mode: &str, workspace: &str) -> String {
+    let guard = state().lock().unwrap();
+    let found = guard.sessions.iter().find(|s| {
+        s.session_id == session_id
+            && s.client_mode == client_mode
+            && (workspace.is_empty() || s.workspace.to_lowercase() == workspace.to_lowercase())
+    });
+    session_envelope(found)
+}
+
+/// resolveSession no-id branch: first live session for (clientMode, workspace).
+#[rune::function(keep)]
+fn sa_session_by_workspace(client_mode: &str, workspace: &str) -> String {
+    let guard = state().lock().unwrap();
+    let found = guard.sessions.iter().find(|s| {
+        s.client_mode == client_mode && s.workspace.to_lowercase() == workspace.to_lowercase()
+    });
+    session_envelope(found)
+}
+
+/// Bind (create or touch) a live session. Returns the bound session envelope.
+#[rune::function(keep)]
+fn sa_session_bind(
+    session_id: &str,
+    workspace: &str,
+    client_mode: &str,
+    mode: &str,
+    agent_profile: &str,
+) -> String {
+    let mut guard = state().lock().unwrap();
+    let now = now_ms_i64();
+    if let Some(existing) = guard
+        .sessions
+        .iter_mut()
+        .find(|s| s.session_id == session_id && s.client_mode == client_mode)
+    {
+        existing.last_active_ms = now;
+        let found = existing.clone();
+        return session_envelope(Some(&found));
+    }
+    let session = LiveSession {
+        session_id: session_id.to_string(),
+        workspace: workspace.to_string(),
+        client_mode: client_mode.to_string(),
+        mode: mode.to_string(),
+        agent_profile: if agent_profile.is_empty() {
+            None
+        } else {
+            Some(agent_profile.to_string())
+        },
+        last_active_ms: now,
+    };
+    guard.sessions.push(session.clone());
+    session_envelope(Some(&session))
+}
+
+#[rune::function(keep)]
+fn sa_session_running(session_id: &str) -> bool {
+    state()
+        .lock()
+        .unwrap()
+        .running_sessions
+        .iter()
+        .any(|s| s == session_id)
+}
+
+/// Publish an event JSON text through the host journal + SSE fan-out.
+#[rune::function(keep)]
+fn sa_broadcast(event_json: &str) {
+    broadcast_event_json(event_json);
+}
+
+/// Queue-driven turn processing for one session (spawned thread).
+/// `req_json`: {sessionId, workspace, clientMode, provider:{baseUrl, apiKey,
+/// model, type, error}}.
+#[rune::function(keep)]
+fn sa_start_turn(req_json: &str) -> String {
+    let parsed: Value = serde_json::from_str(req_json).unwrap_or(Value::Null);
+    let get = |key: &str| {
+        parsed
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let provider = parsed.get("provider").cloned().unwrap_or(Value::Null);
+    let pget = |key: &str| {
+        provider
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let req = TurnRequest {
+        session_id: get("sessionId"),
+        workspace: get("workspace"),
+        client_mode: get("clientMode"),
+        provider_base_url: pget("baseUrl"),
+        provider_api_key: pget("apiKey"),
+        provider_model: pget("model"),
+        provider_type: pget("type"),
+        provider_error: pget("error"),
+    };
+    if req.session_id.is_empty() {
+        return serde_json::json!({"ok": false, "error": "missing sessionId"}).to_string();
+    }
+    start_turn(req);
+    serde_json::json!({"ok": true, "error": ""}).to_string()
+}
+
 /// Build the Rune `Module` holding every host native.
 pub fn module() -> Result<Module, rune::ContextError> {
     let mut m = Module::new();
@@ -546,6 +805,17 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_read_file__meta)?;
     m.function_meta(sa_resolve_path__meta)?;
     m.function_meta(db_query__meta)?;
+    m.function_meta(db_exec__meta)?;
+    m.function_meta(sa_random_session_id__meta)?;
+    m.function_meta(sa_uuid__meta)?;
+    m.function_meta(sa_sha256_hex__meta)?;
+    m.function_meta(sa_default_client_mode__meta)?;
+    m.function_meta(sa_session_lookup__meta)?;
+    m.function_meta(sa_session_bind__meta)?;
+    m.function_meta(sa_session_by_workspace__meta)?;
+    m.function_meta(sa_session_running__meta)?;
+    m.function_meta(sa_broadcast__meta)?;
+    m.function_meta(sa_start_turn__meta)?;
     m.function_meta(jget__meta)?;
     m.function_meta(js__meta)?;
     m.function_meta(ji__meta)?;
@@ -623,6 +893,895 @@ pub fn handle_request(engine: &mut Engine, req_json: &str) -> Result<String, Str
     rune::from_value::<String>(output).map_err(|e| e.to_string())
 }
 
+const LEDGER_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS chat_turns (
+  turn_id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  workspace TEXT NOT NULL,
+  client_mode TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  message_json TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('accepted','queued','recoverable','running','completed','failed','cancelled','interrupted')),
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  started_at INTEGER,
+  finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_chat_turns_session ON chat_turns(session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_chat_turns_status ON chat_turns(state, updated_at);
+CREATE TABLE IF NOT EXISTS chat_event_journal (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  event_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_journal_session ON chat_event_journal(session_id, id);
+";
+
+/// Create the chat runtime ledger tables if absent (chatRuntimeLedger.db()).
+pub fn ensure_runtime_tables() {
+    if let Ok(conn) = open_rw() {
+        let _ = conn.execute_batch(LEDGER_SCHEMA);
+    }
+}
+
+#[allow(dead_code)]
+pub struct TurnRequest {
+    session_id: String,
+    workspace: String,
+    client_mode: String,
+    provider_base_url: String,
+    provider_api_key: String,
+    provider_model: String,
+    provider_type: String,
+    provider_error: String,
+}
+
+fn trim_end_slashes_all(text: &str) -> String {
+    let mut out = text.to_string();
+    while out.ends_with('/') {
+        out.pop();
+    }
+    out
+}
+
+fn normalize_ws_target(value: &str) -> String {
+    let lower = value.replace('\\', "/").to_lowercase();
+    if lower.starts_with("ssh:") || lower.starts_with("ssh://") || lower.starts_with("chain:") {
+        return trim_end_slashes_all(&lower);
+    }
+    trim_end_slashes_all(&resolve_path(value).to_lowercase())
+}
+
+fn should_deliver(
+    event_session: Option<&str>,
+    event_workspace: Option<&str>,
+    ctx_session: Option<&str>,
+    ctx_workspace: Option<&str>,
+) -> bool {
+    if let Some(event_sid) = event_session {
+        if ctx_session != Some(event_sid) {
+            return false;
+        }
+        return match (event_workspace, ctx_workspace) {
+            (Some(ew), Some(cw)) => normalize_ws_target(cw) == normalize_ws_target(ew),
+            _ => true,
+        };
+    }
+    if let Some(event_ws) = event_workspace {
+        return match ctx_workspace {
+            Some(cw) => normalize_ws_target(cw) == normalize_ws_target(event_ws),
+            None => false,
+        };
+    }
+    true
+}
+
+const SENSITIVE_TYPES: &[&str] = &[
+    "agent_event",
+    "permission_required",
+    "question_required",
+    "tool_progress",
+    "browser_control_required",
+    "tline_bridge_sync",
+    "error",
+    "subagents_update",
+    "superagents_update",
+    "chat_turn_status",
+    "chat_replay_gap",
+];
+
+fn journal_insert(conn: &Connection, session_id: &str, event_json: &str, created_ms: i64) -> Option<i64> {
+    if event_json.len() > 16 * 1024 {
+        return None;
+    }
+    let id: i64 = conn
+        .query_row(
+            "INSERT INTO chat_event_journal (session_id,event_json,created_at) VALUES (?1,?2,?3) RETURNING id",
+            rusqlite::params![session_id, event_json, created_ms],
+            |row| row.get(0),
+        )
+        .ok()?;
+    if id % 32 == 0 {
+        let _ = conn.execute(
+            "DELETE FROM chat_event_journal WHERE session_id = ?1 AND id NOT IN (SELECT id FROM chat_event_journal WHERE session_id = ?2 ORDER BY id DESC LIMIT 256)",
+            rusqlite::params![session_id, session_id],
+        );
+        let _ = conn.execute(
+            "DELETE FROM chat_event_journal WHERE created_at < ?1",
+            rusqlite::params![created_ms - 24 * 60 * 60 * 1000],
+        );
+    }
+    Some(id)
+}
+
+/// Journal (when session-scoped) + fan out one SSE event, mirroring
+/// server.ts `broadcastEvent` delivery/journal rules for slice events.
+pub fn broadcast_event_json(event_json: &str) {
+    let value: Value = serde_json::from_str(event_json).unwrap_or(Value::Null);
+    let Some(obj) = value.as_object() else {
+        return;
+    };
+    let typ = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let sid = obj.get("sessionId").and_then(|v| v.as_str());
+    let ws = obj.get("workspace").and_then(|v| v.as_str());
+    if SENSITIVE_TYPES.contains(&typ) && sid.is_none() && ws.is_none() {
+        return;
+    }
+    let frame = if let Some(sid) = sid {
+        let created = now_ms_i64();
+        let journaled = open_rw()
+            .ok()
+            .and_then(|conn| journal_insert(&conn, sid, event_json, created));
+        match journaled {
+            Some(id) => format!("id: {id}\ndata: {event_json}\n\n"),
+            None => format!("data: {event_json}\n\n"),
+        }
+    } else {
+        format!("data: {event_json}\n\n")
+    };
+    let targets: Vec<mpsc::Sender<String>> = {
+        let guard = state().lock().unwrap();
+        guard
+            .subscribers
+            .iter()
+            .filter(|s| should_deliver(sid, ws, s.session_id.as_deref(), s.workspace.as_deref()))
+            .map(|s| s.tx.clone())
+            .collect()
+    };
+    for tx in targets {
+        let _ = tx.send(frame.clone());
+    }
+}
+
+pub fn subscribe_events(
+    session_id: Option<String>,
+    workspace: Option<String>,
+) -> (u64, mpsc::Receiver<String>) {
+    let (tx, rx) = mpsc::channel::<String>();
+    let mut guard = state().lock().unwrap();
+    guard.sub_counter += 1;
+    let id = guard.sub_counter;
+    guard.subscribers.push(Subscriber {
+        id,
+        session_id,
+        workspace,
+        tx,
+    });
+    (id, rx)
+}
+
+pub fn unsubscribe_events(id: u64) {
+    state().lock().unwrap().subscribers.retain(|s| s.id != id);
+}
+
+fn parse_replay_cursor(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Some(0);
+    }
+    trimmed.parse::<i64>().ok().filter(|n| *n >= 0)
+}
+
+/// Port of replayChatEvents: frames after cursor (limit 256) + gap flag.
+pub fn replay_frames(session_id: &str, cursor_text: &str) -> (Vec<String>, bool) {
+    let Some(cursor) = parse_replay_cursor(cursor_text) else {
+        return (Vec::new(), true);
+    };
+    let conn = match Connection::open_with_flags(
+        &current_config().db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) {
+        Ok(conn) => conn,
+        Err(_) => return (Vec::new(), true),
+    };
+    let oldest: Option<i64> = conn
+        .query_row(
+            "SELECT MIN(id) FROM chat_event_journal WHERE session_id = ?1",
+            rusqlite::params![session_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(None);
+    let mut frames = Vec::new();
+    let mut stmt = match conn.prepare(
+        "SELECT id,event_json FROM chat_event_journal WHERE session_id = ?1 AND id > ?2 ORDER BY id LIMIT 256",
+    ) {
+        Ok(stmt) => stmt,
+        Err(_) => return (Vec::new(), oldest.is_some() && cursor > 0 && cursor < oldest.unwrap() - 1),
+    };
+    if let Ok(mut rows) = stmt.query(rusqlite::params![session_id, cursor]) {
+        while let Ok(Some(row)) = rows.next() {
+            let id: i64 = row.get(0).unwrap_or(0);
+            let json: String = row.get(1).unwrap_or_default();
+            frames.push(format!("id: {id}\ndata: {json}\n\n"));
+        }
+    }
+    let gap = oldest.is_some() && cursor > 0 && cursor < oldest.unwrap() - 1;
+    (frames, gap)
+}
+
+fn change_turn_state(conn: &Connection, turn_id: &str, state: &str, error: Option<&str>) -> bool {
+    let now = now_ms_i64();
+    let terminal = matches!(state, "completed" | "failed" | "cancelled" | "interrupted");
+    let err_value: Option<String> = error.map(|e| e.chars().take(500).collect());
+    conn.execute(
+        "UPDATE chat_turns SET state = ?1, error = ?2, updated_at = ?3, \
+         started_at = CASE WHEN ?4 = 'running' THEN COALESCE(started_at, ?5) ELSE started_at END, \
+         finished_at = CASE WHEN ?6 THEN ?7 ELSE finished_at END \
+         WHERE turn_id = ?8 AND state IN ('accepted','queued','running')",
+        rusqlite::params![
+            state,
+            err_value,
+            now,
+            state,
+            now,
+            if terminal { 1 } else { 0 },
+            now,
+            turn_id
+        ],
+    )
+    .map(|changes| changes > 0)
+    .unwrap_or(false)
+}
+
+fn status_event_json(session_id: &str, workspace: &str, turn_id: &str, state: &str) -> String {
+    serde_json::json!({
+        "type": "chat_turn_status",
+        "sessionId": session_id,
+        "workspace": workspace,
+        "turnId": turn_id,
+        "state": state,
+    })
+    .to_string()
+}
+
+fn queue_has_pending(session_id: &str) -> bool {
+    let Ok(conn) = Connection::open_with_flags(
+        &current_config().db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return false;
+    };
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM chat_turns WHERE session_id = ?1 AND state IN ('accepted','queued')",
+            rusqlite::params![session_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    count > 0
+}
+
+fn start_turn(req: TurnRequest) {
+    {
+        let mut guard = state().lock().unwrap();
+        if guard.running_sessions.iter().any(|s| s == &req.session_id) {
+            return;
+        }
+        guard.running_sessions.push(req.session_id.clone());
+    }
+    std::thread::spawn(move || loop {
+        process_session_turns(&req);
+        {
+            let mut guard = state().lock().unwrap();
+            guard.running_sessions.retain(|s| s != &req.session_id);
+        }
+        if !queue_has_pending(&req.session_id) {
+            break;
+        }
+        let mut guard = state().lock().unwrap();
+        if guard.running_sessions.iter().any(|s| s == &req.session_id) {
+            break;
+        }
+        guard.running_sessions.push(req.session_id.clone());
+    });
+}
+
+fn process_session_turns(req: &TurnRequest) {
+    loop {
+        let turn_id = {
+            let conn = match open_rw() {
+                Ok(conn) => conn,
+                Err(_) => return,
+            };
+            let next: Option<String> = conn
+                .query_row(
+                    "SELECT turn_id FROM chat_turns WHERE session_id = ?1 AND state IN ('accepted','queued') ORDER BY created_at ASC, rowid ASC LIMIT 1",
+                    rusqlite::params![req.session_id],
+                    |row| row.get(0),
+                )
+                .ok();
+            match next {
+                Some(id) => id,
+                None => return,
+            }
+        };
+        {
+            let conn = match open_rw() {
+                Ok(conn) => conn,
+                Err(_) => return,
+            };
+            if !change_turn_state(&conn, &turn_id, "running", None) {
+                continue;
+            }
+        }
+        broadcast_event_json(&status_event_json(
+            &req.session_id,
+            &req.workspace,
+            &turn_id,
+            "running",
+        ));
+        persist_user_message(req, &turn_id);
+        match run_provider_turn(req) {
+            Ok(text) => {
+                persist_assistant_message(req, &turn_id, &text);
+                broadcast_event_json(
+                    &serde_json::json!({
+                        "type": "agent_event",
+                        "event": {"type": "done"},
+                        "sessionId": req.session_id,
+                        "workspace": req.workspace,
+                    })
+                    .to_string(),
+                );
+                if let Ok(conn) = open_rw() {
+                    if change_turn_state(&conn, &turn_id, "completed", None) {
+                        broadcast_event_json(&status_event_json(
+                            &req.session_id,
+                            &req.workspace,
+                            &turn_id,
+                            "completed",
+                        ));
+                    }
+                }
+            }
+            Err(message) => {
+                if let Ok(conn) = open_rw() {
+                    if change_turn_state(&conn, &turn_id, "failed", Some(&message)) {
+                        broadcast_event_json(
+                            &serde_json::json!({
+                                "type": "error",
+                                "sessionId": req.session_id,
+                                "workspace": req.workspace,
+                                "turnId": turn_id,
+                                "message": format!("Chat turn failed: {message}"),
+                            })
+                            .to_string(),
+                        );
+                        broadcast_event_json(&status_event_json(
+                            &req.session_id,
+                            &req.workspace,
+                            &turn_id,
+                            "failed",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn text_of_stored(stored: &str) -> String {
+    match serde_json::from_str::<Value>(stored) {
+        Ok(Value::String(s)) => s,
+        Ok(Value::Array(parts)) => parts
+            .iter()
+            .map(|part| match part {
+                Value::String(s) => s.clone(),
+                Value::Object(_) => part
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join(""),
+        Ok(Value::Object(_)) => {
+            let value: Value = serde_json::from_str(stored).unwrap_or(Value::Null);
+            value
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        }
+        _ => stored.to_string(),
+    }
+}
+
+fn display_name_of(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() > 50 {
+        let head: String = collapsed.chars().take(50).collect();
+        format!("{head}…")
+    } else {
+        collapsed
+    }
+}
+
+fn ensure_session_row(conn: &Connection, req: &TurnRequest, first_text: &str) {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sessions WHERE id = ?1",
+            rusqlite::params![req.session_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    if exists > 0 {
+        return;
+    }
+    let now = now_ms_i64();
+    let file_path = format!(
+        "{}/history/single/{}/{}",
+        current_config().config_dir.trim_end_matches('/'),
+        req.session_id,
+        format!("{}.json", req.session_id)
+    );
+    let _ = conn.execute(
+        "INSERT INTO sessions (id,file_path,display_name,message_count,last_modified,preview,working_directory,created_at,updated_at) VALUES (?1,?2,?3,0,?4,'',?5,?4,?4)",
+        rusqlite::params![
+            req.session_id,
+            file_path,
+            display_name_of(first_text),
+            now,
+            req.workspace
+        ],
+    );
+}
+
+fn session_display_name(conn: &Connection, session_id: &str) -> String {
+    conn.query_row(
+        "SELECT display_name FROM sessions WHERE id = ?1",
+        rusqlite::params![session_id],
+        |row| row.get::<_, String>(0),
+    )
+    .unwrap_or_default()
+}
+
+fn persist_user_message(req: &TurnRequest, turn_id: &str) {
+    let Ok(conn) = open_rw() else {
+        return;
+    };
+    let msg_json: String = conn
+        .query_row(
+            "SELECT message_json FROM chat_turns WHERE turn_id = ?1",
+            rusqlite::params![turn_id],
+            |row| row.get(0),
+        )
+        .unwrap_or_default();
+    let (content_db, fts_text) = match serde_json::from_str::<Value>(&msg_json) {
+        Ok(Value::String(s)) => (s.clone(), s),
+        _ => (msg_json.clone(), text_of_stored(&msg_json)),
+    };
+    ensure_session_row(&conn, req, &fts_text);
+    let already: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE turn_id = ?1 AND session_id = ?2",
+            rusqlite::params![turn_id, req.session_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    if already > 0 {
+        return;
+    }
+    let now = now_ms_i64();
+    let seq: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(sequence_order),-1)+1 FROM messages WHERE session_id = ?1",
+            rusqlite::params![req.session_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    if conn
+        .execute(
+            "INSERT INTO messages (session_id, role, content, timestamp, sequence_order, turn_id) VALUES (?1,'user',?2,?3,?4,?5)",
+            rusqlite::params![req.session_id, content_db, now, seq, turn_id],
+        )
+        .is_err()
+    {
+        return;
+    }
+    let rid = conn.last_insert_rowid();
+    let display = session_display_name(&conn, &req.session_id);
+    let _ = conn.execute(
+        "INSERT INTO messages_fts (rowid, session_id, role, content, display_name) VALUES (?1,?2,'user',?3,?4)",
+        rusqlite::params![rid, req.session_id, fts_text, display],
+    );
+    let _ = conn.execute(
+        "UPDATE sessions SET message_count = message_count + 1, last_modified = ?1, updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![now, req.session_id],
+    );
+}
+
+fn persist_assistant_message(req: &TurnRequest, turn_id: &str, text: &str) {
+    let Ok(conn) = open_rw() else {
+        return;
+    };
+    let now = now_ms_i64();
+    let seq: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(sequence_order),-1)+1 FROM messages WHERE session_id = ?1",
+            rusqlite::params![req.session_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    if conn
+        .execute(
+            "INSERT INTO messages (session_id, role, content, timestamp, sequence_order, turn_id) VALUES (?1,'assistant',?2,?3,?4,?5)",
+            rusqlite::params![req.session_id, text, now, seq, turn_id],
+        )
+        .is_err()
+    {
+        return;
+    }
+    let rid = conn.last_insert_rowid();
+    let display = session_display_name(&conn, &req.session_id);
+    let _ = conn.execute(
+        "INSERT INTO messages_fts (rowid, session_id, role, content, display_name) VALUES (?1,?2,'assistant',?3,?4)",
+        rusqlite::params![rid, req.session_id, text, display],
+    );
+    let _ = conn.execute(
+        "UPDATE sessions SET message_count = message_count + 1, last_modified = ?1, updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![now, req.session_id],
+    );
+}
+
+fn run_provider_turn(req: &TurnRequest) -> Result<String, String> {
+    if !req.provider_error.is_empty() {
+        return Err(req.provider_error.clone());
+    }
+    let ptype = if req.provider_type.is_empty() {
+        "custom"
+    } else {
+        req.provider_type.as_str()
+    };
+    if !matches!(ptype, "custom" | "openai" | "openrouter" | "opencode") {
+        return Err(format!(
+            "Unsupported provider type '{ptype}' in Rune slice (only OpenAI-compatible chat completions implemented)"
+        ));
+    }
+    if req.provider_base_url.is_empty() {
+        return Err("Provider baseUrl is empty".to_string());
+    }
+    if req.provider_model.is_empty() {
+        return Err("Provider model is empty".to_string());
+    }
+    let messages = {
+        let conn = Connection::open_with_flags(
+            &current_config().db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT role, content FROM messages WHERE session_id = ?1 ORDER BY sequence_order ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query(rusqlite::params![req.session_id])
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        let mut rows = rows;
+        while let Ok(Some(row)) = rows.next() {
+            let role: String = row.get(0).unwrap_or_default();
+            let content: String = row.get(1).unwrap_or_default();
+            if matches!(role.as_str(), "user" | "assistant" | "system") {
+                out.push(serde_json::json!({"role": role, "content": text_of_stored(&content)}));
+            }
+        }
+        out
+    };
+    let body = serde_json::json!({
+        "model": req.provider_model,
+        "stream": true,
+        "messages": messages,
+    })
+    .to_string();
+    let mut on_chunk = |chunk: &str| {
+        broadcast_event_json(
+            &serde_json::json!({
+                "type": "agent_event",
+                "event": {"type": "text", "content": chunk},
+                "sessionId": req.session_id,
+                "workspace": req.workspace,
+            })
+            .to_string(),
+        );
+    };
+    provider_stream(req, &body, &mut on_chunk)
+}
+
+struct ChunkedReaderG<R: Read> {
+    inner: BufReader<R>,
+    remaining: usize,
+    need_crlf: bool,
+    done: bool,
+}
+
+impl<R: Read> ChunkedReaderG<R> {
+    fn new(inner: R) -> Self {
+        ChunkedReaderG {
+            inner: BufReader::with_capacity(8192, inner),
+            remaining: 0,
+            need_crlf: false,
+            done: false,
+        }
+    }
+
+    fn read_line(&mut self) -> io::Result<Vec<u8>> {
+        let mut line = Vec::new();
+        let n = self.inner.read_until(b'\n', &mut line)?;
+        if n == 0 && line.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof in chunk"));
+        }
+        Ok(line)
+    }
+
+    fn read_chunk_size(&mut self) -> io::Result<usize> {
+        let line = self.read_line()?;
+        let text = String::from_utf8_lossy(&line);
+        let size_text = text.trim().split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_text, 16)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk size"))?;
+        if size == 0 {
+            loop {
+                let trailer = self.read_line()?;
+                if trailer == b"\r\n" || trailer == b"\n" || trailer.is_empty() {
+                    break;
+                }
+            }
+        }
+        Ok(size)
+    }
+}
+
+impl<R: Read> Read for ChunkedReaderG<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.done {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            if self.need_crlf {
+                let _ = self.read_line();
+                self.need_crlf = false;
+            }
+            self.remaining = self.read_chunk_size()?;
+            if self.remaining == 0 {
+                self.done = true;
+                return Ok(0);
+            }
+        }
+        let to_read = buf.len().min(self.remaining);
+        let n = self.inner.read(&mut buf[..to_read])?;
+        self.remaining -= n;
+        if self.remaining == 0 {
+            self.need_crlf = true;
+        }
+        Ok(n)
+    }
+}
+
+enum ProviderIo {
+    Plain(TcpStream),
+    Tls(rustls::StreamOwned<rustls::ClientConnection, TcpStream>),
+}
+
+impl Read for ProviderIo {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            ProviderIo::Plain(s) => s.read(buf),
+            ProviderIo::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for ProviderIo {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            ProviderIo::Plain(s) => s.write(buf),
+            ProviderIo::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            ProviderIo::Plain(s) => s.flush(),
+            ProviderIo::Tls(s) => s.flush(),
+        }
+    }
+}
+
+fn parse_provider_url(url: &str) -> Result<(bool, String, u16, String), String> {
+    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err(format!("Unsupported provider URL scheme: {url}"));
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let default_port = if https { 443 } else { 80 };
+    let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
+        match stripped.split_once(']') {
+            Some((h, tail)) => {
+                let p = tail
+                    .strip_prefix(':')
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .unwrap_or(default_port);
+                (h.to_string(), p)
+            }
+            None => (authority.to_string(), default_port),
+        }
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => {
+                (h.to_string(), p.parse::<u16>().unwrap_or(default_port))
+            }
+            _ => (authority.to_string(), default_port),
+        }
+    };
+    Ok((https, host, port, path.to_string()))
+}
+
+#[allow(deprecated)]
+fn provider_stream(
+    req: &TurnRequest,
+    body: &str,
+    on_chunk: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    let (https, host, port, prefix) = parse_provider_url(&req.provider_base_url)?;
+    let mut path = prefix.trim_end_matches('/').to_string();
+    if !path.ends_with("/chat/completions") {
+        path.push_str("/chat/completions");
+    }
+    if path.is_empty() {
+        path = "/chat/completions".to_string();
+    }
+    let host_header = if (https && port == 443) || (!https && port == 80) {
+        host.clone()
+    } else {
+        format!("{host}:{port}")
+    };
+    let tcp = TcpStream::connect((host.as_str(), port))
+        .map_err(|e| format!("Could not connect to provider at {host}:{port}: {e}"))?;
+    let _ = tcp.set_read_timeout(Some(std::time::Duration::from_secs(120)));
+    let _ = tcp.set_write_timeout(Some(std::time::Duration::from_secs(15)));
+
+    let mut io = if https {
+        let crypto_provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let config = rustls::ClientConfig::builder_with_provider(crypto_provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        let server_name = rustls::pki_types::ServerName::try_from(host.clone())
+            .map_err(|e| e.to_string())?;
+        let conn = rustls::ClientConnection::new(Arc::new(config), server_name)
+            .map_err(|e| e.to_string())?;
+        ProviderIo::Tls(rustls::StreamOwned::new(conn, tcp))
+    } else {
+        ProviderIo::Plain(tcp)
+    };
+
+    let mut head = format!("POST {path} HTTP/1.1\r\nHost: {host_header}\r\n");
+    if !req.provider_api_key.is_empty() {
+        let safe_key: String = req
+            .provider_api_key
+            .chars()
+            .filter(|c| *c != '\r' && *c != '\n')
+            .collect();
+        head.push_str(&format!("Authorization: Bearer {safe_key}\r\n"));
+    }
+    head.push_str("Content-Type: application/json\r\nAccept: text/event-stream\r\nConnection: close\r\n");
+    head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+    io.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
+    io.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+    io.flush().map_err(|e| e.to_string())?;
+
+    let mut reader = BufReader::with_capacity(8192, io);
+    let mut status_line = String::new();
+    let n = reader
+        .read_line(&mut status_line)
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err("Empty provider response".to_string());
+    }
+    let status: u32 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let mut chunked = false;
+    let mut content_length: Option<u64> = None;
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some((name, value)) = trimmed.split_once(':') {
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim().to_string();
+            if name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked") {
+                chunked = true;
+            }
+            if name == "content-length" {
+                content_length = value.parse().ok();
+            }
+        }
+    }
+
+    let mut body_reader: Box<dyn Read + Send> = if chunked {
+        Box::new(ChunkedReaderG::new(reader))
+    } else {
+        Box::new(reader)
+    };
+
+    if status != 200 {
+        let mut text = String::new();
+        let _ = body_reader.by_ref().take(65536).read_to_string(&mut text);
+        let snippet: String = text.chars().take(300).collect();
+        return Err(format!("Provider HTTP {status}: {snippet}"));
+    }
+    let _ = content_length;
+
+    let mut br = BufReader::with_capacity(8192, body_reader);
+    let mut acc = String::new();
+    loop {
+        let mut line = String::new();
+        let n = br.read_line(&mut line).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        let Some(rest) = trimmed.strip_prefix("data:") else {
+            continue;
+        };
+        let payload = rest.strip_prefix(' ').unwrap_or(rest);
+        if payload == "[DONE]" {
+            break;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(payload) else {
+            continue;
+        };
+        if let Some(content) = value
+            .pointer("/choices/0/delta/content")
+            .and_then(|c| c.as_str())
+        {
+            if !content.is_empty() {
+                acc.push_str(content);
+                on_chunk(content);
+            }
+        }
+    }
+    Ok(acc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,7 +1790,7 @@ mod tests {
     // Host state and the VM are process-global; serialize script tests.
     static RUN_LOCK: StdMutex<()> = StdMutex::new(());
 
-    fn fixture() -> (PathBuf, String) {
+    fn fixture() -> (PathBuf, String, Arc<Mutex<String>>, u16) {
         let unique = format!(
             "sa-core-test-{}-{}",
             std::process::id(),
@@ -643,6 +1802,47 @@ mod tests {
         let dir = std::env::temp_dir().join(unique);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // Stub OpenAI-compatible provider for the chat-stream test.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stub_port = listener.local_addr().unwrap().port();
+        let captured = Arc::new(Mutex::new(String::new()));
+        {
+            let captured = captured.clone();
+            std::thread::spawn(move || {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                use std::io::{BufRead as _, Read as _, Write as _};
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).unwrap_or(0);
+                    if n == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                    if let Some((name, value)) = line.trim_end().split_once(':') {
+                        if name.trim().eq_ignore_ascii_case("content-length") {
+                            content_length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut body);
+                *captured.lock().unwrap() =
+                    format!("{head}\r\n{}", String::from_utf8_lossy(&body));
+                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: [DONE]\n\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
+        }
         let config_dir = dir.to_string_lossy().replace('\\', "/");
         let db_path = dir.join("history.db");
         let conn = Connection::open(&db_path).unwrap();
@@ -651,7 +1851,8 @@ mod tests {
                id TEXT PRIMARY KEY, file_path TEXT NOT NULL, display_name TEXT NOT NULL,
                message_count INTEGER NOT NULL DEFAULT 0, last_modified INTEGER NOT NULL,
                preview TEXT NOT NULL DEFAULT '', working_directory TEXT,
-               active_preset TEXT, workspace_id TEXT, first_chat TEXT, last_chat TEXT
+               active_preset TEXT, workspace_id TEXT, first_chat TEXT, last_chat TEXT,
+               created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE messages (
                id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
@@ -765,10 +1966,11 @@ mod tests {
                 {"id": "enc-prov", "name": "Enc", "apiKey": "enc:v1:AwMDAwMDAwMDAwMD1WsuyfvzYf5rM6FXmSA03VaVjnM2STcsDiU7KIAyhjXU", "custom": 1},
                 {"id": "plain-prov", "apiKey": "sk-livekey123456"},
                 {"id": "short-prov", "apiKey": "abc"},
-                {"id": "nokey-prov"}
+                {"id": "nokey-prov"},
+                {"id": "stub-prov", "name": "Stub", "provider": "custom", "apiKey": "enc:v1:AwMDAwMDAwMDAwMD1WsuyfvzYf5rM6FXmSA03VaVjnM2STcsDiU7KIAyhjXU", "baseUrl": format!("http://127.0.0.1:{stub_port}")}
             ],
             "presets": {"single": [
-                {"name": "P1", "models": {"superagent": {"providerProfileId": "prov-x"}}},
+                {"name": "P1", "models": {"superagent": {"providerProfileId": "stub-prov", "model": "stub-model"}}},
                 {"id": "p2", "name": "P2"}
             ]},
             "activePresetId": {"single": "p1"},
@@ -786,10 +1988,12 @@ mod tests {
                 db_path: db_path.to_string_lossy().replace('\\', "/"),
                 port: 17931,
                 version: "1.29.53".to_string(),
+                default_client_mode: "tline".to_string(),
             },
             vec![],
         );
-        (dir, config_dir)
+        ensure_runtime_tables();
+        (dir, config_dir, captured, stub_port)
     }
 
     fn dispatch(engine: &mut Engine, req: Value) -> Value {
@@ -823,7 +2027,7 @@ mod tests {
     #[test]
     fn ping_and_sessions_match_typescript_contract() {
         let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let (dir, _config_dir) = fixture();
+        let (dir, _config_dir, _, _) = fixture();
         let mut engine = build_engine(include_str!("core.rn")).expect("engine");
 
         // C1: ping shape.
@@ -906,7 +2110,7 @@ mod tests {
     #[test]
     fn history_and_search_match_typescript_contract() {
         let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let (dir, _config_dir) = fixture();
+        let (dir, _config_dir, _, _) = fixture();
         let mut engine = build_engine(include_str!("core.rn")).expect("engine");
 
         // History happy path: order, decoded content, toolCalls, turnId.
@@ -1057,7 +2261,7 @@ mod tests {
     #[test]
     fn config_route_matches_typescript_contract() {
         let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let (dir, _config_dir) = fixture();
+        let (dir, _config_dir, _, _) = fixture();
         let mut engine = build_engine(include_str!("core.rn")).expect("engine");
 
         // Auth gate.
@@ -1090,12 +2294,13 @@ mod tests {
         // Providers: enc:v1 decrypted then masked, plaintext masked, short
         // keys star-masked, keyless providers gain apiKey:"".
         let providers = body["providers"].as_array().unwrap();
-        assert_eq!(providers.len(), 4);
+        assert_eq!(providers.len(), 5);
         assert_eq!(providers[0]["apiKey"], "sk-pla...ey99");
         assert_eq!(providers[0]["custom"], 1);
         assert_eq!(providers[1]["apiKey"], "sk-liv...3456");
         assert_eq!(providers[2]["apiKey"], "***");
         assert_eq!(providers[3]["apiKey"], "");
+        assert_eq!(providers[4]["apiKey"], "sk-pla...ey99");
 
         // Presets: id synthesized from name; active ids derived.
         let presets = body["presets"]["single"].as_array().unwrap();
@@ -1103,7 +2308,7 @@ mod tests {
         assert_eq!(presets[0]["id"], "P1");
         assert_eq!(presets[1]["id"], "p2");
         assert_eq!(body["activePresetId"]["single"], "p1");
-        assert_eq!(body["activeProviderProfileId"], "prov-x");
+        assert_eq!(body["activeProviderProfileId"], "stub-prov");
         assert_eq!(body["superagentVersion"], "1.29.53");
 
         // Trusted directories from workspaces.is_trusted = 1, rowid order.
@@ -1114,6 +2319,211 @@ mod tests {
             .map(|v| v.as_str().unwrap())
             .collect();
         assert_eq!(trusted, vec!["D:\\work", "D:\\proj"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_turn_streams_provider_reply() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": auth_headers(serde_json::json!({})),
+                "body": body.to_string(),
+            })
+        };
+
+        // init binds a fresh session in the workspace.
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": "D:\\work"})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let init_body = body_of(&init);
+        let sid = init_body["sessionId"].as_str().unwrap().to_string();
+        assert!(sid.starts_with("sess_"), "sid: {sid}");
+        assert_eq!(init_body["workspace"], "D:/work");
+        assert_eq!(init_body["capabilities"]["delivery"], "sse");
+
+        // Same id in another workspace: binding conflict (no silent re-home).
+        let conflict = dispatch(
+            &mut engine,
+            post(
+                "/api/init",
+                serde_json::json!({"workspace": "D:\\other", "sessionId": sid}),
+            ),
+        );
+        assert_eq!(conflict["status"], 409, "conflict: {conflict}");
+        assert_eq!(body_of(&conflict)["code"], "SESSION_BOUND_ELSEWHERE");
+
+        // Chat before init is rejected.
+        let uninit = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({"message": "hi", "sessionId": "sess_unknown"}),
+            ),
+        );
+        assert_eq!(uninit["status"], 400);
+        assert_eq!(body_of(&uninit)["error"], "Session not initialized");
+
+        // Subscribe before chatting, like the attach client does.
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some("D:\\work".to_string()));
+
+        let chat_body = serde_json::json!({
+            "message": "hi",
+            "sessionId": sid,
+            "clientMessageId": "turn-one-1",
+        });
+        let chat = dispatch(&mut engine, post("/api/chat", chat_body.clone()));
+        assert_eq!(chat["status"], 200, "chat: {chat}");
+        let chat_resp = body_of(&chat);
+        assert_eq!(chat_resp["duplicate"], false);
+        assert_eq!(chat_resp["turnId"], "turn-one-1");
+
+        // Duplicate clientMessageId: acknowledged, not re-dispatched.
+        let dup = dispatch(&mut engine, post("/api/chat", chat_body.clone()));
+        assert_eq!(body_of(&dup)["duplicate"], true);
+
+        // Same clientMessageId, different message: ledger conflict.
+        let clash = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "different",
+                    "sessionId": sid,
+                    "clientMessageId": "turn-one-1",
+                }),
+            ),
+        );
+        assert_eq!(clash["status"], 409, "clash: {clash}");
+
+        // Collect the streamed lifecycle until the terminal status.
+        let mut saw: Vec<String> = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            match rx.recv_timeout(std::time::Duration::from_millis(500)) {
+                Ok(frame) => {
+                    for line in frame.lines() {
+                        if let Some(rest) = line.strip_prefix("data: ") {
+                            if let Ok(event) = serde_json::from_str::<Value>(rest) {
+                                let label = match event.get("type").and_then(|v| v.as_str()) {
+                                    Some("agent_event") => {
+                                        let inner = event
+                                            .get("event")
+                                            .and_then(|e| e.get("type"))
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("?");
+                                        let content = event
+                                            .get("event")
+                                            .and_then(|e| e.get("content"))
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("");
+                                        format!("agent:{inner}:{content}")
+                                    }
+                                    Some("chat_turn_status") => format!(
+                                        "status:{}",
+                                        event.get("state").and_then(|v| v.as_str()).unwrap_or("?")
+                                    ),
+                                    Some(other) => other.to_string(),
+                                    None => "?".to_string(),
+                                };
+                                saw.push(label);
+                            }
+                        }
+                    }
+                    if saw.iter().any(|s| s == "status:completed") {
+                        break;
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+        unsubscribe_events(sub_id);
+        assert!(saw.contains(&"status:running".to_string()), "saw: {saw:?}");
+        assert!(saw.contains(&"agent:text:Hel".to_string()), "saw: {saw:?}");
+        assert!(saw.contains(&"agent:text:lo".to_string()), "saw: {saw:?}");
+        assert!(saw.contains(&"agent:done:".to_string()), "saw: {saw:?}");
+        assert!(saw.contains(&"status:completed".to_string()), "saw: {saw:?}");
+
+        // The provider saw the decrypted key, model, and persisted user text.
+        let provider_req = captured.lock().unwrap().clone();
+        assert!(provider_req.contains("/chat/completions"), "req: {provider_req}");
+        assert!(provider_req.contains("Bearer sk-plaintextkey99"), "req: {provider_req}");
+        assert!(provider_req.contains("\"model\":\"stub-model\""), "req: {provider_req}");
+        assert!(provider_req.contains("\"content\":\"hi\""), "req: {provider_req}");
+
+        // Durable effects: user + assistant rows, completed turn, journal.
+        let db_path = format!("{config_dir}/history.db");
+        let conn = Connection::open(&db_path).unwrap();
+        let rows: Vec<(String, String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT role, content, turn_id FROM messages WHERE session_id = ?1 ORDER BY sequence_order ASC",
+                )
+                .unwrap();
+            let mapped = stmt
+                .query_map(rusqlite::params![sid], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            mapped
+        };
+        assert_eq!(rows.len(), 2, "rows: {rows:?}");
+        assert_eq!(rows[0], ("user".into(), "hi".into(), "turn-one-1".into()));
+        assert_eq!(rows[1].0, "assistant");
+        assert_eq!(rows[1].1, "Hello");
+        let turn_state: String = conn
+            .query_row(
+                "SELECT state FROM chat_turns WHERE turn_id = 'turn-one-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(turn_state, "completed");
+        let journal_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM chat_event_journal WHERE session_id = ?1",
+                rusqlite::params![sid],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(journal_count >= 5, "journal: {journal_count}");
+
+        // Events route: known session subscribes, unknown is 404.
+        let events_ok = dispatch(
+            &mut engine,
+            req(
+                "GET",
+                "/api/events",
+                serde_json::json!({"sessionId": sid}),
+                auth_headers(serde_json::json!({})),
+            ),
+        );
+        assert_eq!(events_ok["status"], 200, "events: {events_ok}");
+        assert_eq!(events_ok["sse"]["sessionId"], sid.clone());
+        let events_404 = dispatch(
+            &mut engine,
+            req(
+                "GET",
+                "/api/events",
+                serde_json::json!({"sessionId": "sess_nope"}),
+                auth_headers(serde_json::json!({})),
+            ),
+        );
+        assert_eq!(events_404["status"], 404);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

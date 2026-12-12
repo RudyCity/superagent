@@ -84,6 +84,45 @@ contracts below, captured from source and live responses:
   reject resume without a matching receipt (409). FULL characterization of
   `/api/init` + `/api/chat` + SSE replay is still required before S4 code —
   do not build S4 on this partial lock alone.
+- **C10 `POST /api/init`** (slice 4): body `{workspace, resume, initialPrompt,
+  sessionId, allowWorkspaceMove, agentProfile}`; mode always `"single"`;
+  sessionId = custom || resume || server-generated `sess_<ms>_<6>`; binding
+  decision order: allowWorkspaceMove → live binding (workspace/mode/clientMode
+  must match, else 409 `SESSION_BOUND_ELSEWHERE` with bound fields) → stored
+  history workspace (else 409 same code, history reason). Success:
+  `{success, sessionId, workspace, mode, clientMode, agentProfile,
+  capabilities}` (+optional `warning`). Sources: `serverRoutes.ts:4523`,
+  `sessionBinding.ts:65`, `history.ts:159`.
+- **C11 `POST /api/chat`** (slice 4): no live session → 400
+  `{error:"Session not initialized"}`; empty message → 400 `Empty message`;
+  no valid active preset → 400 `No active model preset configured…`;
+  `!cmd` and `/goal|/loop` rewrites (exact templates); `clientMessageId`
+  regex `^[a-zA-Z0-9_-]{8,128}$`; ledger accept with sha256 digest duplicate/
+  conflict (409) / queue-full (429) semantics; response
+  `{success, duplicate, sessionId, turnId, state}`. Sources:
+  `serverRoutes.ts:4885`, `chatRuntimeLedger.ts:76`.
+- **C12 `GET /api/events` SSE** (slice 4): chrome-extension without sessionId
+  → 400; unknown sessionId → 404; `text/event-stream` + `: connected`;
+  session/workspace-scoped delivery (`sessionEventScope.ts`); every event
+  with a sessionId is journaled (`chat_event_journal`, ≤16KiB, frame prefix
+  `id: <n>`); `lastEventId` replay (limit 256) with `chat_replay_gap` frame
+  on gaps; `: keepalive` every 15s. Sources: `serverRoutes.ts:794`,
+  `server.ts:448`, `chatRuntimeLedger.ts:166,184`.
+- **C13 Turn lifecycle** (slice 4): per-session serial worker — oldest
+  accepted/queued → `running` (+status event) → execute → terminal status;
+  failure emits `{type:"error", turnId, message:"Chat turn failed: …"}`
+  BEFORE the failed status. State transitions only from
+  accepted/queued/running. Source: `chatRuntimeProcessor.ts:25`.
+- **C14 Capabilities descriptor** (slice 4): `{version:1,
+  sessionIdOwnership:"server", turnStates[8], prompts:[permission, question,
+  plan], events[10], delivery:"sse", render:{visualContent:1, kinds,
+  chartTypes, cardTypes, diagramFormats, limits}}` — deep-equal verified live.
+  Sources: `capabilities.ts:29`, `events.ts:12`, `visualBlocks.ts:10`.
+- **C15 Provider resolution** (slice 4): active preset
+  `models.superagent {providerProfileId, model}` → provider profile
+  `{provider, baseUrl, apiKey(enc:v1:)}` → OpenAI-compatible
+  `POST {baseUrl}/chat/completions` streamed by the host (TLS via rustls).
+  Live config exercises this end-to-end (custom/tokenrouter).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -130,8 +169,35 @@ contracts below, captured from source and live responses:
 - **U8** `attachVisualBlocks` (chart/card/diagram extraction) is not ported;
   slice-2 messages never carry `blocks`. Parity claims exclude visual-block
   content.
-- **U9** `/api/history` active-session fallback (in-memory newer messages)
-  starts at slice 4 when chat sessions exist in the host.
+- **U9** `/api/history` without sessionId still returns the empty shape; the
+  active-session fallback arrives with live-session parity work. (Chat/events
+  session resolution IS implemented in slice 4.)
+- **U14** In-memory replay fallback (`SessionEventReplay`) not ported; slice
+  replays from the DB journal only.
+- **U15** Init side effects not replicated: trusted-directory DB insert and
+  `git safe.directory` ensure are skipped by the slice host.
+- **U16** Studio `agentProfile` validation/surface isolation not ported;
+  profiles are opaque strings in slice 4.
+- **U17** Supervised-worker receipt flow (`SUPERAGENT_CORE_WORKER=1`:
+  read/decide/write receipt, 409/503 resume gates) not ported.
+- **U20** Session `display_name` derivation on first persist is approximate
+  (collapsed first user text capped at 50) vs TS `buildDisplayLabel`.
+- **U21** Provider types anthropic/gemini/chatgpt/antigravity fail the turn
+  with an explicit unsupported-type error; only OpenAI-compatible
+  chat-completions transports (custom/openai/openrouter/opencode) stream.
+- **U22** Replay cursor parsing approximates JS `Number()` semantics.
+- **U23** Provider stream EOF without `[DONE]` is treated as completion.
+- **U24** FTS rows for newly persisted messages index extracted text; TS
+  storage-layer indexing nuances may differ for structured content.
+- **U25** 413 payload cap is global in the slice host (TS maps it per-route).
+- **U26** Accept-turn size guard measures chars, TS measures bytes.
+- **U27** User message persists when the turn starts running (host thread),
+  not at accept time.
+- **U28** Agent loop, tools, permissions/questions, context compaction —
+  slices 5–6.
+- **U29** `initialPrompt` dispatch implemented but not yet live-verified.
+- **U30** `engine` switching and `browserTimeZone` handling ignored in
+  slice 4.
 - **U10** Search route's `lastActiveWorkspace` fallback (parts of TS state)
   is not ported; slice filters only by header/`?workspace`.
 - **U11** TS `GET /api/config` has a write side effect
@@ -251,6 +317,24 @@ Slice 3 (measured 2026-12-12):
 
 New host natives: `sa_decrypt_secret` (AES-256-GCM, read-only key load),
 `jf`, `jkeys`. U11–U13 recorded above.
+
+Slice 4 (measured 2026-12-12):
+
+| Target | Baseline | Slice 4 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `chat_turn_streams_provider_reply` | — | 1/1 pass (init/bind 409, uninitialized chat 400, accept+duplicate+conflict 409, stub-provider stream lifecycle running→text→done→completed, journal ≥5, DB rows) | PARITY ✓ (slice scope) |
+| Live TS-vs-Rune script (real provider) | TS Core @17932 | init keys + **capabilities deep-equal**; chat accept keys/state equal; slice turn assembled `"pong"` → completed; history user+assistant; journal replay contains status frames | PARITY ✓ |
+| Regression: slices 1–3 contract tests | — | still green (4/4 suite) | ✓ |
+
+Architecture note (measured during S4): the SSE connection initially blocked
+the single-threaded accept loop, starving the chat POST it existed to feed.
+Fixed structurally: connection threads own socket I/O, the main thread owns
+the `!Send` Rune Vm and dispatches serially over a channel; SSE streams from
+connection threads via the host broadcast bus without touching the Vm.
+
+New host surface: session registry, `db_exec`, sha256/uuid/id natives,
+journal+replay, scoped broadcast, per-session turn processor threads,
+OpenAI-compatible streaming client (plain + rustls TLS). U14–U30 recorded.
 System-level targets T1/T2/T5 are judged at S7 cutover.
 
 ## Cutover (Phase 6) - deletions, dead-ref sweep result, data migration evidence
@@ -259,7 +343,7 @@ Not started. No deletions on `main` until S7.
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4, Slice 3 DONE (config read incl. enc:v1 decryption,
-live parity vs TS Core proven on the real 43-provider config); next slice S4
-(chat skeleton: init/chat/SSE + one streamed provider).**
-U1–U13 open by name; parity claims exclude them.
+**IN PROGRESS — Phase 4, Slice 4 DONE (init/chat/SSE + streamed provider turn,
+live parity vs TS Core proven incl. capabilities deep-equal and a real
+provider reply); next slice S5 (tool execution natives + approve/answer).**
+U1–U30 open by name; parity claims exclude them.

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCRIPT: &str = include_str!("core.rn");
@@ -24,12 +24,14 @@ struct Cli {
     port: u16,
     config_dir: Option<String>,
     db_path: Option<String>,
+    chrome_extension: bool,
 }
 
 fn parse_cli(args: &[String]) -> Cli {
     let mut port = DEFAULT_PORT;
     let mut config_dir: Option<String> = None;
     let mut db_path: Option<String> = None;
+    let mut chrome_extension = false;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -52,6 +54,8 @@ fn parse_cli(args: &[String]) -> Cli {
             db_path = next.cloned();
         } else if let Some(value) = arg.strip_prefix("--db=") {
             db_path = Some(value.to_string());
+        } else if arg == "--chrome-extension" {
+            chrome_extension = true;
         } else if arg == "--help" || arg == "-h" {
             println!("superagent-core (Rune slice 1: read-only history API)");
             println!("  --server [port]   Listen port (default {DEFAULT_PORT})");
@@ -65,7 +69,7 @@ fn parse_cli(args: &[String]) -> Cli {
         }
         i += 1;
     }
-    Cli { port, config_dir, db_path }
+    Cli { port, config_dir, db_path, chrome_extension }
 }
 
 fn default_config_dir() -> PathBuf {
@@ -190,7 +194,23 @@ fn write_response(stream: &mut TcpStream, status: u32, body: &str) {
     let _ = stream.flush();
 }
 
-fn handle_connection(mut stream: TcpStream, engine: &Mutex<Engine>) {
+struct Dispatch {
+    req: Value,
+    reply: mpsc::Sender<Value>,
+}
+
+fn dispatch(engine: &mut Engine, req: &Value) -> Value {
+    match handle_request(engine, &req.to_string()) {
+        Ok(out) => serde_json::from_str::<Value>(&out)
+            .unwrap_or_else(|_| serde_json::json!({"status": 500, "body": "{\"error\":\"invalid script envelope\"}"})),
+        Err(error) => serde_json::json!({
+            "status": 500,
+            "body": serde_json::json!({"error": error}).to_string(),
+        }),
+    }
+}
+
+fn handle_connection(mut stream: TcpStream, dispatch_tx: mpsc::Sender<Dispatch>) {
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
     let mut reader = BufReader::with_capacity(8192, stream.try_clone().unwrap_or_else(|_| {
         // try_clone failing is unrecoverable; fall back to a dummy by exiting the handler.
@@ -232,6 +252,10 @@ fn handle_connection(mut stream: TcpStream, engine: &Mutex<Engine>) {
         .get("content-length")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    if content_length > 32 * 1024 * 1024 {
+        write_response(&mut stream, 413, "{\"error\":\"Chat payload exceeds 32 MiB\"}");
+        return;
+    }
     let mut body_bytes = vec![0u8; content_length];
     if content_length > 0 {
         let _ = reader.read_exact(&mut body_bytes);
@@ -264,25 +288,88 @@ fn handle_connection(mut stream: TcpStream, engine: &Mutex<Engine>) {
         "body": body,
     });
 
-    let (status, response_body) = {
-        let mut engine = engine.lock().unwrap();
-        match handle_request(&mut engine, &req.to_string()) {
-            Ok(out) => match serde_json::from_str::<Value>(&out) {
-                Ok(envelope) => {
-                    let status = envelope.get("status").and_then(|s| s.as_u64()).unwrap_or(500) as u32;
-                    let body = envelope
-                        .get("body")
-                        .and_then(|b| b.as_str())
-                        .unwrap_or("{\"error\":\"invalid script envelope\"}")
-                        .to_string();
-                    (status, body)
-                }
-                Err(_) => (500, "{\"error\":\"invalid script envelope\"}".to_string()),
-            },
-            Err(error) => (500, serde_json::json!({"error": error}).to_string()),
+    let (reply_tx, reply_rx) = mpsc::channel::<Value>();
+    if dispatch_tx.send(Dispatch { req, reply: reply_tx }).is_err() {
+        write_response(&mut stream, 500, "{\"error\":\"dispatch unavailable\"}");
+        return;
+    }
+    let envelope: Value = reply_rx.recv().unwrap_or_else(|_| {
+        serde_json::json!({"status": 500, "body": "{\"error\":\"dispatch closed\"}"})
+    });
+    let status = envelope.get("status").and_then(|s| s.as_u64()).unwrap_or(500) as u32;
+    let response_body = envelope
+        .get("body")
+        .and_then(|b| b.as_str())
+        .unwrap_or("{\"error\":\"invalid script envelope\"}")
+        .to_string();
+
+    if method == "GET" && path == "/api/events" && status == 200 {
+        if let Some(sse) = envelope.get("sse") {
+            stream_sse(&mut stream, sse);
+            return;
         }
-    };
+    }
     write_response(&mut stream, status, &response_body);
+}
+
+/// Stream an SSE subscription: connected banner, optional journal replay,
+/// then live frames with 15s keepalives (mirrors server.ts /api/events).
+fn stream_sse(stream: &mut TcpStream, sse: &Value) {
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(15)));
+    let sid = sse.get("sessionId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let ws = sse.get("workspace").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let (sub_id, rx) = host::subscribe_events(
+        if sid.is_empty() { None } else { Some(sid.clone()) },
+        if ws.is_empty() { None } else { Some(ws.clone()) },
+    );
+    let fail = |stream: &mut TcpStream| -> bool {
+        stream.write_all(b"").is_err()
+    };
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: keep-alive\r\n\r\n";
+    if stream.write_all(head.as_bytes()).is_err() || fail(stream) {
+        host::unsubscribe_events(sub_id);
+        return;
+    }
+    let _ = stream.write_all(b": connected\n\n");
+    if sse.get("hasLastEventId").and_then(|v| v.as_str()) == Some("true") {
+        let cursor = sse.get("lastEventId").and_then(|v| v.as_str()).unwrap_or("");
+        let (frames, gap) = host::replay_frames(&sid, cursor);
+        if gap {
+            let gap_frame = format!(
+                "data: {}\n\n",
+                serde_json::json!({"type": "chat_replay_gap", "sessionId": sid})
+            );
+            if stream.write_all(gap_frame.as_bytes()).is_err() {
+                host::unsubscribe_events(sub_id);
+                return;
+            }
+        }
+        for frame in frames {
+            if stream.write_all(frame.as_bytes()).is_err() {
+                host::unsubscribe_events(sub_id);
+                return;
+            }
+        }
+    }
+    let _ = stream.flush();
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(15)) {
+            Ok(frame) => {
+                if stream.write_all(frame.as_bytes()).is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if stream.write_all(b": keepalive\n\n").is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    host::unsubscribe_events(sub_id);
 }
 
 fn run() -> i32 {
@@ -305,12 +392,18 @@ fn run() -> i32 {
             db_path,
             port: cli.port as i64,
             version: env!("CARGO_PKG_VERSION").to_string(),
+            default_client_mode: if cli.chrome_extension {
+                "chrome-extension".to_string()
+            } else {
+                "tline".to_string()
+            },
         },
         argv,
     );
+    host::ensure_runtime_tables();
 
-    let engine = match build_engine(SCRIPT) {
-        Ok(engine) => Mutex::new(engine),
+    let mut engine = match build_engine(SCRIPT) {
+        Ok(engine) => engine,
         Err(error) => {
             eprintln!("superagent-core: failed to build Rune script: {error}");
             return 1;
@@ -324,19 +417,38 @@ fn run() -> i32 {
             return 1;
         }
     };
+    if let Err(error) = listener.set_nonblocking(true) {
+        eprintln!("superagent-core: could not set listener nonblocking: {error}");
+        return 1;
+    }
     println!("SuperAgent Core (Rune slice 1) listening on http://127.0.0.1:{}", cli.port);
     let _ = io::stdout().flush();
 
-    // The Rune Vm is !Send and requests are dispatched serially into it, so
-    // connections are handled inline on the accept thread (slice 1 scope;
-    // streaming slices will move transport concurrency into the host).
-    for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => handle_connection(stream, &engine),
-            Err(_) => continue,
+    // The Rune Vm is !Send, so it lives on this thread and requests are
+    // dispatched into it serially over a channel. Connection threads own
+    // socket I/O (including long-lived SSE streams) and never touch the Vm.
+    let (dispatch_tx, dispatch_rx) = mpsc::channel::<Dispatch>();
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let tx = dispatch_tx.clone();
+                std::thread::spawn(move || handle_connection(stream, tx));
+            }
+            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            Err(_) => {}
         }
+        loop {
+            match dispatch_rx.try_recv() {
+                Ok(d) => {
+                    let envelope = dispatch(&mut engine, &d.req);
+                    let _ = d.reply.send(envelope);
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    0
 }
 
 fn main() {

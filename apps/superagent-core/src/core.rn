@@ -814,9 +814,7 @@ fn config_route() {
 
     let presets = presets_single(config);
 
-    let ap = jget(config, "activePresetId");
-    let ap_value = if jtype(ap) == "object" { jget(ap, "single") } else if jtype(ap) == "string" { ap } else { "null" };
-    let active_id = if jtype(ap_value) == "string" && js(ap_value) != "" { js(ap_value) } else { "default-single" };
+    let active_id = active_preset_id(config);
 
     // Active provider profile: config-side derivation (U12: live-agent
     // preset resolution arrives with slice 4).
@@ -864,6 +862,453 @@ fn config_route() {
     resp(200, body)
 }
 
+fn capabilities_json() {
+    "{\"version\":1,\"sessionIdOwnership\":\"server\",\"turnStates\":[\"accepted\",\"queued\",\"recoverable\",\"running\",\"completed\",\"failed\",\"cancelled\",\"interrupted\"],\"prompts\":[\"permission\",\"question\",\"plan\"],\"events\":[\"agent_event\",\"chat_turn_status\",\"permission_required\",\"permission_expired\",\"question_required\",\"question_expired\",\"plan_required\",\"plan_expired\",\"plan_decided\",\"session_lifecycle\"],\"delivery\":\"sse\",\"render\":{\"visualContent\":1,\"kinds\":[\"chart\",\"card\",\"diagram\",\"svg\"],\"chartTypes\":[\"bar\",\"line\",\"area\",\"sparkline\",\"donut\",\"kpi\"],\"cardTypes\":[\"stat\",\"progress\",\"comparison\",\"timeline\",\"facts\"],\"diagramFormats\":[\"flowchart\",\"sequence\"],\"limits\":{\"points\":40,\"series\":6,\"items\":24,\"svgBytes\":200000,\"specChars\":60000}}}"
+}
+
+fn mode_from_raw(raw) {
+    let lower = s_lower(raw);
+    if s_contains(lower, "chrome") || s_contains(lower, "extension") || lower == "ext" {
+        return "chrome-extension";
+    }
+    if s_contains(lower, "tline") || s_contains(lower, "cli") {
+        return "tline";
+    }
+    ""
+}
+
+fn resolve_client_mode(req, body_json) {
+    // TS precedence: bodyMode || headerMode || queryMode, then classify.
+    let headers = jget(req, "headers");
+    let query = jget(req, "query");
+    let bm1 = if jtype(body_json) == "object" { js(jget(body_json, "clientMode")) } else { "" };
+    let bm2 = if jtype(body_json) == "object" { js(jget(body_json, "client_mode")) } else { "" };
+    let hm = js(jget(headers, "x-client-mode"));
+    let qm1 = js(jget(query, "clientMode"));
+    let qm2 = js(jget(query, "client_mode"));
+    let candidates = [bm1, bm2, hm, qm1, qm2];
+    let raw = "";
+    for c in candidates {
+        if c != "" {
+            raw = c;
+        }
+    }
+    let classified = mode_from_raw(raw);
+    if classified != "" {
+        return classified;
+    }
+    sa_default_client_mode()
+}
+
+fn resolved_target_workspace(ws_raw) {
+    let t = s_trim(ws_raw);
+    if t == "" {
+        return sa_resolve_path(sa_cwd());
+    }
+    if s_starts_with(t, "ssh:") || s_starts_with(t, "ssh://") || is_chain(t) {
+        return t;
+    }
+    sa_resolve_path(t)
+}
+
+fn session_obj_from(env, fallback_id) {
+    if js(jget(env, "found")) == "true" {
+        let s = jget(env, "session");
+        return #{
+            found: true,
+            session_id: js(jget(s, "sessionId")),
+            workspace: js(jget(s, "workspace")),
+            client_mode: js(jget(s, "clientMode")),
+            mode: js(jget(s, "mode")),
+            agent_profile: js(jget(s, "agentProfile")),
+        };
+    }
+    #{found: false, session_id: fallback_id, workspace: "", client_mode: "", mode: "single", agent_profile: ""}
+}
+
+fn resolve_session_rune(req, requested_id) {
+    let query = jget(req, "query");
+    let headers = jget(req, "headers");
+    let target = requested_id;
+    if target == "" {
+        target = js(jget(query, "sessionId"));
+    }
+    if target == "" {
+        target = js(jget(headers, "x-session-id"));
+    }
+    let mode = resolve_client_mode(req, "");
+    let ws_raw = js(jget(headers, "x-workspace-path"));
+    if ws_raw == "" {
+        ws_raw = js(jget(query, "workspace"));
+    }
+    let ws = if ws_raw == "" { "" } else { resolved_target_workspace(ws_raw) };
+    if target != "" {
+        return session_obj_from(sa_session_lookup(target, mode, ws), target);
+    }
+    if ws != "" {
+        return session_obj_from(sa_session_by_workspace(mode, ws), "");
+    }
+    #{found: false, session_id: "", workspace: "", client_mode: mode, mode: "single", agent_profile: ""}
+}
+
+fn load_config() {
+    let raw = sa_read_file(sa_config_dir() + "/model-config.json");
+    if raw == "" { "{}" } else { raw }
+}
+
+fn active_preset_id_from(ap_json) {
+    let v = if jtype(ap_json) == "object" { jget(ap_json, "single") } else if jtype(ap_json) == "string" { ap_json } else { "null" };
+    if jtype(v) == "string" && js(v) != "" { js(v) } else { "default-single" }
+}
+
+fn active_preset_id(config) {
+    active_preset_id_from(jget(config, "activePresetId"))
+}
+
+fn find_preset(config, active_id) {
+    let arr = jget(jget(config, "presets"), "single");
+    if jtype(arr) == "array" {
+        let i = 0;
+        while i < jlen(arr) {
+            let p = jat(arr, i);
+            if jtype(p) == "object" {
+                if s_lower(js(jget(p, "id"))) == s_lower(active_id) || s_lower(js(jget(p, "name"))) == s_lower(active_id) {
+                    return p;
+                }
+            }
+            i += 1;
+        }
+    }
+    "null"
+}
+
+fn preset_valid(config) {
+    jtype(find_preset(config, active_preset_id(config))) == "object"
+}
+
+fn resolve_provider(config) {
+    let preset = find_preset(config, active_preset_id(config));
+    if jtype(preset) != "object" {
+        return #{ok: false, base_url: "", api_key: "", model: "", ptype: "", error: "No active model preset configured"};
+    }
+    let models = jget(preset, "models");
+    let tier = if jtype(models) == "object" { jget(models, "superagent") } else { "null" };
+    let profile_id = js(jget(tier, "providerProfileId"));
+    if profile_id == "" {
+        profile_id = js(jget(tier, "providerId"));
+    }
+    let model = js(jget(tier, "model"));
+    let providers = jget(config, "providers");
+    let profile = "null";
+    if jtype(providers) == "array" {
+        let i = 0;
+        while i < jlen(providers) {
+            let p = jat(providers, i);
+            if jtype(p) == "object" && profile == "null" {
+                if js(jget(p, "id")) == profile_id || js(jget(p, "name")) == profile_id {
+                    profile = p;
+                }
+            }
+            i += 1;
+        }
+    }
+    if jtype(profile) != "object" {
+        return #{ok: false, base_url: "", api_key: "", model: model, ptype: "", error: "Provider profile not found: " + profile_id};
+    }
+    let ptype = js(jget(profile, "provider"));
+    if ptype == "" {
+        ptype = "custom";
+    }
+    #{
+        ok: true,
+        base_url: js(jget(profile, "baseUrl")),
+        api_key: sa_decrypt_secret(js(jget(profile, "apiKey"))),
+        model: model,
+        ptype: ptype,
+        error: "",
+    }
+}
+
+fn loose_ws(v) {
+    trim_trailing_slash(s_lower(s_replace_all(v, "\\", "/")))
+}
+
+fn accept_turn(session_id, workspace, client_mode, turn_id, msg_json) {
+    if s_len(msg_json) > 33554432 {
+        return #{ok: false, error: "Chat payload exceeds durable turn size limit", state: "", duplicate: false};
+    }
+    let digest = sa_sha256_hex(msg_json);
+    let env = db_query("SELECT session_id as sessionId, workspace, client_mode as clientMode, digest, state FROM chat_turns WHERE turn_id = ?", "[" + jstr(turn_id) + "]");
+    if jget(env, "ok") == "true" && jlen(jget(env, "rows")) > 0 {
+        let row = jat(jget(env, "rows"), 0);
+        if js(jget(row, "sessionId")) == session_id && js(jget(row, "clientMode")) == client_mode && loose_ws(js(jget(row, "workspace"))) == loose_ws(workspace) && js(jget(row, "digest")) == digest {
+            return #{ok: true, error: "", state: js(jget(row, "state")), duplicate: true};
+        }
+        return #{ok: false, error: "clientMessageId conflicts with an existing chat turn", state: "", duplicate: false};
+    }
+    let cenv = db_query("SELECT COUNT(*) as count FROM chat_turns WHERE session_id = ? AND state IN ('accepted','queued','running')", "[" + jstr(session_id) + "]");
+    let active = 0;
+    if jget(cenv, "ok") == "true" && jlen(jget(cenv, "rows")) > 0 {
+        active = ji(jget(jat(jget(cenv, "rows"), 0), "count"));
+    }
+    if active >= 32 {
+        return #{ok: false, error: "Chat queue is full (32 pending turns)", state: "", duplicate: false};
+    }
+    let state = if active > 0 || sa_session_running(session_id) { "queued" } else { "accepted" };
+    let now = format!("{}", sa_now_ms());
+    let params = "[" + jstr(turn_id) + "," + jstr(session_id) + "," + jstr(workspace) + "," + jstr(client_mode) + "," + jstr(digest) + "," + jstr(msg_json) + "," + jstr(state) + "," + now + "," + now + "]";
+    let ins = db_exec("INSERT INTO chat_turns (turn_id,session_id,workspace,client_mode,digest,message_json,state,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)", params);
+    if js(jget(ins, "ok")) != "true" {
+        return #{ok: false, error: js(jget(ins, "error")), state: "", duplicate: false};
+    }
+    #{ok: true, error: "", state: state, duplicate: false}
+}
+
+fn dispatch_turn(session_id, workspace, client_mode, turn_id, msg_json) {
+    let acc = accept_turn(session_id, workspace, client_mode, turn_id, msg_json);
+    if !acc.ok {
+        return acc;
+    }
+    if !acc.duplicate {
+        if acc.state == "queued" {
+            sa_broadcast("{\"type\":\"chat_turn_status\",\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"turnId\":" + jstr(turn_id) + ",\"state\":\"queued\"}");
+        }
+        let prov = resolve_provider(load_config());
+        let req = "{\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"clientMode\":" + jstr(client_mode) + ",\"provider\":{\"baseUrl\":" + jstr(prov.base_url) + ",\"apiKey\":" + jstr(prov.api_key) + ",\"model\":" + jstr(prov.model) + ",\"type\":" + jstr(prov.ptype) + ",\"error\":" + jstr(prov.error) + "}}";
+        sa_start_turn(req);
+    }
+    acc
+}
+
+fn init_success_body(sid, workspace, client_mode, profile, warning) {
+    let profile_json = if profile == "" { "null" } else { jstr(profile) };
+    let body = "{\"success\":true,\"sessionId\":" + jstr(sid) + ",\"workspace\":" + jstr(workspace) + ",\"mode\":\"single\",\"clientMode\":" + jstr(client_mode) + ",\"agentProfile\":" + profile_json + ",\"capabilities\":" + capabilities_json();
+    if warning != "" {
+        body = body + ",\"warning\":" + jstr(warning);
+    }
+    body + "}"
+}
+
+fn init_route(req) {
+    let body_text = js(jget(req, "body"));
+    let parsed = jparse_any(body_text);
+    if js(jget(parsed, "ok")) != "true" {
+        return resp(400, "{\"error\":\"Invalid chat request body\"}");
+    }
+    let body = js(jget(parsed, "json"));
+    let target = resolved_target_workspace(js(jget(body, "workspace")));
+    let client_mode = resolve_client_mode(req, body);
+    let custom = js(jget(body, "sessionId"));
+    let resume = js(jget(body, "resume"));
+    let sid = custom;
+    if sid == "" {
+        sid = resume;
+    }
+    if sid == "" {
+        sid = sa_random_session_id();
+    }
+    let allow_move = jget(body, "allowWorkspaceMove") == "true";
+    let profile = js(jget(body, "agentProfile"));
+
+    let existing = session_obj_from(sa_session_lookup(sid, client_mode, ""), sid);
+    if existing.found && existing.agent_profile != profile {
+        let ep = if existing.agent_profile == "" { "null" } else { jstr(existing.agent_profile) };
+        return resp(409, "{\"error\":\"Session already belongs to a different agent profile\",\"code\":\"SESSION_PROFILE_MISMATCH\",\"sessionId\":" + jstr(sid) + ",\"agentProfile\":" + ep + "}");
+    }
+
+    let stored_wd = "";
+    if !existing.found {
+        let env = db_query("SELECT working_directory as workingDirectory FROM sessions WHERE id = ?", "[" + jstr(sid) + "]");
+        if jget(env, "ok") == "true" && jlen(jget(env, "rows")) > 0 {
+            let wd = jget(jat(jget(env, "rows"), 0), "workingDirectory");
+            if jtype(wd) == "string" {
+                stored_wd = js(wd);
+            }
+        }
+    }
+
+    if !allow_move {
+        if existing.found {
+            if !same_workspace(existing.workspace, target) || existing.mode != "single" || existing.client_mode != client_mode {
+                return resp(409, "{\"error\":\"Session ID is already bound to a different workspace or mode.\",\"code\":\"SESSION_BOUND_ELSEWHERE\",\"sessionId\":" + jstr(sid) + ",\"workspace\":" + jstr(existing.workspace) + ",\"mode\":" + jstr(existing.mode) + ",\"clientMode\":" + jstr(existing.client_mode) + "}");
+            }
+        } else if stored_wd != "" && !same_workspace(stored_wd, target) {
+            return resp(409, "{\"error\":\"Chat history belongs to a different workspace.\",\"code\":\"SESSION_BOUND_ELSEWHERE\",\"sessionId\":" + jstr(sid) + ",\"workspace\":" + jstr(stored_wd) + "}");
+        }
+    }
+
+    let eff_workspace = if existing.found { existing.workspace } else { target };
+    if existing.found {
+        sa_session_bind(existing.session_id, existing.workspace, existing.client_mode, existing.mode, existing.agent_profile);
+    } else {
+        sa_session_bind(sid, target, client_mode, "single", profile);
+    }
+    let result = resp(200, init_success_body(sid, eff_workspace, client_mode, profile, ""));
+
+    let ip = js(jget(body, "initialPrompt"));
+    if s_trim(ip) != "" && preset_valid(load_config()) {
+        dispatch_turn(sid, eff_workspace, client_mode, sa_uuid(), jstr(ip));
+    }
+    result
+}
+
+fn valid_client_message_id(id) {
+    let n = s_len(id);
+    if n < 8 || n > 128 {
+        return false;
+    }
+    let i = 0;
+    while i < n {
+        let b = s_byte(s_slice(id, i, 1), 0);
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45;
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn chat_route(req) {
+    let body_text = js(jget(req, "body"));
+    let parsed = jparse_any(body_text);
+    if js(jget(parsed, "ok")) != "true" {
+        return resp(400, "{\"error\":\"Invalid chat request body\"}");
+    }
+    let body = js(jget(parsed, "json"));
+    let req_sid = js(jget(body, "sessionId"));
+    if resolve_client_mode(req, body) == "chrome-extension" && req_sid == "" {
+        return resp(400, "{\"error\":\"Chat requires an explicit sessionId.\"}");
+    }
+    let session = resolve_session_rune(req, req_sid);
+    if !session.found {
+        return resp(400, "{\"error\":\"Session not initialized\"}");
+    }
+    let sid = session.session_id;
+
+    let msg_raw = jget(body, "message");
+    let mt = jtype(msg_raw);
+    let is_string = mt == "string";
+    let msg_text = if is_string { js(msg_raw) } else { "" };
+    let msg_json = if is_string { jstr(msg_text) } else { msg_raw };
+    let empty_msg = (mt == "string" && s_trim(msg_text) == "") || (mt == "array" && jlen(msg_raw) == 0) || (mt != "string" && mt != "array");
+    if empty_msg {
+        return resp(400, "{\"error\":\"Empty message\",\"sessionId\":" + jstr(sid) + "}");
+    }
+
+    let config = load_config();
+    if !preset_valid(config) {
+        return resp(400, "{\"error\":\"No active model preset configured for single mode. Please select an active preset first.\",\"sessionId\":" + jstr(sid) + "}");
+    }
+
+    if is_string {
+        let trimmed = s_trim(msg_text);
+        if s_starts_with(trimmed, "[") || s_starts_with(trimmed, "{") {
+            let p = jparse_any(msg_text);
+            if js(jget(p, "ok")) == "true" {
+                is_string = false;
+                msg_json = js(jget(p, "json"));
+            }
+        }
+    }
+    if is_string && s_starts_with(msg_text, "!") {
+        let command = s_trim(s_slice(msg_text, 1, s_len(msg_text) - 1));
+        if command == "" {
+            return resp(400, "{\"error\":\"Empty terminal command\",\"sessionId\":" + jstr(sid) + "}");
+        }
+        msg_text = "Execute this user-requested terminal command using the authorized shell tool in the current workspace. Apply tool permission and safety policies; report the result: " + command;
+        msg_json = jstr(msg_text);
+    }
+
+    let goal_text = "";
+    let goal_trigger = false;
+    if is_string {
+        let rest = "";
+        if s_starts_with(msg_text, "/goal") {
+            rest = s_slice(msg_text, 5, s_len(msg_text) - 5);
+        } else if s_starts_with(msg_text, "/loop") {
+            rest = s_slice(msg_text, 5, s_len(msg_text) - 5);
+        }
+        if rest != "" {
+            let first = s_slice(rest, 0, 1);
+            if first == " " || first == "\t" || first == "\n" || first == "\r" {
+                let g = s_trim(rest);
+                if g != "" {
+                    goal_text = g;
+                    goal_trigger = true;
+                }
+            }
+        }
+    }
+    let gm = jget(body, "goalMode");
+    if !goal_trigger && jtype(gm) == "string" && s_trim(js(gm)) != "" {
+        goal_text = s_trim(js(gm));
+        goal_trigger = true;
+    }
+    let loop_v = jget(body, "loop");
+    if !goal_trigger && jtype(loop_v) != "null" && loop_v != "false" {
+        goal_text = if is_string { s_trim(msg_text) } else { "Autonomous execution" };
+        goal_trigger = true;
+    }
+    if goal_trigger {
+        msg_text = "GOAL MODE: Your primary objective is to achieve the following goal completely and verifiably:\n\n\"" + goal_text + "\"\n\nBegin immediately. Plan thoroughly, execute step by step, verify completion, and report back with GOAL_COMPLETE or GOAL_PARTIAL.";
+        is_string = true;
+        msg_json = jstr(msg_text);
+    }
+
+    let cmid_raw = jget(body, "clientMessageId");
+    let turn_id = "";
+    if jtype(cmid_raw) == "string" {
+        let cmid = js(cmid_raw);
+        if !valid_client_message_id(cmid) {
+            return resp(400, "{\"error\":\"Invalid clientMessageId\"}");
+        }
+        turn_id = cmid;
+    }
+    if turn_id == "" {
+        turn_id = sa_uuid();
+    }
+
+    let acc = dispatch_turn(sid, session.workspace, session.client_mode, turn_id, msg_json);
+    if !acc.ok {
+        let code = 400;
+        if s_contains(acc.error, "conflict") {
+            code = 409;
+        } else if s_contains(acc.error, "full") {
+            code = 429;
+        }
+        return resp(code, "{\"error\":" + jstr(acc.error) + ",\"sessionId\":" + jstr(sid) + "}");
+    }
+    let dup_text = if acc.duplicate { "true" } else { "false" };
+    resp(200, "{\"success\":true,\"duplicate\":" + dup_text + ",\"sessionId\":" + jstr(sid) + ",\"turnId\":" + jstr(turn_id) + ",\"state\":" + jstr(acc.state) + "}")
+}
+
+fn events_route(req) {
+    let query = jget(req, "query");
+    let headers = jget(req, "headers");
+    let requested = js(jget(query, "sessionId"));
+    if resolve_client_mode(req, "") == "chrome-extension" && requested == "" {
+        return resp(400, "{\"error\":\"SSE requires a sessionId.\"}");
+    }
+    let sid = "";
+    let ws_ctx = "";
+    if requested != "" {
+        let session = resolve_session_rune(req, requested);
+        if !session.found {
+            return resp(404, "{\"error\":\"SSE session does not exist in this workspace.\"}");
+        }
+        sid = session.session_id;
+        ws_ctx = session.workspace;
+    }
+    if jtype(jget(query, "workspace")) == "string" && js(jget(query, "workspace")) != "" {
+        let hdr = js(jget(headers, "x-workspace-path"));
+        ws_ctx = if hdr == "" { "" } else { resolved_target_workspace(hdr) };
+    }
+    let has_last = jtype(jget(query, "lastEventId")) == "string";
+    let has_last_text = if has_last { "true" } else { "false" };
+    "{\"status\":200,\"body\":\"\",\"sse\":{\"sessionId\":" + jstr(sid) + ",\"workspace\":" + jstr(ws_ctx) + ",\"hasLastEventId\":" + jstr(has_last_text) + ",\"lastEventId\":" + jstr(js(jget(query, "lastEventId"))) + "}}"
+}
+
 pub fn handle_request(req) {
     let method = js(jget(req, "method"));
     let path = js(jget(req, "path"));
@@ -893,6 +1338,24 @@ pub fn handle_request(req) {
             return resp(401, "{\"error\":\"Unauthorized\"}");
         }
         return config_route();
+    }
+    if method == "POST" && path == "/api/init" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return init_route(req);
+    }
+    if method == "POST" && path == "/api/chat" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return chat_route(req);
+    }
+    if method == "GET" && path == "/api/events" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return events_route(req);
     }
     resp(404, "{\"error\":\"not found\"}")
 }

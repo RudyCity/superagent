@@ -1,6 +1,6 @@
 # superagent-core (Rune + Rust host) — rewrite in progress
 
-Slice 1 of the Core rewrite tracked in
+Slices 1–4 of the Core rewrite tracked in
 [`docs/plans/2026-12-12-core-rune-rust-rewrite.md`](../../docs/plans/2026-12-12-core-rune-rust-rewrite.md)
 (branch `rewrite/core-rust-rune`).
 
@@ -21,6 +21,9 @@ Slice 1 of the Core rewrite tracked in
 | `GET /api/history` | `{success, messages, totalCount, hasMore}` — stored-content decoding (`parseStoredHistoryContent` semantics), toolCalls/toolResults JSON decoding, workspace guard 403. No active-session fallback yet (U9) |
 | `GET /api/history/search` | `{success, results}` — FTS5 prefix search with LIKE fallback, then workspace filtering — ported from `searchMessagesInDb` + route filter |
 | `GET /api/config` | `{settings, superagentVersion, providers, presets, activePresetId, activeProviderProfileId, trustedDirectories}` — `getSettings` defaults/derivations ported; providers masked after `enc:v1:` AES-256-GCM decryption (`sa_decrypt_secret` native) |
+| `POST /api/init` | Session binding per `decideSessionBinding` (409 `SESSION_BOUND_ELSEWHERE`), capabilities descriptor deep-equal to TS |
+| `POST /api/chat` | Ledger accept (digest/duplicate/conflict/queue), `!cmd` and `/goal` rewrites; turn executes on a per-session host thread |
+| `GET /api/events` | SSE with session/workspace scoping, journaled frames (`id:`), `lastEventId` replay + gap frames, 15s keepalive |
 
 Auth: `Authorization: Bearer <token>` or `x-auth-token`, token read from
 `~/.superagent-r/server-info-<port>.json` (generated at boot when absent).
@@ -52,3 +55,10 @@ Slice 3 (`/api/config`) evidence: contract test green incl. decryption of a
 Node-generated `enc:v1:` vector; live parity on the real config passed fully
 (settings deep-equal, all 43 providers' masked keys equal, presets 37=37,
 trustedDirectories 102=102).
+
+Slice 4 (init/chat/SSE) evidence: fixture test drives init → binding 409 →
+uninitialized-chat 400 → accept/duplicate/conflict → stub-provider stream
+(running → text → done → completed, journal + DB rows). Live script vs the TS
+Core: init keys and capabilities deep-equal, chat-accept shapes equal, and
+the slice core completed a real provider turn (`"pong"`) persisted to
+history with journal replay working.
