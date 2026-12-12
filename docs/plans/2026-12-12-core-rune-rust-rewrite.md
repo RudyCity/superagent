@@ -123,6 +123,15 @@ contracts below, captured from source and live responses:
   `{provider, baseUrl, apiKey(enc:v1:)}` → OpenAI-compatible
   `POST {baseUrl}/chat/completions` streamed by the host (TLS via rustls).
   Live config exercises this end-to-end (custom/tokenrouter).
+- **C16 Approve/answer + tool loop** (slice 5): prompts are session-owned
+  capabilities with 5-minute fail-closed TTL; `permission_required` /
+  `question_required` payloads and `*_expired` events per `promptRegistry.ts`;
+  owner check = sessionId equality when no ownerAgent identity
+  (`pendingPromptOwnership.ts`); approve decision normalization
+  (`"session"` | `true` | anything-else→false); 404/403 shapes exact.
+  Tool events: `tool_start {toolCall:{id,name,args}, description}`,
+  `tool_end {toolResult:{toolCallId,name,result,isError}, description,
+  toolCall?}` (`AgentEvents.ts`, `ToolExecutor.ts:303`).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -193,8 +202,20 @@ contracts below, captured from source and live responses:
 - **U26** Accept-turn size guard measures chars, TS measures bytes.
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
-- **U28** Agent loop, tools, permissions/questions, context compaction —
-  slices 5–6.
+- **U28** Full agent loop semantics (system prompt, context assembly,
+  compaction, stagnation guards, subagents) — slice 6. Slice 5 covers the
+  tool-call round-trip only.
+- **U31** Permission policy is a slice-local approximation (small read-only
+  allowlist, write/shell prompts, session grants) — TS YOLO modes, file
+  blocklists, registered-file gates, and scope guards are not ported.
+- **U32** Persisted tool-call storage shape is approximate (assistant row
+  `tool_calls`/`tool_results` arrays); TS storage splits rows differently.
+- **U33** `"session"` approval grants the whole session in the slice; TS
+  scopes grants more narrowly.
+- **U34** `question_required` payload shaping (inputType/isMultiSelect/
+  initialCheckedIndices) is approximate for the ask_question tool.
+- **U35** Provider request defaults (temperature etc.) are the provider's;
+  TS AI-SDK defaults are not replicated.
 - **U29** `initialPrompt` dispatch implemented but not yet live-verified.
 - **U30** `engine` switching and `browserTimeZone` handling ignored in
   slice 4.
@@ -335,6 +356,18 @@ connection threads via the host broadcast bus without touching the Vm.
 New host surface: session registry, `db_exec`, sha256/uuid/id natives,
 journal+replay, scoped broadcast, per-session turn processor threads,
 OpenAI-compatible streaming client (plain + rustls TLS). U14–U30 recorded.
+
+Slice 5 (measured 2026-12-12):
+
+| Target | Baseline | Slice 5 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `tool_permission_and_question_flows` | — | 1/1 pass (tool_start→permission_required→approve 404/403/200→tool_end→completed; ask_question→answer→tool round-trip; mkdir side effect; DB tool_calls) | PARITY ✓ (slice scope) |
+| Live TS-vs-Rune script (real provider) | TS Core @17932 | approve/answer 404 shapes equal on both cores; slice turn: model called `run_command`, permission auto-approved 200, `mkdir` side effect verified, history assistant carries `toolCalls`, terminal completed | PARITY ✓ |
+| Regression: slices 1–4 contract tests | — | still green (5/5 suite) | ✓ |
+
+New host surface: prompt registries (permission/question, 5-min TTL),
+tool executor (`run_command`/`read_file`/`write_file`/`ask_question`),
+provider tool-call streaming loop (25-round cap). U31–U35 recorded.
 System-level targets T1/T2/T5 are judged at S7 cutover.
 
 ## Cutover (Phase 6) - deletions, dead-ref sweep result, data migration evidence
@@ -343,7 +376,7 @@ Not started. No deletions on `main` until S7.
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4, Slice 4 DONE (init/chat/SSE + streamed provider turn,
-live parity vs TS Core proven incl. capabilities deep-equal and a real
-provider reply); next slice S5 (tool execution natives + approve/answer).**
-U1–U30 open by name; parity claims exclude them.
+**IN PROGRESS — Phase 4, Slice 5 DONE (tool execution + permission/question
+prompts, live parity vs TS Core proven with a real model tool call); next
+slice S6 (agent loop semantics: system prompt, context, compaction).**
+U1–U35 open by name; parity claims exclude them.

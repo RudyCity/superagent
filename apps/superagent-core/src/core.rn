@@ -1309,6 +1309,57 @@ fn events_route(req) {
     "{\"status\":200,\"body\":\"\",\"sse\":{\"sessionId\":" + jstr(sid) + ",\"workspace\":" + jstr(ws_ctx) + ",\"hasLastEventId\":" + jstr(has_last_text) + ",\"lastEventId\":" + jstr(js(jget(query, "lastEventId"))) + "}}"
 }
 
+fn approve_route(req) {
+    let body_text = js(jget(req, "body"));
+    let parsed = jparse_any(body_text);
+    if js(jget(parsed, "ok")) != "true" {
+        return resp(400, "{\"error\":\"Invalid chat request body\"}");
+    }
+    let body = js(jget(parsed, "json"));
+    let permission_id = js(jget(body, "permissionId"));
+    let pending = sa_pending_permission(permission_id);
+    if js(jget(pending, "found")) != "true" {
+        return resp(404, "{\"error\":\"Permission request not found\"}");
+    }
+    let session = resolve_session_rune(req, js(jget(body, "sessionId")));
+    if !session.found || session.session_id != js(jget(pending, "sessionId")) {
+        return resp(403, "{\"error\":\"Permission request belongs to a different session\"}");
+    }
+    let approval_raw = jget(body, "approval");
+    let decision = "false";
+    if approval_raw == "\"session\"" {
+        decision = "session";
+    } else if approval_raw == "true" {
+        decision = "true";
+    }
+    if !sa_resolve_permission(permission_id, decision) {
+        return resp(404, "{\"error\":\"Permission request not found\"}");
+    }
+    resp(200, "{\"success\":true}")
+}
+
+fn answer_route(req) {
+    let body_text = js(jget(req, "body"));
+    let parsed = jparse_any(body_text);
+    if js(jget(parsed, "ok")) != "true" {
+        return resp(400, "{\"error\":\"Invalid chat request body\"}");
+    }
+    let body = js(jget(parsed, "json"));
+    let question_id = js(jget(body, "questionId"));
+    let pending = sa_pending_question(question_id);
+    if js(jget(pending, "found")) != "true" {
+        return resp(404, "{\"error\":\"Question request not found\"}");
+    }
+    let session = resolve_session_rune(req, js(jget(body, "sessionId")));
+    if !session.found || session.session_id != js(jget(pending, "sessionId")) {
+        return resp(403, "{\"error\":\"Question request belongs to a different session\"}");
+    }
+    if !sa_resolve_question(question_id, jget(body, "answer")) {
+        return resp(404, "{\"error\":\"Question request not found\"}");
+    }
+    resp(200, "{\"success\":true}")
+}
+
 pub fn handle_request(req) {
     let method = js(jget(req, "method"));
     let path = js(jget(req, "path"));
@@ -1356,6 +1407,18 @@ pub fn handle_request(req) {
             return resp(401, "{\"error\":\"Unauthorized\"}");
         }
         return events_route(req);
+    }
+    if method == "POST" && path == "/api/approve" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return approve_route(req);
+    }
+    if method == "POST" && path == "/api/answer" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return answer_route(req);
     }
     resp(404, "{\"error\":\"not found\"}")
 }

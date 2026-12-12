@@ -24,6 +24,7 @@ Slices 1–4 of the Core rewrite tracked in
 | `POST /api/init` | Session binding per `decideSessionBinding` (409 `SESSION_BOUND_ELSEWHERE`), capabilities descriptor deep-equal to TS |
 | `POST /api/chat` | Ledger accept (digest/duplicate/conflict/queue), `!cmd` and `/goal` rewrites; turn executes on a per-session host thread |
 | `GET /api/events` | SSE with session/workspace scoping, journaled frames (`id:`), `lastEventId` replay + gap frames, 15s keepalive |
+| `POST /api/approve` / `POST /api/answer` | Session-owned prompt resolution (404 unknown / 403 wrong session / decision normalization), 5-minute fail-closed TTL |
 
 Auth: `Authorization: Bearer <token>` or `x-auth-token`, token read from
 `~/.superagent-r/server-info-<port>.json` (generated at boot when absent).
@@ -62,3 +63,10 @@ uninitialized-chat 400 → accept/duplicate/conflict → stub-provider stream
 Core: init keys and capabilities deep-equal, chat-accept shapes equal, and
 the slice core completed a real provider turn (`"pong"`) persisted to
 history with journal replay working.
+
+Slice 5 (tools + prompts) evidence: fixture test drives a real
+permission-gated `mkdir` (404 unknown / 403 wrong-session / 200 approve) and
+an `ask_question` round-trip against a scripted stub provider; live script
+showed identical 404 shapes on both cores and a real model tool call on the
+slice core (permission auto-approved, side effect verified, `toolCalls`
+persisted in history).

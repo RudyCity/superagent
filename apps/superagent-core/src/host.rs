@@ -40,11 +40,28 @@ struct Subscriber {
     tx: mpsc::Sender<String>,
 }
 
+struct PendingPermission {
+    id: String,
+    session_id: String,
+    workspace: String,
+    tx: mpsc::Sender<String>,
+}
+
+struct PendingQuestion {
+    id: String,
+    session_id: String,
+    workspace: String,
+    tx: mpsc::Sender<String>,
+}
+
 struct HostState {
     config: Option<CoreConfig>,
     args: Vec<String>,
     sessions: Vec<LiveSession>,
     subscribers: Vec<Subscriber>,
+    permissions: Vec<PendingPermission>,
+    questions: Vec<PendingQuestion>,
+    session_grants: Vec<String>,
     running_sessions: Vec<String>,
     sub_counter: u64,
 }
@@ -58,6 +75,9 @@ fn state() -> &'static Mutex<HostState> {
             args: Vec::new(),
             sessions: Vec::new(),
             subscribers: Vec::new(),
+            permissions: Vec::new(),
+            questions: Vec::new(),
+            session_grants: Vec::new(),
             running_sessions: Vec::new(),
             sub_counter: 0,
         })
@@ -71,6 +91,9 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     // A fresh configure is a fresh server: drop live bindings/subscribers.
     guard.sessions.clear();
     guard.subscribers.clear();
+    guard.permissions.clear();
+    guard.questions.clear();
+    guard.session_grants.clear();
     guard.running_sessions.clear();
 }
 
@@ -789,6 +812,247 @@ fn sa_start_turn(req_json: &str) -> String {
     serde_json::json!({"ok": true, "error": ""}).to_string()
 }
 
+fn rand_hex(chars: usize) -> String {
+    rand_bytes((chars + 1) / 2)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .take(chars)
+        .collect::<Vec<_>>()
+        .join("")
+        .chars()
+        .take(chars)
+        .collect()
+}
+
+fn session_granted(session_id: &str) -> bool {
+    state()
+        .lock()
+        .unwrap()
+        .session_grants
+        .iter()
+        .any(|s| s == session_id)
+}
+
+fn grant_session(session_id: &str) {
+    let mut guard = state().lock().unwrap();
+    if !guard.session_grants.iter().any(|s| s == session_id) {
+        guard.session_grants.push(session_id.to_string());
+    }
+}
+
+/// Broadcast permission_required and wait for the owning session's decision.
+/// Mirrors PromptRegistry.requestPermission: 5-minute TTL, fail-closed.
+fn request_permission(
+    session_id: &str,
+    workspace: &str,
+    tool_call: &Value,
+    description: &str,
+) -> String {
+    if session_granted(session_id) {
+        return "true".to_string();
+    }
+    let permission_id = format!("perm_{}", rand_hex(16));
+    let (tx, rx) = mpsc::channel::<String>();
+    {
+        let mut guard = state().lock().unwrap();
+        guard.permissions.push(PendingPermission {
+            id: permission_id.clone(),
+            session_id: session_id.to_string(),
+            workspace: workspace.to_string(),
+            tx,
+        });
+    }
+    broadcast_event_json(
+        &serde_json::json!({
+            "type": "permission_required",
+            "permissionId": permission_id,
+            "toolCall": tool_call,
+            "description": description,
+            "sessionId": session_id,
+            "workspace": workspace,
+        })
+        .to_string(),
+    );
+    match rx.recv_timeout(std::time::Duration::from_secs(300)) {
+        Ok(decision) => {
+            state()
+                .lock()
+                .unwrap()
+                .permissions
+                .retain(|p| p.id != permission_id);
+            decision
+        }
+        Err(_) => {
+            state()
+                .lock()
+                .unwrap()
+                .permissions
+                .retain(|p| p.id != permission_id);
+            broadcast_event_json(
+                &serde_json::json!({
+                    "type": "permission_expired",
+                    "permissionId": permission_id,
+                    "sessionId": session_id,
+                    "workspace": workspace,
+                })
+                .to_string(),
+            );
+            "expired".to_string()
+        }
+    }
+}
+
+/// Broadcast question_required and wait for the owning session's answer.
+/// 5-minute TTL, fail-closed to None (mirrors the question broker default).
+fn request_question(
+    session_id: &str,
+    workspace: &str,
+    question: &str,
+    options: &[String],
+) -> Option<String> {
+    let question_id = format!("q_{}", rand_hex(16));
+    let (tx, rx) = mpsc::channel::<String>();
+    {
+        let mut guard = state().lock().unwrap();
+        guard.questions.push(PendingQuestion {
+            id: question_id.clone(),
+            session_id: session_id.to_string(),
+            workspace: workspace.to_string(),
+            tx,
+        });
+    }
+    let mut event = serde_json::json!({
+        "type": "question_required",
+        "questionId": question_id,
+        "question": question,
+        "isMultiSelect": false,
+        "initialCheckedIndices": [],
+        "inputType": if options.is_empty() { "text" } else { "select" },
+        "sessionId": session_id,
+        "workspace": workspace,
+    });
+    if !options.is_empty() {
+        event["options"] = Value::Array(
+            options
+                .iter()
+                .map(|o| Value::String(o.clone()))
+                .collect(),
+        );
+    }
+    broadcast_event_json(&event.to_string());
+    let remove = |guard: &mut HostState| {
+        guard.questions.retain(|q| q.id != question_id);
+    };
+    match rx.recv_timeout(std::time::Duration::from_secs(300)) {
+        Ok(answer_json) => {
+            remove(&mut state().lock().unwrap());
+            match serde_json::from_str::<Value>(&answer_json) {
+                Ok(Value::String(s)) => Some(s),
+                Ok(Value::Array(items)) => Some(
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+                _ => None,
+            }
+        }
+        Err(_) => {
+            remove(&mut state().lock().unwrap());
+            broadcast_event_json(
+                &serde_json::json!({
+                    "type": "question_expired",
+                    "questionId": question_id,
+                    "sessionId": session_id,
+                    "workspace": workspace,
+                })
+                .to_string(),
+            );
+            None
+        }
+    }
+}
+
+fn pending_envelope(found: Option<(&str, &str, &str)>) -> String {
+    match found {
+        Some((session_id, workspace, _)) => serde_json::json!({
+            "found": true,
+            "sessionId": session_id,
+            "workspace": workspace,
+        })
+        .to_string(),
+        None => serde_json::json!({"found": false, "sessionId": "", "workspace": ""}).to_string(),
+    }
+}
+
+#[rune::function(keep)]
+fn sa_pending_permission(permission_id: &str) -> String {
+    let guard = state().lock().unwrap();
+    let found = guard
+        .permissions
+        .iter()
+        .find(|p| p.id == permission_id)
+        .map(|p| {
+            (
+                p.session_id.clone(),
+                p.workspace.clone(),
+                permission_id.to_string(),
+            )
+        });
+    let triple = found.as_ref().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()));
+    pending_envelope(triple)
+}
+
+#[rune::function(keep)]
+fn sa_resolve_permission(permission_id: &str, decision: &str) -> bool {
+    let tx = {
+        let mut guard = state().lock().unwrap();
+        let pos = guard.permissions.iter().position(|p| p.id == permission_id);
+        match pos {
+            Some(idx) => Some(guard.permissions.remove(idx).tx),
+            None => None,
+        }
+    };
+    match tx {
+        Some(sender) => sender.send(decision.to_string()).is_ok(),
+        None => false,
+    }
+}
+
+#[rune::function(keep)]
+fn sa_pending_question(question_id: &str) -> String {
+    let guard = state().lock().unwrap();
+    let found = guard
+        .questions
+        .iter()
+        .find(|q| q.id == question_id)
+        .map(|q| (q.session_id.clone(), q.workspace.clone(), question_id.to_string()));
+    let triple = found.as_ref().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()));
+    pending_envelope(triple)
+}
+
+#[rune::function(keep)]
+fn sa_resolve_question(question_id: &str, answer_json: &str) -> bool {
+    let tx = {
+        let mut guard = state().lock().unwrap();
+        let pos = guard.questions.iter().position(|q| q.id == question_id);
+        match pos {
+            Some(idx) => Some(guard.questions.remove(idx).tx),
+            None => None,
+        }
+    };
+    match tx {
+        Some(sender) => sender.send(answer_json.to_string()).is_ok(),
+        None => false,
+    }
+}
+
+#[rune::function(keep)]
+fn sa_session_approved(session_id: &str) -> bool {
+    session_granted(session_id)
+}
+
 /// Build the Rune `Module` holding every host native.
 pub fn module() -> Result<Module, rune::ContextError> {
     let mut m = Module::new();
@@ -816,6 +1080,11 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_session_running__meta)?;
     m.function_meta(sa_broadcast__meta)?;
     m.function_meta(sa_start_turn__meta)?;
+    m.function_meta(sa_pending_permission__meta)?;
+    m.function_meta(sa_resolve_permission__meta)?;
+    m.function_meta(sa_pending_question__meta)?;
+    m.function_meta(sa_resolve_question__meta)?;
+    m.function_meta(sa_session_approved__meta)?;
     m.function_meta(jget__meta)?;
     m.function_meta(js__meta)?;
     m.function_meta(ji__meta)?;
@@ -1234,8 +1503,8 @@ fn process_session_turns(req: &TurnRequest) {
         ));
         persist_user_message(req, &turn_id);
         match run_provider_turn(req) {
-            Ok(text) => {
-                persist_assistant_message(req, &turn_id, &text);
+            Ok((text, tool_calls_json, tool_results_json)) => {
+                persist_assistant_message(req, &turn_id, &text, &tool_calls_json, &tool_results_json);
                 broadcast_event_json(
                     &serde_json::json!({
                         "type": "agent_event",
@@ -1414,7 +1683,13 @@ fn persist_user_message(req: &TurnRequest, turn_id: &str) {
     );
 }
 
-fn persist_assistant_message(req: &TurnRequest, turn_id: &str, text: &str) {
+fn persist_assistant_message(
+    req: &TurnRequest,
+    turn_id: &str,
+    text: &str,
+    tool_calls_json: &str,
+    tool_results_json: &str,
+) {
     let Ok(conn) = open_rw() else {
         return;
     };
@@ -1428,8 +1703,24 @@ fn persist_assistant_message(req: &TurnRequest, turn_id: &str, text: &str) {
         .unwrap_or(0);
     if conn
         .execute(
-            "INSERT INTO messages (session_id, role, content, timestamp, sequence_order, turn_id) VALUES (?1,'assistant',?2,?3,?4,?5)",
-            rusqlite::params![req.session_id, text, now, seq, turn_id],
+            "INSERT INTO messages (session_id, role, content, timestamp, sequence_order, turn_id, tool_calls, tool_results) VALUES (?1,'assistant',?2,?3,?4,?5,?6,?7)",
+            rusqlite::params![
+                req.session_id,
+                text,
+                now,
+                seq,
+                turn_id,
+                if tool_calls_json.is_empty() {
+                    Option::<String>::None
+                } else {
+                    Some(tool_calls_json.to_string())
+                },
+                if tool_results_json.is_empty() {
+                    Option::<String>::None
+                } else {
+                    Some(tool_results_json.to_string())
+                }
+            ],
         )
         .is_err()
     {
@@ -1447,7 +1738,7 @@ fn persist_assistant_message(req: &TurnRequest, turn_id: &str, text: &str) {
     );
 }
 
-fn run_provider_turn(req: &TurnRequest) -> Result<String, String> {
+fn run_provider_turn(req: &TurnRequest) -> Result<(String, String, String), String> {
     if !req.provider_error.is_empty() {
         return Err(req.provider_error.clone());
     }
@@ -1467,7 +1758,7 @@ fn run_provider_turn(req: &TurnRequest) -> Result<String, String> {
     if req.provider_model.is_empty() {
         return Err("Provider model is empty".to_string());
     }
-    let messages = {
+    let mut messages: Vec<Value> = {
         let conn = Connection::open_with_flags(
             &current_config().db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -1476,11 +1767,10 @@ fn run_provider_turn(req: &TurnRequest) -> Result<String, String> {
         let mut stmt = conn
             .prepare("SELECT role, content FROM messages WHERE session_id = ?1 ORDER BY sequence_order ASC")
             .map_err(|e| e.to_string())?;
-        let rows = stmt
+        let mut rows = stmt
             .query(rusqlite::params![req.session_id])
             .map_err(|e| e.to_string())?;
         let mut out = Vec::new();
-        let mut rows = rows;
         while let Ok(Some(row)) = rows.next() {
             let role: String = row.get(0).unwrap_or_default();
             let content: String = row.get(1).unwrap_or_default();
@@ -1490,24 +1780,371 @@ fn run_provider_turn(req: &TurnRequest) -> Result<String, String> {
         }
         out
     };
-    let body = serde_json::json!({
-        "model": req.provider_model,
-        "stream": true,
-        "messages": messages,
-    })
-    .to_string();
-    let mut on_chunk = |chunk: &str| {
-        broadcast_event_json(
-            &serde_json::json!({
-                "type": "agent_event",
-                "event": {"type": "text", "content": chunk},
-                "sessionId": req.session_id,
-                "workspace": req.workspace,
+
+    let mut final_text = String::new();
+    let mut all_calls: Vec<Value> = Vec::new();
+    let mut all_results: Vec<Value> = Vec::new();
+    for round in 0..25 {
+        let body = serde_json::json!({
+            "model": req.provider_model,
+            "stream": true,
+            "messages": messages,
+            "tools": tool_schemas(),
+        })
+        .to_string();
+        let mut on_chunk = |chunk: &str| {
+            broadcast_event_json(
+                &serde_json::json!({
+                    "type": "agent_event",
+                    "event": {"type": "text", "content": chunk},
+                    "sessionId": req.session_id,
+                    "workspace": req.workspace,
+                })
+                .to_string(),
+            );
+        };
+        let outcome = provider_stream(req, &body, &mut on_chunk)?;
+        final_text.push_str(&outcome.text);
+        if outcome.tool_calls.is_empty() {
+            break;
+        }
+        if round == 24 {
+            return Err("Tool loop exceeded 25 rounds".to_string());
+        }
+        let provider_tc: Vec<Value> = outcome
+            .tool_calls
+            .iter()
+            .map(|tc| {
+                serde_json::json!({
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {"name": tc.name, "arguments": tc.args_text},
+                })
             })
-            .to_string(),
-        );
+            .collect();
+        messages.push(serde_json::json!({
+            "role": "assistant",
+            "content": if outcome.text.is_empty() {
+                Value::Null
+            } else {
+                Value::String(outcome.text.clone())
+            },
+            "tool_calls": provider_tc,
+        }));
+        for tc in &outcome.tool_calls {
+            let args_value: Value =
+                serde_json::from_str(&tc.args_text).unwrap_or(Value::Object(Default::default()));
+            let description = tool_description(&tc.name, &args_value);
+            let tool_call_value =
+                serde_json::json!({"id": tc.id, "name": tc.name, "args": args_value});
+            broadcast_event_json(
+                &serde_json::json!({
+                    "type": "agent_event",
+                    "event": {"type": "tool_start", "toolCall": tool_call_value, "description": description},
+                    "sessionId": req.session_id,
+                    "workspace": req.workspace,
+                })
+                .to_string(),
+            );
+            let (result_text, is_error) = execute_tool(req, tc, &args_value, &description);
+            broadcast_event_json(
+                &serde_json::json!({
+                    "type": "agent_event",
+                    "event": {
+                        "type": "tool_end",
+                        "toolResult": {"toolCallId": tc.id, "name": tc.name, "result": result_text, "isError": is_error},
+                        "description": description,
+                        "toolCall": tool_call_value,
+                    },
+                    "sessionId": req.session_id,
+                    "workspace": req.workspace,
+                })
+                .to_string(),
+            );
+            messages.push(serde_json::json!({
+                "role": "tool",
+                "tool_call_id": tc.id,
+                "content": result_text,
+            }));
+            all_calls.push(tool_call_value);
+            all_results.push(serde_json::json!({
+                "toolCallId": tc.id,
+                "name": tc.name,
+                "result": result_text,
+                "isError": is_error,
+            }));
+        }
+    }
+    let calls_json = if all_calls.is_empty() {
+        String::new()
+    } else {
+        Value::Array(all_calls).to_string()
     };
-    provider_stream(req, &body, &mut on_chunk)
+    let results_json = if all_results.is_empty() {
+        String::new()
+    } else {
+        Value::Array(all_results).to_string()
+    };
+    Ok((final_text, calls_json, results_json))
+}
+
+fn tool_schemas() -> Value {
+    serde_json::json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "run_command",
+                "description": "Run a shell command in the session workspace and return its output.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"command": {"type": "string"}},
+                    "required": ["command"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read a text file (path relative to the workspace or absolute).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "description": "Write text content to a file, creating parent directories.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"}
+                    },
+                    "required": ["path", "content"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "ask_question",
+                "description": "Ask the user a question and wait for their answer.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string"},
+                        "options": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["question"]
+                }
+            }
+        }
+    ])
+}
+
+fn tool_description(name: &str, args: &Value) -> String {
+    let get = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    match name {
+        "run_command" => format!("Run command: {}", get("command")),
+        "read_file" => format!("Read file: {}", get("path")),
+        "write_file" => format!("Write file: {}", get("path")),
+        "ask_question" => format!("Ask question: {}", get("question")),
+        other => format!("Call tool {other}"),
+    }
+}
+
+fn is_readonly_command(command: &str) -> bool {
+    // Slice policy (U31): a small read-only allowlist runs without prompting;
+    // everything else goes through the permission flow.
+    let mut text = command.trim().to_lowercase();
+    for prefix in ["cmd /c ", "powershell -command ", "powershell -c "] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            text = rest.trim().to_string();
+        }
+    }
+    let first = text.split_whitespace().next().unwrap_or("");
+    matches!(
+        first,
+        "echo" | "pwd" | "ls" | "dir" | "cat" | "type" | "head" | "tail" | "whoami" | "hostname"
+    ) || (first == "git"
+        && matches!(
+            text.split_whitespace().nth(1),
+            Some("status" | "log" | "diff" | "show" | "branch")
+        ))
+}
+
+fn resolve_against_workspace(workspace: &str, path: &str) -> String {
+    let candidate = Path::new(path);
+    if candidate.is_absolute() {
+        resolve_path(path)
+    } else {
+        resolve_path(&format!("{}/{}", workspace.trim_end_matches('/'), path))
+    }
+}
+
+fn is_inside_workspace(resolved_file: &str, workspace: &str) -> bool {
+    let file = normalize_ws_target(resolved_file);
+    let root = normalize_ws_target(workspace);
+    file == root || file.starts_with(&format!("{root}/"))
+}
+
+fn run_shell_command(workspace: &str, command: &str) -> (String, bool) {
+    use std::process::{Command, Stdio};
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg(command);
+        c
+    } else {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(command);
+        c
+    };
+    cmd.current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => return (format!("Failed to start shell: {e}"), true),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let output = child.wait_with_output();
+                let mut text = String::new();
+                let is_error = !status.success();
+                if let Ok(output) = output {
+                    text.push_str(&String::from_utf8_lossy(&output.stdout));
+                    if !output.stderr.is_empty() {
+                        if !text.is_empty() && !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str(&String::from_utf8_lossy(&output.stderr));
+                    }
+                }
+                let truncated: String = text.chars().take(100_000).collect();
+                return (truncated, is_error);
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return ("Command timed out after 120s".to_string(), true);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => return (format!("Failed waiting for command: {e}"), true),
+        }
+    }
+}
+
+fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
+    let get_str = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    match tc.name.as_str() {
+        "run_command" => {
+            let mut command = get_str("command");
+            if command.trim().is_empty() {
+                command = get_str("cmd");
+            }
+            if command.trim().is_empty() {
+                return ("Error: run_command requires a non-empty command".to_string(), true);
+            }
+            if !session_granted(&req.session_id) && !is_readonly_command(&command) {
+                let call = serde_json::json!({"id": tc.id, "name": tc.name, "args": args});
+                let decision = request_permission(&req.session_id, &req.workspace, &call, description);
+                if decision == "session" {
+                    grant_session(&req.session_id);
+                } else if decision != "true" {
+                    return ("Permission denied by user".to_string(), true);
+                }
+            }
+            run_shell_command(&req.workspace, &command)
+        }
+        "read_file" => {
+            let mut path = get_str("path");
+            if path.is_empty() {
+                path = get_str("filePath");
+            }
+            if path.trim().is_empty() {
+                return ("Error: read_file requires a path".to_string(), true);
+            }
+            let resolved = resolve_against_workspace(&req.workspace, &path);
+            if !is_inside_workspace(&resolved, &req.workspace) && !session_granted(&req.session_id) {
+                let call = serde_json::json!({"id": tc.id, "name": tc.name, "args": args});
+                let decision = request_permission(&req.session_id, &req.workspace, &call, description);
+                if decision == "session" {
+                    grant_session(&req.session_id);
+                } else if decision != "true" {
+                    return ("Permission denied by user".to_string(), true);
+                }
+            }
+            match std::fs::read(&resolved) {
+                Ok(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    (text.chars().take(256_000).collect(), false)
+                }
+                Err(e) => (format!("Error reading file: {e}"), true),
+            }
+        }
+        "write_file" => {
+            let path = get_str("path");
+            let content = get_str("content");
+            if path.trim().is_empty() {
+                return ("Error: write_file requires a path".to_string(), true);
+            }
+            if !session_granted(&req.session_id) {
+                let call = serde_json::json!({"id": tc.id, "name": tc.name, "args": args});
+                let decision = request_permission(&req.session_id, &req.workspace, &call, description);
+                if decision == "session" {
+                    grant_session(&req.session_id);
+                } else if decision != "true" {
+                    return ("Permission denied by user".to_string(), true);
+                }
+            }
+            let resolved = resolve_against_workspace(&req.workspace, &path);
+            if let Some(parent) = Path::new(&resolved).parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::fs::write(&resolved, &content) {
+                Ok(()) => (format!("Wrote {path} ({} bytes)", content.len()), false),
+                Err(e) => (format!("Error writing file: {e}"), true),
+            }
+        }
+        "ask_question" => {
+            let question = get_str("question");
+            let options: Vec<String> = args
+                .get("options")
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            match request_question(&req.session_id, &req.workspace, &question, &options) {
+                Some(answer) => (answer, false),
+                None => ("Question expired or was dismissed".to_string(), true),
+            }
+        }
+        other => (format!("Unknown tool '{other}' in Rune slice"), true),
+    }
 }
 
 struct ChunkedReaderG<R: Read> {
@@ -1646,11 +2283,23 @@ fn parse_provider_url(url: &str) -> Result<(bool, String, u16, String), String> 
 }
 
 #[allow(deprecated)]
+#[derive(Default)]
+struct ToolCallAccum {
+    id: String,
+    name: String,
+    args_text: String,
+}
+
+struct RoundOutcome {
+    text: String,
+    tool_calls: Vec<ToolCallAccum>,
+}
+
 fn provider_stream(
     req: &TurnRequest,
     body: &str,
     on_chunk: &mut dyn FnMut(&str),
-) -> Result<String, String> {
+) -> Result<RoundOutcome, String> {
     let (https, host, port, prefix) = parse_provider_url(&req.provider_base_url)?;
     let mut path = prefix.trim_end_matches('/').to_string();
     if !path.ends_with("/chat/completions") {
@@ -1750,6 +2399,7 @@ fn provider_stream(
     }
     let _ = content_length;
 
+    let mut tool_acc: Vec<ToolCallAccum> = Vec::new();
     let mut br = BufReader::with_capacity(8192, body_reader);
     let mut acc = String::new();
     loop {
@@ -1778,8 +2428,40 @@ fn provider_stream(
                 on_chunk(content);
             }
         }
+        if let Some(calls) = value
+            .pointer("/choices/0/delta/tool_calls")
+            .and_then(|v| v.as_array())
+        {
+            for call in calls {
+                let idx = call.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                while tool_acc.len() <= idx {
+                    tool_acc.push(ToolCallAccum::default());
+                }
+                if let Some(id) = call.get("id").and_then(|v| v.as_str()) {
+                    if !id.is_empty() {
+                        tool_acc[idx].id = id.to_string();
+                    }
+                }
+                if let Some(function) = call.get("function") {
+                    if let Some(name) = function.get("name").and_then(|v| v.as_str()) {
+                        if !name.is_empty() {
+                            tool_acc[idx].name = name.to_string();
+                        }
+                    }
+                    if let Some(args) = function.get("arguments").and_then(|v| v.as_str()) {
+                        tool_acc[idx].args_text.push_str(args);
+                    }
+                }
+            }
+        }
     }
-    Ok(acc)
+    Ok(RoundOutcome {
+        text: acc,
+        tool_calls: tool_acc
+            .into_iter()
+            .filter(|tc| !tc.name.is_empty() || !tc.id.is_empty())
+            .collect(),
+    })
 }
 
 #[cfg(test)]
@@ -1790,7 +2472,7 @@ mod tests {
     // Host state and the VM are process-global; serialize script tests.
     static RUN_LOCK: StdMutex<()> = StdMutex::new(());
 
-    fn fixture() -> (PathBuf, String, Arc<Mutex<String>>, u16) {
+    fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
         let unique = format!(
             "sa-core-test-{}-{}",
             std::process::id(),
@@ -1805,42 +2487,96 @@ mod tests {
         // Stub OpenAI-compatible provider for the chat-stream test.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let stub_port = listener.local_addr().unwrap().port();
-        let captured = Arc::new(Mutex::new(String::new()));
+        let captured = Arc::new(Mutex::new(Vec::<String>::new()));
         {
             let captured = captured.clone();
             std::thread::spawn(move || {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    return;
-                };
                 use std::io::{BufRead as _, Read as _, Write as _};
-                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut head = String::new();
-                let mut content_length = 0usize;
+                fn sse_text(text: &str) -> String {
+                    let line = serde_json::json!({"choices": [{"delta": {"content": text}}]});
+                    format!("data: {line}\n\ndata: [DONE]\n\n")
+                }
+                fn sse_tool(id: &str, name: &str, args: &Value) -> String {
+                    let first = serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": id, "type": "function", "function": {"name": name, "arguments": ""}}]}}]});
+                    let second = serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": args.to_string()}}]}}]});
+                    let third = serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]});
+                    format!("data: {first}\n\ndata: {second}\n\ndata: {third}\n\ndata: [DONE]\n\n")
+                }
                 loop {
-                    let mut line = String::new();
-                    let n = reader.read_line(&mut line).unwrap_or(0);
-                    if n == 0 || line == "\r\n" {
+                    let Ok((mut stream, _)) = listener.accept() else {
                         break;
-                    }
-                    head.push_str(&line);
-                    if let Some((name, value)) = line.trim_end().split_once(':') {
-                        if name.trim().eq_ignore_ascii_case("content-length") {
-                            content_length = value.trim().parse().unwrap_or(0);
+                    };
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut head = String::new();
+                    let mut content_length = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        let n = reader.read_line(&mut line).unwrap_or(0);
+                        if n == 0 || line == "\r\n" {
+                            break;
+                        }
+                        head.push_str(&line);
+                        if let Some((name, value)) = line.trim_end().split_once(':') {
+                            if name.trim().eq_ignore_ascii_case("content-length") {
+                                content_length = value.trim().parse().unwrap_or(0);
+                            }
                         }
                     }
+                    let mut body = vec![0u8; content_length];
+                    let _ = reader.read_exact(&mut body);
+                    let body_text = String::from_utf8_lossy(&body).into_owned();
+                    captured
+                        .lock()
+                        .unwrap()
+                        .push(format!("{head}\r\n{body_text}"));
+                    let parsed: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+                    let last_role = parsed
+                        .pointer("/messages")
+                        .and_then(|m| m.as_array())
+                        .and_then(|a| a.last())
+                        .and_then(|m| m.get("role"))
+                        .and_then(|r| r.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let last_content = parsed
+                        .pointer("/messages")
+                        .and_then(|m| m.as_array())
+                        .and_then(|a| a.last())
+                        .and_then(|m| m.get("content"))
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let sse = if last_role == "tool" {
+                        if last_content.is_empty() {
+                            sse_text("created-ok")
+                        } else {
+                            sse_text(&format!("answer-was-{last_content}"))
+                        }
+                    } else if last_content.contains("make the dir") {
+                        sse_tool(
+                            "call_1",
+                            "run_command",
+                            &serde_json::json!({"command": "mkdir probe-dir"}),
+                        )
+                    } else if last_content.contains("ask me") {
+                        sse_tool(
+                            "call_2",
+                            "ask_question",
+                            &serde_json::json!({"question": "Pick a color", "options": ["red", "blue"]}),
+                        )
+                    } else {
+                        let hel = serde_json::json!({"choices": [{"delta": {"content": "Hel"}}]});
+                        let lo = serde_json::json!({"choices": [{"delta": {"content": "lo"}}]});
+                        format!("data: {hel}\n\ndata: {lo}\n\ndata: [DONE]\n\n")
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        sse.len(),
+                        sse
+                    );
+                    let _ = stream.write_all(response.as_bytes());
                 }
-                let mut body = vec![0u8; content_length];
-                let _ = reader.read_exact(&mut body);
-                *captured.lock().unwrap() =
-                    format!("{head}\r\n{}", String::from_utf8_lossy(&body));
-                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: [DONE]\n\n";
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                    sse.len(),
-                    sse
-                );
-                let _ = stream.write_all(response.as_bytes());
             });
         }
         let config_dir = dir.to_string_lossy().replace('\\', "/");
@@ -2453,7 +3189,7 @@ mod tests {
         assert!(saw.contains(&"status:completed".to_string()), "saw: {saw:?}");
 
         // The provider saw the decrypted key, model, and persisted user text.
-        let provider_req = captured.lock().unwrap().clone();
+        let provider_req = captured.lock().unwrap().join("\n---\n");
         assert!(provider_req.contains("/chat/completions"), "req: {provider_req}");
         assert!(provider_req.contains("Bearer sk-plaintextkey99"), "req: {provider_req}");
         assert!(provider_req.contains("\"model\":\"stub-model\""), "req: {provider_req}");
@@ -2524,6 +3260,226 @@ mod tests {
             ),
         );
         assert_eq!(events_404["status"], 404);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn collect_events<F: Fn(&Value) -> bool>(
+        rx: &mpsc::Receiver<String>,
+        secs: u64,
+        pred: F,
+    ) -> Vec<Value> {
+        let mut out: Vec<Value> = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while std::time::Instant::now() < deadline {
+            match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok(frame) => {
+                    for line in frame.lines() {
+                        if let Some(rest) = line.strip_prefix("data: ") {
+                            if let Ok(event) = serde_json::from_str::<Value>(rest) {
+                                out.push(event);
+                            }
+                        }
+                    }
+                    if let Some(last) = out.last() {
+                        if pred(last) {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+        out
+    }
+
+    fn event_type(event: &Value) -> &str {
+        event.get("type").and_then(|v| v.as_str()).unwrap_or("")
+    }
+
+    #[test]
+    fn tool_permission_and_question_flows() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value, ws_header: &str| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws_header.to_string());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws}), &ws),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let init2 = dispatch(
+            &mut engine,
+            post(
+                "/api/init",
+                serde_json::json!({"workspace": "D:\\other-place"}),
+                "D:\\other-place",
+            ),
+        );
+        let sid2 = body_of(&init2)["sessionId"].as_str().unwrap().to_string();
+
+        let (sub_id, rx) =
+            subscribe_events(Some(sid.clone()), Some(ws.clone()));
+
+        // Turn 1: provider calls run_command(mkdir) -> permission prompt.
+        let chat1 = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "make the dir please",
+                    "sessionId": sid,
+                    "clientMessageId": "tool-turn-01",
+                }),
+                &ws,
+            ),
+        );
+        assert_eq!(chat1["status"], 200, "chat1: {chat1}");
+
+        let until_perm = collect_events(&rx, 30, |e| event_type(e) == "permission_required");
+        let perm_event = until_perm
+            .iter()
+            .find(|e| event_type(e) == "permission_required")
+            .expect("permission_required event")
+            .clone();
+        let permission_id = perm_event["permissionId"].as_str().unwrap().to_string();
+        assert!(
+            until_perm.iter().any(|e| {
+                event_type(e) == "agent_event"
+                    && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("tool_start")
+            }),
+            "tool_start before permission: {until_perm:?}"
+        );
+
+        // Unknown permission id -> 404.
+        let unknown = dispatch(
+            &mut engine,
+            post(
+                "/api/approve",
+                serde_json::json!({"permissionId": "perm_nope", "approval": true, "sessionId": sid}),
+                &ws,
+            ),
+        );
+        assert_eq!(unknown["status"], 404, "unknown: {unknown}");
+
+        // Wrong owning session -> 403.
+        let wrong = dispatch(
+            &mut engine,
+            post(
+                "/api/approve",
+                serde_json::json!({"permissionId": permission_id, "approval": true, "sessionId": sid2}),
+                "D:\\other-place",
+            ),
+        );
+        assert_eq!(wrong["status"], 403, "wrong: {wrong}");
+        assert_eq!(
+            body_of(&wrong)["error"],
+            "Permission request belongs to a different session"
+        );
+
+        // Correct approval unblocks execution.
+        let approve = dispatch(
+            &mut engine,
+            post(
+                "/api/approve",
+                serde_json::json!({"permissionId": permission_id, "approval": true, "sessionId": sid}),
+                &ws,
+            ),
+        );
+        assert_eq!(approve["status"], 200, "approve: {approve}");
+
+        let rest1 = collect_events(&rx, 30, |e| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        });
+        assert!(
+            rest1.iter().any(|e| {
+                event_type(e) == "agent_event"
+                    && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("tool_end")
+            }),
+            "tool_end after approve: {rest1:?}"
+        );
+        assert!(dir.join("probe-dir").is_dir(), "mkdir side effect missing");
+
+        // Turn 2: provider calls ask_question -> question prompt.
+        let chat2 = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "ask me a question",
+                    "sessionId": sid,
+                    "clientMessageId": "tool-turn-02",
+                }),
+                &ws,
+            ),
+        );
+        assert_eq!(chat2["status"], 200, "chat2: {chat2}");
+        let until_q = collect_events(&rx, 30, |e| event_type(e) == "question_required");
+        let q_event = until_q
+            .iter()
+            .find(|e| event_type(e) == "question_required")
+            .expect("question_required event")
+            .clone();
+        assert_eq!(q_event["question"], "Pick a color");
+        let question_id = q_event["questionId"].as_str().unwrap().to_string();
+
+        let answer = dispatch(
+            &mut engine,
+            post(
+                "/api/answer",
+                serde_json::json!({"questionId": question_id, "answer": "blue", "sessionId": sid}),
+                &ws,
+            ),
+        );
+        assert_eq!(answer["status"], 200, "answer: {answer}");
+
+        let rest2 = collect_events(&rx, 30, |e| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        });
+        let assembled: String = rest2
+            .iter()
+            .filter(|e| {
+                event_type(e) == "agent_event"
+                    && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+            })
+            .filter_map(|e| {
+                e.pointer("/event/content")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .collect();
+        assert!(assembled.contains("answer-was-blue"), "assembled: {assembled}");
+        unsubscribe_events(sub_id);
+
+        // Provider saw the tool result round-trip.
+        let requests = captured.lock().unwrap().join("\n---\n");
+        assert!(requests.contains("\"role\":\"tool\""), "requests: {requests}");
+
+        // Durable tool-call record on the turn-1 assistant row.
+        let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+        let tool_calls: String = conn
+            .query_row(
+                "SELECT tool_calls FROM messages WHERE turn_id = 'tool-turn-01' AND role = 'assistant'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(tool_calls.contains("run_command"), "tool_calls: {tool_calls}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
