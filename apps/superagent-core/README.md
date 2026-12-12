@@ -168,3 +168,8 @@ CDP server (HTTP discovery + WebSocket JSON-RPC) through status/list/
 navigate/evaluate/new_tab/screenshot; live run drove headless Chrome
 159 end to end (healthy status, data-URL navigation, snapshot text,
 evaluated title, PNG written to the workspace).
+
+Slice 22 (document reading) evidence: fixture test extracts md/docx/
+xlsx/pdf from hand-built fixtures through read_document and proves the
+office_cli missing-binary guidance; live run had the real model relay
+exact phrases from all four formats.

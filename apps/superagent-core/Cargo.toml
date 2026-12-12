@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 aes-gcm = "0.10"
 base64 = "0.22"
+flate2 = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rune = "0.14"
 rusqlite = { version = "0.44", features = ["bundled"] }

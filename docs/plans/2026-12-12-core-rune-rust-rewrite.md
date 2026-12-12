@@ -309,6 +309,16 @@ contracts below, captured from source and live responses:
   `control_chrome_cdp failed: ` prefix; unsupported commands fail
   closed with the supported list. Sources: `chromeCdpTools.ts:79,332,
   732`, `chromeCdpMessages.ts:6`, `chromeBrowserTools.ts:501`.
+- **C33 Document reading** (slice 22): `read_document` {filePath} —
+  TS-exact size/not-found/text/binary error texts and `--- … ---` headers;
+  text extensions verbatim, docx/xlsx via officecli when installed
+  (`<config>/bin/officecli(.exe)` else PATH, 30s-class view call) with
+  hand-rolled ZIP fallbacks (central-directory reader, stored+deflate via
+  flate2; docx paragraph text; xlsx shared-string CSV per sheet); PDF via
+  minimal stream text extraction with the TS no-text fallback line when
+  nothing selectable is found. `office_cli` {command} — TS tokenizer and
+  output/error texts verbatim, shell-policy gated. Sources:
+  `documentReadTools.ts`, `officeCliTools.ts`, `officeCliSetup.ts:19`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -385,10 +395,23 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 22+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21
-  cover the tool round-trip, permission policy, sixty-one tools (incl.
+  graph/memory engines) — slice 23+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22
+  cover the tool round-trip, permission policy, sixty-three tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
-  browser CDP subset) and typed subagents.
+  browser CDP subset, documents) and typed subagents.
+- **U115** `read_document` text output capped at 256k chars (TS returns
+  up to the 100 MB file-size guard uncapped).
+- **U116** PDF extraction is minimal stream/literal-string parsing (no
+  CMap/font-encoding/layout fidelity); scanned PDFs return the TS
+  no-text line (no OCR fallback in slice).
+- **U117** DOCX fallback is paragraph plain text (mammoth markdown
+  fidelity not claimed); legacy XLS is officecli-only in the slice.
+- **U118** office_cli SSH routing not ported (local execution only);
+  the officecli view call has no explicit timeout in the slice.
+- **U119** pdf_* engine tools (inspect/extract/ocr/edit/split/verify/
+  redact) deferred to slice 23+.
+- **U120** ZIP reader supports stored+deflate central-directory entries
+  only (no data-descriptor streaming entries beyond central sizes).
 - **U109** CDP subset only: ~90 TS commands (interactive snapshot/click/
   type/forms, sessions/claims/sharing, terminal, recording/replay,
   audits, emulation, upload, dialogs, cursor ops) are not ported and
@@ -871,6 +894,14 @@ Slice 21 (measured 2026-12-13):
 | T2 Distribution | 1.43 GB node_modules | single exe 12.80 MB (tungstenite added) | ≤25 MB ✓ |
 | Regression: slices 1–20 tests | — | still green (20/20 suite) | ✓ |
 
+Slice 22 (measured 2026-12-13):
+
+| Target | Baseline | Slice 22 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `document_tools_flow` | — | 1/1 pass (md/docx/xlsx/pdf extraction from hand-built fixtures; office_cli missing-binary guidance verbatim) | PARITY ✓ (slice scope) |
+| Live document reads (real provider) | — | model relayed exact phrases from all four formats (`falcon notes content`, `Quarterly falcon report`, `falcon-cell,42`, `Hello PDF World`); office_cli help relayed install guidance | ✓ |
+| Regression: slices 1–21 tests | — | still green (21/21 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -910,7 +941,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–21 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–22 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
