@@ -319,6 +319,18 @@ contracts below, captured from source and live responses:
   nothing selectable is found. `office_cli` {command} — TS tokenizer and
   output/error texts verbatim, shell-policy gated. Sources:
   `documentReadTools.ts`, `officeCliTools.ts`, `officeCliSetup.ts:19`.
+- **C34 PDF engine subset** (slice 23): hand-rolled PDF parser/builder
+  (plain object scan, Pages-tree walk with inherited boxes, trailer
+  Root/Info/Encrypt, signed heuristic, AcroForm field listing).
+  `pdf_inspect`/`pdf_extract` (per-page content-stream text with TS
+  result envelopes and byte-exact validation/error codes),
+  `pdf_verify`, `pdf_edit` (rotate/delete/extract/reorder/merge/insert/
+  crop/set_metadata via object renumbering + dict ref rewriting +
+  inherited-box flattening + xref rebuild; dryRun preview; signed and
+  hash guards; replace_text/redact ported TS refusal),
+  `pdf_split` (group builds with publish rollback). Deferred:
+  render/ocr*/redact_raster/vector/sign tools and overlay/form ops.
+  Sources: `pdfEngine.ts`, `pdfTools.ts`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -395,10 +407,21 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 23+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22
-  cover the tool round-trip, permission policy, sixty-three tools (incl.
+  graph/memory engines) — slice 24+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23
+  cover the tool round-trip, permission policy, sixty-eight tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
-  browser CDP subset, documents) and typed subagents.
+  browser CDP subset, documents, PDF subset) and typed subagents.
+- **U121** PDF parser handles uncompressed object layouts only (no
+  object/xref streams); page-tree inheritance is flattened on rebuild.
+- **U122** pdf_edit overlay/form ops (add_text, watermark, page_numbers,
+  add_rectangle, highlight_overlay, add_image, fill_form, flatten_forms)
+  fail closed as unsupported in the slice; pdf_render/ocr/redact/
+  vector/sign tools are absent from slice schemas.
+- **U123** PDF text extraction joins page texts without pdf-parse page
+  delimiters; width/height follow crop-box-first semantics.
+- **U124** Content-stream text logic is duplicated between
+  read_document (slice 22) and the PDF engine (slice 23) pending a
+  unification pass.
 - **U115** `read_document` text output capped at 256k chars (TS returns
   up to the 100 MB file-size guard uncapped).
 - **U116** PDF extraction is minimal stream/literal-string parsing (no
@@ -902,6 +925,14 @@ Slice 22 (measured 2026-12-13):
 | Live document reads (real provider) | — | model relayed exact phrases from all four formats (`falcon notes content`, `Quarterly falcon report`, `falcon-cell,42`, `Hello PDF World`); office_cli help relayed install guidance | ✓ |
 | Regression: slices 1–21 tests | — | still green (21/21 suite) | ✓ |
 
+Slice 23 (measured 2026-12-13):
+
+| Target | Baseline | Slice 23 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `pdf_tools_flow` | — | 1/1 pass (inspect pageCount, extract text, rotate writes `/Rotate 90` output, split writes part file) | PARITY ✓ (slice scope) |
+| Live PDF ops (real provider) | — | model ran inspect/extract/edit/split in one turn; relayed pageCount 1 + exact text; rotated.pdf carries `/Rotate 90` on disk | ✓ |
+| Regression: slices 1–22 tests | — | still green (22/22 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -941,7 +972,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–22 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–23 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

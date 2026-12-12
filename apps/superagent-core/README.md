@@ -173,3 +173,8 @@ Slice 22 (document reading) evidence: fixture test extracts md/docx/
 xlsx/pdf from hand-built fixtures through read_document and proves the
 office_cli missing-binary guidance; live run had the real model relay
 exact phrases from all four formats.
+
+Slice 23 (PDF engine subset) evidence: fixture test inspects/extracts a
+hand-built 5-object PDF, rotates it (output verified to carry
+`/Rotate 90`), and splits it; live run had the real model run all four
+tools in one turn with outputs verified on disk.

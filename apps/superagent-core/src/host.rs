@@ -3945,6 +3945,84 @@ fn tool_schemas() -> Value {
                     "required": ["command"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "pdf_inspect",
+                "description": "Read PDF page dimensions/rotation, metadata, AcroForm field names/types/readonly/required flags and bounded allowed choices, plus conservative signature state. Read-only.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"inputPath": {"type": "string"}},
+                    "required": ["inputPath"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "pdf_extract",
+                "description": "Extract selectable PDF text from selected 1-based pages. For scanned PDFs use read_document's conditional OCR fallback.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "inputPath": {"type": "string"},
+                        "pages": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1},
+                        "maxChars": {"type": "integer", "minimum": 1, "maximum": 200000}
+                    },
+                    "required": ["inputPath"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "pdf_verify",
+                "description": "Reopen PDF, verify structural readability, optional SHA-256 and page count, report verification scope.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "inputPath": {"type": "string"},
+                        "expectedSha256": {"type": "string"},
+                        "expectedPageCount": {"type": "integer", "minimum": 1}
+                    },
+                    "required": ["inputPath"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "pdf_edit",
+                "description": "Edit PDF pages, stamps/overlays/images, metadata and AcroForms. Creates a new verified PDF; never modifies input or overwrites output. 1-based page numbers. NOT secure redaction or original text replacement. Requires write permission.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "inputPath": {"type": "string"},
+                        "outputPath": {"type": "string"},
+                        "expectedInputSha256": {"type": "string"},
+                        "dryRun": {"type": "boolean"},
+                        "operations": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object"}}
+                    },
+                    "required": ["inputPath", "outputPath", "operations"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "pdf_split",
+                "description": "Create up to 20 separate PDFs from explicit groups of 1-based page numbers. Does not overwrite input.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "inputPath": {"type": "string"},
+                        "outputPrefix": {"type": "string"},
+                        "groups": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1}}
+                    },
+                    "required": ["inputPath", "outputPrefix", "groups"]
+                }
+            }
         }
     ])
 }
@@ -4046,6 +4124,11 @@ fn tool_description(name: &str, args: &Value) -> String {
         "control_chrome_cdp" => format!("Chrome CDP: {}", get("command")),
         "read_document" => format!("Read document: {}", get("filePath")),
         "office_cli" => format!("OfficeCLI: {}", get("command")),
+        "pdf_inspect" => format!("Inspect PDF: {}", get("inputPath")),
+        "pdf_extract" => format!("Extract PDF: {}", get("inputPath")),
+        "pdf_verify" => format!("Verify PDF: {}", get("inputPath")),
+        "pdf_edit" => format!("Edit PDF: {}", get("inputPath")),
+        "pdf_split" => format!("Split PDF: {}", get("inputPath")),
         "call_mcp_tool" => format!("Call MCP tool: {}/{}", get("server"), get("tool")),
         "list_tools" => "List tools".to_string(),
         "define_subagent" => format!("Define subagent: {}", get("name")),
@@ -5319,6 +5402,9 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "rmemory_read_cos",
             "browser_runtime_status",
             "read_document",
+            "pdf_inspect",
+            "pdf_extract",
+            "pdf_verify",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -5383,6 +5469,11 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "control_chrome_cdp",
             "read_document",
             "office_cli",
+            "pdf_inspect",
+            "pdf_extract",
+            "pdf_verify",
+            "pdf_edit",
+            "pdf_split",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -16563,6 +16654,2139 @@ fn execute_office_cli(
     }
 }
 
+struct PdfFail {
+    code: String,
+    message: String,
+}
+
+type PdfResult<T> = Result<T, PdfFail>;
+
+fn pdf_fail(code: &str, message: String) -> PdfFail {
+    PdfFail {
+        code: code.to_string(),
+        message,
+    }
+}
+
+fn pdf_wrap_result(result: PdfResult<Value>) -> (String, bool) {
+    match result {
+        Ok(v) => (
+            serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string()),
+            false,
+        ),
+        Err(e) => (
+            serde_json::to_string(&serde_json::json!({
+                "status": "failed",
+                "code": e.code,
+                "message": e.message.chars().take(350).collect::<String>(),
+            }))
+            .unwrap_or_else(|_| "{}".to_string()),
+            false,
+        ),
+    }
+}
+
+fn pdf_nonempty(args: &Value, key: &str) -> PdfResult<String> {
+    match args.get(key) {
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.clone()),
+        _ => Err(pdf_fail(
+            "invalid_input",
+            format!("{} must be a nonempty string.", key),
+        )),
+    }
+}
+
+fn pdf_finite(args: &Value, key: &str, min: f64, max: f64) -> PdfResult<f64> {
+    match args.get(key).and_then(|v| v.as_f64()) {
+        Some(v) if v.is_finite() && v >= min && v <= max => Ok(v),
+        _ => Err(pdf_fail(
+            "invalid_input",
+            format!("{} must be a finite number in range {} .. {}", key, min, max),
+        )),
+    }
+}
+
+fn pdf_integer(v: f64, label: &str, min: i64, max: i64) -> PdfResult<i64> {
+    if v < min as f64 || v > max as f64 {
+        return Err(pdf_fail(
+            "invalid_input",
+            format!(
+                "{} must be a finite number in range {} .. {}",
+                label, min, max
+            ),
+        ));
+    }
+    if v.fract() != 0.0 {
+        return Err(pdf_fail(
+            "invalid_input",
+            format!("{} must be an integer.", label),
+        ));
+    }
+    Ok(v as i64)
+}
+
+fn pdf_page_numbers(value: Option<&Value>, count: i64, label: &str) -> PdfResult<Vec<i64>> {
+    let Some(Value::Array(items)) = value else {
+        return Err(pdf_fail(
+            "invalid_input",
+            format!("{} must be a nonempty list.", label),
+        ));
+    };
+    if items.is_empty() || items.len() > 500 {
+        return Err(pdf_fail(
+            "invalid_input",
+            format!("{} must be a nonempty list.", label),
+        ));
+    }
+    let mut out: Vec<i64> = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        let n = item
+            .as_f64()
+            .filter(|f| f.is_finite())
+            .ok_or_else(|| {
+                pdf_fail(
+                    "invalid_input",
+                    format!(
+                        "{}[{}] must be a finite number in range 1 .. {}",
+                        label, idx, count
+                    ),
+                )
+            })?;
+        out.push(pdf_integer(n, &format!("{}[{}]", label, idx), 1, count)?);
+    }
+    Ok(out)
+}
+
+fn pdf_optional_pages(value: Option<&Value>, count: i64) -> PdfResult<Vec<i64>> {
+    match value {
+        None => Ok((1..=count).collect()),
+        Some(v) => pdf_page_numbers(Some(v), count, "pages"),
+    }
+}
+
+fn pdf_root_dir(workspace: &str) -> PdfResult<String> {
+    let resolved = resolve_path(workspace);
+    match std::fs::canonicalize(&resolved) {
+        Ok(p) => Ok(p.to_string_lossy().replace('\\', "/")),
+        Err(_) => Ok(resolved),
+    }
+}
+
+fn pdf_within(root: &str, candidate: &str) -> bool {
+    let root_n = slash_norm_path(root);
+    let cand_n = slash_norm_path(candidate);
+    if cand_n == root_n {
+        return true;
+    }
+    cand_n.starts_with(&format!("{}/", root_n.trim_end_matches('/')))
+}
+
+fn pdf_input_path(name: &str, root: &str) -> PdfResult<String> {
+    let candidate = resolve_against_workspace(root, name);
+    if !pdf_within(root, &candidate) {
+        return Err(pdf_fail(
+            "path_denied",
+            "Input path leaves the active workspace.".to_string(),
+        ));
+    }
+    let real = match std::fs::canonicalize(&candidate) {
+        Ok(p) => p.to_string_lossy().replace('\\', "/"),
+        Err(_) => {
+            return Err(pdf_fail("not_found", "Input file not found.".to_string()))
+        }
+    };
+    if !pdf_within(root, &real) {
+        return Err(pdf_fail(
+            "path_denied",
+            "Input symlink leaves the active workspace.".to_string(),
+        ));
+    }
+    let meta = std::fs::metadata(&real)
+        .map_err(|_| pdf_fail("not_found", "Input file not found.".to_string()))?;
+    if !meta.is_file() {
+        return Err(pdf_fail(
+            "invalid_input",
+            "Input must be a regular file.".to_string(),
+        ));
+    }
+    if meta.len() > 100 * 1024 * 1024 {
+        return Err(pdf_fail("size_limit", "PDF exceeds 100 MiB.".to_string()));
+    }
+    Ok(real)
+}
+
+fn pdf_output_path(name: &str, root: &str) -> PdfResult<String> {
+    let target = resolve_against_workspace(root, name);
+    if !pdf_within(root, &target) {
+        return Err(pdf_fail(
+            "path_denied",
+            "Output path leaves the active workspace.".to_string(),
+        ));
+    }
+    let parent = Path::new(&target)
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| root.to_string());
+    let real_parent = match std::fs::canonicalize(&parent) {
+        Ok(p) => p.to_string_lossy().replace('\\', "/"),
+        Err(_) => {
+            return Err(pdf_fail(
+                "path_denied",
+                "Output directory must already exist.".to_string(),
+            ))
+        }
+    };
+    if !pdf_within(root, &real_parent) {
+        return Err(pdf_fail(
+            "path_denied",
+            "Output parent symlink leaves the workspace.".to_string(),
+        ));
+    }
+    let base = path_last_segment(&target);
+    let output = format!("{}/{}", real_parent.trim_end_matches('/'), base);
+    if Path::new(&output).exists() {
+        return Err(pdf_fail(
+            "already_exists",
+            "Output already exists; choose a new outputPath. In-place edits are unsupported."
+                .to_string(),
+        ));
+    }
+    Ok(output)
+}
+
+fn pdf_read_input(name: &str, root: &str) -> PdfResult<(String, Vec<u8>, String)> {
+    let file = pdf_input_path(name, root)?;
+    let bytes = std::fs::read(&file)
+        .map_err(|e| pdf_fail("not_found", format!("Input file not found. ({e})")))?;
+    let head_len = bytes.len().min(1024);
+    let head = String::from_utf8_lossy(&bytes[..head_len]).into_owned();
+    if bytes.len() < 8 || !head.contains("%PDF-") {
+        return Err(pdf_fail(
+            "invalid_pdf",
+            "PDF magic bytes were not found.".to_string(),
+        ));
+    }
+    let sha = {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&bytes);
+        digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    Ok((file, bytes, sha))
+}
+
+fn pdf_is_signed(bytes: &[u8]) -> bool {
+    let src = String::from_utf8_lossy(bytes).into_owned();
+    let has_byterange = {
+        let mut found = false;
+        let mut rest = src.as_str();
+        while let Some(idx) = rest.find("/ByteRange") {
+            let after = &rest[idx + 10..];
+            if after.trim_start().starts_with('[') {
+                found = true;
+                break;
+            }
+            rest = after;
+        }
+        found
+    };
+    has_byterange
+        || src.contains("/Type /Sig")
+        || src.contains("/Type/Sig")
+}
+
+#[derive(Clone)]
+struct PdfObj {
+    num: u32,
+    gen: u32,
+    body: Vec<u8>,
+}
+
+fn pdf_parse_objects(data: &[u8]) -> Vec<PdfObj> {
+    let mut objs: Vec<PdfObj> = Vec::new();
+    let mut i = 0usize;
+    while i < data.len() {
+        // Find " obj" preceded by "<gen> " and "<num> ".
+        let Some(rel) = find_subsequence(&data[i..], b" obj") else {
+            break;
+        };
+        let obj_kw = i + rel;
+        // Parse generation backwards: digits before " obj", before that space+digits.
+        let mut gen_start = obj_kw;
+        while gen_start > 0 && data[gen_start - 1].is_ascii_digit() {
+            gen_start -= 1;
+        }
+        if gen_start == obj_kw || gen_start < 2 || data[gen_start - 1] != b' ' {
+            i = obj_kw + 4;
+            continue;
+        }
+        let mut num_start = gen_start - 1;
+        while num_start > 0 && data[num_start - 1].is_ascii_digit() {
+            num_start -= 1;
+        }
+        if num_start == gen_start - 1 {
+            i = obj_kw + 4;
+            continue;
+        }
+        // Boundary before num must be whitespace/start.
+        if num_start > 0 && !matches!(data[num_start - 1], b'\n' | b'\r' | b' ' | b'\t') {
+            i = obj_kw + 4;
+            continue;
+        }
+        let num: u32 = String::from_utf8_lossy(&data[num_start..gen_start - 1])
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        let gen: u32 = String::from_utf8_lossy(&data[gen_start..obj_kw])
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        let body_start = obj_kw + 4;
+        let Some(end_rel) = find_subsequence(&data[body_start..], b"endobj") else {
+            break;
+        };
+        let body_end = body_start + end_rel;
+        objs.push(PdfObj {
+            num,
+            gen,
+            body: data[body_start..body_end].to_vec(),
+        });
+        i = body_end + 6;
+    }
+    objs
+}
+
+fn pdf_obj_dict_part(body: &[u8]) -> &[u8] {
+    let mut from = 0usize;
+    while let Some(rel) = find_subsequence(&body[from..], b"stream") {
+        let at = from + rel;
+        let after = at + 6;
+        let is_term = body.get(after..after + 2) == Some(b"\r\n")
+            || body.get(after) == Some(&b'\n');
+        if is_term {
+            return &body[..at];
+        }
+        from = after;
+    }
+    body
+}
+
+fn pdf_obj_stream(body: &[u8]) -> Option<&[u8]> {
+    let mut from = 0usize;
+    while let Some(rel) = find_subsequence(&body[from..], b"stream") {
+        let at = from + rel;
+        let after = at + 6;
+        let (start, _is_crlf) = if body.get(after..after + 2) == Some(b"\r\n") {
+            (after + 2, true)
+        } else if body.get(after) == Some(&b'\n') {
+            (after + 1, false)
+        } else {
+            from = after;
+            continue;
+        };
+        let end = find_subsequence(&body[start..], b"endstream")
+            .map(|r| start + r)
+            .unwrap_or(body.len());
+        let mut e = end;
+        while e > start && (body[e - 1] == b'\n' || body[e - 1] == b'\r') {
+            e -= 1;
+        }
+        return Some(&body[start..e]);
+    }
+    None
+}
+
+fn pdf_inflate_or_raw(raw: &[u8]) -> Vec<u8> {
+    use std::io::Read as _;
+    let mut decoder = flate2::read::DeflateDecoder::new(raw);
+    let mut buf: Vec<u8> = Vec::new();
+    if decoder.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+        buf
+    } else {
+        raw.to_vec()
+    }
+}
+
+fn pdf_dict_text(body: &[u8]) -> String {
+    String::from_utf8_lossy(pdf_obj_dict_part(body)).into_owned()
+}
+
+fn pdf_parse_ref_after(dict: &str, key: &str) -> Option<(u32, u32)> {
+    let pat = format!("/{key}");
+    let mut from = 0usize;
+    while let Some(rel) = dict[from..].find(&pat) {
+        let at = from + rel + pat.len();
+        let rest = &dict[at..];
+        let trimmed = rest.trim_start();
+        let mut nums: Vec<u32> = Vec::new();
+        let mut ok = true;
+        let mut cur = trimmed;
+        for _ in 0..2 {
+            let digit_len = cur.chars().take_while(|c| c.is_ascii_digit()).count();
+            if digit_len == 0 {
+                ok = false;
+                break;
+            }
+            match cur[..digit_len].parse::<u32>() {
+                Ok(n) => nums.push(n),
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+            cur = cur[digit_len..].trim_start();
+        }
+        if ok && cur.starts_with('R') {
+            let after_r = cur[1..].chars().next();
+            if after_r.is_none() || !after_r.unwrap().is_ascii_alphanumeric() {
+                return Some((nums[0], nums[1]));
+            }
+        }
+        from = at;
+    }
+    None
+}
+
+fn pdf_parse_array_refs(dict: &str, key: &str) -> Vec<(u32, u32)> {
+    let pat = format!("/{key}");
+    let Some(rel) = dict.find(&pat) else {
+        return Vec::new();
+    };
+    let after = &dict[rel + pat.len()..];
+    let Some(lb) = after.find('[') else {
+        return Vec::new();
+    };
+    let Some(rb) = after[lb..].find(']') else {
+        return Vec::new();
+    };
+    let inside = &after[lb + 1..lb + rb];
+    let tokens: Vec<&str> = inside.split_whitespace().collect();
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    let mut idx = 0;
+    while idx + 2 < tokens.len() {
+        if tokens[idx + 2] == "R" {
+            if let (Ok(a), Ok(b)) = (tokens[idx].parse::<u32>(), tokens[idx + 1].parse::<u32>()) {
+                out.push((a, b));
+                idx += 3;
+                continue;
+            }
+        }
+        idx += 1;
+    }
+    out
+}
+
+fn pdf_parse_number_array(dict: &str, key: &str) -> Option<[f64; 4]> {
+    let pat = format!("/{key}");
+    let rel = dict.find(&pat)?;
+    let after = &dict[rel + pat.len()..];
+    let lb = after.find('[')?;
+    let rb = after[lb..].find(']')?;
+    let inside = &after[lb + 1..lb + rb];
+    let nums: Vec<f64> = inside
+        .split_whitespace()
+        .filter_map(|t| t.parse::<f64>().ok())
+        .collect();
+    if nums.len() == 4 {
+        Some([nums[0], nums[1], nums[2], nums[3]])
+    } else {
+        None
+    }
+}
+
+fn pdf_dict_int(dict: &str, key: &str) -> Option<i64> {
+    let pat = format!("/{key}");
+    let rel = dict.find(&pat)?;
+    let after = dict[rel + pat.len()..].trim_start();
+    let len = after
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .count();
+    if len == 0 {
+        return None;
+    }
+    after[..len].parse::<i64>().ok()
+}
+
+fn pdf_decode_pdfdoc_bytes(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff {
+        let mut s = String::new();
+        let mut k = 2usize;
+        while k + 1 < bytes.len() {
+            let cp = ((bytes[k] as u32) << 8) | bytes[k + 1] as u32;
+            if let Some(ch) = char::from_u32(cp) {
+                s.push(ch);
+            }
+            k += 2;
+        }
+        return s;
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe {
+        let mut s = String::new();
+        let mut k = 2usize;
+        while k + 1 < bytes.len() {
+            let cp = ((bytes[k + 1] as u32) << 8) | bytes[k] as u32;
+            if let Some(ch) = char::from_u32(cp) {
+                s.push(ch);
+            }
+            k += 2;
+        }
+        return s;
+    }
+    bytes.iter().map(|b| *b as char).collect()
+}
+
+fn pdf_parse_string_at(dict: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = dict.as_bytes();
+    if start >= bytes.len() {
+        return None;
+    }
+    match bytes[start] {
+        b'(' => {
+            let mut depth = 1i32;
+            let mut j = start + 1;
+            let mut raw: Vec<u8> = Vec::new();
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'\\' => {
+                        raw.push(b'\\');
+                        if j + 1 < bytes.len() {
+                            raw.push(bytes[j + 1]);
+                            j += 2;
+                            continue;
+                        }
+                        j += 1;
+                    }
+                    b'(' => {
+                        depth += 1;
+                        raw.push(bytes[j]);
+                        j += 1;
+                    }
+                    b')' => {
+                        depth -= 1;
+                        if depth > 0 {
+                            raw.push(bytes[j]);
+                        }
+                        j += 1;
+                    }
+                    b => {
+                        raw.push(b);
+                        j += 1;
+                    }
+                }
+            }
+            // Decode escapes on the raw inner bytes.
+            let mut out: Vec<u8> = Vec::new();
+            let mut k = 0usize;
+            while k < raw.len() {
+                if raw[k] == b'\\' && k + 1 < raw.len() {
+                    match raw[k + 1] {
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'b' => out.push(8),
+                        b'f' => out.push(12),
+                        b'(' | b')' | b'\\' => out.push(raw[k + 1]),
+                        d @ b'0'..=b'7' => {
+                            let mut val: u32 = (d - b'0') as u32;
+                            let mut cnt = 1;
+                            let mut m = k + 2;
+                            while cnt < 3 && m < raw.len() && (b'0'..=b'7').contains(&raw[m]) {
+                                val = val * 8 + (raw[m] - b'0') as u32;
+                                cnt += 1;
+                                m += 1;
+                            }
+                            out.push((val & 0xff) as u8);
+                            k = m;
+                            continue;
+                        }
+                        other => out.push(other),
+                    }
+                    k += 2;
+                } else {
+                    out.push(raw[k]);
+                    k += 1;
+                }
+            }
+            Some((pdf_decode_pdfdoc_bytes(&out), j))
+        }
+        b'<' => {
+            let end = dict[start..].find('>')?;
+            let hex = &dict[start + 1..start + end];
+            let clean: Vec<u8> = hex.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+            let mut out: Vec<u8> = Vec::new();
+            let mut i = 0usize;
+            while i < clean.len() {
+                let hi = (clean[i] as char).to_digit(16).unwrap_or(0) as u8;
+                let lo = if i + 1 < clean.len() {
+                    (clean[i + 1] as char).to_digit(16).unwrap_or(0) as u8
+                } else {
+                    0
+                };
+                out.push((hi << 4) | lo);
+                i += 2;
+            }
+            Some((pdf_decode_pdfdoc_bytes(&out), start + end + 1))
+        }
+        _ => None,
+    }
+}
+
+fn pdf_dict_string(dict: &str, key: &str) -> Option<String> {
+    let pat = format!("/{key}");
+    let rel = dict.find(&pat)?;
+    let after = &dict[rel + pat.len()..];
+    let skipped = after.len() - after.trim_start().len();
+    pdf_parse_string_at(after, skipped).map(|(s, _)| s)
+}
+
+#[derive(Clone)]
+struct PdfPageInfo {
+    num: u32,
+    gen: u32,
+    media_box: Option<[f64; 4]>,
+    crop_box: Option<[f64; 4]>,
+    rotate: i64,
+    contents: Vec<(u32, u32)>,
+    width: f64,
+    height: f64,
+    crop_x: f64,
+    crop_y: f64,
+}
+
+#[derive(Clone)]
+struct PdfDocParsed {
+    objs: Vec<PdfObj>,
+    pages: Vec<PdfPageInfo>,
+    info_ref: Option<(u32, u32)>,
+    pages_root: (u32, u32),
+    catalog_ref: Option<(u32, u32)>,
+    signed: bool,
+    encrypted: bool,
+}
+
+fn pdf_obj_index<'a>(objs: &'a [PdfObj], num: u32, gen: u32) -> Option<&'a PdfObj> {
+    objs.iter().find(|o| o.num == num && o.gen == gen)
+        .or_else(|| objs.iter().find(|o| o.num == num))
+}
+
+fn pdf_walk_pages(
+    objs: &[PdfObj],
+    node_ref: (u32, u32),
+    inherited: &Option<[f64; 4]>,
+    inherited_crop: &Option<[f64; 4]>,
+    inherited_rotate: i64,
+    out: &mut Vec<PdfPageInfo>,
+    depth: usize,
+) {
+    if depth > 32 {
+        return;
+    }
+    let Some(obj) = pdf_obj_index(objs, node_ref.0, node_ref.1) else {
+        return;
+    };
+    let dict = pdf_dict_text(&obj.body);
+    let media_box = pdf_parse_number_array(&dict, "MediaBox").or(*inherited);
+    let crop_box = pdf_parse_number_array(&dict, "CropBox").or(*inherited_crop);
+    let rotate = pdf_dict_int(&dict, "Rotate").unwrap_or(inherited_rotate);
+    let kids = pdf_parse_array_refs(&dict, "Kids");
+    let typ = pdf_dict_string(&dict, "Type").unwrap_or_default();
+    let is_page = typ == "Page" || (!kids.is_empty() && typ != "Pages" && typ.is_empty() && depth > 0 && pdf_parse_ref_after(&dict, "Parent").is_some());
+    if typ == "Page" || (kids.is_empty() && depth > 0 && dict.contains("/Contents")) {
+        let mut contents: Vec<(u32, u32)> = Vec::new();
+        if let Some(r) = pdf_parse_ref_after(&dict, "Contents") {
+            contents.push(r);
+        } else {
+            contents = pdf_parse_array_refs(&dict, "Contents");
+        }
+        let (cx, cy, cw, ch) = match crop_box.or(media_box) {
+            Some(b) => (b[0], b[1], (b[2] - b[0]).abs(), (b[3] - b[1]).abs()),
+            None => (0.0, 0.0, 612.0, 792.0),
+        };
+        out.push(PdfPageInfo {
+            num: obj.num,
+            gen: obj.gen,
+            media_box,
+            crop_box,
+            rotate,
+            contents,
+            width: cw,
+            height: ch,
+            crop_x: cx,
+            crop_y: cy,
+        });
+        return;
+    }
+    let _ = is_page;
+    for kid in kids {
+        pdf_walk_pages(objs, kid, &media_box, &crop_box, rotate, out, depth + 1);
+    }
+}
+
+fn pdf_trailer_refs(data: &[u8]) -> (Option<(u32, u32)>, Option<(u32, u32)>, bool) {
+    let text = String::from_utf8_lossy(data).into_owned();
+    let mut root_ref: Option<(u32, u32)> = None;
+    let mut info_ref: Option<(u32, u32)> = None;
+    let mut encrypted = false;
+    if let Some(rel) = text.rfind("trailer") {
+        let dict = &text[rel..];
+        root_ref = pdf_parse_ref_after(dict, "Root");
+        info_ref = pdf_parse_ref_after(dict, "Info");
+        encrypted = dict.contains("/Encrypt");
+    }
+    (root_ref, info_ref, encrypted)
+}
+
+fn pdf_parse_doc(bytes: &[u8]) -> PdfResult<PdfDocParsed> {
+    let objs = pdf_parse_objects(bytes);
+    let (trailer_root, trailer_info, encrypted) = pdf_trailer_refs(bytes);
+    if encrypted {
+        return Err(pdf_fail(
+            "password_required",
+            "Could not open PDF: PDF is encrypted (password required).".to_string(),
+        ));
+    }
+    // Find catalog.
+    let catalog_ref: Option<(u32, u32)> = trailer_root.or_else(|| {
+        objs.iter()
+            .find(|o| {
+                let d = pdf_dict_text(&o.body);
+                d.contains("/Catalog")
+            })
+            .map(|o| (o.num, o.gen))
+    });
+    let Some(cat_ref) = catalog_ref else {
+        return Err(pdf_fail(
+            "invalid_pdf",
+            "Could not open PDF: no catalog found.".to_string(),
+        ));
+    };
+    let Some(cat_obj) = pdf_obj_index(&objs, cat_ref.0, cat_ref.1) else {
+        return Err(pdf_fail(
+            "invalid_pdf",
+            "Could not open PDF: catalog object missing.".to_string(),
+        ));
+    };
+    let cat_dict = pdf_dict_text(&cat_obj.body);
+    let Some(pages_root) = pdf_parse_ref_after(&cat_dict, "Pages") else {
+        return Err(pdf_fail(
+            "invalid_pdf",
+            "Could not open PDF: no Pages tree found.".to_string(),
+        ));
+    };
+    let mut pages: Vec<PdfPageInfo> = Vec::new();
+    pdf_walk_pages(&objs, pages_root, &None, &None, 0, &mut pages, 0);
+    if pages.len() > 500 {
+        return Err(pdf_fail(
+            "page_limit",
+            "PDF exceeds 500 pages.".to_string(),
+        ));
+    }
+    Ok(PdfDocParsed {
+        signed: pdf_is_signed(bytes),
+        objs,
+        pages,
+        info_ref: trailer_info,
+        pages_root,
+        catalog_ref: Some(cat_ref),
+        encrypted,
+    })
+}
+
+fn pdf_doc_load(bytes: &[u8]) -> PdfResult<PdfDocParsed> {
+    pdf_parse_doc(bytes)
+}
+
+fn pdf_info_dict(doc: &PdfDocParsed) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    let Some((num, gen)) = doc.info_ref else {
+        return (None, None, None, None);
+    };
+    let Some(obj) = pdf_obj_index(&doc.objs, num, gen) else {
+        return (None, None, None, None);
+    };
+    let dict = pdf_dict_text(&obj.body);
+    (
+        pdf_dict_string(&dict, "Title"),
+        pdf_dict_string(&dict, "Author"),
+        pdf_dict_string(&dict, "Subject"),
+        pdf_dict_string(&dict, "Keywords"),
+    )
+}
+
+fn pdf_form_fields(doc: &PdfDocParsed) -> Vec<Value> {
+    let Some(cat_ref) = doc.catalog_ref else {
+        return Vec::new();
+    };
+    let Some(cat) = pdf_obj_index(&doc.objs, cat_ref.0, cat_ref.1) else {
+        return Vec::new();
+    };
+    let cat_dict = pdf_dict_text(&cat.body);
+    let Some(acro_ref) = pdf_parse_ref_after(&cat_dict, "AcroForm") else {
+        return Vec::new();
+    };
+    let Some(acro) = pdf_obj_index(&doc.objs, acro_ref.0, acro_ref.1) else {
+        return Vec::new();
+    };
+    let acro_dict = pdf_dict_text(&acro.body);
+    if acro_dict.contains("/XFA") {
+        // XFA fields still listed by pdf-lib in some cases; slice lists
+        // plain fields only (documented approximation).
+    }
+    let mut out: Vec<Value> = Vec::new();
+    let roots = pdf_parse_array_refs(&acro_dict, "Fields");
+    let mut stack: Vec<((u32, u32), String)> =
+        roots.into_iter().map(|r| (r, String::new())).collect();
+    let mut guard = 0usize;
+    while let Some(((num, gen), prefix)) = stack.pop() {
+        guard += 1;
+        if guard > 2000 {
+            break;
+        }
+        let Some(obj) = pdf_obj_index(&doc.objs, num, gen) else {
+            continue;
+        };
+        let dict = pdf_dict_text(&obj.body);
+        let own_name = pdf_dict_string(&dict, "T").unwrap_or_default();
+        let qualified = if own_name.is_empty() {
+            prefix.clone()
+        } else if prefix.is_empty() {
+            own_name.clone()
+        } else {
+            format!("{prefix}.{own_name}")
+        };
+        let kids = pdf_parse_array_refs(&dict, "Kids");
+        for kid in kids.iter().rev() {
+            stack.push((*kid, qualified.clone()));
+        }
+        let ft = pdf_dict_string(&dict, "FT").unwrap_or_default();
+        if ft.is_empty() || qualified.is_empty() {
+            continue;
+        }
+        let flags = pdf_dict_int(&dict, "Ff").unwrap_or(0);
+        let mut entry = serde_json::Map::new();
+        entry.insert("name".to_string(), Value::String(qualified));
+        let class_name = match ft.as_str() {
+            "Tx" => "PDFTextField",
+            "Btn" => "PDFCheckBox",
+            "Sig" => "PDFSignature",
+            "Ch" => {
+                if flags & (1 << 15) != 0 {
+                    "PDFRadioGroup"
+                } else if flags & (1 << 21) != 0 {
+                    "PDFOptionList"
+                } else {
+                    "PDFDropdown"
+                }
+            }
+            _ => continue,
+        };
+        entry.insert("type".to_string(), Value::String(class_name.to_string()));
+        entry.insert(
+            "readOnly".to_string(),
+            Value::Bool(flags & 1 != 0),
+        );
+        entry.insert(
+            "required".to_string(),
+            Value::Bool(flags & 2 != 0),
+        );
+        if ft == "Ch" {
+            let opts = pdf_parse_string_array(&dict, "Opt");
+            let total_opts = opts.len();
+            let shown: Vec<Value> = opts
+                .into_iter()
+                .take(100)
+                .map(Value::String)
+                .collect();
+            entry.insert("options".to_string(), Value::Array(shown));
+            entry.insert(
+                "optionsTruncated".to_string(),
+                Value::Bool(total_opts > 100),
+            );
+        }
+        if ft == "Tx" {
+            let max_len = pdf_dict_int(&dict, "MaxLen");
+            entry.insert(
+                "maxLength".to_string(),
+                max_len.map(Value::from).unwrap_or(Value::Null),
+            );
+        }
+        out.push(Value::Object(entry));
+    }
+    out
+}
+
+fn pdf_parse_string_array(dict: &str, key: &str) -> Vec<String> {
+    let pat = format!("/{key}");
+    let Some(rel) = dict.find(&pat) else {
+        return Vec::new();
+    };
+    let after = &dict[rel + pat.len()..];
+    let Some(lb_rel) = after.find('[') else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut idx = lb_rel + 1;
+    let bytes = after.as_bytes();
+    while idx < bytes.len() && bytes[idx] != b']' {
+        while idx < bytes.len() && (bytes[idx] as char).is_whitespace() {
+            idx += 1;
+        }
+        if idx >= bytes.len() || bytes[idx] == b']' {
+            break;
+        }
+        match pdf_parse_string_at(after, idx) {
+            Some((s, next)) => {
+                out.push(s);
+                idx = next;
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+fn pdf_inspect_value(doc: &PdfDocParsed, sha: &str, file: &str) -> Value {
+    let (title, author, subject, keywords) = pdf_info_dict(doc);
+    let pages: Vec<Value> = doc
+        .pages
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            serde_json::json!({
+                "page": i + 1,
+                "width": p.width,
+                "height": p.height,
+                "rotation": p.rotate,
+                "cropBox": {"x": p.crop_x, "y": p.crop_y, "width": p.width, "height": p.height},
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "status": "verified",
+        "sha256": sha,
+        "pageCount": doc.pages.len(),
+        "pages": pages,
+        "title": title,
+        "author": author,
+        "subject": subject,
+        "keywords": keywords,
+        "forms": pdf_form_fields(doc),
+        "signed": doc.signed,
+        "editable": !doc.signed,
+        "coordinateSystem": "PDF points, origin bottom-left; page numbers 1-based",
+        "verificationScopes": {
+            "pageStructure": "verified",
+            "textLayout": "not_read",
+            "signatures": "heuristic",
+        },
+        "inputPath": file,
+    })
+}
+
+fn pdf_load_for_tool(args: &Value, req: &TurnRequest) -> PdfResult<(String, Vec<u8>, String, PdfDocParsed)> {
+    let root = pdf_root_dir(&req.workspace)?;
+    let name = pdf_nonempty(args, "inputPath")?;
+    let (file, bytes, sha) = pdf_read_input(&name, &root)?;
+    if bytes.len() > 100 * 1024 * 1024 {
+        return Err(pdf_fail("size_limit", "PDF exceeds 100 MiB.".to_string()));
+    }
+    let doc = pdf_doc_load(&bytes)?;
+    Ok((file, bytes, sha, doc))
+}
+
+fn execute_pdf_inspect(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let result = (|| -> PdfResult<Value> {
+        let (file, _bytes, sha, doc) = pdf_load_for_tool(args, req)?;
+        Ok(pdf_inspect_value(&doc, &sha, &file))
+    })();
+    pdf_wrap_result(result)
+}
+
+fn pdf_content_stream_text(content: &str) -> String {
+    fn decode_literal(s: &str) -> String {
+        let bytes = s.as_bytes();
+        let mut out: Vec<u8> = Vec::new();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' if i + 1 < bytes.len() => {
+                    match bytes[i + 1] {
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'b' => out.push(8),
+                        b'f' => out.push(12),
+                        b'(' | b')' | b'\\' => out.push(bytes[i + 1]),
+                        d @ b'0'..=b'7' => {
+                            let mut val: u32 = (d - b'0') as u32;
+                            let mut cnt = 1;
+                            let mut j = i + 2;
+                            while cnt < 3 && j < bytes.len() && (b'0'..=b'7').contains(&bytes[j]) {
+                                val = val * 8 + (bytes[j] - b'0') as u32;
+                                cnt += 1;
+                                j += 1;
+                            }
+                            out.push((val & 0xff) as u8);
+                            i = j;
+                            continue;
+                        }
+                        other => out.push(other),
+                    }
+                    i += 2;
+                }
+                b => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        pdf_decode_pdfdoc_bytes(&out)
+    }
+    fn decode_hex(s: &str) -> String {
+        let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+        let mut out: Vec<u8> = Vec::new();
+        let mut i = 0usize;
+        while i < clean.len() {
+            let hi = (clean[i] as char).to_digit(16).unwrap_or(0) as u8;
+            let lo = if i + 1 < clean.len() {
+                (clean[i + 1] as char).to_digit(16).unwrap_or(0) as u8
+            } else {
+                0
+            };
+            out.push((hi << 4) | lo);
+            i += 2;
+        }
+        pdf_decode_pdfdoc_bytes(&out)
+    }
+    let bytes = content.as_bytes();
+    let mut out = String::new();
+    let mut i = 0usize;
+    let mut last_was_string = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => {
+                let mut depth = 1i32;
+                let mut j = i + 1;
+                let mut raw: Vec<u8> = Vec::new();
+                while j < bytes.len() && depth > 0 {
+                    match bytes[j] {
+                        b'\\' => {
+                            raw.push(b'\\');
+                            if j + 1 < bytes.len() {
+                                raw.push(bytes[j + 1]);
+                                j += 2;
+                                continue;
+                            }
+                            j += 1;
+                        }
+                        b'(' => {
+                            depth += 1;
+                            raw.push(bytes[j]);
+                            j += 1;
+                        }
+                        b')' => {
+                            depth -= 1;
+                            if depth > 0 {
+                                raw.push(bytes[j]);
+                            }
+                            j += 1;
+                        }
+                        b => {
+                            raw.push(b);
+                            j += 1;
+                        }
+                    }
+                }
+                out.push_str(&decode_literal(&String::from_utf8_lossy(&raw)));
+                last_was_string = true;
+                i = j;
+            }
+            b'<' if i + 1 < bytes.len() && bytes[i + 1] != b'<' => {
+                match content[i + 1..].find('>') {
+                    Some(rel) => {
+                        out.push_str(&decode_hex(&content[i + 1..i + 1 + rel]));
+                        last_was_string = true;
+                        i = i + 1 + rel + 1;
+                    }
+                    None => break,
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                if bytes[i] == b'-' {
+                    i += 1;
+                }
+                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                    i += 1;
+                }
+                if last_was_string {
+                    if let Ok(v) = content[start..i].parse::<f64>() {
+                        if v <= -250.0 {
+                            out.push(' ');
+                        }
+                    }
+                }
+            }
+            b'\'' | b'"' => {
+                out.push('\n');
+                last_was_string = false;
+                i += 1;
+            }
+            _ => {
+                if !(bytes[i] as char).is_whitespace() {
+                    last_was_string = false;
+                }
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn pdf_page_text(doc: &PdfDocParsed, page: &PdfPageInfo) -> String {
+    let mut texts: Vec<String> = Vec::new();
+    for (num, gen) in &page.contents {
+        if let Some(obj) = pdf_obj_index(&doc.objs, *num, *gen) {
+            if let Some(stream) = pdf_obj_stream(&obj.body) {
+                let decoded = pdf_inflate_or_raw(stream);
+                let text = pdf_content_stream_text(&String::from_utf8_lossy(&decoded));
+                if !text.is_empty() {
+                    texts.push(text);
+                }
+            }
+        }
+    }
+    texts.join("\n")
+}
+
+fn execute_pdf_extract(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let result = (|| -> PdfResult<Value> {
+        let (_file, _bytes, sha, doc) = pdf_load_for_tool(args, req)?;
+        let count = doc.pages.len() as i64;
+        let pages = pdf_optional_pages(args.get("pages"), count)?;
+        let max_chars_v = match args.get("maxChars") {
+            None => 30_000f64,
+            Some(v) => v.as_f64().ok_or_else(|| {
+                pdf_fail(
+                    "invalid_input",
+                    "maxChars must be a finite number in range 1 .. 200000".to_string(),
+                )
+            })?,
+        };
+        let max_chars = pdf_integer(max_chars_v, "maxChars", 1, 200_000)? as usize;
+        let mut page_texts: Vec<(i64, String)> = Vec::new();
+        for pnum in &pages {
+            let page = &doc.pages[(*pnum - 1) as usize];
+            page_texts.push((*pnum, pdf_page_text(&doc, page)));
+        }
+        let full = page_texts
+            .iter()
+            .map(|(_, t)| t.clone())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let has_selectable = page_texts.iter().any(|(_, t)| !t.trim().is_empty());
+        let mut remaining = max_chars as i64;
+        let mut limited_pages: Vec<Value> = Vec::new();
+        let mut any_truncated = false;
+        for (pnum, text) in &page_texts {
+            let take = remaining.max(0) as usize;
+            let sliced: String = text.chars().take(take).collect();
+            let is_trunc = sliced.chars().count() != text.chars().count();
+            if is_trunc {
+                any_truncated = true;
+            }
+            remaining -= text.chars().take(take).count() as i64;
+            limited_pages.push(serde_json::json!({
+                "page": pnum,
+                "text": sliced,
+                "truncated": is_trunc,
+            }));
+        }
+        let total_chars = full.chars().count();
+        let truncated = total_chars > max_chars || any_truncated;
+        let text_out: String = full.chars().take(max_chars).collect();
+        Ok(serde_json::json!({
+            "status": if has_selectable && !truncated { "verified" } else { "partial" },
+            "text": text_out,
+            "totalChars": total_chars,
+            "truncated": truncated,
+            "pages": limited_pages,
+            "inputSha256": sha,
+            "verificationScopes": {
+                "extractedText": if has_selectable { "verified" } else { "empty" },
+                "scannedTextOcr": "not_attempted",
+            },
+        }))
+    })();
+    pdf_wrap_result(result)
+}
+
+fn execute_pdf_verify(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let result = (|| -> PdfResult<Value> {
+        let (file, _bytes, sha, doc) = pdf_load_for_tool(args, req)?;
+        let mut value = pdf_inspect_value(&doc, &sha, &file);
+        if let Some(expected) = args.get("expectedSha256").and_then(|v| v.as_str()) {
+            if expected != sha {
+                return Err(pdf_fail(
+                    "hash_mismatch",
+                    "Output SHA-256 does not match expectedSha256.".to_string(),
+                ));
+            }
+        }
+        if let Some(expected_count) = args.get("expectedPageCount") {
+            let n = expected_count
+                .as_f64()
+                .ok_or_else(|| {
+                    pdf_fail(
+                        "invalid_input",
+                        "expectedPageCount must be a finite number in range 1 .. 500".to_string(),
+                    )
+                })?;
+            let n = pdf_integer(n, "expectedPageCount", 1, 500)?;
+            if doc.pages.len() as i64 != n {
+                return Err(pdf_fail(
+                    "page_mismatch",
+                    "Output page count differs from expectedPageCount.".to_string(),
+                ));
+            }
+        }
+        if let Value::Object(map) = &mut value {
+            map.insert(
+                "hashMatches".to_string(),
+                if args.get("expectedSha256").is_some() {
+                    Value::Bool(true)
+                } else {
+                    Value::Null
+                },
+            );
+        }
+        Ok(value)
+    })();
+    pdf_wrap_result(result)
+}
+
+fn pdf_sha_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn pdf_publish(output: &str, content: &[u8]) -> PdfResult<String> {
+    let dir = Path::new(output)
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| "/".to_string());
+    let base = path_last_segment(output);
+    let temp = format!("{}/.{}.{}.tmp", dir.trim_end_matches('/'), base, rand_hex(16));
+    let write_result = (|| -> Result<(), String> {
+        std::fs::write(&temp, content).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::hard_link(&temp, output).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&temp);
+    match write_result {
+        Ok(()) => Ok(pdf_sha_bytes(content)),
+        Err(e) => {
+            if Path::new(output).exists() {
+                Err(pdf_fail(
+                    "already_exists",
+                    "Output already exists; choose a new outputPath. In-place edits are unsupported."
+                        .to_string(),
+                ))
+            } else {
+                Err(pdf_fail("pdf_operation_failed", e))
+            }
+        }
+    }
+}
+
+fn pdf_fmt_num(v: f64) -> String {
+    if v == v.trunc() && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        let s = format!("{:.4}", v);
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        trimmed.to_string()
+    }
+}
+
+fn pdf_encode_string(s: &str) -> String {
+    if s.chars().all(|c| (' '..='~').contains(&c)) {
+        let mut out = String::from("(");
+        for c in s.chars() {
+            if matches!(c, '(' | ')' | '\\') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out.push(')');
+        out
+    } else {
+        let mut hex = String::from("<FEFF");
+        for unit in s.encode_utf16() {
+            hex.push_str(&format!("{unit:04X}"));
+        }
+        hex.push('>');
+        hex
+    }
+}
+
+fn pdf_dict_set_value(dict: &[u8], key: &str, new_value: &str) -> Vec<u8> {
+    let text = String::from_utf8_lossy(dict).into_owned();
+    let pat = format!("/{key}");
+    if let Some(rel) = find_subsequence(text.as_bytes(), pat.as_bytes()) {
+        let after_key = rel + pat.len();
+        let mut vstart = after_key;
+        while vstart < text.len() && (text.as_bytes()[vstart] as char).is_whitespace() {
+            vstart += 1;
+        }
+        let vend = if text[vstart..].starts_with('[') {
+            match text[vstart..].find(']') {
+                Some(r) => vstart + r + 1,
+                None => text.len(),
+            }
+        } else {
+            let mut e = vstart;
+            while e < text.len() {
+                let c = text.as_bytes()[e] as char;
+                if c == '/' || c == '>' {
+                    break;
+                }
+                e += 1;
+            }
+            while e > vstart && (text.as_bytes()[e - 1] as char).is_whitespace() {
+                e -= 1;
+            }
+            e
+        };
+        let mut out: Vec<u8> = Vec::with_capacity(text.len() + new_value.len());
+        out.extend_from_slice(&text.as_bytes()[..vstart]);
+        out.extend_from_slice(new_value.as_bytes());
+        out.extend_from_slice(&text.as_bytes()[vend..]);
+        return out;
+    }
+    match text.rfind(">>") {
+        Some(pos) => {
+            let mut out: Vec<u8> = Vec::with_capacity(text.len() + new_value.len() + key.len() + 4);
+            out.extend_from_slice(&text.as_bytes()[..pos]);
+            out.extend_from_slice(format!(" /{} {} ", key, new_value).as_bytes());
+            out.extend_from_slice(&text.as_bytes()[pos..]);
+            out
+        }
+        None => dict.to_vec(),
+    }
+}
+
+fn pdf_rewrite_refs(
+    dict: &[u8],
+    map: &std::collections::HashMap<(u32, u32), (u32, u32)>,
+) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(dict.len());
+    let mut i = 0usize;
+    while i < dict.len() {
+        if dict[i].is_ascii_digit() && (i == 0 || !dict[i - 1].is_ascii_digit()) {
+            let mut j = i;
+            while j < dict.len() && dict[j].is_ascii_digit() {
+                j += 1;
+            }
+            let num_str = String::from_utf8_lossy(&dict[i..j]).into_owned();
+            let mut k = j;
+            while k < dict.len() && matches!(dict[k], b' ' | b'\t' | b'\n' | b'\r') {
+                k += 1;
+            }
+            let gen_start = k;
+            while k < dict.len() && dict[k].is_ascii_digit() {
+                k += 1;
+            }
+            if k > gen_start && k < dict.len() && dict[k] == b'R' {
+                let after_ok = k + 1 >= dict.len()
+                    || !(dict[k + 1] as char).is_ascii_alphanumeric();
+                if after_ok {
+                    if let (Ok(num), Ok(gen)) = (
+                        num_str.parse::<u32>(),
+                        String::from_utf8_lossy(&dict[gen_start..k]).parse::<u32>(),
+                    ) {
+                        if let Some(&(new_num, new_gen)) = map.get(&(num, gen)) {
+                            out.extend_from_slice(format!("{} {} R", new_num, new_gen).as_bytes());
+                            i = k + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        out.push(dict[i]);
+        i += 1;
+    }
+    out
+}
+
+#[derive(Clone, Default)]
+struct PdfInfoData {
+    title: Option<String>,
+    author: Option<String>,
+    subject: Option<String>,
+    keywords: Option<String>,
+}
+
+fn pdf_info_data(doc: &PdfDocParsed) -> PdfInfoData {
+    let (title, author, subject, keywords) = pdf_info_dict(doc);
+    PdfInfoData {
+        title,
+        author,
+        subject,
+        keywords,
+    }
+}
+
+fn pdf_build_pdf(
+    docs: &[PdfDocParsed],
+    page_sel: &[(usize, u32, u32)],
+    rotations: &std::collections::HashMap<(usize, u32, u32), i64>,
+    crops: &std::collections::HashMap<(usize, u32, u32), [f64; 4]>,
+    info: &PdfInfoData,
+) -> PdfResult<Vec<u8>> {
+    // Assign new object numbers. New Pages root gets 1.
+    let pages_root_new: (u32, u32) = (1, 0);
+    let mut maps: Vec<std::collections::HashMap<(u32, u32), (u32, u32)>> =
+        Vec::with_capacity(docs.len());
+    let mut next_num: u32 = 2;
+    // Info objects of every doc are recreated at the end; collect their refs to skip.
+    let mut info_nums: Vec<(usize, u32, u32)> = Vec::new();
+    for (di, doc) in docs.iter().enumerate() {
+        if let Some((n, g)) = doc.info_ref {
+            info_nums.push((di, n, g));
+        }
+    }
+    for (di, doc) in docs.iter().enumerate() {
+        let mut map: std::collections::HashMap<(u32, u32), (u32, u32)> =
+            std::collections::HashMap::new();
+        map.insert(doc.pages_root, pages_root_new);
+        for obj in &doc.objs {
+            let key = (obj.num, obj.gen);
+            if key == doc.pages_root {
+                continue;
+            }
+            if info_nums.iter().any(|(d, n, g)| *d == di && *n == obj.num && *g == obj.gen) {
+                continue;
+            }
+            if !map.contains_key(&key) {
+                map.insert(key, (next_num, 0));
+                next_num += 1;
+            }
+        }
+        maps.push(map);
+    }
+    let catalog_new: (u32, u32) = {
+        let doc0 = &docs[0];
+        match doc0.catalog_ref {
+            Some(cat) => maps[0]
+                .get(&cat)
+                .cloned()
+                .unwrap_or(pages_root_new),
+            None => {
+                let n = next_num;
+                next_num += 1;
+                (n, 0)
+            }
+        }
+    };
+    let info_new: Option<(u32, u32)> = if info.title.is_some()
+        || info.author.is_some()
+        || info.subject.is_some()
+        || info.keywords.is_some()
+    {
+        let n = next_num;
+        next_num += 1;
+        Some((n, 0))
+    } else {
+        None
+    };
+    let selected_set: std::collections::HashSet<(usize, u32, u32)> =
+        page_sel.iter().cloned().collect();
+    // Build object bodies keyed by new number.
+    let mut bodies: std::collections::BTreeMap<u32, Vec<u8>> =
+        std::collections::BTreeMap::new();
+    for (di, doc) in docs.iter().enumerate() {
+        for obj in &doc.objs {
+            let key = (obj.num, obj.gen);
+            let Some(&(new_num, _)) = maps[di].get(&key) else {
+                continue;
+            };
+            if new_num == pages_root_new.0 {
+                continue;
+            }
+            let dict_len = pdf_obj_dict_part(&obj.body).len();
+            let dict_part = &obj.body[..dict_len];
+            let stream_part = &obj.body[dict_len..];
+            let mut new_dict = pdf_rewrite_refs(dict_part, &maps[di]);
+            let is_selected_page = selected_set.contains(&(di, obj.num, obj.gen));
+            if is_selected_page {
+                if let Some(page_info) = doc.pages.iter().find(|p| p.num == obj.num && p.gen == obj.gen) {
+                    let dict_text_check = String::from_utf8_lossy(&new_dict).into_owned();
+                    new_dict = pdf_dict_set_value(
+                        &new_dict,
+                        "Parent",
+                        &format!("{} {} R", pages_root_new.0, pages_root_new.1),
+                    );
+                    if page_info.media_box.is_some()
+                        && !dict_text_check.contains("/MediaBox")
+                    {
+                        let b = page_info.media_box.unwrap();
+                        let v = format!(
+                            "[{} {} {} {}]",
+                            pdf_fmt_num(b[0]),
+                            pdf_fmt_num(b[1]),
+                            pdf_fmt_num(b[2]),
+                            pdf_fmt_num(b[3])
+                        );
+                        new_dict = pdf_dict_set_value(&new_dict, "MediaBox", &v);
+                    }
+                    if page_info.crop_box.is_some()
+                        && !dict_text_check.contains("/CropBox")
+                    {
+                        let b = page_info.crop_box.unwrap();
+                        let v = format!(
+                            "[{} {} {} {}]",
+                            pdf_fmt_num(b[0]),
+                            pdf_fmt_num(b[1]),
+                            pdf_fmt_num(b[2]),
+                            pdf_fmt_num(b[3])
+                        );
+                        new_dict = pdf_dict_set_value(&new_dict, "CropBox", &v);
+                    }
+                    if let Some(rot) = rotations.get(&(di, obj.num, obj.gen)) {
+                        new_dict = pdf_dict_set_value(
+                            &new_dict,
+                            "Rotate",
+                            &rot.to_string(),
+                        );
+                    } else if page_info.rotate != 0
+                        && !dict_text_check.contains("/Rotate")
+                    {
+                        new_dict = pdf_dict_set_value(
+                            &new_dict,
+                            "Rotate",
+                            &page_info.rotate.to_string(),
+                        );
+                    }
+                    if let Some(crop) = crops.get(&(di, obj.num, obj.gen)) {
+                        let v = format!(
+                            "[{} {} {} {}]",
+                            pdf_fmt_num(crop[0]),
+                            pdf_fmt_num(crop[1]),
+                            pdf_fmt_num(crop[0] + crop[2]),
+                            pdf_fmt_num(crop[1] + crop[3])
+                        );
+                        new_dict = pdf_dict_set_value(&new_dict, "CropBox", &v);
+                    }
+                }
+            }
+            let mut full: Vec<u8> = Vec::with_capacity(new_dict.len() + stream_part.len());
+            full.extend_from_slice(&new_dict);
+            full.extend_from_slice(stream_part);
+            bodies.insert(new_num, full);
+        }
+    }
+    // Pages root.
+    let kids: Vec<String> = page_sel
+        .iter()
+        .map(|(di, num, gen)| {
+            let mapped = maps[*di]
+                .get(&(*num, *gen))
+                .cloned()
+                .unwrap_or((0, 0));
+            format!("{} {} R", mapped.0, mapped.1)
+        })
+        .collect();
+    bodies.insert(
+        pages_root_new.0,
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            page_sel.len()
+        )
+        .into_bytes(),
+    );
+    // Catalog fallback.
+    if docs[0].catalog_ref.is_none() {
+        bodies.insert(
+            catalog_new.0,
+            format!(
+                "<< /Type /Catalog /Pages {} {} R >>",
+                pages_root_new.0, pages_root_new.1
+            )
+            .into_bytes(),
+        );
+    }
+    // Info object.
+    if let Some((info_num, _)) = info_new {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(t) = &info.title {
+            parts.push(format!("/Title {}", pdf_encode_string(t)));
+        }
+        if let Some(a) = &info.author {
+            parts.push(format!("/Author {}", pdf_encode_string(a)));
+        }
+        if let Some(s) = &info.subject {
+            parts.push(format!("/Subject {}", pdf_encode_string(s)));
+        }
+        if let Some(k) = &info.keywords {
+            parts.push(format!("/Keywords {}", pdf_encode_string(k)));
+        }
+        bodies.insert(
+            info_num,
+            format!("<< {} >>", parts.join(" ")).into_bytes(),
+        );
+    }
+    // Serialize with xref table.
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(b"%PDF-1.4\n");
+    let max_num = bodies.keys().max().cloned().unwrap_or(0);
+    let mut offsets: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+    for (num, body) in &bodies {
+        offsets.insert(*num, out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", num).as_bytes());
+        out.extend_from_slice(body);
+        if !body.ends_with(b"\n") {
+            out.push(b'\n');
+        }
+        out.extend_from_slice(b"endobj\n");
+    }
+    let xref_start = out.len();
+    let mut xref = String::new();
+    xref.push_str(&format!("xref\n0 {}\n", max_num + 1));
+    xref.push_str("0000000000 65535 f \n");
+    for n in 1..=max_num {
+        match offsets.get(&n) {
+            Some(off) => xref.push_str(&format!("{:010} 00000 n \n", off)),
+            None => xref.push_str("0000000000 65535 f \n"),
+        }
+    }
+    out.extend_from_slice(xref.as_bytes());
+    let mut trailer = format!(
+        "trailer\n<< /Size {} /Root {} {} R",
+        max_num + 1,
+        catalog_new.0,
+        catalog_new.1
+    );
+    if let Some((info_num, info_gen)) = info_new {
+        trailer.push_str(&format!(" /Info {} {} R", info_num, info_gen));
+    }
+    trailer.push_str(&format!(" >>\nstartxref\n{}\n%%EOF\n", xref_start));
+    out.extend_from_slice(trailer.as_bytes());
+    Ok(out)
+}
+
+fn pdf_op_record(raw: &Value) -> PdfResult<Value> {
+    if raw.is_object() {
+        Ok(raw.clone())
+    } else {
+        Err(pdf_fail(
+            "invalid_input",
+            "An object is required.".to_string(),
+        ))
+    }
+}
+
+fn pdf_op_finite(op: &Value, key: &str, min: f64, max: f64) -> PdfResult<f64> {
+    match op.get(key).and_then(|v| v.as_f64()) {
+        Some(v) if v.is_finite() && v >= min && v <= max => Ok(v),
+        _ => Err(pdf_fail(
+            "invalid_input",
+            format!("{} must be a finite number in range {} .. {}", key, min, max),
+        )),
+    }
+}
+
+fn execute_pdf_edit(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    // Permission gate on the resolved output path (write-class tool).
+    let output_name = team_arg_string(args, "outputPath");
+    if !output_name.trim().is_empty() {
+        let resolved_out = resolve_against_workspace(&req.workspace, &output_name);
+        if file_policy(req, std::slice::from_ref(&resolved_out), true) == Policy::Prompt
+            && !ask_permission(req, tc, args, description, false)
+        {
+            return ("Permission denied by user".to_string(), true);
+        }
+    }
+    let result = (|| -> PdfResult<Value> {
+        let root = pdf_root_dir(&req.workspace)?;
+        let name = pdf_nonempty(args, "inputPath")?;
+        let (file, bytes, sha) = pdf_read_input(&name, &root)?;
+        if pdf_is_signed(&bytes) {
+            return Err(pdf_fail(
+                "signed_document",
+                "Signed PDFs cannot be edited; edits would invalidate signatures.".to_string(),
+            ));
+        }
+        if let Some(expected) = args.get("expectedInputSha256") {
+            let expected_str = match expected {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            if expected_str.to_lowercase() != sha {
+                return Err(pdf_fail(
+                    "hash_mismatch",
+                    "Source SHA-256 does not match expectedInputSha256.".to_string(),
+                ));
+            }
+        }
+        let output = pdf_output_path(&pdf_nonempty(args, "outputPath")?, &root)?;
+        if file == output {
+            return Err(pdf_fail(
+                "path_denied",
+                "In-place edits are not allowed.".to_string(),
+            ));
+        }
+        let operations = match args.get("operations") {
+            Some(Value::Array(items)) if !items.is_empty() && items.len() <= 100 => {
+                items.clone()
+            }
+            _ => {
+                return Err(pdf_fail(
+                    "invalid_input",
+                    "operations must contain 1..100 typed PDF operations.".to_string(),
+                ))
+            }
+        };
+        let doc0 = pdf_doc_load(&bytes)?;
+        let before_pages = doc0.pages.len() as i64;
+        let mut docs: Vec<PdfDocParsed> = vec![doc0];
+        let mut pages: Vec<(usize, u32, u32)> = docs[0]
+            .pages
+            .iter()
+            .map(|p| (0usize, p.num, p.gen))
+            .collect();
+        let mut rotations: std::collections::HashMap<(usize, u32, u32), i64> =
+            std::collections::HashMap::new();
+        let mut crops: std::collections::HashMap<(usize, u32, u32), [f64; 4]> =
+            std::collections::HashMap::new();
+        let mut info = pdf_info_data(&docs[0]);
+        let mut ops_names: Vec<String> = Vec::new();
+        let current_page_info = |docs: &[PdfDocParsed],
+                                 pages: &[(usize, u32, u32)],
+                                 pos: usize|
+         -> PdfResult<(f64, f64)> {
+            let (di, num, gen) = pages[pos];
+            match docs[di].pages.iter().find(|p| p.num == num && p.gen == gen) {
+                Some(p) => Ok((p.width, p.height)),
+                None => Err(pdf_fail(
+                    "invalid_pdf",
+                    "Could not open PDF: page missing.".to_string(),
+                )),
+            }
+        };
+        for raw_op in &operations {
+            let op = pdf_op_record(raw_op)?;
+            let kind = match op.get("op") {
+                Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+                _ => {
+                    return Err(pdf_fail(
+                        "invalid_input",
+                        "op must be a nonempty string.".to_string(),
+                    ))
+                }
+            };
+            let count_now = pages.len() as i64;
+            match kind.as_str() {
+                "replace_text" | "redact" => {
+                    return Err(pdf_fail(
+                        "unsupported_exact_edit",
+                        "Covering text does not delete it. Arbitrary text replacement and secure redaction need a validated content-removal engine."
+                            .to_string(),
+                    ));
+                }
+                "rotate_pages" => {
+                    let degrees_v = op
+                        .get("degrees")
+                        .and_then(|v| v.as_f64())
+                        .ok_or_else(|| {
+                            pdf_fail(
+                                "invalid_input",
+                                "degrees must be a finite number in range 0 .. 359".to_string(),
+                            )
+                        })?;
+                    let angle = pdf_integer(degrees_v, "degrees", 0, 359)?;
+                    if !matches!(angle, 0 | 90 | 180 | 270) {
+                        return Err(pdf_fail(
+                            "invalid_rotation",
+                            "Rotation must be 0, 90, 180, or 270 degrees.".to_string(),
+                        ));
+                    }
+                    let sel = pdf_optional_pages(op.get("pages"), count_now)?;
+                    for pnum in sel {
+                        let key = pages[(pnum - 1) as usize];
+                        rotations.insert(key, angle);
+                    }
+                }
+                "delete_pages" => {
+                    let mut sel = pdf_page_numbers(op.get("pages"), count_now, "pages")?;
+                    sel.sort_by(|a, b| b.cmp(a));
+                    sel.dedup();
+                    if sel.len() as i64 >= count_now {
+                        return Err(pdf_fail(
+                            "invalid_input",
+                            "Cannot delete every page.".to_string(),
+                        ));
+                    }
+                    for pnum in &sel {
+                        pages.remove((*pnum - 1) as usize);
+                    }
+                }
+                "extract_pages" | "reorder_pages" => {
+                    let sel = pdf_page_numbers(op.get("pages"), count_now, "pages")?;
+                    if kind == "reorder_pages" {
+                        let mut sorted = sel.clone();
+                        sorted.sort();
+                        let unique: std::collections::HashSet<i64> =
+                            sel.iter().cloned().collect();
+                        if sel.len() as i64 != count_now || unique.len() != sel.len() {
+                            return Err(pdf_fail(
+                                "invalid_input",
+                                "reorder_pages requires every original page exactly once."
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                    if docs.iter().any(|d| !pdf_form_fields(d).is_empty()) {
+                        return Err(pdf_fail(
+                            "unsupported_form_preservation",
+                            "Page copying of PDFs with form fields is blocked to prevent field loss."
+                                .to_string(),
+                        ));
+                    }
+                    pages = sel.iter().map(|p| pages[(*p - 1) as usize]).collect();
+                }
+                "merge_pdf" | "insert_pdf" => {
+                    let source_name = match op.get("sourcePath") {
+                        Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+                        _ => {
+                            return Err(pdf_fail(
+                                "invalid_input",
+                                "sourcePath must be a nonempty string.".to_string(),
+                            ))
+                        }
+                    };
+                    let (_sfile, sbytes, _ssha) = pdf_read_input(&source_name, &root)?;
+                    if pdf_is_signed(&sbytes) {
+                        return Err(pdf_fail(
+                            "signed_document",
+                            "Copying pages from signed PDFs would invalidate the signature."
+                                .to_string(),
+                        ));
+                    }
+                    let other = pdf_doc_load(&sbytes)?;
+                    if !pdf_form_fields(&other).is_empty() {
+                        return Err(pdf_fail(
+                            "unsupported_form_preservation",
+                            "Merging PDFs with forms requires field-renaming support."
+                                .to_string(),
+                        ));
+                    }
+                    if !pdf_form_fields(&docs[0]).is_empty() {
+                        return Err(pdf_fail(
+                            "unsupported_form_preservation",
+                            "Cannot merge into a PDF containing forms with current backend."
+                                .to_string(),
+                        ));
+                    }
+                    let selected = pdf_optional_pages(op.get("pages"), other.pages.len() as i64)?;
+                    if pages.len() as i64 + selected.len() as i64 > 500 {
+                        return Err(pdf_fail(
+                            "page_limit",
+                            "Result exceeds 500 pages.".to_string(),
+                        ));
+                    }
+                    let new_di = docs.len();
+                    let mut new_pages: Vec<(usize, u32, u32)> = selected
+                        .iter()
+                        .map(|p| {
+                            let pg = &other.pages[(*p - 1) as usize];
+                            (new_di, pg.num, pg.gen)
+                        })
+                        .collect();
+                    docs.push(other);
+                    if kind == "merge_pdf" {
+                        pages.extend(new_pages.drain(..));
+                    } else {
+                        let at_v = op.get("atPage").and_then(|v| v.as_f64()).ok_or_else(|| {
+                            pdf_fail(
+                                "invalid_input",
+                                "atPage must be a finite number in range 1 .. 501".to_string(),
+                            )
+                        })?;
+                        let at = pdf_integer(at_v, "atPage", 1, count_now + 1)? as usize;
+                        for (off, entry) in new_pages.into_iter().enumerate() {
+                            pages.insert(at - 1 + off, entry);
+                        }
+                    }
+                }
+                "crop_pages" => {
+                    let x = match op.get("x") {
+                        None | Some(Value::Null) => 0.0,
+                        _ => pdf_op_finite(&op, "x", 0.0, f64::MAX)?,
+                    };
+                    let y = match op.get("y") {
+                        None | Some(Value::Null) => 0.0,
+                        _ => pdf_op_finite(&op, "y", 0.0, f64::MAX)?,
+                    };
+                    let width = pdf_op_finite(&op, "width", 1.0, f64::MAX)?;
+                    let height = pdf_op_finite(&op, "height", 1.0, f64::MAX)?;
+                    let sel = pdf_optional_pages(op.get("pages"), count_now)?;
+                    for pnum in &sel {
+                        let (pw, ph) =
+                            current_page_info(&docs, &pages, (*pnum - 1) as usize)?;
+                        if x + width > pw || y + height > ph {
+                            return Err(pdf_fail(
+                                "invalid_crop",
+                                "Crop box outside page boundary.".to_string(),
+                            ));
+                        }
+                        crops.insert(pages[(*pnum - 1) as usize], [x, y, width, height]);
+                    }
+                }
+                "set_metadata" => {
+                    if let Some(v) = op.get("title") {
+                        info.title = Some(
+                            team_loose_value(v).chars().take(500).collect(),
+                        );
+                    }
+                    if let Some(v) = op.get("author") {
+                        info.author = Some(
+                            team_loose_value(v).chars().take(500).collect(),
+                        );
+                    }
+                    if let Some(v) = op.get("subject") {
+                        info.subject = Some(
+                            team_loose_value(v).chars().take(500).collect(),
+                        );
+                    }
+                    if let Some(v) = op.get("keywords") {
+                        match v {
+                            Value::Array(items)
+                                if items.iter().all(|i| i.is_string()) =>
+                            {
+                                let words: Vec<String> = items
+                                    .iter()
+                                    .take(30)
+                                    .filter_map(|i| i.as_str().map(|s| s.to_string()))
+                                    .collect();
+                                info.keywords = Some(words.join(","));
+                            }
+                            _ => {
+                                return Err(pdf_fail(
+                                    "invalid_input",
+                                    "keywords must be string[].".to_string(),
+                                ))
+                            }
+                        }
+                    }
+                }
+                "add_text" | "watermark" | "page_numbers" | "add_rectangle"
+                | "highlight_overlay" | "add_image" | "fill_form" | "flatten_forms" => {
+                    return Err(pdf_fail(
+                        "unsupported_operation",
+                        format!(
+                            "PDF operation \"{}\" is not supported by the slice engine yet.",
+                            kind
+                        ),
+                    ));
+                }
+                _ => {
+                    return Err(pdf_fail(
+                        "unsupported_operation",
+                        format!("Unknown PDF operation: {}", kind),
+                    ));
+                }
+            }
+            ops_names.push(kind);
+            if pages.len() > 500 {
+                return Err(pdf_fail(
+                    "page_limit",
+                    "Output exceeds 500 pages.".to_string(),
+                ));
+            }
+        }
+        if args.get("dryRun").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Ok(serde_json::json!({
+                "status": "preview",
+                "inputSha256": sha,
+                "inputPageCount": before_pages,
+                "outputPageCount": pages.len(),
+                "operations": ops_names,
+                "outputWritten": false,
+            }));
+        }
+        let fresh = std::fs::read(&file).unwrap_or_default();
+        if pdf_sha_bytes(&fresh) != sha {
+            return Err(pdf_fail(
+                "hash_mismatch",
+                "Source changed during editing; no PDF published.".to_string(),
+            ));
+        }
+        let built = pdf_build_pdf(&docs, &pages, &rotations, &crops, &info)?;
+        let checked = pdf_doc_load(&built)?;
+        let output_sha = pdf_publish(&output, &built)?;
+        let warnings: Vec<Value> = if ops_names
+            .iter()
+            .any(|s| s == "reorder_pages" || s == "extract_pages")
+        {
+            vec![Value::String(
+                "Page copying can omit some interactive PDF structures. Inspect any bookmarks/links manually."
+                    .to_string(),
+            )]
+        } else {
+            Vec::new()
+        };
+        Ok(serde_json::json!({
+            "status": "verified",
+            "inputPath": file,
+            "outputPath": output,
+            "inputSha256": sha,
+            "outputSha256": output_sha,
+            "inputPageCount": before_pages,
+            "outputPageCount": checked.pages.len(),
+            "operations": ops_names,
+            "outputWritten": true,
+            "formVerification": "not_applicable",
+            "warnings": warnings,
+            "verificationScopes": {
+                "pdfParse": "verified",
+                "pageStructure": "verified",
+                "visualLayout": "not_verified",
+                "originalContentStreams": "not_verified",
+            },
+        }))
+    })();
+    pdf_wrap_result(result)
+}
+
+fn execute_pdf_split(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let prefix_arg = team_arg_string(args, "outputPrefix");
+    if !prefix_arg.trim().is_empty() {
+        let resolved_out = resolve_against_workspace(
+            &req.workspace,
+            &format!("{}-part-1.pdf", prefix_arg),
+        );
+        if file_policy(req, std::slice::from_ref(&resolved_out), true) == Policy::Prompt
+            && !ask_permission(req, tc, args, description, false)
+        {
+            return ("Permission denied by user".to_string(), true);
+        }
+    }
+    let result = (|| -> PdfResult<Value> {
+        let root = pdf_root_dir(&req.workspace)?;
+        let name = pdf_nonempty(args, "inputPath")?;
+        let (_file, bytes, sha) = pdf_read_input(&name, &root)?;
+        if pdf_is_signed(&bytes) {
+            return Err(pdf_fail(
+                "signed_document",
+                "Splitting signed PDFs invalidates signatures.".to_string(),
+            ));
+        }
+        let doc = pdf_doc_load(&bytes)?;
+        if !pdf_form_fields(&doc).is_empty() {
+            return Err(pdf_fail(
+                "unsupported_form_preservation",
+                "Splitting PDFs containing forms requires field preservation.".to_string(),
+            ));
+        }
+        let (groups_raw, _is_array) = match args.get("groups") {
+            Some(Value::Array(items)) if !items.is_empty() && items.len() <= 20 => {
+                (items.clone(), true)
+            }
+            _ => {
+                return Err(pdf_fail(
+                    "invalid_input",
+                    "groups must be 1..20 arrays of page numbers.".to_string(),
+                ))
+            }
+        };
+        let prefix = pdf_nonempty(args, "outputPrefix")?;
+        let mut outputs: Vec<String> = Vec::new();
+        for i in 0..groups_raw.len() {
+            outputs.push(pdf_output_path(&format!("{}-part-{}.pdf", prefix, i + 1), &root)?);
+        }
+        let docs = vec![doc.clone()];
+        let mut staged: Vec<Vec<u8>> = Vec::new();
+        let mut counts: Vec<i64> = Vec::new();
+        for group in &groups_raw {
+            let pages_sel = pdf_page_numbers(Some(group), doc.pages.len() as i64, "pages")?;
+            let sel: Vec<(usize, u32, u32)> = pages_sel
+                .iter()
+                .map(|p| {
+                    let pg = &doc.pages[(*p - 1) as usize];
+                    (0usize, pg.num, pg.gen)
+                })
+                .collect();
+            let info = pdf_info_data(&doc);
+            let built = pdf_build_pdf(
+                &docs,
+                &sel,
+                &std::collections::HashMap::new(),
+                &std::collections::HashMap::new(),
+                &info,
+            )?;
+            let _checked = pdf_doc_load(&built)?;
+            counts.push(pages_sel.len() as i64);
+            staged.push(built);
+        }
+        let mut files: Vec<Value> = Vec::new();
+        let mut publish_result: PdfResult<()> = Ok(());
+        for (i, out_path) in outputs.iter().enumerate() {
+            match pdf_publish(out_path, &staged[i]) {
+                Ok(out_sha) => {
+                    files.push(serde_json::json!({
+                        "path": out_path,
+                        "sha256": out_sha,
+                        "pageCount": counts[i],
+                    }));
+                }
+                Err(e) => {
+                    publish_result = Err(e);
+                    break;
+                }
+            }
+        }
+        if let Err(e) = publish_result {
+            for item in &files {
+                if let (Some(p), Some(s)) = (
+                    item.get("path").and_then(|v| v.as_str()),
+                    item.get("sha256").and_then(|v| v.as_str()),
+                ) {
+                    if let Ok(existing) = std::fs::read(p) {
+                        if pdf_sha_bytes(&existing) == s {
+                            let _ = std::fs::remove_file(p);
+                        }
+                    }
+                }
+            }
+            return Err(e);
+        }
+        Ok(serde_json::json!({
+            "status": "verified",
+            "inputSha256": sha,
+            "files": files,
+        }))
+    })();
+    pdf_wrap_result(result)
+}
+
 fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     let get_str = |key: &str| {
         args.get(key)
@@ -16960,6 +19184,11 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "control_chrome_cdp" => execute_control_chrome_cdp(req, tc, args, description),
         "read_document" => execute_read_document(req, tc, args, description),
         "office_cli" => execute_office_cli(req, tc, args, description),
+        "pdf_inspect" => execute_pdf_inspect(req, args),
+        "pdf_extract" => execute_pdf_extract(req, args),
+        "pdf_verify" => execute_pdf_verify(req, args),
+        "pdf_edit" => execute_pdf_edit(req, tc, args, description),
+        "pdf_split" => execute_pdf_split(req, tc, args, description),
         "ask_question" => {
             let question = get_str("question");
             let options: Vec<String> = args
@@ -17528,6 +19757,12 @@ process.stdin.on("data", (chunk) => {
                             sse_text("bg-killed-ok")
                         } else if last_content.contains("MCP-ECHO:") {
                             sse_text("called-ok")
+                        } else if last_content.contains("\"files\"") {
+                            sse_text("pdf-split-ok")
+                        } else if last_content.contains("\"pageCount\":1") {
+                            sse_text("pdf-inspected-ok")
+                        } else if last_content.contains("\"outputWritten\":true") {
+                            sse_text("pdf-edited-ok")
                         } else if last_content.contains("falcon notes content") {
                             sse_text("doc-text-ok")
                         } else if last_content.contains("Quarterly falcon report") {
@@ -18090,6 +20325,30 @@ process.stdin.on("data", (chunk) => {
                             "call_125",
                             "office_cli",
                             &serde_json::json!({"command": "help"}),
+                        )
+                    } else if last_content.contains("inspect the pdf") {
+                        sse_tool(
+                            "call_131",
+                            "pdf_inspect",
+                            &serde_json::json!({"inputPath": "hello.pdf"}),
+                        )
+                    } else if last_content.contains("extract the pdf text") {
+                        sse_tool(
+                            "call_132",
+                            "pdf_extract",
+                            &serde_json::json!({"inputPath": "hello.pdf"}),
+                        )
+                    } else if last_content.contains("rotate the pdf") {
+                        sse_tool(
+                            "call_133",
+                            "pdf_edit",
+                            &serde_json::json!({"inputPath": "hello.pdf", "outputPath": "rotated.pdf", "operations": [{"op": "rotate_pages", "degrees": 90}]}),
+                        )
+                    } else if last_content.contains("split the pdf") {
+                        sse_tool(
+                            "call_134",
+                            "pdf_split",
+                            &serde_json::json!({"inputPath": "hello.pdf", "outputPrefix": "part", "groups": [[1]]}),
                         )
                     } else if last_content.contains("make the dir") {
                         sse_tool(
@@ -21313,6 +23572,117 @@ Bun.serve({
             run_turn(&mut engine, "run officecli help please", "docflow-005", true)
                 .contains("officecli-missing-ok")
         );
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdf_tools_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let pdf_bytes = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length 44 >>\nstream\nBT /F1 24 Tf 100 700 Td (Hello PDF World) Tj ET\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n";
+        std::fs::write(dir.join("hello.pdf"), pdf_bytes).unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str, expect_approve: bool| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            if expect_approve {
+                let until_perm =
+                    collect_events(&rx, 40, |e| event_type(e) == "permission_required");
+                let perm = until_perm
+                    .iter()
+                    .find(|e| event_type(e) == "permission_required")
+                    .expect("pdf write must prompt in off mode")
+                    .clone();
+                let pid = perm["permissionId"].as_str().unwrap().to_string();
+                let approve = dispatch(
+                    engine,
+                    post(
+                        "/api/approve",
+                        serde_json::json!({"permissionId": pid, "approval": true, "sessionId": sid}),
+                    ),
+                );
+                assert_eq!(approve["status"], 200, "approve: {approve}");
+            }
+            let events = collect_events(&rx, 40, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "inspect the pdf please", "pdfflow-001", false)
+                .contains("pdf-inspected-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "extract the pdf text please", "pdfflow-002", false)
+                .contains("doc-pdf-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "rotate the pdf please", "pdfflow-003", true)
+                .contains("pdf-edited-ok")
+        );
+        let rotated = std::fs::read_to_string(dir.join("rotated.pdf"))
+            .expect("rotated.pdf written");
+        assert!(
+            rotated.contains("/Rotate 90"),
+            "rotated output must carry /Rotate 90"
+        );
+        let split_out = run_turn(&mut engine, "split the pdf please", "pdfflow-004", true);
+        assert!(
+            split_out.contains("pdf-split-ok"),
+            "split turn output: {split_out}"
+        );
+        let part_meta =
+            std::fs::metadata(dir.join("part-part-1.pdf")).expect("part-part-1.pdf written");
+        assert!(part_meta.len() > 0);
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
