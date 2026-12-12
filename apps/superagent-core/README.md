@@ -110,3 +110,8 @@ Slice 11 (edit tools) evidence: fixture test chains
 permission approvals and per-step file-content verification; live run had
 the model execute a batch replace (approved), verify via
 `ripgrep_search`, and reply with the new marker exactly.
+
+Slice 12 (discovery + glob) evidence: fixture test drives `list_tools`
+discovery and `glob` nested-file matching with no prompts; live run had
+the model discover via `list_tools`, search via `ripgrep_search`, and
+answer the workspace marker exactly.

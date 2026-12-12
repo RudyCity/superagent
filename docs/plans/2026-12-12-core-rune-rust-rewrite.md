@@ -185,6 +185,14 @@ contracts below, captured from source and live responses:
   messages (empty batch, >50, item shape, duplicate target) and
   search-replace blocks + unified-diff hunks. Sources:
   `fileEditTools.ts:956,1362,2181`.
+- **C23 Discovery + glob tools** (slice 12): `list_tools` {query?, intent?}
+  keyword-filters the slice catalog (name+description substring);
+  `describe_tool` {names[]} returns full schemas (unknown names get an
+  error entry); `glob` {pattern, path?} with `*`/`?` segment wildcards and
+  `**` cross-directory matching over the workspace walk. Read-class policy
+  (no prompt in-workspace). Prompt TOOL_DISCOVERY line now lists them.
+  Sources: `base.ts:249` (TOOL_DISCOVERY contract), toolDiscoveryState
+  tool names.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -261,9 +269,12 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (subagents, browser/MCP tool surfaces,
-  context graph/memory) — slice 12+. Slice 5/9/10/11 cover the tool
-  round-trip, permission policy, and ten tools (run/read-batch/
-  write-batch/replace-batch/multi-replace/apply-patch/ask/ripgrep/list/git).
+  context graph/memory) — slice 13+. Slice 5/9/10/11/12 cover the tool
+  round-trip, permission policy, and thirteen tools (run/read-batch/
+  write-batch/replace-batch/multi-replace/apply-patch/ask/ripgrep/list/git/
+  glob/list_tools/describe_tool).
+- **U55** `describe_tool` unknown-name entries and `list_tools` ranking are
+  slice-defined (TS ranks by intent relevance; slice filters by substring).
 - **U31** Permission policy ported (off/scoped/full, protected, sensitive,
   destructive scan) with documented deviations: Full-YOLO protected-path
   prompting is stricter than TS; ToolExecutor gate order (fileScope,
@@ -519,6 +530,14 @@ Slice 11 (measured 2026-12-13):
 | Live edit turn (real provider) | — | model `replace_file_content` executed after approval; verified via `ripgrep_search`; reply assembled exactly `EDITED-9`; file on disk edited | ✓ |
 | Regression: slices 1–10 tests | — | still green (10/10 suite) | ✓ |
 
+Slice 12 (measured 2026-12-13):
+
+| Target | Baseline | Slice 12 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `discover_glob_tools` | — | 1/1 pass (list_tools discovery round-trip, glob nested hit, neither prompts) | PARITY ✓ (slice scope) |
+| Live discovery→search chain (real provider) | — | model called `list_tools` then `ripgrep_search`, answered `SLICE12-MARKER-5` exactly, completed | ✓ |
+| Regression: slices 1–11 tests | — | still green (11/11 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -558,7 +577,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–11 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–12 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

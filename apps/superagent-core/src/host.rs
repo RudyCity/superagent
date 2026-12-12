@@ -2770,6 +2770,49 @@ fn tool_schemas() -> Value {
                     "required": ["patches"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_tools",
+                "description": "List available tools (optionally filtered by a short keyword in query, or a short natural-language task in intent for capability ranking). Omit both to list all tools.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "intent": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "describe_tool",
+                "description": "Describe one or more tools by name: returns their full parameter schemas. Call this in ONE turn to unlock schemas for tools that are not pre-exposed.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "names": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["names"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "glob",
+                "description": "Find files by glob pattern (** crosses directories, * within a segment, ? single char).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pattern": {"type": "string"},
+                        "path": {"type": "string"}
+                    },
+                    "required": ["pattern"]
+                }
+            }
         }
     ])
 }
@@ -2817,6 +2860,19 @@ fn tool_description(name: &str, args: &Value) -> String {
                 .unwrap_or("");
             format!("Patch file: {first}")
         }
+        "glob" => format!("Glob: {}", get("pattern")),
+        "list_tools" => "List tools".to_string(),
+        "describe_tool" => format!(
+            "Describe tools: {}",
+            args.get("names")
+                .and_then(|v| v.as_array())
+                .map(|items| items
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "))
+                .unwrap_or_default()
+        ),
         other => format!("Call tool {other}"),
     }
 }
@@ -3818,6 +3874,146 @@ fn ask_permission(
     }
 }
 
+fn glob_segment_match(pattern: &str, text: &str) -> bool {
+    // Wildcard match within one path segment: * = any run, ? = single char.
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    fn inner(p: &[char], t: &[char]) -> bool {
+        if p.is_empty() {
+            return t.is_empty();
+        }
+        match p[0] {
+            '*' => {
+                for skip in 0..=t.len() {
+                    if inner(&p[1..], &t[skip..]) {
+                        return true;
+                    }
+                }
+                false
+            }
+            '?' => !t.is_empty() && inner(&p[1..], &t[1..]),
+            c => !t.is_empty() && t[0] == c && inner(&p[1..], &t[1..]),
+        }
+    }
+    inner(&p, &t)
+}
+
+fn glob_match(pattern: &str, path: &str) -> bool {
+    let pat_segs: Vec<&str> = pattern.split('/').collect();
+    let path_segs: Vec<&str> = path.split('/').collect();
+    fn inner(pat: &[&str], path: &[&str]) -> bool {
+        if pat.is_empty() {
+            return path.is_empty();
+        }
+        if pat[0] == "**" {
+            for skip in 0..=path.len() {
+                if inner(&pat[1..], &path[skip..]) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if path.is_empty() {
+            return false;
+        }
+        glob_segment_match(pat[0], path[0]) && inner(&pat[1..], &path[1..])
+    }
+    inner(&pat_segs, &path_segs)
+}
+
+fn glob_workspace(root: &str, pattern: &str) -> String {
+    fn walk(dir: &str, root: &str, pattern: &str, out: &mut Vec<String>) {
+        if out.len() >= 500 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for p in paths {
+            let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if p.is_dir() {
+                if matches!(name.as_str(), ".git" | "node_modules" | "target") {
+                    continue;
+                }
+                walk(&p.to_string_lossy(), root, pattern, out);
+            } else if p.is_file() {
+                let full = p.to_string_lossy().replace('\\', "/");
+                let rel = full
+                    .strip_prefix(&format!("{}/", root.trim_end_matches('/')))
+                    .unwrap_or(&full)
+                    .to_string();
+                if glob_match(pattern, &rel) {
+                    out.push(rel);
+                }
+            }
+            if out.len() >= 500 {
+                return;
+            }
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    walk(root, root, pattern, &mut out);
+    if out.is_empty() {
+        "No files matched.".to_string()
+    } else {
+        out.join("\n")
+    }
+}
+
+fn tool_catalog_text(query: &str) -> String {
+    let needle = query.to_lowercase();
+    let schemas = tool_schemas();
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(items) = schemas.as_array() {
+        for item in items {
+            let name = item
+                .pointer("/function/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let desc = item
+                .pointer("/function/description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if needle.is_empty()
+                || name.to_lowercase().contains(&needle)
+                || desc.to_lowercase().contains(&needle)
+            {
+                lines.push(format!("- {name}: {desc}"));
+            }
+        }
+    }
+    if lines.is_empty() {
+        "No tools matched.".to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+fn describe_tools_text(names: &[String]) -> String {
+    let schemas = tool_schemas();
+    let mut out: Vec<Value> = Vec::new();
+    for name in names {
+        let found = schemas
+            .as_array()
+            .and_then(|items| {
+                items.iter().find(|item| {
+                    item.pointer("/function/name")
+                        .and_then(|v| v.as_str())
+                        .map(|n| n == name.as_str())
+                        .unwrap_or(false)
+                })
+            })
+            .cloned();
+        match found {
+            Some(schema) => out.push(schema),
+            None => out.push(serde_json::json!({"name": name, "error": "unknown tool"})),
+        }
+    }
+    Value::Array(out).to_string()
+}
+
 fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     let get_str = |key: &str| {
         args.get(key)
@@ -4086,6 +4282,53 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             apply_edits_grouped(req, tc, args, description, groups)
         }
         "apply_patch" => execute_apply_patch(req, tc, args, description),
+        "list_tools" => {
+            let mut query = get_str("query");
+            if query.is_empty() {
+                query = get_str("intent");
+            }
+            (tool_catalog_text(&query), false)
+        }
+        "describe_tool" => {
+            let names: Vec<String> = args
+                .get("names")
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if names.is_empty() {
+                return ("Error: describe_tool requires names:[...]".to_string(), true);
+            }
+            (describe_tools_text(&names), false)
+        }
+        "glob" => {
+            let pattern = get_str("pattern");
+            if pattern.is_empty() {
+                return ("Error: glob requires a pattern".to_string(), true);
+            }
+            let root_arg = get_str("path");
+            let resolved_root = if root_arg.is_empty() {
+                resolve_path(&req.workspace)
+            } else {
+                resolve_against_workspace(&req.workspace, &root_arg)
+            };
+            if file_policy(req, std::slice::from_ref(&resolved_root), false) == Policy::Prompt
+                && !ask_permission(
+                    req,
+                    tc,
+                    args,
+                    description,
+                    is_protected_config_path(&resolved_root),
+                )
+            {
+                return ("Permission denied by user".to_string(), true);
+            }
+            (glob_workspace(&resolved_root, &pattern), false)
+        }
         "ask_question" => {
             let question = get_str("question");
             let options: Vec<String> = args
@@ -4590,6 +4833,10 @@ mod tests {
                             sse_text("patched-ok")
                         } else if last_content.contains("Edited") {
                             sse_text("edited-ok")
+                        } else if last_content.contains("replace_file_content") {
+                            sse_text("discovered-ok")
+                        } else if last_content.contains("x.md") {
+                            sse_text("glob-ok")
                         } else if last_content.contains("AGENTS.md") {
                             sse_text("listed-ok")
                         } else {
@@ -4642,6 +4889,18 @@ mod tests {
                             "call_10",
                             "multi_replace_file_content",
                             &serde_json::json!({"files": [{"filePath": "AGENTS.md", "chunks": [{"targetContent": "MARKER-PATCHED-7", "replacementContent": "MARKER-MULTI-3"}]}]}),
+                        )
+                    } else if last_content.contains("discover") {
+                        sse_tool(
+                            "call_11",
+                            "list_tools",
+                            &serde_json::json!({"query": "file"}),
+                        )
+                    } else if last_content.contains("find the files") {
+                        sse_tool(
+                            "call_12",
+                            "glob",
+                            &serde_json::json!({"pattern": "**/*.md"}),
                         )
                     } else if last_content.contains("make the dir") {
                         sse_tool(
@@ -6199,6 +6458,97 @@ mod tests {
         let done3 = collect_events(&rx, 30, completed);
         assert!(assembled_of(&done3).contains("edited-ok"), "turn3: {done3:?}");
         assert!(read_agents().contains("MARKER-MULTI-3"), "file after multi: {}", read_agents());
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discover_glob_tools() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(dir.join("AGENTS.md"), "Project marker word: MARKER-XYZZY-123\n").unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("x.md"), "nested\n").unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+
+        // list_tools discovery round-trip through the provider.
+        let chat1 = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "discover tools please",
+                    "sessionId": sid,
+                    "clientMessageId": "disc-turn-001",
+                }),
+            ),
+        );
+        assert_eq!(chat1["status"], 200, "chat1: {chat1}");
+        let ev1 = collect_events(&rx, 30, completed);
+        assert!(assembled_of(&ev1).contains("discovered-ok"), "discover turn: {ev1:?}");
+        assert!(
+            !ev1.iter().any(|e| event_type(e) == "permission_required"),
+            "discovery must not prompt: {ev1:?}"
+        );
+
+        // glob finds nested markdown without prompting.
+        let chat2 = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "find the files please",
+                    "sessionId": sid,
+                    "clientMessageId": "glob-turn-001",
+                }),
+            ),
+        );
+        assert_eq!(chat2["status"], 200, "chat2: {chat2}");
+        let ev2 = collect_events(&rx, 30, completed);
+        assert!(assembled_of(&ev2).contains("glob-ok"), "glob turn: {ev2:?}");
+        assert!(
+            !ev2.iter().any(|e| event_type(e) == "permission_required"),
+            "glob must not prompt: {ev2:?}"
+        );
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
