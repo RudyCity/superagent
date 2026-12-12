@@ -91,6 +91,14 @@ contracts below, captured from source and live responses:
   `ORDER BY timestamp DESC`), LIKE `%q%` fallback on empty/error; then
   workspace subpath filter; `limit` default 50 (fetch `limit*3` first).
   Sources: `serverRoutes.ts:4310`, `historySessions.ts:396`.
+- **C8 `GET /api/config`** (slice 3): `{settings, superagentVersion,
+  providers, presets:{single}, activePresetId:{single},
+  activeProviderProfileId, trustedDirectories}`. Settings = `getSettings()`
+  defaults/derivations over `model-config.json.settings`; providers masked
+  with `maskApiKey` AFTER `enc:v1:` AES-256-GCM decryption (master key:
+  `<config-dir>/.secret-key`, base64 32 bytes; plaintext passthrough).
+  Sources: `serverRoutes.ts:5927`, `jsonConfig.ts:803`, `providers.ts:180`,
+  `secretStore.ts:187`, `trustedDirs.ts:5`.
 
 ## Unknowns U1..Un - open questions Phase 3 must resolve by name
 
@@ -116,6 +124,17 @@ contracts below, captured from source and live responses:
   starts at slice 4 when chat sessions exist in the host.
 - **U10** Search route's `lastActiveWorkspace` fallback (parts of TS state)
   is not ported; slice filters only by header/`?workspace`.
+- **U11** TS `GET /api/config` has a write side effect
+  (`syncPresetsToModelConfig()` + CLI-preset merge in `mergePresets`). Slice 3
+  is read-only over config-file presets; live parity held on this install
+  (37=37), but installs with un-materialized CLI presets will differ until
+  slice 4+ ports preset sync.
+- **U12** Live-agent preset resolution (`currentAgentPreset` /
+  session-scoped presets) is not ported; active id/provider derive from the
+  config file only.
+- **U13** Corrupt/missing `model-config.json` recovery dance (backup +
+  provider recovery in `loadModelConfig`) is not ported; slice serves
+  defaults over an empty config.
 
 ## Design record (Phase 3) - decision per U-item, Kill/Keep lists, targets T1..Tn, strategy+dial, rollback
 
@@ -211,6 +230,17 @@ Slice 2 (measured 2026-12-12):
 
 New host natives: `jparse_any`/`jparse_obj` (stored-content decoding).
 U8/U9/U10 recorded above; parity claims exclude them by name.
+
+Slice 3 (measured 2026-12-12):
+
+| Target | Baseline | Slice 3 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `config_route_matches_typescript_contract` | — | 1/1 pass (settings defaults/derivations, selfdev normalization+clamps, enc:v1 decrypt→mask `sk-pla...ey99` from a Node-generated vector, preset id synthesis, trusted dirs) | PARITY ✓ (slice scope) |
+| Live TS-vs-Rune parity script (real config, 43 providers) | TS Core @17932 | settings deep-equal; **43/43 masked apiKeys equal**; providers deep-equal; presets 37=37 ids equal; activePresetId/activeProviderProfileId equal; trustedDirectories 102=102 | PARITY ✓ |
+| Regression: slices 1–2 contract tests | — | still green (3/3 suite) | ✓ |
+
+New host natives: `sa_decrypt_secret` (AES-256-GCM, read-only key load),
+`jf`, `jkeys`. U11–U13 recorded above.
 System-level targets T1/T2/T5 are judged at S7 cutover.
 
 ## Cutover (Phase 6) - deletions, dead-ref sweep result, data migration evidence
@@ -219,6 +249,7 @@ Not started. No deletions on `main` until S7.
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4, Slice 2 DONE (history read + FTS search, live
-parity vs TS Core proven); next slice S3 (config read paths).**
-U1–U10 open by name; parity claims exclude them.
+**IN PROGRESS — Phase 4, Slice 3 DONE (config read incl. enc:v1 decryption,
+live parity vs TS Core proven on the real 43-provider config); next slice S4
+(chat skeleton: init/chat/SSE + one streamed provider).**
+U1–U13 open by name; parity claims exclude them.

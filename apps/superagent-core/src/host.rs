@@ -310,10 +310,73 @@ fn jtype(json: &str) -> String {
         .to_string()
 }
 
+#[rune::function(keep)]
+fn jkeys(json: &str) -> Vec<String> {
+    match parse_json(json) {
+        Value::Object(map) => map.keys().cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// JSON-quoted string literal for building response bodies safely.
 #[rune::function(keep)]
 fn jstr(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+/// Decrypt a stored secret mirroring TS `decryptSecret` (secretStore.ts):
+/// `enc:v1:<base64(iv|tag|ciphertext)>` AES-256-GCM under the 32-byte master
+/// key in `<config-dir>/.secret-key` (base64). Plain values pass through;
+/// any failure yields "" (never throws, never creates key material).
+#[rune::function(keep)]
+fn sa_decrypt_secret(stored: &str) -> String {
+    use aes_gcm::{aead::{Aead, Payload}, Aes256Gcm, KeyInit, Nonce};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    if stored.is_empty() {
+        return String::new();
+    }
+    let Some(b64) = stored.strip_prefix("enc:v1:") else {
+        return stored.to_string();
+    };
+    let key_text = std::fs::read_to_string(
+        Path::new(&current_config().config_dir).join(".secret-key"),
+    )
+    .unwrap_or_default();
+    let Ok(key) = STANDARD.decode(key_text.trim()) else {
+        return String::new();
+    };
+    if key.len() != 32 {
+        return String::new();
+    }
+    let Ok(blob) = STANDARD.decode(b64) else {
+        return String::new();
+    };
+    if blob.len() < 12 + 16 + 1 {
+        return String::new();
+    }
+    let (iv, rest) = blob.split_at(12);
+    let (tag, ciphertext) = rest.split_at(16);
+    let mut payload = ciphertext.to_vec();
+    payload.extend_from_slice(tag);
+    let cipher = match Aes256Gcm::new_from_slice(&key) {
+        Ok(cipher) => cipher,
+        Err(_) => return String::new(),
+    };
+    match cipher.decrypt(Nonce::from_slice(iv), Payload { msg: &payload, aad: &[] }) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => String::new(),
+    }
+}
+
+/// JSON number as f64 (0 when not a number).
+#[rune::function(keep)]
+fn jf(json: &str) -> f64 {
+    match parse_json(json) {
+        Value::Number(n) => n.as_f64().unwrap_or(0.0),
+        Value::String(s) => s.parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    }
 }
 
 fn parse_envelope(ok: bool, json: &str) -> String {
@@ -489,7 +552,10 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(jlen__meta)?;
     m.function_meta(jat__meta)?;
     m.function_meta(jtype__meta)?;
+    m.function_meta(jkeys__meta)?;
     m.function_meta(jstr__meta)?;
+    m.function_meta(sa_decrypt_secret__meta)?;
+    m.function_meta(jf__meta)?;
     m.function_meta(jparse_any__meta)?;
     m.function_meta(jparse_obj__meta)?;
     m.function_meta(s_len__meta)?;
@@ -609,7 +675,15 @@ mod tests {
                (3, 'sess_a', 'user', 'last-a', 'Alpha'),
                (4, 'sess_d', 'user', 'delta needle', 'Delta'),
                (5, 'sess_d', 'assistant', 'delta reply', 'Delta'),
-               (6, 'sess_b', 'user', 'other needle', 'Other ws');",
+               (6, 'sess_b', 'user', 'other needle', 'Other ws');
+             CREATE TABLE workspaces (
+               id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE,
+               is_trusted INTEGER NOT NULL DEFAULT 1
+             );
+             INSERT INTO workspaces (id, path, is_trusted) VALUES
+               ('w1', 'D:\\work', 1),
+               ('w2', 'D:\\other', 0),
+               ('w3', 'D:\\proj', 1);",
         )
         .unwrap();
         let insert = "INSERT INTO sessions (id,file_path,display_name,message_count,last_modified,preview,working_directory,first_chat,last_chat) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)";
@@ -679,6 +753,33 @@ mod tests {
             serde_json::json!({"port": 17931, "authToken": "test-token"}).to_string(),
         )
         .unwrap();
+        // Master key (32 bytes of 0x07, base64) + a model-config whose enc:v1:
+        // value was produced by Node crypto (see gen-enc-vector evidence).
+        std::fs::write(
+            dir.join(".secret-key"),
+            "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        )
+        .unwrap();
+        let model_config = serde_json::json!({
+            "providers": [
+                {"id": "enc-prov", "name": "Enc", "apiKey": "enc:v1:AwMDAwMDAwMDAwMD1WsuyfvzYf5rM6FXmSA03VaVjnM2STcsDiU7KIAyhjXU", "custom": 1},
+                {"id": "plain-prov", "apiKey": "sk-livekey123456"},
+                {"id": "short-prov", "apiKey": "abc"},
+                {"id": "nokey-prov"}
+            ],
+            "presets": {"single": [
+                {"name": "P1", "models": {"superagent": {"providerProfileId": "prov-x"}}},
+                {"id": "p2", "name": "P2"}
+            ]},
+            "activePresetId": {"single": "p1"},
+            "settings": {
+                "concurrencyLimit": 4,
+                "rmemoryEmbeddingProvider": "openai",
+                "loopStagnationHintAt": 0,
+                "selfdev": {"enabled": false, "maxBatchSize": 99999, "storePath": "  "}
+            }
+        });
+        std::fs::write(dir.join("model-config.json"), model_config.to_string()).unwrap();
         configure(
             CoreConfig {
                 config_dir: config_dir.clone(),
@@ -949,6 +1050,70 @@ mod tests {
         assert_eq!(liked_results.len(), 1, "body: {liked_body}");
         assert_eq!(liked_results[0]["sessionId"], "sess_d");
         assert_eq!(liked_results[0]["content"], "delta needle");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_route_matches_typescript_contract() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir) = fixture();
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+
+        // Auth gate.
+        let denied = dispatch(
+            &mut engine,
+            req("GET", "/api/config", serde_json::json!({}), serde_json::json!({})),
+        );
+        assert_eq!(denied["status"], 401);
+
+        let resp = dispatch(
+            &mut engine,
+            req("GET", "/api/config", serde_json::json!({}), auth_headers(serde_json::json!({}))),
+        );
+        assert_eq!(resp["status"], 200, "resp: {resp}");
+        let body = body_of(&resp);
+
+        // Settings: explicit value wins, defaults fill, derivations apply.
+        let settings = &body["settings"];
+        assert_eq!(settings["concurrencyLimit"], 4);
+        assert_eq!(settings["rateLimitRpm"], 60);
+        assert_eq!(settings["promptContextBudget"], 8000);
+        assert_eq!(settings["rmemoryEmbeddingModel"], "text-embedding-3-small");
+        assert_eq!(settings["rmemoryEmbeddingDimensions"], 1536);
+        assert_eq!(settings["loopStagnationHintAt"], 8);
+        assert_eq!(settings["selfdev"]["enabled"], false);
+        assert_eq!(settings["selfdev"]["maxBatchSize"], 100);
+        assert_eq!(settings["selfdev"]["redactSecrets"], true);
+        assert!(settings["selfdev"].get("storePath").is_none());
+
+        // Providers: enc:v1 decrypted then masked, plaintext masked, short
+        // keys star-masked, keyless providers gain apiKey:"".
+        let providers = body["providers"].as_array().unwrap();
+        assert_eq!(providers.len(), 4);
+        assert_eq!(providers[0]["apiKey"], "sk-pla...ey99");
+        assert_eq!(providers[0]["custom"], 1);
+        assert_eq!(providers[1]["apiKey"], "sk-liv...3456");
+        assert_eq!(providers[2]["apiKey"], "***");
+        assert_eq!(providers[3]["apiKey"], "");
+
+        // Presets: id synthesized from name; active ids derived.
+        let presets = body["presets"]["single"].as_array().unwrap();
+        assert_eq!(presets.len(), 2);
+        assert_eq!(presets[0]["id"], "P1");
+        assert_eq!(presets[1]["id"], "p2");
+        assert_eq!(body["activePresetId"]["single"], "p1");
+        assert_eq!(body["activeProviderProfileId"], "prov-x");
+        assert_eq!(body["superagentVersion"], "1.29.53");
+
+        // Trusted directories from workspaces.is_trusted = 1, rowid order.
+        let trusted: Vec<&str> = body["trustedDirectories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(trusted, vec!["D:\\work", "D:\\proj"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -9,6 +9,8 @@ name = "superagent-core"
 path = "src/main.rs"
 
 [dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
 rune = "0.14"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

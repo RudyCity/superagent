@@ -527,6 +527,343 @@ fn search_route(req) {
     resp(200, "{\"success\":true,\"results\":[" + s_join(items, ",") + "]}")
 }
 
+fn kvp(key, json_text) {
+    jstr(key) + ":" + json_text
+}
+
+fn val_or(s, key, def_json) {
+    let v = jget(s, key);
+    if jtype(v) == "null" { def_json } else { v }
+}
+
+fn val_part(s, key, def_json) {
+    kvp(key, val_or(s, key, def_json))
+}
+
+fn loop_num(s, key, def) {
+    let v = jget(s, key);
+    if jtype(v) == "number" && jf(v) > 0.0 {
+        return format!("{}", ji(v));
+    }
+    format!("{}", def)
+}
+
+fn bool_text(b) {
+    if b { "true" } else { "false" }
+}
+
+fn clamp_cap(n, cap) {
+    if n < 1 {
+        return 1;
+    }
+    if n > cap {
+        return cap;
+    }
+    n
+}
+
+fn normalize_selfdev(v) {
+    // Port of normalizeSelfDevConfig (selfdevConfig.ts) with
+    // DEFAULT_SELF_DEV_CONFIG / SELFDEV_LIMITS from selfdev/types.ts.
+    let en = true;
+    let uo = false;
+    let cv = 1;
+    let ce = true;
+    let ie = true;
+    let rs = true;
+    let mew = 5000;
+    let mbs = 100;
+    let ml = 500;
+    let rke = true;
+    let store = "";
+    let t = jtype(v);
+    if t == "object" {
+        let invalid = false;
+        let raw_en = jget(v, "enabled");
+        if jtype(raw_en) == "bool" { en = js(raw_en) == "true" } else if jtype(raw_en) != "null" { invalid = true }
+        let raw_ce = jget(v, "collectionEnabled");
+        if jtype(raw_ce) == "bool" { ce = js(raw_ce) == "true" } else if jtype(raw_ce) != "null" { invalid = true }
+        let raw_ie = jget(v, "injectionEnabled");
+        if jtype(raw_ie) == "bool" { ie = js(raw_ie) == "true" } else if jtype(raw_ie) != "null" { invalid = true }
+        let raw_rs = jget(v, "redactSecrets");
+        if jtype(raw_rs) == "bool" { rs = js(raw_rs) == "true" } else if jtype(raw_rs) != "null" { invalid = true }
+        let raw_rke = jget(v, "requireKnownEvidence");
+        if jtype(raw_rke) == "bool" { rke = js(raw_rke) == "true" } else if jtype(raw_rke) != "null" { invalid = true }
+        let raw_uo = jget(v, "userOptOut");
+        if jtype(raw_uo) == "bool" { uo = js(raw_uo) == "true" } else if jtype(raw_uo) != "null" { invalid = true }
+        if invalid { en = false }
+        if uo { en = false }
+        let raw_cv = jget(v, "configVersion");
+        if jtype(raw_cv) == "number" {
+            let is_int = !s_contains(raw_cv, ".") && !s_contains(raw_cv, "e") && !s_contains(raw_cv, "E");
+            let n = ji(raw_cv);
+            if is_int && n >= 0 { cv = n }
+        }
+        let raw_mew = jget(v, "maxEventsPerWorkspace");
+        if jtype(raw_mew) == "number" { mew = clamp_cap(ji(raw_mew), 5000) }
+        let raw_mbs = jget(v, "maxBatchSize");
+        if jtype(raw_mbs) == "number" { mbs = clamp_cap(ji(raw_mbs), 100) }
+        let raw_ml = jget(v, "maxLessons");
+        if jtype(raw_ml) == "number" { ml = clamp_cap(ji(raw_ml), 500) }
+        let raw_sp = jget(v, "storePath");
+        if jtype(raw_sp) == "string" && s_trim(js(raw_sp)) != "" && s_len(js(raw_sp)) <= 4096 {
+            store = js(raw_sp);
+        }
+    } else if t != "null" {
+        en = false;
+    }
+    rs = true;
+    let parts = [];
+    parts.push(kvp("enabled", bool_text(en)));
+    parts.push(kvp("userOptOut", bool_text(uo)));
+    parts.push(kvp("configVersion", format!("{}", cv)));
+    parts.push(kvp("collectionEnabled", bool_text(ce)));
+    parts.push(kvp("injectionEnabled", bool_text(ie)));
+    parts.push(kvp("redactSecrets", bool_text(rs)));
+    parts.push(kvp("maxEventsPerWorkspace", format!("{}", mew)));
+    parts.push(kvp("maxBatchSize", format!("{}", mbs)));
+    parts.push(kvp("maxLessons", format!("{}", ml)));
+    parts.push(kvp("requireKnownEvidence", bool_text(rke)));
+    if store != "" {
+        parts.push(kvp("storePath", jstr(store)));
+    }
+    "{" + s_join(parts, ",") + "}"
+}
+
+fn build_settings(s) {
+    let parts = [];
+    parts.push(kvp("selfdev", normalize_selfdev(jget(s, "selfdev"))));
+    parts.push(val_part(s, "concurrencyLimit", "0"));
+    parts.push(val_part(s, "rateLimitRpm", "60"));
+    parts.push(val_part(s, "rateLimitCapacity", "60"));
+    parts.push(val_part(s, "disableStreaming", "false"));
+    parts.push(val_part(s, "contextWindowLimit", "0"));
+    parts.push(val_part(s, "contextWorkingLimit", "0"));
+    parts.push(val_part(s, "promptContextBudget", "8000"));
+    parts.push(val_part(s, "timeContextEnabled", "true"));
+    parts.push(val_part(s, "maxIterations", "0"));
+    parts.push(kvp("loopStagnationHintAt", loop_num(s, "loopStagnationHintAt", 8)));
+    parts.push(kvp("loopStagnationStopAt", loop_num(s, "loopStagnationStopAt", 16)));
+    parts.push(kvp("loopResultClassLimit", loop_num(s, "loopResultClassLimit", 6)));
+    parts.push(val_part(s, "simpleTaskFileThreshold", "3"));
+    parts.push(val_part(s, "simpleTaskKeywords", "[\"lanjut\",\"coba\",\"go ahead\",\"proceed\",\"try\",\"run\",\"execute\",\"ok\",\"yes\",\"y\"]"));
+    parts.push(val_part(s, "classifierEnabled", "false"));
+    parts.push(val_part(s, "classifierConfidenceThreshold", "\"high\""));
+    parts.push(val_part(s, "modeRouterEnabled", "true"));
+    let mrt = jget(s, "modeRouterModelTier");
+    if jtype(mrt) != "null" {
+        parts.push(kvp("modeRouterModelTier", mrt));
+    }
+    parts.push(val_part(s, "classifierKeywords", "{}"));
+    parts.push(val_part(s, "rmemoryGatewayUrl", "\"http://127.0.0.1:8420\""));
+    parts.push(val_part(s, "rmemoryGatewayApiKey", "\"\""));
+    parts.push(val_part(s, "rmemoryServiceId", "\"default\""));
+    parts.push(val_part(s, "enableRmemory", "true"));
+
+    let prov_raw = jget(s, "rmemoryEmbeddingProvider");
+    let prov = if jtype(prov_raw) == "null" { "local" } else { js(prov_raw) };
+    let model_raw = jget(s, "rmemoryEmbeddingModel");
+    let model_json = model_raw;
+    let dims_json = jget(s, "rmemoryEmbeddingDimensions");
+    if prov == "local" {
+        if jtype(model_raw) == "null" || (jtype(model_raw) == "string" && s_starts_with(js(model_raw), "text-embedding-")) {
+            model_json = jstr("onnx-community/embeddinggemma-300m-ONNX");
+            dims_json = "768";
+        }
+    } else if prov == "openai" {
+        if jtype(model_raw) == "null" || (jtype(model_raw) == "string" && s_contains(js(model_raw), "Xenova")) {
+            model_json = jstr("text-embedding-3-small");
+            dims_json = "1536";
+        }
+    }
+    if dims_json == "null" {
+        dims_json = "768";
+    }
+    let prov_json = if jtype(prov_raw) == "null" { "\"local\"" } else { prov_raw };
+    parts.push(kvp("rmemoryEmbeddingProvider", prov_json));
+    if model_json != "null" {
+        parts.push(kvp("rmemoryEmbeddingModel", model_json));
+    }
+    parts.push(kvp("rmemoryEmbeddingDimensions", dims_json));
+
+    parts.push(val_part(s, "maxProcsVisible", "3"));
+    parts.push(val_part(s, "maxSubagentsVisible", "3"));
+    parts.push(val_part(s, "hideTimeline", "true"));
+    parts.push(val_part(s, "hideMcpActivity", "true"));
+    parts.push(val_part(s, "teamCoordination", "true"));
+    parts.push(val_part(s, "teamLeaseMs", "600000"));
+    parts.push(val_part(s, "teamMaxMembers", "6"));
+    parts.push(val_part(s, "enableAdvisor", "true"));
+    let pll = jget(s, "promptLogLevel");
+    if jtype(pll) != "null" {
+        parts.push(kvp("promptLogLevel", pll));
+    }
+    parts.push(val_part(s, "enablePostTurnSummary", "false"));
+    parts.push(val_part(s, "advisorWarningThreshold", "3"));
+    parts.push(val_part(s, "advisorPauseThreshold", "5"));
+    parts.push(val_part(s, "advisorErrorThreshold", "5"));
+    parts.push(val_part(s, "advisorAdaptiveScaling", "true"));
+    parts.push(val_part(s, "advisorPatternMemory", "true"));
+    parts.push(val_part(s, "advisorReadRepeatWindow", "4"));
+    parts.push(val_part(s, "skipStartupPrompt", "false"));
+    for key in ["motionPiperBin", "motionPiperModel", "motionMaxRenderers"] {
+        let mv = jget(s, key);
+        if jtype(mv) != "null" {
+            parts.push(kvp(key, mv));
+        }
+    }
+    let guidelines = jget(s, "guidelines");
+    let gl_raw = if jtype(guidelines) == "object" { jget(guidelines, "fastPathRulesLines") } else { "null" };
+    let gl_value = if jtype(gl_raw) == "null" { "40" } else { gl_raw };
+    parts.push(kvp("guidelines", "{\"fastPathRulesLines\":" + gl_value + "}"));
+    "{" + s_join(parts, ",") + "}"
+}
+
+fn mask_key(key) {
+    if key == "" {
+        return "";
+    }
+    if s_len(key) > 8 {
+        return s_slice(key, 0, 6) + "..." + s_slice(key, s_len(key) - 4, 4);
+    }
+    let stars = "";
+    let mut_count = s_len(key);
+    let i = 0;
+    while i < mut_count {
+        stars = stars + "*";
+        i += 1;
+    }
+    stars
+}
+
+fn provider_json(p) {
+    let parts = [];
+    let seen_key = false;
+    for key in jkeys(p) {
+        if key == "apiKey" {
+            seen_key = true;
+            let raw = js(jget(p, "apiKey"));
+            parts.push(kvp("apiKey", jstr(mask_key(sa_decrypt_secret(raw)))));
+        } else {
+            parts.push(kvp(key, jget(p, key)));
+        }
+    }
+    if !seen_key {
+        parts.push(kvp("apiKey", "\"\""));
+    }
+    "{" + s_join(parts, ",") + "}"
+}
+
+fn presets_single(config) {
+    let arr = jget(jget(config, "presets"), "single");
+    let keys = [];
+    let list = [];
+    if jtype(arr) == "array" {
+        let i = 0;
+        while i < jlen(arr) {
+            let p = jat(arr, i);
+            if jtype(p) == "object" {
+                let name = js(jget(p, "name"));
+                let id = js(jget(p, "id"));
+                if name != "" || id != "" {
+                    let key = s_lower(if id != "" { id } else { name });
+                    let text = p;
+                    if id == "" {
+                        text = s_slice(text, 0, s_len(text) - 1) + ",\"id\":" + jstr(name) + "}";
+                    }
+                    let found = -1;
+                    let j = 0;
+                    while j < keys.len() {
+                        if keys[j] == key {
+                            found = j;
+                        }
+                        j += 1;
+                    }
+                    if found >= 0 {
+                        list[found] = text;
+                    } else {
+                        keys.push(key);
+                        list.push(text);
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    list
+}
+
+fn config_route() {
+    let raw = sa_read_file(sa_config_dir() + "/model-config.json");
+    let config = if raw == "" { "{}" } else { raw };
+
+    let providers_arr = jget(config, "providers");
+    let providers = [];
+    if jtype(providers_arr) == "array" {
+        let i = 0;
+        while i < jlen(providers_arr) {
+            let p = jat(providers_arr, i);
+            if jtype(p) == "object" {
+                providers.push(provider_json(p));
+            } else {
+                providers.push(p);
+            }
+            i += 1;
+        }
+    }
+
+    let presets = presets_single(config);
+
+    let ap = jget(config, "activePresetId");
+    let ap_value = if jtype(ap) == "object" { jget(ap, "single") } else if jtype(ap) == "string" { ap } else { "null" };
+    let active_id = if jtype(ap_value) == "string" && js(ap_value) != "" { js(ap_value) } else { "default-single" };
+
+    // Active provider profile: config-side derivation (U12: live-agent
+    // preset resolution arrives with slice 4).
+    let active_provider = "";
+    let raw_presets = jget(jget(config, "presets"), "single");
+    if jtype(raw_presets) == "array" {
+        let i = 0;
+        while i < jlen(raw_presets) {
+            let p = jat(raw_presets, i);
+            if jtype(p) == "object" {
+                let pid = js(jget(p, "id"));
+                let pname = js(jget(p, "name"));
+                if pid == active_id || s_lower(pname) == s_lower(active_id) {
+                    let models = jget(p, "models");
+                    if jtype(models) == "object" {
+                        let tier = jget(models, "superagent");
+                        if jtype(tier) == "object" {
+                            active_provider = js(jget(tier, "providerProfileId"));
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    let trusted = [];
+    let tenv = db_query("SELECT path FROM workspaces WHERE is_trusted = 1", "[]");
+    if jget(tenv, "ok") == "true" {
+        let rows = jget(tenv, "rows");
+        let i = 0;
+        while i < jlen(rows) {
+            trusted.push(jstr(js(jget(jat(rows, i), "path"))));
+            i += 1;
+        }
+    }
+
+    let body = "{\"settings\":" + build_settings(jget(config, "settings"))
+        + ",\"superagentVersion\":" + jstr(sa_version())
+        + ",\"providers\":[" + s_join(providers, ",") + "]"
+        + ",\"presets\":{\"single\":[" + s_join(presets, ",") + "]}"
+        + ",\"activePresetId\":{\"single\":" + jstr(active_id) + "}"
+        + ",\"activeProviderProfileId\":" + jstr(active_provider)
+        + ",\"trustedDirectories\":[" + s_join(trusted, ",") + "]}";
+    resp(200, body)
+}
+
 pub fn handle_request(req) {
     let method = js(jget(req, "method"));
     let path = js(jget(req, "path"));
@@ -550,6 +887,12 @@ pub fn handle_request(req) {
             return resp(401, "{\"error\":\"Unauthorized\"}");
         }
         return search_route(req);
+    }
+    if method == "GET" && path == "/api/config" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return config_route();
     }
     resp(404, "{\"error\":\"not found\"}")
 }
