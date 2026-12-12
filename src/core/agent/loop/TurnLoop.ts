@@ -377,7 +377,6 @@ export class TurnLoop {
       finalSystemPrompt,
       signal,
       ledger: state.ledger,
-      previousNarrationTexts: assistantNarrationEntries(agent, state).map((e) => e.text),
       onProgressMade: () => {
         state.textOnlyNudges = 0;
         syncTextOnlyNudges(agent, state);

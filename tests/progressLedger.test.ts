@@ -128,8 +128,8 @@ describe("ProgressLedger", () => {
     const guard = new ProgressLedger({ stagnationHintAt: 2, stagnationStopAt: 4, resultClassLimit: 99 });
     const decisions = [];
     for (let i = 0; i < 4; i++) {
-      const { calls, results } = step("read", { path: `f${i}.ts` }, `content ${i}`);
-      decisions.push(guard.recordToolStep(calls, results, { narrationRepeated: true }));
+      const { calls, results } = step("read", { path: `f${i}.ts`, offset: i }, "same chunk");
+      decisions.push(guard.recordToolStep(calls, results));
     }
     // Hint on the 2nd non-mutating step, hard stop on the 4th.
     expect((decisions[1] as any).hint).toContain("Read-stagnation guard");
@@ -138,12 +138,13 @@ describe("ProgressLedger", () => {
 
   it("falls back to default thresholds for invalid custom values", () => {
     const guard = new ProgressLedger({ stagnationHintAt: 0, stagnationStopAt: -5, resultClassLimit: Number.NaN });
+    const outcomes = ["alpha", "beta", "gamma"];
     for (let i = 0; i < 7; i++) {
-      const { calls, results } = step("read", { path: `g${i}.ts` }, `other ${i}`);
+      const { calls, results } = step("read", { path: `g${i}.ts`, offset: i }, outcomes[i % outcomes.length]);
       const decision: any = guard.recordToolStep(calls, results);
       expect(decision.hint).toBeUndefined();
     }
-    const { calls, results } = step("read", { path: "g7.ts" }, "other 7");
+    const { calls, results } = step("read", { path: "g7.ts", offset: 7 }, outcomes[1]);
     expect((guard.recordToolStep(calls, results) as any).hint).toContain("Read-stagnation guard");
   });
 });

@@ -3,7 +3,6 @@ import type { ToolCall } from "../../conversation.js";
 import type { Agent } from "../../agent.js";
 import { ToolExecutor } from "../ToolExecutor.js";
 import { ProgressLedger } from "./ProgressLedger.js";
-import { isDuplicateNarration } from "./narrationDedup.js";
 
 /**
  * A worker that spends longer than one lease inside a single step (a long build,
@@ -36,11 +35,6 @@ export interface ToolPhaseDeps {
   finalSystemPrompt: string;
   signal?: AbortSignal;
   ledger: ProgressLedger;
-  /**
-   * Assistant narration texts from before this step (TurnLoop's incremental
-   * cache), used only for duplicate-narration detection against the ledger.
-   */
-  previousNarrationTexts: string[];
   /** Called when the batch made real progress (mutating tool or new information). */
   onProgressMade: () => void;
   /** Single application site for transient system nudges (owned by TurnLoop). */
@@ -65,7 +59,7 @@ export async function executeToolPhase(deps: ToolPhaseDeps): Promise<ToolPhaseOu
   const {
     agent, iteration, textContent, reasoningContent, finishReason,
     toolCalls, toolDefs, filteredToolDefs, supportsNativeTools,
-    finalSystemPrompt, signal, ledger, previousNarrationTexts,
+    finalSystemPrompt, signal, ledger,
     onProgressMade, applyNudge, journal,
   } = deps;
 
@@ -119,10 +113,6 @@ export async function executeToolPhase(deps: ToolPhaseDeps): Promise<ToolPhaseOu
     agent.lastToolProgressSignature = signature;
   }
 
-  // Computed before the current assistant message is stored, so the
-  // comparison is against genuinely previous narrations only.
-  const narrationRepeated = isDuplicateNarration(textContent, previousNarrationTexts);
-
   agent.conversation.addAssistantMessage(
     textContent,
     toolCalls,
@@ -140,13 +130,13 @@ export async function executeToolPhase(deps: ToolPhaseDeps): Promise<ToolPhaseOu
 
   // Run the hard progress boundary before optional advisor analysis.
   // It also detects unchanged status polling, which advisor deliberately excludes.
-  const loopDecision = ledger.recordToolStep(toolCalls, toolResults, { narrationRepeated });
+  const loopDecision = ledger.recordToolStep(toolCalls, toolResults);
   if (loopDecision.action === "stop") {
     journal(`loopStop:${loopDecision.reason}`);
     const reason = loopDecision.reason === "alternating_tools"
       ? "alternating tool calls"
       : loopDecision.reason === "read_stagnation"
-        ? `read-only stagnation (${loopDecision.repeated} consecutive non-mutating steps after a hint, with repeated narration)`
+        ? `read-only stagnation (${loopDecision.repeated} consecutive non-mutating steps returning the same few outcomes)`
         : loopDecision.reason === "result_class_repeat"
           ? `repeated identical tool outcomes (${loopDecision.repeated} times, no new information)`
           : "repeated identical tool calls and results";

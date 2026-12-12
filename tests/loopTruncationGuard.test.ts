@@ -6,11 +6,19 @@ import {
   MAX_TRUNCATED_OUTPUT_RETRIES,
 } from "../src/core/agent/loop/EndClassifier.js";
 
-/** Distinct read step each time so identical/alternating guards never fire. */
+/** Progressive read: a brand-new file each step, so every outcome is new information. */
 function readStep(i: number) {
   return {
     calls: [{ id: `call-${i}`, name: "read", args: { path: `src/file-${i}.ts` } }],
     results: [{ toolCallId: `call-${i}`, name: "read", result: `content chunk ${i}` }],
+  };
+}
+
+/** Repeatable read: arguments differ every step, but the outcome cycles through `outcomes`. */
+function cycleStep(i: number, outcomes: string[]) {
+  return {
+    calls: [{ id: `call-${i}`, name: "read", args: { path: `src/file-${i}.ts`, offset: i } }],
+    results: [{ toolCallId: `call-${i}`, name: "read", result: outcomes[i % outcomes.length] }],
   };
 }
 
@@ -44,47 +52,53 @@ describe("output-truncation guard helpers", () => {
 });
 
 describe("ProgressLedger read-stagnation", () => {
-  it("issues a one-time hint after 8 consecutive non-mutating steps", () => {
+  it("never flags progressive reads that keep returning new information (sess_1797067603085_lyikz0)", () => {
+    // That session walked a 1013-line file chunk by chunk. Eight distinct
+    // reads produced the read-stagnation nudge, which told the agent to stop
+    // reading and mutate before it had the whole picture.
     const guard = new ProgressLedger();
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 24; i++) {
       const { calls, results } = readStep(i);
       const decision = guard.recordToolStep(calls, results);
       expect(decision.action).toBe("continue");
       expect(hintOf(decision)).toBeUndefined();
     }
-    const eighth = readStep(7);
-    const decision = guard.recordToolStep(eighth.calls, eighth.results);
-    expect(decision.action).toBe("continue");
-    expect(hintOf(decision)).toBe(READ_STAGNATION_HINT);
+  });
 
-    const ninth = readStep(8);
+  it("issues a one-time hint once the window collapses onto repeatable outcomes", () => {
+    const guard = new ProgressLedger();
+    const outcomes = ["chunk A", "chunk B", "chunk C"];
+    for (let i = 0; i < 7; i++) {
+      const { calls, results } = cycleStep(i, outcomes);
+      const decision = guard.recordToolStep(calls, results);
+      expect(decision.action).toBe("continue");
+      expect(hintOf(decision)).toBeUndefined();
+    }
+    const eighth = cycleStep(7, outcomes);
+    expect(hintOf(guard.recordToolStep(eighth.calls, eighth.results))).toBe(READ_STAGNATION_HINT);
+
+    const ninth = cycleStep(8, outcomes);
     expect(hintOf(guard.recordToolStep(ninth.calls, ninth.results))).toBeUndefined();
   });
 
-  it("stops at 16 read-only steps when the hint was issued and narration repeats", () => {
+  it("stops after 16 non-mutating steps that keep returning the same four outcomes", () => {
     const guard = new ProgressLedger();
+    const outcomes = ["chunk A", "chunk B", "chunk C", "chunk D"];
     for (let i = 0; i < 15; i++) {
-      const { calls, results } = readStep(i);
-      expect(guard.recordToolStep(calls, results, { narrationRepeated: true }).action).toBe("continue");
+      const { calls, results } = cycleStep(i, outcomes);
+      expect(guard.recordToolStep(calls, results).action).toBe("continue");
     }
-    const sixteenth = readStep(15);
-    expect(guard.recordToolStep(sixteenth.calls, sixteenth.results, { narrationRepeated: true })).toMatchObject({
+    const sixteenth = cycleStep(15, outcomes);
+    expect(guard.recordToolStep(sixteenth.calls, sixteenth.results)).toMatchObject({
       action: "stop", reason: "read_stagnation", repeated: 16,
     });
   });
 
-  it("never stops pure read-only work whose narration keeps changing", () => {
-    const guard = new ProgressLedger();
-    for (let i = 0; i < 24; i++) {
-      const { calls, results } = readStep(i);
-      expect(guard.recordToolStep(calls, results).action).toBe("continue");
-    }
-  });
-
   it("resets the stagnation streak on a mutating step", () => {
     const guard = new ProgressLedger();
+    const outcomes = ["chunk A", "chunk B", "chunk C"];
     for (let i = 0; i < 8; i++) {
-      const { calls, results } = readStep(i);
+      const { calls, results } = cycleStep(i, outcomes);
       guard.recordToolStep(calls, results);
     }
     const write = {
@@ -93,12 +107,12 @@ describe("ProgressLedger read-stagnation", () => {
     };
     expect(guard.recordToolStep(write.calls, write.results).action).toBe("continue");
 
-    // Fresh streak: no hint until the 8th new read-only step.
+    // Fresh streak: no hint until the 8th new non-mutating step.
     for (let i = 0; i < 7; i++) {
-      const { calls, results } = readStep(100 + i);
+      const { calls, results } = cycleStep(100 + i, outcomes);
       expect(hintOf(guard.recordToolStep(calls, results))).toBeUndefined();
     }
-    const eighth = readStep(108);
+    const eighth = cycleStep(108, outcomes);
     expect(hintOf(guard.recordToolStep(eighth.calls, eighth.results))).toBe(READ_STAGNATION_HINT);
   });
 
@@ -132,12 +146,13 @@ describe("ProgressLedger read-stagnation", () => {
 
   it("clears stagnation state on reset", () => {
     const guard = new ProgressLedger();
+    const outcomes = ["chunk A", "chunk B", "chunk C"];
     for (let i = 0; i < 8; i++) {
-      const { calls, results } = readStep(i);
+      const { calls, results } = cycleStep(i, outcomes);
       guard.recordToolStep(calls, results);
     }
     guard.reset();
-    const first = readStep(50);
+    const first = cycleStep(50, outcomes);
     const decision = guard.recordToolStep(first.calls, first.results);
     expect(decision.action).toBe("continue");
     expect(hintOf(decision)).toBeUndefined();

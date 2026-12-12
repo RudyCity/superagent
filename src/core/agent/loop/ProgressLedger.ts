@@ -12,16 +12,21 @@ const REPEATED_RESULT_CLASS_LIMIT = 6;
 const ALTERNATING_CYCLE_LENGTH = 8;
 const HISTORY_LIMIT = 10;
 
-// Read-stagnation boundary: consecutive steps that never mutate anything.
-// Reading a *different* chunk each time evades the identical/alternating
-// checks above, so stagnation is counted on mutation absence instead. The
-// first breach only injects a one-time hint; the hard stop additionally
-// requires repeated narration (near-duplicate aware) OR no new information
-// (at most 2 distinct outcome classes across the whole streak), so
-// legitimate long read-only investigations that keep producing new findings
-// are never stopped, while re-reading loops with paraphrased narration are.
+// Read-stagnation boundary: consecutive non-mutating steps that keep
+// returning the *same* information. Reading a different chunk or file each
+// time evades the identical/alternating checks above, so stagnation is
+// measured on outcome diversity instead of on mutation absence: the last
+// `hintAt` steps may contain at most half as many distinct outcome classes.
+// A legitimate investigation that walks a 1000-line file chunk by chunk sees
+// 8 distinct outcomes in 8 steps and is never hinted or stopped, while a loop
+// that re-reads the same two or three chunks (with paraphrased narration)
+// stays under the diversity ceiling and is nudged, then stopped.
 const READ_STAGNATION_HINT_AT = 8;
 const READ_STAGNATION_STOP_AT = 16;
+/** A window is stagnant when at most this share of its steps are distinct outcomes. */
+const READ_STAGNATION_DISTINCT_RATIO = 0.5;
+/** Max outcome classes remembered per streak for repeat counting (oldest evicted). */
+const RESULT_CLASS_TRACK_LIMIT = 512;
 
 /**
  * Tunable stagnation thresholds. Defaults preserve the historical constants
@@ -60,6 +65,12 @@ export const READ_STAGNATION_HINT =
  *    even though every full signature differs. Non-polling batches whose
  *    outcome class repeats REPEATED_RESULT_CLASS_LIMIT times within one
  *    non-mutating streak stop as result_class_repeat.
+ *  - outcome diversity (rolling window of the last `hintAt` steps): the
+ *    read-stagnation boundary counts steps, but two or three repeatable
+ *    outcomes cannot fill a window with new information. Only a window where
+ *    at most READ_STAGNATION_DISTINCT_RATIO of the steps are distinct
+ *    outcomes is stagnant; walking new files, chunks, ranges or queries keeps
+ *    the window diverse and therefore keeps the agent running.
  */
 export class ProgressLedger {
   private hintAt = READ_STAGNATION_HINT_AT;
@@ -82,7 +93,12 @@ export class ProgressLedger {
   private repeated = 0;
   private readStagnation = 0;
   private stagnationHintIssued = false;
-  private stagnationOutcomes = new Set<string>();
+  /**
+   * Rolling window of outcome classes for the current non-mutating streak.
+   * Bounded by the configured hint threshold so a long read-only turn holds
+   * at most `hintAt` short hashes instead of every outcome it has ever seen.
+   */
+  private recentOutcomes: string[] = [];
   private readonly resultClassCounts = new Map<string, number>();
 
   reset(): void {
@@ -91,14 +107,19 @@ export class ProgressLedger {
     this.repeated = 0;
     this.readStagnation = 0;
     this.stagnationHintIssued = false;
-    this.stagnationOutcomes.clear();
+    this.recentOutcomes = [];
     this.resultClassCounts.clear();
+  }
+
+  /** Distinct outcome classes among the last `windowSize` non-mutating steps. */
+  private distinctRecent(windowSize: number): number {
+    if (windowSize <= 0) return 0;
+    return new Set(this.recentOutcomes.slice(-windowSize)).size;
   }
 
   recordToolStep(
     calls: ToolCall[],
     results: ToolResult[],
-    opts?: { narrationRepeated?: boolean },
   ): ProgressDecision {
     if (calls.length === 0) {
       return { action: "continue", repeated: 0, backoffMs: 0 };
@@ -158,24 +179,38 @@ export class ProgressLedger {
     if (mutating) {
       this.readStagnation = 0;
       this.stagnationHintIssued = false;
-      this.stagnationOutcomes.clear();
+      this.recentOutcomes = [];
       this.resultClassCounts.clear();
     } else {
       this.readStagnation++;
-      this.stagnationOutcomes.add(outcomeClass);
+      this.recentOutcomes.push(outcomeClass);
+      const windowSize = Math.min(this.readStagnation, this.hintAt);
+      if (this.recentOutcomes.length > windowSize) {
+        this.recentOutcomes.splice(0, this.recentOutcomes.length - windowSize);
+      }
       const outcomeCount = (this.resultClassCounts.get(outcomeClass) ?? 0) + 1;
+      // Refresh recency, then evict the oldest class past the cap so a long
+      // progressive streak cannot grow this map without bound.
+      this.resultClassCounts.delete(outcomeClass);
       this.resultClassCounts.set(outcomeClass, outcomeCount);
+      while (this.resultClassCounts.size > RESULT_CLASS_TRACK_LIMIT) {
+        const oldest = this.resultClassCounts.keys().next().value;
+        if (oldest === undefined) break;
+        this.resultClassCounts.delete(oldest);
+      }
       if (!polling && outcomeCount >= this.resultClassLimit) {
         return { action: "stop", reason: "result_class_repeat", repeated: outcomeCount, backoffMs: 0 };
       }
-      if (
-        this.readStagnation >= this.stopAt &&
-        this.stagnationHintIssued &&
-        (opts?.narrationRepeated || this.stagnationOutcomes.size <= 2)
-      ) {
+      // Stagnant = the window collapsed onto a handful of repeatable
+      // outcomes. A window of distinct reads (new files, new chunks, new
+      // queries) is progress even though nothing has been mutated yet.
+      const distinct = this.distinctRecent(windowSize);
+      const stagnantWindow =
+        distinct <= Math.max(2, Math.ceil(windowSize * READ_STAGNATION_DISTINCT_RATIO));
+      if (this.readStagnation >= this.stopAt && this.stagnationHintIssued && stagnantWindow) {
         return { action: "stop", reason: "read_stagnation", repeated: this.readStagnation, backoffMs: 0 };
       }
-      if (!this.stagnationHintIssued && this.readStagnation >= this.hintAt) {
+      if (!this.stagnationHintIssued && this.readStagnation >= this.hintAt && stagnantWindow) {
         this.stagnationHintIssued = true;
         hint = READ_STAGNATION_HINT;
       }
