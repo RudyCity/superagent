@@ -48,6 +48,34 @@ struct PendingPermission {
     tx: mpsc::Sender<String>,
 }
 
+#[derive(Clone)]
+struct SubTypeDef {
+    name: String,
+    description: String,
+    system_prompt: String,
+    role: String,
+}
+
+#[derive(Clone)]
+struct SubRecord {
+    id: String,
+    parent_session: String,
+    type_name: String,
+    role: String,
+    status: String,
+    result: Option<String>,
+    inbox: Vec<String>,
+    file_scope: Vec<String>,
+}
+
+#[derive(Clone)]
+struct SubContext {
+    name: String,
+    role: String,
+    allowed_tools: Vec<String>,
+    file_scope: Vec<String>,
+}
+
 struct PendingQuestion {
     id: String,
     session_id: String,
@@ -62,6 +90,8 @@ struct HostState {
     subscribers: Vec<Subscriber>,
     permissions: Vec<PendingPermission>,
     questions: Vec<PendingQuestion>,
+    sub_types: Vec<SubTypeDef>,
+    sub_records: Vec<SubRecord>,
     session_grants: Vec<String>,
     running_sessions: Vec<String>,
     sub_counter: u64,
@@ -78,6 +108,8 @@ fn state() -> &'static Mutex<HostState> {
             subscribers: Vec::new(),
             permissions: Vec::new(),
             questions: Vec::new(),
+            sub_types: Vec::new(),
+            sub_records: Vec::new(),
             session_grants: Vec::new(),
             running_sessions: Vec::new(),
             sub_counter: 0,
@@ -94,6 +126,8 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.subscribers.clear();
     guard.permissions.clear();
     guard.questions.clear();
+    guard.sub_types.clear();
+    guard.sub_records.clear();
     guard.session_grants.clear();
     guard.running_sessions.clear();
 }
@@ -809,6 +843,7 @@ fn sa_start_turn(req_json: &str) -> String {
         system_prompt: get("systemPrompt"),
         model_limit: parsed.get("modelLimit").and_then(|v| v.as_i64()).unwrap_or(0),
         working_limit: parsed.get("workingLimit").and_then(|v| v.as_i64()).unwrap_or(0),
+        subagent: None,
     };
     if req.session_id.is_empty() {
         return serde_json::json!({"ok": false, "error": "missing sessionId"}).to_string();
@@ -1574,6 +1609,7 @@ pub struct TurnRequest {
     system_prompt: String,
     model_limit: i64,
     working_limit: i64,
+    subagent: Option<SubContext>,
 }
 
 fn trim_end_slashes_all(text: &str) -> String {
@@ -2388,7 +2424,52 @@ fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
     *messages = result;
 }
 
+fn load_history_messages(req: &TurnRequest) -> Result<Vec<Value>, String> {
+    let conn = Connection::open_with_flags(
+        &current_config().db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT role, content FROM messages WHERE session_id = ?1 ORDER BY sequence_order ASC")
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query(rusqlite::params![req.session_id])
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    while let Ok(Some(row)) = rows.next() {
+        let role: String = row.get(0).unwrap_or_default();
+        let content: String = row.get(1).unwrap_or_default();
+        if matches!(role.as_str(), "user" | "assistant" | "system") {
+            out.push(serde_json::json!({"role": role, "content": text_of_stored(&content)}));
+        }
+    }
+    Ok(out)
+}
+
 fn run_provider_turn(req: &TurnRequest) -> Result<(String, String, String), String> {
+    let messages = load_history_messages(req)?;
+    let mut on_event = |kind: &str, chunk: &str| {
+        let ev_type = if kind == "reasoning" { "reasoning" } else { "text" };
+        broadcast_event_json(
+            &serde_json::json!({
+                "type": "agent_event",
+                "event": {"type": ev_type, "content": chunk},
+                "sessionId": req.session_id,
+                "workspace": req.workspace,
+            })
+            .to_string(),
+        );
+    };
+    run_provider_turn_inner(req, messages, true, &mut on_event)
+}
+
+fn run_provider_turn_inner(
+    req: &TurnRequest,
+    mut messages: Vec<Value>,
+    compact: bool,
+    on_event: &mut dyn FnMut(&str, &str),
+) -> Result<(String, String, String), String> {
     if !req.provider_error.is_empty() {
         return Err(req.provider_error.clone());
     }
@@ -2408,30 +2489,11 @@ fn run_provider_turn(req: &TurnRequest) -> Result<(String, String, String), Stri
     if req.provider_model.is_empty() {
         return Err("Provider model is empty".to_string());
     }
-    let mut messages: Vec<Value> = {
-        let conn = Connection::open_with_flags(
-            &current_config().db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare("SELECT role, content FROM messages WHERE session_id = ?1 ORDER BY sequence_order ASC")
-            .map_err(|e| e.to_string())?;
-        let mut rows = stmt
-            .query(rusqlite::params![req.session_id])
-            .map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        while let Ok(Some(row)) = rows.next() {
-            let role: String = row.get(0).unwrap_or_default();
-            let content: String = row.get(1).unwrap_or_default();
-            if matches!(role.as_str(), "user" | "assistant" | "system") {
-                out.push(serde_json::json!({"role": role, "content": text_of_stored(&content)}));
-            }
-        }
-        out
-    };
 
-    maybe_compact(req, &mut messages);
+    if compact {
+        maybe_compact(req, &mut messages);
+    }
+    let live = req.subagent.is_none();
 
     let mut final_text = String::new();
     let mut all_calls: Vec<Value> = Vec::new();
@@ -2450,23 +2512,11 @@ fn run_provider_turn(req: &TurnRequest) -> Result<(String, String, String), Stri
             "stream": true,
             "stream_options": {"include_usage": true},
             "messages": req_messages,
-            "tools": tool_schemas(),
+            "tools": tool_schemas_filtered(req),
         })
         .to_string();
         let round_start = std::time::Instant::now();
-        let mut on_event = |kind: &str, chunk: &str| {
-            let ev_type = if kind == "reasoning" { "reasoning" } else { "text" };
-            broadcast_event_json(
-                &serde_json::json!({
-                    "type": "agent_event",
-                    "event": {"type": ev_type, "content": chunk},
-                    "sessionId": req.session_id,
-                    "workspace": req.workspace,
-                })
-                .to_string(),
-            );
-        };
-        let outcome = provider_http(req, &body, true, &mut on_event)?;
+        let outcome = provider_http(req, &body, true, &mut *on_event)?;
         if let Some((prompt_tokens, completion_tokens, cached)) = outcome.usage {
             let mut usage_event = serde_json::json!({
                 "type": "agent_event",
@@ -2482,7 +2532,9 @@ fn run_provider_turn(req: &TurnRequest) -> Result<(String, String, String), Stri
             if let Some(cached_tokens) = cached {
                 usage_event["event"]["cachedPromptTokens"] = serde_json::json!(cached_tokens);
             }
-            broadcast_event_json(&usage_event.to_string());
+            if live {
+                broadcast_event_json(&usage_event.to_string());
+            }
         }
         final_text.push_str(&outcome.text);
         if outcome.tool_calls.is_empty() {
@@ -2517,30 +2569,34 @@ fn run_provider_turn(req: &TurnRequest) -> Result<(String, String, String), Stri
             let description = tool_description(&tc.name, &args_value);
             let tool_call_value =
                 serde_json::json!({"id": tc.id, "name": tc.name, "args": args_value});
-            broadcast_event_json(
-                &serde_json::json!({
-                    "type": "agent_event",
-                    "event": {"type": "tool_start", "toolCall": tool_call_value, "description": description},
-                    "sessionId": req.session_id,
-                    "workspace": req.workspace,
-                })
-                .to_string(),
-            );
+            if live {
+                broadcast_event_json(
+                    &serde_json::json!({
+                        "type": "agent_event",
+                        "event": {"type": "tool_start", "toolCall": tool_call_value, "description": description},
+                        "sessionId": req.session_id,
+                        "workspace": req.workspace,
+                    })
+                    .to_string(),
+                );
+            }
             let (result_text, is_error) = execute_tool(req, tc, &args_value, &description);
-            broadcast_event_json(
-                &serde_json::json!({
-                    "type": "agent_event",
-                    "event": {
-                        "type": "tool_end",
-                        "toolResult": {"toolCallId": tc.id, "name": tc.name, "result": result_text, "isError": is_error},
-                        "description": description,
-                        "toolCall": tool_call_value,
-                    },
-                    "sessionId": req.session_id,
-                    "workspace": req.workspace,
-                })
-                .to_string(),
-            );
+            if live {
+                broadcast_event_json(
+                    &serde_json::json!({
+                        "type": "agent_event",
+                        "event": {
+                            "type": "tool_end",
+                            "toolResult": {"toolCallId": tc.id, "name": tc.name, "result": result_text, "isError": is_error},
+                            "description": description,
+                            "toolCall": tool_call_value,
+                        },
+                        "sessionId": req.session_id,
+                        "workspace": req.workspace,
+                    })
+                    .to_string(),
+                );
+            }
             messages.push(serde_json::json!({
                 "role": "tool",
                 "tool_call_id": tc.id,
@@ -2813,6 +2869,75 @@ fn tool_schemas() -> Value {
                     "required": ["pattern"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "define_subagent",
+                "description": "Define a new subagent type with a specialized role and system prompt.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "description": {"type": "string"},
+                        "systemPrompt": {"type": "string"},
+                        "toolset": {"type": "string", "enum": ["coder", "researcher", "reviewer", "software-tester", "security-engineer", "chrome-agent", "docs-writer", "data-analyst", "general", "full"]},
+                        "baseType": {"type": "string"},
+                        "enableWriteTools": {"type": "boolean"}
+                    },
+                    "required": ["name", "description", "systemPrompt"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "invoke_subagent",
+                "description": "Invoke an instance of a defined subagent to run a background task.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "typeName": {"type": "string"},
+                        "role": {"type": "string"},
+                        "prompt": {"type": "string"},
+                        "wait": {"type": "boolean"},
+                        "mode": {"type": "string", "enum": ["inline", "background"]},
+                        "timeoutMs": {"type": "integer"},
+                        "inheritContext": {"type": "boolean"},
+                        "acceptance": {"type": "array", "items": {"type": "string"}},
+                        "context": {"type": "string"},
+                        "fileScope": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["typeName", "prompt"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "manage_subagents",
+                "description": "Manage subagent instances: action 'list' or 'report'.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"action": {"type": "string", "enum": ["list", "report"]}},
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "send_message",
+                "description": "Send a message to a running subagent instance.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "subagentId": {"type": "string"},
+                        "message": {"type": "string"}
+                    },
+                    "required": ["message"]
+                }
+            }
         }
     ])
 }
@@ -2862,6 +2987,10 @@ fn tool_description(name: &str, args: &Value) -> String {
         }
         "glob" => format!("Glob: {}", get("pattern")),
         "list_tools" => "List tools".to_string(),
+        "define_subagent" => format!("Define subagent: {}", get("name")),
+        "invoke_subagent" => format!("Invoke subagent: {}", get("typeName")),
+        "manage_subagents" => format!("Manage subagents: {}", get("action")),
+        "send_message" => "Send message to subagent".to_string(),
         "describe_tool" => format!(
             "Describe tools: {}",
             args.get("names")
@@ -3097,6 +3226,15 @@ fn execute_git_action(
         return ("Git action error: commit requires a message.".to_string(), true);
     }
     let readonly = matches!(action.as_str(), "status" | "diff" | "log");
+    if !files.is_empty() {
+        let resolved_files: Vec<String> = files
+            .iter()
+            .map(|f| resolve_against_workspace(&req.workspace, f))
+            .collect();
+        if !sub_scope_allows(req, &resolved_files) {
+            return scope_denied();
+        }
+    }
     if !readonly && !matches!(action.as_str(), "commit" | "add" | "restore" | "clean") {
         return (format!("Git action error: unsupported action '{action}'."), true);
     }
@@ -3485,6 +3623,9 @@ fn apply_edits_grouped(
         .iter()
         .map(|(p, _)| resolve_against_workspace(&req.workspace, p))
         .collect();
+    if !sub_scope_allows(req, &resolved_paths) {
+        return scope_denied();
+    }
     if file_policy(req, &resolved_paths, true) == Policy::Prompt
         && !ask_permission(
             req,
@@ -3738,6 +3879,9 @@ fn execute_apply_patch(
         .iter()
         .map(|(fp, _)| resolve_against_workspace(&req.workspace, fp))
         .collect();
+    if !sub_scope_allows(req, &resolved_paths) {
+        return scope_denied();
+    }
     if file_policy(req, &resolved_paths, true) == Policy::Prompt
         && !ask_permission(
             req,
@@ -4014,6 +4158,515 @@ fn describe_tools_text(names: &[String]) -> String {
     Value::Array(out).to_string()
 }
 
+fn normalize_sub_role(raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    match lower.as_str() {
+        "researcher" | "reviewer" | "software-tester" | "security-engineer" | "chrome-agent"
+        | "docs-writer" | "data-analyst" | "coder" => return lower,
+        "general" | "full" => return "coder".to_string(),
+        _ => {}
+    }
+    if lower.contains("research") || lower.contains("architect") {
+        "researcher".to_string()
+    } else if lower.contains("review") {
+        "reviewer".to_string()
+    } else if lower.contains("test") {
+        "software-tester".to_string()
+    } else if lower.contains("security") {
+        "security-engineer".to_string()
+    } else if lower.contains("chrome") || lower.contains("browser") {
+        "chrome-agent".to_string()
+    } else if lower.contains("doc") || lower.contains("writ") {
+        "docs-writer".to_string()
+    } else if lower.contains("data") || lower.contains("analy") {
+        "data-analyst".to_string()
+    } else {
+        "coder".to_string()
+    }
+}
+
+fn resolve_sub_role(
+    type_name: &str,
+    toolset_arg: &str,
+    base_type: &str,
+    enable_write: bool,
+) -> String {
+    if !toolset_arg.is_empty() {
+        return normalize_sub_role(toolset_arg);
+    }
+    if !base_type.is_empty() {
+        return normalize_sub_role(base_type);
+    }
+    let _ = enable_write;
+    normalize_sub_role(type_name)
+}
+
+fn role_allowed_tools(role: &str) -> Vec<String> {
+    let read_only = [
+        "read_file",
+        "ripgrep_search",
+        "glob",
+        "list_directory",
+        "list_tools",
+        "describe_tool",
+        "ask_question",
+    ];
+    match role {
+        "researcher" | "reviewer" | "security-engineer" | "data-analyst" | "chrome-agent" => {
+            read_only.iter().map(|s| s.to_string()).collect()
+        }
+        _ => [
+            "run_command",
+            "read_file",
+            "write_file",
+            "replace_file_content",
+            "multi_replace_file_content",
+            "apply_patch",
+            "ripgrep_search",
+            "glob",
+            "list_directory",
+            "git_action",
+            "list_tools",
+            "describe_tool",
+            "ask_question",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
+    }
+}
+
+fn tool_schemas_filtered(req: &TurnRequest) -> Value {
+    let all = tool_schemas();
+    let Some(sub) = &req.subagent else {
+        return all;
+    };
+    match all.as_array() {
+        Some(items) => Value::Array(
+            items
+                .iter()
+                .filter(|item| {
+                    let name = item
+                        .pointer("/function/name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    sub.allowed_tools.iter().any(|t| t == name)
+                })
+                .cloned()
+                .collect(),
+        ),
+        None => all,
+    }
+}
+
+fn sub_scope_allows(req: &TurnRequest, resolved_paths: &[String]) -> bool {
+    let Some(sub) = &req.subagent else {
+        return true;
+    };
+    if sub.file_scope.is_empty() {
+        return true;
+    }
+    let ws_norm = normalize_cmp_path(&req.workspace);
+    resolved_paths.iter().all(|p| {
+        let normalized = normalize_cmp_path(p);
+        let rel = normalized
+            .strip_prefix(&format!("{ws_norm}/"))
+            .unwrap_or(&normalized)
+            .to_string();
+        sub.file_scope.iter().any(|pat| {
+            let patn = pat.replace('\\', "/");
+            if patn.contains('*') {
+                glob_match(&patn.to_lowercase(), &rel) || glob_match(&patn.to_lowercase(), &normalized)
+            } else {
+                let full = normalize_cmp_path(&resolve_against_workspace(&req.workspace, &patn));
+                normalized == full || normalized.starts_with(&format!("{full}/"))
+            }
+        })
+    })
+}
+
+fn scope_denied() -> (String, bool) {
+    (
+        "Error: Access denied by delegated fileScope. Operation touches files outside allowed scope."
+            .to_string(),
+        true,
+    )
+}
+
+fn broadcast_subagents_for(parent_session: &str, workspace: &str) {
+    let list: Vec<Value> = {
+        let guard = state().lock().unwrap();
+        guard
+            .sub_records
+            .iter()
+            .filter(|r| r.parent_session == parent_session)
+            .map(|r| {
+                serde_json::json!({
+                    "id": r.id,
+                    "name": r.type_name,
+                    "role": r.role,
+                    "status": r.status,
+                })
+            })
+            .collect()
+    };
+    broadcast_event_json(
+        &serde_json::json!({
+            "type": "subagents_update",
+            "subagents": list,
+            "sessionId": parent_session,
+            "workspace": workspace,
+        })
+        .to_string(),
+    );
+}
+
+fn finish_sub_record(parent_session: &str, workspace: &str, id: &str, status: &str, result: Option<String>) {
+    {
+        let mut guard = state().lock().unwrap();
+        if let Some(rec) = guard
+            .sub_records
+            .iter_mut()
+            .find(|r| r.id == id && r.parent_session == parent_session)
+        {
+            rec.status = status.to_string();
+            rec.result = result;
+        }
+    }
+    broadcast_subagents_for(parent_session, workspace);
+}
+
+fn execute_define_subagent(args: &Value) -> (String, bool) {
+    let get = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let name = get("name");
+    let description = get("description");
+    let system_prompt = get("systemPrompt");
+    if name.is_empty() || description.is_empty() || system_prompt.is_empty() {
+        return (
+            "Error: define_subagent requires name, description, and systemPrompt".to_string(),
+            true,
+        );
+    }
+    let role = resolve_sub_role(
+        &name,
+        &get("toolset"),
+        &get("baseType"),
+        args.get("enableWriteTools").and_then(|v| v.as_bool()).unwrap_or(false),
+    );
+    let def = SubTypeDef {
+        name: name.clone(),
+        description,
+        system_prompt,
+        role,
+    };
+    let mut guard = state().lock().unwrap();
+    if let Some(existing) = guard.sub_types.iter_mut().find(|d| d.name == name) {
+        *existing = def;
+    } else {
+        guard.sub_types.push(def);
+    }
+    (format!("Subagent type \"{name}\" defined successfully."), false)
+}
+
+fn execute_invoke_subagent(
+    req: &TurnRequest,
+    args: &Value,
+) -> (String, bool) {
+    let get = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut type_name = get("typeName");
+    if type_name.is_empty() {
+        type_name = get("name");
+    }
+    let prompt = get("prompt");
+    if type_name.is_empty() || prompt.trim().is_empty() {
+        return (
+            "Error: invoke_subagent requires typeName and prompt".to_string(),
+            true,
+        );
+    }
+    let def: SubTypeDef = {
+        let guard = state().lock().unwrap();
+        match guard.sub_types.iter().find(|d| d.name == type_name).cloned() {
+            Some(d) => d,
+            None => {
+                let known = [
+                    "researcher",
+                    "reviewer",
+                    "software-tester",
+                    "security-engineer",
+                    "chrome-agent",
+                    "docs-writer",
+                    "data-analyst",
+                    "coder",
+                    "general",
+                    "full",
+                ];
+                if known.contains(&type_name.as_str()) {
+                    SubTypeDef {
+                        name: type_name.clone(),
+                        description: String::new(),
+                        system_prompt: String::new(),
+                        role: normalize_sub_role(&type_name),
+                    }
+                } else {
+                    return (
+                        format!(
+                            "Unknown subagent type '{type_name}'. Define it first with define_subagent."
+                        ),
+                        true,
+                    );
+                }
+            }
+        }
+    };
+    let role = def.role.clone();
+    let allowed = role_allowed_tools(&role);
+    let file_scope: Vec<String> = args
+        .get("fileScope")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let running = {
+        let guard = state().lock().unwrap();
+        guard
+            .sub_records
+            .iter()
+            .filter(|r| r.parent_session == req.session_id && r.status == "running")
+            .count()
+    };
+    if running >= 4 {
+        return ("Error: too many concurrent subagents (max 4)".to_string(), true);
+    }
+    let sub_id = format!("sub_{}", rand_hex(12));
+    {
+        let mut guard = state().lock().unwrap();
+        guard.sub_records.push(SubRecord {
+            id: sub_id.clone(),
+            parent_session: req.session_id.clone(),
+            type_name: type_name.clone(),
+            role: role.clone(),
+            status: "running".to_string(),
+            result: None,
+            inbox: Vec::new(),
+            file_scope: file_scope.clone(),
+        });
+    }
+    broadcast_subagents_for(&req.session_id, &req.workspace);
+
+    let mut nested_system = req.system_prompt.clone();
+    nested_system.push_str(&format!("\n\n# SUBAGENT ROLE: {role} ({type_name})"));
+    if !def.system_prompt.is_empty() {
+        nested_system.push_str(&format!("\n\n{}", def.system_prompt));
+    }
+    if args.get("inheritContext").and_then(|v| v.as_bool()).unwrap_or(false) {
+        nested_system.push_str(&format!(
+            "\n\nPARENT CONTEXT SNAPSHOT:\nParent workspace: {}\nParent session: {}",
+            req.workspace, req.session_id
+        ));
+    }
+    if let Some(ctx) = args.get("context").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        nested_system.push_str(&format!("\n\n## Context\n{ctx}"));
+    }
+    if let Some(items) = args.get("acceptance").and_then(|v| v.as_array()) {
+        if !items.is_empty() {
+            nested_system.push_str("\n\n## Acceptance");
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    nested_system.push_str(&format!("\n- {s}"));
+                }
+            }
+        }
+    }
+    if !file_scope.is_empty() {
+        nested_system.push_str(&format!(
+            "\n\nFILE SCOPE: You may only touch these paths: {}",
+            file_scope.join(", ")
+        ));
+    }
+
+    let nested_req = TurnRequest {
+        session_id: req.session_id.clone(),
+        workspace: req.workspace.clone(),
+        client_mode: req.client_mode.clone(),
+        provider_base_url: req.provider_base_url.clone(),
+        provider_api_key: req.provider_api_key.clone(),
+        provider_model: req.provider_model.clone(),
+        provider_type: req.provider_type.clone(),
+        provider_error: req.provider_error.clone(),
+        system_prompt: nested_system,
+        model_limit: req.model_limit,
+        working_limit: req.working_limit,
+        subagent: Some(SubContext {
+            name: type_name.clone(),
+            role: role.clone(),
+            allowed_tools: allowed,
+            file_scope,
+        }),
+    };
+    let progress = Arc::new(Mutex::new(String::new()));
+    let (tx, rx) = mpsc::channel::<Result<(String, String, String), String>>();
+    {
+        let progress2 = progress.clone();
+        std::thread::spawn(move || {
+            let mut on_event = |kind: &str, chunk: &str| {
+                if kind == "text" {
+                    progress2.lock().unwrap().push_str(chunk);
+                }
+            };
+            let initial = vec![serde_json::json!({"role": "user", "content": prompt})];
+            let res = run_provider_turn_inner(&nested_req, initial, false, &mut on_event);
+            let _ = tx.send(res);
+        });
+    }
+
+    let wait = args.get("wait").and_then(|v| v.as_bool()).unwrap_or(false)
+        || args.get("mode").and_then(|v| v.as_str()) == Some("inline");
+    if !wait {
+        let parent_session = req.session_id.clone();
+        let parent_ws = req.workspace.clone();
+        let rec_id = sub_id.clone();
+        std::thread::spawn(move || match rx.recv() {
+            Ok(Ok((text, _, _))) => {
+                finish_sub_record(&parent_session, &parent_ws, &rec_id, "completed", Some(text))
+            }
+            Ok(Err(e)) => finish_sub_record(&parent_session, &parent_ws, &rec_id, "failed", Some(e)),
+            Err(_) => finish_sub_record(&parent_session, &parent_ws, &rec_id, "failed", None),
+        });
+        return (format!("Subagent \"{type_name}\" spawned as {sub_id}."), false);
+    }
+    let timeout_ms: Option<u64> = args
+        .get("timeoutMs")
+        .and_then(|v| v.as_i64())
+        .map(|v| v.clamp(30_000, 86_400_000) as u64);
+    let recv_result = match timeout_ms {
+        Some(ms) => rx.recv_timeout(std::time::Duration::from_millis(ms)),
+        None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+    };
+    match recv_result {
+        Ok(Ok((text, _, _))) => {
+            finish_sub_record(&req.session_id, &req.workspace, &sub_id, "completed", Some(text.clone()));
+            if text.is_empty() {
+                ("(subagent produced no output)".to_string(), true)
+            } else {
+                (text, false)
+            }
+        }
+        Ok(Err(e)) => {
+            finish_sub_record(&req.session_id, &req.workspace, &sub_id, "failed", Some(e.clone()));
+            (format!("Subagent failed: {e}"), true)
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let partial = progress.lock().unwrap().clone();
+            finish_sub_record(
+                &req.session_id,
+                &req.workspace,
+                &sub_id,
+                "failed",
+                Some(partial.clone()),
+            );
+            (format!("Subagent timed out. Partial output:\n{partial}"), true)
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            finish_sub_record(&req.session_id, &req.workspace, &sub_id, "failed", None);
+            ("Subagent thread disconnected".to_string(), true)
+        }
+    }
+}
+
+fn execute_manage_subagents(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let guard = state().lock().unwrap();
+    let records: Vec<&SubRecord> = guard
+        .sub_records
+        .iter()
+        .filter(|r| r.parent_session == req.session_id)
+        .collect();
+    match action.as_str() {
+        "list" => {
+            if records.is_empty() {
+                ("(no subagents)".to_string(), false)
+            } else {
+                let lines: Vec<String> = records
+                    .iter()
+                    .map(|r| format!("- {} {} ({}) — {}", r.id, r.type_name, r.role, r.status))
+                    .collect();
+                (lines.join("\n"), false)
+            }
+        }
+        "report" => {
+            if records.is_empty() {
+                ("(no subagents)".to_string(), false)
+            } else {
+                let lines: Vec<String> = records
+                    .iter()
+                    .map(|r| {
+                        let snippet: String = r
+                            .result
+                            .clone()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(300)
+                            .collect();
+                        format!("- {} [{}]: {}", r.type_name, r.status, snippet)
+                    })
+                    .collect();
+                (lines.join("\n"), false)
+            }
+        }
+        _ => (format!("Error: unknown manage_subagents action '{action}'"), true),
+    }
+}
+
+fn execute_send_message(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let get = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut target = get("subagentId");
+    if target.is_empty() {
+        target = get("name");
+    }
+    if target.is_empty() {
+        target = get("typeName");
+    }
+    let message = get("message");
+    if message.is_empty() {
+        return ("Error: send_message requires a message".to_string(), true);
+    }
+    let mut guard = state().lock().unwrap();
+    if let Some(rec) = guard
+        .sub_records
+        .iter_mut()
+        .find(|r| r.parent_session == req.session_id && (r.id == target || r.type_name == target))
+    {
+        rec.inbox.push(message);
+        let name = rec.type_name.clone();
+        return (format!("Message queued for {name}."), false);
+    }
+    (format!("Error: subagent '{target}' not found"), true)
+}
+
 fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     let get_str = |key: &str| {
         args.get(key)
@@ -4021,6 +4674,17 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             .unwrap_or("")
             .to_string()
     };
+    if let Some(sub) = &req.subagent {
+        if !sub.allowed_tools.iter().any(|t| t == &tc.name) {
+            return (
+                format!(
+                    "Error: Tool '{}' is not available to subagent role '{}'",
+                    tc.name, sub.role
+                ),
+                true,
+            );
+        }
+    }
     match tc.name.as_str() {
         "run_command" => {
             let mut command = get_str("command");
@@ -4046,6 +4710,9 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
                 .iter()
                 .map(|p| resolve_against_workspace(&req.workspace, p))
                 .collect();
+            if !sub_scope_allows(req, &resolved_paths) {
+                return scope_denied();
+            }
             if file_policy(req, &resolved_paths, false) == Policy::Prompt
                 && !ask_permission(
                     req,
@@ -4089,6 +4756,9 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
                 .iter()
                 .map(|(p, _)| resolve_against_workspace(&req.workspace, p))
                 .collect();
+            if !sub_scope_allows(req, &resolved_paths) {
+                return scope_denied();
+            }
             if file_policy(req, &resolved_paths, true) == Policy::Prompt
                 && !ask_permission(
                     req,
@@ -4130,6 +4800,9 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             } else {
                 resolve_against_workspace(&req.workspace, &root_arg)
             };
+            if !sub_scope_allows(req, std::slice::from_ref(&resolved_root)) {
+                return scope_denied();
+            }
             if file_policy(req, std::slice::from_ref(&resolved_root), false) == Policy::Prompt
                 && !ask_permission(
                     req,
@@ -4150,6 +4823,9 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             } else {
                 resolve_against_workspace(&req.workspace, &path_arg)
             };
+            if !sub_scope_allows(req, std::slice::from_ref(&resolved)) {
+                return scope_denied();
+            }
             if file_policy(req, std::slice::from_ref(&resolved), false) == Policy::Prompt
                 && !ask_permission(
                     req,
@@ -4316,6 +4992,9 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             } else {
                 resolve_against_workspace(&req.workspace, &root_arg)
             };
+            if !sub_scope_allows(req, std::slice::from_ref(&resolved_root)) {
+                return scope_denied();
+            }
             if file_policy(req, std::slice::from_ref(&resolved_root), false) == Policy::Prompt
                 && !ask_permission(
                     req,
@@ -4329,6 +5008,10 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             }
             (glob_workspace(&resolved_root, &pattern), false)
         }
+        "define_subagent" => execute_define_subagent(args),
+        "invoke_subagent" => execute_invoke_subagent(req, args),
+        "manage_subagents" => execute_manage_subagents(req, args),
+        "send_message" => execute_send_message(req, args),
         "ask_question" => {
             let question = get_str("question");
             let options: Vec<String> = args
@@ -4825,6 +5508,10 @@ mod tests {
                         let sse = if last_role == "tool" {
                         if last_content.is_empty() {
                             sse_text("created-ok")
+                        } else if last_content.contains("defined successfully") {
+                            sse_text("defined-ok")
+                        } else if last_content.contains("fileScope") {
+                            sse_text("scope-denied")
                         } else if last_content.contains("MARKER-XYZZY") {
                             sse_text("read-ok")
                         } else if last_content.contains("??") {
@@ -4842,6 +5529,36 @@ mod tests {
                         } else {
                             sse_text(&format!("answer-was-{last_content}"))
                         }
+                    } else if body_text.contains("You find markers") {
+                        sse_tool(
+                            "call_20",
+                            "ripgrep_search",
+                            &serde_json::json!({"pattern": "MARKER-XYZZY"}),
+                        )
+                    } else if last_content.contains("define a seeker") {
+                        sse_tool(
+                            "call_21",
+                            "define_subagent",
+                            &serde_json::json!({"name": "seeker", "description": "finder", "systemPrompt": "You find markers.", "toolset": "researcher"}),
+                        )
+                    } else if last_content.contains("define a scoped") {
+                        sse_tool(
+                            "call_22",
+                            "define_subagent",
+                            &serde_json::json!({"name": "scoped", "description": "scoped finder", "systemPrompt": "You find markers.", "toolset": "researcher"}),
+                        )
+                    } else if last_content.contains("delegate scoped") {
+                        sse_tool(
+                            "call_23",
+                            "invoke_subagent",
+                            &serde_json::json!({"typeName": "scoped", "prompt": "find MARKER-XYZZY in workspace", "wait": true, "fileScope": ["nope/**"]}),
+                        )
+                    } else if last_content.contains("delegate search") {
+                        sse_tool(
+                            "call_24",
+                            "invoke_subagent",
+                            &serde_json::json!({"typeName": "seeker", "prompt": "find MARKER-XYZZY in workspace", "wait": true}),
+                        )
                     } else if last_content.contains("write the key") {
                         sse_tool(
                             "call_3",
@@ -6548,6 +7265,100 @@ mod tests {
         assert!(
             !ev2.iter().any(|e| event_type(e) == "permission_required"),
             "glob must not prompt: {ev2:?}"
+        );
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subagent_delegation() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(dir.join("AGENTS.md"), "Project marker word: MARKER-XYZZY-123\n").unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> Vec<Value> {
+            let chat = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat["status"], 200, "chat {cmid}: {chat}");
+            collect_events(&rx, 30, completed)
+        };
+
+        // Define the researcher subagent type.
+        let ev1 = run_turn(&mut engine, "define a seeker subagent", "sub-turn-001");
+        assert!(assembled_of(&ev1).contains("defined-ok"), "define turn: {ev1:?}");
+
+        // Delegate: nested researcher searches and reports back.
+        let ev2 = run_turn(&mut engine, "delegate search please", "sub-turn-002");
+        assert!(
+            assembled_of(&ev2).contains("answer-was-read-ok"),
+            "delegate turn: {ev2:?}"
+        );
+        assert!(
+            ev2.iter().any(|e| {
+                e.pointer("/event/toolCall/name").and_then(|v| v.as_str()) == Some("invoke_subagent")
+            }),
+            "invoke_subagent tool_start: {ev2:?}"
+        );
+        assert!(
+            !ev2.iter().any(|e| event_type(e) == "permission_required"),
+            "read-only delegation must not prompt: {ev2:?}"
+        );
+
+        // Scoped variant: fileScope blocks the nested search at the root.
+        let ev3 = run_turn(&mut engine, "define a scoped subagent", "sub-turn-003");
+        assert!(assembled_of(&ev3).contains("defined-ok"), "define scoped: {ev3:?}");
+        let ev4 = run_turn(&mut engine, "delegate scoped please", "sub-turn-004");
+        assert!(
+            assembled_of(&ev4).contains("scope-denied"),
+            "scoped delegate turn: {ev4:?}"
         );
         unsubscribe_events(sub_id);
 

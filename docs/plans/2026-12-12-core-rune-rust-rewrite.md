@@ -193,6 +193,16 @@ contracts below, captured from source and live responses:
   (no prompt in-workspace). Prompt TOOL_DISCOVERY line now lists them.
   Sources: `base.ts:249` (TOOL_DISCOVERY contract), toolDiscoveryState
   tool names.
+- **C24 Subagents** (slice 13): `define_subagent` {name, description,
+  systemPrompt, toolset?, baseType?, enableWriteTools?} registers a type
+  (`Subagent type "<name>" defined successfully.`); `invoke_subagent`
+  {typeName, role?, prompt, wait?, mode?, timeoutMs?, inheritContext?,
+  acceptance?, context?, fileScope?} runs a nested provider turn in its own
+  thread with role-filtered schemas, TASK BRIEF sections, fileScope
+  enforcement, timeout clamping (30s–24h, partial salvage); instances
+  broadcast via `subagents_update`; `manage_subagents` list/report;
+  `send_message` queues to the instance inbox. Nested turns cannot spawn
+  (schema-filtered). Sources: `subagentTools.ts:232,292`, `toolsets.ts:513`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -268,11 +278,19 @@ contracts below, captured from source and live responses:
 - **U26** Accept-turn size guard measures chars, TS measures bytes.
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
-- **U28** Full agent loop semantics (subagents, browser/MCP tool surfaces,
-  context graph/memory) — slice 13+. Slice 5/9/10/11/12 cover the tool
-  round-trip, permission policy, and thirteen tools (run/read-batch/
-  write-batch/replace-batch/multi-replace/apply-patch/ask/ripgrep/list/git/
-  glob/list_tools/describe_tool).
+- **U28** Full agent loop semantics (browser/MCP tool surfaces, context
+  graph/memory) — slice 14+. Slice 5/9/10/11/12/13 cover the tool
+  round-trip, permission policy, thirteen tools, and type-defined
+  subagents with role toolsets.
+- **U56** Nested subagent text/tool events are not forwarded to the parent
+  SSE stream (only `subagents_update` + the invoke tool result); TS
+  surfaces subagent activity in its own views.
+- **U57** Subagent concurrency cap (4 running per session), spawn return
+  text, and background completion surfacing are slice-defined.
+- **U58** `send_message` only queues into the instance inbox; delivery into
+  a running nested turn is not implemented.
+- **U59** Background subagent results surface via `manage_subagents`
+  report only (no push notification turn).
 - **U55** `describe_tool` unknown-name entries and `list_tools` ranking are
   slice-defined (TS ranks by intent relevance; slice filters by substring).
 - **U31** Permission policy ported (off/scoped/full, protected, sensitive,
@@ -538,6 +556,14 @@ Slice 12 (measured 2026-12-13):
 | Live discovery→search chain (real provider) | — | model called `list_tools` then `ripgrep_search`, answered `SLICE12-MARKER-5` exactly, completed | ✓ |
 | Regression: slices 1–11 tests | — | still green (11/11 suite) | ✓ |
 
+Slice 13 (measured 2026-12-13):
+
+| Target | Baseline | Slice 13 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `subagent_delegation` | — | 1/1 pass (define researcher → nested ripgrep report relayed; scoped variant denied by fileScope) | PARITY ✓ (slice scope) |
+| Live delegation (real provider) | — | model defined `seeker`, invoked it synchronously, nested search reported `SUB-MARKER-7` at `AGENTS.md:1`, parent relayed the report | ✓ |
+| Regression: slices 1–12 tests | — | still green (12/12 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -577,7 +603,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–12 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–13 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

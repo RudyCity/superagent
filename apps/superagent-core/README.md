@@ -115,3 +115,9 @@ Slice 12 (discovery + glob) evidence: fixture test drives `list_tools`
 discovery and `glob` nested-file matching with no prompts; live run had
 the model discover via `list_tools`, search via `ripgrep_search`, and
 answer the workspace marker exactly.
+
+Slice 13 (subagents) evidence: fixture test defines a researcher type,
+delegates a nested search that reports back through the parent tool
+result, and proves fileScope denial for an out-of-scope nested search;
+live run had the model define `seeker`, invoke it synchronously, and
+relay its marker report with file:line evidence.
