@@ -76,3 +76,11 @@ proves compaction (summarize call, SUMMARY-TEXT in the main request,
 `token_usage` event, `compaction_events` row) with AGENTS.md markers
 reaching the provider in the system prompt; live script answered the
 workspace marker word exactly through a real provider turn.
+
+Slice 7 (interop) evidence: the Rune attach client drove the slice Core
+over a real PTY (streamed marker answer, `/sessions`, `/resume` replay,
+clean Ctrl+C exit) and rendered a live permission prompt from a slice
+broadcast; no-init chat returns the identical 400 on both cores. Same-session
+footprint: slice idle 12.5 MB WorkingSet / 2874 ms startup vs TS Core
+136.6 MB / 3527 ms; binary 9.98 MB. Production cutover remains gated (see
+handoff artifact runbook).

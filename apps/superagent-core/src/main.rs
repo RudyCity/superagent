@@ -54,6 +54,16 @@ fn parse_cli(args: &[String]) -> Cli {
             db_path = next.cloned();
         } else if let Some(value) = arg.strip_prefix("--db=") {
             db_path = Some(value.to_string());
+        } else if arg == "--client-mode" {
+            if let Some(value) = next {
+                if value.to_lowercase().contains("chrome") {
+                    chrome_extension = true;
+                }
+            }
+        } else if let Some(value) = arg.strip_prefix("--client-mode=") {
+            if value.to_lowercase().contains("chrome") {
+                chrome_extension = true;
+            }
         } else if arg == "--chrome-extension" {
             chrome_extension = true;
         } else if arg == "--help" || arg == "-h" {

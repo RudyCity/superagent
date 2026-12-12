@@ -144,6 +144,13 @@ contracts below, captured from source and live responses:
   prompt/completion/cached tokens + duration. Sources:
   `GuidelineLoader.ts:223`, `SummarizationStrategy.ts:37`,
   `summarizeChunked.ts:22`, `messageRetention.ts:11`, `AgentEvents.ts:32`.
+- **C18 Attach interoperability** (slice 7): the Rune attach client (separate
+  branch) drives the slice Core over a real PTY — header, streamed reply,
+  `/sessions`, `/resume` history replay, Ctrl+C exit 0. Permission prompts
+  rendered by the attach client from slice broadcasts (observed live).
+  No-init chat parity: TS `--server` registers a CLI session only from the
+  interactive TUI (`app.tsx:2797`), so chat without init is 400
+  `Session not initialized` on BOTH cores for unbound workspaces.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -405,16 +412,48 @@ Slice 6 (measured 2026-12-12):
 
 New host surface: compaction engine (threshold/retention/summarize/heuristic
 + ledger row), reasoning-delta forwarding, usage capture. U36–U41 recorded.
+
+Slice 7 (measured 2026-12-12, same-session comparison):
+
+| Target | Baseline (TS Core) | Slice server | Verdict |
+|:---|---:|:---|:---|
+| T1 Idle footprint | WS 136.6 MB / private 355.3 MB | WS **12.5 MB** / private 5.2 MB | ≤40 MB goal ✓ (slice-level; judged finally at cutover) |
+| T2 Distribution | 1.43 GB node_modules | single exe **9.98 MB** | ≤25 MB ✓ |
+| T5 Startup to first ping | 3527 ms | 2874 ms | ≤5 s hard bound ✓ (≤2 s goal missed) |
+| Attach interop (PTY) | — | Rune attach vs slice core: header/stream/`/sessions`/`/resume`/exit 0 all ✓; permission prompt rendered from slice broadcast ✓ | PASS |
+| No-init chat parity | 400 Session not initialized | 400 Session not initialized | PARITY ✓ |
+| Regression: slices 1–6 tests | — | still green (6/6 suite) | ✓ |
+
+Launch-contract alignment verified: tray spawns `dist/cli.js` via
+`cli_launcher.rs` passing user args through; the slice binary accepts the
+same surface (`--server`, `--port`, positional port, `--chrome-extension`,
+`--client-mode`, `--config-dir`, `$SUPERAGENT_CONFIG_DIR`).
 System-level targets T1/T2/T5 are judged at S7 cutover.
 
 ## Cutover (Phase 6) - deletions, dead-ref sweep result, data migration evidence
 
-Not started. No deletions on `main` until S7.
+Runbook (recorded, NOT executed — production flip is gated on operator
+approval; repo R0–R7 status is `blocked`):
+
+1. Port supervised-worker receipts (U17) and verify MCP-owner isolation
+   (Core restart must not restart the independent MCP owner).
+2. Tray flip: teach `cli_launcher.rs` native-binary resolution
+   (`SUPERAGENT_CORE_BIN` env or sibling `superagent-core.exe`) spawning the
+   slice binary with the same args; keep TS path as fallback during soak.
+3. Soak on the private testing profile (`SUPERAGENT_CONFIG_DIR` +
+   dedicated loopback port): attach client, T-Line, and tray flows against
+   the slice Core; compare against TS baseline evidence in this artifact.
+4. On operator approval: flip production launch; only then delete the TS
+   serving path (`server.ts`/`serverRoutes.ts`/agent graph) in the same
+   task, run the dead-reference sweep (playbook §7), and update
+   docs/changelog/version.
+5. Rollback at any step before deletion: revert the flip commit — TS Core
+   remains fully functional on `main` (this branch never modified it).
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4, Slice 6 DONE (system prompt assembly, compaction,
-token usage; live marker proof via real provider); next slice S7 (cutover
-interoperability: attach-client interop proof, supervisor/tray launch
-contract, deletion plan execution on main).**
-U1–U41 open by name; parity claims exclude them.
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–7 built and proven on
+`rewrite/core-rust-rune`); Phase 6 cutover NOT executed — gated on operator
+approval (R0–R7 blocked) plus U17 (supervised receipts) and deep agent
+parity (U28/U31/U36).** All scratch servers from verification were stopped;
+no production listener was touched.
