@@ -54,6 +54,20 @@ export function visionAutostartDisabled(): boolean {
   return raw === "0" || raw === "false" || raw === "off";
 }
 
+/**
+ * Whether the Core should spawn the Vision daemon at boot instead of waiting
+ * for the first vision request.
+ *
+ * Default is lazy: the Python/Torch daemon costs several hundred MB resident,
+ * and every consumer (`/api/browser/detect-ui`, browser macros, chrome vision
+ * tools, toCode analysis) already calls `ensureVisionDaemon()` first. Set
+ * `SUPERAGENT_VISION_EAGER=1` to restore the historical boot-time spawn.
+ */
+export function shouldEagerStartVisionProcess(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.SUPERAGENT_VISION_EAGER ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "on";
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

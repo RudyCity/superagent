@@ -1,5 +1,8 @@
 import path from "node:path";
-import { SshProxyService } from "../../ssh/sshProxy.js";
+// `SshProxyService` pulls in `ssh2-sftp-client` → `ssh2` (which eagerly builds a
+// 16MB poly1305 WASM buffer). Loading it here made every Core boot pay for SSH
+// that most installations never use, so it is imported on first SSH project use.
+import type { SshProxyService } from "../../ssh/sshProxy.js";
 import { workspaceMode, type SshWorkspaceConfig } from "../../ssh/workspaceMode.js";
 import { getProject, type RegisteredProject } from "../../project/projectRegistry.js";
 import { isSystemDestructiveCommand, isModelConfigAccess, isSensitiveEnvFileAccess } from "../../permissions.js";
@@ -65,13 +68,24 @@ function getEntry(args: Record<string, any>, targetWorkspace: string, projectId?
   return resolveEntry(getProject(id), targetWorkspace);
 }
 
+let sshProxyServiceCtor: (new (options: { trackGlobalToolOutput: boolean; allowInteractiveAuth: boolean }) => SshProxyService) | null = null;
+
+/** Load `ssh2`/`ssh2-sftp-client` only when a standalone SSH project is used. */
+async function loadSshProxyService(): Promise<NonNullable<typeof sshProxyServiceCtor>> {
+  if (!sshProxyServiceCtor) {
+    const mod = await import("../../ssh/sshProxy.js");
+    sshProxyServiceCtor = mod.SshProxyService;
+  }
+  return sshProxyServiceCtor;
+}
+
 /** One SSH/SFTP client per registered project keeps connections and caches isolated. */
 export class StandaloneSshProjectProvider implements ProjectProvider {
   readonly kind = "ssh" as const;
   private connections = new Map<string, SshProjectConnection>();
   private readonly allConnections = new Set<SshProjectConnection>();
 
-  private getConnection(project: RegisteredProject): SshProjectConnection {
+  private async getConnection(project: RegisteredProject): Promise<SshProjectConnection> {
     if (project.type !== "ssh" || !project.target) throw new Error("Project must be a registered standalone SSH project.");
     const existing = this.connections.get(project.id);
     if (existing && existing.target === project.target && !existing.closeRequested) return existing;
@@ -81,10 +95,11 @@ export class StandaloneSshProjectProvider implements ProjectProvider {
     }
     const config = workspaceMode.parseSshTarget(project.target);
     if (!config) throw new Error("Could not parse SSH target for project " + project.id + ". Use ssh://user@host[:port]/absolute/remote/root.");
+    const SshProxy = await loadSshProxyService();
     const connection: SshProjectConnection = {
       target: project.target,
       config,
-      proxy: new SshProxyService({ trackGlobalToolOutput: false, allowInteractiveAuth: false }),
+      proxy: new SshProxy({ trackGlobalToolOutput: false, allowInteractiveAuth: false }),
       inFlight: 0,
       closeRequested: false,
       closeWaiters: [],
@@ -190,7 +205,7 @@ export class StandaloneSshProjectProvider implements ProjectProvider {
       throw new Error("Project configuration changed after target resolution; resolve the project again before retrying.");
     }
     const resolved = resolveEntry(currentProject, context.workspace);
-    const entry = this.getConnection(resolved.project);
+    const entry = await this.getConnection(resolved.project);
     entry.inFlight += 1;
     const selectedPath = getRemotePath(resolved.uri);
     const registeredRoot = getRemotePath(resolved.project.target!);
@@ -231,7 +246,8 @@ export class StandaloneSshProjectProvider implements ProjectProvider {
 
     const startedAt = Date.now();
     const timeoutMs = Math.max(1000, Math.min(15000, options.timeoutMs ?? 8000));
-    const proxy = new SshProxyService({ trackGlobalToolOutput: false, allowInteractiveAuth: false });
+    const SshProxy = await loadSshProxyService();
+    const proxy = new SshProxy({ trackGlobalToolOutput: false, allowInteractiveAuth: false });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
     let disconnectPromise: Promise<void> | undefined;
@@ -347,7 +363,7 @@ export class StandaloneSshProjectProvider implements ProjectProvider {
     try {
       const resolved = getEntry(args, targetWorkspace, projectId);
       const project = resolved.project;
-      const entry = this.getConnection(project);
+      const entry = await this.getConnection(project);
       entry.inFlight += 1;
       const selectedPath = getRemotePath(resolved.uri);
       const registeredRoot = getRemotePath(project.target!);

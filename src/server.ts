@@ -897,7 +897,12 @@ export async function runServer(port: number, silent = false, defaultClientMode:
     // Supervised Core workers never own fixed-port Vision. Vision is managed
     // by its independent lifecycle; legacy direct servers retain historical
     // startup behavior for backward compatibility.
-    if (process.env.SUPERAGENT_CORE_WORKER !== "1") {
+    //
+    // Default is lazy spawn: the daemon is Python/Torch (~365MB resident) and
+    // every caller already wakes it through ensureVisionDaemon(). Set
+    // SUPERAGENT_VISION_EAGER=1 to keep the historical boot-time spawn.
+    const { shouldEagerStartVisionProcess } = await import("./core/runtime/visionDaemonWake.js");
+    if (process.env.SUPERAGENT_CORE_WORKER !== "1" && shouldEagerStartVisionProcess()) {
     try {
       const { execa } = await import("execa");
       const { applyProcessIntent } = await import("./core/process/processSpawnPolicy.js");

@@ -6,8 +6,10 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Client } from "ssh2";
-import SFTPClient from "ssh2-sftp-client";
+// SSH transport is lazy: `ssh2` (and its eager 16MB poly1305 WASM buffer) plus
+// `ssh2-sftp-client` are only loaded when an SSH workspace actually connects.
+// They used to load on every Core boot through this module.
+import type { Client } from "ssh2";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -25,7 +27,6 @@ import {
 } from "./WorkspaceChainConfig.js";
 import { sshLogger } from "../ssh/sshLogger.js";
 import { workspaceMode } from "../ssh/workspaceMode.js";
-import { resolveHostAlias, findDefaultPrivateKey } from "../ssh/sshConfig.js";
 import { ChainSshConnection, WorkspaceChainRequestContext } from "./WorkspaceChainManagerTypes.js";
 
 class WorkspaceChainManagerClass {
@@ -224,6 +225,12 @@ class WorkspaceChainManagerClass {
 
   /** Internal SSH connection logic */
   private async _doConnectSsh(nodeId: string, config: NonNullable<WorkspaceNode["sshConfig"]>): Promise<void> {
+    // SSH transport + ~/.ssh/config parsing are loaded here, not at boot.
+    const [{ resolveHostAlias, findDefaultPrivateKey }, { default: SFTPClient }] = await Promise.all([
+      import("../ssh/sshConfig.js"),
+      import("ssh2-sftp-client"),
+    ]);
+
     // SSH config file support: resolve host alias from ~/.ssh/config
     const alias = resolveHostAlias(config.host);
     if (alias) {
