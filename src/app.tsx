@@ -1,8 +1,7 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo, Suspense } from "react";
 import { Box, Text, useApp } from "ink";
 import ChatTextInput, { ChatTextInputRef } from "./components/ChatTextInput.js";
-import { Agent } from "./core/agent.js";
-import type { AgentEvent, PermissionHandler, QuestionHandler, QuestionItem } from "./core/agent.js";
+import type { Agent, AgentEvent, PermissionHandler, QuestionHandler, QuestionItem } from "./core/agent.js";
 import type { ToolCall } from "./core/conversation.js";
 import { getContextWindowLimit, getInstalledSkills, getConfiguredProviders, switchActiveProvider, fetchAndCacheModels, getRootConfigDir, getEffectiveMasterModel, getSettings, getModelPresets, getActivePreset, setActivePreset, getSessionPresetRevision, getTrustedDirectories } from "./core/config.js";
 import { type MessageContent, contentToString } from "./core/conversation.js";
@@ -2773,154 +2772,165 @@ export function App({
 
   useEffect(() => {
     registerQuestionHandler(questionHandler);
-    const agent = new Agent(handleEvent, permissionHandler, questionHandler);
-    agent.tier = "single";
-    if (pendingPreferParallelOverrideRef.current !== undefined) {
-      agent.preferParallelOverride = pendingPreferParallelOverrideRef.current;
-      agent.initialPreferParallel = pendingPreferParallelOverrideRef.current;
-      agent.initialPreferParallelReason = "user-toggle";
-    }
-    agentRef.current = agent;
-    void reloadInputHistoryForWorkspace();
-    try {
-      const initPath = agent.getCurrentHistoryFilePath();
-      if (initPath) {
-        setSessionId(path.basename(initPath, ".json"));
+    let cancelled = false;
+    let sigintHandler: (() => void) | null = null;
+    void (async () => {
+      const { Agent: AgentCtor } = await import("./core/agent.js");
+      if (cancelled) return;
+      const agent = new AgentCtor(handleEvent, permissionHandler, questionHandler);
+      agent.tier = "single";
+      if (pendingPreferParallelOverrideRef.current !== undefined) {
+        agent.preferParallelOverride = pendingPreferParallelOverrideRef.current;
+        agent.initialPreferParallel = pendingPreferParallelOverrideRef.current;
+        agent.initialPreferParallelReason = "user-toggle";
       }
-    } catch {}
-
-    // Register with extension server
-    import("./server.js").then(({ registerCliAgent }) => {
-      registerCliAgent(agent, process.cwd(), "single");
-    }).catch(() => {});
-
-    const handleSigint = () => {
-      if (stopRunningSubagents() > 0) {
-        agent.abort("SIGINT");
-        appendLastPromptRecap();
-        setIsProcessing(false);
-        setIsExecutingTool(false);
-        setActiveToolName("");
-        setActiveToolDesc("");
-        setToolTimeout(null);
-        setToolStartTime(null);
-        setTimeLeft(null);
-        clearActiveToolOutput();
-        return;
-      }
-      if (activeWizardRef.current || pendingPermissionRef.current || pendingQuestionRef.current) {
-        return;
-      }
-      if (agent.isAgentRunning() || agent.wasRunningBeforeAbort || isProcessingRef.current || isExecutingToolRef.current) {
-        agent.abort("SIGINT");
-        appendLastPromptRecap();
-        setIsProcessing(false);
-        setIsExecutingTool(false);
-        setActiveToolName("");
-        setActiveToolDesc("");
-        setToolTimeout(null);
-        setToolStartTime(null);
-        setTimeLeft(null);
-        clearActiveToolOutput();
-        import("./core/remoteAgent/museWatcher.js").then(({ abortActiveMuseBatch }) => {
-          abortActiveMuseBatch("User SIGINT");
-        }).catch(() => {});
-      } else {
-        exit();
-      }
-    };
-    process.on("SIGINT", handleSigint);
-
-    agent.loadHistory(autoResume)
-      .catch((err: any) => {
-        // A chat that belongs to another workspace is refused rather than
-        // opened into this one. Show the reason and continue with a new chat.
-        setLines((prev) => [
-          ...prev,
-          { type: "error", content: `⚠️  ${err?.message || String(err)}`, timestamp: Date.now() },
-        ]);
-        // Drop the refused identity so the retry opens a genuinely new chat
-        // instead of resolving the same foreign session ID again.
-        (agent as any).sessionId = undefined;
-        (agent as any).currentHistoryFilePath = undefined;
-        return agent.loadHistory(false);
-      })
-      .then(() => {
-      const sessionPath = agent.getCurrentHistoryFilePath();
-      onSessionPath?.(sessionPath);
-      if (sessionPath) {
-        setSessionId(path.basename(sessionPath, ".json"));
-      }
-      const msgs = agent.getHistory().getMessages();
-      if (autoResume) {
-        setLines(reconstructChatLines(msgs));
-      } else {
-        agent.getHistory().clear();
-      }
-      // Input history stays scoped to the active workspace (loaded from
-      // the history DB above); never overwrite it with session inputs,
-      // which may belong to a different project.
+      agentRef.current = agent;
       void reloadInputHistoryForWorkspace();
+      try {
+        const initPath = agent.getCurrentHistoryFilePath();
+        if (initPath) {
+          setSessionId(path.basename(initPath, ".json"));
+        }
+      } catch {}
 
-      if (initialPrompt && initialPrompt.trim()) {
-        const prompt = initialPrompt.trim();
-        setLines((prev) => [
-          ...prev,
-          {
-            type: "user",
-            content: `❯ ${prompt}`,
-            timestamp: Date.now(),
-          },
-        ]);
-        if (isMuseRunnerActive()) {
-          Promise.resolve(
-            handleSlashCommand(`/muse ${prompt}`, {
-              addLine,
-              exit,
-              agent,
-              setIsProcessing,
-              setLines,
-              setHistory,
-              setContextLimit,
-              setActiveModel: applyActiveModel,
-              setPreferParallelOverride: (val: boolean) => {
-                pendingPreferParallelOverrideRef.current = val;
-                agent.preferParallelOverride = val;
-              },
-              setInputHistory: setHistory,
-              clearLines: () => {
-                setLines([]);
-              },
-              resetFooterStats,
-              attachImage: handleAttachImage,
-              pasteImage: handlePasteImage,
-              setSessionId,
-              onSessionPath,
-            } as any)
-          ).catch((err: any) => {
-            addLine({
-              type: "error",
-              content: `[Muse Error]: ${err.message}`,
-              timestamp: Date.now(),
-            });
-          });
+      // Register with extension server
+      import("./server.js").then(({ registerCliAgent }) => {
+        registerCliAgent(agent, process.cwd(), "single");
+      }).catch(() => {});
+
+      const handleSigint = () => {
+        if (stopRunningSubagents() > 0) {
+          agent.abort("SIGINT");
+          appendLastPromptRecap();
+          setIsProcessing(false);
+          setIsExecutingTool(false);
+          setActiveToolName("");
+          setActiveToolDesc("");
+          setToolTimeout(null);
+          setToolStartTime(null);
+          setTimeLeft(null);
+          clearActiveToolOutput();
           return;
         }
-        setIsProcessing(true);
-        streamBufferRef.current = "";
-        reasoningBufferRef.current = "";
-        textStreamCleaner.reset();
-        reasoningStreamCleaner.reset();
-        setStreamDisplay("");
-        setReasoningDisplay("");
-        agent.sendMessage(prompt).then(() => {
-          // Turn complete; per-event UI state is already updated by handleEvent.
-        });
+        if (activeWizardRef.current || pendingPermissionRef.current || pendingQuestionRef.current) {
+          return;
+        }
+        if (agent.isAgentRunning() || agent.wasRunningBeforeAbort || isProcessingRef.current || isExecutingToolRef.current) {
+          agent.abort("SIGINT");
+          appendLastPromptRecap();
+          setIsProcessing(false);
+          setIsExecutingTool(false);
+          setActiveToolName("");
+          setActiveToolDesc("");
+          setToolTimeout(null);
+          setToolStartTime(null);
+          setTimeLeft(null);
+          clearActiveToolOutput();
+          import("./core/remoteAgent/museWatcher.js").then(({ abortActiveMuseBatch }) => {
+            abortActiveMuseBatch("User SIGINT");
+          }).catch(() => {});
+        } else {
+          exit();
+        }
+      };
+      process.on("SIGINT", handleSigint);
+      sigintHandler = handleSigint;
+
+      agent.loadHistory(autoResume)
+        .catch((err: any) => {
+          // A chat that belongs to another workspace is refused rather than
+          // opened into this one. Show the reason and continue with a new chat.
+          setLines((prev) => [
+            ...prev,
+            { type: "error", content: `⚠️  ${err?.message || String(err)}`, timestamp: Date.now() },
+          ]);
+          // Drop the refused identity so the retry opens a genuinely new chat
+          // instead of resolving the same foreign session ID again.
+          (agent as any).sessionId = undefined;
+          (agent as any).currentHistoryFilePath = undefined;
+          return agent.loadHistory(false);
+        })
+        .then(() => {
+        const sessionPath = agent.getCurrentHistoryFilePath();
+        onSessionPath?.(sessionPath);
+        if (sessionPath) {
+          setSessionId(path.basename(sessionPath, ".json"));
+        }
+        const msgs = agent.getHistory().getMessages();
+        if (autoResume) {
+          setLines(reconstructChatLines(msgs));
+        } else {
+          agent.getHistory().clear();
+        }
+        // Input history stays scoped to the active workspace (loaded from
+        // the history DB above); never overwrite it with session inputs,
+        // which may belong to a different project.
+        void reloadInputHistoryForWorkspace();
+
+        if (initialPrompt && initialPrompt.trim()) {
+          const prompt = initialPrompt.trim();
+          setLines((prev) => [
+            ...prev,
+            {
+              type: "user",
+              content: `❯ ${prompt}`,
+              timestamp: Date.now(),
+            },
+          ]);
+          if (isMuseRunnerActive()) {
+            Promise.resolve(
+              handleSlashCommand(`/muse ${prompt}`, {
+                addLine,
+                exit,
+                agent,
+                setIsProcessing,
+                setLines,
+                setHistory,
+                setContextLimit,
+                setActiveModel: applyActiveModel,
+                setPreferParallelOverride: (val: boolean) => {
+                  pendingPreferParallelOverrideRef.current = val;
+                  agent.preferParallelOverride = val;
+                },
+                setInputHistory: setHistory,
+                clearLines: () => {
+                  setLines([]);
+                },
+                resetFooterStats,
+                attachImage: handleAttachImage,
+                pasteImage: handlePasteImage,
+                setSessionId,
+                onSessionPath,
+              } as any)
+            ).catch((err: any) => {
+              addLine({
+                type: "error",
+                content: `[Muse Error]: ${err.message}`,
+                timestamp: Date.now(),
+              });
+            });
+            return;
+          }
+          setIsProcessing(true);
+          streamBufferRef.current = "";
+          reasoningBufferRef.current = "";
+          textStreamCleaner.reset();
+          reasoningStreamCleaner.reset();
+          setStreamDisplay("");
+          setReasoningDisplay("");
+          agent.sendMessage(prompt).then(() => {
+            // Turn complete; per-event UI state is already updated by handleEvent.
+          });
+        }
+      });
+    })().catch((err: any) => {
+      if (!cancelled) {
+        addLine({ type: "error", content: `Failed to initialize agent: ${err?.message || String(err)}`, timestamp: Date.now() });
       }
     });
-
     return () => {
-      process.off("SIGINT", handleSigint);
+      cancelled = true;
+      if (sigintHandler) process.off("SIGINT", sigintHandler);
       registerQuestionHandler(null);
     };
   }, [handleEvent, permissionHandler, questionHandler, exit, autoResume, initialPrompt, stopRunningSubagents, onSessionPath, reloadInputHistoryForWorkspace]);

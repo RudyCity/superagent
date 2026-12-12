@@ -443,6 +443,7 @@ Options:
   -q, --quick             Fast startup path, bypass interactive progress UI
   --skip-startup-check    Alias for --quick
   -s, --server [P]        Start API server (default port: 7888)
+  --attach [P|URL]        Attach thin terminal to a running Core (default port: 7888)
   -t, --tunnel            Pair with --server to expose API server via Cloudflare HTTPS quick tunnel
   -m, --client-mode <M>   Client mode for server: 'chrome-extension' or 'tline' (default: tline)
   -v, --version           Show version number and exit
@@ -572,6 +573,14 @@ if (process.argv[2] === "skill" || process.argv[2] === "skills") {
   const { handleSkillCliCommand } = await import("./core/commands/skillCliHandler.js");
   await handleSkillCliCommand(process.argv.slice(3));
   process.exit(0);
+}
+
+const attachIndex = process.argv.findIndex(arg => arg === "--attach" || arg.startsWith("--attach="));
+if (attachIndex !== -1) {
+  // Thin-terminal mode: attach to an already-running Core instead of booting
+  // a full local runtime in this process.
+  const { runThinClient } = await import("./core/remote/thinClient.js");
+  process.exit(await runThinClient(process.argv.slice(attachIndex)));
 }
 
 const serverIndex = process.argv.findIndex(arg => arg === "--server" || arg === "-s" || arg === "--server-only");
