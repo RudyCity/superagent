@@ -76,6 +76,14 @@ struct SubContext {
     file_scope: Vec<String>,
 }
 
+struct BgProc {
+    id: String,
+    session_id: String,
+    pid: u32,
+    log_path: String,
+    child: Option<std::process::Child>,
+}
+
 struct PendingQuestion {
     id: String,
     session_id: String,
@@ -92,6 +100,7 @@ struct HostState {
     questions: Vec<PendingQuestion>,
     sub_types: Vec<SubTypeDef>,
     sub_records: Vec<SubRecord>,
+    background: Vec<BgProc>,
     session_grants: Vec<String>,
     running_sessions: Vec<String>,
     sub_counter: u64,
@@ -110,6 +119,7 @@ fn state() -> &'static Mutex<HostState> {
             questions: Vec::new(),
             sub_types: Vec::new(),
             sub_records: Vec::new(),
+            background: Vec::new(),
             session_grants: Vec::new(),
             running_sessions: Vec::new(),
             sub_counter: 0,
@@ -128,6 +138,7 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.questions.clear();
     guard.sub_types.clear();
     guard.sub_records.clear();
+    guard.background.clear();
     guard.session_grants.clear();
     guard.running_sessions.clear();
 }
@@ -2938,6 +2949,99 @@ fn tool_schemas() -> Value {
                     "required": ["message"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "inspect_session",
+                "description": "Inspect, read, and track another terminal session's progress given a session identifier. Retrieves its working directory, metadata, and recent activity.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "session": {"type": "string"},
+                        "include_messages": {"type": "boolean"},
+                        "message_limit": {"type": "number"}
+                    },
+                    "required": ["session"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_history",
+                "description": "Search conversation history for a query string. By default searches current workspace sessions; set cross_session=true to search ALL sessions across all projects.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "cross_session": {"type": "boolean"},
+                        "debug": {"type": "boolean"}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "fetch_url",
+                "description": "Fetch content from a URL and return a clean text representation.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"url": {"type": "string"}},
+                    "required": ["url"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_background_process",
+                "description": "Run a shell command in the background. Returns a process ID.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "cwd": {"type": "string"}
+                    },
+                    "required": ["command"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "inspect_background_log",
+                "description": "Inspect, slice, tail, head, grep, or search background process output logs. Specify processId or direct logPath.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["grep", "search", "tail", "head", "read", "slice", "list_logs"]},
+                        "processId": {"type": "string"},
+                        "logPath": {"type": "string"},
+                        "query": {"type": "string"},
+                        "contextLines": {"type": "number"},
+                        "offset": {"type": "number"},
+                        "limit": {"type": "number"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "kill_process",
+                "description": "Safely terminate a specific process by its PID and its child process tree, verifying against critical operating system processes.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pid": {"type": "integer"},
+                        "force": {"type": "boolean"}
+                    },
+                    "required": ["pid"]
+                }
+            }
         }
     ])
 }
@@ -4212,9 +4316,22 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
         "ask_question",
     ];
     match role {
-        "researcher" | "reviewer" | "security-engineer" | "data-analyst" | "chrome-agent" => {
-            read_only.iter().map(|s| s.to_string()).collect()
-        }
+        "researcher" | "reviewer" | "security-engineer" | "data-analyst" | "chrome-agent" => [
+            "read_file",
+            "ripgrep_search",
+            "glob",
+            "list_directory",
+            "list_tools",
+            "describe_tool",
+            "ask_question",
+            "inspect_session",
+            "search_history",
+            "fetch_url",
+            "inspect_background_log",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
         _ => [
             "run_command",
             "read_file",
@@ -4229,6 +4346,12 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "list_tools",
             "describe_tool",
             "ask_question",
+            "inspect_session",
+            "search_history",
+            "fetch_url",
+            "run_background_process",
+            "inspect_background_log",
+            "kill_process",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -4667,6 +4790,672 @@ fn execute_send_message(req: &TurnRequest, args: &Value) -> (String, bool) {
     (format!("Error: subagent '{target}' not found"), true)
 }
 
+fn resolve_redirect(base: &str, location: &str) -> String {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        return location.to_string();
+    }
+    let (https, host, port, prefix) = match parse_provider_url(base) {
+        Ok(v) => v,
+        Err(_) => return location.to_string(),
+    };
+    let scheme = if https { "https" } else { "http" };
+    let authority = if (https && port == 443) || (!https && port == 80) {
+        host.clone()
+    } else {
+        format!("{host}:{port}")
+    };
+    if let Some(rest) = location.strip_prefix('/') {
+        return format!("{scheme}://{authority}/{rest}");
+    }
+    let dir = match prefix.rfind('/') {
+        Some(idx) => &prefix[..=idx],
+        None => "/",
+    };
+    format!("{scheme}://{authority}{dir}{location}")
+}
+
+/// Plain HTTP(S) GET with redirect following (max 5). Returns
+/// (status, body_text, content_type).
+fn http_get_text(url: &str) -> Result<(u32, String, String), String> {
+    let mut current = url.to_string();
+    for _ in 0..=5 {
+        let (https, host, port, prefix) = parse_provider_url(&current)?;
+        let path = if prefix.is_empty() {
+            "/".to_string()
+        } else {
+            prefix.clone()
+        };
+        let host_header = if (https && port == 443) || (!https && port == 80) {
+            host.clone()
+        } else {
+            format!("{host}:{port}")
+        };
+        let mut io = connect_provider_io(https, &host, port)?;
+        let head = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+        );
+        io.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
+        io.flush().map_err(|e| e.to_string())?;
+        let mut reader = BufReader::with_capacity(8192, io);
+        let mut status_line = String::new();
+        if reader.read_line(&mut status_line).map_err(|e| e.to_string())? == 0 {
+            return Err("Empty response".to_string());
+        }
+        let status: u32 = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let mut chunked = false;
+        let mut content_length: Option<u64> = None;
+        let mut content_type = String::new();
+        let mut location = String::new();
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+            if n == 0 || line == "\r\n" || line == "\n" {
+                break;
+            }
+            if let Some((name, value)) = line.trim_end_matches(['\r', '\n']).split_once(':') {
+                let name_l = name.trim().to_ascii_lowercase();
+                let value = value.trim().to_string();
+                match name_l.as_str() {
+                    "transfer-encoding" => {
+                        if value.to_ascii_lowercase().contains("chunked") {
+                            chunked = true;
+                        }
+                    }
+                    "content-length" => content_length = value.parse().ok(),
+                    "content-type" => content_type = value,
+                    "location" => location = value,
+                    _ => {}
+                }
+            }
+        }
+        if matches!(status, 301 | 302 | 303 | 307 | 308) && !location.is_empty() {
+            current = resolve_redirect(&current, &location);
+            continue;
+        }
+        let mut body_reader: Box<dyn Read + Send> = if chunked {
+            Box::new(ChunkedReaderG::new(reader))
+        } else {
+            Box::new(reader)
+        };
+        let cap = content_length.map(|n| n.min(1_000_000)).unwrap_or(1_000_000);
+        let mut bytes: Vec<u8> = Vec::new();
+        let _ = body_reader.by_ref().take(cap).read_to_end(&mut bytes);
+        return Ok((status, String::from_utf8_lossy(&bytes).into_owned(), content_type));
+    }
+    Err("Too many redirects".to_string())
+}
+
+fn html_to_text(html: &str) -> String {
+    let lower = html.to_lowercase();
+    let mut cleaned = String::with_capacity(html.len());
+    let mut rest = html;
+    let mut rest_lower = lower.as_str();
+    loop {
+        let script_at = rest_lower.find("<script");
+        let style_at = rest_lower.find("<style");
+        let cut = match (script_at, style_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        match cut {
+            None => {
+                cleaned.push_str(rest);
+                break;
+            }
+            Some(idx) => {
+                cleaned.push_str(&rest[..idx]);
+                let close_tag = if rest_lower[idx..].starts_with("<script") {
+                    "</script>"
+                } else {
+                    "</style>"
+                };
+                match rest_lower[idx..].find(close_tag) {
+                    Some(end) => {
+                        let advance = idx + end + close_tag.len();
+                        rest = &rest[advance..];
+                        rest_lower = &rest_lower[advance..];
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    let mut no_tags = String::with_capacity(cleaned.len());
+    let mut in_tag = false;
+    for ch in cleaned.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ => {
+                if !in_tag {
+                    no_tags.push(ch);
+                }
+            }
+        }
+    }
+    let decoded = no_tags
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
+    let joined: String = decoded
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    joined.chars().take(256_000).collect()
+}
+
+fn execute_fetch_url(args: &Value) -> (String, bool) {
+    let url = args
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if url.trim().is_empty() {
+        return ("Error: fetch_url requires a url".to_string(), true);
+    }
+    match http_get_text(&url) {
+        Ok((status, body, content_type)) => {
+            if status != 200 {
+                return (format!("Failed to fetch URL. Status: {status}"), false);
+            }
+            if content_type.contains("application/json") {
+                match serde_json::from_str::<Value>(&body) {
+                    Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or(body), false),
+                    Err(_) => (body.chars().take(256_000).collect(), false),
+                }
+            } else if content_type.contains("html") {
+                (html_to_text(&body), false)
+            } else {
+                (body.chars().take(256_000).collect(), false)
+            }
+        }
+        Err(e) => (format!("Failed to fetch URL: {e}"), true),
+    }
+}
+
+fn extract_session_token(raw: &str) -> String {
+    if let Some(start) = raw.find("sess_") {
+        let token: String = raw[start..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        if !token.is_empty() {
+            return token;
+        }
+    }
+    raw.trim().to_string()
+}
+
+fn execute_inspect_session(args: &Value) -> (String, bool) {
+    let raw = args
+        .get("session")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if raw.trim().is_empty() {
+        return (
+            "Error: The 'session' parameter is required.".to_string(),
+            true,
+        );
+    }
+    let session_id = extract_session_token(&raw);
+    let include_messages = args
+        .get("include_messages")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let limit = args
+        .get("message_limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(8)
+        .clamp(1, 50);
+    let conn = match Connection::open_with_flags(
+        &current_config().db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) {
+        Ok(c) => c,
+        Err(e) => return (format!("Error reading history database: {e}"), true),
+    };
+    let row = conn.query_row(
+        "SELECT display_name, working_directory, message_count, strftime('%Y-%m-%dT%H:%M:%fZ', last_modified/1000.0, 'unixepoch') FROM sessions WHERE id = ?1",
+        rusqlite::params![session_id],
+        |row| {
+            Ok((
+                row.get::<_, String>(0).unwrap_or_default(),
+                row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                row.get::<_, i64>(2).unwrap_or(0),
+                row.get::<_, String>(3).unwrap_or_default(),
+            ))
+        },
+    );
+    let (display_name, working_directory, message_count, last_modified_iso) = match row {
+        Ok(r) => r,
+        Err(_) => return (format!("Session not found: {session_id}"), true),
+    };
+    let mut lines: Vec<String> = vec![
+        format!("Session: {session_id}"),
+        format!("Working directory: {working_directory}"),
+        format!("Display name: {display_name}"),
+        format!("Messages: {message_count} (last modified {last_modified_iso})"),
+    ];
+    if include_messages {
+        lines.push("--- recent messages ---".to_string());
+        let mut stmt = match conn.prepare(
+            "SELECT role, content FROM messages WHERE session_id = ?1 ORDER BY sequence_order DESC LIMIT ?2",
+        ) {
+            Ok(s) => s,
+            Err(e) => return (format!("Error reading messages: {e}"), true),
+        };
+        let mut recent: Vec<String> = Vec::new();
+        if let Ok(mut rows) = stmt.query(rusqlite::params![session_id, limit]) {
+            while let Ok(Some(row)) = rows.next() {
+                let role: String = row.get(0).unwrap_or_default();
+                let content: String = row.get(1).unwrap_or_default();
+                let shown: String = text_of_stored(&content).chars().take(300).collect();
+                recent.push(format!("[{role}] {shown}"));
+            }
+        }
+        recent.reverse();
+        lines.extend(recent);
+    }
+    (lines.join("\n"), false)
+}
+
+fn history_search_rows(query: &str, limit: usize) -> Vec<(String, String, String, i64, String)> {
+    let Ok(conn) = Connection::open_with_flags(
+        &current_config().db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return Vec::new();
+    };
+    let clean: String = query
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c.is_whitespace() {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let tokens: Vec<&str> = clean.split_whitespace().collect();
+    if !tokens.is_empty() {
+        let fts_query = tokens
+            .iter()
+            .map(|t| format!("{t}*"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT f.session_id, f.role, f.content, m.timestamp, s.display_name FROM messages_fts f JOIN messages m ON f.rowid = m.id JOIN sessions s ON f.session_id = s.id WHERE messages_fts MATCH ?1 ORDER BY m.timestamp DESC LIMIT ?2",
+        ) {
+            if let Ok(rows) = stmt.query(rusqlite::params![fts_query, limit as i64]) {
+                let mut out: Vec<(String, String, String, i64, String)> = Vec::new();
+                let mut rows = rows;
+                while let Ok(Some(row)) = rows.next() {
+                    out.push((
+                        row.get(0).unwrap_or_default(),
+                        row.get(1).unwrap_or_default(),
+                        row.get(2).unwrap_or_default(),
+                        row.get(3).unwrap_or(0),
+                        row.get(4).unwrap_or_default(),
+                    ));
+                }
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+        }
+    }
+    let pattern = format!("%{query}%");
+    let mut out: Vec<(String, String, String, i64, String)> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT m.session_id, m.role, m.content, m.timestamp, s.display_name FROM messages m JOIN sessions s ON m.session_id = s.id WHERE m.content LIKE ?1 ORDER BY m.timestamp DESC LIMIT ?2",
+    ) {
+        if let Ok(mut rows) = stmt.query(rusqlite::params![pattern, limit as i64]) {
+            while let Ok(Some(row)) = rows.next() {
+                out.push((
+                    row.get(0).unwrap_or_default(),
+                    row.get(1).unwrap_or_default(),
+                    row.get(2).unwrap_or_default(),
+                    row.get(3).unwrap_or(0),
+                    row.get(4).unwrap_or_default(),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn execute_search_history(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if query.is_empty() {
+        return ("Error: query parameter is required.".to_string(), true);
+    }
+    let cross = args
+        .get("cross_session")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let rows = history_search_rows(&query, 150);
+    let mut lines: Vec<String> = Vec::new();
+    for (session_id, role, content, timestamp, _display) in &rows {
+        if !cross {
+            let wd = session_working_dir_public(session_id);
+            if wd.is_empty() || !inside_root(&req.workspace, &wd) {
+                continue;
+            }
+        }
+        let shown: String = content.chars().take(150).collect();
+        lines.push(format!("- [{role}] {session_id} @{timestamp}: {shown}"));
+        if lines.len() >= 20 {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        ("No results found.".to_string(), false)
+    } else {
+        (lines.join("\n"), false)
+    }
+}
+
+fn session_working_dir_public(session_id: &str) -> String {
+    let Ok(conn) = Connection::open_with_flags(
+        &current_config().db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return String::new();
+    };
+    conn.query_row(
+        "SELECT working_directory FROM sessions WHERE id = ?1",
+        rusqlite::params![session_id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
+fn execute_run_background(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let mut command = args
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if command.trim().is_empty() {
+        command = args
+            .get("cmd")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+    }
+    if command.trim().is_empty() {
+        return (
+            "Error: run_background_process requires a command".to_string(),
+            true,
+        );
+    }
+    if shell_policy(req, &command) == Policy::Prompt
+        && !ask_permission(req, tc, args, description, command_refs_protected(&command))
+    {
+        return ("Permission denied by user".to_string(), true);
+    }
+    let cwd_arg = args
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let cwd = if cwd_arg.trim().is_empty() {
+        req.workspace.clone()
+    } else {
+        resolve_against_workspace(&req.workspace, &cwd_arg)
+    };
+    let id = format!("bg_{}", rand_hex(12));
+    let logs_dir = Path::new(&current_config().config_dir).join("logs");
+    if std::fs::create_dir_all(&logs_dir).is_err() {
+        return ("Error: could not create logs directory".to_string(), true);
+    }
+    let log_path = logs_dir.join(format!("{id}.log"));
+    let log_file = match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        Ok(f) => f,
+        Err(e) => return (format!("Error opening log file: {e}"), true),
+    };
+    let log_file2 = match log_file.try_clone() {
+        Ok(f) => f,
+        Err(e) => return (format!("Error opening log file: {e}"), true),
+    };
+    use std::process::{Command, Stdio};
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg(&command);
+        c
+    } else {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(&command);
+        c
+    };
+    cmd.current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(log_file2));
+    match cmd.spawn() {
+        Ok(child) => {
+            let pid = child.id();
+            let log_display = log_path.to_string_lossy().replace('\\', "/");
+            state().lock().unwrap().background.push(BgProc {
+                id: id.clone(),
+                session_id: req.session_id.clone(),
+                pid,
+                log_path: log_display.clone(),
+                child: Some(child),
+            });
+            (
+                format!("Background process started: {id} (pid {pid})\nLog: {log_display}"),
+                false,
+            )
+        }
+        Err(e) => (format!("Failed to start background process: {e}"), true),
+    }
+}
+
+fn execute_inspect_background_log(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let get = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let action = {
+        let a = get("action");
+        if a.is_empty() {
+            "tail".to_string()
+        } else {
+            a
+        }
+    };
+    if action == "list_logs" {
+        let guard = state().lock().unwrap();
+        let mine: Vec<String> = guard
+            .background
+            .iter()
+            .filter(|b| b.session_id == req.session_id)
+            .map(|b| format!("- {} {}", b.id, b.log_path))
+            .collect();
+        return (
+            if mine.is_empty() {
+                "(no background processes)".to_string()
+            } else {
+                mine.join("\n")
+            },
+            false,
+        );
+    }
+    let log_path = {
+        let direct = get("logPath");
+        if !direct.is_empty() {
+            resolve_against_workspace(&req.workspace, &direct)
+        } else {
+            let wanted = get("processId");
+            let guard = state().lock().unwrap();
+            let found = guard
+                .background
+                .iter()
+                .filter(|b| b.session_id == req.session_id)
+                .find(|b| {
+                    wanted.is_empty() || b.id == wanted || b.pid.to_string() == wanted
+                })
+                .or_else(|| guard.background.iter().rev().find(|b| b.session_id == req.session_id));
+            match found {
+                Some(b) => b.log_path.clone(),
+                None => {
+                    return (
+                        "Error: no background process found (specify processId or logPath)"
+                            .to_string(),
+                        true,
+                    )
+                }
+            }
+        }
+    };
+    let text = match std::fs::read(&log_path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) => return (format!("Error reading log: {e}"), true),
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(50)
+        .clamp(1, 500) as usize;
+    let selected: Vec<String> = match action.as_str() {
+        "head" => lines.iter().take(limit).map(|s| s.to_string()).collect(),
+        "read" | "slice" => {
+            let offset = args
+                .get("offset")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1)
+                .max(1) as usize;
+            lines
+                .iter()
+                .skip(offset - 1)
+                .take(limit)
+                .map(|s| s.to_string())
+                .collect()
+        }
+        "grep" | "search" => {
+            let query = get("query");
+            lines
+                .iter()
+                .filter(|l| query.is_empty() || l.contains(&query))
+                .take(limit)
+                .map(|s| s.to_string())
+                .collect()
+        }
+        _ => {
+            // tail (default)
+            let start = lines.len().saturating_sub(limit);
+            lines.iter().skip(start).map(|s| s.to_string()).collect()
+        }
+    };
+    if selected.is_empty() {
+        ("(log is empty)".to_string(), false)
+    } else {
+        (selected.join("\n"), false)
+    }
+}
+
+fn execute_kill_process(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let pid_value = args.get("pid").cloned().unwrap_or(Value::Null);
+    let process_id_arg = args
+        .get("processId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut guard = state().lock().unwrap();
+    let idx = if pid_value.is_null() && process_id_arg.is_empty() {
+        // Convenience fallback (U68): most recent own background process.
+        guard
+            .background
+            .iter()
+            .rposition(|b| b.session_id == req.session_id)
+    } else {
+        let pid_num = pid_value.as_i64().or_else(|| {
+            pid_value
+                .as_str()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+        });
+        match pid_num {
+            Some(pid) if pid > 0 => guard
+                .background
+                .iter()
+                .position(|b| b.pid as i64 == pid && b.session_id == req.session_id),
+            _ => {
+                if pid_num.is_none() && !pid_value.is_null() {
+                    let raw = match &pid_value {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    return (
+                        format!(
+                            "Error: Invalid process ID \"{raw}\". Please provide a valid positive integer PID."
+                        ),
+                        true,
+                    );
+                }
+                guard
+                    .background
+                    .iter()
+                    .position(|b| b.id == process_id_arg && b.session_id == req.session_id)
+            }
+        }
+    };
+    let Some(idx) = idx else {
+        let raw = if pid_value.is_null() {
+            if process_id_arg.is_empty() {
+                "0".to_string()
+            } else {
+                process_id_arg.clone()
+            }
+        } else {
+            pid_value.to_string()
+        };
+        return (
+            format!(
+                "Error: process {raw} is not a managed background process; refusing to kill unmanaged PIDs."
+            ),
+            true,
+        );
+    };
+    let mut proc_rec = guard.background.remove(idx);
+    let pid = proc_rec.pid;
+    let id = proc_rec.id.clone();
+    if let Some(mut child) = proc_rec.child.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    (format!("Killed background process {id} (pid {pid})."), false)
+}
+
 fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     let get_str = |key: &str| {
         args.get(key)
@@ -5012,6 +5801,12 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "invoke_subagent" => execute_invoke_subagent(req, args),
         "manage_subagents" => execute_manage_subagents(req, args),
         "send_message" => execute_send_message(req, args),
+        "inspect_session" => execute_inspect_session(args),
+        "search_history" => execute_search_history(req, args),
+        "fetch_url" => execute_fetch_url(args),
+        "run_background_process" => execute_run_background(req, tc, args, description),
+        "inspect_background_log" => execute_inspect_background_log(req, args),
+        "kill_process" => execute_kill_process(req, args),
         "ask_question" => {
             let question = get_str("question");
             let options: Vec<String> = args
@@ -5182,6 +5977,30 @@ struct RoundOutcome {
     usage: Option<(i64, i64, Option<i64>)>,
 }
 
+fn connect_provider_io(https: bool, host: &str, port: u16) -> Result<ProviderIo, String> {
+    let tcp = TcpStream::connect((host, port))
+        .map_err(|e| format!("Could not connect to {host}:{port}: {e}"))?;
+    let _ = tcp.set_read_timeout(Some(std::time::Duration::from_secs(120)));
+    let _ = tcp.set_write_timeout(Some(std::time::Duration::from_secs(15)));
+    if https {
+        let crypto_provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let config = rustls::ClientConfig::builder_with_provider(crypto_provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|e| e.to_string())?;
+        let conn = rustls::ClientConnection::new(Arc::new(config), server_name)
+            .map_err(|e| e.to_string())?;
+        Ok(ProviderIo::Tls(rustls::StreamOwned::new(conn, tcp)))
+    } else {
+        Ok(ProviderIo::Plain(tcp))
+    }
+}
+
 fn parse_usage(value: &Value) -> Option<(i64, i64, Option<i64>)> {
     let usage = value.get("usage")?;
     let prompt = usage.get("prompt_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -5211,28 +6030,7 @@ fn provider_http(
     } else {
         format!("{host}:{port}")
     };
-    let tcp = TcpStream::connect((host.as_str(), port))
-        .map_err(|e| format!("Could not connect to provider at {host}:{port}: {e}"))?;
-    let _ = tcp.set_read_timeout(Some(std::time::Duration::from_secs(120)));
-    let _ = tcp.set_write_timeout(Some(std::time::Duration::from_secs(15)));
-
-    let mut io = if https {
-        let crypto_provider = Arc::new(rustls::crypto::ring::default_provider());
-        let mut root_store = rustls::RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let config = rustls::ClientConfig::builder_with_provider(crypto_provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|e| e.to_string())?
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        let server_name = rustls::pki_types::ServerName::try_from(host.clone())
-            .map_err(|e| e.to_string())?;
-        let conn = rustls::ClientConnection::new(Arc::new(config), server_name)
-            .map_err(|e| e.to_string())?;
-        ProviderIo::Tls(rustls::StreamOwned::new(conn, tcp))
-    } else {
-        ProviderIo::Plain(tcp)
-    };
+    let mut io = connect_provider_io(https, &host, port)?;
 
     let mut head = format!("POST {path} HTTP/1.1\r\nHost: {host_header}\r\n");
     if !req.provider_api_key.is_empty() {
@@ -5481,6 +6279,16 @@ mod tests {
                         .lock()
                         .unwrap()
                         .push(format!("{head}\r\n{body_text}"));
+                    if head.starts_with("GET /page") {
+                        let page_body = "FETCHED-PAGE-OK";
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                            page_body.len(),
+                            page_body
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        continue;
+                    }
                     let parsed: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
                     let last_role = parsed
                         .pointer("/messages")
@@ -5524,6 +6332,18 @@ mod tests {
                             sse_text("discovered-ok")
                         } else if last_content.contains("x.md") {
                             sse_text("glob-ok")
+                        } else if last_content.contains("Working directory:") {
+                            sse_text("inspected-ok")
+                        } else if last_content.contains("sess_seed01") {
+                            sse_text("history-ok")
+                        } else if last_content.contains("FETCHED-PAGE-OK") {
+                            sse_text("fetched-ok")
+                        } else if last_content.contains("Background process started") {
+                            sse_text("bg-started-ok")
+                        } else if last_content.contains("bg-hello") {
+                            sse_text("bg-log-ok")
+                        } else if last_content.contains("Killed background") {
+                            sse_text("bg-killed-ok")
                         } else if last_content.contains("AGENTS.md") {
                             sse_text("listed-ok")
                         } else {
@@ -5618,6 +6438,42 @@ mod tests {
                             "call_12",
                             "glob",
                             &serde_json::json!({"pattern": "**/*.md"}),
+                        )
+                    } else if last_content.contains("inspect that session") {
+                        sse_tool(
+                            "call_31",
+                            "inspect_session",
+                            &serde_json::json!({"session": "sess_seed01"}),
+                        )
+                    } else if last_content.contains("search history") {
+                        sse_tool(
+                            "call_32",
+                            "search_history",
+                            &serde_json::json!({"query": "needle"}),
+                        )
+                    } else if last_content.contains("fetch the page") {
+                        sse_tool(
+                            "call_33",
+                            "fetch_url",
+                            &serde_json::json!({"url": format!("http://127.0.0.1:{}/page", listener.local_addr().unwrap().port())}),
+                        )
+                    } else if last_content.contains("start background") {
+                        sse_tool(
+                            "call_34",
+                            "run_background_process",
+                            &serde_json::json!({"command": "echo bg-hello"}),
+                        )
+                    } else if last_content.contains("check the background log") {
+                        sse_tool(
+                            "call_35",
+                            "inspect_background_log",
+                            &serde_json::json!({"action": "tail"}),
+                        )
+                    } else if last_content.contains("kill the background") {
+                        sse_tool(
+                            "call_36",
+                            "kill_process",
+                            &serde_json::json!({}),
                         )
                     } else if last_content.contains("make the dir") {
                         sse_tool(
@@ -7359,6 +8215,114 @@ mod tests {
         assert!(
             assembled_of(&ev4).contains("scope-denied"),
             "scoped delegate turn: {ev4:?}"
+        );
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_and_background_tools() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        {
+            let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id,file_path,display_name,message_count,last_modified,preview,working_directory,created_at,updated_at) VALUES ('sess_seed01','x.json','Seed',1,1000,'',?1,1000,1000)",
+                rusqlite::params![ws],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (session_id, role, content, timestamp, sequence_order) VALUES ('sess_seed01','user','seeded needle hello',1000,0)",
+                [],
+            )
+            .unwrap();
+            let rid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO messages_fts (rowid, session_id, role, content, display_name) VALUES (?1,'sess_seed01','user','seeded needle hello','Seed')",
+                rusqlite::params![rid],
+            )
+            .unwrap();
+        }
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat["status"], 200, "chat {cmid}: {chat}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "inspect that session please", "sess-inspect-01")
+                .contains("inspected-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "search history please", "sess-search-01")
+                .contains("history-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "fetch the page please", "sess-fetch-01")
+                .contains("fetched-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "start background please", "sess-bg-001")
+                .contains("bg-started-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "check the background log", "sess-bg-002")
+                .contains("bg-log-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "kill the background please", "sess-bg-003")
+                .contains("bg-killed-ok")
         );
         unsubscribe_events(sub_id);
 

@@ -203,6 +203,18 @@ contracts below, captured from source and live responses:
   broadcast via `subagents_update`; `manage_subagents` list/report;
   `send_message` queues to the instance inbox. Nested turns cannot spawn
   (schema-filtered). Sources: `subagentTools.ts:232,292`, `toolsets.ts:513`.
+- **C25 Session/background tools** (slice 14): `inspect_session`
+  {session, include_messages?, message_limit?} reads durable session +
+  recent transcript from SQLite; `search_history` {query, cross_session?}
+  reuses the FTS-prefix + LIKE-fallback search with workspace subpath
+  filtering; `fetch_url` {url} GETs with redirect follow, JSON pretty-print,
+  and HTML→text stripping; `run_background_process` {command, cwd?} spawns
+  shell-policy-gated processes logging to `<configDir>/logs/bg-<id>.log`;
+  `inspect_background_log` {action tail/head/read/grep/list_logs, processId?,
+  logPath?}; `kill_process` {pid} restricted to registry-owned processes.
+  Sources: `sessionTools.ts:269`, `otherTools.ts:467`, `networkTools.ts:147`,
+  `shellTools.ts:617`, `backgroundProcessTools.ts:461`,
+  `processInspectionTools.ts:660`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -279,9 +291,28 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser/MCP tool surfaces, context
-  graph/memory) — slice 14+. Slice 5/9/10/11/12/13 cover the tool
-  round-trip, permission policy, thirteen tools, and type-defined
-  subagents with role toolsets.
+  graph/memory) — slice 15+. Slice 5/9/10/11/12/13/14 cover the tool
+  round-trip, permission policy, and nineteen tools (run/read-batch/
+  write-batch/replace-batch/multi-replace/apply-patch/ask/ripgrep/list/git/
+  glob/list_tools/describe_tool/inspect_session/search_history/fetch_url/
+  run_background_process/inspect_background_log/kill_process) plus typed
+  subagents.
+- **U60** `search_history` debug mode ignored; ranking is timestamp-DESC
+  (route semantics), not semantic-search scoring.
+- **U61** `inspect_session` not-found/error texts are slice-defined;
+  TS session-string parsing (paths/queries) is approximated by sess_-token
+  extraction.
+- **U62** Cross-session visibility: slice allows any session inspection;
+  TS scope checks per surface are not ported.
+- **U64** `fetch_url` HTML→text is naive tag stripping (TS uses a markdown
+  converter); JSON pretty-print matches.
+- **U65** `run_background_process` ignores autoRetry/onExit/healthCheck*
+  options; only command+cwd are honored.
+- **U66** Background spawn/log-inspect return formats are slice-defined.
+- **U67** `kill_process` refuses unmanaged PIDs outright (TS verifies
+  critical processes then kills owned trees).
+- **U68** `kill_process` without pid kills the session's most recent
+  managed process (convenience deviation; TS requires pid).
 - **U56** Nested subagent text/tool events are not forwarded to the parent
   SSE stream (only `subagents_update` + the invoke tool result); TS
   surfaces subagent activity in its own views.
@@ -564,6 +595,14 @@ Slice 13 (measured 2026-12-13):
 | Live delegation (real provider) | — | model defined `seeker`, invoked it synchronously, nested search reported `SUB-MARKER-7` at `AGENTS.md:1`, parent relayed the report | ✓ |
 | Regression: slices 1–12 tests | — | still green (12/12 suite) | ✓ |
 
+Slice 14 (measured 2026-12-13):
+
+| Target | Baseline | Slice 14 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `session_and_background_tools` | — | 1/1 pass (inspect seeded session, cross-workspace search_history, fetch_url against stub page, bg spawn→log tail→kill lifecycle) | PARITY ✓ (slice scope) |
+| Live cross-session search (real provider) | — | model `search_history` found `sess_soak01` in the slice-8 soak DB and answered with exactly that id | ✓ |
+| Regression: slices 1–13 tests | — | still green (13/13 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -603,7 +642,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–13 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–14 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

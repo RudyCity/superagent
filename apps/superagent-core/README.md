@@ -121,3 +121,8 @@ delegates a nested search that reports back through the parent tool
 result, and proves fileScope denial for an out-of-scope nested search;
 live run had the model define `seeker`, invoke it synchronously, and
 relay its marker report with file:line evidence.
+
+Slice 14 (session/background tools) evidence: fixture test drives
+inspect/search/fetch/background-spawn/log/kill against seeded DB rows and
+a stub page; live run had the model find the slice-8 soak session id via
+cross-session `search_history` on the staging profile database.

@@ -1,10 +1,12 @@
-//! `superagent-core` (slice 1): HTTP host for the Rune Core script.
+//! `superagent-core`: HTTP host for the Rune Core script.
 //!
 //! Serves the read-only history API (`GET /api/ping`,
 //! `GET /api/history/sessions`) with semantics mirrored from the TypeScript
 //! Core. Requests are dispatched, one at a time, into the embedded Rune VM
 //! (`core.rn`); this host only owns the socket, request parsing, the
 //! server-info token bootstrap, and response writing.
+
+#![recursion_limit = "256"]
 
 mod host;
 
