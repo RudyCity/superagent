@@ -270,6 +270,16 @@ contracts below, captured from source and live responses:
   injection at invoke; team-scope shared memory bound to the session's
   team. Sources: `teamTools.ts`, `team/teamStore.ts`, `teamStoreOps.ts`,
   `teamContext.ts`, `teamTypes.ts`, `teamScopeLock.ts`.
+- **C30 Shared-memory prompt injection** (slice 19): per-turn system
+  prompt appends the TS ContextBuilder notice — last-10 global, last-15
+  project, last-10 team visible entries as `### … AGENT MEMORIES` sections
+  (`- [source] key: value`), secret-redacted (hand-rolled port of
+  `redactMemorySecrets`), capped at 800 chars with the TS truncation
+  marker. Native `sa_shared_memory_notice(workspace, sessionId)` resolves
+  the team binding internally. Also fixed a latent race: `plan_decided`
+  is now broadcast before the plan decision wakes the turn thread
+  (found flaking under full-suite load). Sources: `ContextBuilder.ts:274,
+  464,479`, `memoryLifecycle.ts:192`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -346,10 +356,19 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 19+. Slice 5/9/10/11/12/13/14/15/16/17/18
+  graph/memory engines) — slice 20+. Slice 5/9/10/11/12/13/14/15/16/17/18/19
   cover the tool round-trip, permission policy, forty-three tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams) and
   typed subagents.
+- **U96** Injection has no TS request-category gating (TS skips
+  conversation-category requests); the slice injects on every turn.
+- **U97** Secret redaction is a hand-scanned subset of the TS regexes
+  (no regex dependency in the host); edge-case parity on exotic token
+  shapes is best-effort.
+- **U98** The notice is appended at the end of the slice system prompt
+  without TS budgeted-tier arbitration (the 800-char cap is ported;
+  cross-tier budget sharing is not).
+- **U99** Caps/truncation count chars where TS counts UTF-16 units.
 - **U88** `teamCoordination` gating applies to provider schemas; the
   `list_tools`/`describe_tool` catalog remains ungated.
 - **U89** Actor identity: lead agentId is the chat session id and worker
@@ -361,8 +380,10 @@ contracts below, captured from source and live responses:
   settlement (teamSettlement), and no inbox-pump push delivery;
   workers join lazily via ensureMember. Worker invoke prompts receive
   the team snapshot when the parent session is bound.
-- **U92** Lead system prompt receives no team snapshot injection (TS
-  ContextBuilder path); only worker invoke prompts carry it.
+- **U92 CORRECTED (slice 19)** TS does not inject a team snapshot into
+  the lead prompt either (buildTeamSnapshot is used only by team_create
+  output and subagent spawn); slice worker-prompt injection at invoke
+  is the parity surface.
 - **U93** teams.db is opened per operation (WAL, short-lived) instead
   of the TS singleton; the legacy teams status-CHECK rebuild migration
   is not ported (fresh schema + column migrations only).
@@ -407,8 +428,10 @@ contracts below, captured from source and live responses:
   context). Previously: no team binding in slice turns.
 - **U77** Legacy import covers shared-memory.json only; the pinned-kind
   `pinned_knowledge` copy is not ported (no pinned surface in slice yet).
-- **U78** Shared-memory prompt injection (ContextBuilder) not ported;
-  memories surface only through `read_shared_memory`.
+- **U78 RESOLVED (slice 19)** Shared-memory prompt injection ported
+  (global/project/team sections, visibility rule, 800-char cap after
+  secret redaction). Remaining prompt-context gaps are tracked under
+  U36/U96-U99.
 - **U79** `normalized_project_path` emits `/` separators (TS stores
   OS-native paths on win32); slice comparisons normalize both sides, so
   row sharing is semantic, not byte-identical.
@@ -758,6 +781,14 @@ Slice 18 (measured 2026-12-13):
 | Live board lifecycle (real provider, teamCoordination on) | — | model created team, added t1, status/message/inbox round-trip (`live hello`), claim→in_progress→done with evidence, closed (completed) — all relayed exactly | ✓ |
 | Regression: slices 1–17 tests | — | still green (17/17 suite) | ✓ |
 
+Slice 19 (measured 2026-12-13):
+
+| Target | Baseline | Slice 19 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `shared_memory_injection` | — | 1/1 pass (saved+seeded entries injected next turn; global/project sections TS-format; sk- token redacted; other-workspace entry quarantined) | PARITY ✓ (slice scope) |
+| Live recall (real provider) | — | model saved `live-inject-19`, then recalled the injected section verbatim with zero tool calls | ✓ |
+| Regression: slices 1–18 tests | — | still green (18/18 suite; includes plan_decided broadcast-order race fix) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -797,7 +828,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–18 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–19 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

@@ -150,3 +150,9 @@ including a nested worker claim through invoke_subagent (auto-join) and
 team-scope shared memory bound to the created team; live run had the
 real model create/add/status/message/inbox/claim/update/done/close a
 team on a staging profile with teamCoordination enabled.
+
+Slice 19 (shared-memory injection) evidence: fixture test proves the
+next turn's provider request carries TS-formatted global/project
+sections with secret redaction and cross-workspace quarantine; live
+run had the model recall the injected section verbatim with no tool
+calls. Also fixed a latent plan_decided broadcast-order race.

@@ -1261,20 +1261,20 @@ fn sa_resolve_plan(plan_id: &str, decision_json: &str) -> bool {
     };
     match tx {
         Some(sender) => {
-            let sent = sender.send(payload.to_string()).is_ok();
-            if sent {
-                broadcast_event_json(
-                    &serde_json::json!({
-                        "type": "plan_decided",
-                        "planId": plan_id,
-                        "decision": if approved { "approve" } else { "reject" },
-                        "sessionId": session_id,
-                        "workspace": workspace,
-                    })
-                    .to_string(),
-                );
-            }
-            sent
+            // Broadcast before waking the turn thread so plan_decided can
+            // never be overtaken by tool_end/completed on subscriber queues
+            // (mirrors the TS route's resolve-then-broadcast ordering).
+            broadcast_event_json(
+                &serde_json::json!({
+                    "type": "plan_decided",
+                    "planId": plan_id,
+                    "decision": if approved { "approve" } else { "reject" },
+                    "sessionId": session_id,
+                    "workspace": workspace,
+                })
+                .to_string(),
+            );
+            sender.send(payload.to_string()).is_ok()
         }
         None => false,
     }
@@ -1609,6 +1609,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_pending_plan__meta)?;
     m.function_meta(sa_pending_plan_ids__meta)?;
     m.function_meta(sa_resolve_plan__meta)?;
+    m.function_meta(sa_shared_memory_notice__meta)?;
     m.function_meta(sa_session_approved__meta)?;
     m.function_meta(sa_supervised__meta)?;
     m.function_meta(sa_receipt_read__meta)?;
@@ -6846,6 +6847,328 @@ fn shared_visible(
         Some(p) if p.is_empty() => false,
         Some(p) => normalized_project_path(p) == normalized_project_path(active_project),
     }
+}
+
+/// Hand-rolled subset of TS redactMemorySecrets (memoryLifecycle.ts):
+/// private-key blocks, Bearer/Basic pairs, cookie lines, --flag values,
+/// connection strings, well-known token shapes, JWTs, and key=value
+/// secrets. No regex dependency in the slice host by design.
+fn redact_memory_secrets(input: &str) -> String {
+    // 1) PEM private-key blocks.
+    let mut text = String::with_capacity(input.len());
+    let mut rest = input;
+    loop {
+        match rest.find("-----BEGIN") {
+            Some(start) => {
+                let after = &rest[start..];
+                if let Some(key_end) = after.find("PRIVATE KEY-----") {
+                    text.push_str(&rest[..start]);
+                    text.push_str("[REDACTED_PRIVATE_KEY]");
+                    let tail = &after[key_end + "PRIVATE KEY-----".len()..];
+                    match tail.find("-----END") {
+                        Some(end_rel) => {
+                            let after_end = &tail[end_rel..];
+                            match after_end.find("PRIVATE KEY-----") {
+                                Some(k2) => {
+                                    rest = &after_end[k2 + "PRIVATE KEY-----".len()..];
+                                }
+                                None => {
+                                    rest = "";
+                                    break;
+                                }
+                            }
+                        }
+                        None => {
+                            rest = "";
+                            break;
+                        }
+                    }
+                } else {
+                    text.push_str(rest);
+                    rest = "";
+                    break;
+                }
+            }
+            None => {
+                text.push_str(rest);
+                break;
+            }
+        }
+    }
+    // 2) Cookie header lines: `cookie: ...` / `set-cookie: ...` to end of line.
+    let mut text2 = String::with_capacity(text.len());
+    for (idx, line) in text.split('\n').enumerate() {
+        if idx > 0 {
+            text2.push('\n');
+        }
+        let lower = line.to_lowercase();
+        let mut replaced: Option<String> = None;
+        for key in ["set-cookie", "cookie"] {
+            if let Some(pos) = lower.find(key) {
+                let after_key = &line[pos + key.len()..];
+                let trimmed = after_key.trim_start_matches(['"', '\'', ' ', '\t']);
+                if trimmed.starts_with('=') || trimmed.starts_with(':') {
+                    replaced = Some(format!(
+                        "{}{} [REDACTED_COOKIE]",
+                        &line[..pos],
+                        &line[pos..pos + key.len()]
+                    ));
+                    break;
+                }
+            }
+        }
+        match replaced {
+            Some(r) => text2.push_str(&r),
+            None => text2.push_str(line),
+        }
+    }
+    // 3) Token scan.
+    let bytes = text2.as_bytes();
+    let mut out = String::with_capacity(text2.len());
+    let mut i = 0usize;
+    let mut prev_core_lower = String::new();
+    while i < bytes.len() {
+        if (bytes[i] as char).is_whitespace() {
+            out.push(bytes[i] as char);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && !(bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
+        let token = &text2[start..i];
+        out.push_str(&redact_token(token, &prev_core_lower));
+        prev_core_lower = token_core(token).to_lowercase();
+    }
+    out.chars().take(4000).collect()
+}
+
+fn token_core_bounds(token: &str) -> (usize, usize) {
+    let lead = |c: char| matches!(c, '"' | '\'' | '(' | '[' | '{' | '<');
+    let trail = |c: char| matches!(c, '"' | '\'' | '.' | ',' | ';' | ')' | ']' | '}' | '>');
+    let mut start = 0usize;
+    let mut end = token.len();
+    for (idx, ch) in token.char_indices() {
+        if lead(ch) {
+            start = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    for (idx, ch) in token.char_indices().rev() {
+        if idx < start {
+            break;
+        }
+        if trail(ch) {
+            end = idx;
+        } else {
+            break;
+        }
+    }
+    (start, end)
+}
+
+fn token_core(token: &str) -> &str {
+    let (s, e) = token_core_bounds(token);
+    &token[s..e]
+}
+
+fn redact_token(token: &str, prev_core_lower: &str) -> String {
+    let (cs, ce) = token_core_bounds(token);
+    let core = &token[cs..ce];
+    let prefix = &token[..cs];
+    let suffix = &token[ce..];
+    let replaced: Option<String> = token_replacement(core, prev_core_lower);
+    match replaced {
+        Some(r) => format!("{prefix}{r}{suffix}"),
+        None => token.to_string(),
+    }
+}
+
+fn token_replacement(core: &str, prev_core_lower: &str) -> Option<String> {
+    if core.is_empty() {
+        return None;
+    }
+    // Bearer/Basic credentials passed as the following token.
+    if prev_core_lower == "bearer" || prev_core_lower == "basic" {
+        return Some("[REDACTED_AUTH]".to_string());
+    }
+    // --flag value pairs.
+    if matches!(
+        prev_core_lower,
+        "--api-key" | "--token" | "--password" | "--secret" | "--cookie" | "--authorization"
+    ) {
+        return Some("[REDACTED]".to_string());
+    }
+    // Connection strings with embedded credentials.
+    if let Some(scheme_end) = core.find("://") {
+        let scheme = core[..scheme_end].to_lowercase();
+        if matches!(
+            scheme.as_str(),
+            "postgres" | "postgresql" | "mysql" | "mongodb" | "mongodb+srv" | "redis"
+        ) {
+            let rest = &core[scheme_end + 3..];
+            if let Some(at) = rest.find('@') {
+                if rest[..at].contains(':') {
+                    return Some("[REDACTED_CONNECTION_STRING]".to_string());
+                }
+            }
+        }
+    }
+    // JWTs.
+    if core.starts_with("eyJ") {
+        let segs: Vec<&str> = core.split('.').collect();
+        let b64 = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        };
+        if segs.len() == 3 && segs.iter().all(|s| b64(s)) {
+            return Some("[REDACTED_JWT]".to_string());
+        }
+    }
+    // Well-known token shapes.
+    let alnum_us = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let is_token = |body: &str, min: usize| body.len() >= min && alnum_us(body);
+    let sk_body = core
+        .strip_prefix("sk-proj-")
+        .or_else(|| core.strip_prefix("sk-ant-"))
+        .or_else(|| core.strip_prefix("sk-"));
+    if let Some(body) = sk_body {
+        if is_token(body, 8) {
+            return Some("[REDACTED]".to_string());
+        }
+    }
+    if core.starts_with("github_pat_") && is_token(&core["github_pat_".len()..], 8) {
+        return Some("[REDACTED]".to_string());
+    }
+    if core.len() > 4 && core.starts_with("gh") {
+        let kind = core.as_bytes()[2] as char;
+        if matches!(kind, 'p' | 'o' | 'u' | 's' | 'r') && core.as_bytes()[3] == b'_' {
+            if is_token(&core[4..], 8) {
+                return Some("[REDACTED]".to_string());
+            }
+        }
+    }
+    if core.len() == 20
+        && core.starts_with("AKIA")
+        && core[4..]
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    {
+        return Some("[REDACTED]".to_string());
+    }
+    if core.len() > 4 && core.starts_with("xox") {
+        let kind = core.as_bytes()[3] as char;
+        if matches!(kind, 'b' | 'a' | 'p' | 'r' | 's') && core.as_bytes()[4] == b'-' {
+            if is_token(&core[5..], 8) {
+                return Some("[REDACTED]".to_string());
+            }
+        }
+    }
+    // key=value / key: value secrets inside one token.
+    if let Some(sep) = core.find(['=', ':']) {
+        let raw_key = &core[..sep];
+        let key_clean = raw_key
+            .trim_start_matches('-')
+            .trim_matches(['"', '\''])
+            .to_lowercase();
+        let key_norm: String = key_clean.chars().filter(|c| *c != '_' && *c != '-').collect();
+        if matches!(
+            key_norm.as_str(),
+            "apikey"
+                | "accesstoken"
+                | "token"
+                | "secret"
+                | "password"
+                | "passwd"
+                | "authorization"
+        ) {
+            let value_part = &core[sep + 1..];
+            if !value_part.is_empty() {
+                let term = value_part
+                    .find(['"', '\'', ',', ';', '&', '}'])
+                    .map(|idx| idx)
+                    .unwrap_or(value_part.len());
+                let preserved_tail = &value_part[term..];
+                return Some(format!(
+                    "{}{}{}",
+                    &core[..sep + 1],
+                    "[REDACTED]",
+                    preserved_tail
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn cap_memory_notice(text: String, limit: usize) -> String {
+    let redacted = redact_memory_secrets(&text);
+    let total = redacted.chars().count();
+    if total <= limit {
+        return redacted;
+    }
+    let marker = "… [truncated]";
+    let marker_len = marker.chars().count();
+    if limit > marker_len {
+        let head: String = redacted.chars().take(limit - marker_len).collect();
+        format!("{head}{marker}")
+    } else {
+        redacted.chars().take(limit).collect()
+    }
+}
+
+/// Shared-memory prompt injection (ContextBuilder parity): discloses the
+/// last visible global/project/team entries, capped at 800 chars after
+/// secret redaction. Computed per turn by the Rune script.
+#[rune::function(keep)]
+fn sa_shared_memory_notice(workspace: &str, session_id: &str) -> String {
+    let entries = match list_shared_entries() {
+        Ok(v) => v,
+        Err(_) => return String::new(),
+    };
+    if entries.is_empty() {
+        return String::new();
+    }
+    let active_project = normalized_project_path(workspace);
+    let active_team = session_team_binding(session_id);
+    let pick = |filter: &str, cap: usize| -> Vec<&SharedEntry> {
+        let visible: Vec<&SharedEntry> = entries
+            .iter()
+            .filter(|e| shared_visible(e, filter, &active_project, active_team.as_deref()))
+            .collect();
+        let skip = visible.len().saturating_sub(cap);
+        visible.into_iter().skip(skip).collect()
+    };
+    let section = |header: &str, items: &[&SharedEntry]| -> String {
+        let lines: Vec<String> = items
+            .iter()
+            .map(|e| format!("- [{}] {}: {}", e.source, e.key, e.value))
+            .collect();
+        format!("{}:\n{}", header, lines.join("\n"))
+    };
+    let mut sections: Vec<String> = Vec::new();
+    let globals = pick("global", 10);
+    if !globals.is_empty() {
+        sections.push(section("### GLOBAL AGENT MEMORIES", &globals));
+    }
+    let projects = pick("project", 15);
+    if !projects.is_empty() {
+        sections.push(section(
+            "### PROJECT AGENT MEMORIES (this workspace)",
+            &projects,
+        ));
+    }
+    let teams = pick("team", 10);
+    if !teams.is_empty() {
+        sections.push(section("### TEAM MEMORIES (this team)", &teams));
+    }
+    if sections.is_empty() {
+        return String::new();
+    }
+    cap_memory_notice(format!("\n\n{}", sections.join("\n\n")), 800)
 }
 
 fn execute_present_plan(req: &TurnRequest, args: &Value) -> (String, bool) {
@@ -14608,6 +14931,170 @@ process.stdin.on("data", (chunk) => {
             assert_eq!(scope, "team");
             assert_eq!(team_id.as_deref(), Some(tid.as_str()));
         }
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shared_memory_injection() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str, expect_approve: bool| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            if expect_approve {
+                let until_perm =
+                    collect_events(&rx, 30, |e| event_type(e) == "permission_required");
+                let perm = until_perm
+                    .iter()
+                    .find(|e| event_type(e) == "permission_required")
+                    .expect("run_command must prompt in off mode")
+                    .clone();
+                let pid = perm["permissionId"].as_str().unwrap().to_string();
+                let approve = dispatch(
+                    engine,
+                    post(
+                        "/api/approve",
+                        serde_json::json!({"permissionId": pid, "approval": true, "sessionId": sid}),
+                    ),
+                );
+                assert_eq!(approve["status"], 200, "approve: {approve}");
+            }
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        // Turn 1 persists a project entry through the tool.
+        assert!(
+            run_turn(&mut engine, "save a memory please", "meminj-001", false)
+                .contains("memory-saved-ok")
+        );
+
+        // Seed a global entry, a secret-bearing project entry, and an
+        // other-workspace project entry directly through the store.
+        let project_norm = normalized_project_path(&ws);
+        save_shared_entry(
+            &SharedEntry {
+                key: "global-note".to_string(),
+                value: "global-value".to_string(),
+                source: "single".to_string(),
+                timestamp: now_ms_i64(),
+                scope: "global".to_string(),
+                project_path: None,
+                team_id: None,
+                iso: String::new(),
+            },
+            "",
+        )
+        .unwrap();
+        save_shared_entry(
+            &SharedEntry {
+                key: "secret-note".to_string(),
+                value: "the token sk-abcdefgh12345678 leaked".to_string(),
+                source: "single".to_string(),
+                timestamp: now_ms_i64(),
+                scope: "project".to_string(),
+                project_path: Some(project_norm.clone()),
+                team_id: None,
+                iso: String::new(),
+            },
+            &project_norm,
+        )
+        .unwrap();
+        save_shared_entry(
+            &SharedEntry {
+                key: "other-note".to_string(),
+                value: "other-ws-value".to_string(),
+                source: "single".to_string(),
+                timestamp: now_ms_i64(),
+                scope: "project".to_string(),
+                project_path: Some("/some/other/project".to_string()),
+                team_id: None,
+                iso: String::new(),
+            },
+            "/some/other/project",
+        )
+        .unwrap();
+
+        // Turn 2 rebuilds the system prompt; the captured provider request
+        // must carry the injected sections with redaction applied.
+        let _ = run_turn(&mut engine, "make the dir please", "meminj-002", true);
+        let requests = captured.lock().unwrap().clone();
+        let main_req = requests.last().expect("provider request captured");
+        assert!(
+            main_req.contains("### PROJECT AGENT MEMORIES (this workspace):"),
+            "project section missing"
+        );
+        assert!(
+            main_req.contains("- [single] auth-note: auth tokens expire hourly"),
+            "saved project entry must be injected"
+        );
+        assert!(
+            main_req.contains("### GLOBAL AGENT MEMORIES:"),
+            "global section missing"
+        );
+        assert!(main_req.contains("- [single] global-note: global-value"));
+        assert!(
+            main_req.contains("[REDACTED]"),
+            "secret token must be redacted in the injected notice"
+        );
+        assert!(
+            !main_req.contains("sk-abcdefgh12345678"),
+            "raw secret must never reach the provider"
+        );
+        assert!(
+            !main_req.contains("other-ws-value"),
+            "other-workspace project entry must stay quarantined"
+        );
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

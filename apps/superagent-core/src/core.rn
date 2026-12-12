@@ -1101,7 +1101,7 @@ fn extract_skill_header(content) {
     ""
 }
 
-fn build_system_prompt(workspace) {
+fn build_system_prompt(workspace, session_id) {
     // Bounded port of GuidelineLoader project-context assembly: workspace
     // grounding, scoped rules (.agents/AGENTS.md full), mandatory skill
     // headers, project overview (first 60 lines), package metadata.
@@ -1199,6 +1199,10 @@ fn build_system_prompt(workspace) {
             }
         }
     }
+    let memory_notice = sa_shared_memory_notice(workspace, session_id);
+    if s_trim(memory_notice) != "" {
+        parts.push(s_trim(memory_notice));
+    }
     s_join(parts, "\n\n")
 }
 
@@ -1209,7 +1213,7 @@ fn begin_turn_execution(session_id, workspace, client_mode, turn_id, state) {
     let config = load_config();
     let prov = resolve_provider(config);
     let s = jget(config, "settings");
-    let system_prompt = build_system_prompt(workspace);
+    let system_prompt = build_system_prompt(workspace, session_id);
     let req = "{\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"clientMode\":" + jstr(client_mode) + ",\"systemPrompt\":" + jstr(system_prompt) + ",\"modelLimit\":" + format!("{}", ji(jget(s, "contextWindowLimit"))) + ",\"workingLimit\":" + format!("{}", ji(jget(s, "contextWorkingLimit"))) + ",\"provider\":{\"baseUrl\":" + jstr(prov.base_url) + ",\"apiKey\":" + jstr(prov.api_key) + ",\"model\":" + jstr(prov.model) + ",\"type\":" + jstr(prov.ptype) + ",\"error\":" + jstr(prov.error) + "}}";
     sa_start_turn(req);
 }
