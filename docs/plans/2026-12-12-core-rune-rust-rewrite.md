@@ -151,6 +151,14 @@ contracts below, captured from source and live responses:
   No-init chat parity: TS `--server` registers a CLI session only from the
   interactive TUI (`app.tsx:2797`), so chat without init is 400
   `Session not initialized` on BOTH cores for unbound workspaces.
+- **C19 Supervised receipts** (slice 8): durable metadata at
+  `<configDir>/core-session-receipts/<sha256(sid)[0..2]>/<sha256(sid)>.json`,
+  AES-independent JSON `{version:1, sessionId, workspace, mode, clientMode,
+  createdAt, lastAcceptedTurnId?, lastAcceptedTurnAt?}` with strict
+  validation, symlink/size guards, atomic create-only publish (hard link)
+  and rename-overwrite for turn notes; resume decision order
+  missing_checkpoint → scope_mismatch → history_missing → requires_review →
+  history_stale → allow. Source: `coreAgentSessionCheckpoint.ts`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -206,8 +214,13 @@ contracts below, captured from source and live responses:
   `git safe.directory` ensure are skipped by the slice host.
 - **U16** Studio `agentProfile` validation/surface isolation not ported;
   profiles are opaque strings in slice 4.
-- **U17** Supervised-worker receipt flow (`SUPERAGENT_CORE_WORKER=1`:
-  read/decide/write receipt, 409/503 resume gates) not ported.
+- **U17 RESOLVED (slice 8)** Supervised-worker receipt flow ported: receipt
+  read/write/note natives, init gate (409 explicit-resume rules, 503 corrupt,
+  409 already-registered, safe-resume decision), chat-turn checkpointing
+  (503 on failure). Verified by fixture test + staging-profile soak across a
+  server restart. Remaining receipt nuance: routing affinity
+  (`mayRouteExplicitCoreResume`, supervisor-side) is supervisor territory,
+  not Core-serving behavior.
 - **U20** Session `display_name` derivation on first persist is approximate
   (collapsed first user text capped at 50) vs TS `buildDisplayLabel`.
 - **U21** Provider types anthropic/gemini/chatgpt/antigravity fail the turn
@@ -413,6 +426,23 @@ Slice 6 (measured 2026-12-12):
 New host surface: compaction engine (threshold/retention/summarize/heuristic
 + ledger row), reasoning-delta forwarding, usage capture. U36–U41 recorded.
 
+Slice 8 (measured 2026-12-12):
+
+| Target | Baseline | Slice 8 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `supervised_receipt_resume_gates` | — | 1/1 pass (receipt create → restart 409 already-registered → history_missing 409 → seeded resume 200 → turn checkpointed → corrupt 503) | PARITY ✓ |
+| Staging soak (supervised, fresh profile, real provider) | — | setup PASS (init+receipt+pong turn) and resume PASS after restart (409 unresumed, 200 explicit resume, history intact, 43 providers readable) | ✓ |
+| Fresh-profile bootstrap | TS creates history schema | slice bootstraps sessions/messages/workspaces/FTS/ledger on empty DB (found via soak: `no such table: messages`) | ✓ |
+| Tray launch flip (branch) | launcher finds only dist/cli.js | `SUPERAGENT_CORE_BIN` env or sibling `superagent-core(.exe)` wins; TS path unchanged otherwise; launcher compiles standalone | ✓ (branch) |
+| Regression: slices 1–7 tests | — | still green (7/7 suite) | ✓ |
+
+Phase 6 execution status: branch flip DONE (above). Production flip on
+`main` + TS serving-path deletion remain GATED on operator approval with
+R0–R7 evidence: installed-desktop E2E of the flipped tray on the staging
+profile, extended soak duration, rollback rehearsal, and the U17 routing
+affinity note. Exact flip/deletion commands are in the runbook above; no
+production listener or shared owner was touched by any slice.
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -452,8 +482,10 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–7 built and proven on
-`rewrite/core-rust-rune`); Phase 6 cutover NOT executed — gated on operator
-approval (R0–R7 blocked) plus U17 (supervised receipts) and deep agent
-parity (U28/U31/U36).** All scratch servers from verification were stopped;
-no production listener was touched.
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–8 built and proven on
+`rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
+TS deletion GATED on operator approval with R0–R7 evidence (installed
+desktop E2E via tray flip, extended soak, rollback rehearsal).**
+All scratch/staging servers from verification were stopped; profiles under
+`~/.superagent-local-staging/` were preserved as soak evidence; no
+production listener or shared owner was touched.

@@ -1129,21 +1129,25 @@ fn build_system_prompt(workspace) {
     s_join(parts, "\n\n")
 }
 
+fn begin_turn_execution(session_id, workspace, client_mode, turn_id, state) {
+    if state == "queued" {
+        sa_broadcast("{\"type\":\"chat_turn_status\",\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"turnId\":" + jstr(turn_id) + ",\"state\":\"queued\"}");
+    }
+    let config = load_config();
+    let prov = resolve_provider(config);
+    let s = jget(config, "settings");
+    let system_prompt = build_system_prompt(workspace);
+    let req = "{\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"clientMode\":" + jstr(client_mode) + ",\"systemPrompt\":" + jstr(system_prompt) + ",\"modelLimit\":" + format!("{}", ji(jget(s, "contextWindowLimit"))) + ",\"workingLimit\":" + format!("{}", ji(jget(s, "contextWorkingLimit"))) + ",\"provider\":{\"baseUrl\":" + jstr(prov.base_url) + ",\"apiKey\":" + jstr(prov.api_key) + ",\"model\":" + jstr(prov.model) + ",\"type\":" + jstr(prov.ptype) + ",\"error\":" + jstr(prov.error) + "}}";
+    sa_start_turn(req);
+}
+
 fn dispatch_turn(session_id, workspace, client_mode, turn_id, msg_json) {
     let acc = accept_turn(session_id, workspace, client_mode, turn_id, msg_json);
     if !acc.ok {
         return acc;
     }
     if !acc.duplicate {
-        if acc.state == "queued" {
-            sa_broadcast("{\"type\":\"chat_turn_status\",\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"turnId\":" + jstr(turn_id) + ",\"state\":\"queued\"}");
-        }
-        let config = load_config();
-        let prov = resolve_provider(config);
-        let s = jget(config, "settings");
-        let system_prompt = build_system_prompt(workspace);
-        let req = "{\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"clientMode\":" + jstr(client_mode) + ",\"systemPrompt\":" + jstr(system_prompt) + ",\"modelLimit\":" + format!("{}", ji(jget(s, "contextWindowLimit"))) + ",\"workingLimit\":" + format!("{}", ji(jget(s, "contextWorkingLimit"))) + ",\"provider\":{\"baseUrl\":" + jstr(prov.base_url) + ",\"apiKey\":" + jstr(prov.api_key) + ",\"model\":" + jstr(prov.model) + ",\"type\":" + jstr(prov.ptype) + ",\"error\":" + jstr(prov.error) + "}}";
-        sa_start_turn(req);
+        begin_turn_execution(session_id, workspace, client_mode, turn_id, acc.state);
     }
     acc
 }
@@ -1155,6 +1159,42 @@ fn init_success_body(sid, workspace, client_mode, profile, warning) {
         body = body + ",\"warning\":" + jstr(warning);
     }
     body + "}"
+}
+
+fn decide_resume(receipt, sid, target, client_mode, has_saved, hist_lm, hist_count) {
+    // Port of decideExplicitCoreSessionResume (coreAgentSessionCheckpoint.ts).
+    if jtype(receipt) != "object" || js(jget(receipt, "sessionId")) != sid {
+        return "missing_checkpoint";
+    }
+    let ws_ok = loose_ws(js(jget(receipt, "workspace"))) == loose_ws(target);
+    if !ws_ok || js(jget(receipt, "mode")) != "single" || js(jget(receipt, "clientMode")) != client_mode {
+        return "scope_mismatch";
+    }
+    if !has_saved {
+        return "history_missing";
+    }
+    let tenv = db_query("SELECT state, COUNT(*) as count FROM chat_turns WHERE session_id = ? GROUP BY state", "[" + jstr(sid) + "]");
+    if jget(tenv, "ok") == "true" {
+        let rows = jget(tenv, "rows");
+        let i = 0;
+        while i < jlen(rows) {
+            let row = jat(rows, i);
+            let c = ji(jget(row, "count"));
+            let st = js(jget(row, "state"));
+            if c > 0 && st != "completed" && st != "failed" && st != "cancelled" {
+                return "requires_review";
+            }
+            i += 1;
+        }
+    }
+    let lat_raw = jget(receipt, "lastAcceptedTurnAt");
+    if jtype(lat_raw) == "number" {
+        let lat = ji(lat_raw);
+        if hist_lm < 1 || hist_lm < lat || hist_count < 1 {
+            return "history_stale";
+        }
+    }
+    "allow"
 }
 
 fn init_route(req) {
@@ -1205,17 +1245,66 @@ fn init_route(req) {
         }
     }
 
-    let eff_workspace = if existing.found { existing.workspace } else { target };
     if existing.found {
         sa_session_bind(existing.session_id, existing.workspace, existing.client_mode, existing.mode, existing.agent_profile);
-    } else {
-        sa_session_bind(sid, target, client_mode, "single", profile);
+        return resp(200, init_success_body(sid, existing.workspace, client_mode, profile, ""));
     }
-    let result = resp(200, init_success_body(sid, eff_workspace, client_mode, profile, ""));
 
-    let ip = js(jget(body, "initialPrompt"));
+    // Supervised-worker receipt gate (U17): only for brand-new bindings,
+    // mirroring serverRoutes.ts worker branch order.
+    let resume_raw = jget(body, "resume");
+    let ip_raw = jget(body, "initialPrompt");
+    let ip_present = (jtype(ip_raw) == "string" && js(ip_raw) != "") || jtype(ip_raw) == "object" || jtype(ip_raw) == "array";
+    if sa_supervised() {
+        let resume_nonempty = (jtype(resume_raw) == "string" && js(resume_raw) != "") || jtype(resume_raw) == "number" || jtype(resume_raw) == "object" || jtype(resume_raw) == "array" || (jtype(resume_raw) == "bool" && js(resume_raw) == "true");
+        if resume_nonempty && (jtype(resume_raw) != "string" || js(resume_raw) != sid || ip_present) {
+            return resp(409, "{\"error\":\"Explicit resume must match sessionId and must not include initialPrompt\"}");
+        }
+        let rd = sa_receipt_read(sid);
+        let rd_status = js(jget(rd, "status"));
+        if rd_status == "corrupt" {
+            return resp(503, "{\"error\":\"Session receipt corrupt; recovery blocked\"}");
+        }
+        if resume_nonempty {
+            let mut_saved_wd = "";
+            let saved_wd = mut_saved_wd;
+            let mut_saved_lm = 0;
+            let saved_lm = mut_saved_lm;
+            let mut_saved_count = 0;
+            let saved_count = mut_saved_count;
+            let senv = db_query("SELECT working_directory as workingDirectory, last_modified as lastModified FROM sessions WHERE id = ?", "[" + jstr(sid) + "]");
+            if jget(senv, "ok") == "true" && jlen(jget(senv, "rows")) > 0 {
+                let row = jat(jget(senv, "rows"), 0);
+                let wd = jget(row, "workingDirectory");
+                if jtype(wd) == "string" {
+                    saved_wd = js(wd);
+                }
+                saved_lm = ji(jget(row, "lastModified"));
+                let cenv = db_query("SELECT COUNT(*) as count FROM messages WHERE session_id = ?", "[" + jstr(sid) + "]");
+                if jget(cenv, "ok") == "true" && jlen(jget(cenv, "rows")) > 0 {
+                    saved_count = ji(jget(jat(jget(cenv, "rows"), 0), "count"));
+                }
+            }
+            let has_saved = saved_wd != "" && same_workspace(saved_wd, target);
+            let decision = decide_resume(jget(rd, "receipt"), sid, target, client_mode, has_saved, saved_lm, saved_count);
+            if decision != "allow" {
+                return resp(409, "{\"error\":\"Safe resume blocked: " + decision + "; review durable chat turns and history\"}");
+            }
+        } else if rd_status == "ok" {
+            return resp(409, "{\"error\":\"Session ID already registered; explicit verified resume required\"}");
+        }
+        let w = sa_receipt_write(sid, target, client_mode, "single");
+        if js(jget(w, "ok")) != "true" {
+            return resp(503, "{\"error\":\"Durable session registration failed; no session acknowledged\"}");
+        }
+    }
+
+    sa_session_bind(sid, target, client_mode, "single", profile);
+    let result = resp(200, init_success_body(sid, target, client_mode, profile, ""));
+
+    let ip = js(ip_raw);
     if s_trim(ip) != "" && preset_valid(load_config()) {
-        dispatch_turn(sid, eff_workspace, client_mode, sa_uuid(), jstr(ip));
+        dispatch_turn(sid, target, client_mode, sa_uuid(), jstr(ip));
     }
     result
 }
@@ -1337,15 +1426,19 @@ fn chat_route(req) {
         turn_id = sa_uuid();
     }
 
-    let acc = dispatch_turn(sid, session.workspace, session.client_mode, turn_id, msg_json);
+    let acc = accept_turn(sid, session.workspace, session.client_mode, turn_id, msg_json);
     if !acc.ok {
-        let code = 400;
-        if s_contains(acc.error, "conflict") {
-            code = 409;
-        } else if s_contains(acc.error, "full") {
-            code = 429;
-        }
+        let code = if s_contains(acc.error, "conflict") { 409 } else if s_contains(acc.error, "full") { 429 } else { 400 };
         return resp(code, "{\"error\":" + jstr(acc.error) + ",\"sessionId\":" + jstr(sid) + "}");
+    }
+    if !acc.duplicate {
+        if sa_supervised() {
+            let note = sa_receipt_note_turn(sid, turn_id);
+            if js(jget(note, "ok")) != "true" {
+                return resp(503, "{\"error\":\"Durable session turn checkpoint failed; execution not started\",\"sessionId\":" + jstr(sid) + ",\"turnId\":" + jstr(turn_id) + "}");
+            }
+        }
+        begin_turn_execution(sid, session.workspace, session.client_mode, turn_id, acc.state);
     }
     let dup_text = if acc.duplicate { "true" } else { "false" };
     resp(200, "{\"success\":true,\"duplicate\":" + dup_text + ",\"sessionId\":" + jstr(sid) + ",\"turnId\":" + jstr(turn_id) + ",\"state\":" + jstr(acc.state) + "}")

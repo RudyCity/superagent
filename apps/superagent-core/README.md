@@ -84,3 +84,11 @@ broadcast; no-init chat returns the identical 400 on both cores. Same-session
 footprint: slice idle 12.5 MB WorkingSet / 2874 ms startup vs TS Core
 136.6 MB / 3527 ms; binary 9.98 MB. Production cutover remains gated (see
 handoff artifact runbook).
+
+Slice 8 (supervised receipts + soak) evidence: fixture test drives the full
+receipt gate ladder (create → restart 409 → history_missing → seeded resume
+200 → turn checkpoint → corrupt 503); staging-profile soak (supervised,
+fresh profile dir, dedicated port) passed setup and post-restart resume
+with history intact. The tray launcher on this branch now prefers a native
+`superagent-core` binary (`SUPERAGENT_CORE_BIN` or sibling) and falls back
+to the TS path unchanged.

@@ -407,6 +407,9 @@ fn run() -> i32 {
             } else {
                 "tline".to_string()
             },
+            supervised: std::env::var("SUPERAGENT_CORE_WORKER")
+                .map(|v| v == "1")
+                .unwrap_or(false),
         },
         argv,
     );

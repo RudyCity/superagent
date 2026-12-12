@@ -21,6 +21,7 @@ pub struct CoreConfig {
     pub port: i64,
     pub version: String,
     pub default_client_mode: String,
+    pub supervised: bool,
 }
 
 #[derive(Clone)]
@@ -109,6 +110,7 @@ fn current_config() -> CoreConfig {
             port: 0,
             version: String::new(),
             default_client_mode: "tline".to_string(),
+            supervised: false,
         })
 }
 
@@ -1056,6 +1058,285 @@ fn sa_session_approved(session_id: &str) -> bool {
     session_granted(session_id)
 }
 
+fn receipt_session_valid(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 128
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn receipt_path_for(session_id: &str) -> Option<PathBuf> {
+    if !receipt_session_valid(session_id) {
+        return None;
+    }
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(session_id.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Some(
+        Path::new(&current_config().config_dir)
+            .join("core-session-receipts")
+            .join(&hash[..2])
+            .join(format!("{hash}.json")),
+    )
+}
+
+fn receipt_dirs_ok(file: &Path) -> bool {
+    let config = current_config();
+    let config_dir = Path::new(&config.config_dir);
+    let receipts_root = config_dir.join("core-session-receipts");
+    let shard = file.parent().unwrap_or(Path::new(""));
+    for dir in [config_dir, &receipts_root, shard] {
+        match std::fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                if !meta.is_dir() || meta.file_type().is_symlink() {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+fn validate_receipt(value: &Value) -> bool {
+    let Some(o) = value.as_object() else {
+        return false;
+    };
+    if o.get("version").and_then(|v| v.as_i64()) != Some(1) {
+        return false;
+    }
+    let sid = o.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
+    if !receipt_session_valid(sid) {
+        return false;
+    }
+    let ws = o.get("workspace").and_then(|v| v.as_str()).unwrap_or("");
+    if ws.is_empty()
+        || ws.chars().count() > 4096
+        || ws.chars().any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f)
+    {
+        return false;
+    }
+    if !matches!(
+        o.get("mode").and_then(|v| v.as_str()),
+        Some("single") | Some("multi")
+    ) {
+        return false;
+    }
+    if !matches!(
+        o.get("clientMode").and_then(|v| v.as_str()),
+        Some("tline") | Some("chrome-extension")
+    ) {
+        return false;
+    }
+    let created = o.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0);
+    if created <= 0 {
+        return false;
+    }
+    if let Some(t) = o.get("lastAcceptedTurnId") {
+        if t.is_null() {
+            return false;
+        }
+        let s = t.as_str().unwrap_or("");
+        if s.len() < 8
+            || s.len() > 128
+            || !s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return false;
+        }
+    }
+    if let Some(t) = o.get("lastAcceptedTurnAt") {
+        if t.is_null() || t.as_i64().map(|n| n < created).unwrap_or(true) {
+            return false;
+        }
+    }
+    true
+}
+
+fn read_receipt_inner(session_id: &str) -> Result<Option<Value>, String> {
+    let Some(file) = receipt_path_for(session_id) else {
+        return Err("Invalid session ID".to_string());
+    };
+    let stat = match std::fs::symlink_metadata(&file) {
+        Ok(s) => s,
+        Err(e) => {
+            if e.kind() == io::ErrorKind::NotFound {
+                return Ok(None);
+            }
+            return Err("Unable to read session checkpoint".to_string());
+        }
+    };
+    if !receipt_dirs_ok(&file) {
+        return Err("Unsafe session checkpoint directory".to_string());
+    }
+    if !stat.is_file() || stat.file_type().is_symlink() || stat.len() < 2 || stat.len() > 8192 {
+        return Err("Unsafe session checkpoint".to_string());
+    }
+    let text =
+        std::fs::read_to_string(&file).map_err(|_| "Corrupt session checkpoint".to_string())?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|_| "Corrupt session checkpoint".to_string())?;
+    if !validate_receipt(&value) {
+        return Err("Corrupt session checkpoint".to_string());
+    }
+    if value.get("sessionId").and_then(|v| v.as_str()) != Some(session_id) {
+        return Err("Session checkpoint identity mismatch".to_string());
+    }
+    Ok(Some(value))
+}
+
+fn receipt_same_workspace(a: &str, b: &str) -> bool {
+    let norm = |v: &str| {
+        v.replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+fn atomic_write_receipt(file: &Path, value: &Value, create_only: bool) -> Result<(), String> {
+    let dir = file.parent().ok_or("Invalid receipt path")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    if !receipt_dirs_ok(file) {
+        return Err("Unsafe session checkpoint directory".to_string());
+    }
+    let tmp = PathBuf::from(format!(
+        "{}.{}.{}.tmp",
+        file.to_string_lossy(),
+        std::process::id(),
+        rand_hex(8)
+    ));
+    let write_result = (|| -> Result<(), String> {
+        let mut handle = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        handle
+            .write_all(value.to_string().as_bytes())
+            .map_err(|e| e.to_string())?;
+        handle.sync_all().map_err(|e| e.to_string())?;
+        drop(handle);
+        if create_only {
+            std::fs::hard_link(&tmp, file).map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_file(&tmp);
+        } else {
+            std::fs::rename(&tmp, file).map_err(|e| e.to_string())?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    })();
+    if tmp.exists() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_result
+}
+
+fn write_receipt_inner(
+    session_id: &str,
+    workspace: &str,
+    client_mode: &str,
+    mode: &str,
+) -> Result<Value, String> {
+    if let Some(existing) = read_receipt_inner(session_id)? {
+        let ew = existing.get("workspace").and_then(|v| v.as_str()).unwrap_or("");
+        let em = existing.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+        let ec = existing
+            .get("clientMode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !receipt_same_workspace(ew, workspace) || em != mode || ec != client_mode {
+            return Err("Session checkpoint belongs to different workspace or mode".to_string());
+        }
+        return Ok(existing);
+    }
+    let value = serde_json::json!({
+        "version": 1,
+        "sessionId": session_id,
+        "workspace": workspace,
+        "mode": mode,
+        "clientMode": client_mode,
+        "createdAt": now_ms_i64(),
+    });
+    if !validate_receipt(&value) {
+        return Err("Invalid durable session metadata".to_string());
+    }
+    let file = receipt_path_for(session_id).ok_or("Invalid session ID")?;
+    if file.exists() {
+        return Err("Session checkpoint already exists".to_string());
+    }
+    atomic_write_receipt(&file, &value, true)?;
+    Ok(value)
+}
+
+#[rune::function(keep)]
+fn sa_supervised() -> bool {
+    current_config().supervised
+}
+
+#[rune::function(keep)]
+fn sa_receipt_read(session_id: &str) -> String {
+    match read_receipt_inner(session_id) {
+        Ok(Some(v)) => serde_json::json!({"status": "ok", "receipt": v}).to_string(),
+        Ok(None) => serde_json::json!({"status": "missing", "receipt": Value::Null}).to_string(),
+        Err(_) => serde_json::json!({"status": "corrupt", "receipt": Value::Null}).to_string(),
+    }
+}
+
+#[rune::function(keep)]
+fn sa_receipt_write(session_id: &str, workspace: &str, client_mode: &str, mode: &str) -> String {
+    match write_receipt_inner(session_id, workspace, client_mode, mode) {
+        Ok(_) => serde_json::json!({"ok": true, "error": ""}).to_string(),
+        Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+    }
+}
+
+#[rune::function(keep)]
+fn sa_receipt_note_turn(session_id: &str, turn_id: &str) -> String {
+    let fail = |m: &str| serde_json::json!({"ok": false, "error": m}).to_string();
+    if turn_id.len() < 8
+        || turn_id.len() > 128
+        || !turn_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return fail("Invalid turn ID");
+    }
+    let saved = match read_receipt_inner(session_id) {
+        Ok(Some(v)) => v,
+        Ok(None) => return fail("Durable session receipt missing; refusing execution"),
+        Err(e) => return fail(&e),
+    };
+    let created = saved.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0);
+    let mut updated = saved.clone();
+    if let Some(obj) = updated.as_object_mut() {
+        obj.insert(
+            "lastAcceptedTurnId".to_string(),
+            Value::String(turn_id.to_string()),
+        );
+        obj.insert(
+            "lastAcceptedTurnAt".to_string(),
+            Value::Number(now_ms_i64().max(created).into()),
+        );
+    }
+    if !validate_receipt(&updated) {
+        return fail("Invalid durable session metadata");
+    }
+    let Some(file) = receipt_path_for(session_id) else {
+        return fail("Invalid session ID");
+    };
+    match atomic_write_receipt(&file, &updated, false) {
+        Ok(()) => serde_json::json!({"ok": true, "error": ""}).to_string(),
+        Err(e) => fail(&e),
+    }
+}
+
 /// Build the Rune `Module` holding every host native.
 pub fn module() -> Result<Module, rune::ContextError> {
     let mut m = Module::new();
@@ -1088,6 +1369,10 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_pending_question__meta)?;
     m.function_meta(sa_resolve_question__meta)?;
     m.function_meta(sa_session_approved__meta)?;
+    m.function_meta(sa_supervised__meta)?;
+    m.function_meta(sa_receipt_read__meta)?;
+    m.function_meta(sa_receipt_write__meta)?;
+    m.function_meta(sa_receipt_note_turn__meta)?;
     m.function_meta(jget__meta)?;
     m.function_meta(js__meta)?;
     m.function_meta(ji__meta)?;
@@ -1209,8 +1494,63 @@ CREATE TABLE IF NOT EXISTS compaction_events (
 pub fn ensure_runtime_tables() {
     if let Ok(conn) = open_rw() {
         let _ = conn.execute_batch(LEDGER_SCHEMA);
+        let _ = conn.execute_batch(HISTORY_SCHEMA);
     }
 }
+
+/// History schema bootstrap for fresh config dirs (mirrors the live
+/// history.db tables the TS storage layer creates; IF NOT EXISTS keeps
+/// existing databases untouched).
+const HISTORY_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  file_path TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  message_count INTEGER NOT NULL DEFAULT 0,
+  last_modified INTEGER NOT NULL,
+  preview TEXT NOT NULL DEFAULT '',
+  working_directory TEXT,
+  plan_state TEXT,
+  active_preset TEXT,
+  extra_data TEXT,
+  tags TEXT,
+  workspace_id TEXT,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+  updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+  first_chat TEXT,
+  last_chat TEXT,
+  FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  tool_calls TEXT,
+  tool_results TEXT,
+  reasoning TEXT,
+  timestamp INTEGER NOT NULL,
+  sequence_order INTEGER NOT NULL,
+  turn_id TEXT,
+  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  path TEXT NOT NULL UNIQUE,
+  is_trusted INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+  updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+  name TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_last_modified ON sessions(last_modified DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages(session_id, sequence_order);
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+  session_id UNINDEXED,
+  role UNINDEXED,
+  content,
+  display_name
+);
+";
 
 #[allow(dead_code)]
 pub struct TurnRequest {
@@ -3132,6 +3472,7 @@ mod tests {
                 port: 17931,
                 version: "1.29.53".to_string(),
                 default_client_mode: "tline".to_string(),
+                supervised: false,
             },
             vec![],
         );
@@ -4004,6 +4345,144 @@ mod tests {
             )
             .unwrap();
         assert_eq!(compaction_rows, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn supervised_receipt_resume_gates() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, _stub_port) = fixture();
+        let supervised_config = || CoreConfig {
+            config_dir: config_dir.clone(),
+            db_path: format!("{config_dir}/history.db"),
+            port: 17931,
+            version: "1.29.53".to_string(),
+            default_client_mode: "tline".to_string(),
+            supervised: true,
+        };
+        configure(supervised_config(), vec![]);
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": auth_headers(serde_json::json!({"x-workspace-path": "D:\\work"})),
+                "body": body.to_string(),
+            })
+        };
+        let receipt_path = |session_id: &str| -> PathBuf {
+            use sha2::{Digest, Sha256};
+            let hash: String = Sha256::digest(session_id.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            dir.join("core-session-receipts")
+                .join(&hash[..2])
+                .join(format!("{hash}.json"))
+        };
+
+        // Fresh supervised init writes a durable receipt.
+        let init = dispatch(
+            &mut engine,
+            post(
+                "/api/init",
+                serde_json::json!({"workspace": "D:\\work", "sessionId": "sess_fresh01"}),
+            ),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let rpath = receipt_path("sess_fresh01");
+        assert!(rpath.exists(), "receipt file missing: {rpath:?}");
+        let receipt: Value =
+            serde_json::from_str(&std::fs::read_to_string(&rpath).unwrap()).unwrap();
+        let created_at = receipt["createdAt"].as_i64().unwrap();
+        assert_eq!(receipt["sessionId"], "sess_fresh01");
+
+        // Simulated worker restart: live binding gone, receipt remains.
+        configure(supervised_config(), vec![]);
+
+        // Re-init without explicit resume is refused.
+        let again = dispatch(
+            &mut engine,
+            post(
+                "/api/init",
+                serde_json::json!({"workspace": "D:\\work", "sessionId": "sess_fresh01"}),
+            ),
+        );
+        assert_eq!(again["status"], 409, "again: {again}");
+        assert!(
+            body_of(&again)["error"]
+                .as_str()
+                .unwrap()
+                .contains("already registered"),
+            "again body: {again}"
+        );
+
+        // Explicit resume without durable history: history_missing.
+        let resume_body =
+            serde_json::json!({"workspace": "D:\\work", "sessionId": "sess_fresh01", "resume": "sess_fresh01"});
+        let no_history = dispatch(&mut engine, post("/api/init", resume_body.clone()));
+        assert_eq!(no_history["status"], 409, "no_history: {no_history}");
+        assert!(
+            body_of(&no_history)["error"]
+                .as_str()
+                .unwrap()
+                .contains("history_missing"),
+            "no_history body: {no_history}"
+        );
+
+        // Seed durable history newer than the receipt, then resume succeeds.
+        {
+            let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id,file_path,display_name,message_count,last_modified,preview,working_directory,created_at,updated_at) VALUES ('sess_fresh01','x.json','Fresh',2,?1,'','D:\\work',?1,?1)",
+                rusqlite::params![created_at + 60_000],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (session_id, role, content, timestamp, sequence_order, turn_id) VALUES ('sess_fresh01','user','seeded',?1,0,'seed-turn-01'),('sess_fresh01','assistant','reply',?1,1,'seed-turn-01')",
+                rusqlite::params![created_at + 60_000],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO chat_turns (turn_id,session_id,workspace,client_mode,digest,message_json,state,created_at,updated_at,started_at,finished_at) VALUES ('seed-turn-01','sess_fresh01','D:\\work','tline','d','\"seeded\"','completed',?1,?1,?1,?1)",
+                rusqlite::params![created_at + 60_000],
+            )
+            .unwrap();
+        }
+        let resumed = dispatch(&mut engine, post("/api/init", resume_body.clone()));
+        assert_eq!(resumed["status"], 200, "resumed: {resumed}");
+
+        // Accepted chat turns are checkpointed into the receipt.
+        let chat = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "hi",
+                    "sessionId": "sess_fresh01",
+                    "clientMessageId": "sup-turn-001",
+                }),
+            ),
+        );
+        assert_eq!(chat["status"], 200, "chat: {chat}");
+        let after: Value =
+            serde_json::from_str(&std::fs::read_to_string(&rpath).unwrap()).unwrap();
+        assert_eq!(after["lastAcceptedTurnId"], "sup-turn-001");
+
+        // Corrupt receipt blocks recovery with 503 after a restart.
+        std::fs::write(&rpath, "not json").unwrap();
+        configure(supervised_config(), vec![]);
+        let corrupt = dispatch(&mut engine, post("/api/init", resume_body));
+        assert_eq!(corrupt["status"], 503, "corrupt: {corrupt}");
+        assert!(
+            body_of(&corrupt)["error"]
+                .as_str()
+                .unwrap()
+                .contains("corrupt"),
+            "corrupt body: {corrupt}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
