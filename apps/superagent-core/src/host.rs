@@ -2675,6 +2675,101 @@ fn tool_schemas() -> Value {
                     "required": ["action"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "replace_file_content",
+                "description": "Batch-edit contiguous file blocks. Use the 'edits' array even when modifying one file (singular {filePath,targetContent,replacementContent} shapes are auto-wrapped). startLine/endLine are optional: omit them to search the whole file.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "edits": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 100,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "filePath": {"type": "string"},
+                                    "targetContent": {"type": "string"},
+                                    "replacementContent": {"type": "string"},
+                                    "startLine": {"type": "number"},
+                                    "endLine": {"type": "number"},
+                                    "allowMultiple": {"type": "boolean"}
+                                },
+                                "required": ["filePath", "targetContent", "replacementContent"]
+                            }
+                        }
+                    },
+                    "required": ["edits"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "multi_replace_file_content",
+                "description": "Perform multiple non-contiguous edits in a file. PREFER 'files' array to batch multi-chunk edits across files in ONE call (singular {filePath,chunks} shapes are auto-wrapped). Chunk startLine/endLine are optional: omit them to search the whole file.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "files": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 50,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "filePath": {"type": "string"},
+                                    "chunks": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "targetContent": {"type": "string"},
+                                                "replacementContent": {"type": "string"},
+                                                "startLine": {"type": "number"},
+                                                "endLine": {"type": "number"},
+                                                "allowMultiple": {"type": "boolean"}
+                                            },
+                                            "required": ["targetContent", "replacementContent"]
+                                        }
+                                    }
+                                },
+                                "required": ["filePath", "chunks"]
+                            }
+                        }
+                    },
+                    "required": ["files"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "apply_patch",
+                "description": "Apply patches to files concurrently. REQUIRED: use patches array even when patching only one file; single-file invocation is disabled in both single and multi modes.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "patches": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 50,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "filePath": {"type": "string"},
+                                    "patchContent": {"type": "string"}
+                                },
+                                "required": ["filePath", "patchContent"]
+                            }
+                        }
+                    },
+                    "required": ["patches"]
+                }
+            }
         }
     ])
 }
@@ -2701,6 +2796,27 @@ fn tool_description(name: &str, args: &Value) -> String {
         }
         "list_directory" => format!("List directory: {}", get("path")),
         "git_action" => format!("Git {}", get("action")),
+        "replace_file_content" => {
+            let first = args
+                .pointer("/edits/0/filePath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            format!("Edit file: {first}")
+        }
+        "multi_replace_file_content" => {
+            let first = args
+                .pointer("/files/0/filePath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            format!("Edit file: {first}")
+        }
+        "apply_patch" => {
+            let first = args
+                .pointer("/patches/0/filePath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            format!("Patch file: {first}")
+        }
         other => format!("Call tool {other}"),
     }
 }
@@ -2833,7 +2949,30 @@ fn search_workspace(root: &str, pattern: &str) -> String {
     }
     let mut lines: Vec<String> = Vec::new();
     let mut budget = 0usize;
-    walk(root, pattern, &mut lines, &mut budget);
+    if Path::new(root).is_file() {
+        if let Ok(bytes) = std::fs::read(root) {
+            if bytes.len() <= 1_000_000 {
+                let text = String::from_utf8_lossy(&bytes);
+                for (i, line) in text.lines().enumerate() {
+                    if line.contains(pattern) {
+                        let shown: String = line.chars().take(250).collect();
+                        budget += shown.len();
+                        lines.push(format!(
+                            "{}:{}: {}",
+                            root.replace('\\', "/"),
+                            i + 1,
+                            shown
+                        ));
+                        if lines.len() >= 200 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        walk(root, pattern, &mut lines, &mut budget);
+    }
     if lines.is_empty() {
         "No matches found.".to_string()
     } else {
@@ -3200,6 +3339,409 @@ fn shell_policy(req: &TurnRequest, command: &str) -> Policy {
     }
 }
 
+#[derive(Clone)]
+struct TextEdit {
+    file_path: String,
+    target: String,
+    replacement: String,
+    start_line: Option<i64>,
+    end_line: Option<i64>,
+    allow_multiple: bool,
+}
+
+fn apply_text_replacement(
+    content: &str,
+    target: &str,
+    replacement: &str,
+    allow_multiple: bool,
+) -> Result<String, String> {
+    if target.is_empty() {
+        return Err("targetContent must be non-empty".to_string());
+    }
+    let count = content.matches(target).count();
+    if count == 0 {
+        return Err("target content not found".to_string());
+    }
+    if count > 1 && !allow_multiple {
+        return Err(format!(
+            "target content occurs {count} times; narrow it or set allowMultiple"
+        ));
+    }
+    Ok(if allow_multiple {
+        content.replace(target, replacement)
+    } else {
+        content.replacen(target, replacement, 1)
+    })
+}
+
+fn apply_edit_to_content(content: &str, edit: &TextEdit) -> Result<String, String> {
+    if let (Some(start), Some(end)) = (edit.start_line, edit.end_line) {
+        let mut lines: Vec<String> = content.split('\n').map(|s| s.to_string()).collect();
+        let total = lines.len() as i64;
+        if start < 1 || end < start || end > total {
+            return Err(format!(
+                "line range {start}-{end} out of bounds (file has {total} lines)"
+            ));
+        }
+        let replacement_lines: Vec<String> =
+            edit.replacement.split('\n').map(|s| s.to_string()).collect();
+        lines.splice((start - 1) as usize..end as usize, replacement_lines);
+        return Ok(lines.join("\n"));
+    }
+    apply_text_replacement(content, &edit.target, &edit.replacement, edit.allow_multiple)
+}
+
+fn edit_item_from_value(v: &Value, fallback_path: &str) -> TextEdit {
+    let get = |key: &str| {
+        v.get(key)
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut file_path = get("filePath");
+    if file_path.is_empty() {
+        file_path = get("path");
+    }
+    if file_path.is_empty() {
+        file_path = fallback_path.to_string();
+    }
+    TextEdit {
+        file_path,
+        target: get("targetContent"),
+        replacement: get("replacementContent"),
+        start_line: v.get("startLine").and_then(|x| x.as_i64()),
+        end_line: v.get("endLine").and_then(|x| x.as_i64()),
+        allow_multiple: v
+            .get("allowMultiple")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+    }
+}
+
+fn apply_edits_grouped(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+    groups: Vec<(String, Vec<TextEdit>)>,
+) -> (String, bool) {
+    let resolved_paths: Vec<String> = groups
+        .iter()
+        .map(|(p, _)| resolve_against_workspace(&req.workspace, p))
+        .collect();
+    if file_policy(req, &resolved_paths, true) == Policy::Prompt
+        && !ask_permission(
+            req,
+            tc,
+            args,
+            description,
+            resolved_paths.iter().any(|p| is_protected_config_path(p)),
+        )
+    {
+        return ("Permission denied by user".to_string(), true);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut any_error = false;
+    for (display, edits) in &groups {
+        let resolved = resolve_against_workspace(&req.workspace, display);
+        let content = match std::fs::read_to_string(&resolved) {
+            Ok(c) => c,
+            Err(e) => {
+                any_error = true;
+                lines.push(format!("Error editing {display}: {e}"));
+                continue;
+            }
+        };
+        let mut current = content;
+        let mut failed: Option<String> = None;
+        for edit in edits {
+            match apply_edit_to_content(&current, edit) {
+                Ok(next) => current = next,
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        }
+        match failed {
+            Some(e) => {
+                any_error = true;
+                lines.push(format!("Error editing {display}: {e}"));
+            }
+            None => match std::fs::write(&resolved, &current) {
+                Ok(()) => lines.push(format!("Edited {display}")),
+                Err(e) => {
+                    any_error = true;
+                    lines.push(format!("Error editing {display}: {e}"));
+                }
+            },
+        }
+    }
+    (lines.join("\n"), any_error)
+}
+
+fn trim_one_newline(s: &str) -> &str {
+    let s = s.strip_prefix("\r\n").unwrap_or(s);
+    let s = if s.starts_with('\n') { &s[1..] } else { s };
+    let s = s.strip_suffix("\r\n").unwrap_or(s);
+    s.strip_suffix('\n').unwrap_or(s)
+}
+
+fn apply_search_replace_blocks(content: &str, patch: &str) -> Result<String, String> {
+    let mut result = content.to_string();
+    let mut rest = patch;
+    let mut applied = 0usize;
+    loop {
+        let Some(start) = rest.find("<<<<<<< SEARCH") else {
+            break;
+        };
+        let after = &rest[start + "<<<<<<< SEARCH".len()..];
+        let Some(mid) = after.find("=======") else {
+            return Err("malformed search-replace block: missing =======".to_string());
+        };
+        let search = trim_one_newline(&after[..mid]);
+        let after2 = &after[mid + "=======".len()..];
+        let Some(end) = after2.find(">>>>>>> REPLACE") else {
+            return Err("malformed search-replace block: missing >>>>>>> REPLACE".to_string());
+        };
+        let replace = trim_one_newline(&after2[..end]);
+        result = apply_text_replacement(&result, search, replace, false)?;
+        applied += 1;
+        rest = &after2[end + ">>>>>>> REPLACE".len()..];
+    }
+    if applied == 0 {
+        return Err("no search-replace blocks found".to_string());
+    }
+    Ok(result)
+}
+
+fn apply_unified_diff(content: &str, patch: &str) -> Result<String, String> {
+    struct Hunk {
+        old_start: i64,
+        lines: Vec<(char, String)>,
+    }
+    let mut hunks: Vec<Hunk> = Vec::new();
+    for line in patch.lines() {
+        if let Some(rest) = line.strip_prefix("@@") {
+            let old_start = rest
+                .split('-')
+                .nth(1)
+                .and_then(|s| s.split(|c: char| c == ',' || c == ' ').next())
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            hunks.push(Hunk {
+                old_start,
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        if let Some(hunk) = hunks.last_mut() {
+            let mut chars = line.chars();
+            if let Some(kind) = chars.next() {
+                let text = chars.collect::<String>();
+                hunk.lines.push((kind, text));
+            }
+        }
+    }
+    if hunks.is_empty() {
+        return Err("no hunks found in patch".to_string());
+    }
+    let trailing_nl = content.ends_with('\n') || content.is_empty();
+    let mut result: Vec<String> = content.lines().map(|s| s.to_string()).collect();
+    let mut delta: i64 = 0;
+    for hunk in &hunks {
+        let expected_old: Vec<String> = hunk
+            .lines
+            .iter()
+            .filter(|(k, _)| *k == ' ' || *k == '-')
+            .map(|(_, t)| t.clone())
+            .collect();
+        let expected_new: Vec<String> = hunk
+            .lines
+            .iter()
+            .filter(|(k, _)| *k == ' ' || *k == '+')
+            .map(|(_, t)| t.clone())
+            .collect();
+        let matches_at = |start: usize, lines: &Vec<String>| -> bool {
+            start + expected_old.len() <= lines.len()
+                && lines[start..start + expected_old.len()] == expected_old[..]
+        };
+        let mut pos = if hunk.old_start <= 0 {
+            0usize
+        } else {
+            (hunk.old_start - 1 + delta).max(0) as usize
+        };
+        if !matches_at(pos, &result) {
+            let mut found = None;
+            let mut i = pos;
+            while i + expected_old.len() <= result.len() {
+                if matches_at(i, &result) {
+                    found = Some(i);
+                    break;
+                }
+                i += 1;
+            }
+            match found {
+                Some(i) => pos = i,
+                None => {
+                    return Err(format!(
+                        "hunk context not found near line {}",
+                        hunk.old_start
+                    ))
+                }
+            }
+        }
+        let old_len = expected_old.len();
+        let new_len = expected_new.len();
+        result.splice(pos..pos + old_len, expected_new.iter().cloned());
+        delta += new_len as i64 - old_len as i64;
+    }
+    let mut out = result.join("\n");
+    if trailing_nl && !out.is_empty() {
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn execute_apply_patch(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let mut patches: Vec<(String, String)> = Vec::new();
+    if let Some(items) = args.get("patches").and_then(|v| v.as_array()) {
+        for item in items {
+            let fp = item
+                .get("filePath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let pc = item
+                .get("patchContent")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            patches.push((fp, pc));
+        }
+    }
+    if patches.is_empty() {
+        let fp = args
+            .get("filePath")
+            .or_else(|| args.get("path"))
+            .or_else(|| args.get("file"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let pc = args
+            .get("patchContent")
+            .or_else(|| args.get("patch"))
+            .or_else(|| args.get("content"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if !fp.trim().is_empty() && !pc.is_empty() {
+            patches.push((fp, pc));
+        }
+    }
+    if patches.is_empty() {
+        return (
+            "Error: Single-file patch invocation is disabled in both single and multi modes. Always pass patches as an array, including for one file: { patches: [{ filePath, patchContent }] }."
+                .to_string(),
+            true,
+        );
+    }
+    if patches.len() > 50 {
+        return (
+            "Error: apply_patch accepts at most 50 patches per batch.".to_string(),
+            true,
+        );
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for (fp, pc) in &patches {
+        if fp.trim().is_empty() || pc.is_empty() {
+            return (
+                "Error: Every patches[] item must include filePath and string patchContent."
+                    .to_string(),
+                true,
+            );
+        }
+        let resolved = resolve_against_workspace(&req.workspace, fp);
+        let key = resolved.to_lowercase();
+        if seen.contains(&key) {
+            return (
+                format!(
+                    "Error: Duplicate file in patches[]: {fp}. Each file may appear once per batch."
+                ),
+                true,
+            );
+        }
+        seen.push(key);
+    }
+    let resolved_paths: Vec<String> = patches
+        .iter()
+        .map(|(fp, _)| resolve_against_workspace(&req.workspace, fp))
+        .collect();
+    if file_policy(req, &resolved_paths, true) == Policy::Prompt
+        && !ask_permission(
+            req,
+            tc,
+            args,
+            description,
+            resolved_paths.iter().any(|p| is_protected_config_path(p)),
+        )
+    {
+        return ("Permission denied by user".to_string(), true);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut any_error = false;
+    for ((fp, patch_content), resolved) in patches.iter().zip(resolved_paths.iter()) {
+        let is_creation = patch_content.contains("--- /dev/null");
+        let is_deletion = patch_content.contains("+++ /dev/null");
+        let content = if is_creation {
+            String::new()
+        } else {
+            match std::fs::read_to_string(resolved) {
+                Ok(c) => c,
+                Err(e) => {
+                    any_error = true;
+                    lines.push(format!("Error patching {fp}: {e}"));
+                    continue;
+                }
+            }
+        };
+        let applied = if patch_content.contains("<<<<<<< SEARCH") {
+            apply_search_replace_blocks(&content, patch_content)
+        } else {
+            apply_unified_diff(&content, patch_content)
+        };
+        match applied {
+            Ok(new_content) => {
+                if is_deletion {
+                    let _ = std::fs::remove_file(resolved);
+                    lines.push(format!("Patched {fp} (deleted)"));
+                } else {
+                    if let Some(parent) = Path::new(resolved).parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match std::fs::write(resolved, &new_content) {
+                        Ok(()) => lines.push(format!("Patched {fp}")),
+                        Err(e) => {
+                            any_error = true;
+                            lines.push(format!("Error patching {fp}: {e}"));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                any_error = true;
+                lines.push(format!("Error patching {fp}: {e}"));
+            }
+        }
+    }
+    (lines.join("\n"), any_error)
+}
+
 fn collect_read_paths(args: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if let Some(items) = args.get("filePaths").and_then(|v| v.as_array()) {
@@ -3444,6 +3986,106 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             }
         }
         "git_action" => execute_git_action(req, tc, args, description),
+        "replace_file_content" => {
+            let mut edits: Vec<TextEdit> = Vec::new();
+            if let Some(items) = args.get("edits").and_then(|v| v.as_array()) {
+                for item in items {
+                    edits.push(edit_item_from_value(item, ""));
+                }
+            }
+            if edits.is_empty() {
+                // Singular rescue, mirroring the TS tool's own wrapper.
+                let single = edit_item_from_value(
+                    args,
+                    &args
+                        .get("path")
+                        .or_else(|| args.get("file"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                );
+                if !single.file_path.is_empty() && !single.target.is_empty() {
+                    // targetContent may arrive under oldString/target aliases.
+                    let mut rescued = single;
+                    if rescued.target.is_empty() {
+                        rescued.target = get_str("oldString");
+                    }
+                    if rescued.target.is_empty() {
+                        rescued.target = get_str("target");
+                    }
+                    edits.push(rescued);
+                }
+            }
+            if edits.is_empty() {
+                return (
+                    "Error: replace_file_content requires edits:[...] with filePath, targetContent, and replacementContent."
+                        .to_string(),
+                    true,
+                );
+            }
+            if edits.len() > 100 {
+                return (
+                    "Error: replace_file_content accepts at most 100 edits per batch.".to_string(),
+                    true,
+                );
+            }
+            let mut groups: Vec<(String, Vec<TextEdit>)> = Vec::new();
+            for edit in edits {
+                if let Some(existing) = groups.iter_mut().find(|(p, _)| *p == edit.file_path) {
+                    existing.1.push(edit);
+                } else {
+                    groups.push((edit.file_path.clone(), vec![edit]));
+                }
+            }
+            apply_edits_grouped(req, tc, args, description, groups)
+        }
+        "multi_replace_file_content" => {
+            let mut groups: Vec<(String, Vec<TextEdit>)> = Vec::new();
+            if let Some(items) = args.get("files").and_then(|v| v.as_array()) {
+                for item in items {
+                    let fp = item
+                        .get("filePath")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let mut chunks: Vec<TextEdit> = Vec::new();
+                    if let Some(chunk_items) = item.get("chunks").and_then(|v| v.as_array()) {
+                        for chunk in chunk_items {
+                            chunks.push(edit_item_from_value(chunk, &fp));
+                        }
+                    }
+                    groups.push((fp, chunks));
+                }
+            }
+            if groups.is_empty() {
+                let fp = get_str("filePath");
+                if !fp.is_empty() {
+                    if let Some(chunk_items) = args.get("chunks").and_then(|v| v.as_array()) {
+                        let chunks: Vec<TextEdit> = chunk_items
+                            .iter()
+                            .map(|c| edit_item_from_value(c, &fp))
+                            .collect();
+                        groups.push((fp, chunks));
+                    }
+                }
+            }
+            if groups.is_empty() || groups.iter().any(|(p, c)| p.is_empty() || c.is_empty()) {
+                return (
+                    "Error: multi_replace_file_content requires files:[...] with filePath and chunks."
+                        .to_string(),
+                    true,
+                );
+            }
+            if groups.len() > 50 {
+                return (
+                    "Error: multi_replace_file_content accepts at most 50 files per batch."
+                        .to_string(),
+                    true,
+                );
+            }
+            apply_edits_grouped(req, tc, args, description, groups)
+        }
+        "apply_patch" => execute_apply_patch(req, tc, args, description),
         "ask_question" => {
             let question = get_str("question");
             let options: Vec<String> = args
@@ -3944,6 +4586,10 @@ mod tests {
                             sse_text("read-ok")
                         } else if last_content.contains("??") {
                             sse_text("git-ok")
+                        } else if last_content.contains("Patched") {
+                            sse_text("patched-ok")
+                        } else if last_content.contains("Edited") {
+                            sse_text("edited-ok")
                         } else if last_content.contains("AGENTS.md") {
                             sse_text("listed-ok")
                         } else {
@@ -3978,6 +4624,24 @@ mod tests {
                             "call_7",
                             "git_action",
                             &serde_json::json!({"action": "status"}),
+                        )
+                    } else if last_content.contains("edit the file") {
+                        sse_tool(
+                            "call_8",
+                            "replace_file_content",
+                            &serde_json::json!({"edits": [{"filePath": "AGENTS.md", "targetContent": "MARKER-XYZZY-123", "replacementContent": "MARKER-EDITED-9"}]}),
+                        )
+                    } else if last_content.contains("patch the file") {
+                        sse_tool(
+                            "call_9",
+                            "apply_patch",
+                            &serde_json::json!({"patches": [{"filePath": "AGENTS.md", "patchContent": "<<<<<<< SEARCH\nMARKER-EDITED-9\n=======\nMARKER-PATCHED-7\n>>>>>>> REPLACE"}]}),
+                        )
+                    } else if last_content.contains("multi edit") {
+                        sse_tool(
+                            "call_10",
+                            "multi_replace_file_content",
+                            &serde_json::json!({"files": [{"filePath": "AGENTS.md", "chunks": [{"targetContent": "MARKER-PATCHED-7", "replacementContent": "MARKER-MULTI-3"}]}]}),
                         )
                     } else if last_content.contains("make the dir") {
                         sse_tool(
@@ -5410,6 +6074,131 @@ mod tests {
             }),
             "git_action tool_start: {ev3:?}"
         );
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_tools_batch_semantics() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(dir.join("AGENTS.md"), "Project marker word: MARKER-XYZZY-123\n").unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+
+        let approve_first_permission = |engine: &mut Engine,
+                                      rx: &mpsc::Receiver<String>|
+         -> Vec<Value> {
+            let until_perm = collect_events(rx, 30, |e| event_type(e) == "permission_required");
+            let perm = until_perm
+                .iter()
+                .find(|e| event_type(e) == "permission_required")
+                .expect("write-class edit must prompt in off mode")
+                .clone();
+            let pid = perm["permissionId"].as_str().unwrap().to_string();
+            let approve = dispatch(
+                engine,
+                post(
+                    "/api/approve",
+                    serde_json::json!({"permissionId": pid, "approval": true, "sessionId": sid}),
+                ),
+            );
+            assert_eq!(approve["status"], 200, "approve: {approve}");
+            until_perm
+        };
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let read_agents = || std::fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+
+        // replace_file_content batch edit (with permission approval).
+        let chat1 = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "edit the file please",
+                    "sessionId": sid,
+                    "clientMessageId": "edit-turn-001",
+                }),
+            ),
+        );
+        assert_eq!(chat1["status"], 200, "chat1: {chat1}");
+        let _ = approve_first_permission(&mut engine, &rx);
+        let done1 = collect_events(&rx, 30, completed);
+        assert!(assembled_of(&done1).contains("edited-ok"), "turn1: {done1:?}");
+        assert!(read_agents().contains("MARKER-EDITED-9"), "file after replace: {}", read_agents());
+
+        // apply_patch search-replace block.
+        let chat2 = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "patch the file please",
+                    "sessionId": sid,
+                    "clientMessageId": "edit-turn-002",
+                }),
+            ),
+        );
+        assert_eq!(chat2["status"], 200, "chat2: {chat2}");
+        let _ = approve_first_permission(&mut engine, &rx);
+        let done2 = collect_events(&rx, 30, completed);
+        assert!(assembled_of(&done2).contains("patched-ok"), "turn2: {done2:?}");
+        assert!(read_agents().contains("MARKER-PATCHED-7"), "file after patch: {}", read_agents());
+
+        // multi_replace_file_content chunks.
+        let chat3 = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "multi edit please",
+                    "sessionId": sid,
+                    "clientMessageId": "edit-turn-003",
+                }),
+            ),
+        );
+        assert_eq!(chat3["status"], 200, "chat3: {chat3}");
+        let _ = approve_first_permission(&mut engine, &rx);
+        let done3 = collect_events(&rx, 30, completed);
+        assert!(assembled_of(&done3).contains("edited-ok"), "turn3: {done3:?}");
+        assert!(read_agents().contains("MARKER-MULTI-3"), "file after multi: {}", read_agents());
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

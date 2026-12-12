@@ -104,3 +104,9 @@ temp git workspace with no prompts for read-class calls; live run had the
 model answer a workspace marker through `ripgrep_search` with file:line
 evidence. Mandatory-skill headers reach the provider system prompt
 (asserted in the compaction fixture).
+
+Slice 11 (edit tools) evidence: fixture test chains
+`replace_file_content` → `apply_patch` → `multi_replace_file_content` with
+permission approvals and per-step file-content verification; live run had
+the model execute a batch replace (approved), verify via
+`ripgrep_search`, and reply with the new marker exactly.

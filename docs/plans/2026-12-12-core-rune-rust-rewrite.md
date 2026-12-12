@@ -178,6 +178,13 @@ contracts below, captured from source and live responses:
   injected as `MANDATORY SKILLS (headers only …)` from workspace/cwd
   `.agents/skills/<key>/SKILL.md`. Sources: `fileReadTools.ts:436`,
   `otherTools.ts:36`, `GuidelineLoader.ts:100,120`.
+- **C22 Batch edit tools** (slice 11): `replace_file_content` {edits[]}
+  exact-match replacement (singular auto-wrap, allowMultiple, line-range
+  splice), `multi_replace_file_content` {files[{filePath, chunks[]}]},
+  `apply_patch` {patches[{filePath, patchContent}]} with TS-exact validation
+  messages (empty batch, >50, item shape, duplicate target) and
+  search-replace blocks + unified-diff hunks. Sources:
+  `fileEditTools.ts:956,1362,2181`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -254,9 +261,9 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (subagents, browser/MCP tool surfaces,
-  context graph/memory, edit/patch tools) — slice 11+. Slice 5/9/10 cover
-  the tool round-trip, permission policy, and seven tools (run/read-batch/
-  write-batch/ask/ripgrep/list/git).
+  context graph/memory) — slice 12+. Slice 5/9/10/11 cover the tool
+  round-trip, permission policy, and ten tools (run/read-batch/
+  write-batch/replace-batch/multi-replace/apply-patch/ask/ripgrep/list/git).
 - **U31** Permission policy ported (off/scoped/full, protected, sensitive,
   destructive scan) with documented deviations: Full-YOLO protected-path
   prompting is stricter than TS; ToolExecutor gate order (fileScope,
@@ -286,7 +293,17 @@ contracts below, captured from source and live responses:
   workspace/cwd candidates; package-root candidate and full skill-body
   injection are not ported.
 - **U47** `ripgrep_search` is substring-per-line (no regex), skips
-  `.git`/`node_modules`/`target`, caps at 200 matches / 1MB files.
+  `.git`/`node_modules`/`target`, caps at 200 matches / 1MB files; a file
+  root searches that single file.
+- **U51** Line-range edit mode splices by line numbers without verifying
+  targetContent against the range (TS semantics differ in detail).
+- **U52** Batch edits apply sequentially and may partially write before a
+  later edit fails; TS write atomicity per file differs.
+- **U53** `apply_patch` subset: search-replace blocks and unified-diff
+  hunks with exact context matching (no fuzz, no rename headers; the
+  patch's filePath is authoritative over diff path headers).
+- **U54** Prompt tool list is adapted to slice tool names (batch forms
+  named as in slice schemas, not TS `read`/`write_to_file` aliases).
 - **U48** `git_action` validation errors return `isError: true` (TS returns
   the error string as a normal result).
 - **U49** `git_action clean` is dry-run only (`git clean -n`) in the slice.
@@ -494,6 +511,14 @@ Slice 10 (measured 2026-12-13):
 | Live search turn (real provider) | — | model used `ripgrep_search`, answered `TRAVEL-MARKER-9` with `AGENTS.md:1` evidence, zero permission prompts | ✓ |
 | Regression: slices 1–9 tests | — | still green (9/9 suite) | ✓ |
 
+Slice 11 (measured 2026-12-13):
+
+| Target | Baseline | Slice 11 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `edit_tools_batch_semantics` | — | 1/1 pass (replace→patch→multi chain with permission approvals, file content verified at each step) | PARITY ✓ (slice scope) |
+| Live edit turn (real provider) | — | model `replace_file_content` executed after approval; verified via `ripgrep_search`; reply assembled exactly `EDITED-9`; file on disk edited | ✓ |
+| Regression: slices 1–10 tests | — | still green (10/10 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -533,7 +558,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–10 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–11 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
