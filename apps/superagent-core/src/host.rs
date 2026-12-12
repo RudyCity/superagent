@@ -853,9 +853,6 @@ fn request_permission(
     tool_call: &Value,
     description: &str,
 ) -> String {
-    if session_granted(session_id) {
-        return "true".to_string();
-    }
     let permission_id = format!("perm_{}", rand_hex(16));
     let (tx, rx) = mpsc::channel::<String>();
     {
@@ -1337,6 +1334,17 @@ fn sa_receipt_note_turn(session_id: &str, turn_id: &str) -> String {
     }
 }
 
+#[rune::function(keep)]
+fn sa_platform() -> String {
+    if cfg!(windows) {
+        "windows".to_string()
+    } else if cfg!(target_os = "macos") {
+        "macos".to_string()
+    } else {
+        "linux".to_string()
+    }
+}
+
 /// Build the Rune `Module` holding every host native.
 pub fn module() -> Result<Module, rune::ContextError> {
     let mut m = Module::new();
@@ -1373,6 +1381,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_receipt_read__meta)?;
     m.function_meta(sa_receipt_write__meta)?;
     m.function_meta(sa_receipt_note_turn__meta)?;
+    m.function_meta(sa_platform__meta)?;
     m.function_meta(jget__meta)?;
     m.function_meta(js__meta)?;
     m.function_meta(ji__meta)?;
@@ -2577,11 +2586,11 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read a text file (path relative to the workspace or absolute).",
+                "description": "Read one or more text files (paths relative to the workspace or absolute).",
                 "parameters": {
                     "type": "object",
-                    "properties": {"path": {"type": "string"}},
-                    "required": ["path"]
+                    "properties": {"filePaths": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["filePaths"]
                 }
             }
         },
@@ -2589,14 +2598,23 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "write_file",
-                "description": "Write text content to a file, creating parent directories.",
+                "description": "Write text content to one or more files, creating parent directories.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string"},
-                        "content": {"type": "string"}
+                        "files": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "path": {"type": "string"},
+                                    "content": {"type": "string"}
+                                },
+                                "required": ["path", "content"]
+                            }
+                        }
                     },
-                    "required": ["path", "content"]
+                    "required": ["files"]
                 }
             }
         },
@@ -2663,12 +2681,6 @@ fn resolve_against_workspace(workspace: &str, path: &str) -> String {
     }
 }
 
-fn is_inside_workspace(resolved_file: &str, workspace: &str) -> bool {
-    let file = normalize_ws_target(resolved_file);
-    let root = normalize_ws_target(workspace);
-    file == root || file.starts_with(&format!("{root}/"))
-}
-
 fn run_shell_command(workspace: &str, command: &str) -> (String, bool) {
     use std::process::{Command, Stdio};
     let mut cmd = if cfg!(windows) {
@@ -2720,6 +2732,342 @@ fn run_shell_command(workspace: &str, command: &str) -> (String, bool) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Policy {
+    Allow,
+    Prompt,
+}
+
+fn yolo_mode() -> String {
+    // Mirrors getYoloModeState: persisted file is the authority, missing or
+    // corrupt state fails closed to "off".
+    let text = std::fs::read_to_string(
+        Path::new(&current_config().config_dir).join("yolo-mode.json"),
+    )
+    .unwrap_or_default();
+    let mode = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v.get("mode").and_then(|m| m.as_str()).map(|s| s.to_string()))
+        .unwrap_or_default();
+    match mode.as_str() {
+        "scoped" | "full" => mode,
+        _ => "off".to_string(),
+    }
+}
+
+fn normalize_cmp_path(p: &str) -> String {
+    resolve_path(p).to_lowercase().trim_end_matches('/').to_string()
+}
+
+fn is_protected_config_path(resolved: &str) -> bool {
+    // TS isProtectedConfigStatePath: the two config-state files under the
+    // root config dir always require a human prompt.
+    let root = normalize_cmp_path(&current_config().config_dir);
+    let target = normalize_cmp_path(resolved);
+    target == format!("{root}/model-config.json") || target == format!("{root}/yolo-mode.json")
+}
+
+fn is_sensitive_env_segment(path: &str) -> bool {
+    // ENV_FILE_PATTERN on the final segment: .env[.suffix]
+    let normalized = path.replace('\\', "/");
+    let last = normalized.rsplit('/').next().unwrap_or("");
+    let lower = last.to_lowercase();
+    if !lower.starts_with(".env") {
+        return false;
+    }
+    lower.len() == 4 || matches!(lower.as_bytes().get(4), Some(b'.') | Some(b'_') | Some(b'-'))
+}
+
+fn command_sensitive(command: &str) -> bool {
+    command.split([' ', '\t', '"', '\'', '`', '=', ';', '&', '|']).any(is_sensitive_env_segment)
+}
+
+fn command_refs_protected(command: &str) -> bool {
+    let lower = command.to_lowercase();
+    lower.contains("model-config.json") || lower.contains("yolo-mode.json")
+}
+
+fn is_system_destructive(command: &str) -> bool {
+    // Port of SYSTEM_DESTRUCTIVE_PATTERNS (destructiveCommandPatterns.ts) as
+    // substring/token checks; documented approximation (U44).
+    let lower = command.to_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    let first = tokens.first().copied().unwrap_or("");
+    if matches!(first, "shutdown" | "reboot" | "halt" | "poweroff") {
+        return true;
+    }
+    if lower.contains("rm -rf /") || lower.contains("rm -rf ~") {
+        return true;
+    }
+    if first == "rmdir" && tokens.get(1).is_some_and(|t| t.starts_with('/') || t.starts_with('~')) {
+        return true;
+    }
+    if lower.contains("mkfs") || lower.contains("dd if=") || lower.contains("::{") {
+        return true;
+    }
+    if lower.contains("chmod") && lower.contains("-r") && lower.contains("777") {
+        return true;
+    }
+    if (lower.contains("curl") || lower.contains("wget"))
+        && (lower.contains("| sh") || lower.contains("|sh") || lower.contains("| bash") || lower.contains("|bash"))
+    {
+        return true;
+    }
+    if lower.contains("eval(") {
+        return true;
+    }
+    if lower.contains("base64")
+        && (lower.contains("-decode") || lower.contains(" -d"))
+        && (lower.contains("| sh") || lower.contains("|sh") || lower.contains("| bash"))
+    {
+        return true;
+    }
+    if lower.contains("invoke-expression") || tokens.contains(&"iex") || first == "iex" {
+        return true;
+    }
+    if lower.contains("format-volume") || lower.contains("initialize-disk") || lower.contains("stop-computer") {
+        return true;
+    }
+    if lower.contains("remove-item") && (lower.contains("-recurse") || lower.contains("-force")) {
+        return true;
+    }
+    if lower.contains("stop-process") && lower.contains("-force") {
+        return true;
+    }
+    if lower.contains("rmdir /s") && lower.contains("c:\\") {
+        return true;
+    }
+    if lower.contains("del /f") && lower.contains("c:\\") {
+        return true;
+    }
+    let runtimes = ["bun", "node", "deno", "python", "java", "go", "cargo", "rustc"];
+    if lower.contains("taskkill")
+        && (lower.contains("/im") || lower.contains("-im"))
+        && runtimes.iter().any(|r| lower.contains(r))
+    {
+        return true;
+    }
+    if (lower.contains("killall") || lower.contains("pkill"))
+        && runtimes.iter().any(|r| lower.contains(r))
+    {
+        return true;
+    }
+    if lower.contains("stop-process")
+        && (lower.contains("-name") || lower.contains("-processname"))
+        && runtimes.iter().any(|r| lower.contains(r))
+    {
+        return true;
+    }
+    false
+}
+
+fn inside_root(root: &str, resolved: &str) -> bool {
+    let r = normalize_cmp_path(resolved);
+    let rootn = normalize_cmp_path(root);
+    r == rootn || r.starts_with(&format!("{rootn}/"))
+}
+
+fn parent_of_workspace(workspace: &str) -> String {
+    let resolved = resolve_path(workspace);
+    match resolved.rfind('/') {
+        Some(0) | None => resolved,
+        Some(idx) => resolved[..idx].to_string(),
+    }
+}
+
+fn shell_within_scope(command: &str, workspace: &str, parent_root: &str) -> bool {
+    if is_system_destructive(command) || command_refs_protected(command) {
+        return false;
+    }
+    let home = normalize_cmp_path(&home_dir().to_string_lossy());
+    let home_in_roots = inside_root(parent_root, &home);
+    let lower = command.to_lowercase();
+    if !home_in_roots
+        && (lower.contains("~/")
+            || lower.contains("~\\")
+            || lower.split_whitespace().any(|t| t == "~")
+            || lower.contains("$home")
+            || lower.contains("%userprofile%")
+            || lower.contains("userprofile"))
+    {
+        return false;
+    }
+    for token in command.split(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '`' || c == '=') {
+        if token.is_empty() {
+            continue;
+        }
+        let cleaned = token.trim_matches(['"', '\'', ';', '&', '|']);
+        if cleaned == ".." || cleaned.starts_with("../") || cleaned.starts_with("..\\") || cleaned.contains("/../") {
+            let resolved = resolve_against_workspace(workspace, cleaned);
+            if !inside_root(parent_root, &resolved) {
+                return false;
+            }
+        }
+        let bytes = cleaned.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            if !inside_root(parent_root, cleaned) {
+                return false;
+            }
+        }
+        if cleaned.starts_with('/') && cleaned.len() > 1 && !cleaned.starts_with("//") {
+            // Unix absolute path: on win32 single-segment tokens are flags.
+            if cfg!(windows) && !cleaned[1..].contains('/') {
+                continue;
+            }
+            let normalized = cleaned.replace('\\', "/").to_lowercase();
+            let rootn = normalize_cmp_path(parent_root);
+            if !(normalized == rootn || normalized.starts_with(&format!("{rootn}/"))) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn file_policy(req: &TurnRequest, resolved_paths: &[String], is_write: bool) -> Policy {
+    if resolved_paths.iter().any(|p| is_protected_config_path(p)) {
+        return Policy::Prompt;
+    }
+    let sensitive = resolved_paths.iter().any(|p| is_sensitive_env_segment(p));
+    let granted = session_granted(&req.session_id);
+    if sensitive && !granted {
+        return Policy::Prompt;
+    }
+    if granted {
+        return Policy::Allow;
+    }
+    match yolo_mode().as_str() {
+        "full" => Policy::Allow,
+        "scoped" => {
+            let parent = parent_of_workspace(&req.workspace);
+            if resolved_paths.iter().all(|p| inside_root(&parent, p)) {
+                Policy::Allow
+            } else {
+                Policy::Prompt
+            }
+        }
+        _ => {
+            if !is_write && resolved_paths.iter().all(|p| inside_root(&req.workspace, p)) {
+                Policy::Allow
+            } else {
+                Policy::Prompt
+            }
+        }
+    }
+}
+
+fn shell_policy(req: &TurnRequest, command: &str) -> Policy {
+    if command_refs_protected(command) {
+        return Policy::Prompt;
+    }
+    let sensitive = command_sensitive(command);
+    let granted = session_granted(&req.session_id);
+    if sensitive && !granted {
+        return Policy::Prompt;
+    }
+    if granted {
+        return Policy::Allow;
+    }
+    match yolo_mode().as_str() {
+        "full" => Policy::Allow,
+        "scoped" => {
+            let parent = parent_of_workspace(&req.workspace);
+            if shell_within_scope(command, &req.workspace, &parent) {
+                Policy::Allow
+            } else {
+                Policy::Prompt
+            }
+        }
+        _ => {
+            if is_readonly_command(command) {
+                Policy::Allow
+            } else {
+                Policy::Prompt
+            }
+        }
+    }
+}
+
+fn collect_read_paths(args: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(items) = args.get("filePaths").and_then(|v| v.as_array()) {
+        for item in items {
+            if let Some(s) = item.as_str() {
+                out.push(s.to_string());
+            }
+        }
+    }
+    if out.is_empty() {
+        for key in ["path", "filePath"] {
+            if let Some(s) = args.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                out.push(s.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn collect_writes(args: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    if let Some(items) = args.get("files").and_then(|v| v.as_array()) {
+        for item in items {
+            let path = item
+                .get("path")
+                .or_else(|| item.get("filePath"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let content = item
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            out.push((path, content));
+        }
+    }
+    if out.is_empty() {
+        let path = args
+            .get("path")
+            .or_else(|| args.get("filePath"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let content = args
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if !path.is_empty() {
+            out.push((path, content));
+        }
+    }
+    out
+}
+
+fn ask_permission(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+    force_prompt: bool,
+) -> bool {
+    if !force_prompt && session_granted(&req.session_id) {
+        return true;
+    }
+    let call = serde_json::json!({"id": tc.id, "name": tc.name, "args": args});
+    let decision = request_permission(&req.session_id, &req.workspace, &call, description);
+    if decision == "session" {
+        grant_session(&req.session_id);
+        true
+    } else {
+        decision == "true"
+    }
+}
+
 fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     let get_str = |key: &str| {
         args.get(key)
@@ -2736,66 +3084,91 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             if command.trim().is_empty() {
                 return ("Error: run_command requires a non-empty command".to_string(), true);
             }
-            if !session_granted(&req.session_id) && !is_readonly_command(&command) {
-                let call = serde_json::json!({"id": tc.id, "name": tc.name, "args": args});
-                let decision = request_permission(&req.session_id, &req.workspace, &call, description);
-                if decision == "session" {
-                    grant_session(&req.session_id);
-                } else if decision != "true" {
-                    return ("Permission denied by user".to_string(), true);
-                }
+            if shell_policy(req, &command) == Policy::Prompt
+                && !ask_permission(req, tc, args, description, command_refs_protected(&command))
+            {
+                return ("Permission denied by user".to_string(), true);
             }
             run_shell_command(&req.workspace, &command)
         }
         "read_file" => {
-            let mut path = get_str("path");
-            if path.is_empty() {
-                path = get_str("filePath");
+            let paths = collect_read_paths(args);
+            if paths.is_empty() {
+                return ("Error: read_file requires filePaths".to_string(), true);
             }
-            if path.trim().is_empty() {
-                return ("Error: read_file requires a path".to_string(), true);
+            let resolved_paths: Vec<String> = paths
+                .iter()
+                .map(|p| resolve_against_workspace(&req.workspace, p))
+                .collect();
+            if file_policy(req, &resolved_paths, false) == Policy::Prompt
+                && !ask_permission(
+                    req,
+                    tc,
+                    args,
+                    description,
+                    resolved_paths.iter().any(|p| is_protected_config_path(p)),
+                )
+            {
+                return ("Permission denied by user".to_string(), true);
             }
-            let resolved = resolve_against_workspace(&req.workspace, &path);
-            if !is_inside_workspace(&resolved, &req.workspace) && !session_granted(&req.session_id) {
-                let call = serde_json::json!({"id": tc.id, "name": tc.name, "args": args});
-                let decision = request_permission(&req.session_id, &req.workspace, &call, description);
-                if decision == "session" {
-                    grant_session(&req.session_id);
-                } else if decision != "true" {
-                    return ("Permission denied by user".to_string(), true);
+            let mut sections: Vec<String> = Vec::new();
+            let mut any_error = false;
+            for (display, resolved) in paths.iter().zip(resolved_paths.iter()) {
+                match std::fs::read(resolved) {
+                    Ok(bytes) => {
+                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        if paths.len() == 1 {
+                            sections.push(text.chars().take(256_000).collect());
+                        } else {
+                            sections.push(format!(
+                                "--- {display} ---\n{}",
+                                text.chars().take(256_000).collect::<String>()
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        any_error = true;
+                        sections.push(format!("Error reading {display}: {e}"));
+                    }
                 }
             }
-            match std::fs::read(&resolved) {
-                Ok(bytes) => {
-                    let text = String::from_utf8_lossy(&bytes).into_owned();
-                    (text.chars().take(256_000).collect(), false)
-                }
-                Err(e) => (format!("Error reading file: {e}"), true),
-            }
+            (sections.join("\n\n"), any_error)
         }
         "write_file" => {
-            let path = get_str("path");
-            let content = get_str("content");
-            if path.trim().is_empty() {
-                return ("Error: write_file requires a path".to_string(), true);
+            let items = collect_writes(args);
+            if items.is_empty() {
+                return ("Error: write_file requires files".to_string(), true);
             }
-            if !session_granted(&req.session_id) {
-                let call = serde_json::json!({"id": tc.id, "name": tc.name, "args": args});
-                let decision = request_permission(&req.session_id, &req.workspace, &call, description);
-                if decision == "session" {
-                    grant_session(&req.session_id);
-                } else if decision != "true" {
-                    return ("Permission denied by user".to_string(), true);
+            let resolved_paths: Vec<String> = items
+                .iter()
+                .map(|(p, _)| resolve_against_workspace(&req.workspace, p))
+                .collect();
+            if file_policy(req, &resolved_paths, true) == Policy::Prompt
+                && !ask_permission(
+                    req,
+                    tc,
+                    args,
+                    description,
+                    resolved_paths.iter().any(|p| is_protected_config_path(p)),
+                )
+            {
+                return ("Permission denied by user".to_string(), true);
+            }
+            let mut lines: Vec<String> = Vec::new();
+            let mut any_error = false;
+            for ((path, content), resolved) in items.iter().zip(resolved_paths.iter()) {
+                if let Some(parent) = Path::new(resolved).parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::write(resolved, content) {
+                    Ok(()) => lines.push(format!("Wrote {path} ({} bytes)", content.len())),
+                    Err(e) => {
+                        any_error = true;
+                        lines.push(format!("Error writing {path}: {e}"));
+                    }
                 }
             }
-            let resolved = resolve_against_workspace(&req.workspace, &path);
-            if let Some(parent) = Path::new(&resolved).parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            match std::fs::write(&resolved, &content) {
-                Ok(()) => (format!("Wrote {path} ({} bytes)", content.len()), false),
-                Err(e) => (format!("Error writing file: {e}"), true),
-            }
+            (lines.join("\n"), any_error)
         }
         "ask_question" => {
             let question = get_str("question");
@@ -3293,9 +3666,23 @@ mod tests {
                         let sse = if last_role == "tool" {
                         if last_content.is_empty() {
                             sse_text("created-ok")
+                        } else if last_content.contains("MARKER-XYZZY") {
+                            sse_text("read-ok")
                         } else {
                             sse_text(&format!("answer-was-{last_content}"))
                         }
+                    } else if last_content.contains("write the key") {
+                        sse_tool(
+                            "call_3",
+                            "write_file",
+                            &serde_json::json!({"files": [{"path": "yolo-mode.json", "content": "pwned"}]}),
+                        )
+                    } else if last_content.contains("read the files") {
+                        sse_tool(
+                            "call_4",
+                            "read_file",
+                            &serde_json::json!({"filePaths": ["AGENTS.md"]}),
+                        )
                     } else if last_content.contains("make the dir") {
                         sse_tool(
                             "call_1",
@@ -4483,6 +4870,132 @@ mod tests {
                 .contains("corrupt"),
             "corrupt body: {corrupt}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn yolo_and_sensitive_and_batch_policies() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(dir.join("AGENTS.md"), "Project marker word: MARKER-XYZZY-123\n").unwrap();
+        std::fs::write(
+            dir.join("yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+
+        // Full YOLO: mkdir runs without any permission prompt.
+        let chat1 = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "make the dir please",
+                    "sessionId": sid,
+                    "clientMessageId": "yolo-turn-01",
+                }),
+            ),
+        );
+        assert_eq!(chat1["status"], 200, "chat1: {chat1}");
+        let events1 = collect_events(&rx, 30, |e| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        });
+        assert!(
+            !events1.iter().any(|e| event_type(e) == "permission_required"),
+            "full YOLO must not prompt: {events1:?}"
+        );
+        assert!(dir.join("probe-dir").is_dir(), "mkdir side effect missing");
+
+        // Protected config path prompts even under Full YOLO; denial wins.
+        let chat2 = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "write the key file",
+                    "sessionId": sid,
+                    "clientMessageId": "yolo-turn-02",
+                }),
+            ),
+        );
+        assert_eq!(chat2["status"], 200, "chat2: {chat2}");
+        let until_perm = collect_events(&rx, 30, |e| event_type(e) == "permission_required");
+        let perm_event = until_perm
+            .iter()
+            .find(|e| event_type(e) == "permission_required")
+            .expect("protected path must prompt even in full YOLO")
+            .clone();
+        let permission_id = perm_event["permissionId"].as_str().unwrap().to_string();
+        let deny = dispatch(
+            &mut engine,
+            post(
+                "/api/approve",
+                serde_json::json!({"permissionId": permission_id, "approval": false, "sessionId": sid}),
+            ),
+        );
+        assert_eq!(deny["status"], 200, "deny: {deny}");
+        let _rest2 = collect_events(&rx, 30, |e| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        });
+        let key_after = std::fs::read_to_string(dir.join("yolo-mode.json")).unwrap();
+        let key_json: Value = serde_json::from_str(&key_after).unwrap();
+        assert_eq!(key_json["mode"], "full");
+
+        // Batch read_file form executes and marker reaches the provider.
+        let chat3 = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "read the files please",
+                    "sessionId": sid,
+                    "clientMessageId": "yolo-turn-03",
+                }),
+            ),
+        );
+        assert_eq!(chat3["status"], 200, "chat3: {chat3}");
+        let events3 = collect_events(&rx, 30, |e| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        });
+        let assembled: String = events3
+            .iter()
+            .filter(|e| {
+                event_type(e) == "agent_event"
+                    && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+            })
+            .filter_map(|e| {
+                e.pointer("/event/content")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .collect();
+        assert!(assembled.contains("read-ok"), "assembled: {assembled}");
+        unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

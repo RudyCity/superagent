@@ -1071,6 +1071,18 @@ fn build_system_prompt(workspace) {
     let parts = [];
     parts.push("# ACTIVE WORKSPACE: \"" + workspace + "\"");
     parts.push("- WORKSPACE_GROUNDING: The active workspace directory is \"" + workspace + "\". NEVER invent, guess, or hallucinate other workspace paths (such as default user home directories) or claim there is no active project when project files exist in this workspace.");
+    let env_section = "ENVIRONMENT:\n- Platform: " + sa_platform() + "\n- Current UTC date/time: " + iso_from_ms(sa_now_ms());
+    let head_trimmed = s_trim(sa_read_file(workspace + "/.git/HEAD"));
+    if head_trimmed != "" {
+        if s_starts_with(head_trimmed, "ref:") {
+            parts.push(env_section + "\n- Git branch: " + s_trim(s_slice(head_trimmed, 4, s_len(head_trimmed) - 4)));
+        } else {
+            parts.push(env_section + "\n- Git HEAD: " + s_slice(head_trimmed, 0, 40));
+        }
+    } else {
+        parts.push(env_section);
+    }
+    parts.push("WORKING DISCIPLINE:\n- Tool-first: when the target is known, call the read/search/command tool directly instead of asking about discoverable facts.\n- Verify every change with evidence (tests, build output, or a direct check) before reporting completion.\n- Finish multi-step work with a structured completion conclusion: outcomes, verification evidence, and next steps.\n- Never invent workspace paths, files, or command results; inspect first.");
     parts.push("You are SuperAgent, a terminal-based AI coding assistant. Help the user by inspecting the workspace, using tools when they own the next step, verifying results, and reporting outcomes with evidence (file:line, command output). Match the user's language. Lead with the direct answer, then rationale and evidence. Finish multi-step work with a structured completion conclusion.");
     let cwd = sa_cwd();
     let loaded_path = "";

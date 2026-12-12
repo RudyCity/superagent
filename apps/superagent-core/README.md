@@ -92,3 +92,8 @@ fresh profile dir, dedicated port) passed setup and post-restart resume
 with history intact. The tray launcher on this branch now prefers a native
 `superagent-core` binary (`SUPERAGENT_CORE_BIN` or sibling) and falls back
 to the TS path unchanged.
+
+Slice 9 (permission policy) evidence: fixture test proves Full-YOLO
+execution without prompts, protected-path prompting under Full YOLO with
+denial preserving the file, and batch read/write forms; live staging run
+executed a real model `mkdir` tool call with zero permission prompts.

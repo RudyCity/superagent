@@ -159,6 +159,17 @@ contracts below, captured from source and live responses:
   and rename-overwrite for turn notes; resume decision order
   missing_checkpoint → scope_mismatch → history_missing → requires_review →
   history_stale → allow. Source: `coreAgentSessionCheckpoint.ts`.
+- **C20 Permission policy + batch tools** (slice 9): authority is
+  `<configDir>/yolo-mode.json` `{mode: off|scoped|full}` (missing/corrupt →
+  off, fail-closed; re-read per tool call). Protected config paths
+  (`model-config.json`, `yolo-mode.json` under the root config dir) always
+  prompt; sensitive `.env` paths always prompt unless session-granted.
+  Scoped = parent-of-workspace root incl. shell traversal/absolute/home-ref
+  scans + system-destructive patterns; Full = allow except protected/
+  sensitive prompts. Tools use TS batch shapes (`read_file.filePaths[]`,
+  `write_file.files[]`) with single-path legacy fallback. Sources:
+  `permissions.ts:769,793,861,876,981`, `destructiveCommandPatterns.ts:5`,
+  `ToolExecutor.ts:396`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -234,12 +245,14 @@ contracts below, captured from source and live responses:
 - **U26** Accept-turn size guard measures chars, TS measures bytes.
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
-- **U28** Full agent loop semantics (system prompt, context assembly,
-  compaction, stagnation guards, subagents) — slice 6. Slice 5 covers the
-  tool-call round-trip only.
-- **U31** Permission policy is a slice-local approximation (small read-only
-  allowlist, write/shell prompts, session grants) — TS YOLO modes, file
-  blocklists, registered-file gates, and scope guards are not ported.
+- **U28** Full agent loop semantics (subagents, browser/MCP tool surfaces,
+  context graph/memory) — slice 10+. Slice 5/9 cover the tool round-trip
+  and permission policy for the four slice tools.
+- **U31** Permission policy ported (off/scoped/full, protected, sensitive,
+  destructive scan) with documented deviations: Full-YOLO protected-path
+  prompting is stricter than TS; ToolExecutor gate order (fileScope,
+  registered-file gate, YOLO blocklist) is flattened; shell scope scan is
+  token-based where TS uses regex extraction.
 - **U32** Persisted tool-call storage shape is approximate (assistant row
   `tool_calls`/`tool_results` arrays); TS storage splits rows differently.
 - **U33** `"session"` approval grants the whole session in the slice; TS
@@ -248,9 +261,9 @@ contracts below, captured from source and live responses:
   initialCheckedIndices) is approximate for the ask_question tool.
 - **U35** Provider request defaults (temperature etc.) are the provider's;
   TS AI-SDK defaults are not replicated.
-- **U36** System prompt is a condensed port (role text summarized; TS
-  ContextBuilder sections beyond guidelines — memory digests, skill headers,
-  time-context blocks — not replicated).
+- **U36** System prompt is a growing condensed port (now incl. ENVIRONMENT
+  platform/date/git + WORKING DISCIPLINE sections); full base-prompt
+  sections (memory digests, skill headers U41, time-context blocks) remain.
 - **U37** Compaction rewrites only the provider-bound message list; durable
   history rows are not rewritten (TS strategies likewise return a new list,
   but downstream persistence/pinning differs).
@@ -265,6 +278,10 @@ contracts below, captured from source and live responses:
 - **U29** `initialPrompt` dispatch implemented but not yet live-verified.
 - **U30** `engine` switching and `browserTimeZone` handling ignored in
   slice 4.
+- **U42** Batch read/write result formatting is slice-defined
+  (`--- path ---` sections / per-file lines); TS file-tool formats differ.
+- **U44** Destructive-command detection is a substring/token approximation
+  of the TS regex set (blanket-kill patterns simplified).
 - **U10** Search route's `lastActiveWorkspace` fallback (parts of TS state)
   is not ported; slice filters only by header/`?workspace`.
 - **U11** TS `GET /api/config` has a write side effect
@@ -443,6 +460,14 @@ profile, extended soak duration, rollback rehearsal, and the U17 routing
 affinity note. Exact flip/deletion commands are in the runbook above; no
 production listener or shared owner was touched by any slice.
 
+Slice 9 (measured 2026-12-13):
+
+| Target | Baseline | Slice 9 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `yolo_and_sensitive_and_batch_policies` | — | 1/1 pass (Full YOLO mkdir without prompt; protected `yolo-mode.json` write prompts even in Full and denial preserves file; batch read round-trip) | PARITY ✓ (slice policy deviations in U31) |
+| Live Full-YOLO turn (real provider, staging profile) | — | model `run_command` executed with **zero** permission prompts; side effect verified | ✓ |
+| Regression: slices 1–8 tests | — | still green (8/8 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -482,7 +507,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–8 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–9 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
