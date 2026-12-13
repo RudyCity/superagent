@@ -378,6 +378,14 @@ contracts below, captured from source and live responses:
   (c) work ledger from `<sessionFile>.ledger.md` (4000 chars).
   Sources: `ContextBuilder.ts:218,433,464,478`, `pinnedKnowledge.ts:410`,
   `selfdev/injector.ts`, `selfdev/selfdevAgent.ts:155`.
+- **C39 Pinned-knowledge tools** (slice 28): `search_pinned_knowledge`
+  (TS BM25 port: stop-word tokenizer, tag-boost tf+=3, subsequence fuzzy
+  penalty 0.4, k1=1.2/b=0.75; default cwd filter + tag filter; TS output
+  format verbatim) and `load_pinned_session` (TS header + user/assistant
+  transcript from the session JSON file, tail-truncated; slice falls back
+  to the session's SQLite messages when the file is absent). Legacy
+  `pinned-knowledge.json` import runs before reads (slice 27 path).
+  Sources: `otherTools.ts:526,604`, `pinnedKnowledge.ts:216,293,470`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -454,16 +462,24 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 28+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27
-  cover the tool round-trip, permission policy, seventy-six tools (incl.
+  graph/memory engines) — slice 29+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28
+  cover the tool round-trip, permission policy, seventy-eight tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
-  browser CDP subset+interactive, documents, PDF subset, media, selfdev)
-  and typed subagents.
+  browser CDP subset+interactive, documents, PDF subset, media, selfdev,
+  pinned-knowledge search/load) and typed subagents.
 - **U136** Pinned/selfdev/ledger sections append after the shared-memory
   notice (TS budgeted order differs); token budgets are approximated by
   the ported char caps (900/800/remainder of 2500).
-- **U137** Pinned-knowledge WRITE tools (pin/search/load surface) are not
-  ported; injection reads DB/legacy rows only.
+- **U137** Pinned-knowledge WRITE surface (pin/unpin tools) is not ported;
+  search/load (slice 28) read DB/legacy rows only.
+- **U140** `load_pinned_session` falls back to the session's SQLite
+  messages when the JSON transcript file is absent/unparseable (TS reads
+  the file only); TS's computed-but-unused known-path security check is
+  preserved as-is (no enforcement). Path compares are slash-normalized
+  (TS entries may carry backslashes).
+- **U141** Char counts use Unicode scalar counts instead of JS UTF-16
+  `length`/`substring` units (preview 200, transcript tail, BM25 tf
+  offsets are byte-based internally).
 - **U138** Selfdev injection feedback telemetry is not recorded.
 - **U139** Work-ledger WRITER (eviction-time ledger persistence) is not
   ported; the slice reads existing `{session}.json.ledger.md` files.
@@ -1051,6 +1067,14 @@ Slice 27 (measured 2026-12-13):
 | Live recall (real provider) | — | model recalled pinned + lessons sections verbatim with zero tool calls; after ledger seeding recalled `# WORK LEDGER` + marker verbatim | ✓ |
 | Regression: slices 1–26 tests | — | still green (25/25 suite) | ✓ |
 
+Slice 28 (measured 2026-12-13):
+
+| Target | Baseline | Slice 28 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `pinned_knowledge_tools` | — | 1/1 pass (wd-filtered BM25 search finds exactly 1 seeded entry; load renders TS header + filtered transcript; DB fallback returns seeded session messages; missing-query error verbatim) | PARITY ✓ (slice scope) |
+| Live search→load (real provider) | — | model chained search_pinned_knowledge → load_pinned_session, recalled codename + transcript marker; tool-role message filtered | ✓ |
+| Regression: slices 1–27 tests | — | still green (26/26 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1090,7 +1114,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–27 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–28 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

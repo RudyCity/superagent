@@ -201,3 +201,9 @@ Slice 27 (prompt context) evidence: fixture test proves pinned/active-
 lesson sections reach the captured provider request and the work-ledger
 section appears after seeding; live run had the model recall all three
 sections verbatim with zero tool calls.
+
+Slice 28 (pinned-knowledge tools) evidence: fixture test proves the
+wd-filtered BM25 search, TS transcript header with tool-role filtering,
+SQLite fallback, and verbatim missing-query error; live run chained
+search → load with the real provider against seeded DB rows + a real
+transcript JSON file.

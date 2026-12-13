@@ -3307,6 +3307,38 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "load_pinned_session",
+                "description": "Load and study the full conversation history from a past session that has pinned messages. Use this to learn from previous sessions' context, decisions, and implementations. Use search_history(cross_session=true) first to find relevant sessions, or check the pinned knowledge in your system prompt.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "session_path": {"type": "string", "description": "Absolute path to the session JSON file to load. You can find these paths from pinned knowledge entries or search_history results."},
+                        "max_chars": {"type": "number", "description": "Maximum characters to return from the session transcript. Default: 30000."}
+                    },
+                    "required": ["session_path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_pinned_knowledge",
+                "description": "Search the global pinned knowledge base — important messages pinned across ALL sessions and projects. Returns pinned content with metadata (agent tags, session paths). Use load_pinned_session with the returned session_path to read full conversation history.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Search query to find relevant pinned knowledge entries."},
+                        "working_directory": {"type": "string", "description": "Optional: filter results to only entries from this working directory/project."},
+                        "tag": {"type": "string", "description": "Optional: filter results to only entries with this specific tag."},
+                        "limit": {"type": "number", "description": "Maximum number of results to return. Default: 20."}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "fetch_url",
                 "description": "Fetch content from a URL and return a clean text representation.",
                 "parameters": {
@@ -4296,6 +4328,8 @@ fn tool_description(name: &str, args: &Value) -> String {
         "media_batch" => "Batch media jobs".to_string(),
         "selfdev_review" => format!("Selfdev review ({})", get("action")),
         "synthesize_skill" => format!("Synthesize skill: {}", get("skillName")),
+        "search_pinned_knowledge" => format!("Search pinned knowledge: {}", get("query")),
+        "load_pinned_session" => format!("Load pinned session: {}", get("session_path")),
         "call_mcp_tool" => format!("Call MCP tool: {}/{}", get("server"), get("tool")),
         "list_tools" => "List tools".to_string(),
         "define_subagent" => format!("Define subagent: {}", get("name")),
@@ -5547,6 +5581,8 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "ask_question",
             "inspect_session",
             "search_history",
+            "search_pinned_knowledge",
+            "load_pinned_session",
             "fetch_url",
             "inspect_background_log",
             "list_mcp_tools",
@@ -5595,6 +5631,8 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "ask_question",
             "inspect_session",
             "search_history",
+            "search_pinned_knowledge",
+            "load_pinned_session",
             "fetch_url",
             "run_background_process",
             "inspect_background_log",
@@ -6499,6 +6537,408 @@ fn execute_search_history(req: &TurnRequest, args: &Value) -> (String, bool) {
     } else {
         (lines.join("\n"), false)
     }
+}
+
+struct PinnedEntryRow {
+    content: String,
+    role: String,
+    agent_tag: Option<Value>,
+    tag: Option<String>,
+    source_session_path: String,
+    working_directory: String,
+    preview: String,
+    pinned_at: i64,
+}
+
+fn pinned_entry_rows(conn: &Connection, limit: usize) -> Vec<PinnedEntryRow> {
+    let mut rows: Vec<PinnedEntryRow> = Vec::new();
+    let limit_i = limit.min(i32::MAX as usize) as i64;
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT content, role, agent_tag, tag, source_session_path, working_directory, preview, COALESCE(pinned_at, 0) FROM memory_records WHERE kind = 'pinned' ORDER BY pinned_at DESC LIMIT ?1",
+    ) {
+        if let Ok(mut rs) = stmt.query(rusqlite::params![limit_i]) {
+            while let Ok(Some(r)) = rs.next() {
+                let agent_tag_raw: Option<String> = r.get::<_, Option<String>>(2).ok().flatten();
+                rows.push(PinnedEntryRow {
+                    content: r.get::<_, String>(0).unwrap_or_default(),
+                    role: r.get::<_, String>(1).unwrap_or_default(),
+                    agent_tag: agent_tag_raw.and_then(|t| {
+                        if t == "null" {
+                            None
+                        } else {
+                            serde_json::from_str::<Value>(&t).ok()
+                        }
+                    }),
+                    tag: r.get::<_, Option<String>>(3).ok().flatten(),
+                    source_session_path: r.get::<_, String>(4).unwrap_or_default(),
+                    working_directory: r.get::<_, String>(5).unwrap_or_default(),
+                    preview: r.get::<_, Option<String>>(6).ok().flatten().unwrap_or_default(),
+                    pinned_at: r.get::<_, i64>(7).unwrap_or(0),
+                });
+            }
+        }
+    }
+    rows
+}
+
+fn pinned_path_eq(a: &str, b: &str) -> bool {
+    fn norm(s: &str) -> String {
+        s.trim().replace('\\', "/").trim_end_matches('/').to_lowercase()
+    }
+    norm(a) == norm(b)
+}
+
+fn pinned_subsequence(content_lower: &str, term: &str) -> bool {
+    let mut last: Option<usize> = None;
+    for ch in term.chars() {
+        let from = last.map(|i| i + ch.len_utf8()).unwrap_or(0);
+        match content_lower[from.min(content_lower.len())..].find(ch) {
+            Some(off) => last = Some(from + off),
+            None => return false,
+        }
+    }
+    true
+}
+
+fn pinned_query_terms(query: &str) -> Vec<String> {
+    const STOP_WORDS: &[&str] = &[
+        "a", "an", "the", "and", "or", "but", "if", "then", "else", "of", "at", "by", "for",
+        "with", "about", "against", "between", "into", "through", "during", "before", "after",
+        "above", "below", "to", "from", "up", "down", "in", "out", "on", "off", "over", "under",
+        "again", "further", "once", "here", "there", "when", "where", "why", "how", "all", "any",
+        "both", "each", "few", "more", "most", "other", "some", "such", "no", "nor", "not", "only",
+        "own", "same", "so", "than", "too", "very", "can", "will", "just", "should", "now",
+    ];
+    let cleaned: String = query
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || c.is_whitespace())
+        .collect();
+    let terms: Vec<String> = cleaned
+        .split_whitespace()
+        .filter(|k| k.chars().count() > 1 && !STOP_WORDS.contains(k))
+        .map(|s| s.to_string())
+        .collect();
+    if terms.is_empty() {
+        query
+            .to_lowercase()
+            .split_whitespace()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        terms
+    }
+}
+
+fn pinned_bm25_score(
+    entry: &PinnedEntryRow,
+    terms: &[String],
+    doc_freqs: &std::collections::HashMap<String, usize>,
+    num_docs: usize,
+    doc_length: f64,
+    avg_doc_length: f64,
+) -> f64 {
+    let content = entry.content.to_lowercase();
+    let tag = entry.tag.clone().unwrap_or_default().to_lowercase();
+    let k1 = 1.2f64;
+    let b = 0.75f64;
+    let mut score = 0.0f64;
+    for term in terms {
+        let df = *doc_freqs.get(term).unwrap_or(&0) as f64;
+        let n = num_docs as f64;
+        let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
+        let mut tf = 0.0f64;
+        let mut penalty = 1.0f64;
+        if tag.contains(term.as_str()) {
+            tf += 3.0;
+        }
+        if content.contains(term.as_str()) {
+            let mut pos = 0usize;
+            while let Some(off) = content[pos..].find(term.as_str()) {
+                tf += 1.0;
+                pos += off + term.len();
+            }
+        } else if pinned_subsequence(&content, term) {
+            tf = 1.0;
+            penalty = 0.4;
+        }
+        if tf > 0.0 {
+            let adjusted = tf * penalty;
+            let denom_len = if avg_doc_length == 0.0 { 1.0 } else { avg_doc_length };
+            let tf_weight =
+                (adjusted * (k1 + 1.0)) / (adjusted + k1 * (1.0 - b + b * (doc_length / denom_len)));
+            score += idf * tf_weight;
+        }
+    }
+    score
+}
+
+fn execute_search_pinned_knowledge(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    if query.is_empty() {
+        return ("Error: query parameter is required.".to_string(), true);
+    }
+    let wd_arg = args
+        .get("working_directory")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let wd_filter = if wd_arg.is_empty() {
+        req.workspace.as_str()
+    } else {
+        wd_arg
+    };
+    let tag_filter = args.get("tag").and_then(|v| v.as_str()).unwrap_or("");
+    let limit: usize = match args.get("limit").and_then(|v| v.as_f64()) {
+        Some(f) if f.is_finite() && f.trunc() >= 1.0 => f.trunc() as usize,
+        _ => 20,
+    };
+    let conn = match open_rw() {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                format!("Error searching pinned knowledge: {e}"),
+                true,
+            )
+        }
+    };
+    let _ = conn.execute_batch(MEMORY_SCHEMA);
+    import_legacy_pinned(&conn);
+    let all = pinned_entry_rows(&conn, usize::MAX);
+    let filtered: Vec<&PinnedEntryRow> = all
+        .iter()
+        .filter(|e| pinned_path_eq(&e.working_directory, wd_filter))
+        .filter(|e| {
+            tag_filter.is_empty()
+                || e.tag
+                    .as_deref()
+                    .map(|t| t.eq_ignore_ascii_case(tag_filter))
+                    .unwrap_or(false)
+        })
+        .collect();
+    let terms = pinned_query_terms(query);
+    let num_docs = filtered.len();
+    let mut doc_freqs: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for term in &terms {
+        let mut freq = 0usize;
+        for e in &filtered {
+            let c = e.content.to_lowercase();
+            let t = e.tag.clone().unwrap_or_default().to_lowercase();
+            if c.contains(term.as_str()) || t.contains(term.as_str()) {
+                freq += 1;
+            } else if pinned_subsequence(&c, term) {
+                freq += 1;
+            }
+        }
+        doc_freqs.insert(term.clone(), freq);
+    }
+    let word_count = |text: &str| text.split_whitespace().count() as f64;
+    let total_length: f64 = filtered.iter().map(|e| word_count(&e.content)).sum();
+    let avg_doc_length = if num_docs > 0 {
+        total_length / num_docs as f64
+    } else {
+        1.0
+    };
+    let mut scored: Vec<(&PinnedEntryRow, f64)> = filtered
+        .iter()
+        .map(|e| {
+            (
+                *e,
+                pinned_bm25_score(e, &terms, &doc_freqs, num_docs, word_count(&e.content), avg_doc_length),
+            )
+        })
+        .filter(|(_, s)| *s > 0.0)
+        .collect();
+    scored.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.0.pinned_at.cmp(&a.0.pinned_at))
+    });
+    scored.truncate(limit);
+    if scored.is_empty() {
+        return (
+            format!("No pinned knowledge entries found for: \"{query}\""),
+            false,
+        );
+    }
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!(
+        "📌 Found {} pinned knowledge entries for \"{}\":\n",
+        scored.len(),
+        query
+    ));
+    for (i, (e, _)) in scored.iter().enumerate() {
+        let tag_str = match &e.tag {
+            Some(t) if !t.is_empty() => format!(" #{}", t),
+            _ => String::new(),
+        };
+        let agent_str = match &e.agent_tag {
+            Some(tag) => {
+                let tier = tag.get("tier").and_then(|v| v.as_str()).unwrap_or("");
+                let sub = tag.get("subagentType").and_then(|v| v.as_str()).unwrap_or("");
+                if sub.is_empty() {
+                    format!(" [{}]", tier)
+                } else {
+                    format!(" [{}:{}]", tier, sub)
+                }
+            }
+            None => String::new(),
+        };
+        lines.push(format!(
+            "[{}] {}{}{}",
+            i + 1,
+            e.role.to_uppercase(),
+            agent_str,
+            tag_str
+        ));
+        let preview_src = if e.preview.is_empty() {
+            e.content.as_str()
+        } else {
+            e.preview.as_str()
+        };
+        let preview_flat: String = preview_src.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+        lines.push(format!(
+            "    {}",
+            preview_flat.chars().take(200).collect::<String>()
+        ));
+        lines.push(format!("    📁 Session: {}", e.source_session_path));
+        lines.push(format!("    📂 Project: {}", e.working_directory));
+        lines.push(String::new());
+    }
+    lines.push(
+        "Tip: Use load_pinned_session(session_path) to read the full conversation from any of these sessions."
+            .to_string(),
+    );
+    (lines.join("\n"), false)
+}
+
+fn pinned_transcript_from_messages(msgs: &[Value]) -> Option<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for m in msgs {
+        let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
+        if role == "user" || role == "assistant" {
+            let content = match m.get("content") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Null) | None => String::new(),
+                Some(other) => other.to_string(),
+            };
+            lines.push(format!("[{}]: {}", role.to_uppercase(), content));
+        }
+    }
+    let joined = lines.join("\n\n");
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+fn execute_load_pinned_session(args: &Value) -> (String, bool) {
+    let session_path = args
+        .get("session_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if session_path.is_empty() {
+        return ("Error: session_path parameter is required.".to_string(), true);
+    }
+    let max_chars: usize = match args.get("max_chars").and_then(|v| v.as_f64()) {
+        Some(f) if f.is_finite() && f.trunc() >= 1.0 => f.trunc() as usize,
+        _ => 30000,
+    };
+    let conn_opt = open_rw().ok();
+    if let Some(c) = &conn_opt {
+        let _ = c.execute_batch(MEMORY_SCHEMA);
+        import_legacy_pinned(c);
+    }
+    let entries: Vec<PinnedEntryRow> = match &conn_opt {
+        Some(c) => pinned_entry_rows(c, 500),
+        None => Vec::new(),
+    };
+    // TS primary path: JSON transcript file at the session path.
+    let mut transcript: Option<String> = None;
+    if let Ok(text) = std::fs::read_to_string(session_path) {
+        if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+            let msgs: Option<&Vec<Value>> = match &parsed {
+                Value::Object(_) => parsed
+                    .get("messages")
+                    .and_then(|v| v.as_array()),
+                Value::Array(_) => parsed.as_array(),
+                _ => None,
+            };
+            if let Some(msgs) = msgs {
+                transcript = pinned_transcript_from_messages(msgs);
+            }
+        }
+    }
+    // Slice fallback (U140): the same session's SQLite messages.
+    if transcript.is_none() {
+        if let Some(c) = &conn_opt {
+            if let Ok(mut stmt) = c.prepare(
+                "SELECT s.id FROM sessions s WHERE s.file_path = ?1 OR REPLACE(s.file_path, '\\', '/') = REPLACE(?1, '\\', '/') LIMIT 1",
+            ) {
+                let sid: Option<String> = stmt
+                    .query_row(rusqlite::params![session_path], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .ok();
+                if let Some(sid) = sid {
+                    if let Ok(mut mstmt) = c.prepare(
+                        "SELECT role, content FROM messages WHERE session_id = ?1 ORDER BY sequence_order ASC, id ASC",
+                    ) {
+                        let mut msgs: Vec<Value> = Vec::new();
+                        if let Ok(mut rs) = mstmt.query(rusqlite::params![sid]) {
+                            while let Ok(Some(r)) = rs.next() {
+                                msgs.push(serde_json::json!({
+                                    "role": r.get::<_, String>(0).unwrap_or_default(),
+                                    "content": r.get::<_, String>(1).unwrap_or_default(),
+                                }));
+                            }
+                        }
+                        transcript = pinned_transcript_from_messages(&msgs);
+                    }
+                }
+            }
+        }
+    }
+    let Some(mut transcript) = transcript else {
+        return (
+            format!(
+                "Error: Could not read session at {session_path}. File may not exist or is corrupted."
+            ),
+            true,
+        );
+    };
+    if transcript.chars().count() > max_chars {
+        let skip = transcript.chars().count() - max_chars;
+        transcript = format!(
+            "... [earlier content truncated] ...\n\n{}",
+            transcript.chars().skip(skip).collect::<String>()
+        );
+    }
+    let pinned_from: Vec<&PinnedEntryRow> = entries
+        .iter()
+        .filter(|e| pinned_path_eq(&e.source_session_path, session_path))
+        .collect();
+    let mut header = format!("📁 SESSION TRANSCRIPT: {session_path}\n");
+    if !pinned_from.is_empty() {
+        header.push_str(&format!(
+            "📌 {} pinned message(s) from this session:\n",
+            pinned_from.len()
+        ));
+        for p in pinned_from.iter().take(5) {
+            let tag_str = match &p.tag {
+                Some(t) if !t.is_empty() => format!(" #{}", t),
+                _ => String::new(),
+            };
+            header.push_str(&format!(
+                "  - [{}] {}{}\n",
+                p.role,
+                p.preview.chars().take(100).collect::<String>(),
+                tag_str
+            ));
+        }
+    }
+    header.push_str(&format!("\n{}\n\n", "─".repeat(60)));
+    (format!("{header}{transcript}"), false)
 }
 
 fn session_working_dir_public(session_id: &str) -> String {
@@ -26307,6 +26747,8 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "list_mcp_tools" => execute_list_mcp_tools(args),
         "call_mcp_tool" => execute_call_mcp_tool(req, tc, args, description),
         "search_history" => execute_search_history(req, args),
+        "search_pinned_knowledge" => execute_search_pinned_knowledge(req, args),
+        "load_pinned_session" => execute_load_pinned_session(args),
         "fetch_url" => execute_fetch_url(args),
         "run_background_process" => execute_run_background(req, tc, args, description),
         "inspect_background_log" => execute_inspect_background_log(req, args),
@@ -26821,6 +27263,8 @@ process.stdin.on("data", (chunk) => {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let stub_port = listener.local_addr().unwrap().port();
         let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stub_transcript_path =
+            format!("{}/pinned-transcript.json", dir.to_string_lossy().replace('\\', "/"));
         {
             let captured = captured.clone();
             std::thread::spawn(move || {
@@ -26918,6 +27362,14 @@ process.stdin.on("data", (chunk) => {
                             sse_text("glob-ok")
                         } else if last_content.contains("Working directory:") {
                             sse_text("inspected-ok")
+                        } else if last_content.contains("Found 1 pinned knowledge entries") {
+                            sse_text("pinned-search-ok")
+                        } else if last_content.contains("TRANSCRIPT-MARKER-28") {
+                            sse_text("pinned-load-ok")
+                        } else if last_content.contains("[USER]: first-a needle") {
+                            sse_text("pinned-dbload-ok")
+                        } else if last_content.contains("Error: query parameter is required.") {
+                            sse_text("pinned-empty-ok")
                         } else if last_content.contains("sess_seed01") {
                             sse_text("history-ok")
                         } else if last_content.contains("FETCHED-PAGE-OK") {
@@ -27514,6 +27966,30 @@ process.stdin.on("data", (chunk) => {
                             "call_128",
                             "control_chrome_cdp",
                             &serde_json::json!({"command": "check_form"}),
+                        )
+                    } else if last_content.contains("search the pinned knowledge") {
+                        sse_tool(
+                            "call_131",
+                            "search_pinned_knowledge",
+                            &serde_json::json!({"query": "codename Otter28"}),
+                        )
+                    } else if last_content.contains("search pinned without query") {
+                        sse_tool(
+                            "call_134",
+                            "search_pinned_knowledge",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("load the pinned session") {
+                        sse_tool(
+                            "call_132",
+                            "load_pinned_session",
+                            &serde_json::json!({"session_path": stub_transcript_path.as_str()}),
+                        )
+                    } else if last_content.contains("load the database session") {
+                        sse_tool(
+                            "call_133",
+                            "load_pinned_session",
+                            &serde_json::json!({"session_path": "C:/u/.superagent-r/history/single/sess_a/sess_a.json"}),
                         )
                     } else if last_content.contains("check browser status") {
                         sse_tool(
@@ -31521,6 +31997,173 @@ Bun.serve({
                 "ledger content missing"
             );
         }
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pinned_knowledge_tools() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let transcript_path = format!("{ws}/pinned-transcript.json");
+        std::fs::write(
+            dir.join("pinned-transcript.json"),
+            serde_json::json!({
+                "messages": [
+                    {"role": "user", "content": "TRANSCRIPT-MARKER-28 we shipped Otter28"},
+                    {"role": "tool", "content": "IGNORED-TOOL-28"},
+                    {"role": "assistant", "content": "assistant reply Otter28"},
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        {
+            let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+            conn.execute_batch(MEMORY_SCHEMA).unwrap();
+            let insert = "INSERT INTO memory_records (id, kind, content, source_session_path, working_directory, role, agent_tag, tag, preview, entry_timestamp, pinned_at, seq, created_at, updated_at) VALUES (?1, 'pinned', ?2, ?3, ?4, 'user', NULL, 'fact', ?2, 1500, ?5, 1, ?5, ?5)";
+            conn.execute(
+                insert,
+                rusqlite::params!["pk28a", "Otter28 codename fact Badger28", transcript_path, ws, 2000_i64],
+            )
+            .unwrap();
+            conn.execute(
+                insert,
+                rusqlite::params![
+                    "pk28b",
+                    "database pinned fact needle",
+                    "C:/u/.superagent-r/history/single/sess_a/sess_a.json",
+                    ws,
+                    3000_i64
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                insert,
+                rusqlite::params![
+                    "pk28c",
+                    "Otter28 codename other project",
+                    "/sess/other.json",
+                    "D:/other",
+                    4000_i64
+                ],
+            )
+            .unwrap();
+        }
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "search the pinned knowledge please", "pktools-001")
+                .contains("pinned-search-ok")
+        );
+        {
+            let requests = captured.lock().unwrap().clone();
+            let main_req = requests.join("\n---REQ---\n");
+            assert!(
+                main_req.contains("Found 1 pinned knowledge entries for")
+                    && main_req.contains("codename Otter28"),
+                "wd-filtered search must find exactly 1 entry"
+            );
+            assert!(
+                main_req.contains("codename fact Badger28"),
+                "search preview missing"
+            );
+            assert!(
+                !main_req.contains("📁 Session: /sess/other.json"),
+                "other-project entry must be wd-filtered out of search results"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "load the pinned session please", "pktools-002")
+                .contains("pinned-load-ok")
+        );
+        {
+            let requests = captured.lock().unwrap().clone();
+            let main_req = requests.join("\n---REQ---\n");
+            assert!(
+                main_req.contains("📁 SESSION TRANSCRIPT:"),
+                "transcript header missing"
+            );
+            assert!(
+                main_req.contains("[USER]: TRANSCRIPT-MARKER-28 we shipped Otter28"),
+                "transcript user line missing"
+            );
+            assert!(
+                !main_req.contains("IGNORED-TOOL-28"),
+                "tool-role messages must be filtered from transcript"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "load the database session please", "pktools-003")
+                .contains("pinned-dbload-ok")
+        );
+        {
+            let requests = captured.lock().unwrap().clone();
+            let main_req = requests.join("\n---REQ---\n");
+            assert!(
+                main_req.contains("[USER]: first-a needle"),
+                "DB fallback transcript missing"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "search pinned without query please", "pktools-004")
+                .contains("pinned-empty-ok")
+        );
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
