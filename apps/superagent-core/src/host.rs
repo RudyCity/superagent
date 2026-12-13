@@ -4840,7 +4840,7 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, inspect_qualified_frames, frame_read, frame_highlight, frame_click, frame_snapshot, frame_type, frame_scroll, claim_target, release_target, recover_session, recover_target, list_sessions, coordinator_status, transport_status, heartbeat_session, pause_target, resume_target, share_target, stop_sharing, invite_agent, join_target, leave_target, revoke_agent, handover_target, session_participants, shared_snapshot, record_start, record_stop, record_status, record_export, replay_preview, replay_cursor, replay_prepare_click, replay_execute_click, workflow_start, workflow_status, workflow_skip, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, inspect_qualified_frames, frame_read, frame_highlight, frame_click, frame_snapshot, frame_type, frame_scroll, claim_target, release_target, recover_session, recover_target, list_sessions, coordinator_status, transport_status, heartbeat_session, pause_target, resume_target, share_target, stop_sharing, invite_agent, join_target, leave_target, revoke_agent, handover_target, session_participants, shared_snapshot, record_start, record_stop, record_status, record_export, replay_preview, replay_cursor, replay_prepare_click, replay_execute_click, workflow_start, workflow_status, workflow_skip, read_terminal, read_terminal_delta, write_terminal, send_terminal_key, list_terminal_sessions, clear_terminal_sessions, monitor_terminal_agents, watch_terminal, execute_terminal, recover_terminal, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -33943,6 +33943,1706 @@ fn cdp_recorder_scope(
     ))
 }
 
+const CDP_READ_TERMINAL_FN: &str = r##"function browserReadTerminal(opts) {
+  const roots = [];
+  const rootSelector = ".xterm, .hterm, [data-terminal], .terminal, .terminal-output, [role='log']";
+  const MAX_TERMINALS = 32;
+  function visit(node, depth) {
+    if (depth > 5) return;
+    try {
+      for (const el of node.querySelectorAll(rootSelector)) {
+        if (roots.length >= MAX_TERMINALS) break;
+        if (!roots.some((parent) => parent.contains(el))) roots.push(el);
+      }
+      let scanned = 0;
+      for (const el of node.querySelectorAll("*")) {
+        if (++scanned > 5000) break;
+        if (el.shadowRoot) visit(el.shadowRoot, depth + 1);
+      }
+      for (const frame of Array.from(node.querySelectorAll("iframe"))) {
+        try { if (frame.contentDocument) visit(frame.contentDocument, depth + 1); } catch { }
+      }
+    } catch { }
+  }
+  visit(document, 0);
+  const instances = [];
+  const isTerm = (v) => {
+    try { return v && v.buffer && v.buffer.active && typeof v.buffer.active.getLine === "function"; }
+    catch { return false; }
+  };
+  const attachedTerm = (root) => {
+    const keys = ["_xterm", "terminal", "__xterm", "__terminal", "_terminalInstance"];
+    const descendants = [];
+    try {
+      for (const query of [".xterm", ".xterm-screen", "textarea.xterm-helper-textarea"]) {
+        const node = root.querySelector(query);
+        if (node) descendants.push(node);
+      }
+    } catch { }
+    for (const node of [root, ...descendants]) {
+      if (!node) continue;
+      for (const key of keys) {
+        try {
+          const desc = Object.getOwnPropertyDescriptor(node, key);
+          const value = desc && "value" in desc ? desc.value : undefined;
+          if (isTerm(value)) return value;
+        } catch { }
+      }
+    }
+    const fiberKeys = Object.keys(root).filter((key) =>
+      key.startsWith("__reactFiber$") || key.startsWith("__reactContainer$"));
+    for (const key of fiberKeys.slice(0, 2)) {
+      try {
+        const start = root[key];
+        const stack = [{ fiber: start, depth: 0 }];
+        const visited = new Set();
+        while (stack.length && visited.size < 160) {
+          const { fiber, depth } = stack.pop();
+          if (!fiber || typeof fiber !== "object" || visited.has(fiber) || depth > 12) continue;
+          visited.add(fiber);
+          const values = [fiber.stateNode, fiber.memoizedProps, fiber.pendingProps];
+          let hook = fiber.memoizedState;
+          for (let i = 0; hook && i < 10; i++, hook = hook.next) values.push(hook.memoizedState);
+          for (const value of values) {
+            if (isTerm(value)) return value;
+            if (!value || typeof value !== "object") continue;
+            for (const name of ["current", "terminal", "xterm", "_xterm", "term", "instance"]) {
+              const candidate = Object.getOwnPropertyDescriptor(value, name)?.value;
+              if (isTerm(candidate)) return candidate;
+            }
+          }
+          if (fiber.child) stack.push({ fiber: fiber.child, depth: depth + 1 });
+          if (fiber.sibling) stack.push({ fiber: fiber.sibling, depth: depth + 1 });
+        }
+      } catch { }
+    }
+    return undefined;
+  };
+  for (const key of ["term", "terminal", "xterm", "__xterm", "__terminal", "terminals"]) {
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(window, key);
+      const value = descriptor && "value" in descriptor ? descriptor.value : null;
+      const candidates = Array.isArray(value) ? value.slice(0, 20) : [value];
+      for (const v of candidates) if (isTerm(v) && !instances.includes(v)) instances.push(v);
+    } catch { }
+  }
+  const entries = roots.length ? roots.map((root) => ({ root })) : instances.map((instance) => ({ instance, root: instance.element }));
+  const results = [];
+  for (const entry of entries) {
+    const root = entry.root;
+    if (opts.selector) {
+      try {
+        if (!root || !(root.matches(opts.selector) || root.closest(opts.selector) || root.querySelector(opts.selector))) continue;
+      } catch {
+        return { terminals: [], detected: entries.length, warning: "Invalid CSS selector." };
+      }
+    }
+    const idx = entries.indexOf(entry);
+    const instance = entry.instance || (root ? attachedTerm(root) : undefined) || instances.find((t) => {
+      try { return !!(root && t.element && (root === t.element || root.contains(t.element) || t.element.contains(root))); }
+      catch { return false; }
+    }) || (entries.length === 1 && instances.length === 1 ? instances[0] : undefined);
+    let selector = "(exposed instance)";
+    if (root) {
+      selector = root.id ? "#" + root.id : root.tagName.toLowerCase() +
+        (typeof root.className === "string" ? "." + root.className.trim().split(/\s+/).join(".") : "");
+    }
+    const kind = root && root.classList.contains("xterm") ? "xterm.js"
+      : root && root.classList.contains("hterm") ? "hterm" : "web-terminal";
+    let source = "unavailable";
+    let lines = [];
+    let totalLines = null;
+    let startLine = undefined;
+    if (instance && isTerm(instance)) {
+      try {
+        const b = instance.buffer.active;
+        const total = Math.max(0, Math.min(100000, Number(b.length) || 0));
+        const baseY = Math.max(0, Number(b.baseY) || 0);
+        const rows = Math.max(0, Math.min(10000, Number(instance.rows) || 0));
+        const last = opts.viewport_only && rows ? Math.min(total, baseY + rows) : total;
+        const end = Math.min(last, opts.before_line === null ? last : opts.before_line);
+        const start = Math.max(opts.viewport_only ? baseY : 0, end - opts.max_lines);
+        startLine = start;
+        for (let i = start; i < end; i++) {
+          const line = b.getLine(i);
+          lines.push(line ? String(line.translateToString(true)) : "");
+        }
+        while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+        totalLines = total;
+        source = "xterm-buffer";
+      } catch { }
+    }
+    if (source === "unavailable" && root) {
+      const sources = [
+        ["xterm-accessibility", ".xterm-accessibility-tree [role='listitem'], .xterm-accessibility-tree .xterm-accessibility-row"],
+        ["xterm-dom", ".xterm-rows > div, .xterm-rows > span"],
+        ["hterm-dom", ".hterm-row, .hterm-screen > div"],
+        ["terminal-dom", ".terminal-line, .terminal-output > div, .terminal-output pre, [role='log'] > div"]
+      ];
+      for (const [name, query] of sources) {
+        try {
+          const rows = Array.from(root.querySelectorAll(query));
+          const data = rows.map((el) => el.textContent || el.getAttribute("aria-label") || "");
+          if (data.some((line) => line.trim())) {
+            const end = Math.min(data.length, opts.before_line ?? data.length);
+            startLine = Math.max(0, end - opts.max_lines);
+            lines = data.slice(startLine, end);
+            totalLines = rows.length;
+            source = name;
+            break;
+          }
+        } catch { }
+      }
+      if (source === "unavailable") {
+        try {
+          const pre = root.matches("pre, [role='log']") ? root : root.querySelector("pre, [role='log']");
+          if (pre && pre.textContent && pre.textContent.trim()) {
+            const data = pre.textContent.split(/\r?\n/);
+            const end = Math.min(data.length, opts.before_line ?? data.length);
+            startLine = Math.max(0, end - opts.max_lines);
+            lines = data.slice(startLine, end);
+            totalLines = data.length;
+            source = "plaintext-dom";
+          }
+        } catch { }
+      }
+    }
+    const warning = source === "unavailable"
+      ? "Terminal renderer has no readable DOM rows or exposed xterm buffer. Canvas/WebGL pixels cannot be decoded as text by CDP; use screenshot/vision or application-side terminal export."
+      : undefined;
+    const idKey = "__superagentCdpTerminalRegistryV1";
+    const world = window;
+    let validRegistry = false;
+    try {
+      WeakMap.prototype.has.call(world[idKey]?.ids, document);
+      validRegistry = true;
+    } catch { }
+    if (!validRegistry) {
+      world[idKey] = { ids: new WeakMap(), prefix: "term-" + Math.random().toString(36).slice(2) + "-", seq: 0 };
+    }
+    const registry = world[idKey];
+    const reference = root || instance;
+    let terminalId = undefined;
+    if (reference) {
+      terminalId = registry.ids.get(reference);
+      if (!terminalId) { terminalId = registry.prefix + (++registry.seq); registry.ids.set(reference, terminalId); }
+    }
+    let rect = undefined;
+    if (source === "unavailable" && root) {
+      try {
+        const box = root.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0 && [box.left, box.top, box.width, box.height].every(Number.isFinite)) {
+          rect = { x: box.left, y: box.top, width: box.width, height: box.height };
+        }
+      } catch { }
+    }
+    const rec = { index: idx, terminalId, kind, selector, source, lines, totalLines, startLine, warning };
+    if (rect) rec.rect = rect;
+    results.push(rec);
+  }
+  const selected = results.filter((r) =>
+    (opts.index === null || r.index === opts.index) &&
+    (!opts.terminal_id || r.terminalId === opts.terminal_id));
+  let remaining = opts.max_chars;
+  for (const item of selected) {
+    const kept = [];
+    for (let n = item.lines.length - 1; n >= 0 && remaining > 0; n--) {
+      const text = item.lines[n].slice(0, remaining);
+      kept.unshift(text);
+      remaining -= text.length + 1;
+    }
+    if (kept.length !== item.lines.length) {
+      item.warning = (item.warning ? item.warning + " " : "") + "Output truncated by max_chars.";
+    }
+    item.lines = kept;
+  }
+  return {
+    terminals: selected,
+    detected: entries.length,
+    warning: entries.length ? undefined : "No supported terminal element or exposed buffer found in this tab."
+  };
+}"##;
+
+const CDP_FOCUS_TERMINAL_FN: &str = r##"function browserFocusTerminal(opts) {
+  const roots = [];
+  const rootSelector = ".xterm, .hterm, [data-terminal], .terminal, .terminal-output, [role='log']";
+  const MAX_TERMINALS = 32;
+  const visit = (doc, depth) => {
+    if (depth > 5 || roots.length >= MAX_TERMINALS) return;
+    try {
+      for (const el of doc.querySelectorAll(rootSelector)) {
+        if (roots.length >= MAX_TERMINALS) break;
+        if (!roots.some((root) => root.contains(el))) roots.push(el);
+      }
+      let count = 0;
+      for (const el of doc.querySelectorAll("*")) {
+        if (++count > 5000) break;
+        if (el.shadowRoot) visit(el.shadowRoot, depth + 1);
+      }
+      for (const frame of doc.querySelectorAll("iframe")) {
+        try { if (frame.contentDocument) visit(frame.contentDocument, depth + 1); } catch { }
+      }
+    } catch { }
+  };
+  visit(document, 0);
+  const idKey = "__superagentCdpTerminalRegistryV1";
+  const world = window;
+  let validRegistry = false;
+  try {
+    WeakMap.prototype.has.call(world[idKey]?.ids, document);
+    validRegistry = true;
+  } catch { }
+  if (!validRegistry) {
+    world[idKey] = { ids: new WeakMap(), prefix: "term-" + Math.random().toString(36).slice(2) + "-", seq: 0 };
+  }
+  const registry = world[idKey];
+  const matches = [];
+  for (let i = 0; i < roots.length; i++) {
+    const root = roots[i];
+    let terminalId = registry.ids.get(root);
+    if (!terminalId) { terminalId = registry.prefix + (++registry.seq); registry.ids.set(root, terminalId); }
+    if (opts.index !== null && opts.index !== i) continue;
+    if (opts.terminal_id && terminalId !== opts.terminal_id) continue;
+    if (opts.selector) {
+      try {
+        if (!(root.matches(opts.selector) || root.closest(opts.selector) || root.querySelector(opts.selector))) continue;
+      } catch {
+        return { ok: false, reason: "Invalid CSS selector.", count: roots.length };
+      }
+    }
+    matches.push({ root, index: i, terminalId });
+  }
+  if (!matches.length) return { ok: false, reason: "No matching terminal found. Run read_terminal to discover indices or selectors.", count: roots.length };
+  if (matches.length > 1) return { ok: false, reason: "Multiple terminals found: specify index or selector to avoid sending to the wrong shell.", count: matches.length };
+  const { root, index, terminalId } = matches[0];
+  const kind = root.classList.contains("xterm") ? "xterm.js" :
+    root.classList.contains("hterm") ? "hterm" : "web-terminal";
+  const inputSelector = [
+    "textarea.xterm-helper-textarea", "textarea.hterm", "textarea",
+    "input[type='text']", "[contenteditable='true']", "[role='textbox']"
+  ].join(", ");
+  let input = null;
+  try { input = root.querySelector(inputSelector); } catch { }
+  if (!input && (root.matches("[contenteditable='true'], [role='textbox']") ||
+      (typeof root.focus === "function" && root.tabIndex >= 0))) input = root;
+  if (!input || typeof input.focus !== "function") {
+    return { ok: false, reason: "Terminal has no focusable input. Expose a textarea/contenteditable element for CDP keyboard input.", terminalIndex: index, count: roots.length, kind };
+  }
+  try {
+    input.focus();
+    const owner = input.ownerDocument;
+    const rootNode = input.getRootNode();
+    const focusedWithinShadow = typeof ShadowRoot !== "undefined" &&
+      rootNode instanceof ShadowRoot && rootNode.activeElement === input;
+    if (owner.activeElement !== input && !focusedWithinShadow) {
+      return { ok: false, reason: "Terminal input could not receive focus.", terminalIndex: index, count: roots.length, kind };
+    }
+  } catch {
+    return { ok: false, reason: "Failed to focus terminal input.", terminalIndex: index, count: roots.length, kind };
+  }
+  return { ok: true, terminalIndex: index, terminalId, count: roots.length, kind, inputTag: input.tagName.toLowerCase() };
+}"##;
+
+fn cdp_term_bound(v: Option<&Value>, fallback: f64, min: f64, max: f64) -> f64 {
+    match v {
+        None | Some(Value::Null) => fallback,
+        Some(Value::String(s)) if s.is_empty() => fallback,
+        Some(other) => match other.as_f64() {
+            Some(n) if n.is_finite() => n.floor().clamp(min, max),
+            _ => fallback,
+        },
+    }
+}
+
+fn cdp_build_read_terminal_js(
+    selector: Option<&Value>,
+    index: Option<&Value>,
+    terminal_id: Option<&Value>,
+    max_lines: Option<&Value>,
+    max_chars: Option<&Value>,
+    before_line: Option<&Value>,
+    viewport_only: bool,
+) -> String {
+    let opts = serde_json::json!({
+        "selector": pl_as_string(selector, "").chars().take(300).collect::<String>(),
+        "index": match index {
+            None | Some(Value::Null) => Value::Null,
+            Some(v) => Value::Number((cdp_term_bound(Some(v), 0.0, 0.0, 1000.0) as i64).into()),
+        },
+        "terminal_id": pl_as_string(terminal_id, "").chars().take(120).collect::<String>(),
+        "max_lines": cdp_term_bound(max_lines, 80.0, 1.0, 200.0) as i64,
+        "max_chars": cdp_term_bound(max_chars, 12000.0, 200.0, 20000.0) as i64,
+        "before_line": match before_line {
+            None | Some(Value::Null) => Value::Null,
+            Some(v) => Value::Number((cdp_term_bound(Some(v), 0.0, 0.0, 100000.0) as i64).into()),
+        },
+        "viewport_only": viewport_only,
+    });
+    format!(
+        "/*cdp-read-terminal*/({})({})",
+        CDP_READ_TERMINAL_FN,
+        opts.to_string()
+    )
+}
+
+fn cdp_build_focus_terminal_js(
+    selector: Option<&Value>,
+    index: Option<&Value>,
+    terminal_id: Option<&Value>,
+) -> String {
+    let index_json: Value = match index {
+        Some(Value::Number(n)) => match n.as_i64() {
+            Some(i) if (0..=1000).contains(&i) => Value::Number(i.into()),
+            _ => Value::Null,
+        },
+        _ => Value::Null,
+    };
+    let opts = serde_json::json!({
+        "selector": pl_as_string(selector, "").chars().take(300).collect::<String>(),
+        "index": index_json,
+        "terminal_id": pl_as_string(terminal_id, "").chars().take(120).collect::<String>(),
+    });
+    format!(
+        "/*cdp-focus-terminal*/({})({})",
+        CDP_FOCUS_TERMINAL_FN,
+        opts.to_string()
+    )
+}
+
+fn cdp_format_terminal_read_result(data: &Value) -> String {
+    let Some(terminals) = data.get("terminals").and_then(|v| v.as_array()) else {
+        return "control_chrome_cdp: read_terminal returned no structured output.".to_string();
+    };
+    let detected = data.get("detected").and_then(|v| v.as_i64()).unwrap_or(0);
+    let mut parts: Vec<String> = vec![format!(
+        "control_chrome_cdp: read_terminal detected {} terminal(s).",
+        detected
+    )];
+    if let Some(warning) = data.get("warning").and_then(|v| v.as_str()) {
+        if !warning.is_empty() {
+            parts.push(format!("Note: {}", warning));
+        }
+    }
+    for terminal in terminals {
+        let index = terminal.get("index").and_then(|v| v.as_i64()).unwrap_or(0);
+        let kind = terminal.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let tid = terminal.get("terminalId").and_then(|v| v.as_str()).unwrap_or("");
+        let selector = terminal.get("selector").and_then(|v| v.as_str()).unwrap_or("");
+        let source = terminal.get("source").and_then(|v| v.as_str()).unwrap_or("");
+        let total = match terminal.get("totalLines") {
+            Some(Value::Number(n)) => n.to_string(),
+            _ => "unknown".to_string(),
+        };
+        parts.push(format!(
+            "Terminal [{}] {}{} ({}), source: {}, total lines: {}",
+            index,
+            kind,
+            if tid.is_empty() {
+                String::new()
+            } else {
+                format!(" id={}", tid)
+            },
+            selector,
+            source,
+            total
+        ));
+        if source == "unavailable" {
+            parts.push(format!(
+                "Unavailable: {}",
+                terminal.get("warning").and_then(|v| v.as_str()).unwrap_or("")
+            ));
+        } else {
+            let lines: Vec<String> = terminal
+                .get("lines")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|l| l.as_str().unwrap_or("").to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if lines.is_empty() {
+                parts.push("Output: (empty)".to_string());
+            } else {
+                parts.push(format!("Output:\n{}", lines.join("\n")));
+            }
+        }
+        if let (Some(start_line), Some(total_lines)) = (
+            terminal.get("startLine").and_then(|v| v.as_i64()),
+            terminal.get("totalLines").and_then(|v| v.as_i64()),
+        ) {
+            parts.push(format!(
+                "Read window starts at line {} (zero-based). For older lines call read_terminal with before_line={} and the same terminal_id.",
+                start_line, start_line
+            ));
+            let _ = total_lines;
+        }
+        if source != "unavailable" {
+            if let Some(w) = terminal.get("warning").and_then(|v| v.as_str()) {
+                if !w.is_empty() {
+                    parts.push(format!("Note: {}", w));
+                }
+            }
+        }
+    }
+    parts.join("\n")
+}
+
+fn cdp_term_sessions_store() -> &'static Mutex<std::collections::HashMap<String, Value>> {
+    static STORE: OnceLock<Mutex<std::collections::HashMap<String, Value>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cdp_term_find_agent(text: &str) -> Option<String> {
+    let recent: String = text.chars().rev().take(1200).collect::<String>().chars().rev().collect();
+    let patterns: &[(&str, &str)] = &[
+        (r"(?i)\bclaude\s+code\b|\bclaude\s+(?:sonnet|opus)\b", "claude-code (signature)"),
+        (r"(?i)\bcodex\b", "codex (signature)"),
+        (r"(?i)\bantigravity\b", "antigravity (signature)"),
+        (r"(?i)\b(?:gemini\s+cli|gemini\s+code)\b", "gemini-cli (signature)"),
+        (r"(?i)\b(?:aider|opencode)\b", "cli-agent (signature)"),
+    ];
+    for (pat, label) in patterns {
+        if pl_content_matches(pat, &recent) {
+            return Some(label.to_string());
+        }
+    }
+    None
+}
+
+fn cdp_term_appended(old_text: &str, new_text: &str) -> (String, bool) {
+    if old_text.is_empty() {
+        return (new_text.to_string(), false);
+    }
+    if old_text == new_text {
+        return (String::new(), false);
+    }
+    if let Some(rest) = new_text.strip_prefix(old_text) {
+        return (rest.to_string(), false);
+    }
+    let max_len = old_text.len().min(new_text.len());
+    let mut length = max_len;
+    while length > 4 {
+        if old_text.ends_with(&new_text[..length]) {
+            return (new_text[length..].to_string(), false);
+        }
+        length -= 1;
+    }
+    (new_text.to_string(), true)
+}
+
+fn cdp_term_observe(scope: &str, pane: &Value) -> Value {
+    let now = now_ms_i64();
+    let index = pane.get("index").and_then(|v| v.as_i64()).unwrap_or(0);
+    let terminal_id = pane
+        .get("terminalId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("index:{}", index));
+    let raw_text: String = pane
+        .get("lines")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|l| l.as_str().unwrap_or("").to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    let raw_text: String = {
+        let chars: Vec<char> = raw_text.chars().collect();
+        if chars.len() > 20000 {
+            chars[chars.len() - 20000..].iter().collect()
+        } else {
+            raw_text
+        }
+    };
+    let mut store = cdp_term_sessions_store().lock().unwrap();
+    // prune expired + capacity
+    store.retain(|_, s| now - s.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0) <= 1_800_000);
+    while store.len() > 80 {
+        let first = store.keys().next().cloned();
+        match first {
+            Some(k) => {
+                store.remove(&k);
+            }
+            None => break,
+        }
+    }
+    let key = format!("{}\0{}", scope, terminal_id);
+    let previous = store.get(&key).cloned();
+    let prev_text = previous
+        .as_ref()
+        .and_then(|p| p.get("currentText"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let (delta, reset) = cdp_term_appended(&prev_text, &raw_text);
+    let prev_cursor = previous
+        .as_ref()
+        .and_then(|p| p.get("cursor"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let prev_changed_at = previous
+        .as_ref()
+        .and_then(|p| p.get("changedAt"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(now);
+    let cursor = if !delta.is_empty() { prev_cursor + 1 } else { prev_cursor };
+    let pending = previous
+        .as_ref()
+        .and_then(|p| p.get("pendingVerification"))
+        .filter(|p| {
+            now - p.get("at").and_then(|v| v.as_i64()).unwrap_or(0) < 1_800_000
+        })
+        .cloned();
+    let mut next = serde_json::json!({
+        "targetId": scope,
+        "terminalId": terminal_id,
+        "index": index,
+        "kind": pane.get("kind").cloned().unwrap_or(Value::Null),
+        "selector": pane.get("selector").cloned().unwrap_or(Value::Null),
+        "source": pane.get("source").cloned().unwrap_or(Value::Null),
+        "updatedAt": now,
+        "changedAt": if !delta.is_empty() { now } else { prev_changed_at },
+        "cursor": cursor,
+        "currentText": raw_text,
+        "agent": match cdp_term_find_agent(&raw_text) {
+            Some(a) => Value::String(a),
+            None => Value::Null,
+        },
+        "recentActions": previous
+            .as_ref()
+            .and_then(|p| p.get("recentActions").cloned())
+            .unwrap_or_else(|| Value::Array(Vec::new())),
+    });
+    if let Some(p) = pending {
+        next["pendingVerification"] = p;
+    }
+    let delta_tail: String = {
+        let chars: Vec<char> = delta.chars().collect();
+        if chars.len() > 12000 {
+            chars[chars.len() - 12000..].iter().collect()
+        } else {
+            delta.clone()
+        }
+    };
+    store.insert(key, next.clone());
+    serde_json::json!({
+        "changed": !delta.is_empty(),
+        "delta": delta_tail,
+        "reset": reset,
+        "cursor": cursor,
+        "session": next,
+    })
+}
+
+fn cdp_term_record_action(scope: &str, terminal_id: &str, action: &str, dispatched: bool) {
+    let mut store = cdp_term_sessions_store().lock().unwrap();
+    let key = format!("{}\0{}", scope, terminal_id);
+    if let Some(s) = store.get_mut(&key) {
+        if let Some(arr) = s.get_mut("recentActions").and_then(|v| v.as_array_mut()) {
+            arr.push(serde_json::json!({
+                "action": action,
+                "at": now_ms_i64(),
+                "dispatched": dispatched,
+            }));
+            let excess = arr.len().saturating_sub(20);
+            if excess > 0 {
+                arr.drain(0..excess);
+            }
+        }
+    }
+}
+
+fn cdp_term_set_pending(scope: &str, terminal_id: &str, marker: &str) {
+    let mut store = cdp_term_sessions_store().lock().unwrap();
+    let key = format!("{}\0{}", scope, terminal_id);
+    if let Some(s) = store.get_mut(&key) {
+        s["pendingVerification"] = serde_json::json!({"marker": marker, "at": now_ms_i64()});
+    }
+}
+
+fn cdp_term_pending(scope: &str, terminal_id: &str) -> Option<String> {
+    let store = cdp_term_sessions_store().lock().unwrap();
+    let key = format!("{}\0{}", scope, terminal_id);
+    let item = store.get(&key)?.get("pendingVerification")?;
+    let at = item.get("at").and_then(|v| v.as_i64()).unwrap_or(0);
+    if now_ms_i64() - at < 1_800_000 {
+        item.get("marker").and_then(|v| v.as_str()).map(|s| s.to_string())
+    } else {
+        None
+    }
+}
+
+fn cdp_term_clear_pending(scope: &str, terminal_id: &str) {
+    let mut store = cdp_term_sessions_store().lock().unwrap();
+    let key = format!("{}\0{}", scope, terminal_id);
+    if let Some(s) = store.get_mut(&key) {
+        if let Some(obj) = s.as_object_mut() {
+            obj.remove("pendingVerification");
+        }
+    }
+}
+
+fn cdp_term_sessions_list() -> Vec<Value> {
+    let mut store = cdp_term_sessions_store().lock().unwrap();
+    let now = now_ms_i64();
+    store.retain(|_, s| now - s.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0) <= 1_800_000);
+    while store.len() > 80 {
+        let first = store.keys().next().cloned();
+        match first {
+            Some(k) => {
+                store.remove(&k);
+            }
+            None => break,
+        }
+    }
+    store
+        .values()
+        .map(|s| {
+            let chars = s
+                .get("currentText")
+                .and_then(|v| v.as_str())
+                .map(|t| t.len())
+                .unwrap_or(0);
+            let awaiting = s.get("pendingVerification").is_some();
+            serde_json::json!({
+                "targetId": s.get("targetId").cloned().unwrap_or(Value::Null),
+                "terminalId": s.get("terminalId").cloned().unwrap_or(Value::Null),
+                "index": s.get("index").cloned().unwrap_or(Value::Null),
+                "kind": s.get("kind").cloned().unwrap_or(Value::Null),
+                "source": s.get("source").cloned().unwrap_or(Value::Null),
+                "agent": s.get("agent").cloned().unwrap_or(Value::Null),
+                "updatedAt": s.get("updatedAt").cloned().unwrap_or(Value::Null),
+                "changedAt": s.get("changedAt").cloned().unwrap_or(Value::Null),
+                "cursor": s.get("cursor").cloned().unwrap_or(Value::Null),
+                "outputChars": chars,
+                "awaitingCompletion": awaiting,
+                "recentActions": s.get("recentActions").cloned().unwrap_or(Value::Array(Vec::new())),
+            })
+        })
+        .collect()
+}
+
+fn cdp_term_clear_sessions(target_scope: Option<&str>) {
+    let mut store = cdp_term_sessions_store().lock().unwrap();
+    match target_scope {
+        None => store.clear(),
+        Some(scope) => {
+            store.retain(|_, s| s.get("targetId").and_then(|v| v.as_str()) != Some(scope));
+        }
+    }
+}
+
+fn cdp_term_command_risk(text: &str, allow_multiline: bool) -> (bool, String) {
+    let value = text.trim();
+    if value.is_empty() {
+        return (true, "Empty command.".to_string());
+    }
+    let has_control = text
+        .chars()
+        .any(|c| { let cp = c as u32; cp < 0x20 && c != '\n' && c != '\r' && c != '\t' || cp == 0x7f });
+    if has_control || (!allow_multiline && (text.contains('\r') || text.contains('\n'))) {
+        return (true, "Multiline/control characters are not allowed.".to_string());
+    }
+    let hazards: &[&str] = &[
+        r"(?i)(?:^|\s)(?:rm\s+-[\w]*r[\w]*f|rm\s+-[\w]*f[\w]*r|rmdir\s+/s|del\s+/s|format\s+[a-z]:|diskpart|mkfs\b|dd\s+if=)",
+        r"(?i)(?:^|\s)(?:git\s+(?:reset\s+--hard|clean\s+-f|push\s+--force)|docker\s+(?:system\s+prune|volume\s+prune))\b",
+        r"(?i)(?:^|\s)(?:shutdown|reboot|poweroff)\b",
+    ];
+    for pat in hazards {
+        if pl_content_matches(pat, value) {
+            return (
+                true,
+                "Potentially destructive shell command. Explicit allow_dangerous:true is required."
+                    .to_string(),
+            );
+        }
+    }
+    (false, String::new())
+}
+
+fn cdp_term_writers() -> &'static Mutex<std::collections::HashSet<String>> {
+    static W: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    W.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+fn cdp_term_num(v: Option<&Value>, fallback: f64, max: f64) -> f64 {
+    match v {
+        None | Some(Value::Null) => fallback,
+        Some(other) => match other.as_f64() {
+            Some(n) if n.is_finite() => n.floor().clamp(0.0, max),
+            _ => fallback,
+        },
+    }
+}
+
+fn cdp_term_prepare_input(text: &str, payload: &Value) -> Result<(String, String), String> {
+    let multiline = text.contains('\r') || text.contains('\n');
+    let requested = payload.get("multiline_mode");
+    if let Some(req) = requested {
+        if !matches!(req.as_str(), Some("reject" | "bracketed" | "base64" | "raw")) {
+            return Err("multiline_mode must be reject, bracketed, base64 or raw.".to_string());
+        }
+    }
+    if !multiline {
+        return Ok((text.to_string(), "single".to_string()));
+    }
+    let mode = match requested.and_then(|v| v.as_str()) {
+        Some(m) => m.to_string(),
+        None => {
+            if pl_content_matches(r"<<[^\n]*\n", text) {
+                "base64".to_string()
+            } else {
+                "bracketed".to_string()
+            }
+        }
+    };
+    if mode == "reject" {
+        return Err("multiline terminal input rejected by multiline_mode.".to_string());
+    }
+    if mode == "raw" {
+        if payload.get("allow_dangerous") != Some(&Value::Bool(true)) {
+            return Err("raw multi-line input can execute partial commands; explicit allow_dangerous:true required.".to_string());
+        }
+        return Ok((text.to_string(), mode));
+    }
+    if mode == "base64" {
+        if payload.get("verify_shell").and_then(|v| v.as_str()) != Some("posix") {
+            return Err("base64 multiline mode requires verify_shell:'posix' (known bash environment).".to_string());
+        }
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let encoded = STANDARD.encode(text.as_bytes());
+        return Ok((format!("printf '%s' '{}' | base64 -d | bash", encoded), mode));
+    }
+    Ok((
+        format!("\x1b[200~{}\x1b[201~", text.replace("\r\n", "\n")),
+        mode,
+    ))
+}
+
+fn cdp_term_key_event(key: &str) -> Option<(Value, Value)> {
+    let normalized: String = key
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if let Some(rest) = normalized.strip_prefix('f') {
+        if let Ok(n) = rest.parse::<i64>() {
+            if (1..=12).contains(&n) {
+                let code = format!("F{}", n);
+                let wvkc = 112 + n - 1;
+                return Some((
+                    serde_json::json!({"type": "keyDown", "key": code, "code": code, "windowsVirtualKeyCode": wvkc, "nativeVirtualKeyCode": wvkc, "modifiers": 0}),
+                    serde_json::json!({"type": "keyUp", "key": code, "code": code, "windowsVirtualKeyCode": wvkc, "nativeVirtualKeyCode": wvkc, "modifiers": 0}),
+                ));
+            }
+        }
+    }
+    let spec: (&str, &str, i64, i64, Option<&str>) = match normalized.as_str() {
+        "enter" => ("Enter", "Enter", 13, 0, Some("\r")),
+        "tab" => ("Tab", "Tab", 9, 0, Some("\t")),
+        "escape" => ("Escape", "Escape", 27, 0, None),
+        "backspace" => ("Backspace", "Backspace", 8, 0, None),
+        "delete" => ("Delete", "Delete", 46, 0, None),
+        "arrowup" => ("ArrowUp", "ArrowUp", 38, 0, None),
+        "arrowdown" => ("ArrowDown", "ArrowDown", 40, 0, None),
+        "arrowleft" => ("ArrowLeft", "ArrowLeft", 37, 0, None),
+        "arrowright" => ("ArrowRight", "ArrowRight", 39, 0, None),
+        "home" => ("Home", "Home", 36, 0, None),
+        "end" => ("End", "End", 35, 0, None),
+        "pageup" => ("PageUp", "PageUp", 33, 0, None),
+        "pagedown" => ("PageDown", "PageDown", 34, 0, None),
+        "insert" => ("Insert", "Insert", 45, 0, None),
+        "ctrl+c" => ("c", "KeyC", 67, 2, None),
+        "ctrl+d" => ("d", "KeyD", 68, 2, None),
+        "ctrl+l" => ("l", "KeyL", 76, 2, None),
+        "ctrl+a" => ("a", "KeyA", 65, 2, None),
+        "ctrl+e" => ("e", "KeyE", 69, 2, None),
+        "ctrl+u" => ("u", "KeyU", 85, 2, None),
+        "ctrl+k" => ("k", "KeyK", 75, 2, None),
+        "ctrl+w" => ("w", "KeyW", 87, 2, None),
+        "ctrl+r" => ("r", "KeyR", 82, 2, None),
+        "ctrl+z" => ("z", "KeyZ", 90, 2, None),
+        _ => return None,
+    };
+    let (key_name, code, wvkc, mods, text) = spec;
+    let mut down = serde_json::json!({
+        "type": "keyDown",
+        "key": key_name,
+        "code": code,
+        "windowsVirtualKeyCode": wvkc,
+        "nativeVirtualKeyCode": wvkc,
+        "modifiers": mods,
+    });
+    if let Some(t) = text {
+        down["text"] = Value::String(t.to_string());
+        down["unmodifiedText"] = Value::String(t.to_string());
+    }
+    let up = serde_json::json!({
+        "type": "keyUp",
+        "key": key_name,
+        "code": code,
+        "windowsVirtualKeyCode": wvkc,
+        "nativeVirtualKeyCode": wvkc,
+        "modifiers": mods,
+    });
+    Some((down, up))
+}
+
+fn cdp_term_check_payload(payload: &Value) -> Option<String> {
+    if let Some(idx) = payload.get("index") {
+        if !idx.is_null() {
+            let ok = idx
+                .as_i64()
+                .map(|i| (0..=1000).contains(&i) && idx.as_f64().map(|f| f.fract() == 0.0).unwrap_or(false))
+                .unwrap_or(false);
+            if !ok {
+                return Some("terminal index must be an integer between 0 and 1000.".to_string());
+            }
+        }
+    }
+    if let Some(tid) = payload.get("terminal_id") {
+        if !tid.is_null() {
+            let ok = tid.as_str().map(|s| {
+                s.len() >= 10
+                    && s.to_lowercase().starts_with("term-")
+                    && s.rsplit('-').next().map(|tail| {
+                        !tail.is_empty()
+                            && tail.len() <= 6
+                            && tail.bytes().all(|b| b.is_ascii_digit())
+                    }).unwrap_or(false)
+                    && s[5..s.rfind('-').unwrap_or(5)]
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric())
+            }).unwrap_or(false);
+            if !ok {
+                return Some(
+                    "Invalid opaque terminal_id. Obtain a current id from read_terminal."
+                        .to_string(),
+                );
+            }
+        }
+    }
+    None
+}
+
+fn cdp_term_capture(
+    client: &mut CdpClient,
+    payload: &Value,
+) -> Result<Value, String> {
+    let get = |k: &str| payload.get(k);
+    let expression = cdp_build_read_terminal_js(
+        get("selector"),
+        get("index"),
+        get("terminal_id"),
+        Some(&Value::Number(
+            (cdp_term_num(get("max_lines"), 80.0, 1e9) as i64).into(),
+        )),
+        Some(&Value::Number(
+            (cdp_term_num(get("max_chars"), 20000.0, 1e9) as i64).into(),
+        )),
+        get("before_line"),
+        payload.get("viewport_only") == Some(&Value::Bool(true)),
+    );
+    let res = client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": expression, "returnByValue": true}),
+    )?;
+    if res.get("exceptionDetails").is_some() {
+        return Err("Terminal read page evaluation failed.".to_string());
+    }
+    let value = res
+        .pointer("/result/value")
+        .cloned()
+        .unwrap_or(Value::Null);
+    if value.get("terminals").and_then(|v| v.as_array()).is_none() {
+        return Err("Terminal read returned no structured data.".to_string());
+    }
+    Ok(value)
+}
+
+fn cdp_term_wants_visual(payload: &Value) -> bool {
+    payload.get("allow_visual_fallback") == Some(&Value::Bool(true))
+        || payload.get("auto_crop_screenshot") == Some(&Value::Bool(true))
+}
+
+fn cdp_term_visual_fallback(
+    client: &mut CdpClient,
+    pane: &Value,
+) -> Value {
+    let terminal_id = pane
+        .get("terminalId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let rect = pane.get("rect").cloned().unwrap_or(Value::Null);
+    let (rw, rh) = (
+        rect.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        rect.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0),
+    );
+    if rw <= 0.0 || rh <= 0.0 {
+        return serde_json::json!({
+            "status": "unavailable",
+            "source": "unavailable",
+            "reason": "Terminal has no visible bounding box for screenshot.",
+            "terminalId": terminal_id,
+        });
+    }
+    let rx = rect.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let ry = rect.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let x = rx.max(0.0).floor();
+    let y = ry.max(0.0).floor();
+    let neg_x = (-rx).max(0.0);
+    let height_neg = (-ry).max(0.0);
+    let width = (rw - neg_x).ceil().min(1400.0);
+    let height = (rh - height_neg).ceil().min(900.0);
+    let shot_result: Result<Value, String> = (|| {
+        if width < 1.0 || height < 1.0 {
+            return Err("terminal is off-screen".to_string());
+        }
+        client.call(
+            "Page.captureScreenshot",
+            serde_json::json!({"format": "png", "fromSurface": true, "captureBeyondViewport": false, "clip": {"x": x, "y": y, "width": width, "height": height, "scale": 1}}),
+        )
+    })();
+    match shot_result {
+        Ok(shot) => {
+            let data = shot.get("data").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let omitted = data.chars().count() > 1_500_000;
+            serde_json::json!({
+                "status": "visual_only_unverified",
+                "source": "canvas-visual",
+                "terminalId": terminal_id,
+                "completionVerified": false,
+                "exitCode": Value::Null,
+                "output": Value::Null,
+                "rect": {"x": x, "y": y, "width": width, "height": height},
+                "screenshot": if omitted { Value::Null } else { Value::String(format!("data:image/png;base64,{}", data)) },
+                "warning": format!(
+                    "Screenshot pixels only; no text, output change, shell exit code or command completion can be verified.{}",
+                    if omitted { " Image was omitted due to size." } else { "" }
+                ),
+            })
+        }
+        Err(e) => serde_json::json!({
+            "status": "unavailable",
+            "source": "unavailable",
+            "terminalId": terminal_id,
+            "reason": format!("Terminal screenshot failed: {}", e),
+        }),
+    }
+}
+
+fn cdp_term_focus_and_dispatch(
+    client: &mut CdpClient,
+    scope: &str,
+    payload: &Value,
+    command: &str,
+) -> Result<(bool, String), String> {
+    let text = payload
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let is_write = command == "write_terminal";
+    if is_write && text.is_empty() {
+        return Ok((
+            false,
+            "write_terminal requires nonempty payload {\"text\":\"...\"}.".to_string(),
+        ));
+    }
+    if is_write && text.chars().count() > 4000 {
+        return Ok((false, "write_terminal text exceeds 4000 characters.".to_string()));
+    }
+    let (prepared_text, prepared_mode) = if is_write {
+        match cdp_term_prepare_input(&text, payload) {
+            Ok(pair) => pair,
+            Err(reason) => return Ok((false, reason)),
+        }
+    } else {
+        (String::new(), "single".to_string())
+    };
+    if is_write && prepared_text.chars().count() > 8000 {
+        return Ok((false, "encoded terminal input exceeds 8000 characters.".to_string()));
+    }
+    let enter = payload.get("enter") == Some(&Value::Bool(true));
+    if is_write && (enter || text.contains('\r') || text.contains('\n')) {
+        let (blocked, reason) = cdp_term_command_risk(&text, true);
+        if blocked && payload.get("allow_dangerous") != Some(&Value::Bool(true)) {
+            return Ok((false, reason));
+        }
+    }
+    let key_name = if is_write {
+        "Enter".to_string()
+    } else {
+        payload
+            .get("key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let key_event = cdp_term_key_event(&key_name);
+    if !is_write && key_event.is_none() {
+        return Ok((false, "unsupported terminal key.".to_string()));
+    }
+    let focus_expr = cdp_build_focus_terminal_js(
+        payload.get("selector"),
+        payload.get("index"),
+        payload.get("terminal_id"),
+    );
+    let response = client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": focus_expr, "returnByValue": true}),
+    )?;
+    if response.get("exceptionDetails").is_some() {
+        return Ok((false, "terminal focus evaluation raised an exception.".to_string()));
+    }
+    let focus = response
+        .pointer("/result/value")
+        .cloned()
+        .unwrap_or(Value::Null);
+    if focus.get("ok") != Some(&Value::Bool(true)) {
+        let reason = focus
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("could not focus input.");
+        return Ok((false, format!("terminal input not sent: {}", reason)));
+    }
+    if is_write {
+        client.call(
+            "Input.insertText",
+            serde_json::json!({"text": prepared_text}),
+        )?;
+    }
+    if (!is_write || enter) {
+        if let Some((down, up)) = &key_event {
+            if key_name.to_lowercase() == "enter" {
+                let mut raw_down = down.as_object().cloned().unwrap_or_default();
+                raw_down.remove("text");
+                raw_down.remove("unmodifiedText");
+                raw_down.insert(
+                    "type".to_string(),
+                    Value::String("rawKeyDown".to_string()),
+                );
+                client.call(
+                    "Input.dispatchKeyEvent",
+                    Value::Object(raw_down),
+                )?;
+                client.call(
+                    "Input.dispatchKeyEvent",
+                    serde_json::json!({"type": "char", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r", "unmodifiedText": "\r"}),
+                )?;
+            } else {
+                client.call("Input.dispatchKeyEvent", down.clone())?;
+            }
+            client.call("Input.dispatchKeyEvent", up.clone())?;
+        }
+    }
+    let terminal_index = focus.get("terminalIndex").and_then(|v| v.as_i64()).unwrap_or(0);
+    let kind = focus
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("web-terminal");
+    let destination = format!("terminal [{}] {}", terminal_index, kind);
+    let focus_tid = focus
+        .get("terminalId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("index:{}", terminal_index));
+    cdp_term_record_action(scope, &focus_tid, command, true);
+    let message = if is_write {
+        format!(
+            "dispatched {} character(s) to {} using {} mode{}",
+            text.chars().count(),
+            destination,
+            prepared_mode,
+            if enter {
+                " and sent Enter"
+            } else {
+                " (Enter not sent)"
+            }
+        ) + ". Input was dispatched; command execution is not verified."
+    } else {
+        format!(
+            "dispatched key {} to {}. Key was dispatched; terminal reaction is not verified.",
+            key_name, destination
+        )
+    };
+    Ok((true, message))
+}
+
+fn cdp_term_poll(
+    client: &mut CdpClient,
+    scope: &str,
+    payload: &Value,
+    wait_ms: i64,
+    expected: &str,
+    marker: Option<&str>,
+) -> Result<Value, String> {
+    let deadline = now_ms_i64() + wait_ms;
+    let mut combined = String::new();
+    let mut polls: i64 = 0;
+    let mut found_exit_code: Option<i64> = None;
+    let mut last_changed = false;
+    let mut last_reset = false;
+    let mut last_cursor: Option<i64> = None;
+    let mut last_terminal_id: Option<String> = None;
+    let mut last_agent: Option<String> = None;
+    loop {
+        let mut cap_payload = payload.as_object().cloned().unwrap_or_default();
+        if !cap_payload.contains_key("max_lines") {
+            cap_payload.insert("max_lines".to_string(), Value::Number(200.into()));
+        }
+        let result = cdp_term_capture(client, &Value::Object(cap_payload))?;
+        let terminals = result
+            .get("terminals")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if terminals.len() != 1 {
+            return Ok(serde_json::json!({
+                "status": "unavailable",
+                "reason": "Watch requires one matching terminal; specify index or terminal_id.",
+                "detected": result.get("detected").cloned().unwrap_or(Value::Null),
+            }));
+        }
+        let term = &terminals[0];
+        if term.get("source").and_then(|v| v.as_str()) == Some("unavailable") {
+            if cdp_term_wants_visual(payload) {
+                return Ok(cdp_term_visual_fallback(client, term));
+            }
+            return Ok(serde_json::json!({
+                "status": "unavailable",
+                "reason": term.get("warning").cloned().unwrap_or(Value::Null),
+            }));
+        }
+        let observed = cdp_term_observe(scope, term);
+        last_changed = observed.get("changed").and_then(|v| v.as_bool()).unwrap_or(false);
+        last_reset = observed.get("reset").and_then(|v| v.as_bool()).unwrap_or(false);
+        last_cursor = observed.get("cursor").and_then(|v| v.as_i64());
+        let session = observed.get("session").cloned().unwrap_or(Value::Null);
+        let session_tid = session
+            .get("terminalId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        last_terminal_id = if session_tid.is_empty() { None } else { Some(session_tid.clone()) };
+        last_agent = session
+            .get("agent")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let verification_marker: Option<String> = marker
+            .map(|s| s.to_string())
+            .or_else(|| cdp_term_pending(scope, &session_tid));
+        polls += 1;
+        let delta = observed.get("delta").and_then(|v| v.as_str()).unwrap_or("");
+        if !delta.is_empty() {
+            if !combined.is_empty() {
+                combined.push('\n');
+            }
+            combined.push_str(delta);
+            let chars: Vec<char> = combined.chars().collect();
+            if chars.len() > 12000 {
+                combined = chars[chars.len() - 12000..].iter().collect();
+            }
+        }
+        if let Some(m) = &verification_marker {
+            let pattern = format!(r"(?:^|\n){}:(-?\d+)(?:\r?\n|$)", regex::escape(m));
+            if let Ok(re) = regex::Regex::new(&pattern) {
+                if let Some(caps) = re.captures(&combined) {
+                    if let Some(code) = caps.get(1).and_then(|g| g.as_str().parse::<i64>().ok()) {
+                        found_exit_code = Some(code);
+                        cdp_term_clear_pending(scope, &session_tid);
+                        break;
+                    }
+                }
+            }
+        }
+        if !expected.is_empty() && combined.contains(expected) {
+            break;
+        }
+        if last_changed && expected.is_empty() && verification_marker.is_none() {
+            break;
+        }
+        if now_ms_i64() >= deadline {
+            break;
+        }
+        let remaining = (deadline - now_ms_i64()).clamp(1, 400);
+        std::thread::sleep(std::time::Duration::from_millis(remaining as u64));
+    }
+    let expected_matched = !expected.is_empty() && combined.contains(expected);
+    let status = if found_exit_code.is_some() {
+        "exit_code_observed"
+    } else if expected_matched {
+        "expected_output_observed"
+    } else if last_changed {
+        "output_changed_unverified"
+    } else {
+        "timed_out_unverified"
+    };
+    let mut output = combined.clone();
+    if let Some(m) = marker {
+        let pattern = format!(r"(?:^|\n){}:-?\d+(?:\r?\n|$)", regex::escape(m));
+        if let Ok(re) = regex::Regex::new(&pattern) {
+            output = re.replace_all(&output, "\n").into_owned();
+        }
+    }
+    let output_tail: String = {
+        let chars: Vec<char> = output.chars().collect();
+        if chars.len() > 12000 {
+            chars[chars.len() - 12000..].iter().collect()
+        } else {
+            output
+        }
+    };
+    Ok(serde_json::json!({
+        "status": status,
+        "exitCode": match found_exit_code {
+            Some(c) => Value::Number(c.into()),
+            None => Value::Null,
+        },
+        "completionVerified": found_exit_code.is_some(),
+        "expectedOutputMatched": expected_matched,
+        "output": output_tail,
+        "reset": last_reset,
+        "cursor": match last_cursor {
+            Some(c) => Value::Number(c.into()),
+            None => Value::Null,
+        },
+        "terminalId": match last_terminal_id {
+            Some(t) => Value::String(t),
+            None => Value::Null,
+        },
+        "agent": match last_agent {
+            Some(a) => Value::String(a),
+            None => Value::Null,
+        },
+        "polls": polls,
+    }))
+}
+
+fn cdp_term_verified_shell_line(original: &str, shell: &str, marker: &str) -> String {
+    if shell == "posix" {
+        format!("{}; __sa_exit=$?; printf '\\n{}:%s\\n' \"$__sa_exit\"", original, marker)
+    } else {
+        format!(
+            "{}; $__sa_exit = if ($?) {{ 0 }} else {{ if ($LASTEXITCODE) {{ $LASTEXITCODE }} else {{ 1 }} }}; Write-Output \"{}:$__sa_exit\"",
+            original, marker
+        )
+    }
+}
+
+fn cdp_execute_terminal(
+    port: u16,
+    target_id_opt: Option<&str>,
+    agent_id_opt: Option<&str>,
+    command: &str,
+    payload: &Value,
+) -> Result<String, String> {
+    if command == "list_terminal_sessions" || command == "monitor_terminal_agents" {
+        let mut sessions = cdp_term_sessions_list();
+        if command == "monitor_terminal_agents" {
+            sessions.retain(|s| {
+                s.get("agent")
+                    .and_then(|v| v.as_str())
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false)
+            });
+        }
+        return Ok(serde_json::json!({"sessions": sessions}).to_string());
+    }
+    if command == "clear_terminal_sessions" {
+        let scope_arg = payload
+            .get("targetId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        cdp_term_clear_sessions(scope_arg.as_deref());
+        return Ok(
+            "control_chrome_cdp: terminal observation cache cleared (no terminal processes affected)."
+                .to_string(),
+        );
+    }
+    if let Some(bad) = cdp_term_check_payload(payload) {
+        return Ok(format!("control_chrome_cdp failed: {}", bad));
+    }
+    let picked = cdp_pick_page_target(port, target_id_opt)?;
+    let tid = picked
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let scope = format!("port{}:{}", port, tid);
+    let needs_writer = matches!(command, "write_terminal" | "send_terminal_key" | "execute_terminal");
+    if needs_writer {
+        let mut writers = cdp_term_writers().lock().unwrap();
+        if writers.contains(&scope) {
+            return Ok("control_chrome_cdp failed: terminal writer busy for this CDP target; retry after the active command completes.".to_string());
+        }
+        writers.insert(scope.clone());
+    }
+    let result = (|| -> Result<String, String> {
+        let (mut client, _, _) = cdp_page_client(port, Some(&tid))?;
+        if command == "read_terminal" || command == "read_terminal_delta" {
+            let result = cdp_term_capture(&mut client, payload)?;
+            let terminals = result
+                .get("terminals")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if cdp_term_wants_visual(payload)
+                && terminals.len() == 1
+                && terminals[0].get("source").and_then(|v| v.as_str()) == Some("unavailable")
+            {
+                return Ok(cdp_term_visual_fallback(&mut client, &terminals[0]).to_string());
+            }
+            if command == "read_terminal" {
+                return Ok(cdp_format_terminal_read_result(&result));
+            }
+            let mut observations: Vec<Value> = Vec::new();
+            for pane in &terminals {
+                if pane.get("source").and_then(|v| v.as_str()) == Some("unavailable") {
+                    observations.push(serde_json::json!({
+                        "index": pane.get("index").cloned().unwrap_or(Value::Null),
+                        "terminalId": pane.get("terminalId").cloned().unwrap_or(Value::Null),
+                        "status": "unavailable",
+                        "warning": pane.get("warning").cloned().unwrap_or(Value::Null),
+                    }));
+                    continue;
+                }
+                let o = cdp_term_observe(&scope, pane);
+                observations.push(serde_json::json!({
+                    "index": pane.get("index").cloned().unwrap_or(Value::Null),
+                    "terminalId": pane.get("terminalId").cloned().unwrap_or(Value::Null),
+                    "changed": o.get("changed").cloned().unwrap_or(Value::Null),
+                    "delta": o.get("delta").cloned().unwrap_or(Value::Null),
+                    "cursor": o.get("cursor").cloned().unwrap_or(Value::Null),
+                    "reset": o.get("reset").cloned().unwrap_or(Value::Null),
+                    "agent": o.pointer("/session/agent").cloned().unwrap_or(Value::Null),
+                    "source": pane.get("source").cloned().unwrap_or(Value::Null),
+                }));
+            }
+            let mut out = serde_json::json!({
+                "detected": result.get("detected").cloned().unwrap_or(Value::Null),
+                "observations": observations,
+            });
+            if let Some(w) = result.get("warning") {
+                if !w.is_null() {
+                    out["warning"] = w.clone();
+                }
+            }
+            return Ok(out.to_string());
+        }
+        if command == "recover_terminal" {
+            let mut result = cdp_term_capture(&mut client, payload)?;
+            let mut rebound = false;
+            let count_f = |r: &Value| {
+                r.get("terminals")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0)
+            };
+            if count_f(&result) != 1
+                && payload.get("rebind_on_reload") == Some(&Value::Bool(true))
+                && payload.get("terminal_id").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+            {
+                let mut stripped = payload.as_object().cloned().unwrap_or_default();
+                stripped.remove("terminal_id");
+                stripped.remove("index");
+                result = cdp_term_capture(&mut client, &Value::Object(stripped))?;
+                rebound = count_f(&result) == 1;
+            }
+            if count_f(&result) != 1 {
+                return Ok(serde_json::json!({
+                    "status": "unavailable",
+                    "rebound": false,
+                    "reason": "Cannot identify a unique terminal after reconnect. Run list_targets/read_terminal and choose a new terminal_id.",
+                    "detected": result.get("detected").cloned().unwrap_or(Value::Null),
+                })
+                .to_string());
+            }
+            let pane = result
+                .get("terminals")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .cloned()
+                .unwrap_or(Value::Null);
+            let observed = if pane.get("source").and_then(|v| v.as_str()) == Some("unavailable") {
+                None
+            } else {
+                Some(cdp_term_observe(&scope, &pane))
+            };
+            let warning = if rebound {
+                Value::String(
+                    "Terminal id changed after reload; verify identity before writing."
+                        .to_string(),
+                )
+            } else {
+                pane.get("warning").cloned().unwrap_or(Value::Null)
+            };
+            return Ok(serde_json::json!({
+                "status": if observed.is_some() { "connected" } else { "unavailable" },
+                "rebound": rebound,
+                "targetId": tid,
+                "terminalId": pane.get("terminalId").cloned().unwrap_or(Value::Null),
+                "index": pane.get("index").cloned().unwrap_or(Value::Null),
+                "source": pane.get("source").cloned().unwrap_or(Value::Null),
+                "cursor": observed.as_ref().and_then(|o| o.get("cursor").cloned()).unwrap_or(Value::Null),
+                "warning": warning,
+            })
+            .to_string());
+        }
+        if command == "write_terminal" || command == "send_terminal_key" {
+            let (ok, message) = cdp_term_focus_and_dispatch(&mut client, &scope, payload, command)?;
+            return Ok(format!(
+                "control_chrome_cdp{}{}",
+                if ok { ": " } else { " failed: " },
+                message
+            ));
+        }
+        if command == "watch_terminal" {
+            let baseline = cdp_term_capture(&mut client, payload)?;
+            let bterms = baseline
+                .get("terminals")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if bterms.len() == 1
+                && bterms[0].get("source").and_then(|v| v.as_str()) != Some("unavailable")
+            {
+                let pane = &bterms[0];
+                let id = pane
+                    .get("terminalId")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| {
+                        format!(
+                            "index:{}",
+                            pane.get("index").and_then(|v| v.as_i64()).unwrap_or(0)
+                        )
+                    });
+                let known = {
+                    let list = cdp_term_sessions_list();
+                    list.iter().any(|s| {
+                        s.get("targetId").and_then(|v| v.as_str()) == Some(scope.as_str())
+                            && s.get("terminalId").and_then(|v| v.as_str()) == Some(id.as_str())
+                    })
+                };
+                if !known {
+                    cdp_term_observe(&scope, pane);
+                }
+            }
+            let wait_ms = cdp_term_num(payload.get("wait_ms"), 5000.0, 15000.0) as i64;
+            let expected: String = payload
+                .get("expected_output")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .chars()
+                .take(250)
+                .collect();
+            let polled = cdp_term_poll(&mut client, &scope, payload, wait_ms, &expected, None)?;
+            return Ok(polled.to_string());
+        }
+        if command == "execute_terminal" {
+            let original = payload
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if original.is_empty() || original.chars().count() > 3400 {
+                return Ok(
+                    "control_chrome_cdp failed: execute_terminal requires 1-3400 characters of text."
+                        .to_string(),
+                );
+            }
+            let (blocked, _reason) = cdp_term_command_risk(&original, true);
+            if blocked && payload.get("allow_dangerous") != Some(&Value::Bool(true)) {
+                let (_, reason) = cdp_term_command_risk(&original, true);
+                return Ok(format!("control_chrome_cdp failed: {}", reason));
+            }
+            let shell_opt = payload.get("verify_shell").and_then(|v| v.as_str()).map(|s| s.to_string());
+            if let Some(shell) = &shell_opt {
+                if shell != "posix" && shell != "powershell" {
+                    return Ok(
+                        "control_chrome_cdp failed: verify_shell must be posix or powershell."
+                            .to_string(),
+                    );
+                }
+            }
+            let mut baseline_payload = payload.as_object().cloned().unwrap_or_default();
+            if !baseline_payload.contains_key("max_lines") {
+                baseline_payload.insert("max_lines".to_string(), Value::Number(200.into()));
+            }
+            let baseline = cdp_term_capture(&mut client, &Value::Object(baseline_payload.clone()))?;
+            let bterms = baseline
+                .get("terminals")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if bterms.len() != 1
+                || (bterms[0].get("source").and_then(|v| v.as_str()) == Some("unavailable")
+                    && !cdp_term_wants_visual(payload))
+            {
+                return Ok("control_chrome_cdp failed: execute_terminal needs exactly one readable terminal (or explicitly opt into allow_visual_fallback); use read_terminal and select terminal_id.".to_string());
+            }
+            let base = bterms[0].clone();
+            let base_index = base.get("index").cloned().unwrap_or(Value::Null);
+            let base_tid = base
+                .get("terminalId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let (session_tid, has_session) =
+                if base.get("source").and_then(|v| v.as_str()) == Some("unavailable") {
+                    (String::new(), false)
+                } else {
+                    let o = cdp_term_observe(&scope, &base);
+                    let t = o
+                        .pointer("/session/terminalId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    (t, true)
+                };
+            if has_session
+                && cdp_term_pending(&scope, &session_tid).is_some()
+                && payload.get("force_new_command") != Some(&Value::Bool(true))
+            {
+                return Ok("control_chrome_cdp failed: a previous shell-marker command is still awaiting completion. Use watch_terminal or explicit force_new_command:true.".to_string());
+            }
+            let (prepared_text, prepared_mode) = match cdp_term_prepare_input(&original, payload) {
+                Ok(pair) => pair,
+                Err(reason) => {
+                    return Ok(format!("control_chrome_cdp failed: {}", reason));
+                }
+            };
+            if (original.contains('\r') || original.contains('\n'))
+                && prepared_mode == "bracketed"
+                && shell_opt.is_some()
+            {
+                return Ok("control_chrome_cdp failed: verified multiline scripts require multiline_mode:'base64' and verify_shell:'posix'.".to_string());
+            }
+            let marker: Option<String> = shell_opt.as_ref().map(|_| {
+                let hex: String = rand_bytes(10).iter().map(|b| format!("{:02x}", b)).collect();
+                format!("__SA_EXIT_{}", hex)
+            });
+            let line = if prepared_mode == "bracketed" {
+                original.clone()
+            } else if let (Some(shell), Some(m)) = (&shell_opt, &marker) {
+                cdp_term_verified_shell_line(&prepared_text, shell, m)
+            } else {
+                prepared_text.clone()
+            };
+            if line.chars().count() > 8000 {
+                return Ok(
+                    "control_chrome_cdp failed: wrapped command exceeds 8000 characters."
+                        .to_string(),
+                );
+            }
+            let mut dispatch_payload = payload.as_object().cloned().unwrap_or_default();
+            dispatch_payload.insert("index".to_string(), base_index.clone());
+            dispatch_payload.insert(
+                "terminal_id".to_string(),
+                if base_tid.is_empty() {
+                    Value::Null
+                } else {
+                    Value::String(base_tid.clone())
+                },
+            );
+            dispatch_payload.insert("text".to_string(), Value::String(line.clone()));
+            dispatch_payload.insert("enter".to_string(), Value::Bool(true));
+            match prepared_mode.as_str() {
+                "bracketed" => {
+                    dispatch_payload.insert(
+                        "multiline_mode".to_string(),
+                        Value::String("bracketed".to_string()),
+                    );
+                }
+                "raw" => {
+                    dispatch_payload.insert(
+                        "multiline_mode".to_string(),
+                        Value::String("raw".to_string()),
+                    );
+                }
+                _ => {
+                    dispatch_payload.remove("multiline_mode");
+                }
+            }
+            let (sent_ok, sent_msg) = cdp_term_focus_and_dispatch(
+                &mut client,
+                &scope,
+                &Value::Object(dispatch_payload),
+                "write_terminal",
+            )?;
+            if !sent_ok {
+                return Ok(format!("control_chrome_cdp failed: {}", sent_msg));
+            }
+            if let (Some(m), true) = (&marker, has_session) {
+                cdp_term_set_pending(&scope, &session_tid, m);
+            }
+            let wait_ms = cdp_term_num(payload.get("wait_ms"), 6000.0, 15000.0) as i64;
+            let expected: String = payload
+                .get("expected_output")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .chars()
+                .take(250)
+                .collect();
+            let mut poll_payload = payload.as_object().cloned().unwrap_or_default();
+            poll_payload.insert("index".to_string(), base_index.clone());
+            poll_payload.insert(
+                "terminal_id".to_string(),
+                if base_tid.is_empty() {
+                    Value::Null
+                } else {
+                    Value::String(base_tid.clone())
+                },
+            );
+            let polled = cdp_term_poll(
+                &mut client,
+                &scope,
+                &Value::Object(poll_payload),
+                wait_ms,
+                &expected,
+                marker.as_deref(),
+            )?;
+            let mut out = Map::new();
+            out.insert(
+                "command".to_string(),
+                Value::String("execute_terminal".to_string()),
+            );
+            out.insert("dispatched".to_string(), Value::Bool(true));
+            out.insert("riskOverride".to_string(), Value::Bool(blocked));
+            out.insert(
+                "verification".to_string(),
+                Value::String(shell_opt.clone().unwrap_or_else(|| "none".to_string())),
+            );
+            if let Value::Object(pm) = polled {
+                for (k2, v2) in pm {
+                    out.insert(k2, v2);
+                }
+            }
+            return Ok(Value::Object(out).to_string());
+        }
+        Ok(format!(
+            "control_chrome_cdp failed: unsupported terminal command {}",
+            command
+        ))
+    })();
+    if needs_writer {
+        let mut writers = cdp_term_writers().lock().unwrap();
+        writers.remove(&scope);
+    }
+    let _ = agent_id_opt;
+    result
+}
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -34075,6 +35775,16 @@ fn execute_control_chrome_cdp(
         "workflow_start",
         "workflow_status",
         "workflow_skip",
+        "read_terminal",
+        "read_terminal_delta",
+        "write_terminal",
+        "send_terminal_key",
+        "list_terminal_sessions",
+        "clear_terminal_sessions",
+        "monitor_terminal_agents",
+        "watch_terminal",
+        "execute_terminal",
+        "recover_terminal",
     ];
     if command_raw.is_empty() {
         return (
@@ -34227,6 +35937,49 @@ fn execute_control_chrome_cdp(
             command.clone()
         };
         match command.as_str() {
+            "read_terminal" | "read_terminal_delta" | "write_terminal" | "send_terminal_key"
+            | "list_terminal_sessions" | "clear_terminal_sessions" | "monitor_terminal_agents"
+            | "watch_terminal" | "execute_terminal" | "recover_terminal" => {
+                // TS merges top-level convenience keys into payload (payload wins).
+                let mut merged = payload.as_object().cloned().unwrap_or_default();
+                for key in [
+                    "text",
+                    "key",
+                    "enter",
+                    "selector",
+                    "index",
+                    "terminal_id",
+                    "max_lines",
+                    "max_chars",
+                    "before_line",
+                    "viewport_only",
+                    "wait_ms",
+                    "expected_output",
+                    "verify_shell",
+                    "multiline_mode",
+                    "allow_dangerous",
+                    "allow_visual_fallback",
+                    "auto_crop_screenshot",
+                    "rebind_on_reload",
+                    "force_new_command",
+                    "targetId",
+                ] {
+                    if !merged.contains_key(key) {
+                        if let Some(v) = args.get(key) {
+                            if !v.is_null() {
+                                merged.insert(key.to_string(), v.clone());
+                            }
+                        }
+                    }
+                }
+                cdp_execute_terminal(
+                    port,
+                    target_id_opt.as_deref(),
+                    agent_id_opt.as_deref(),
+                    command.as_str(),
+                    &Value::Object(merged),
+                )
+            }
             "transport_status" => {
                 let sessions = cdp_coord_list()?;
                 Ok(serde_json::json!({
@@ -49972,6 +51725,20 @@ process.stdin.on("data", (chunk) => {
                             sse_text("shot-ok")
                         } else if last_content.contains("Stub Title") {
                             sse_text("eval-ok")
+                        } else if last_content.contains("\"observations\"") {
+                            sse_text("term-delta-ok")
+                        } else if last_content.contains("hello-term58") {
+                            sse_text("term-read-ok")
+                        } else if last_content.contains("dispatched 17 character(s)") {
+                            sse_text("term-write-ok")
+                        } else if last_content.contains("exit_code_observed") {
+                            sse_text("term-exec-ok")
+                        } else if last_content.contains("timed_out_unverified") {
+                            sse_text("term-watch-ok")
+                        } else if last_content.contains("term-abc123-1") {
+                            sse_text("term-list-ok")
+                        } else if last_content.contains("observation cache cleared") {
+                            sse_text("term-clear-ok")
                         } else if last_content.contains("\"status\":\"recording\"") {
                             sse_text("rec-start-ok")
                         } else if last_content.contains("\"status\":\"stopped\"") {
@@ -50500,6 +52267,48 @@ process.stdin.on("data", (chunk) => {
                             "call_99",
                             "rmemory_conversation_add",
                             &serde_json::json!({"session_id": "sess-live-1", "role": "user", "content": "remember the launch code phrase falcon"}),
+                        )
+                    } else if last_content.contains("read the terminal delta") {
+                        sse_tool(
+                            "call_311",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "read_terminal_delta"}),
+                        )
+                    } else if last_content.contains("write to the terminal") {
+                        sse_tool(
+                            "call_312",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "write_terminal", "text": "echo hello-term58"}),
+                        )
+                    } else if last_content.contains("list the terminal sessions") {
+                        sse_tool(
+                            "call_313",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "list_terminal_sessions"}),
+                        )
+                    } else if last_content.contains("execute in the terminal") {
+                        sse_tool(
+                            "call_314",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "execute_terminal", "text": "echo done58", "verify_shell": "posix", "expected_output": "done58", "wait_ms": 3000}),
+                        )
+                    } else if last_content.contains("watch the terminal output") {
+                        sse_tool(
+                            "call_315",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "watch_terminal", "expected_output": "never-appears-58", "wait_ms": 900}),
+                        )
+                    } else if last_content.contains("clear the terminal sessions") {
+                        sse_tool(
+                            "call_316",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "clear_terminal_sessions"}),
+                        )
+                    } else if last_content.contains("read the terminal") {
+                        sse_tool(
+                            "call_317",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "read_terminal"}),
                         )
                     } else if last_content.contains("start the action recording") {
                         let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
@@ -59240,6 +61049,171 @@ Bun.serve({
         std::env::remove_var("SUPERAGENT_TEST_REC_ID");
         std::env::remove_var("SUPERAGENT_TEST_WF_ID");
         std::env::remove_var("SUPERAGENT_TEST_APPR_ID");
+        unsubscribe_events(sub_id);
+        let _ = cdp_child.kill();
+        let _ = cdp_child.wait();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cdp_terminal_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let cdp_port: u16 = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let stub_source = r##"const port = Number(process.env.CDP_PORT || 19222);
+const targets = [{ id: "t1", type: "page", title: "Stub59", url: "http://stub-r59/", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t1` }];
+let executedMarker = null;
+Bun.serve({
+  port,
+  fetch(req, server) {
+    const url = new URL(req.url);
+    if (url.pathname === "/json/list") return Response.json(targets);
+    if (url.pathname === "/json/version") return Response.json({ Browser: "StubChrome/1.0", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stub` });
+    if (server.upgrade(req)) return undefined;
+    return new Response("no", { status: 404 });
+  },
+  websocket: {
+    message(ws, msg) {
+      let m;
+      try { m = JSON.parse(String(msg)); } catch { return; }
+      const p = m.params || {};
+      const reply = (result) => ws.send(JSON.stringify({ id: m.id, result }));
+      if (m.method === "Input.insertText") {
+        const mm = String(p.text || "").match(/(__SA_EXIT_[0-9a-f]+)/);
+        if (mm) executedMarker = mm[1];
+        reply({});
+        return;
+      }
+      if (m.method === "Runtime.evaluate") {
+        const e = String(p.expression || "");
+        if (e.includes("cdp-focus-terminal")) {
+          reply({ result: { type: "object", value: { ok: true, terminalIndex: 0, terminalId: "term-abc123-1", kind: "web-terminal", inputTag: "textarea" } } });
+        } else if (e.includes("cdp-read-terminal")) {
+          const lines = ["hello-term58", "second-line"];
+          if (executedMarker) lines.push("done58", executedMarker + ":0");
+          reply({ result: { type: "object", value: { terminals: [{ index: 0, terminalId: "term-abc123-1", kind: "web-terminal", selector: ".terminal", source: "terminal-dom", lines, totalLines: lines.length }], detected: 1 } } });
+        } else {
+          reply({ result: { type: "boolean", value: true } });
+        }
+        return;
+      }
+      reply({});
+    },
+  },
+});
+"##;
+        let stub_path = dir.join("cdp-term-stub.mjs");
+        std::fs::write(&stub_path, stub_source).unwrap();
+        let mut cdp_child = std::process::Command::new("bun")
+            .arg(&stub_path)
+            .env("CDP_PORT", cdp_port.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn bun cdp stub");
+        let mut ready = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", cdp_port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(ready, "cdp stub did not start on port {cdp_port}");
+        std::env::set_var("SUPERAGENT_CDP_PORT", cdp_port.to_string());
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "read the terminal please", "termflow-001")
+                .contains("term-read-ok")
+        );
+        let out_delta = run_turn(&mut engine, "read the terminal delta please", "termflow-002");
+        assert!(out_delta.contains("term-delta-ok"), "assembled: {out_delta}");
+        let out_write = run_turn(&mut engine, "write to the terminal please", "termflow-003");
+        assert!(out_write.contains("term-write-ok"), "assembled: {out_write}");
+        assert!(
+            run_turn(&mut engine, "list the terminal sessions please", "termflow-004")
+                .contains("term-list-ok")
+        );
+        let out_exec = run_turn(&mut engine, "execute in the terminal please", "termflow-005");
+        assert!(out_exec.contains("term-exec-ok"), "assembled: {out_exec}");
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("exit_code_observed"), "exit code must be observed");
+        }
+        assert!(
+            run_turn(&mut engine, "watch the terminal output please", "termflow-006")
+                .contains("term-watch-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "clear the terminal sessions please", "termflow-007")
+                .contains("term-clear-ok")
+        );
+        std::env::remove_var("SUPERAGENT_CDP_PORT");
         unsubscribe_events(sub_id);
         let _ = cdp_child.kill();
         let _ = cdp_child.wait();

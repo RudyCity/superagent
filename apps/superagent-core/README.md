@@ -345,3 +345,7 @@ headless Chrome (pause revision 1 → resume revision 2 → handover).
 Slice 58 (CDP record/replay) evidence: fixture test with bun CDP stub
 runs record→export→workflow→preview→cursor→prepare→execute→release;
 live run recorded real move+click on a local page and replayed both.
+
+Slice 59 (CDP terminal) evidence: fixture test with stateful bun stub
+proves read/delta/write/list/execute-marker/watch/clear; live run read
+real DOM terminal lines from headless Chrome and dispatched input.
