@@ -4840,7 +4840,7 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -23351,10 +23351,11 @@ impl CdpClient {
             };
             if let Some(method) = value.get("method").and_then(|v| v.as_str()) {
                 let method = method.to_string();
+                let params = value.get("params").cloned().unwrap_or(Value::Null);
                 if method == "Page.javascriptDialogOpening" {
-                    let params = value.get("params").cloned().unwrap_or(Value::Null);
                     self.handle_dialog_event(&params);
                 }
+                cdp_debug_record_event(&self.target_id.clone(), &method, &params);
                 if self.events.len() < 1000 {
                     self.events.push(value.clone());
                 }
@@ -23438,6 +23439,499 @@ fn cdp_browser_client(port: u16) -> Result<CdpClient, String> {
     cdp_connect(&ws_url)
 }
 
+fn ms_to_iso8601(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let milli = ms.rem_euclid(1000);
+    let days = secs.div_euclid(86400);
+    let tod = secs.rem_euclid(86400);
+    let (hh, mm, ss) = (tod / 3600, (tod % 3600) / 60, tod % 60);
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        year, m, d, hh, mm, ss, milli
+    )
+}
+
+fn cdp_safe_url(input: &str) -> String {
+    match input.find("://") {
+        Some(i) => {
+            let rest = &input[i + 3..];
+            let auth_end = rest
+                .find(|c| c == '/' || c == '?' || c == '#')
+                .unwrap_or(rest.len());
+            let authority = &rest[..auth_end];
+            let tail = &rest[auth_end..];
+            let path_end = tail
+                .find(|c| c == '?' || c == '#')
+                .unwrap_or(tail.len());
+            let path = if tail.starts_with('/') {
+                &tail[..path_end]
+            } else {
+                "/"
+            };
+            format!("{}{}{}", &input[..i + 3], authority, path)
+        }
+        None => input
+            .split(|c| c == '?' || c == '#')
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(300)
+            .collect(),
+    }
+}
+
+fn cdp_redact_text(input: &str) -> String {
+    let Ok(re) = regex::Regex::new(
+        r"(?i)(authorization|cookie|token|password|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+",
+    ) else {
+        return input.chars().take(1200).collect();
+    };
+    let redacted = re.replace_all(input, "$1=[REDACTED]");
+    redacted.chars().take(1200).collect()
+}
+
+fn cdp_redact_value_text(value: &Value) -> String {
+    match value {
+        Value::String(s) => cdp_redact_text(s),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Null => String::new(),
+        _ => "[object Object]".to_string(),
+    }
+}
+
+struct CdpCaptureState {
+    active: bool,
+    events: Vec<Value>,
+    requests: std::collections::HashMap<String, (String, i64, String, Option<String>)>,
+}
+
+static CDP_DEBUG_CAPTURES: OnceLock<Mutex<std::collections::HashMap<String, CdpCaptureState>>> =
+    OnceLock::new();
+
+fn cdp_debug_captures(
+) -> &'static Mutex<std::collections::HashMap<String, CdpCaptureState>> {
+    CDP_DEBUG_CAPTURES.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cdp_debug_capture_active(target_id: &str) -> bool {
+    cdp_debug_captures()
+        .lock()
+        .unwrap()
+        .get(target_id)
+        .map(|s| s.active)
+        .unwrap_or(false)
+}
+
+fn cdp_debug_insert(map: &mut Map<String, Value>, key: &str, value: Option<Value>) {
+    if let Some(v) = value {
+        if !v.is_null() {
+            map.insert(key.to_string(), v);
+        }
+    }
+}
+
+fn cdp_debug_record_event(target_id: &str, method: &str, params: &Value) {
+    let mut captures = cdp_debug_captures().lock().unwrap();
+    let Some(state) = captures.get_mut(target_id) else {
+        return;
+    };
+    if !state.active {
+        return;
+    }
+    let now = now_ms_i64();
+    let at = ms_to_iso8601(now);
+    let mut event: Option<Value> = None;
+    match method {
+        "Runtime.consoleAPICalled" => {
+            let values: Vec<Value> = params
+                .get("args")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .take(12)
+                        .map(|arg| {
+                            let raw = arg.get("value").cloned();
+                            let text = match &raw {
+                                Some(v) if !v.is_null() => cdp_redact_value_text(v),
+                                _ => {
+                                    let fallback = arg
+                                        .get("description")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.to_string())
+                                        .or_else(|| {
+                                            arg.get("type")
+                                                .and_then(|v| v.as_str())
+                                                .map(|s| s.to_string())
+                                        })
+                                        .unwrap_or_default();
+                                    cdp_redact_text(&fallback)
+                                }
+                            };
+                            Value::String(text)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut details = Map::new();
+            details.insert(
+                "level".to_string(),
+                Value::String(
+                    params
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("log")
+                        .to_string(),
+                ),
+            );
+            details.insert("values".to_string(), Value::Array(values));
+            cdp_debug_insert(
+                &mut details,
+                "executionContextId",
+                params.get("executionContextId").cloned(),
+            );
+            event = Some(serde_json::json!({
+                "at": at,
+                "kind": "console",
+                "details": Value::Object(details),
+            }));
+        }
+        "Runtime.exceptionThrown" => {
+            let ex = params.get("exceptionDetails").cloned().unwrap_or(Value::Null);
+            let mut details = Map::new();
+            details.insert(
+                "text".to_string(),
+                Value::String(cdp_redact_text(
+                    ex.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+                )),
+            );
+            details.insert(
+                "description".to_string(),
+                Value::String(cdp_redact_text(
+                    ex.pointer("/exception/description")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                )),
+            );
+            details.insert(
+                "url".to_string(),
+                Value::String(cdp_safe_url(
+                    ex.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                )),
+            );
+            cdp_debug_insert(&mut details, "lineNumber", ex.get("lineNumber").cloned());
+            cdp_debug_insert(
+                &mut details,
+                "columnNumber",
+                ex.get("columnNumber").cloned(),
+            );
+            event = Some(serde_json::json!({
+                "at": at,
+                "kind": "exception",
+                "details": Value::Object(details),
+            }));
+        }
+        "Log.entryAdded" => {
+            let entry = params.get("entry").cloned().unwrap_or(Value::Null);
+            let mut details = Map::new();
+            cdp_debug_insert(&mut details, "level", entry.get("level").cloned());
+            cdp_debug_insert(&mut details, "source", entry.get("source").cloned());
+            details.insert(
+                "text".to_string(),
+                Value::String(cdp_redact_text(
+                    entry.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+                )),
+            );
+            details.insert(
+                "url".to_string(),
+                Value::String(cdp_safe_url(
+                    entry.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                )),
+            );
+            cdp_debug_insert(
+                &mut details,
+                "lineNumber",
+                entry.get("lineNumber").cloned(),
+            );
+            event = Some(serde_json::json!({
+                "at": at,
+                "kind": "log",
+                "details": Value::Object(details),
+            }));
+        }
+        "Network.requestWillBeSent" => {
+            let request = params.get("request").cloned().unwrap_or(Value::Null);
+            let request_id = params
+                .get("requestId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let url = cdp_safe_url(request.get("url").and_then(|v| v.as_str()).unwrap_or(""));
+            let method_name = request
+                .get("method")
+                .and_then(|v| v.as_str())
+                .unwrap_or("GET")
+                .to_string();
+            let req_type = params.get("type").and_then(|v| v.as_str()).map(|s| s.to_string());
+            state.requests.insert(
+                request_id.clone(),
+                (url.clone(), now, method_name.clone(), req_type.clone()),
+            );
+            let mut details = Map::new();
+            details.insert("requestId".to_string(), Value::String(request_id));
+            details.insert("method".to_string(), Value::String(method_name));
+            details.insert("url".to_string(), Value::String(url));
+            cdp_debug_insert(
+                &mut details,
+                "type",
+                req_type.map(Value::String),
+            );
+            event = Some(serde_json::json!({
+                "at": at,
+                "kind": "request",
+                "details": Value::Object(details),
+            }));
+        }
+        "Network.responseReceived" => {
+            let response = params.get("response").cloned().unwrap_or(Value::Null);
+            let mut details = Map::new();
+            cdp_debug_insert(
+                &mut details,
+                "requestId",
+                params.get("requestId").cloned(),
+            );
+            details.insert(
+                "url".to_string(),
+                Value::String(cdp_safe_url(
+                    response.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                )),
+            );
+            cdp_debug_insert(&mut details, "status", response.get("status").cloned());
+            cdp_debug_insert(
+                &mut details,
+                "mimeType",
+                response.get("mimeType").cloned(),
+            );
+            cdp_debug_insert(
+                &mut details,
+                "fromDiskCache",
+                response.get("fromDiskCache").cloned(),
+            );
+            cdp_debug_insert(&mut details, "type", params.get("type").cloned());
+            event = Some(serde_json::json!({
+                "at": at,
+                "kind": "response",
+                "details": Value::Object(details),
+            }));
+        }
+        "Network.loadingFailed" => {
+            let mut details = Map::new();
+            cdp_debug_insert(
+                &mut details,
+                "requestId",
+                params.get("requestId").cloned(),
+            );
+            details.insert(
+                "errorText".to_string(),
+                Value::String(cdp_redact_text(
+                    params.get("errorText").and_then(|v| v.as_str()).unwrap_or(""),
+                )),
+            );
+            cdp_debug_insert(
+                &mut details,
+                "canceled",
+                params.get("canceled").cloned(),
+            );
+            cdp_debug_insert(
+                &mut details,
+                "blockedReason",
+                params.get("blockedReason").cloned(),
+            );
+            event = Some(serde_json::json!({
+                "at": at,
+                "kind": "request_failed",
+                "details": Value::Object(details),
+            }));
+        }
+        "Network.loadingFinished" => {
+            let request_id = params
+                .get("requestId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let known = state.requests.remove(&request_id);
+            let mut details = Map::new();
+            details.insert("requestId".to_string(), Value::String(request_id));
+            if let Some((url, started_at, method_name, _)) = &known {
+                details.insert("url".to_string(), Value::String(url.clone()));
+                details.insert("method".to_string(), Value::String(method_name.clone()));
+                details.insert(
+                    "durationMs".to_string(),
+                    Value::Number((now - *started_at).into()),
+                );
+            }
+            cdp_debug_insert(
+                &mut details,
+                "encodedDataLength",
+                params.get("encodedDataLength").cloned(),
+            );
+            event = Some(serde_json::json!({
+                "at": at,
+                "kind": "request_finished",
+                "details": Value::Object(details),
+            }));
+        }
+        _ => {}
+    }
+    if let Some(event) = event {
+        state.events.push(event);
+        if state.events.len() > 300 {
+            let excess = state.events.len() - 300;
+            state.events.drain(0..excess);
+        }
+    }
+}
+
+fn cdp_pick_page_target(port: u16, target_id: Option<&str>) -> Result<Value, String> {
+    let targets = cdp_list_targets(port)?;
+    let pages: Vec<&Value> = targets
+        .iter()
+        .filter(|t| {
+            let ty = t.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            (ty == "page" || ty == "webview")
+                && t.get("webSocketDebuggerUrl")
+                    .and_then(|v| v.as_str())
+                    .map(|u| !u.is_empty())
+                    .unwrap_or(false)
+        })
+        .collect();
+    let chosen = match target_id {
+        Some(want) => pages
+            .iter()
+            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(want))
+            .cloned(),
+        None => pages.first().cloned(),
+    };
+    chosen
+        .cloned()
+        .ok_or_else(|| "No Chrome page target is available. Open a tab with new_tab first.".to_string())
+}
+
+fn cdp_execute_debug_capture(
+    port: u16,
+    target_id: Option<&str>,
+    command: &str,
+    payload: &Value,
+) -> Result<String, String> {
+    let target = cdp_pick_page_target(port, target_id)?;
+    let tid = target
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let url = target
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    match command {
+        "start_debug_capture" => {
+            {
+                let mut captures = cdp_debug_captures().lock().unwrap();
+                let state = captures
+                    .entry(tid.clone())
+                    .or_insert_with(|| CdpCaptureState {
+                        active: false,
+                        events: Vec::new(),
+                        requests: std::collections::HashMap::new(),
+                    });
+                state.events.clear();
+                state.requests.clear();
+                state.active = true;
+            }
+            let (mut client, _, _) = cdp_page_client(port, Some(&tid))?;
+            client.call("Runtime.enable", serde_json::json!({}))?;
+            client.call("Log.enable", serde_json::json!({}))?;
+            client.call("Network.enable", serde_json::json!({}))?;
+            Ok(format!(
+                "control_chrome_cdp: debug capture started for {}; recording console messages, uncaught exceptions, and network request/response metadata (without bodies or query strings).",
+                cdp_safe_url(&url)
+            ))
+        }
+        "clear_debug_capture" => {
+            {
+                let mut captures = cdp_debug_captures().lock().unwrap();
+                if let Some(state) = captures.get_mut(&tid) {
+                    state.events.clear();
+                    state.requests.clear();
+                }
+            }
+            Ok(format!(
+                "control_chrome_cdp: cleared debug capture buffer for target {}.",
+                tid
+            ))
+        }
+        "stop_debug_capture" => {
+            let retained = {
+                let mut captures = cdp_debug_captures().lock().unwrap();
+                match captures.get_mut(&tid) {
+                    Some(state) => {
+                        state.active = false;
+                        state.events.len()
+                    }
+                    None => 0,
+                }
+            };
+            Ok(format!(
+                "control_chrome_cdp: debug capture stopped; {} event(s) retained for read_debug_capture.",
+                retained
+            ))
+        }
+        _ => {
+            let limit_raw = payload
+                .get("limit")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(100.0);
+            let limit: usize = if limit_raw.is_finite() {
+                let floored = limit_raw.floor() as i64;
+                floored.clamp(1, 300) as usize
+            } else {
+                100
+            };
+            let (events, active) = {
+                let captures = cdp_debug_captures().lock().unwrap();
+                match captures.get(&tid) {
+                    Some(state) => (state.events.clone(), state.active),
+                    None => (Vec::new(), false),
+                }
+            };
+            let shown: Vec<Value> = if events.len() > limit {
+                events[events.len() - limit..].to_vec()
+            } else {
+                events.clone()
+            };
+            Ok(format!(
+                "control_chrome_cdp: debug capture for {} — {} of {} retained event(s), capture {}.\n{}",
+                cdp_safe_url(&url),
+                shown.len(),
+                events.len(),
+                if active { "active" } else { "stopped" },
+                serde_json::to_string_pretty(&shown).unwrap_or_else(|_| "[]".to_string())
+            ))
+        }
+    }
+}
+
 fn cdp_page_client(
     port: u16,
     target_id: Option<&str>,
@@ -23485,6 +23979,11 @@ fn cdp_page_client(
     let mut client = cdp_connect(&ws_url)?;
     client.target_id = tid.clone();
     let _ = client.call("Page.enable", serde_json::json!({}));
+    if cdp_debug_capture_active(&tid) {
+        let _ = client.call("Runtime.enable", serde_json::json!({}));
+        let _ = client.call("Log.enable", serde_json::json!({}));
+        let _ = client.call("Network.enable", serde_json::json!({}));
+    }
     Ok((client, tid, title))
 }
 
@@ -27266,6 +27765,10 @@ fn execute_control_chrome_cdp(
         "handle_file_chooser",
         "get_dialogs",
         "handle_dialog",
+        "start_debug_capture",
+        "read_debug_capture",
+        "stop_debug_capture",
+        "clear_debug_capture",
     ];
     if command_raw.is_empty() {
         return (
@@ -28836,6 +29339,15 @@ fn execute_control_chrome_cdp(
                         None => String::new(),
                     }
                 ))
+            }
+            "start_debug_capture" | "read_debug_capture" | "stop_debug_capture"
+            | "clear_debug_capture" => {
+                cdp_execute_debug_capture(
+                    port,
+                    target_id_opt.as_deref(),
+                    command.as_str(),
+                    &payload,
+                )
             }
             "read_accessibility_tree" => {
                 let (mut client, _tid, _title) =
@@ -41803,6 +42315,14 @@ process.stdin.on("data", (chunk) => {
                             sse_text("launch-port-ok")
                         } else if last_content.contains("Playwright screenshot successfully captured and saved to:") {
                             sse_text("pw-ok")
+                        } else if last_content.contains("debug capture started for") {
+                            sse_text("dbg-start-ok")
+                        } else if last_content.contains("slice52-marker") {
+                            sse_text("dbg-read-ok")
+                        } else if last_content.contains("debug capture stopped;") {
+                            sse_text("dbg-stop-ok")
+                        } else if last_content.contains("cleared debug capture buffer for target") {
+                            sse_text("dbg-clear-ok")
                         } else if last_content.contains("Chrome Bookmarks Found (") {
                             sse_text("bm-ok")
                         } else if last_content.contains("No tracked browser instance found on port") {
@@ -42645,6 +43165,36 @@ process.stdin.on("data", (chunk) => {
                             "call_301",
                             "playwright_screenshot",
                             &serde_json::json!({"url": pw_url, "outputPath": "shots47.png", "viewportWidth": 800, "viewportHeight": 600}),
+                        )
+                    } else if last_content.contains("start the debug capture") {
+                        sse_tool(
+                            "call_311",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "start_debug_capture"}),
+                        )
+                    } else if last_content.contains("evaluate the marker log") {
+                        sse_tool(
+                            "call_312",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "evaluate", "expression": "console.log('slice52-marker')"}),
+                        )
+                    } else if last_content.contains("read the debug capture") {
+                        sse_tool(
+                            "call_313",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "read_debug_capture", "payload": {"limit": 10}}),
+                        )
+                    } else if last_content.contains("stop the debug capture") {
+                        sse_tool(
+                            "call_314",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "stop_debug_capture"}),
+                        )
+                    } else if last_content.contains("clear the debug capture") {
+                        sse_tool(
+                            "call_315",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "clear_debug_capture"}),
                         )
                     } else if last_content.contains("list the chrome bookmarks") {
                         let udd = std::env::var("SUPERAGENT_TEST_CHROME_UDD")
@@ -49525,6 +50075,151 @@ Bun.serve({
         );
         std::env::remove_var("SUPERAGENT_TEST_CHROME_UDD");
         unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cdp_debug_capture_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let cdp_port: u16 = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let stub_source = r##"const port = Number(process.env.CDP_PORT || 19222);
+const targets = [{ id: "t1", type: "page", title: "Stub Title", url: "http://stub-r52/", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t1` }];
+Bun.serve({
+  port,
+  fetch(req, server) {
+    const url = new URL(req.url);
+    if (url.pathname === "/json/list") return Response.json(targets);
+    if (url.pathname === "/json/version") return Response.json({ Browser: "StubChrome/1.0", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stub` });
+    if (server.upgrade(req)) return undefined;
+    return new Response("no", { status: 404 });
+  },
+  websocket: {
+    message(ws, msg) {
+      let m;
+      try { m = JSON.parse(String(msg)); } catch { return; }
+      const p = m.params || {};
+      if (m.method === "Runtime.evaluate" && String(p.expression || "").includes("slice52-marker")) {
+        ws.send(JSON.stringify({ method: "Runtime.consoleAPICalled", params: { type: "log", args: [{ type: "string", value: "slice52-marker" }], executionContextId: 7 } }));
+      }
+      ws.send(JSON.stringify({ id: m.id, result: {} }));
+    },
+  },
+});
+"##;
+        let stub_path = dir.join("cdp-dbg-stub.mjs");
+        std::fs::write(&stub_path, stub_source).unwrap();
+        let mut cdp_child = std::process::Command::new("bun")
+            .arg(&stub_path)
+            .env("CDP_PORT", cdp_port.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn bun cdp stub");
+        let mut ready = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", cdp_port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(ready, "cdp stub did not start on port {cdp_port}");
+        std::env::set_var("SUPERAGENT_CDP_PORT", cdp_port.to_string());
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        let out_start = run_turn(&mut engine, "start the debug capture please", "dbgflow-001");
+        assert!(out_start.contains("dbg-start-ok"), "assembled: {out_start}");
+        let _ = run_turn(
+            &mut engine,
+            "evaluate the marker log please",
+            "dbgflow-002",
+        );
+        assert!(
+            run_turn(&mut engine, "read the debug capture please", "dbgflow-003")
+                .contains("dbg-read-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("retained event(s), capture active"), "read header missing");
+            assert!(reqs.contains("slice52-marker"), "console value missing");
+        }
+        assert!(
+            run_turn(&mut engine, "stop the debug capture please", "dbgflow-004")
+                .contains("dbg-stop-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "clear the debug capture please", "dbgflow-005")
+                .contains("dbg-clear-ok")
+        );
+        std::env::remove_var("SUPERAGENT_CDP_PORT");
+        unsubscribe_events(sub_id);
+        let _ = cdp_child.kill();
+        let _ = cdp_child.wait();
 
         let _ = std::fs::remove_dir_all(&dir);
     }

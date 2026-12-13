@@ -316,3 +316,7 @@ Slice 51 (chrome extras) evidence: fixture test proves seeded bookmarks
 listing/filtering, stop refusal, and verbatim fail-fast messages; live
 run launched an isolated headless Chrome and stopped it via cmdline-verified
 ownership (port closed afterwards).
+
+Slice 52 (CDP debug capture) evidence: fixture test with bun CDP stub
+proves start/record/read/stop/clear; live run captured real console +
+network events from headless Chrome with safe-URL stripping.
