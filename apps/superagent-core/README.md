@@ -289,3 +289,8 @@ Slice 45 (CDP dialogs) evidence: extended cdp_tools_flow (42 turns)
 proves in-loop dialog interception with suffix/store/policy against the
 bun stub; live run auto-dismissed a real Chrome alert mid-evaluate with
 verbatim suffix and listing.
+
+Slice 46 (pdf_redact_raster) evidence: fixture test binds redaction to
+render preview hashes (source text absent from output bytes, scrubbed
+producer label present, confirmation gate verbatim); live run verified
+6,400 blackened pixels with full untouched-pixel parity.

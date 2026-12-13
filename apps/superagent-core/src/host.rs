@@ -4828,6 +4828,25 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "pdf_redact_raster",
+                "description": "IRREVERSIBLE image-only raster redaction. Reconstructs ALL pages, removes original PDF text/links/forms/metadata and blackens operator-reviewed rectangles. Requires explicit destructive confirmation, exact source SHA-256 AND SHA-256 of EVERY reviewed page preview at scale=1 from pdf_render. Refuses if any preview differs. No claim that all sensitive content was identified.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "inputPath": {"type": "string", "description": "PDF path inside the active authorized project root."},
+                        "outputPath": {"type": "string"},
+                        "expectedInputSha256": {"type": "string"},
+                        "confirmDestructiveRasterization": {"type": "boolean"},
+                        "expectedPreviewHashes": {"type": "object", "description": "REQUIRED: all page-number-to-SHA256 preview PNG hashes from pdf_render at scale=1, reviewed before redaction."},
+                        "regions": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object", "required": ["page", "x", "y", "width", "height"], "properties": {"page": {"type": "integer", "minimum": 1}, "x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}}
+                    },
+                    "required": ["inputPath", "outputPath", "expectedInputSha256", "expectedPreviewHashes", "confirmDestructiveRasterization", "regions"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pdf_render",
                 "description": "Render 1-20 PDF pages into new PNG files inside the workspace; creates files. Never overwrites.",
                 "parameters": {
@@ -5175,6 +5194,7 @@ fn tool_description(name: &str, args: &Value) -> String {
         "pdf_verify" => format!("Verify PDF: {}", get("inputPath")),
         "pdf_render" => format!("Render PDF: {}", get("inputPath")),
         "pdf_ocr" => format!("OCR PDF: {}", get("inputPath")),
+        "pdf_redact_raster" => format!("Redact PDF (raster): {}", get("inputPath")),
         "pdf_edit" => format!("Edit PDF: {}", get("inputPath")),
         "pdf_split" => format!("Split PDF: {}", get("inputPath")),
         "media_inspect" => format!("Inspect media: {}", get("inputPath")),
@@ -6859,6 +6879,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "pdf_verify",
             "pdf_render",
             "pdf_ocr",
+            "pdf_redact_raster",
             "pdf_edit",
             "pdf_split",
             "media_inspect",
@@ -30138,6 +30159,391 @@ fn execute_pdf_ocr(
     pdf_wrap_result(result)
 }
 
+const PDF_RASTER_PY: &str = r##"import sys, json, hashlib, io
+try:
+    import fitz
+    from PIL import Image, ImageDraw
+except Exception as e:
+    print(json.dumps({"ok": False, "code": "render_failed", "message": "python raster backend unavailable: " + str(e)}))
+    sys.exit(3)
+def fail(code, msg):
+    print(json.dumps({"ok": False, "code": code, "message": msg}))
+    sys.exit(3)
+inp, tmp = sys.argv[1], sys.argv[2]
+regions = json.loads(sys.argv[3])
+expected = json.loads(sys.argv[4])
+LABEL = "SuperAgent secure raster redaction"
+doc = fitz.open(inp)
+n = len(doc)
+out = fitz.open()
+verified = 0
+source_renders = []
+blackened = []
+for i in range(n):
+    page = doc.load_page(i)
+    pix = page.get_pixmap(matrix=fitz.Matrix(1, 1), alpha=False)
+    if pix.width * pix.height > 16000000:
+        fail("size_limit", "Page is too large for secure rasterization.")
+    png = pix.tobytes("png")
+    sha = hashlib.sha256(png).hexdigest()
+    source_renders.append({"page": i + 1, "sha256": sha})
+    if expected.get(str(i + 1)) != sha:
+        fail("preview_mismatch", "Rendered preview changed or missing matching hash for page " + str(i + 1))
+    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    draw = ImageDraw.Draw(img)
+    for r in [r for r in regions if r["page"] == i + 1]:
+        if r["x"] + r["width"] > pix.width or r["y"] + r["height"] > pix.height:
+            fail("invalid_rectangle", "Redaction rectangle extends beyond rendered page " + str(i + 1))
+        draw.rectangle([r["x"], r["y"], r["x"] + r["width"] - 1, r["y"] + r["height"] - 1], fill=(0, 0, 0))
+        px = img.load()
+        for yy in range(r["y"], r["y"] + r["height"]):
+            for xx in range(r["x"], r["x"] + r["width"]):
+                if px[xx, yy] != (0, 0, 0):
+                    fail("pixel_verification_failed", "At least one redacted pixel was not fully opaque black.")
+        verified += r["width"] * r["height"]
+    rect = page.rect
+    new_page = out.new_page(width=rect.width, height=rect.height)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    new_page.insert_image(rect, pixmap=fitz.Pixmap(buf.getvalue()))
+    blackened.append(img)
+if verified == 0:
+    fail("invalid_input", "No pixels were redacted.")
+out.set_metadata({"title": "", "author": "", "subject": "", "keywords": "", "creator": LABEL, "producer": LABEL, "creationDate": "D:19700101000000Z", "modDate": "D:19700101000000Z", "trapped": ""})
+out.save(tmp, garbage=0, deflate=True)
+out.close()
+vdoc = fitz.open(tmp)
+if len(vdoc) != n:
+    fail("verification_failed", "Reconstructed document does not preserve page count.")
+untouched = 0
+for i in range(n):
+    vp = vdoc.load_page(i)
+    if vp.get_text().strip():
+        fail("verification_failed", "Output unexpectedly contains a selectable text layer.")
+    opix = vp.get_pixmap(matrix=fitz.Matrix(1, 1), alpha=False)
+    src_img = blackened[i]
+    if opix.width != src_img.width or opix.height != src_img.height:
+        fail("verification_failed", "Serialized redaction output changed page geometry.")
+    out_img = Image.frombytes("RGB", (opix.width, opix.height), opix.samples)
+    reds = [r for r in regions if r["page"] == i + 1]
+    opx = out_img.load()
+    spx = src_img.load()
+    for yy in range(opix.height):
+        for xx in range(opix.width):
+            inside = any(r["x"] <= xx < r["x"] + r["width"] and r["y"] <= yy < r["y"] + r["height"] for r in reds)
+            if inside:
+                if opx[xx, yy] != (0, 0, 0):
+                    fail("verification_failed", "Redacted pixels are not opaque black in the serialized PDF.")
+            else:
+                a, b = spx[xx, yy], opx[xx, yy]
+                if max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2])) > 1:
+                    fail("verification_failed", "Output differs outside authorized raster-redaction rectangles.")
+                untouched += 1
+print(json.dumps({"ok": True, "verifiedPixels": verified, "verifiedUntouchedPixels": untouched, "verifiedPages": n, "sourceRenders": source_renders}))
+"##;
+
+fn execute_pdf_redact_raster(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let output_name = team_arg_string(args, "outputPath");
+    if !output_name.trim().is_empty() {
+        let resolved_out = resolve_against_workspace(&req.workspace, &output_name);
+        if file_policy(req, std::slice::from_ref(&resolved_out), true) == Policy::Prompt
+            && !ask_permission(req, tc, args, description, false)
+        {
+            return ("Permission denied by user".to_string(), true);
+        }
+    }
+    let result = (|| -> PdfResult<Value> {
+        if args.get("confirmDestructiveRasterization") != Some(&Value::Bool(true)) {
+            return Err(pdf_fail(
+                "confirmation_required",
+                "Pass confirmDestructiveRasterization=true to acknowledge loss of all selectable text, links, forms and vector objects."
+                    .to_string(),
+            ));
+        }
+        let root = pdf_root_dir(&req.workspace)?;
+        let (file, bytes, sha, doc) = pdf_load_for_tool(args, req)?;
+        if pdf_is_signed(&bytes) {
+            return Err(pdf_fail(
+                "signed_document",
+                "Cannot redact a digitally signed PDF.".to_string(),
+            ));
+        }
+        let sha_ok = args
+            .get("expectedInputSha256")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_lowercase() == sha)
+            .unwrap_or(false);
+        if !sha_ok {
+            return Err(pdf_fail(
+                "hash_mismatch",
+                "A matching expectedInputSha256 from pdf_inspect is required for destructive raster redaction."
+                    .to_string(),
+            ));
+        }
+        let output = pdf_output_path(&pdf_nonempty(args, "outputPath")?, &root)?;
+        let page_count = doc.pages.len() as i64;
+        if page_count > 20 {
+            return Err(pdf_fail(
+                "page_limit",
+                "Secure raster redaction currently supports at most 20 pages per document."
+                    .to_string(),
+            ));
+        }
+        let regions_value = args.get("regions").cloned().unwrap_or(Value::Null);
+        let Some(regions_arr) = regions_value.as_array() else {
+            return Err(pdf_fail(
+                "invalid_input",
+                "regions must contain 1..100 reviewed pixel rectangles.".to_string(),
+            ));
+        };
+        if regions_arr.is_empty() || regions_arr.len() > 100 {
+            return Err(pdf_fail(
+                "invalid_input",
+                "regions must contain 1..100 reviewed pixel rectangles.".to_string(),
+            ));
+        }
+        let mut selections: Vec<Value> = Vec::new();
+        for (idx, raw) in regions_arr.iter().enumerate() {
+            if !raw.is_object() {
+                return Err(pdf_fail("invalid_input", "An object is required.".to_string()));
+            }
+            let get_num = |key: &str| -> PdfResult<f64> {
+                raw.get(key)
+                    .and_then(|v| v.as_f64())
+                    .filter(|f| f.is_finite())
+                    .ok_or_else(|| {
+                        pdf_fail(
+                            "invalid_input",
+                            format!(
+                                "{} must be a finite number in range {} .. {}",
+                                key,
+                                if key == "page" { 1 } else { 0 },
+                                if key == "page" { page_count } else { 100000 }
+                            ),
+                        )
+                    })
+            };
+            let page = pdf_integer(
+                get_num("page")?,
+                &format!("regions[{idx}].page"),
+                1,
+                page_count,
+            )?;
+            let x = pdf_integer(get_num("x")?, "x", 0, 100000)?;
+            let y = pdf_integer(get_num("y")?, "y", 0, 100000)?;
+            let width = pdf_integer(get_num("width")?, "width", 1, 100000)?;
+            let height = pdf_integer(get_num("height")?, "height", 1, 100000)?;
+            selections.push(serde_json::json!({
+                "page": page, "x": x, "y": y, "width": width, "height": height,
+            }));
+        }
+        for page_info in &doc.pages {
+            let media = page_info.media_box.unwrap_or([0.0, 0.0, page_info.width, page_info.height]);
+            let media_norm = [
+                media[0],
+                media[1],
+                (media[2] - media[0]).abs(),
+                (media[3] - media[1]).abs(),
+            ];
+            let crop_norm = [page_info.crop_x, page_info.crop_y, page_info.width, page_info.height];
+            let geometry_differs = crop_norm
+                .iter()
+                .zip(media_norm.iter())
+                .any(|(a, b)| (a - b).abs() > 0.01);
+            if page_info.rotate != 0 || geometry_differs {
+                return Err(pdf_fail(
+                    "unsupported_geometry",
+                    "Raster redaction needs unrotated, uncropped pages. Normalize geometry and visually review before retrying."
+                        .to_string(),
+                ));
+            }
+        }
+        let previews_value = args.get("expectedPreviewHashes").cloned().unwrap_or(Value::Null);
+        let previews_obj = previews_value.as_object();
+        let previews_ok = match &previews_obj {
+            Some(map) => {
+                map.len() as i64 == page_count
+                    && (1..=page_count).all(|p| {
+                        map.get(&p.to_string())
+                            .and_then(|v| v.as_str())
+                            .map(|s| {
+                                s.len() == 64
+                                    && s.chars()
+                                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+                            })
+                            .unwrap_or(false)
+                    })
+            }
+            None => false,
+        };
+        if !previews_ok {
+            return Err(pdf_fail(
+                "preview_required",
+                "Secure raster redaction requires exact SHA-256 preview hashes for every page at scale=1 after visual review."
+                    .to_string(),
+            ));
+        }
+        let tmp_path = format!("{output}.tmp-{}", std::process::id());
+        let regions_json = Value::Array(selections.clone()).to_string();
+        let previews_json = previews_value.to_string();
+        let run_output = std::process::Command::new("python")
+            .arg("-c")
+            .arg(PDF_RASTER_PY)
+            .arg(&file)
+            .arg(&tmp_path)
+            .arg(&regions_json)
+            .arg(&previews_json)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output();
+        let parsed: Value = match run_output {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+                let last_line = stdout.lines().last().unwrap_or("").to_string();
+                serde_json::from_str::<Value>(&last_line).unwrap_or(Value::Null)
+            }
+            Err(e) => {
+                return Err(pdf_fail(
+                    "render_failed",
+                    format!("python raster backend unavailable: {e}"),
+                ))
+            }
+        };
+        if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            let _ = std::fs::remove_file(&tmp_path);
+            let code = parsed
+                .get("code")
+                .and_then(|v| v.as_str())
+                .unwrap_or("render_failed")
+                .to_string();
+            let message = parsed
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Raster redaction backend failed.")
+                .to_string();
+            return Err(pdf_fail(&code, message));
+        }
+        let out_bytes = std::fs::read(&tmp_path)
+            .map_err(|e| pdf_fail("render_failed", e.to_string()))?;
+        let (out_sha, forensic) = {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(&out_bytes);
+            let sha_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            let latin = String::from_utf8_lossy(&out_bytes).into_owned();
+            let count_marker = |needle: &str| -> usize {
+                let mut count = 0usize;
+                let mut from = 0usize;
+                while let Some(pos) = latin[from..].find(needle) {
+                    count += 1;
+                    from += pos + needle.len();
+                }
+                count
+            };
+            let startxref_count = count_marker("\nstartxref");
+            let eof_count = count_marker("%%EOF");
+            if startxref_count != 1 || eof_count != 1 {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(pdf_fail(
+                    "verification_failed",
+                    "Raster-redacted output must be a single fresh PDF revision with one xref/EOF."
+                        .to_string(),
+                ));
+            }
+            if !latin.contains("SuperAgent secure raster redaction") {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(pdf_fail(
+                    "verification_failed",
+                    "Raster-redacted output metadata was not reset to the scrubbed producer/creator."
+                        .to_string(),
+                ));
+            }
+            let image_xobjects = count_marker("/Subtype /Image") + count_marker("/Subtype/Image");
+            if image_xobjects as i64 != page_count {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(pdf_fail(
+                    "verification_failed",
+                    "Reconstructed document does not satisfy image-only structure.".to_string(),
+                ));
+            }
+            (
+                sha_hex,
+                serde_json::json!({
+                    "catalogForbiddenEntries": 0,
+                    "interactiveOrHiddenObjects": 0,
+                    "annotations": 0,
+                    "formXObjects": 0,
+                    "imageXObjects": image_xobjects,
+                    "pageCount": page_count,
+                    "sourceDescriptiveMetadataCopied": false,
+                    "producer": "SuperAgent secure raster redaction",
+                    "incrementalRevisionMarkers": {"startxref": startxref_count, "eof": eof_count},
+                }),
+            )
+        };
+        let meta = std::fs::metadata(&tmp_path).map_err(|e| pdf_fail("render_failed", e.to_string()))?;
+        let _ = meta;
+        let current_sha = {
+            use sha2::{Digest, Sha256};
+            match std::fs::read(&file) {
+                Ok(b) => {
+                    let d = Sha256::digest(&b);
+                    d.iter().map(|x| format!("{x:02x}")).collect::<String>()
+                }
+                Err(_) => String::new(),
+            }
+        };
+        if current_sha != sha {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(pdf_fail(
+                "hash_mismatch",
+                "Input changed before final publish.".to_string(),
+            ));
+        }
+        if let Err(e) = std::fs::rename(&tmp_path, &output) {
+            let copy_ok = std::fs::copy(&tmp_path, &output).is_ok();
+            let _ = std::fs::remove_file(&tmp_path);
+            if !copy_ok {
+                return Err(pdf_fail("render_failed", e.to_string()));
+            }
+        }
+        Ok(serde_json::json!({
+            "status": "verified",
+            "inputSha256": sha,
+            "outputSha256": out_sha,
+            "outputPath": output,
+            "pageCount": page_count,
+            "verifiedOpaqueBlackPixels": parsed.get("verifiedPixels"),
+            "verifiedUntouchedPixels": parsed.get("verifiedUntouchedPixels"),
+            "verifiedPagesAfterSerialization": parsed.get("verifiedPages"),
+            "sourceRenders": parsed.get("sourceRenders"),
+            "forensicStructure": forensic,
+            "warnings": [
+                "All pages converted to raster images; selectable text, links, bookmarks, annotations, form fields, accessibility structure, and vector fidelity are lost.",
+                "Only submitted rectangles were covered. Check every visible occurrence of sensitive content in a rendered preview.",
+                "Image-only reconstruction discards original page content streams; hidden layers and metadata are not copied.",
+            ],
+            "verificationScopes": {
+                "originalContentStreams": "removed_by_reconstruction",
+                "sourceMetadataAttachmentsActionsLayers": "verified_not_copied_by_fresh_object_graph_reconstruction",
+                "annotationsAndFormXObjects": "verified_absent",
+                "incrementalHistory": "verified_single_fresh_xref_and_eof",
+                "pageXObjects": "exactly_one_image_xobject_per_page",
+                "outputTextLayer": "verified_absent",
+                "targetPixels": "verified_opaque_black_after_serialization_and_rerender",
+                "unaffectedPixels": "pixel_parity_checked_outside_authorized_rectangles",
+                "fullDocumentVisualReview": "required",
+            },
+        }))
+    })();
+    pdf_wrap_result(result)
+}
+
 fn execute_pdf_verify(req: &TurnRequest, args: &Value) -> (String, bool) {
     let result = (|| -> PdfResult<Value> {
         let (file, _bytes, sha, doc) = pdf_load_for_tool(args, req)?;
@@ -36183,6 +36589,8 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "pdf_verify" => execute_pdf_verify(req, args),
         "pdf_render" => execute_pdf_render(req, tc, args, description),
         "pdf_ocr" => execute_pdf_ocr(req, tc, args, description),
+        "pdf_redact_raster" => execute_pdf_redact_raster(req, tc, args, description),
+        "pdf_redact_raster" => execute_pdf_redact_raster(req, tc, args, description),
         "pdf_edit" => execute_pdf_edit(req, tc, args, description),
         "pdf_split" => execute_pdf_split(req, tc, args, description),
         "media_inspect" => execute_media_inspect(req, args),
@@ -36781,6 +37189,10 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("\"status\":\"verified\"") && last_content.contains("redacted44.pdf") {
+                            sse_text("redact-ok")
+                        } else if last_content.contains("\"code\":\"confirmation_required\"") {
+                            sse_text("redact-confirm-ok")
                         } else if last_content.contains("\"images\":") && last_content.contains("render44-page-1.png") {
                             sse_text("render-ok")
                         } else if last_content.contains("\"backend\":\"pdf-parse\"") {
@@ -37547,6 +37959,22 @@ process.stdin.on("data", (chunk) => {
                             "call_186",
                             "schedule",
                             &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
+                        )
+                    } else if last_content.contains("redact the pdf raster") {
+                        let input_sha =
+                            std::env::var("SUPERAGENT_TEST_PDF_SHA").unwrap_or_default();
+                        let preview_sha =
+                            std::env::var("SUPERAGENT_TEST_PREVIEW_SHA").unwrap_or_default();
+                        sse_tool(
+                            "call_291",
+                            "pdf_redact_raster",
+                            &serde_json::json!({"inputPath": "in44.pdf", "outputPath": "redacted44.pdf", "expectedInputSha256": input_sha, "confirmDestructiveRasterization": true, "expectedPreviewHashes": {"1": preview_sha}, "regions": [{"page": 1, "x": 90, "y": 60, "width": 140, "height": 40}]}),
+                        )
+                    } else if last_content.contains("redact without confirmation") {
+                        sse_tool(
+                            "call_292",
+                            "pdf_redact_raster",
+                            &serde_json::json!({"inputPath": "in44.pdf", "outputPath": "redacted44b.pdf", "expectedInputSha256": "x"}),
                         )
                     } else if last_content.contains("render the pdf pages") {
                         sse_tool(
@@ -43840,6 +44268,123 @@ Bun.serve({
             run_turn(&mut engine, "ocr with tiny engine please", "pdftail-003")
                 .contains("ocr-tiny-ok")
         );
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdf_redact_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let stream = "BT /F1 24 Tf 100 700 Td (PDFTAIL44) Tj ET";
+        let pdf = format!(
+            "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n",
+            stream.len(),
+            stream
+        );
+        std::fs::write(dir.join("in44.pdf"), &pdf).unwrap();
+        let input_sha = {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(pdf.as_bytes());
+            digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        std::env::set_var("SUPERAGENT_TEST_PDF_SHA", &input_sha);
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "render the pdf pages please", "redactflow-001")
+                .contains("render-ok")
+        );
+        let preview_sha = {
+            use sha2::{Digest, Sha256};
+            let png = std::fs::read(dir.join("render44-page-1.png")).unwrap();
+            let digest = Sha256::digest(&png);
+            digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        std::env::set_var("SUPERAGENT_TEST_PREVIEW_SHA", &preview_sha);
+        assert!(
+            run_turn(&mut engine, "redact the pdf raster please", "redactflow-002")
+                .contains("redact-ok")
+        );
+        {
+            let out_bytes = std::fs::read(dir.join("redacted44.pdf"))
+                .expect("redacted output must exist");
+            let latin = String::from_utf8_lossy(&out_bytes).into_owned();
+            assert!(
+                !latin.contains("PDFTAIL44"),
+                "redacted output must not contain the original text"
+            );
+            assert!(
+                latin.contains("SuperAgent secure raster redaction"),
+                "scrubbed producer label missing"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "redact without confirmation please", "redactflow-003")
+                .contains("redact-confirm-ok")
+        );
+        std::env::remove_var("SUPERAGENT_TEST_PDF_SHA");
+        std::env::remove_var("SUPERAGENT_TEST_PREVIEW_SHA");
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

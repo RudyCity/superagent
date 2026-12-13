@@ -507,6 +507,13 @@ contracts below, captured from source and live responses:
   merge; `Page.enable` on every page-session connect. Supersedes the
   dialog parts of U134/U156. Sources: `chromeCdpHelpers.ts:663-799`,
   `chromeCdpTools.ts:1410,1973`.
+- **C57 `pdf_redact_raster`** (slice 46): hash-bound destructive raster
+  redaction — confirmation/hash/preview-hash gates, geometry fail-closed
+  checks, python render→blacken→verify-black→rebuild-image-only-PDF,
+  independent re-render pixel parity (inside black / outside ±1),
+  scrubbed metadata, single-xref/EOF + producer-label checks, input
+  re-hash before atomic publish. Sources: `pdfEngine.ts:560-870`,
+  `pdfTools.ts:127`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -583,15 +590,19 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 46+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45
-  cover the tool round-trip, permission policy, ninety-five tools (incl.
+  graph/memory engines) — slice 47+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46
+  cover the tool round-trip, permission policy, ninety-six tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
-  browser CDP subset+interactive+tail1+cursor+batch2+media/upload,
-  documents, PDF subset+tail, media, selfdev, pinned-knowledge
-  search/load, installed skills, switch_mode, web_search, git_worktree,
-  schedule, process inspection, manage_background_process,
+  browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs,
+  documents, PDF subset+tail+raster-redact, media, selfdev,
+  pinned-knowledge search/load, installed skills, switch_mode, web_search,
+  git_worktree, schedule, process inspection, manage_background_process,
   read_tool_archive, search_journal, manage_mcp, control_superagent_tray)
   and typed subagents.
+- **U161** Raster-redaction forensic verification is approximated by
+  construction (fresh image-only document) plus xref/EOF/producer/image-
+  XObject marker counts; TS walks the pdf-lib object graph (catalog keys,
+  annotations, resource dicts) — slice checks are marker-based.
 - **U160** `pdf_render` backend is python+pymupdf (ffmpeg fallback) vs
   TS pdfjs+@napi-rs/canvas; pixel output may differ. Non-legacy
   `pdf_ocr` engines (RapidOCR/Tesseract pretrained) fail closed with
@@ -1405,6 +1416,14 @@ Slice 45 (measured 2026-12-13):
 | Live dialogs (real provider) | — | real `alert()` auto-dismissed mid-evaluate (no deadlock), suffix + store listing relayed verbatim, policy update relays | ✓ |
 | Regression: slices 1–44 tests | — | still green (38/38 suite; focused CDP re-verified after Page.enable change) | ✓ |
 
+Slice 46 (measured 2026-12-13):
+
+| Target | Baseline | Slice 46 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `pdf_redact_flow` | — | 1/1 pass (render-hash-bound redaction verified; output bytes scrubbed of source text + producer label present; confirmation gate code verbatim) | PARITY ✓ (slice scope) |
+| Live redaction (real provider) | — | 6,400 opaque-black pixels + 478,304 untouched parity-verified; extract of redacted output has no text layer | ✓ |
+| Regression: slices 1–45 tests | — | still green (39/39 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1444,7 +1463,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–45 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–46 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
