@@ -5725,6 +5725,271 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "screenshot",
+                "description": "Capture current desktop screenshot to debug visual compose UI.",
+                "parameters": {"type": "object", "properties": {}}
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "motion_generate",
+                "description": "Create an editable SuperAgent Studio scene and render MP4 from a normal natural-language prompt with the SuperAgent AI planner. No project ID, JSON, or manual supervisor required. Supports attached workspace image and WAV audio assets, but not automated image/music generation or TTS.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "prompt": {"type": "string", "description": "Describe the short motion graphic in Indonesian or English. 1-2000 characters."},
+                        "width": {"type": "integer", "description": "Output width in pixels (even number 160-3840, default 640, supports 1080p, 2K, and 4K UHD)."},
+                        "aspectRatio": {"type": "string", "enum": ["16:9", "1:1", "9:16"], "description": "Optional landscape, square or portrait composition for new motions."},
+                        "sceneImageAssetIds": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3, "description": "Optional one to three pre-uploaded image IDs, assigned in order to storyboard scenes. Cannot combine with imageAssetId."},
+                        "audioLoop": {"type": "boolean", "description": "Repeat a selected WAV soundtrack to the video's end."},
+                        "autoNarrateScenes": {"type": "boolean", "description": "Use offline Piper for a single combined voiceover based on validated storyboard narration; requires local model."},
+                        "voiceoverText": {"type": "string", "description": "Optional 1–220 character spoken narration, only if local Piper voice engine is configured."},
+                        "voiceoverGain": {"type": "number", "description": "Optional TTS volume gain 0-2, requires voiceoverText."},
+                        "imageAssetId": {"type": "string", "description": "Optional ID of an already uploaded workspace Motion image/logo asset (asset-<sha256>)."},
+                        "audioAssetId": {"type": "string", "description": "Optional ID of an already uploaded PCM16 WAV workspace asset (audio-<sha256>)."},
+                        "audioGain": {"type": "number", "description": "Optional audio gain from 0 to 2, only with audioAssetId."}
+                    },
+                    "required": ["prompt"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "studio_generate",
+                "description": "Create an editable SuperAgent Studio scene and render MP4 from a normal natural-language prompt with the SuperAgent AI planner. No project ID, JSON, or manual supervisor required. Supports attached workspace image and WAV audio assets, but not automated image/music generation or TTS.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "prompt": {"type": "string", "description": "Describe the short motion graphic in Indonesian or English. 1-2000 characters."},
+                        "width": {"type": "integer", "description": "Output width in pixels (even number 160-3840, default 640, supports 1080p, 2K, and 4K UHD)."},
+                        "aspectRatio": {"type": "string", "enum": ["16:9", "1:1", "9:16"], "description": "Optional landscape, square or portrait composition for new motions."},
+                        "sceneImageAssetIds": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3, "description": "Optional one to three pre-uploaded image IDs, assigned in order to storyboard scenes. Cannot combine with imageAssetId."},
+                        "audioLoop": {"type": "boolean", "description": "Repeat a selected WAV soundtrack to the video's end."},
+                        "autoNarrateScenes": {"type": "boolean", "description": "Use offline Piper for a single combined voiceover based on validated storyboard narration; requires local model."},
+                        "voiceoverText": {"type": "string", "description": "Optional 1–220 character spoken narration, only if local Piper voice engine is configured."},
+                        "voiceoverGain": {"type": "number", "description": "Optional TTS volume gain 0-2, requires voiceoverText."},
+                        "imageAssetId": {"type": "string", "description": "Optional ID of an already uploaded workspace Motion image/logo asset (asset-<sha256>)."},
+                        "audioAssetId": {"type": "string", "description": "Optional ID of an already uploaded PCM16 WAV workspace asset (audio-<sha256>)."},
+                        "audioGain": {"type": "number", "description": "Optional audio gain from 0 to 2, only with audioAssetId."}
+                    },
+                    "required": ["prompt"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "motion_revise",
+                "description": "Modify an existing SuperAgent Studio project from a conversational change request, preserving unrelated scene content, then start its revised MP4 render. Requires Motion project ID from previous generation.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "prompt": {"type": "string", "description": "Describe the short motion graphic in Indonesian or English. 1-2000 characters."},
+                        "width": {"type": "integer", "description": "Output width in pixels (even number 160-3840, default 640, supports 1080p, 2K, and 4K UHD)."},
+                        "aspectRatio": {"type": "string", "enum": ["16:9", "1:1", "9:16"], "description": "Optional landscape, square or portrait composition for new motions."},
+                        "sceneImageAssetIds": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3, "description": "Optional one to three pre-uploaded image IDs, assigned in order to storyboard scenes. Cannot combine with imageAssetId."},
+                        "audioLoop": {"type": "boolean", "description": "Repeat a selected WAV soundtrack to the video's end."},
+                        "autoNarrateScenes": {"type": "boolean", "description": "Use offline Piper for a single combined voiceover based on validated storyboard narration; requires local model."},
+                        "voiceoverText": {"type": "string", "description": "Optional 1–220 character spoken narration, only if local Piper voice engine is configured."},
+                        "voiceoverGain": {"type": "number", "description": "Optional TTS volume gain 0-2, requires voiceoverText."},
+                        "imageAssetId": {"type": "string", "description": "Optional ID of an already uploaded workspace Motion image/logo asset (asset-<sha256>)."},
+                        "audioAssetId": {"type": "string", "description": "Optional ID of an already uploaded PCM16 WAV workspace asset (audio-<sha256>)."},
+                        "audioGain": {"type": "number", "description": "Optional audio gain from 0 to 2, only with audioAssetId."},
+                        "motionId": {"type": "string", "description": "Existing editable SuperAgent Studio project ID."}
+                    },
+                    "required": ["motionId", "prompt"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "studio_revise",
+                "description": "Modify an existing SuperAgent Studio project from a conversational change request, preserving unrelated scene content, then start its revised MP4 render. Requires Motion project ID from previous generation.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "prompt": {"type": "string", "description": "Describe the short motion graphic in Indonesian or English. 1-2000 characters."},
+                        "width": {"type": "integer", "description": "Output width in pixels (even number 160-3840, default 640, supports 1080p, 2K, and 4K UHD)."},
+                        "aspectRatio": {"type": "string", "enum": ["16:9", "1:1", "9:16"], "description": "Optional landscape, square or portrait composition for new motions."},
+                        "sceneImageAssetIds": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3, "description": "Optional one to three pre-uploaded image IDs, assigned in order to storyboard scenes. Cannot combine with imageAssetId."},
+                        "audioLoop": {"type": "boolean", "description": "Repeat a selected WAV soundtrack to the video's end."},
+                        "autoNarrateScenes": {"type": "boolean", "description": "Use offline Piper for a single combined voiceover based on validated storyboard narration; requires local model."},
+                        "voiceoverText": {"type": "string", "description": "Optional 1–220 character spoken narration, only if local Piper voice engine is configured."},
+                        "voiceoverGain": {"type": "number", "description": "Optional TTS volume gain 0-2, requires voiceoverText."},
+                        "imageAssetId": {"type": "string", "description": "Optional ID of an already uploaded workspace Motion image/logo asset (asset-<sha256>)."},
+                        "audioAssetId": {"type": "string", "description": "Optional ID of an already uploaded PCM16 WAV workspace asset (audio-<sha256>)."},
+                        "audioGain": {"type": "number", "description": "Optional audio gain from 0 to 2, only with audioAssetId."},
+                        "studioId": {"type": "string", "description": "Existing SuperAgent Studio project ID"}
+                    },
+                    "required": ["studioId", "prompt"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "motion_status",
+                "description": "Read SuperAgent Studio render progress and final MP4 artifact path from a job ID returned by motion_generate or motion_revise. Read-only.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "jobId": {"type": "string", "description": "Motion render job ID."}
+                    },
+                    "required": ["jobId"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "studio_status",
+                "description": "Read SuperAgent Studio render progress and final video artifact for a Studio job",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "jobId": {"type": "string", "description": "Motion render job ID."}
+                    },
+                    "required": ["jobId"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "motion_upscale",
+                "description": "Upscale a SuperAgent Studio motion project or rendered video artifact to higher resolutions (1080p, 2K, 4K UHD, or 2x-4x factor) with vector coordinate scaling or FFmpeg Lanczos/sharp filtering.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "motionId": {"type": "string", "description": "Optional project ID to upscale vector composition and keyframe coordinates."},
+                        "jobId": {"type": "string", "description": "Optional completed render job ID to upscale the resulting MP4 video artifact."},
+                        "scale": {"type": "number", "description": "Optional scaling factor (e.g. 1.5, 2, 4)."},
+                        "target": {"type": "string", "enum": ["1080p", "2k", "4k"], "description": "Standard resolution target preset (1080p FHD, 2K QHD, 4K UHD)."},
+                        "targetWidth": {"type": "integer", "description": "Custom output width (even number 160-3840)."},
+                        "mode": {"type": "string", "enum": ["vector", "lanczos", "sharp", "spline", "superres"], "description": "Upscale algorithm/mode (default: sharp for video, vector for project)."}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "studio_upscale",
+                "description": "Upscale a SuperAgent Studio motion project or rendered video artifact to higher resolutions (1080p, 2K, 4K UHD, or 2x-4x factor) with vector coordinate scaling or FFmpeg Lanczos/sharp filtering.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "motionId": {"type": "string", "description": "Optional project ID to upscale vector composition and keyframe coordinates."},
+                        "jobId": {"type": "string", "description": "Optional completed render job ID to upscale the resulting MP4 video artifact."},
+                        "scale": {"type": "number", "description": "Optional scaling factor (e.g. 1.5, 2, 4)."},
+                        "target": {"type": "string", "enum": ["1080p", "2k", "4k"], "description": "Standard resolution target preset (1080p FHD, 2K QHD, 4K UHD)."},
+                        "targetWidth": {"type": "integer", "description": "Custom output width (even number 160-3840)."},
+                        "mode": {"type": "string", "enum": ["vector", "lanczos", "sharp", "spline", "superres"], "description": "Upscale algorithm/mode (default: sharp for video, vector for project)."}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "studio_list_projects",
+                "description": "List all SuperAgent Studio projects available in the current workspace, including their ID, name, revision, and canvas dimensions.",
+                "parameters": {"type": "object", "properties": {}}
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "studio_inspect_project",
+                "description": "Inspect the detailed composition structure of a SuperAgent Studio project: canvas dimensions, framerate, duration, layers, properties, and audio tracks.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "studioId": {"type": "string", "description": "Studio project ID to inspect."},
+                        "projectId": {"type": "string", "description": "Alias for studioId."}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "studio_edit_project",
+                "description": "Apply atomic, revision-guarded edit operations to an existing SuperAgent Studio project (e.g. set-layer-properties, insert-layer, remove-layer, replace-composition, set-tracks, split-clip, trim-clip, move-clip, delete-clip). Returns a verifiable change receipt with before/after revision numbers.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "projectId": {"type": "string", "description": "Studio project ID to edit."},
+                        "studioId": {"type": "string", "description": "Alias for projectId."},
+                        "expectedRevision": {"type": "integer", "description": "Expected current project revision for optimistic concurrency control."},
+                        "edits": {"type": "array", "items": {"type": "object"}, "description": "Array of revisioned edit operations."},
+                        "summary": {"type": "string", "description": "Brief summary of the changes performed for receipt attribution."},
+                        "operationId": {"type": "string", "description": "Optional client idempotency key to prevent double execution."}
+                    },
+                    "required": ["expectedRevision", "edits"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "studio_clip_edit",
+                "description": "Perform dedicated timeline clip editing (split, trim, move, delete) on a SuperAgent Studio multi-track timeline with optimistic concurrency control and idempotency.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "projectId": {"type": "string", "description": "Studio project ID to edit."},
+                        "studioId": {"type": "string", "description": "Alias for projectId."},
+                        "expectedRevision": {"type": "integer", "description": "Expected current project revision."},
+                        "operation": {
+                            "type": "object",
+                            "properties": {
+                                "type": {"type": "string", "enum": ["split", "trim", "move", "delete"], "description": "Clip operation type."},
+                                "trackId": {"type": "string", "description": "Target track ID."},
+                                "clipId": {"type": "string", "description": "Target clip ID."},
+                                "splitFrame": {"type": "integer", "description": "For split: timeline frame where the clip is divided."},
+                                "deltaIn": {"type": "number", "description": "For trim: frames to adjust clip in-point."},
+                                "deltaOut": {"type": "number", "description": "For trim: frames to adjust clip out-point."},
+                                "fromTrackId": {"type": "string", "description": "For move: source track ID."},
+                                "toTrackId": {"type": "string", "description": "For move: destination track ID."},
+                                "newStartFrame": {"type": "integer", "description": "For move: new start frame on target track."},
+                                "ripple": {"type": "boolean", "description": "For delete: if true, close gap by shifting subsequent clips."}
+                            },
+                            "required": ["type"]
+                        },
+                        "summary": {"type": "string", "description": "Summary of the clip edit for receipt attribution."},
+                        "operationId": {"type": "string", "description": "Optional client idempotency key."}
+                    },
+                    "required": ["expectedRevision", "operation"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "studio_desktop_focus",
+                "description": "Direct the local T-Line desktop Studio editor to focus a project, seek playhead to a timecode/frame, or highlight a specific layer/clip in the UI without arbitrary shell or DOM commands.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "projectId": {"type": "string", "description": "Project ID to switch to in the Studio tab."},
+                        "studioId": {"type": "string", "description": "Alias for projectId."},
+                        "workspacePath": {"type": "string", "description": "Optional target workspace path (defaults to current workspace)."},
+                        "layerId": {"type": "string", "description": "Optional layer ID to select in the property inspector."},
+                        "clipId": {"type": "string", "description": "Optional clip ID to highlight on the timeline."},
+                        "frame": {"type": "integer", "description": "Optional frame number to scrub playhead to."},
+                        "timeSeconds": {"type": "number", "description": "Optional timecode in seconds to seek to."},
+                        "panel": {"type": "string", "enum": ["media", "inspector", "timeline", "effects", "audio"], "description": "Optional editor panel to activate."}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pdf_redact_raster",
                 "description": "IRREVERSIBLE image-only raster redaction. Reconstructs ALL pages, removes original PDF text/links/forms/metadata and blackens operator-reviewed rectangles. Requires explicit destructive confirmation, exact source SHA-256 AND SHA-256 of EVERY reviewed page preview at scale=1 from pdf_render. Refuses if any preview differs. No claim that all sensitive content was identified.",
                 "parameters": {
@@ -6141,6 +6406,16 @@ fn tool_description(name: &str, args: &Value) -> String {
         "manage_services" => format!("Manage services ({}/{})", get("action"), get("service")),
         "control_chrome_vision" => format!("Chrome vision ({})", get("command")),
         "vision_to_code" => "Screenshot to code".to_string(),
+        "screenshot" => "Capture desktop screenshot".to_string(),
+        "motion_generate" | "studio_generate" => "Generate motion".to_string(),
+        "motion_revise" | "studio_revise" => "Revise motion".to_string(),
+        "motion_status" | "studio_status" => "Motion status".to_string(),
+        "motion_upscale" | "studio_upscale" => "Upscale motion".to_string(),
+        "studio_list_projects" => "List studio projects".to_string(),
+        "studio_inspect_project" => "Inspect studio project".to_string(),
+        "studio_edit_project" => "Edit studio project".to_string(),
+        "studio_clip_edit" => "Edit studio clip".to_string(),
+        "studio_desktop_focus" => "Focus studio desktop".to_string(),
         "pdf_edit" => format!("Edit PDF: {}", get("inputPath")),
         "pdf_split" => format!("Split PDF: {}", get("inputPath")),
         "media_inspect" => format!("Inspect media: {}", get("inputPath")),
@@ -7872,6 +8147,20 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "manage_services",
             "control_chrome_vision",
             "vision_to_code",
+            "screenshot",
+            "motion_generate",
+            "studio_generate",
+            "motion_revise",
+            "studio_revise",
+            "motion_status",
+            "studio_status",
+            "motion_upscale",
+            "studio_upscale",
+            "studio_list_projects",
+            "studio_inspect_project",
+            "studio_edit_project",
+            "studio_clip_edit",
+            "studio_desktop_focus",
             "browser_runtime_status",
             "control_chrome_cdp",
             "read_document",
@@ -32629,6 +32918,1777 @@ fn execute_vision_to_code(req: &TurnRequest, args: &Value) -> (String, bool) {
         ),
         false,
     )
+}
+
+fn stu_now_iso() -> String {
+    ms_to_iso8601(svc_now_ms())
+}
+
+fn stu_normalize_path(s: &str) -> String {
+    let t = s.replace('\\', "/");
+    let t = t.strip_prefix("//?/").unwrap_or(&t).to_string();
+    t.trim_end_matches('/').to_string()
+}
+
+fn stu_workspace_root(ws: &str) -> Result<String, String> {
+    if ws.is_empty() || ws.starts_with("ssh:") || ws.starts_with("chain:") {
+        return Err("SuperAgent Studio currently supports local workspaces only".to_string());
+    }
+    let canon = std::fs::canonicalize(ws).map_err(|e| {
+        format!(
+            "ENOENT: no such file or directory, realpath '{}' ({})",
+            ws, e
+        )
+    })?;
+    if !canon.is_dir() {
+        return Err("Studio workspace is not a directory".to_string());
+    }
+    Ok(stu_normalize_path(&canon.to_string_lossy()))
+}
+
+fn stu_id_ok(id: &str) -> bool {
+    let mut chars = id.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_lowercase() => {}
+        _ => return false,
+    }
+    id.len() >= 2
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn stu_safe_dir(path: &Path, create: bool) -> Result<bool, String> {
+    if create {
+        match std::fs::create_dir(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    match std::fs::symlink_metadata(path) {
+        Err(_) => Ok(false),
+        Ok(meta) => {
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                Err("Unsafe Studio storage directory (not a real directory)".to_string())
+            } else {
+                Ok(true)
+            }
+        }
+    }
+}
+
+fn stu_storage_root(root: &str, create: bool) -> Result<PathBuf, String> {
+    let home = Path::new(root).join(".superagent");
+    let has_home = stu_safe_dir(&home, create)?;
+    if !has_home {
+        return Ok(home.join("studio"));
+    }
+    let studio = home.join("studio");
+    let legacy = home.join("motion");
+    let has_studio = stu_safe_dir(&studio, false)?;
+    let has_legacy = stu_safe_dir(&legacy, false)?;
+    if has_studio && has_legacy {
+        return Err(
+            "Both Studio and legacy Motion storage exist; resolve the conflict manually before using either"
+                .to_string(),
+        );
+    }
+    let selected = if has_studio {
+        studio
+    } else if has_legacy {
+        legacy
+    } else {
+        studio
+    };
+    if create {
+        stu_safe_dir(&selected, true)?;
+    }
+    Ok(selected)
+}
+
+fn stu_projects_dir(root: &str, create: bool) -> Result<PathBuf, String> {
+    let storage = stu_storage_root(root, create)?;
+    let dir = storage.join("projects");
+    if create {
+        stu_safe_dir(&dir, true)?;
+    }
+    Ok(dir)
+}
+
+fn stu_project_shape_ok(p: &Value) -> bool {
+    p.get("schemaVersion").and_then(|v| v.as_i64()) == Some(1)
+        && p.get("id").and_then(|v| v.as_str()).is_some()
+        && p.get("name").and_then(|v| v.as_str()).is_some()
+        && p.get("revision").and_then(|v| svc_int_of(v)).is_some()
+        && p.get("composition").map(|c| c.is_object()).unwrap_or(false)
+        && p.pointer("/composition/layers").and_then(|v| v.as_array()).is_some()
+}
+
+fn stu_read_project(root: &str, id: &str) -> Result<Value, String> {
+    if !stu_id_ok(id) {
+        return Err("Invalid SuperAgent Studio project id".to_string());
+    }
+    let dir = stu_projects_dir(root, false)?;
+    let file = dir.join(format!("{}.json", id));
+    let meta = std::fs::symlink_metadata(&file).map_err(|_| {
+        format!(
+            "ENOENT: no such file or directory, lstat '{}'",
+            file.to_string_lossy().replace('\\', "/")
+        )
+    })?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 4_000_000 {
+        return Err("Invalid motion project file".to_string());
+    }
+    let text = std::fs::read_to_string(&file)
+        .map_err(|_| "Invalid motion project file".to_string())?;
+    let project: Value = serde_json::from_str(&text)
+        .map_err(|_| "Invalid motion project file".to_string())?;
+    if !stu_project_shape_ok(&project) {
+        return Err("Invalid motion project file".to_string());
+    }
+    let owner_root = project
+        .get("workspaceRoot")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if stu_normalize_path(owner_root).to_lowercase() != root.to_lowercase() {
+        return Err("Motion project is owned by another workspace".to_string());
+    }
+    if project.get("id").and_then(|v| v.as_str()) != Some(id) {
+        return Err("Motion project id mismatch".to_string());
+    }
+    Ok(project)
+}
+
+fn stu_mark_tracked(comp: &mut Value, layer_ids: &[String]) {
+    let valid: Vec<String> = layer_ids
+        .iter()
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .collect();
+    if valid.is_empty() {
+        return;
+    }
+    let mut tracked: Vec<String> = comp
+        .get("trackedLayers")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in valid {
+        if !tracked.contains(&id) {
+            tracked.push(id);
+        }
+    }
+    comp["trackedLayers"] = Value::Array(tracked.into_iter().map(Value::String).collect());
+}
+
+fn stu_prune_tracked(comp: &mut Value) {
+    let Some(tracked) = comp.get("trackedLayers").and_then(|v| v.as_array()).cloned() else {
+        return;
+    };
+    let existing: Vec<String> = comp
+        .pointer("/layers")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|l| l.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let pruned: Vec<Value> = tracked
+        .into_iter()
+        .filter(|t| {
+            t.as_str()
+                .map(|s| existing.iter().any(|e| e == s))
+                .unwrap_or(false)
+        })
+        .collect();
+    if pruned.is_empty() {
+        if let Some(obj) = comp.as_object_mut() {
+            obj.remove("trackedLayers");
+        }
+    } else {
+        comp["trackedLayers"] = Value::Array(pruned);
+    }
+}
+
+fn stu_track_clips_layer_ids(comp: &Value) -> Vec<String> {
+    comp.get("tracks")
+        .and_then(|v| v.as_array())
+        .map(|tracks| {
+            tracks
+                .iter()
+                .flat_map(|t| {
+                    t.get("clips")
+                        .and_then(|c| c.as_array())
+                        .map(|clips| {
+                            clips
+                                .iter()
+                                .filter_map(|c| {
+                                    c.get("layerId")
+                                        .and_then(|x| x.as_str())
+                                        .map(|s| s.to_string())
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn stu_num(v: &Value) -> f64 {
+    v.as_f64().unwrap_or(0.0)
+}
+
+fn stu_int(v: &Value) -> i64 {
+    v.as_i64().unwrap_or_else(|| v.as_f64().map(|f| f as i64).unwrap_or(0))
+}
+
+fn stu_int_field(obj: &Value, key: &str) -> i64 {
+    obj.get(key).map(|v| stu_int(v)).unwrap_or(0)
+}
+
+fn stu_apply_edits(project: &Value, base_revision: i64, operations: &[Value]) -> Result<Value, String> {
+    if !stu_project_shape_ok(project) {
+        return Err("Invalid motion project file".to_string());
+    }
+    let current_revision = project.get("revision").and_then(|v| svc_int_of(v)).unwrap_or(0);
+    if base_revision != current_revision {
+        return Err(format!(
+            "Motion project revision conflict: expected {}, current {}",
+            base_revision, current_revision
+        ));
+    }
+    let pre_revision = current_revision;
+    let mut next = project.clone();
+    let get_tracks = |comp: &Value| -> Result<Vec<Value>, String> {
+        match comp.get("tracks") {
+            None | Some(Value::Null) => Err("No tracks found in composition".to_string()),
+            Some(Value::Array(a)) => Ok(a.clone()),
+            Some(_) => Err("No tracks found in composition".to_string()),
+        }
+    };
+    for operation in operations {
+        let ty = operation.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let comp = next.get_mut("composition").unwrap();
+        match ty {
+            "set-audio-tracks" => {
+                if let Some(obj) = comp.as_object_mut() {
+                    obj.remove("audio");
+                }
+                comp["audioTracks"] = operation
+                    .get("audioTracks")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                continue;
+            }
+            "set-audio" => {
+                if let Some(obj) = comp.as_object_mut() {
+                    obj.remove("audioTracks");
+                }
+                let audio = operation.get("audio").cloned().unwrap_or(Value::Null);
+                if audio.is_null() {
+                    if let Some(obj) = comp.as_object_mut() {
+                        obj.remove("audio");
+                    }
+                } else {
+                    comp["audio"] = audio;
+                }
+                continue;
+            }
+            "set-interaction-graph" => {
+                let graph = operation.get("graph").cloned().unwrap_or(Value::Null);
+                if graph.is_null() {
+                    if let Some(obj) = comp.as_object_mut() {
+                        obj.remove("interactionGraph");
+                    }
+                } else {
+                    comp["interactionGraph"] = graph;
+                }
+                continue;
+            }
+            "replace-composition" => {
+                next["composition"] = operation
+                    .get("composition")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                continue;
+            }
+            "set-tracks" => {
+                let tracks = operation.get("tracks").cloned().unwrap_or(Value::Null);
+                next["composition"]["tracks"] = tracks;
+                let ids = stu_track_clips_layer_ids(&next["composition"]);
+                stu_mark_tracked(next.get_mut("composition").unwrap(), &ids);
+                continue;
+            }
+            "split-clip" | "trim-clip" | "move-clip" | "delete-clip" => {
+                let mut tracks = get_tracks(comp)?;
+                let find_track = |tracks: &[Value], tid: &str| -> Option<usize> {
+                    tracks
+                        .iter()
+                        .position(|t| t.get("id").and_then(|v| v.as_str()) == Some(tid))
+                };
+                let clips_of = |track: &Value| -> Vec<Value> {
+                    track
+                        .get("clips")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                match ty {
+                    "split-clip" => {
+                        let track_id = operation.get("trackId").and_then(|v| v.as_str()).unwrap_or("");
+                        let Some(ti) = find_track(&tracks, track_id) else {
+                            return Err(format!("Track not found: {}", track_id));
+                        };
+                        let clip_id = operation.get("clipId").and_then(|v| v.as_str()).unwrap_or("");
+                        let mut clips = clips_of(&tracks[ti]);
+                        let Some(ci) = clips.iter().position(|c| c.get("id").and_then(|v| v.as_str()) == Some(clip_id)) else {
+                            return Err(format!("Clip not found: {}", clip_id));
+                        };
+                        let clip = clips[ci].clone();
+                        let start = stu_int_field(&clip, "startFrame");
+                        let dur = stu_int_field(&clip, "durationFrames");
+                        let split_frame = operation.get("splitFrame").map(|v| stu_int(v)).unwrap_or(0);
+                        let rel = split_frame - start;
+                        if rel <= 0 || rel >= dur {
+                            return Err("splitFrame must be strictly inside clip duration".to_string());
+                        }
+                        let mut first = clip.clone();
+                        first["durationFrames"] = Value::from(rel);
+                        let trim_in = stu_int_field(&clip, "trimInFrames");
+                        let clip_name = clip
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("undefined")
+                            .to_string();
+                        let mut second = clip.clone();
+                        second["id"] = Value::String(format!("{}-s{}", clip_id, pre_revision));
+                        second["name"] = Value::String(format!("{} (Part 2)", clip_name));
+                        second["startFrame"] = Value::from(split_frame);
+                        second["durationFrames"] = Value::from(dur - rel);
+                        second["trimInFrames"] = Value::from(trim_in + rel);
+                        clips.splice(ci..=ci, [first, second]);
+                        tracks[ti]["clips"] = Value::Array(clips);
+                    }
+                    "trim-clip" => {
+                        let track_id = operation.get("trackId").and_then(|v| v.as_str()).unwrap_or("");
+                        let Some(ti) = find_track(&tracks, track_id) else {
+                            return Err(format!("Track not found: {}", track_id));
+                        };
+                        let clip_id = operation.get("clipId").and_then(|v| v.as_str()).unwrap_or("");
+                        let mut clips = clips_of(&tracks[ti]);
+                        let Some(ci) = clips.iter().position(|c| c.get("id").and_then(|v| v.as_str()) == Some(clip_id)) else {
+                            return Err(format!("Clip not found: {}", clip_id));
+                        };
+                        let delta_in = operation.get("deltaIn").map(|v| stu_int(v)).unwrap_or(0);
+                        let delta_out = operation.get("deltaOut").map(|v| stu_int(v)).unwrap_or(0);
+                        let dur = stu_int_field(&clips[ci], "durationFrames");
+                        let new_dur = dur - delta_in + delta_out;
+                        if new_dur < 1 {
+                            return Err("Trim would result in non-positive duration".to_string());
+                        }
+                        let start = stu_int_field(&clips[ci], "startFrame");
+                        clips[ci]["startFrame"] = Value::from(start + delta_in);
+                        clips[ci]["durationFrames"] = Value::from(new_dur);
+                        let trim_in = stu_int_field(&clips[ci], "trimInFrames");
+                        clips[ci]["trimInFrames"] = Value::from((trim_in + delta_in).max(0));
+                        let trim_out = stu_int_field(&clips[ci], "trimOutFrames");
+                        clips[ci]["trimOutFrames"] = Value::from((trim_out + delta_out).max(0));
+                        tracks[ti]["clips"] = Value::Array(clips);
+                    }
+                    "move-clip" => {
+                        let from_id = operation.get("fromTrackId").and_then(|v| v.as_str()).unwrap_or("");
+                        let to_id = operation.get("toTrackId").and_then(|v| v.as_str()).unwrap_or("");
+                        let Some(fi) = find_track(&tracks, from_id) else {
+                            return Err(format!("Source track not found: {}", from_id));
+                        };
+                        let Some(ti) = find_track(&tracks, to_id) else {
+                            return Err(format!("Destination track not found: {}", to_id));
+                        };
+                        let clip_id = operation.get("clipId").and_then(|v| v.as_str()).unwrap_or("");
+                        let mut from_clips = clips_of(&tracks[fi]);
+                        let Some(ci) = from_clips.iter().position(|c| c.get("id").and_then(|v| v.as_str()) == Some(clip_id)) else {
+                            return Err(format!("Clip not found: {}", clip_id));
+                        };
+                        let mut clip = from_clips.remove(ci);
+                        clip["trackId"] = Value::String(to_id.to_string());
+                        let new_start = operation.get("newStartFrame").map(|v| stu_int(v)).unwrap_or(0);
+                        clip["startFrame"] = Value::from(new_start.max(0));
+                        tracks[fi]["clips"] = Value::Array(from_clips);
+                        let mut to_clips = clips_of(&tracks[ti]);
+                        to_clips.push(clip);
+                        to_clips.sort_by_key(|c| stu_int_field(c, "startFrame"));
+                        tracks[ti]["clips"] = Value::Array(to_clips);
+                    }
+                    _ => {
+                        let track_id = operation.get("trackId").and_then(|v| v.as_str()).unwrap_or("");
+                        let Some(ti) = find_track(&tracks, track_id) else {
+                            return Err(format!("Track not found: {}", track_id));
+                        };
+                        let clip_id = operation.get("clipId").and_then(|v| v.as_str()).unwrap_or("");
+                        let mut clips = clips_of(&tracks[ti]);
+                        let Some(ci) = clips.iter().position(|c| c.get("id").and_then(|v| v.as_str()) == Some(clip_id)) else {
+                            return Err(format!("Clip not found: {}", clip_id));
+                        };
+                        let deleted = clips.remove(ci);
+                        let deleted_layer = deleted
+                            .get("layerId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        tracks[ti]["clips"] = Value::Array(clips.clone());
+                        if operation.get("ripple") == Some(&Value::Bool(true)) {
+                            let shift = stu_int_field(&deleted, "durationFrames");
+                            let deleted_start = stu_int_field(&deleted, "startFrame");
+                            let mut shifted: Vec<Value> = clips
+                                .into_iter()
+                                .map(|mut c| {
+                                    let s = stu_int_field(&c, "startFrame");
+                                    if s > deleted_start {
+                                        c["startFrame"] = Value::from((s - shift).max(0));
+                                    }
+                                    c
+                                })
+                                .collect();
+                            let _ = &mut shifted;
+                            tracks[ti]["clips"] = Value::Array(shifted);
+                        }
+                        next["composition"]["tracks"] = Value::Array(tracks);
+                        stu_mark_tracked(next.get_mut("composition").unwrap(), &[deleted_layer]);
+                        continue;
+                    }
+                }
+                next["composition"]["tracks"] = Value::Array(tracks);
+                continue;
+            }
+            "add-layer" => {
+                let layers = comp
+                    .pointer("/layers")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let index = operation
+                    .get("index")
+                    .map(|v| stu_int(v))
+                    .unwrap_or(layers.len() as i64);
+                if index < 0 || index > layers.len() as i64 {
+                    return Err("Motion insertion index outside layer range".to_string());
+                }
+                let new_layer = operation.get("layer").cloned().unwrap_or(Value::Null);
+                let new_id = new_layer.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if layers
+                    .iter()
+                    .any(|l| l.get("id").and_then(|v| v.as_str()) == Some(new_id.as_str()))
+                {
+                    return Err("Motion layer id already exists".to_string());
+                }
+                let mut layers = layers;
+                layers.insert(index as usize, new_layer);
+                comp["layers"] = Value::Array(layers);
+                if let Some(tracked) = comp.get("trackedLayers").and_then(|v| v.as_array()).cloned() {
+                    let remaining: Vec<Value> = tracked
+                        .into_iter()
+                        .filter(|t| t.as_str() != Some(new_id.as_str()))
+                        .collect();
+                    if remaining.is_empty() {
+                        if let Some(obj) = comp.as_object_mut() {
+                            obj.remove("trackedLayers");
+                        }
+                    } else {
+                        comp["trackedLayers"] = Value::Array(remaining);
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        // Layer-addressed operations.
+        let layer_id = operation.get("layerId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let layers_now: Vec<Value> = next
+            .pointer("/composition/layers")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let Some(li) = layers_now
+            .iter()
+            .position(|l| l.get("id").and_then(|v| v.as_str()) == Some(layer_id.as_str()))
+        else {
+            if ["remove-layer", "move-layer", "set-text", "set-property", "set-track"]
+                .contains(&ty)
+            {
+                return Err(format!("Motion layer not found: {}", layer_id));
+            }
+            return Err(format!("Unsupported Motion edit operation: {}", ty));
+        };
+        match ty {
+            "remove-layer" => {
+                let mut layers = layers_now;
+                layers.remove(li);
+                next["composition"]["layers"] = Value::Array(layers);
+            }
+            "move-layer" => {
+                let to_index = operation.get("toIndex").map(|v| stu_int(v)).unwrap_or(0);
+                if to_index < 0 || to_index >= layers_now.len() as i64 {
+                    return Err("Motion target index outside layer range".to_string());
+                }
+                let mut layers = layers_now;
+                let layer = layers.remove(li);
+                layers.insert(to_index as usize, layer);
+                next["composition"]["layers"] = Value::Array(layers);
+            }
+            "set-text" => {
+                let kind = layers_now[li]
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if kind != "text" {
+                    return Err("Cannot edit text on a non-text layer".to_string());
+                }
+                next["composition"]["layers"][li]["text"] =
+                    operation.get("text").cloned().unwrap_or(Value::Null);
+            }
+            "set-property" => {
+                let property = operation
+                    .get("property")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                next["composition"]["layers"][li][property] =
+                    operation.get("value").cloned().unwrap_or(Value::Null);
+            }
+            "set-track" => {
+                let track = operation.get("track").cloned().unwrap_or(Value::Null);
+                let prop = track.get("property").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let tracks_arr = next["composition"]["layers"][li]
+                    .get("tracks")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let mut tracks_arr = tracks_arr;
+                if let Some(pos) = tracks_arr
+                    .iter()
+                    .position(|t| t.get("property").and_then(|v| v.as_str()) == Some(prop.as_str()))
+                {
+                    tracks_arr[pos] = track;
+                } else {
+                    tracks_arr.push(track);
+                }
+                next["composition"]["layers"][li]["tracks"] = Value::Array(tracks_arr);
+            }
+            _ => {
+                return Err(format!("Unsupported Motion edit operation: {}", ty));
+            }
+        }
+    }
+    let comp = next.get_mut("composition").unwrap();
+    let has_tracks = comp
+        .get("tracks")
+        .and_then(|v| v.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if has_tracks {
+        let ids = stu_track_clips_layer_ids(comp);
+        stu_mark_tracked(comp, &ids);
+    }
+    stu_prune_tracked(comp);
+    if let Some(obj) = next.as_object_mut() {
+        obj.insert(
+            "revision".to_string(),
+            Value::from(pre_revision + 1),
+        );
+        obj.insert("updatedAt".to_string(), Value::String(stu_now_iso()));
+    }
+    Ok(next)
+}
+
+fn stu_archive_revision(root: &str, id: &str, before: &Value) -> Result<(), String> {
+    let dir = stu_projects_dir(root, true)?.join(format!("{}.history", id));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let revision = before.get("revision").and_then(|v| svc_int_of(v)).unwrap_or(0);
+    let file = dir.join(format!("r{:010}.json", revision));
+    let encoded = format!(
+        "{}\n",
+        serde_json::to_string_pretty(before).unwrap_or_default()
+    );
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&file) {
+        Ok(mut f) => {
+            use std::io::Write as _;
+            f.write_all(encoded.as_bytes())
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing = stu_read_project(root, id).unwrap_or(before.clone());
+            let _ = existing;
+            let existing_text = std::fs::read_to_string(&file).unwrap_or_default();
+            let equal = serde_json::from_str::<Value>(&existing_text)
+                .map(|v| v == *before)
+                .unwrap_or(false);
+            if equal {
+                Ok(())
+            } else {
+                Err("Motion recovery snapshot conflicts with committed revision".to_string())
+            }
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn stu_update_project(
+    root: &str,
+    id: &str,
+    base_revision: i64,
+    operations: &[Value],
+) -> Result<Value, String> {
+    if !stu_id_ok(id) {
+        return Err("Invalid SuperAgent Studio project id".to_string());
+    }
+    let dir = stu_projects_dir(root, false)?;
+    let file = dir.join(format!("{}.json", id));
+    let lock_file = PathBuf::from(format!("{}.lock", file.to_string_lossy()));
+    let _lock_guard = StuLockGuard::acquire(&lock_file)?;
+    let before = stu_read_project(root, id)?;
+    let next = stu_apply_edits(&before, base_revision, operations)?;
+    stu_archive_revision(root, id, &before)?;
+    let tmp = PathBuf::from(format!(
+        "{}.{:016x}.tmp",
+        file.to_string_lossy(),
+        (svc_now_ms() as u64) ^ ((std::process::id() as u64) << 32)
+    ));
+    let body = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&next).unwrap_or_default()
+    );
+    std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+    let renamed = std::fs::rename(&tmp, &file);
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(renamed.err().unwrap().to_string());
+    }
+    Ok(next)
+}
+
+struct StuLockGuard {
+    path: PathBuf,
+}
+
+impl StuLockGuard {
+    fn acquire(path: &Path) -> Result<Self, String> {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(_) => Ok(StuLockGuard {
+                path: path.to_path_buf(),
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err("Motion project is locked by another editor".to_string())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+impl Drop for StuLockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn stu_op_cache() -> &'static Mutex<std::collections::HashMap<String, (Value, i64)>> {
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<String, (Value, i64)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn stu_edit_common(
+    req: &TurnRequest,
+    project_id: &str,
+    expected_revision: i64,
+    edits: &[Value],
+    summary: &str,
+    operation_id: Option<String>,
+) -> (String, bool) {
+    // Prune stale idempotency entries (10 minutes, TS parity).
+    {
+        let now = svc_now_ms();
+        if let Ok(mut cache) = stu_op_cache().lock() {
+            cache.retain(|_, (_, ts)| now - *ts < 600_000);
+        }
+    }
+    let op_id = operation_id.unwrap_or_else(|| {
+        format!(
+            "op-{}-{}",
+            svc_now_ms(),
+            sa_uuid().replace('-', "").chars().take(5).collect::<String>()
+        )
+    });
+    if let Ok(cache) = stu_op_cache().lock() {
+        if let Some((result, _)) = cache.get(&op_id) {
+            return (result.to_string(), false);
+        }
+    }
+    let root = match stu_workspace_root(&req.workspace) {
+        Ok(r) => r,
+        Err(e) => return (e, false),
+    };
+    match stu_update_project(&root, project_id, expected_revision, edits) {
+        Ok(updated) => {
+            let revision_before = expected_revision;
+            let revision_after = updated
+                .get("revision")
+                .and_then(|v| svc_int_of(v))
+                .unwrap_or(0);
+            let receipt = serde_json::json!({
+                "operationId": op_id,
+                "status": "applied",
+                "timestamp": stu_now_iso(),
+                "actor": "assistant",
+                "projectId": project_id,
+                "studioId": project_id,
+                "projectName": updated.get("name").cloned().unwrap_or(Value::Null),
+                "revision": revision_after,
+                "revisionBefore": revision_before,
+                "revisionAfter": revision_after,
+                "summary": summary,
+                "affectedEntities": {
+                    "layers": edits.iter().filter_map(|e| e.get("layerId").and_then(|v| v.as_str()).map(|s| s.to_string())).collect::<Vec<_>>(),
+                    "tracks": edits.iter().filter_map(|e| e.get("trackId").and_then(|v| v.as_str()).map(|s| s.to_string())).collect::<Vec<_>>(),
+                    "clips": edits.iter().filter_map(|e| e.get("clipId").and_then(|v| v.as_str()).map(|s| s.to_string())).collect::<Vec<_>>(),
+                },
+                "reversible": true,
+            });
+            let payload = serde_json::json!({
+                "success": true,
+                "receipt": receipt,
+                "projectId": project_id,
+                "studioId": project_id,
+                "revision": revision_after,
+            });
+            if let Ok(mut cache) = stu_op_cache().lock() {
+                cache.insert(op_id, (payload.clone(), svc_now_ms()));
+            }
+            (payload.to_string(), false)
+        }
+        Err(e) => {
+            if e.contains("revision conflict") {
+                let payload = serde_json::json!({
+                    "success": false,
+                    "conflict": true,
+                    "error": "Revision conflict",
+                    "message": e,
+                    "expectedRevision": expected_revision,
+                    "suggestion": "Inspect the latest project revision to rebase edits on human changes.",
+                });
+                (payload.to_string(), false)
+            } else {
+                (e, false)
+            }
+        }
+    }
+}
+
+fn execute_studio_list_projects(req: &TurnRequest) -> (String, bool) {
+    let work = (|| -> Result<Value, String> {
+        let root = stu_workspace_root(&req.workspace)?;
+        let dir = stu_projects_dir(&root, false)?;
+        let mut projects: Vec<Value> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        names.sort();
+        for name in names {
+            let Some(id) = name.strip_suffix(".json") else {
+                continue;
+            };
+            if !stu_id_ok(id) {
+                continue;
+            }
+            if let Ok(project) = stu_read_project(&root, id) {
+                projects.push(serde_json::json!({
+                    "studioId": project.get("id").cloned().unwrap_or(Value::Null),
+                    "name": project.get("name").cloned().unwrap_or(Value::Null),
+                    "revision": project.get("revision").cloned().unwrap_or(Value::Null),
+                }));
+            }
+        }
+        Ok(serde_json::json!({"projects": projects}))
+    })();
+    match work {
+        Ok(v) => (v.to_string(), false),
+        Err(e) => (e, false),
+    }
+}
+
+fn execute_studio_inspect_project(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let work = (|| -> Result<Value, String> {
+        let root = stu_workspace_root(&req.workspace)?;
+        let id = args
+            .get("projectId")
+            .and_then(|v| v.as_str())
+            .or_else(|| args.get("studioId").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        let project = stu_read_project(&root, id)?;
+        let comp = project.get("composition").cloned().unwrap_or(Value::Null);
+        let layers: Vec<Value> = comp
+            .get("layers")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .map(|l| {
+                        let kind = l.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                        let mut out = serde_json::json!({
+                            "id": l.get("id").cloned().unwrap_or(Value::Null),
+                            "kind": l.get("kind").cloned().unwrap_or(Value::Null),
+                            "x": l.get("x").cloned().unwrap_or(Value::Null),
+                            "y": l.get("y").cloned().unwrap_or(Value::Null),
+                            "width": l.get("width").cloned().unwrap_or(Value::Null),
+                            "height": l.get("height").cloned().unwrap_or(Value::Null),
+                            "opacity": l.get("opacity").cloned().unwrap_or(Value::Null),
+                            "tracks": l.get("tracks").and_then(|v| v.as_array()).map(|tracks| {
+                                tracks.iter().map(|t| serde_json::json!({
+                                    "property": t.get("property").cloned().unwrap_or(Value::Null),
+                                    "keyframeCount": t.get("keyframes").and_then(|k| k.as_array()).map(|a| a.len()).unwrap_or(0),
+                                })).collect::<Vec<_>>()
+                            }).unwrap_or_default(),
+                        });
+                        if kind == "text" {
+                            out["text"] = l.get("text").cloned().unwrap_or(Value::Null);
+                            out["fontSize"] = l.get("fontSize").cloned().unwrap_or(Value::Null);
+                        }
+                        out
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let audio = comp
+            .get("audioTracks")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_else(|| {
+                comp.get("audio")
+                    .map(|a| vec![a.clone()])
+                    .unwrap_or_default()
+            });
+        let audio_tracks: Vec<Value> = audio
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "assetId": a.get("assetId").cloned().unwrap_or(Value::Null),
+                    "startFrame": a.get("startFrame").cloned().unwrap_or(Value::Null),
+                    "volume": a.get("volume").cloned().unwrap_or(Value::Null),
+                    "role": a.get("role").cloned().unwrap_or(Value::Null),
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "projectId": project.get("id").cloned().unwrap_or(Value::Null),
+            "studioId": project.get("id").cloned().unwrap_or(Value::Null),
+            "name": project.get("name").cloned().unwrap_or(Value::Null),
+            "revision": project.get("revision").cloned().unwrap_or(Value::Null),
+            "composition": {
+                "width": comp.get("width").cloned().unwrap_or(Value::Null),
+                "height": comp.get("height").cloned().unwrap_or(Value::Null),
+                "fps": comp.get("fps").cloned().unwrap_or(Value::Null),
+                "durationFrames": comp.get("durationFrames").cloned().unwrap_or(Value::Null),
+                "background": comp.get("background").cloned().unwrap_or(Value::Null),
+                "layerCount": layers.len(),
+                "layers": layers,
+                "tracks": comp.get("tracks").cloned().unwrap_or(Value::Null),
+                "audioTracks": audio_tracks,
+            },
+        }))
+    })();
+    match work {
+        Ok(v) => (v.to_string(), false),
+        Err(e) => (e, false),
+    }
+}
+
+fn execute_studio_edit_project(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let project_id = args
+        .get("projectId")
+        .and_then(|v| v.as_str())
+        .or_else(|| args.get("studioId").and_then(|v| v.as_str()))
+        .unwrap_or("");
+    if project_id.is_empty() {
+        return (
+            serde_json::json!({"success": false, "error": "Missing projectId or studioId"})
+                .to_string(),
+            false,
+        );
+    }
+    let expected = args
+        .get("expectedRevision")
+        .map(|v| stu_int(v))
+        .unwrap_or(-1);
+    let edits: Vec<Value> = args
+        .get("edits")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let summary = args
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Applied Studio edits")
+        .to_string();
+    let operation_id = args
+        .get("operationId")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    stu_edit_common(req, project_id, expected, &edits, &summary, operation_id)
+}
+
+fn execute_studio_clip_edit(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let project_id = args
+        .get("projectId")
+        .and_then(|v| v.as_str())
+        .or_else(|| args.get("studioId").and_then(|v| v.as_str()))
+        .unwrap_or("");
+    if project_id.is_empty() {
+        return (
+            serde_json::json!({"success": false, "error": "Missing projectId or studioId"})
+                .to_string(),
+            false,
+        );
+    }
+    let op = args.get("operation").cloned().unwrap_or(Value::Null);
+    let op_type = op.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let edit = match op_type {
+        "split" => serde_json::json!({
+            "type": "split-clip",
+            "trackId": op.get("trackId").cloned().unwrap_or(Value::Null),
+            "clipId": op.get("clipId").cloned().unwrap_or(Value::Null),
+            "splitFrame": op.get("splitFrame").cloned().unwrap_or(Value::Null),
+        }),
+        "trim" => serde_json::json!({
+            "type": "trim-clip",
+            "trackId": op.get("trackId").cloned().unwrap_or(Value::Null),
+            "clipId": op.get("clipId").cloned().unwrap_or(Value::Null),
+            "deltaIn": if op.get("deltaIn").is_some() { op.get("deltaIn").cloned().unwrap() } else { Value::from(0) },
+            "deltaOut": if op.get("deltaOut").is_some() { op.get("deltaOut").cloned().unwrap() } else { Value::from(0) },
+        }),
+        "move" => serde_json::json!({
+            "type": "move-clip",
+            "fromTrackId": op.get("fromTrackId").cloned().or_else(|| op.get("trackId").cloned()).unwrap_or(Value::Null),
+            "toTrackId": op.get("toTrackId").cloned().unwrap_or(Value::Null),
+            "clipId": op.get("clipId").cloned().unwrap_or(Value::Null),
+            "newStartFrame": op.get("newStartFrame").cloned().unwrap_or(Value::Null),
+        }),
+        "delete" => serde_json::json!({
+            "type": "delete-clip",
+            "trackId": op.get("trackId").cloned().unwrap_or(Value::Null),
+            "clipId": op.get("clipId").cloned().unwrap_or(Value::Null),
+            "ripple": Value::Bool(op.get("ripple") == Some(&Value::Bool(true))),
+        }),
+        other => {
+            return (
+                serde_json::json!({"success": false, "error": format!("Unsupported clip operation: {}", other)})
+                    .to_string(),
+                false,
+            )
+        }
+    };
+    let expected = args
+        .get("expectedRevision")
+        .map(|v| stu_int(v))
+        .unwrap_or(-1);
+    let summary = args
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            format!(
+                "Clip {} on track {}",
+                op_type,
+                op.get("trackId")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| op.get("fromTrackId").and_then(|v| v.as_str()))
+                    .unwrap_or("")
+            )
+        });
+    let operation_id = args
+        .get("operationId")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    stu_edit_common(req, project_id, expected, &[edit], &summary, operation_id)
+}
+
+fn stu_job_id_ok(id: &str) -> bool {
+    for prefix in ["studiojob-", "motionjob-"] {
+        if let Some(rest) = id.strip_prefix(prefix) {
+            return rest.len() == 24
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        }
+    }
+    false
+}
+
+fn stu_read_job(root: &str, id: &str) -> Result<Value, String> {
+    if !stu_job_id_ok(id) {
+        return Err("Invalid Motion job id".to_string());
+    }
+    let storage = stu_storage_root(root, true)?;
+    let jobs_dir = storage.join("jobs");
+    let _ = std::fs::create_dir_all(&jobs_dir);
+    let file = jobs_dir.join(format!("{}.json", id));
+    let meta = std::fs::symlink_metadata(&file).map_err(|_| {
+        format!(
+            "ENOENT: no such file or directory, lstat '{}'",
+            file.to_string_lossy().replace('\\', "/")
+        )
+    })?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 100_000 {
+        return Err("Unsafe Motion job file".to_string());
+    }
+    let text = std::fs::read_to_string(&file)
+        .map_err(|_| "Unsafe Motion job file".to_string())?;
+    let job: Value =
+        serde_json::from_str(&text).map_err(|_| "Invalid or foreign Motion job record".to_string())?;
+    let statuses = [
+        "queued", "preparing", "rendering", "validating", "completed", "failed", "cancelled",
+        "interrupted",
+    ];
+    let valid = job.get("schemaVersion").and_then(|v| v.as_i64()) == Some(1)
+        && job.get("id").and_then(|v| v.as_str()) == Some(id)
+        && job
+            .get("workspaceRoot")
+            .and_then(|v| v.as_str())
+            .map(|w| stu_normalize_path(w).to_lowercase() == root.to_lowercase())
+            .unwrap_or(false)
+        && job
+            .get("projectId")
+            .and_then(|v| v.as_str())
+            .map(|p| {
+                let hex_ok = |s: &str| {
+                    s.len() == 20
+                        && s.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                };
+                p.strip_prefix("studio-").map(hex_ok).unwrap_or(false)
+                    || p.strip_prefix("motion-").map(hex_ok).unwrap_or(false)
+            })
+            .unwrap_or(false)
+        && job.get("revision").and_then(|v| svc_int_of(v)).map(|n| n >= 1).unwrap_or(false)
+        && job
+            .get("framesCompleted")
+            .and_then(|v| svc_int_of(v))
+            .map(|n| n >= 0)
+            .unwrap_or(false)
+        && job
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(|s| statuses.contains(&s))
+            .unwrap_or(false)
+        && job
+            .pointer("/profile/frameCount")
+            .and_then(|v| svc_int_of(v))
+            .is_some();
+    if !valid {
+        return Err("Invalid or foreign Motion job record".to_string());
+    }
+    Ok(job)
+}
+
+fn execute_motion_status(req: &TurnRequest, args: &Value, studio_alias: bool) -> (String, bool) {
+    let work = (|| -> Result<Value, String> {
+        let root = stu_workspace_root(&req.workspace)?;
+        let job_id = args.get("jobId").and_then(|v| v.as_str()).unwrap_or("");
+        let job = stu_read_job(&root, job_id)?;
+        let project_id = job
+            .get("projectId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let current = stu_read_project(&root, &project_id)?;
+        let mut out = serde_json::json!({
+            "status": job.get("status").cloned().unwrap_or(Value::Null),
+            "motionId": job.get("projectId").cloned().unwrap_or(Value::Null),
+            "revision": job.get("revision").cloned().unwrap_or(Value::Null),
+            "progressFrames": job.get("framesCompleted").cloned().unwrap_or(Value::Null),
+            "totalFrames": job.pointer("/profile/frameCount").cloned().unwrap_or(Value::Null),
+        });
+        if let Some(artifact) = job.get("artifact").filter(|v| !v.is_null()) {
+            out["artifact"] = artifact.clone();
+        }
+        if let Some(error) = job.get("error").filter(|v| !v.is_null()) {
+            out["error"] = error.clone();
+        }
+        let job_revision = job.get("revision").and_then(|v| svc_int_of(v)).unwrap_or(0);
+        let current_revision = current
+            .get("revision")
+            .and_then(|v| svc_int_of(v))
+            .unwrap_or(0);
+        if current_revision == job_revision {
+            out["quality"] = serde_json::json!({
+                "frames": current.pointer("/composition/durationFrames").cloned().unwrap_or(Value::Null),
+                "layers": current.pointer("/composition/layers").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                "note": "Slice approximation; TS motion quality inspector is not ported.",
+            });
+        } else {
+            out["qualityNote"] =
+                Value::String("Job is pinned to an older revision; quality report requires the original snapshot".to_string());
+        }
+        if studio_alias {
+            out["studioId"] = job.get("projectId").cloned().unwrap_or(Value::Null);
+        }
+        Ok(out)
+    })();
+    match work {
+        Ok(v) => (v.to_string(), false),
+        Err(e) => (e, false),
+    }
+}
+
+fn stu_even_dim(n: f64) -> f64 {
+    (n / 2.0).round() * 2.0
+}
+
+fn stu_even_at_least16(n: f64) -> f64 {
+    stu_even_dim(n).max(16.0)
+}
+
+fn stu_clamp(v: f64, lo: f64, hi: f64) -> f64 {
+    v.min(hi).max(lo)
+}
+
+fn stu_round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn stu_upscale_composition(project: &Value, args: &Value) -> Result<Value, String> {
+    let source = project
+        .pointer("/composition/stackBase")
+        .cloned()
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| project.get("composition").cloned().unwrap_or(Value::Null));
+    let src_w = source.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let src_h = source.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if src_w <= 0.0 || src_h <= 0.0 {
+        return Err("Invalid motion project file".to_string());
+    }
+    let target_widths: std::collections::HashMap<&str, f64> = [
+        ("1080p", 1920.0),
+        ("2k", 2560.0),
+        ("4k", 3840.0),
+        ("uhd", 3840.0),
+    ]
+    .into_iter()
+    .collect();
+    let target_width: f64;
+    if let Some(tw_raw) = args.get("targetWidth").filter(|v| !v.is_null()) {
+        let tw = svc_int_of(tw_raw);
+        match tw {
+            Some(n) if (160..=3840).contains(&n) && n % 2 == 0 => {
+                target_width = n as f64;
+            }
+            _ => {
+                return Err(
+                    "targetWidth must be an even integer between 160 and 3840".to_string(),
+                )
+            }
+        }
+    } else if let Some(target) = args.get("target").and_then(|v| v.as_str()) {
+        let Some(&max_dim) = target_widths.get(target) else {
+            return Err(format!("Unsupported upscale target: {}", target));
+        };
+        let is_portrait = src_h > src_w;
+        let is_square = (src_w - src_h).abs() < 4.0;
+        let aspect = src_w / src_h;
+        target_width = if is_square {
+            if target == "4k" || target == "uhd" {
+                2160.0
+            } else if target == "2k" {
+                1440.0
+            } else {
+                1080.0
+            }
+        } else if is_portrait {
+            stu_even_at_least16(max_dim * aspect)
+        } else {
+            max_dim
+        };
+    } else {
+        let scale = args
+            .get("scale")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(2.0);
+        if !(1.0..=8.0).contains(&scale) {
+            return Err("scale factor must be between 1 and 8".to_string());
+        }
+        target_width = stu_even_at_least16(src_w * scale);
+    }
+    let target_width = target_width.min(3840.0);
+    let target_height = stu_even_at_least16(target_width * (src_h / src_w));
+    if target_height > 3840.0 {
+        return Err("Upscaled height exceeds 3840px limit".to_string());
+    }
+    let factor = target_width / src_w;
+    let layers_in: Vec<Value> = source
+        .get("layers")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let layers_out: Vec<Value> = layers_in
+        .iter()
+        .map(|layer| {
+            let w = stu_clamp((stu_num(layer.get("width").unwrap_or(&Value::Null)) * factor).round(), 1.0, 100000.0);
+            let h = stu_clamp((stu_num(layer.get("height").unwrap_or(&Value::Null)) * factor).round(), 1.0, 100000.0);
+            let x = stu_clamp((stu_num(layer.get("x").unwrap_or(&Value::Null)) * factor).round(), -100000.0, 100000.0);
+            let y = stu_clamp((stu_num(layer.get("y").unwrap_or(&Value::Null)) * factor).round(), -100000.0, 100000.0);
+            let mut out = layer.clone();
+            out["x"] = Value::from(x as i64);
+            out["y"] = Value::from(y as i64);
+            out["width"] = Value::from(w as i64);
+            out["height"] = Value::from(h as i64);
+            let tracks_in: Vec<Value> = layer
+                .get("tracks")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let tracks_out: Vec<Value> = tracks_in
+                .iter()
+                .map(|t| {
+                    let mut t = t.clone();
+                    let prop = t.get("property").and_then(|v| v.as_str()).unwrap_or("");
+                    if prop == "x" || prop == "y" {
+                        if let Some(kfs) = t.get("keyframes").and_then(|v| v.as_array()).cloned() {
+                            let scaled: Vec<Value> = kfs
+                                .iter()
+                                .map(|k| {
+                                    let mut k = k.clone();
+                                    let val = stu_clamp(
+                                        (stu_num(k.get("value").unwrap_or(&Value::Null)) * factor).round(),
+                                        -100000.0,
+                                        100000.0,
+                                    );
+                                    k["value"] = Value::from(val as i64);
+                                    k
+                                })
+                                .collect();
+                            t["keyframes"] = Value::Array(scaled);
+                        }
+                    } else if prop == "strokeDashoffset" {
+                        if let Some(kfs) = t.get("keyframes").and_then(|v| v.as_array()).cloned() {
+                            let scaled: Vec<Value> = kfs
+                                .iter()
+                                .map(|k| {
+                                    let mut k = k.clone();
+                                    k["value"] = Value::from(stu_round2(
+                                        stu_num(k.get("value").unwrap_or(&Value::Null)) * factor,
+                                    ));
+                                    k
+                                })
+                                .collect();
+                            t["keyframes"] = Value::Array(scaled);
+                        }
+                    }
+                    t
+                })
+                .collect();
+            out["tracks"] = Value::Array(tracks_out);
+            let kind = out.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if kind == "text" {
+                let fs = stu_clamp(
+                    (stu_num(out.get("fontSize").unwrap_or(&Value::Null)) * factor).round(),
+                    1.0,
+                    1024.0,
+                );
+                out["fontSize"] = Value::from(fs as i64);
+            }
+            if kind == "rect" && out.get("cornerRadius").is_some() {
+                let cr = stu_num(out.get("cornerRadius").unwrap()).round() * factor;
+                let capped = cr.min(w / 2.0).min(h / 2.0);
+                out["cornerRadius"] = Value::from(capped.round() as i64);
+            }
+            if kind == "path" {
+                if out.get("strokeWidth").is_some() {
+                    let sw = (stu_num(out.get("strokeWidth").unwrap()) * factor).max(0.1);
+                    out["strokeWidth"] = Value::from(stu_round2(sw));
+                }
+                if let Some(dash) = out.get("strokeDasharray").and_then(|v| v.as_array()).cloned() {
+                    if !dash.is_empty() {
+                        out["strokeDasharray"] = Value::Array(
+                            dash.iter()
+                                .map(|d| {
+                                    Value::from(stu_round2(stu_num(d).max(0.1 * factor)))
+                                })
+                                .collect(),
+                        );
+                    }
+                }
+                if out.get("strokeDashoffset").is_some() {
+                    let so = stu_num(out.get("strokeDashoffset").unwrap()) * factor;
+                    out["strokeDashoffset"] = Value::from(stu_round2(so));
+                }
+                if factor != 1.0 {
+                    let sx = out.get("scaleX").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                    let sy = out.get("scaleY").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                    out["scaleX"] = Value::from(((sx * factor) * 10000.0).round() / 10000.0);
+                    out["scaleY"] = Value::from(((sy * factor) * 10000.0).round() / 10000.0);
+                }
+            }
+            out
+        })
+        .collect();
+    let mut base = source.clone();
+    base["width"] = Value::from(target_width as i64);
+    base["height"] = Value::from(target_height as i64);
+    base["layers"] = Value::Array(layers_out);
+    if let Some(obj) = base.as_object_mut() {
+        obj.remove("effectStack");
+        obj.remove("stackBase");
+    }
+    Ok(base)
+}
+
+fn execute_motion_upscale(req: &TurnRequest, args: &Value, studio_alias: bool) -> (String, bool) {
+    let work = (|| -> Result<Value, String> {
+        let root = stu_workspace_root(&req.workspace)?;
+        let motion_id = args
+            .get("motionId")
+            .and_then(|v| v.as_str())
+            .or_else(|| args.get("studioId").and_then(|v| v.as_str()))
+            .unwrap_or("")
+            .to_string();
+        let job_id = args
+            .get("jobId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if motion_id.is_empty() && job_id.is_empty() {
+            return Err("Either motionId (to upscale scene composition) or jobId (to upscale rendered video artifact) must be provided.".to_string());
+        }
+        let mut results = serde_json::json!({});
+        if !motion_id.is_empty() {
+            let current = stu_read_project(&root, &motion_id)?;
+            let composition = stu_upscale_composition(&current, args)?;
+            let prev_w = current.pointer("/composition/width").cloned().unwrap_or(Value::Null);
+            let prev_h = current.pointer("/composition/height").cloned().unwrap_or(Value::Null);
+            let cur_rev = current.get("revision").and_then(|v| svc_int_of(v)).unwrap_or(0);
+            let updated = stu_update_project(
+                &root,
+                &motion_id,
+                cur_rev,
+                &[serde_json::json!({"type": "replace-composition", "composition": composition})],
+            )?;
+            let mut project_out = serde_json::json!({
+                "motionId": motion_id,
+                "previousDimensions": {"width": prev_w, "height": prev_h},
+                "upscaledDimensions": {
+                    "width": updated.pointer("/composition/width").cloned().unwrap_or(Value::Null),
+                    "height": updated.pointer("/composition/height").cloned().unwrap_or(Value::Null),
+                },
+                "revision": updated.get("revision").cloned().unwrap_or(Value::Null),
+            });
+            if studio_alias {
+                project_out["studioId"] = Value::String(motion_id.clone());
+            }
+            results["project"] = project_out;
+        }
+        if !job_id.is_empty() {
+            let job = stu_read_job(&root, &job_id)?;
+            if job.get("status").and_then(|v| v.as_str()) != Some("completed")
+                || job.get("artifact").map(|v| v.is_null()).unwrap_or(true)
+            {
+                return Err("Motion job artifact not ready for upscaling".to_string());
+            }
+            let storage = stu_storage_root(&root, true)?;
+            let render_dir = storage.join("renders");
+            let _ = std::fs::create_dir_all(&render_dir);
+            let source = render_dir.join(format!("{}.mp4", job_id));
+            let source_s = source.to_string_lossy().replace('\\', "/");
+            let artifact_path = job
+                .pointer("/artifact/path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if stu_normalize_path(artifact_path) != stu_normalize_path(&source_s) {
+                return Err("Invalid Motion artifact ownership".to_string());
+            }
+            let artifact_bytes = job.pointer("/artifact/bytes").and_then(|v| v.as_i64()).unwrap_or(-1);
+            let meta = std::fs::metadata(&source)
+                .map_err(|_| "Invalid Motion artifact file".to_string())?;
+            if !meta.is_file() || meta.len() as i64 != artifact_bytes {
+                return Err("Invalid Motion artifact file".to_string());
+            }
+            let fps_parts: Vec<f64> = job
+                .pointer("/profile/fps")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .split('/')
+                .filter_map(|p| p.trim().parse::<f64>().ok())
+                .collect();
+            let (fps_num, fps_den) = if fps_parts.len() == 2 {
+                (fps_parts[0], fps_parts[1])
+            } else {
+                (30.0, 1.0)
+            };
+            let frame_count = job.pointer("/profile/frameCount").and_then(|v| v.as_i64()).unwrap_or(0);
+            let duration_seconds = if fps_num != 0.0 {
+                frame_count as f64 * fps_den / fps_num
+            } else {
+                0.0
+            };
+            let cur_w = job.pointer("/profile/width").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let cur_h = job.pointer("/profile/height").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let target_widths: std::collections::HashMap<&str, f64> = [
+                ("1080p", 1920.0),
+                ("2k", 2560.0),
+                ("4k", 3840.0),
+                ("uhd", 3840.0),
+            ]
+            .into_iter()
+            .collect();
+            let target_width: f64 = if let Some(target) = args.get("target").and_then(|v| v.as_str()) {
+                let max_dim = target_widths.get(target).copied().unwrap_or(1920.0);
+                let is_portrait = cur_h > cur_w;
+                let is_square = (cur_w - cur_h).abs() < 4.0;
+                let aspect = if cur_h != 0.0 { cur_w / cur_h } else { 1.0 };
+                if is_square {
+                    if target == "4k" || target == "uhd" {
+                        2160.0
+                    } else if target == "2k" {
+                        1440.0
+                    } else {
+                        1080.0
+                    }
+                } else if is_portrait {
+                    stu_even_at_least16(max_dim * aspect)
+                } else {
+                    max_dim
+                }
+            } else {
+                let factor = args.get("scale").and_then(|v| v.as_f64()).unwrap_or(2.0);
+                stu_even_at_least16(cur_w * factor)
+            };
+            let target_width = target_width.min(3840.0);
+            let target_height = if cur_w != 0.0 {
+                stu_even_at_least16(target_width * (cur_h / cur_w))
+            } else {
+                0.0
+            };
+            if target_height > 3840.0 {
+                return Err("Target upscale dimensions exceed 3840px limit".to_string());
+            }
+            let mode = args
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("sharp");
+            let filter = match mode {
+                "lanczos" => format!("scale={}:{}:flags=lanczos+accurate_rnd", target_width as i64, target_height as i64),
+                "spline" => format!("scale={}:{}:flags=spline+accurate_rnd", target_width as i64, target_height as i64),
+                "superres" => format!("scale={}:{}:flags=lanczos+accurate_rnd,unsharp=7:7:1.0:7:7:0.0", target_width as i64, target_height as i64),
+                _ => format!("scale={}:{}:flags=lanczos+accurate_rnd,unsharp=5:5:0.7:5:5:0.0", target_width as i64, target_height as i64),
+            };
+            let output = render_dir.join(format!(
+                "{}-upscaled-{}x{}.mp4",
+                job_id, target_width as i64, target_height as i64
+            ));
+            let ffmpeg_args: Vec<String> = [
+                "-hide_banner",
+                "-loglevel", "error",
+                "-nostdin",
+                "-y",
+                "-i", &source_s,
+                "-vf", &filter,
+                "-c:v", "libx264",
+                "-pix_fmt", "yuv420p",
+                "-preset", "fast",
+                "-crf", "18",
+                "-c:a", "copy",
+                "-movflags", "+faststart",
+                &output.to_string_lossy().replace('\\', "/"),
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+            let run = hidden_command("ffmpeg")
+                .args(&ffmpeg_args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .output();
+            match run {
+                Ok(out) if out.status.success() => {}
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                    let tail: String = stderr.chars().rev().take(300).collect::<String>().chars().rev().collect();
+                    return Err(format!("FFmpeg upscale failed: {}", tail.trim()));
+                }
+                Err(e) => return Err(format!("FFmpeg upscale failed: {}", e)),
+            }
+            let out_bytes = std::fs::read(&output).map_err(|e| e.to_string())?;
+            let sha = {
+                use sha2::{Digest, Sha256};
+                let digest = Sha256::digest(&out_bytes);
+                digest.iter().map(|b| format!("{:02x}", b)).collect::<String>()
+            };
+            results["artifact"] = serde_json::json!({
+                "jobId": job_id,
+                "sourceFile": source_s,
+                "upscaledFile": output.to_string_lossy().replace('\\', "/"),
+                "width": target_width as i64,
+                "height": target_height as i64,
+                "bytes": out_bytes.len(),
+                "sha256": sha,
+                "durationSeconds": duration_seconds,
+            });
+        }
+        Ok(results)
+    })();
+    match work {
+        Ok(v) => (v.to_string(), false),
+        Err(e) => (e, false),
+    }
+}
+
+fn stu_validate_generate_args(args: &Value, revise: bool) -> Result<(), String> {
+    let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+    let trimmed_len = prompt.trim().chars().count();
+    if trimmed_len < 1 || trimmed_len > 2000 {
+        return Err("Motion prompt must contain 1-2000 characters".to_string());
+    }
+    if let Some(w) = args.get("width").filter(|v| !v.is_null()) {
+        match svc_int_of(w) {
+            Some(n) if (160..=3840).contains(&n) && n % 2 == 0 => {}
+            _ => {
+                return Err(
+                    "Motion width must be an even integer between 160 and 3840".to_string(),
+                )
+            }
+        }
+    }
+    if let Some(ar) = args.get("aspectRatio").and_then(|v| v.as_str()) {
+        if !["16:9", "1:1", "9:16"].contains(&ar) {
+            return Err("Unsupported Motion aspect ratio".to_string());
+        }
+    }
+    let auto_narrate = args.get("autoNarrateScenes").and_then(|v| v.as_bool());
+    if args.get("autoNarrateScenes").is_some() && auto_narrate.is_none() {
+        return Err("Invalid automatic narration mode".to_string());
+    }
+    let voiceover_text = args.get("voiceoverText").and_then(|v| v.as_str());
+    if auto_narrate == Some(true) && voiceover_text.is_some() {
+        return Err("Choose manual or automatic narration, not both".to_string());
+    }
+    if let Some(t) = voiceover_text {
+        if t.chars().count() > 220 {
+            return Err(
+                "Automatic narration exceeds 220 characters; shorten scene scripts".to_string(),
+            );
+        }
+    }
+    if args.get("voiceoverGain").is_some() && voiceover_text.is_none() {
+        return Err("voiceoverGain requires voiceoverText".to_string());
+    }
+    if let Some(gain) = args.get("audioGain").and_then(|v| v.as_f64()) {
+        if !(0.0..=2.0).contains(&gain) {
+            return Err("audioGain must be between 0 and 2".to_string());
+        }
+        if args.get("audioAssetId").and_then(|v| v.as_str()).is_none() {
+            return Err("audioGain requires audioAssetId".to_string());
+        }
+    }
+    let single = args.get("imageAssetId").and_then(|v| v.as_str());
+    let scenes = args.get("sceneImageAssetIds").and_then(|v| v.as_array());
+    if single.is_some() && scenes.is_some() {
+        return Err("imageAssetId cannot combine with sceneImageAssetIds".to_string());
+    }
+    if let Some(arr) = scenes {
+        if arr.is_empty() || arr.len() > 3 {
+            return Err("sceneImageAssetIds must contain 1-3 image IDs".to_string());
+        }
+    }
+    let _ = revise;
+    Ok(())
+}
+
+fn execute_motion_generate(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let _ = req;
+    match stu_validate_generate_args(args, false) {
+        Ok(()) => (
+            "Motion Director unavailable in slice host: AI planner and render pipeline are not ported; no project or job was created.".to_string(),
+            false,
+        ),
+        Err(e) => (e, false),
+    }
+}
+
+fn execute_motion_revise(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let _ = req;
+    let motion_id = args
+        .get("motionId")
+        .and_then(|v| v.as_str())
+        .or_else(|| args.get("studioId").and_then(|v| v.as_str()))
+        .unwrap_or("");
+    if motion_id.is_empty() {
+        return (
+            "motionId is required for motion_revise".to_string(),
+            false,
+        );
+    }
+    match stu_validate_generate_args(args, true) {
+        Ok(()) => (
+            "Motion Director unavailable in slice host: AI planner and render pipeline are not ported; no revision or render job was created.".to_string(),
+            false,
+        ),
+        Err(e) => (e, false),
+    }
+}
+
+fn execute_studio_desktop_focus(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let project_id = args
+        .get("projectId")
+        .and_then(|v| v.as_str())
+        .or_else(|| args.get("studioId").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .to_string();
+    let workspace_path = args
+        .get("workspacePath")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&req.workspace)
+        .to_string();
+    let mut action = serde_json::json!({});
+    let clip_id = args.get("clipId").and_then(|v| v.as_str());
+    let layer_id = args.get("layerId").and_then(|v| v.as_str());
+    if clip_id.is_some() || layer_id.is_some() {
+        action["type"] = Value::String("select_clip".to_string());
+        action["workspacePath"] = Value::String(workspace_path.clone());
+        action["projectId"] = Value::String(if project_id.is_empty() {
+            "active".to_string()
+        } else {
+            project_id.clone()
+        });
+        if let Some(c) = clip_id {
+            action["clipId"] = Value::String(c.to_string());
+        }
+        if let Some(l) = layer_id {
+            action["layerId"] = Value::String(l.to_string());
+        }
+    } else if args.get("frame").is_some() || args.get("timeSeconds").is_some() {
+        action["type"] = Value::String("seek_timecode".to_string());
+        action["workspacePath"] = Value::String(workspace_path.clone());
+        action["projectId"] = Value::String(if project_id.is_empty() {
+            "active".to_string()
+        } else {
+            project_id.clone()
+        });
+        if let Some(f) = args.get("frame") {
+            action["frame"] = f.clone();
+        }
+        if let Some(t) = args.get("timeSeconds") {
+            action["timeSeconds"] = t.clone();
+        }
+    } else if let Some(panel) = args.get("panel").and_then(|v| v.as_str()) {
+        action["type"] = Value::String("select_panel".to_string());
+        action["workspacePath"] = Value::String(workspace_path.clone());
+        action["panel"] = Value::String(panel.to_string());
+    } else if !project_id.is_empty() {
+        action["type"] = Value::String("open_project".to_string());
+        action["workspacePath"] = Value::String(workspace_path.clone());
+        action["projectId"] = Value::String(project_id.clone());
+    } else {
+        action["type"] = Value::String("focus_studio".to_string());
+        action["workspacePath"] = Value::String(workspace_path.clone());
+        action["projectId"] = Value::Null;
+    }
+    let mut out = serde_json::json!({
+        "success": true,
+        "delivery": "queued",
+        "workspacePath": workspace_path,
+        "action": action,
+        "message": format!("Studio desktop action queued for project {}", if project_id.is_empty() { "active" } else { &project_id }),
+    });
+    if !project_id.is_empty() {
+        out["projectId"] = Value::String(project_id.clone());
+        out["studioId"] = Value::String(project_id);
+    }
+    (out.to_string(), false)
+}
+
+fn execute_screenshot(req: &TurnRequest) -> (String, bool) {
+    let ws = stu_normalize_path(&req.workspace);
+    let dir = format!("{}/screenshots", ws.trim_end_matches('/'));
+    let _ = std::fs::create_dir_all(&dir);
+    let output_path = format!("{}/screenshot_{}.png", dir, svc_now_ms());
+    #[cfg(windows)]
+    {
+        let ps = format!(
+            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height; $graphics = [System.Drawing.Graphics]::FromImage($bmp); $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size); $bmp.Save('{}'); $graphics.Dispose(); $bmp.Dispose();",
+            output_path
+        );
+        match run_hidden_full(
+            "powershell.exe",
+            &["-Command".to_string(), ps],
+            30000,
+        ) {
+            Some((true, _, _)) if Path::new(&output_path).is_file() => {
+                (format!("Screenshot successfully captured: {}", output_path), false)
+            }
+            Some(_) => (
+                format!(
+                    "Failed to capture screenshot: powershell screenshot failed for {}",
+                    output_path
+                ),
+                false,
+            ),
+            None => (
+                "Failed to capture screenshot: powershell spawn failed or timed out".to_string(),
+                false,
+            ),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        match run_hidden_full("screencapture", &["-x".to_string(), output_path.clone()], 30000) {
+            Some((status, _, _)) if status && Path::new(&output_path).is_file() => {
+                (format!("Screenshot successfully captured: {}", output_path), false)
+            }
+            _ => ("Failed to capture screenshot: screencapture failed".to_string(), false),
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        if let Some((status, _, _)) =
+            run_hidden_full("scrot", &[output_path.clone()], 30000)
+        {
+            if status && Path::new(&output_path).is_file() {
+                return (format!("Screenshot successfully captured: {}", output_path), false);
+            }
+        }
+        if let Some((status, _, _)) = run_hidden_full(
+            "gnome-screenshot",
+            &["-f".to_string(), output_path.clone()],
+            30000,
+        ) {
+            if status && Path::new(&output_path).is_file() {
+                return (format!("Screenshot successfully captured: {}", output_path), false);
+            }
+        }
+        if cfg!(target_os = "linux") {
+            (
+                "Failed to capture screenshot on Linux: scrot or gnome-screenshot must be installed."
+                    .to_string(),
+                false,
+            )
+        } else {
+            let platform = std::env::consts::OS;
+            (
+                format!("Screenshot tool is not supported on platform: {}", platform),
+                false,
+            )
+        }
+    }
 }
 
 fn execute_rmemory_stats() -> (String, bool) {
@@ -57891,6 +59951,20 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "manage_services" => execute_manage_services(args),
         "control_chrome_vision" => execute_control_chrome_vision(args),
         "vision_to_code" => execute_vision_to_code(req, args),
+        "screenshot" => execute_screenshot(req),
+        "motion_generate" => execute_motion_generate(req, args),
+        "studio_generate" => execute_motion_generate(req, args),
+        "motion_revise" => execute_motion_revise(req, args),
+        "studio_revise" => execute_motion_revise(req, args),
+        "motion_status" => execute_motion_status(req, args, false),
+        "studio_status" => execute_motion_status(req, args, true),
+        "motion_upscale" => execute_motion_upscale(req, args, false),
+        "studio_upscale" => execute_motion_upscale(req, args, true),
+        "studio_list_projects" => execute_studio_list_projects(req),
+        "studio_inspect_project" => execute_studio_inspect_project(req, args),
+        "studio_edit_project" => execute_studio_edit_project(req, args),
+        "studio_clip_edit" => execute_studio_clip_edit(req, args),
+        "studio_desktop_focus" => execute_studio_desktop_focus(req, args),
         "browser_runtime_status" => execute_browser_runtime_status(args),
         "control_chrome_cdp" => execute_control_chrome_cdp(req, tc, args, description),
         "read_document" => execute_read_document(req, tc, args, description),
@@ -58742,7 +60816,7 @@ process.stdin.on("data", (chunk) => {
                             sse_text("resized-ok")
                         } else if last_content.contains("tiny.jpg") {
                             sse_text("converted-ok")
-                        } else if last_content.contains("\"width\":2") {
+                        } else if last_content.contains("\"width\":2") && !last_content.contains("\"layerCount\"") {
                             sse_text("inspect-ok")
                         } else if last_content.contains("\"pageCount\":1") {
                             sse_text("pdf-inspected-ok")
@@ -58880,6 +60954,42 @@ process.stdin.on("data", (chunk) => {
                             sse_text("vis-tocode-empty-ok")
                         } else if last_content.contains("VISION_TO_CODE_FAILED") {
                             sse_text("vis-tocode-ok")
+                        } else if last_content.contains("Screenshot successfully captured:") {
+                            sse_text("stu-shot-ok")
+                        } else if last_content.contains("\"projects\":") && last_content.contains("\"studioId\":\"studio-0123456789abcdef0123\"") {
+                            sse_text("stu-list-ok")
+                        } else if last_content.contains("\"revision\":6") && last_content.contains("\"layerCount\"") {
+                            sse_text("stu-inspect6-ok")
+                        } else if last_content.contains("\"revision\":5") && last_content.contains("\"layerCount\"") {
+                            sse_text("stu-inspect5-ok")
+                        } else if last_content.contains("\"layerCount\":1") {
+                            sse_text("stu-inspect-ok")
+                        } else if last_content.contains("Clip split on track") {
+                            sse_text("stu-clip-ok")
+                        } else if last_content.contains("\"conflict\":true") {
+                            sse_text("stu-conflict-ok")
+                        } else if last_content.contains("Slice66 text edit") {
+                            sse_text("stu-edit-ok")
+                        } else if last_content.contains("qualityNote") {
+                            sse_text("stu-status-note-ok")
+                        } else if last_content.contains("upscaledFile") && last_content.contains("\"width\":1280") {
+                            sse_text("stu-artifact-ok")
+                        } else if last_content.contains("upscaledDimensions") && last_content.contains("\"width\":1280") {
+                            sse_text("stu-upscale-ok")
+                        } else if last_content.contains("Either motionId (to upscale scene composition)") {
+                            sse_text("stu-upscale-none-ok")
+                        } else if last_content.contains("\"delivery\":\"queued\"") && last_content.contains("select_clip") {
+                            sse_text("stu-focus-ok")
+                        } else if last_content.contains("Motion prompt must contain 1-2000 characters") {
+                            sse_text("stu-gen-bad-ok")
+                        } else if last_content.contains("Motion Director unavailable in slice host") {
+                            sse_text("stu-gen-ok")
+                        } else if last_content.contains("motionId is required for motion_revise") {
+                            sse_text("stu-revise-bad-ok")
+                        } else if last_content.contains("Invalid Motion job id") {
+                            sse_text("stu-jobid-ok")
+                        } else if last_content.contains("ENOENT: no such file or directory, lstat") && last_content.contains("studio-") {
+                            sse_text("stu-inspect-missing-ok")
                         } else if last_content.contains("Installed Chrome Extensions (") || last_content.contains("No extensions found in Chrome profile") {
                             sse_text("ext-list-ok")
                         } else if last_content.contains("Recent Downloads (") || last_content.contains("Downloads directory `") {
@@ -59732,6 +61842,108 @@ process.stdin.on("data", (chunk) => {
                             "call_353",
                             "vision_to_code",
                             &serde_json::json!({"imagePath": ""}),
+                        )
+                    } else if last_content.contains("stu list projects please") {
+                        sse_tool(
+                            "call_361",
+                            "studio_list_projects",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("stu inspect project please") {
+                        sse_tool(
+                            "call_362",
+                            "studio_inspect_project",
+                            &serde_json::json!({"studioId": "studio-0123456789abcdef0123"}),
+                        )
+                    } else if last_content.contains("stu edit text please") {
+                        sse_tool(
+                            "call_363",
+                            "studio_edit_project",
+                            &serde_json::json!({"projectId": "studio-0123456789abcdef0123", "expectedRevision": 3, "edits": [{"type": "set-text", "layerId": "title", "text": "Hello66b"}], "summary": "Slice66 text edit", "operationId": "op66idem0000001"}),
+                        )
+                    } else if last_content.contains("stu clip split please") {
+                        sse_tool(
+                            "call_364",
+                            "studio_clip_edit",
+                            &serde_json::json!({"projectId": "studio-0123456789abcdef0123", "expectedRevision": 4, "operation": {"type": "split", "trackId": "vtrack", "clipId": "clip1", "splitFrame": 60}}),
+                        )
+                    } else if last_content.contains("stu inspect again please") {
+                        sse_tool(
+                            "call_365",
+                            "studio_inspect_project",
+                            &serde_json::json!({"projectId": "studio-0123456789abcdef0123"}),
+                        )
+                    } else if last_content.contains("stu edit conflict please") {
+                        sse_tool(
+                            "call_366",
+                            "studio_edit_project",
+                            &serde_json::json!({"projectId": "studio-0123456789abcdef0123", "expectedRevision": 3, "edits": [{"type": "set-text", "layerId": "title", "text": "Stale"}], "summary": "Slice66 stale edit", "operationId": "op66stale000002"}),
+                        )
+                    } else if last_content.contains("stu status job please") {
+                        sse_tool(
+                            "call_367",
+                            "motion_status",
+                            &serde_json::json!({"jobId": "studiojob-0123456789abcdef01234567"}),
+                        )
+                    } else if last_content.contains("stu upscale project please") {
+                        sse_tool(
+                            "call_368",
+                            "motion_upscale",
+                            &serde_json::json!({"motionId": "studio-0123456789abcdef0123", "targetWidth": 1280}),
+                        )
+                    } else if last_content.contains("stu upscale artifact please") {
+                        sse_tool(
+                            "call_369",
+                            "motion_upscale",
+                            &serde_json::json!({"jobId": "studiojob-0123456789abcdef01234567", "scale": 2}),
+                        )
+                    } else if last_content.contains("stu upscale none please") {
+                        sse_tool(
+                            "call_370",
+                            "motion_upscale",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("stu desktop focus please") {
+                        sse_tool(
+                            "call_371",
+                            "studio_desktop_focus",
+                            &serde_json::json!({"projectId": "studio-0123456789abcdef0123", "layerId": "title"}),
+                        )
+                    } else if last_content.contains("stu generate bad please") {
+                        sse_tool(
+                            "call_372",
+                            "motion_generate",
+                            &serde_json::json!({"prompt": ""}),
+                        )
+                    } else if last_content.contains("stu generate valid please") {
+                        sse_tool(
+                            "call_373",
+                            "studio_generate",
+                            &serde_json::json!({"prompt": "A red title card that fades in"}),
+                        )
+                    } else if last_content.contains("stu revise bad please") {
+                        sse_tool(
+                            "call_374",
+                            "motion_revise",
+                            &serde_json::json!({"prompt": "Make it blue"}),
+                        )
+                    } else if last_content.contains("stu bad job please") {
+                        sse_tool(
+                            "call_375",
+                            "studio_status",
+                            &serde_json::json!({"jobId": "nope"}),
+                        )
+                    } else if last_content.contains("stu inspect missing please") {
+                        sse_tool(
+                            "call_376",
+                            "studio_inspect_project",
+                            &serde_json::json!({"studioId": "studio-99999999999999999999"}),
+                        )
+                    } else if last_content.contains("stu screenshot please") {
+                        sse_tool(
+                            "call_377",
+                            "screenshot",
+                            &serde_json::json!({}),
                         )
                     } else if last_content.contains("list the chrome extensions") {
                         sse_tool(
@@ -69738,6 +71950,184 @@ Bun.serve({
         unsubscribe_events(sub_id);
         let _ = cdp_child.kill();
         std::env::remove_var("SUPERAGENT_CDP_PORT");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        // Seed a Studio project + completed job + real tiny MP4 artifact.
+        let root_canon = std::fs::canonicalize(&dir)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let projects_dir = dir.join(".superagent/studio/projects");
+        std::fs::create_dir_all(&projects_dir).unwrap();
+        let project = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "studio-0123456789abcdef0123",
+            "workspaceRoot": root_canon,
+            "name": "Slice66 Fixture",
+            "revision": 3,
+            "createdAt": "2026-12-14T00:00:00.000Z",
+            "updatedAt": "2026-12-14T00:00:00.000Z",
+            "composition": {
+                "width": 640, "height": 360,
+                "fps": {"numerator": 30, "denominator": 1},
+                "durationFrames": 300, "background": "#171B28",
+                "layers": [{
+                    "id": "title", "kind": "text", "text": "Hello66",
+                    "x": 10, "y": 20, "width": 200, "height": 40,
+                    "rotation": 0, "opacity": 1, "fill": "#FFFFFF",
+                    "fontSize": 32, "fontFamily": "Arial",
+                    "tracks": [{"property": "opacity", "keyframes": [
+                        {"frame": 0, "value": 0, "easing": "easeInOut"},
+                        {"frame": 24, "value": 1}
+                    ]}]
+                }],
+                "tracks": [{"id": "vtrack", "clips": [
+                    {"id": "clip1", "layerId": "title", "name": "Clip1", "startFrame": 0, "durationFrames": 120, "trimInFrames": 0, "trimOutFrames": 0},
+                    {"id": "clip2", "layerId": "title", "name": "Clip2", "startFrame": 120, "durationFrames": 120, "trimInFrames": 0, "trimOutFrames": 0}
+                ]}]
+            }
+        });
+        std::fs::write(
+            projects_dir.join("studio-0123456789abcdef0123.json"),
+            format!("{}\n", serde_json::to_string_pretty(&project).unwrap()),
+        )
+        .unwrap();
+        let renders_dir = dir.join(".superagent/studio/renders");
+        std::fs::create_dir_all(&renders_dir).unwrap();
+        let job_id = "studiojob-0123456789abcdef01234567";
+        let mp4_path = renders_dir.join(format!("{}.mp4", job_id));
+        let ffmpeg_status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=red:s=640x360:d=2:r=30",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            ])
+            .arg(&mp4_path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        assert!(
+            matches!(ffmpeg_status, Ok(s) if s.success()) && mp4_path.is_file(),
+            "seed mp4 generation failed: {ffmpeg_status:?}"
+        );
+        let mp4_bytes = std::fs::metadata(&mp4_path).unwrap().len();
+        let jobs_dir = dir.join(".superagent/studio/jobs");
+        std::fs::create_dir_all(&jobs_dir).unwrap();
+        let job = serde_json::json!({
+            "schemaVersion": 1,
+            "id": job_id,
+            "workspaceRoot": root_canon,
+            "projectId": "studio-0123456789abcdef0123",
+            "revision": 3,
+            "status": "completed",
+            "profile": {"frameCount": 300, "width": 640, "height": 360, "fps": "30/1"},
+            "framesCompleted": 300,
+            "createdAt": "2026-12-14T00:00:00.000Z",
+            "updatedAt": "2026-12-14T00:01:00.000Z",
+            "artifact": {
+                "path": format!("{}/.superagent/studio/renders/{}.mp4", root_canon.trim_end_matches('/'), job_id),
+                "bytes": mp4_bytes,
+                "sha256": "0".repeat(64)
+            }
+        });
+        std::fs::write(
+            jobs_dir.join(format!("{}.json", job_id)),
+            format!("{}\n", serde_json::to_string_pretty(&job).unwrap()),
+        )
+        .unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        let cases: &[(&str, &str, &str)] = &[
+            ("stu list projects please", "stuflow-001", "stu-list-ok"),
+            ("stu inspect project please", "stuflow-002", "stu-inspect-ok"),
+            ("stu edit text please", "stuflow-003", "stu-edit-ok"),
+            ("stu edit text please", "stuflow-004", "stu-edit-ok"),
+            ("stu clip split please", "stuflow-005", "stu-clip-ok"),
+            ("stu inspect again please", "stuflow-006", "stu-inspect5-ok"),
+            ("stu edit conflict please", "stuflow-007", "stu-conflict-ok"),
+            ("stu status job please", "stuflow-008", "stu-status-note-ok"),
+            ("stu upscale project please", "stuflow-009", "stu-upscale-ok"),
+            ("stu inspect again please", "stuflow-010", "stu-inspect6-ok"),
+            ("stu upscale artifact please", "stuflow-011", "stu-artifact-ok"),
+            ("stu upscale none please", "stuflow-012", "stu-upscale-none-ok"),
+            ("stu desktop focus please", "stuflow-013", "stu-focus-ok"),
+            ("stu generate bad please", "stuflow-014", "stu-gen-bad-ok"),
+            ("stu generate valid please", "stuflow-015", "stu-gen-ok"),
+            ("stu revise bad please", "stuflow-016", "stu-revise-bad-ok"),
+            ("stu bad job please", "stuflow-017", "stu-jobid-ok"),
+            ("stu inspect missing please", "stuflow-018", "stu-inspect-missing-ok"),
+            ("stu screenshot please", "stuflow-019", "stu-shot-ok"),
+        ];
+        for (message, cmid, marker) in cases {
+            let out = run_turn(&mut engine, message, cmid);
+            assert!(out.contains(marker), "{message} assembled: {out}");
+        }
+        unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

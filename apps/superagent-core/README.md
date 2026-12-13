@@ -374,3 +374,7 @@ Slice 65 (vision family) evidence: fixture test covers status/setup/
 DOM-actions over a stub CDP; live run perceived/clicked/verified/
 audited a real data-URL page in headless Chrome and relayed the
 weights-missing offer + vision_to_code failure.
+
+Slice 66 (studio/motion + screenshot) evidence: fixture test covers
+19 turns over a seeded project/job/mp4; live run drove the full
+rev 3→6 lifecycle with real ffmpeg upscales and a desktop screenshot.
