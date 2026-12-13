@@ -243,3 +243,8 @@ Slice 36 (tool evidence archives) evidence: fixture test proves the
 archive store, evidence formatting with marker, schema bypass, and strip
 keep-cycle behavior, plus a dispatch read; live run compacted a 3.3k read
 result mid-turn and the model resolved the marker via read_tool_archive.
+
+Slice 37 (search_journal) evidence: fixture test against a local
+multi-provider stub proves auto grouping order, single-provider mode, and
+the 503→warnings→DDG-fallback path; live run returned real OpenAlex and
+Crossref results for a transformer query.

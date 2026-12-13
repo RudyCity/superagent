@@ -440,6 +440,13 @@ contracts below, captured from source and live responses:
   input for summarization, and `read_tool_archive` paging tool.
   Sources: `context/ToolEvidence.ts`, `conversation.ts:508`,
   `ContextContinuity.ts:317`, `sessionTools.ts:319`.
+- **C48 `search_journal`** (slice 37): OpenAlex/Crossref/arXiv/
+  Semantic Scholar/CORE providers (auto = TS task order, grouped output,
+  per-source error notes, DuckDuckGo fallback on empty) over a header-
+  capable HTTP client (custom UA + API-key headers + Retry-After);
+  per-provider endpoint env overrides for fixture isolation. API keys
+  read from top-level model-config fields. Source:
+  `academicSearchTools.ts`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -516,13 +523,17 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 37+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36
-  cover the tool round-trip, permission policy, eighty-nine tools (incl.
+  graph/memory engines) — slice 38+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37
+  cover the tool round-trip, permission policy, ninety tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive, documents, PDF subset, media, selfdev,
   pinned-knowledge search/load, installed skills, switch_mode, web_search,
   git_worktree, schedule, process inspection, manage_background_process,
-  read_tool_archive) and typed subagents.
+  read_tool_archive, search_journal) and typed subagents.
+- **U152** `search_journal` missing-API-key interactive prompts (and
+  config mutation) are skipped — keyless Semantic Scholar/CORE run with
+  TS auto-mode semantics; per-request 8s abort timeouts are not enforced
+  by the slice HTTP client.
 - **U151** Tool-evidence lengths are Unicode scalar counts (TS uses UTF-16
   units); slice provider tool messages carry no `isError`, so stripping
   uses the uniform 1200-char threshold (TS error results keep 300 before
@@ -1231,6 +1242,14 @@ Slice 36 (measured 2026-12-13):
 | Live archive loop (real provider) | — | 4 reads compacted the oldest big result; model followed `/compact tool` marker and relayed `[tool archive … chars 0-3000 of 3322 …]` + first line | ✓ |
 | Regression: slices 1–35 tests | — | still green (34/34 suite) | ✓ |
 
+Slice 37 (measured 2026-12-13):
+
+| Target | Baseline | Slice 37 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `journal_flow` | — | 1/1 pass vs local multi-provider stub (auto grouping order, single-provider arxiv, 503 → warnings + DDG fallback) | PARITY ✓ (slice scope) |
+| Live academic APIs (real provider) | — | real OpenAlex + Crossref grouped results relayed for transformer query | ✓ |
+| Regression: slices 1–36 tests | — | still green (35/35 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1270,7 +1289,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–36 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–37 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

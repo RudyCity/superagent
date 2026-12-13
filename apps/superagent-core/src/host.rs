@@ -3841,6 +3841,22 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "search_journal",
+                "description": "Search academic journals using Semantic Scholar, ArXiv, OpenAlex, Crossref, and CORE APIs, with fallback to Google/DuckDuckGo.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Academic search query"},
+                        "provider": {"type": "string", "enum": ["openalex", "arxiv", "semanticscholar", "crossref", "core", "auto"], "default": "auto", "description": "Preferred academic engine: openalex, arxiv, semanticscholar, crossref, core, or auto"},
+                        "limit": {"type": "number", "default": 5, "description": "Maximum number of search results to return (default is 5)"}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "web_search",
                 "description": "Search the web using DuckDuckGo HTML search.",
                 "parameters": {
@@ -4937,6 +4953,7 @@ fn tool_description(name: &str, args: &Value) -> String {
         "use_skill" => format!("Use skill: {}", get("skillName")),
         "switch_mode" => format!("Switch mode: {}", get("mode")),
         "web_search" => format!("Web search: {}", get("query")),
+        "search_journal" => format!("Search journals: {}", get("query")),
         "kill_process" => format!("Kill process: {}", get("pid")),
         "inspect_port" => format!("Inspect port: {}", get("port")),
         "free_port" => format!("Free port: {}", get("port")),
@@ -6487,6 +6504,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "find_process",
             "manage_background_process",
             "read_tool_archive",
+            "search_journal",
             "fetch_url",
             "inspect_background_log",
             "list_mcp_tools",
@@ -6548,6 +6566,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "find_process",
             "manage_background_process",
             "read_tool_archive",
+            "search_journal",
             "fetch_url",
             "run_background_process",
             "inspect_background_log",
@@ -7100,7 +7119,17 @@ fn resolve_redirect(base: &str, location: &str) -> String {
 
 /// Plain HTTP(S) GET with redirect following (max 5). Returns
 /// (status, body_text, content_type).
+const HTTP_DEFAULT_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
 fn http_get_text(url: &str) -> Result<(u32, String, String), String> {
+    http_get_full(url, &[], HTTP_DEFAULT_UA).map(|(s, b, c, _)| (s, b, c))
+}
+
+fn http_get_full(
+    url: &str,
+    extra_headers: &[(&str, &str)],
+    user_agent: &str,
+) -> Result<(u32, String, String, Vec<(String, String)>), String> {
     let mut current = url.to_string();
     for _ in 0..=5 {
         let (https, host, port, prefix) = parse_provider_url(&current)?;
@@ -7115,8 +7144,12 @@ fn http_get_text(url: &str) -> Result<(u32, String, String), String> {
             format!("{host}:{port}")
         };
         let mut io = connect_provider_io(https, &host, port)?;
+        let extra_lines: String = extra_headers
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}\r\n"))
+            .collect();
         let head = format!(
-            "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: {user_agent}\r\n{extra_lines}Accept: */*\r\nConnection: close\r\n\r\n"
         );
         io.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
         io.flush().map_err(|e| e.to_string())?;
@@ -7134,6 +7167,7 @@ fn http_get_text(url: &str) -> Result<(u32, String, String), String> {
         let mut content_length: Option<u64> = None;
         let mut content_type = String::new();
         let mut location = String::new();
+        let mut resp_headers: Vec<(String, String)> = Vec::new();
         loop {
             let mut line = String::new();
             let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
@@ -7143,6 +7177,7 @@ fn http_get_text(url: &str) -> Result<(u32, String, String), String> {
             if let Some((name, value)) = line.trim_end_matches(['\r', '\n']).split_once(':') {
                 let name_l = name.trim().to_ascii_lowercase();
                 let value = value.trim().to_string();
+                resp_headers.push((name_l.clone(), value.clone()));
                 match name_l.as_str() {
                     "transfer-encoding" => {
                         if value.to_ascii_lowercase().contains("chunked") {
@@ -7168,7 +7203,12 @@ fn http_get_text(url: &str) -> Result<(u32, String, String), String> {
         let cap = content_length.map(|n| n.min(1_000_000)).unwrap_or(1_000_000);
         let mut bytes: Vec<u8> = Vec::new();
         let _ = body_reader.by_ref().take(cap).read_to_end(&mut bytes);
-        return Ok((status, String::from_utf8_lossy(&bytes).into_owned(), content_type));
+        return Ok((
+            status,
+            String::from_utf8_lossy(&bytes).into_owned(),
+            content_type,
+            resp_headers,
+        ));
     }
     Err("Too many redirects".to_string())
 }
@@ -7411,6 +7451,502 @@ fn ddg_iter_anchors(html: &str) -> Vec<(String, String)> {
         from = inner_start + close + 4;
     }
     out
+}
+
+struct JournalResult {
+    source: String,
+    title: String,
+    authors: String,
+    year: String,
+    url_or_doi: String,
+    description: Option<String>,
+}
+
+fn journal_decode_entities(html: &str) -> String {
+    html.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+}
+
+fn journal_clean_html(html: &str) -> String {
+    let no_tags = strip_tags_simple(html);
+    let decoded = journal_decode_entities(&no_tags);
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn journal_parse_xml_tag(xml: &str, tag: &str) -> String {
+    let lower = xml.to_ascii_lowercase();
+    let open = format!("<{}", tag.to_ascii_lowercase());
+    let Some(start) = lower.find(&open) else {
+        return String::new();
+    };
+    let Some(gt) = lower[start..].find('>') else {
+        return String::new();
+    };
+    let inner_start = start + gt + 1;
+    let close = format!("</{}>", tag.to_ascii_lowercase());
+    let Some(end_rel) = lower[inner_start..].find(&close) else {
+        return String::new();
+    };
+    xml[inner_start..inner_start + end_rel].to_string()
+}
+
+const JOURNAL_UA: &str = "Superagent/1.0 (mailto:info@superagent.ai)";
+
+fn journal_url(template_env: &str, default_template: &str, query_enc: &str, limit: i64) -> String {
+    let template = std::env::var(template_env).unwrap_or_else(|_| default_template.to_string());
+    template
+        .replace("{query}", query_enc)
+        .replace("{limit}", &limit.to_string())
+}
+
+fn journal_get_json(
+    url: &str,
+    extra_headers: &[(&str, &str)],
+) -> Result<(u32, String, Vec<(String, String)>), String> {
+    match http_get_full(url, extra_headers, JOURNAL_UA) {
+        Ok((status, body, _, headers)) => Ok((status, body, headers)),
+        Err(e) => Err(e),
+    }
+}
+
+fn journal_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn execute_search_journal(args: &Value) -> (String, bool) {
+    let query = match args.get("query") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => "undefined".to_string(),
+        Some(other) => other.to_string(),
+    };
+    let provider = args
+        .get("provider")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto")
+        .to_string();
+    let limit: i64 = match args.get("limit") {
+        Some(Value::Number(n)) => n.as_f64().map(|f| f.trunc() as i64).unwrap_or(5),
+        _ => 5,
+    };
+    let cfg = load_model_config_json();
+    let semantic_key = cfg
+        .get("semanticScholarKey")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let core_key = cfg
+        .get("coreKey")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let query_enc = url_encode_component(&query);
+
+    let fetch_openalex = |query_enc: &str, limit: i64| -> Result<Vec<JournalResult>, String> {
+        let url = journal_url(
+            "SUPERAGENT_JOURNAL_OPENALEX_URL",
+            "https://api.openalex.org/works?search={query}&per-page={limit}",
+            query_enc,
+            limit,
+        );
+        let (status, body, headers) = journal_get_json(&url, &[])?;
+        if status == 429 {
+            let retry_after = journal_header(&headers, "retry-after").unwrap_or("unknown");
+            return Err(format!(
+                "OpenAlex Rate Limited. Retry after: {retry_after}s"
+            ));
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("OpenAlex search failed with status {status}"));
+        }
+        let data: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let mut out = Vec::new();
+        if let Some(items) = data.get("results").and_then(|v| v.as_array()) {
+            for item in items {
+                let authors = item
+                    .get("authorships")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .take(3)
+                            .filter_map(|a| {
+                                a.pointer("/author/display_name").and_then(|v| v.as_str())
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                out.push(JournalResult {
+                    source: "OpenAlex".to_string(),
+                    title: journal_clean_html(item.get("title").and_then(|v| v.as_str()).unwrap_or("Untitled")),
+                    authors: if authors.is_empty() { "Unknown".to_string() } else { authors },
+                    year: item
+                        .get("publication_year")
+                        .and_then(|v| v.as_i64())
+                        .map(|y| y.to_string())
+                        .unwrap_or_else(|| "N/A".to_string()),
+                    url_or_doi: item
+                        .get("doi")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .or_else(|| item.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                        .unwrap_or_else(|| "N/A".to_string()),
+                    description: None,
+                });
+            }
+        }
+        Ok(out)
+    };
+
+    let fetch_arxiv = |query_enc: &str, limit: i64| -> Result<Vec<JournalResult>, String> {
+        let url = journal_url(
+            "SUPERAGENT_JOURNAL_ARXIV_URL",
+            "https://export.arxiv.org/api/query?search_query=all:{query}&max_results={limit}",
+            query_enc,
+            limit,
+        );
+        let (status, body, _) = journal_get_json(&url, &[])?;
+        if status == 429 {
+            return Err("ArXiv Rate Limited.".to_string());
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("ArXiv search failed with status {status}"));
+        }
+        let mut out = Vec::new();
+        let lower = body.to_ascii_lowercase();
+        let mut from = 0usize;
+        while let Some(off) = lower[from..].find("<entry>") {
+            let start = from + off + 7;
+            let Some(end_rel) = lower[start..].find("</entry>") else {
+                break;
+            };
+            let entry = &body[start..start + end_rel];
+            let title = journal_clean_html(&journal_parse_xml_tag(entry, "title"));
+            let summary = journal_clean_html(&journal_parse_xml_tag(entry, "summary"));
+            let id = journal_clean_html(&journal_parse_xml_tag(entry, "id"));
+            let mut authors: Vec<String> = Vec::new();
+            let entry_lower = entry.to_ascii_lowercase();
+            let mut afrom = 0usize;
+            while let Some(aoff) = entry_lower[afrom..].find("<author>") {
+                let astart = afrom + aoff + 8;
+                let Some(aend_rel) = entry_lower[astart..].find("</author>") else {
+                    break;
+                };
+                let ablock = &entry[astart..astart + aend_rel];
+                let name = journal_clean_html(&journal_parse_xml_tag(ablock, "name"));
+                if !name.is_empty() {
+                    authors.push(name);
+                }
+                afrom = astart + aend_rel + 9;
+            }
+            let authors_str = authors.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            let description = format!(
+                "{}{}",
+                summary.chars().take(200).collect::<String>(),
+                if summary.chars().count() > 200 { "..." } else { "" }
+            );
+            out.push(JournalResult {
+                source: "ArXiv".to_string(),
+                title,
+                authors: if authors_str.is_empty() {
+                    "Unknown".to_string()
+                } else {
+                    authors_str
+                },
+                year: "N/A".to_string(),
+                url_or_doi: id,
+                description: Some(description),
+            });
+            from = start + end_rel + 8;
+        }
+        Ok(out)
+    };
+
+    let fetch_semantic = |query_enc: &str,
+                          limit: i64,
+                          key: &str|
+     -> Result<Vec<JournalResult>, String> {
+        let url = journal_url(
+            "SUPERAGENT_JOURNAL_SEMANTICSCHOLAR_URL",
+            "https://api.semanticscholar.org/graph/v1/paper/search?query={query}&limit={limit}&fields=title,authors,year,url,abstract",
+            query_enc,
+            limit,
+        );
+        let mut extra_owned: Vec<(String, String)> = Vec::new();
+        if !key.is_empty() {
+            extra_owned.push(("x-api-key".to_string(), key.to_string()));
+        }
+        let extra_refs: Vec<(&str, &str)> =
+            extra_owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let (status, body, _) = journal_get_json(&url, &extra_refs)?;
+        if status == 429 {
+            return Err("Semantic Scholar Rate Limited.".to_string());
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("Semantic Scholar failed with status {status}"));
+        }
+        let data: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let mut out = Vec::new();
+        if let Some(items) = data.get("data").and_then(|v| v.as_array()) {
+            for item in items {
+                let authors = item
+                    .get("authors")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|a| a.get("name").and_then(|v| v.as_str()))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let description = item
+                    .get("abstract")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|a| format!("{}...", journal_clean_html(a).chars().take(200).collect::<String>()));
+                out.push(JournalResult {
+                    source: "Semantic Scholar".to_string(),
+                    title: journal_clean_html(item.get("title").and_then(|v| v.as_str()).unwrap_or("Untitled")),
+                    authors: if authors.is_empty() { "Unknown".to_string() } else { authors },
+                    year: item
+                        .get("year")
+                        .and_then(|v| v.as_i64())
+                        .map(|y| y.to_string())
+                        .unwrap_or_else(|| "N/A".to_string()),
+                    url_or_doi: item
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "N/A".to_string()),
+                    description,
+                });
+            }
+        }
+        Ok(out)
+    };
+
+    let fetch_crossref = |query_enc: &str, limit: i64| -> Result<Vec<JournalResult>, String> {
+        let url = journal_url(
+            "SUPERAGENT_JOURNAL_CROSSREF_URL",
+            "https://api.crossref.org/works?query={query}&rows={limit}",
+            query_enc,
+            limit,
+        );
+        let (status, body, _) = journal_get_json(&url, &[])?;
+        if status == 429 {
+            return Err("Crossref Rate Limited.".to_string());
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("Crossref search failed with status {status}"));
+        }
+        let data: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let mut out = Vec::new();
+        if let Some(items) = data.pointer("/message/items").and_then(|v| v.as_array()) {
+            for item in items {
+                let title_raw = item
+                    .get("title")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|t| t.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                let authors = item
+                    .get("author")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|a| {
+                                format!(
+                                    "{} {}",
+                                    a.get("given").and_then(|v| v.as_str()).unwrap_or(""),
+                                    a.get("family").and_then(|v| v.as_str()).unwrap_or("")
+                                )
+                                .trim()
+                                .to_string()
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let year = item
+                    .pointer("/created/date-parts/0/0")
+                    .and_then(|v| v.as_i64())
+                    .map(|y| y.to_string())
+                    .unwrap_or_else(|| "N/A".to_string());
+                out.push(JournalResult {
+                    source: "Crossref".to_string(),
+                    title: journal_clean_html(if title_raw.is_empty() { "Untitled" } else { &title_raw }),
+                    authors: if authors.is_empty() { "Unknown".to_string() } else { authors },
+                    year,
+                    url_or_doi: item
+                        .get("DOI")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|d| format!("https://doi.org/{d}"))
+                        .unwrap_or_else(|| "N/A".to_string()),
+                    description: None,
+                });
+            }
+        }
+        Ok(out)
+    };
+
+    let fetch_core = |query_enc: &str,
+                      limit: i64,
+                      key: &str|
+     -> Result<Vec<JournalResult>, String> {
+        if key.is_empty() {
+            return Ok(Vec::new());
+        }
+        let url = journal_url(
+            "SUPERAGENT_JOURNAL_CORE_URL",
+            "https://api.core.ac.uk/v3/search/works?q={query}&limit={limit}",
+            query_enc,
+            limit,
+        );
+        let auth = format!("Bearer {key}");
+        let extra: Vec<(&str, &str)> = vec![("Authorization", auth.as_str())];
+        let (status, body, _) = journal_get_json(&url, &extra)?;
+        if status == 429 {
+            return Err("CORE Rate Limited.".to_string());
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("CORE failed with status {status}"));
+        }
+        let data: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let mut out = Vec::new();
+        if let Some(items) = data.get("results").and_then(|v| v.as_array()) {
+            for item in items {
+                let authors = item
+                    .get("authors")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|a| a.get("name").and_then(|v| v.as_str()))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                out.push(JournalResult {
+                    source: "CORE".to_string(),
+                    title: journal_clean_html(item.get("title").and_then(|v| v.as_str()).unwrap_or("Untitled")),
+                    authors: if authors.is_empty() { "Unknown".to_string() } else { authors },
+                    year: item
+                        .get("yearPublished")
+                        .and_then(|v| v.as_i64())
+                        .map(|y| y.to_string())
+                        .unwrap_or_else(|| "N/A".to_string()),
+                    url_or_doi: item
+                        .get("downloadUrl")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "N/A".to_string()),
+                    description: None,
+                });
+            }
+        }
+        Ok(out)
+    };
+
+    let mut final_results: Vec<JournalResult> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    if provider == "auto" {
+        match fetch_openalex(&query_enc, limit) {
+            Ok(list) => final_results.extend(list),
+            Err(e) => errors.push(e),
+        }
+        match fetch_crossref(&query_enc, limit) {
+            Ok(list) => final_results.extend(list),
+            Err(e) => errors.push(e),
+        }
+        match fetch_arxiv(&query_enc, limit) {
+            Ok(list) => final_results.extend(list),
+            Err(e) => errors.push(e),
+        }
+        match fetch_semantic(&query_enc, limit, &semantic_key) {
+            Ok(list) => final_results.extend(list),
+            Err(e) => {
+                if !semantic_key.is_empty() {
+                    errors.push(e);
+                }
+            }
+        }
+        if !core_key.is_empty() {
+            match fetch_core(&query_enc, limit, &core_key) {
+                Ok(list) => final_results.extend(list),
+                Err(e) => errors.push(e),
+            }
+        }
+    } else {
+        let result = match provider.as_str() {
+            "openalex" => fetch_openalex(&query_enc, limit),
+            "arxiv" => fetch_arxiv(&query_enc, limit),
+            "semanticscholar" => fetch_semantic(&query_enc, limit, &semantic_key),
+            "crossref" => fetch_crossref(&query_enc, limit),
+            "core" => fetch_core(&query_enc, limit, &core_key),
+            _ => Ok(Vec::new()),
+        };
+        match result {
+            Ok(list) => final_results.extend(list),
+            Err(e) => errors.push(e),
+        }
+    }
+
+    let mut formatted: Vec<String> = Vec::new();
+    if !final_results.is_empty() {
+        let mut source_order: Vec<String> = Vec::new();
+        for r in &final_results {
+            if !source_order.contains(&r.source) {
+                source_order.push(r.source.clone());
+            }
+        }
+        for source in &source_order {
+            formatted.push(format!("--- {source} Results ---"));
+            for item in final_results.iter().filter(|r| &r.source == source) {
+                let mut text = format!(
+                    "Title: {}\nAuthors: {}\nYear: {}\nLink/DOI: {}",
+                    item.title, item.authors, item.year, item.url_or_doi
+                );
+                if let Some(desc) = &item.description {
+                    text.push_str(&format!("\nSummary: {desc}"));
+                }
+                formatted.push(text);
+            }
+        }
+        if !errors.is_empty() {
+            formatted.push(format!(
+                "(Note: {} upstream academic source(s) unavailable or rate-limited: {})",
+                errors.len(),
+                errors.join("; ")
+            ));
+        }
+    } else {
+        if !errors.is_empty() {
+            formatted.push(format!(
+                "Academic engine warnings/errors encountered:\n- {}",
+                errors.join("\n- ")
+            ));
+        }
+        formatted.push("No academic journal results found. Falling back to general web search...".to_string());
+        let fallback_query = format!("{query} academic journal paper");
+        let (web_text, _) = execute_web_search(&serde_json::json!({"query": fallback_query}));
+        formatted.push(web_text);
+    }
+    (formatted.join("\n\n"), false)
 }
 
 fn execute_web_search(args: &Value) -> (String, bool) {
@@ -30507,6 +31043,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "use_skill" => execute_use_skill(req, args),
         "switch_mode" => execute_switch_mode(req, args),
         "web_search" => execute_web_search(args),
+        "search_journal" => execute_search_journal(args),
         "fetch_url" => execute_fetch_url(args),
         "run_background_process" => execute_run_background(req, tc, args, description),
         "inspect_background_log" => execute_inspect_background_log(req, args),
@@ -31121,6 +31658,8 @@ process.stdin.on("data", (chunk) => {
                             sse_text("edited-ok")
                         } else if last_content.contains("Title: Snippet one") {
                             sse_text("websearch-ok")
+                        } else if last_content.contains("Falling back to general web search") && last_content.contains("Academic engine warnings") {
+                            sse_text("journal-fallback-ok")
                         } else if last_content.contains("Search failed with status 503") {
                             sse_text("websearch-fail-ok")
                         } else if last_content.contains("Successfully switched mode from 'ask' to 'debug'") {
@@ -31153,6 +31692,10 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("--- OpenAlex Results ---") {
+                            sse_text("journal-ok")
+                        } else if last_content.contains("arxiv.org/abs/1234.5678") {
+                            sse_text("journal-arxiv-ok")
                         } else if last_content.contains("[tool archive ") {
                             sse_text("archive-read-ok")
                         } else if last_content.contains("matches found") {
@@ -31835,6 +32378,24 @@ process.stdin.on("data", (chunk) => {
                             "call_186",
                             "schedule",
                             &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
+                        )
+                    } else if last_content.contains("search academic journals") {
+                        sse_tool(
+                            "call_221",
+                            "search_journal",
+                            &serde_json::json!({"query": "otter research", "provider": "auto", "limit": 2}),
+                        )
+                    } else if last_content.contains("search arxiv only") {
+                        sse_tool(
+                            "call_222",
+                            "search_journal",
+                            &serde_json::json!({"query": "otter", "provider": "arxiv", "limit": 2}),
+                        )
+                    } else if last_content.contains("search journals failing") {
+                        sse_tool(
+                            "call_223",
+                            "search_journal",
+                            &serde_json::json!({"query": "fail37", "provider": "openalex", "limit": 2}),
                         )
                     } else if last_content.contains("read the archived tool output") {
                         let archive_id = std::env::var("SUPERAGENT_TEST_ARCHIVE_ID")
@@ -37166,6 +37727,198 @@ Bun.serve({
             assert!(reqs.contains("ARCHIVE-LIVE36"), "archived body missing");
         }
         std::env::remove_var("SUPERAGENT_TEST_ARCHIVE_ID");
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn journal_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        // Local multi-provider academic API stub.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let jport = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            loop {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut buf = vec![0u8; 16384];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (status, ctype, body) = if req.contains("fail37") {
+                    ("503 Service Unavailable", "text/plain", "upstream down".to_string())
+                } else if req.contains("search_query") {
+                    (
+                        "200 OK",
+                        "application/atom+xml",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed><entry><id>http://arxiv.org/abs/1234.5678</id><title>ArXiv Otter Title</title><summary>Otter summary text here</summary><author><name>Ada Otter</name></author><author><name>Ben Otter</name></author></entry></feed>".to_string(),
+                    )
+                } else if req.contains("fields=title") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        "{\"data\":[{\"title\":\"S2 Otter Title\",\"authors\":[{\"name\":\"Sue Otter\"}],\"year\":2024,\"url\":\"https://example.com/s2\",\"abstract\":\"S2 abstract text\"}]}".to_string(),
+                    )
+                } else if req.contains("rows=") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        "{\"message\":{\"items\":[{\"title\":[\"Crossref Otter Title\"],\"author\":[{\"given\":\"Cara\",\"family\":\"Otter\"}],\"created\":{\"date-parts\":[[2023]]},\"DOI\":\"10.1000/otter\"}]}}".to_string(),
+                    )
+                } else {
+                    (
+                        "200 OK",
+                        "application/json",
+                        "{\"results\":[{\"title\":\"OpenAlex Otter Title\",\"authorships\":[{\"author\":{\"display_name\":\"Olivia Otter\"}}],\"publication_year\":2025,\"doi\":\"https://doi.org/10.1000/openalex\"}]}".to_string(),
+                    )
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let base = format!("http://127.0.0.1:{jport}");
+        let envs: Vec<(&str, String)> = vec![
+            (
+                "SUPERAGENT_JOURNAL_OPENALEX_URL",
+                format!("{base}/works?search={{query}}&per-page={{limit}}"),
+            ),
+            (
+                "SUPERAGENT_JOURNAL_CROSSREF_URL",
+                format!("{base}/works?query={{query}}&rows={{limit}}"),
+            ),
+            (
+                "SUPERAGENT_JOURNAL_ARXIV_URL",
+                format!("{base}/api/query?search_query=all:{{query}}&max_results={{limit}}"),
+            ),
+            (
+                "SUPERAGENT_JOURNAL_SEMANTICSCHOLAR_URL",
+                format!("{base}/graph/v1/paper/search?query={{query}}&limit={{limit}}&fields=title,authors,year,url,abstract"),
+            ),
+            (
+                "SUPERAGENT_JOURNAL_CORE_URL",
+                format!("{base}/v3/search/works?q={{query}}&limit={{limit}}"),
+            ),
+            (
+                "SUPERAGENT_WEB_SEARCH_URL",
+                format!("{base}/html/?q={{query}}"),
+            ),
+        ];
+        for (k, v) in &envs {
+            std::env::set_var(k, v);
+        }
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+        let new_reqs = |captured: &Arc<Mutex<Vec<String>>>, from: usize| -> String {
+            let all = captured.lock().unwrap();
+            all.iter().skip(from).cloned().collect::<Vec<_>>().join("\n---REQ---\n")
+        };
+
+        let out_auto = run_turn(&mut engine, "search academic journals please", "jrnflow-001");
+        assert!(out_auto.contains("journal-ok"), "assembled: {out_auto}");
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            for title in ["OpenAlex Otter Title", "Crossref Otter Title", "ArXiv Otter Title"] {
+                assert!(reqs.contains(title), "missing {title}");
+            }
+            let oa = reqs.find("--- OpenAlex Results ---").expect("openalex header");
+            let ax = reqs.find("--- ArXiv Results ---").expect("arxiv header");
+            assert!(oa < ax, "grouped order must start with OpenAlex");
+            assert!(reqs.contains("Olivia Otter"), "openalex authors missing");
+            assert!(reqs.contains("Ada Otter"), "arxiv authors missing");
+            assert!(reqs.contains("https://doi.org/10.1000/openalex"), "openalex doi missing");
+        }
+        let before2 = captured.lock().unwrap().len();
+        assert!(
+            run_turn(&mut engine, "search arxiv only please", "jrnflow-002")
+                .contains("journal-arxiv-ok")
+        );
+        {
+            let reqs = new_reqs(&captured, before2);
+            assert!(reqs.contains("ArXiv Otter Title"), "arxiv title missing");
+            assert!(
+                !reqs.contains("OpenAlex Otter Title"),
+                "single-provider mode must not query OpenAlex"
+            );
+        }
+        let before3 = captured.lock().unwrap().len();
+        assert!(
+            run_turn(&mut engine, "search journals failing please", "jrnflow-003")
+                .contains("journal-fallback-ok")
+        );
+        {
+            let reqs = new_reqs(&captured, before3);
+            assert!(
+                reqs.contains("Academic engine warnings/errors encountered:"),
+                "warnings header missing"
+            );
+            assert!(
+                reqs.contains("OpenAlex search failed with status 503"),
+                "provider error missing"
+            );
+        }
+        for (k, _) in &envs {
+            std::env::remove_var(k);
+        }
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
