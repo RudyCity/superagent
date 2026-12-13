@@ -677,7 +677,7 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 70+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69
+  graph/memory engines) — slice 71+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69/70
   cover the tool round-trip, permission policy, one hundred seventy-three tools
   (incl. MCP list/call, present_plan, shared memory, file locks, teams,
   rmemory, browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs+debug-capture+qualified-frames,
@@ -1013,9 +1013,17 @@ contracts below, captured from source and live responses:
   initialCheckedIndices) is approximate for the ask_question tool.
 - **U35** Provider request defaults (temperature etc.) are the provider's;
   TS AI-SDK defaults are not replicated.
-- **U36** System prompt is a growing condensed port (now incl. ENVIRONMENT
-  platform/date/git + WORKING DISCIPLINE sections); full base-prompt
-  sections (memory digests, skill headers U41, time-context blocks) remain.
+- **U36** System prompt now ports the TS main-prompt blocks (slice 70:
+  EXECUTION_CONTRACT, shell line, ROLE extensions incl. browser-transport/
+  vision/media rules, CREATIVE PROBLEM SOLVING, CONTEXT HYGIENE, SUBAGENTS,
+  CLI BRIDGE, RMEMORY, SESSION INSPECTION, expanded CRITICAL RULES with
+  EXECUTION_ORDER/BATCH_OPS/READ_BUDGET/EDIT_SAFETY/POST_CHANGE_INTEGRITY,
+  LOGIC GATES, LIFECYCLE & TASK DISCIPLINE, additional guidelines);
+  remaining gaps: ContextBuilder runtime injections (mode notices, tool
+  restriction/surface notices, workspace-overview injection beyond slice
+  agents.md head, dynamic skill-context blocks), subagent-only prompt
+  blocks (DECISION RIGHTS/TEAM_CONTRACT/PARENT_APPROVAL/REPORT templates),
+  chrome-extension/studio custom prompts.
 - **U37** Compaction rewrites only the provider-bound message list; durable
   history rows are not rewritten (TS strategies likewise return a new list,
   but downstream persistence/pinning differs).
@@ -1720,6 +1728,14 @@ Slice 69 (measured 2026-12-14):
 | Live aliases (real provider) | — | all six alias tools round-tripped with FS-verified contents | ✓ |
 | Regression: slices 1–68 tests | — | still green (62/62 suite) | ✓ |
 
+Slice 70 (measured 2026-12-14):
+
+| Target | Baseline | Slice 70 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `prompt_flow` | — | 1/1 pass (captured provider request contains all ported TS prompt blocks) | PARITY ✓ (prompt scope) |
+| Live prompt (real provider) | — | batched read + file:line citations + structured Outcome/Verification/Next-steps conclusion | ✓ |
+| Regression: slices 1–69 tests | — | still green (63/63 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1759,7 +1775,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–69 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–70 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

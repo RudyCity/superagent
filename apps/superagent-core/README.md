@@ -391,3 +391,7 @@ Slice 69 (short-name aliases) evidence: fixture test covers all six
 aliases; live run round-tripped write/read(offset)/edit/grep/bash/
 write_to_file with FS-verified contents. TS tool inventory now fully
 covered (remaining inventory names are enum values, not tools).
+
+Slice 70 (full prompt port) evidence: fixture test asserts all ported
+TS blocks in the captured provider request; live run showed batched
+reads, file:line citations, and the structured completion conclusion.

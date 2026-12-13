@@ -77974,6 +77974,89 @@ Bun.serve({
     }
 
     #[test]
+    fn prompt_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let chat_resp = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "prompt check please",
+                    "sessionId": sid,
+                    "clientMessageId": "promptflow-001",
+                }),
+            ),
+        );
+        assert_eq!(chat_resp["status"], 200, "chat: {chat_resp}");
+        let _events = collect_events(&rx, 30, completed);
+        unsubscribe_events(sub_id);
+
+        let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+        for needle in [
+            "EXECUTION CONTRACT (INSTRUCTION FIDELITY",
+            "POST_CHANGE_INTEGRITY",
+            "READ_BUDGET",
+            "BATCH_OPS",
+            "VISION_MODEL_OFFER",
+            "VISION_TO_CODE:",
+            "CLI BRIDGE",
+            "RMEMORY (LONG-TERM MEMORY)",
+            "SESSION INSPECTION",
+            "LOGIC GATES",
+            "PROTECT_PROCESS",
+            "EXECUTION_ORDER",
+            "ACTIVE_PROCESS_AWARENESS",
+            "FILE_CALLS",
+            "MEDIA_ROUTING",
+            "BROWSER_TRANSPORT",
+            "CREATIVE PROBLEM SOLVING",
+            "CONTEXT HYGIENE",
+            "ZERO_DEFECT",
+        ] {
+            assert!(reqs.contains(needle), "captured prompt missing: {needle}");
+        }
+        if cfg!(windows) {
+            assert!(
+                reqs.contains("ACTIVE SHELL: PowerShell"),
+                "windows shell prompt line missing"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn playwright_flow() {
         let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (dir, config_dir, _captured, stub_port) = fixture();
