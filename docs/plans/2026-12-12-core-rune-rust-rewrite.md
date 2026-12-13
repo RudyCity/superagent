@@ -527,7 +527,7 @@ contracts below, captured from source and live responses:
   (exact-match taskkill family), `close_chrome_window` (WM_CLOSE).
   Sources: `chromeProcessTools.ts`, `chromeProfileTools.ts`,
   `chromeBrowserTools.ts:67`, `managedChromeLaunchPlan.ts`.
-- **C60 PDF signing** (slice 49): `pdf_sign` (incremental Sig placeholder +\n  OpenSSL CMS sign; host-env password only; confirmSign + source-hash\n  gates; pre-sign ByteRange finalization; self-verify before publish) and\n  `pdf_verify_signature` (single-ByteRange CMS verification with optional\n  operator CA/CRL bundles; pyHanko PAdES path fails closed). Sources:\n  `pdfSigning.ts`, `@signpdf/*` behavior.\n- **C61 PDF tail completion** (slice 50): `pdf_edit_vector_exact`\n  (verbatim gates; bundled `pdf_vector_backend.py` via pdf-advanced venv\n  python; staging-hash + extraction + leftover-bytes verification) and\n  `pdf_ocr_searchable` (verbatim gates; bundled RapidOCR/Tesseract worker\n  via pdf-ocr-rapid venv; invisible text layer via pymupdf; pixel-parity\n  + extraction verification; pinned NotoSans gate for non-WinAnsi lines).\n  Also fixes the host parser: PDF FlateDecode is zlib-wrapped (was raw\n  deflate, so compressed streams extracted empty). Sources:\n  `pdfVector.ts`, `pdfSearchable.ts`, `pdfOcrAdvanced.ts`.\n- **C62 Chrome browser extras** (slice 51): `manage_chrome_bookmarks`\n  (Bookmarks-file traversal/table verbatim), `stop_browser_runtime`\n  (listener-PID + chrome cmdline verification, graceful→force kill,\n  TS reason strings), and the extension-bridge fail-fast cluster\n  (`get_active_browser_tabs`, `chrome_extension_status`,\n  `extract_page_content_markdown`, `capture_tab_fullpage_pdf`,\n  `manage_browser_cookies_storage`, `set_browser_emulation`,\n  `set_network_conditions`, `get_browser_console_logs`,\n  `get_browser_network_logs`) returning the verbatim absent-bridge\n  messages. Sources: `chromeBrowserTools.ts`, `chromeExtraTools.ts`,\n  `chromeCommon.ts:78`, `browserProcessManager.ts:418`.\n- **C63 CDP debug capture** (slice 52): `start/read/stop/clear_debug_capture`\n  on `control_chrome_cdp` — per-target in-memory store (≤300 events),\n  TS event mapping (console/exception/log/request/response/failed/\n  finished) with secret redaction + safe-URL stripping, recorded from\n  the slice CDP event hook; Runtime/Log/Network auto-enabled on page\n  clients while capture is active. Source: `chromeCdpDiagnostics.ts`.\n- **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
+- **C60 PDF signing** (slice 49): `pdf_sign` (incremental Sig placeholder +\n  OpenSSL CMS sign; host-env password only; confirmSign + source-hash\n  gates; pre-sign ByteRange finalization; self-verify before publish) and\n  `pdf_verify_signature` (single-ByteRange CMS verification with optional\n  operator CA/CRL bundles; pyHanko PAdES path fails closed). Sources:\n  `pdfSigning.ts`, `@signpdf/*` behavior.\n- **C61 PDF tail completion** (slice 50): `pdf_edit_vector_exact`\n  (verbatim gates; bundled `pdf_vector_backend.py` via pdf-advanced venv\n  python; staging-hash + extraction + leftover-bytes verification) and\n  `pdf_ocr_searchable` (verbatim gates; bundled RapidOCR/Tesseract worker\n  via pdf-ocr-rapid venv; invisible text layer via pymupdf; pixel-parity\n  + extraction verification; pinned NotoSans gate for non-WinAnsi lines).\n  Also fixes the host parser: PDF FlateDecode is zlib-wrapped (was raw\n  deflate, so compressed streams extracted empty). Sources:\n  `pdfVector.ts`, `pdfSearchable.ts`, `pdfOcrAdvanced.ts`.\n- **C62 Chrome browser extras** (slice 51): `manage_chrome_bookmarks`\n  (Bookmarks-file traversal/table verbatim), `stop_browser_runtime`\n  (listener-PID + chrome cmdline verification, graceful→force kill,\n  TS reason strings), and the extension-bridge fail-fast cluster\n  (`get_active_browser_tabs`, `chrome_extension_status`,\n  `extract_page_content_markdown`, `capture_tab_fullpage_pdf`,\n  `manage_browser_cookies_storage`, `set_browser_emulation`,\n  `set_network_conditions`, `get_browser_console_logs`,\n  `get_browser_network_logs`) returning the verbatim absent-bridge\n  messages. Sources: `chromeBrowserTools.ts`, `chromeExtraTools.ts`,\n  `chromeCommon.ts:78`, `browserProcessManager.ts:418`.\n- **C63 CDP debug capture** (slice 52): `start/read/stop/clear_debug_capture`\n  on `control_chrome_cdp` — per-target in-memory store (≤300 events),\n  TS event mapping (console/exception/log/request/response/failed/\n  finished) with secret redaction + safe-URL stripping, recorded from\n  the slice CDP event hook; Runtime/Log/Network auto-enabled on page\n  clients while capture is active. Source: `chromeCdpDiagnostics.ts`.\n- **C64 CDP qualified frames** (slice 53): `inspect_qualified_frames` +\n  `frame_read/highlight/click/snapshot/type/scroll` — frame-tree walk\n  (≤64 frames, depth ≤8, dup check) + OOPIF Target.getTargets merge,\n  isolated-world contextId or flattened session attach with identity\n  re-verification (never parent fallback), double-preflight click with\n  ≤4px movement deny. Sources: `chromeCdpFrames.ts`,\n  `chromeCdpFrameExtras.ts`.\n- **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
 - **C6 `GET /api/history`** (slice 2): `loadSessionFromDb` messages in
@@ -603,15 +603,16 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 53+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52
+  graph/memory engines) — slice 54+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53
   cover the tool round-trip, permission policy, one hundred seventeen tools
   (incl. MCP list/call, present_plan, shared memory, file locks, teams,
-  rmemory, browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs+debug-capture,
+  rmemory, browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs+debug-capture+qualified-frames,
   documents, PDF subset+tail+raster-redact+sign/verify+vector/searchable, media, selfdev,
   pinned-knowledge search/load, installed skills, switch_mode, web_search,
   git_worktree, schedule, process inspection, manage_background_process,
   read_tool_archive, search_journal, manage_mcp, control_superagent_tray,
   playwright_screenshot, chrome profiles/process, chrome extras) and typed subagents.
+- **U168** Coordinator lease/workflow fencing around frame actions is not reproduced (slice has no coordinator); frame_type preflight failure surfaces the slice highlight code directly instead of TS's `Iframe input unavailable: ` prefix on the whole status string (geometry-failure path keeps the TS message).
 - **U167** Debug capture records only events flowing through slice CDP calls on the target (Runtime/Log/Network auto-enabled on page-client connect while active); TS keeps a persistent per-target socket, so idle traffic between calls is also captured there. Event JSON key order is sorted (serde) vs TS insertion order.
 - **U166** Extension-bridge tools return the verbatim absent-bridge messages\n  (slice hosts no Chrome Extension bridge; `chrome_extension_status`\n  always reports the legacy bridge disconnected); `stop_browser_runtime`\n  verifies ownership by listener PID + chrome `--remote-debugging-port`\n  cmdline instead of the BrowserProcessManager registry (U163 family);\n  bookmarks root order follows serde_json sorted keys. Human-takeover\n  trio deferred to its own slice (35KB TS session manager).\n- **U165** PDF vector/OCR backends resolve the bundled `scripts/*.py` from\n  the runtime bundle (exe-dir or ancestor `scripts/` search, or\n  `SUPERAGENT_BUNDLED_SCRIPTS_DIR`) instead of embedding them; fitBounds\n  pixel failures surface as the single \"Cannot verify pixel parity\"\n  message; embedded-subset `allowable` uses a combining-mark range check\n  instead of full NFC; standard-font eligibility approximates WinAnsi\n  with cp1252 printable ranges.\n- **U164** PDF signing uses the host `openssl` CLI (CMS sign/verify) instead\n  of embedded @signpdf; placeholder capacity is 8 KiB CMS; pyHanko\n  independent PAdES validation fails closed `unsupported_engine`. (There\n  is no `append_signature` op in TS `pdf_edit`; an earlier draft of this\n  entry claimed a delegation that does not exist.)
 - **U163** Chrome launch/close paths skip the TS browser-lifecycle
@@ -1493,6 +1494,14 @@ Slice 52 (measured 2026-12-13):
 | Live capture (real Chrome) | — | headless Chrome: console marker + Fetch request events captured with safe URLs, stop/clear relays verbatim | ✓ |
 | Regression: slices 1–51 tests | — | still green (45/45 suite) | ✓ |
 
+Slice 53 (measured 2026-12-13):
+
+| Target | Baseline | Slice 53 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `cdp_frame_flow` | — | 1/1 pass (bun stub frame tree + isolated world; inspect/read/highlight/click/snapshot/scroll/type relays) | PARITY ✓ (slice scope) |
+| Live frames (real Chrome) | — | child iframe qualified via isolated world; all five frame commands verified with status relays, stop_browser_runtime cleanup | ✓ |
+| Regression: slices 1–52 tests | — | still green (46/46 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1532,7 +1541,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–52 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–53 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

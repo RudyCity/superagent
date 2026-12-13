@@ -4840,7 +4840,7 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, inspect_qualified_frames, frame_read, frame_highlight, frame_click, frame_snapshot, frame_type, frame_scroll, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -23324,9 +23324,21 @@ fn cdp_connect(ws_url: &str) -> Result<CdpClient, String> {
 
 impl CdpClient {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_session(method, params, None)
+    }
+
+    fn call_session(
+        &mut self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+    ) -> Result<Value, String> {
         self.next_id += 1;
         let id = self.next_id;
-        let request = serde_json::json!({"id": id, "method": method, "params": params});
+        let mut request = serde_json::json!({"id": id, "method": method, "params": params});
+        if let Some(sid) = session_id {
+            request["sessionId"] = Value::String(sid.to_string());
+        }
         self.ws
             .send(tungstenite::Message::Text(request.to_string().into()))
             .map_err(|e| format!("CDP send failed: {e}"))?;
@@ -27674,6 +27686,392 @@ fn cdp_evaluate_text(client: &mut CdpClient, expression: &str) -> Result<String,
         .to_string())
 }
 
+fn cdp_valid_frame_id(x: &str) -> bool {
+    !x.is_empty()
+        && x.len() <= 128
+        && x.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn cdp_frame_origin_only(raw: &str) -> String {
+    if raw.is_empty() {
+        return "unknown".to_string();
+    }
+    if let Some(i) = raw.find("://") {
+        let scheme = &raw[..i];
+        let rest = &raw[i + 3..];
+        let auth_end = rest
+            .find(|c| c == '/' || c == '?' || c == '#')
+            .unwrap_or(rest.len());
+        let authority = &rest[..auth_end];
+        let host_part = authority.rsplit('@').next().unwrap_or(authority);
+        if scheme == "http" || scheme == "https" {
+            format!("{}://{}", scheme, host_part)
+        } else {
+            format!("{}://[redacted]", scheme)
+        }
+    } else if let Some(colon) = raw.find(':') {
+        let scheme = &raw[..colon];
+        if scheme == "about" {
+            "about:".to_string()
+        } else if scheme.is_empty()
+            || !scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
+        {
+            "unknown".to_string()
+        } else {
+            format!("{}://[redacted]", scheme)
+        }
+    } else {
+        "unknown".to_string()
+    }
+}
+
+#[derive(Clone)]
+struct CdpFrameDescriptor {
+    frame_id: String,
+    parent_id: Option<String>,
+    depth: i64,
+    origin: String,
+    is_main: bool,
+}
+
+impl CdpFrameDescriptor {
+    fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("frameId".to_string(), Value::String(self.frame_id.clone()));
+        if let Some(parent) = &self.parent_id {
+            map.insert("parentId".to_string(), Value::String(parent.clone()));
+        }
+        map.insert("depth".to_string(), Value::Number(self.depth.into()));
+        map.insert("origin".to_string(), Value::String(self.origin.clone()));
+        map.insert("isMain".to_string(), Value::Bool(self.is_main));
+        Value::Object(map)
+    }
+}
+
+fn cdp_frame_tree_visit(
+    node: &Value,
+    parent_id: Option<&str>,
+    depth: i64,
+    out: &mut Vec<CdpFrameDescriptor>,
+) -> Result<(), String> {
+    if out.len() >= 64 {
+        return Err("CDP frame tree exceeds safety capacity.".to_string());
+    }
+    let id = node.pointer("/frame/id").and_then(|v| v.as_str()).unwrap_or("");
+    if !cdp_valid_frame_id(id) {
+        return Err("CDP frame identity unavailable.".to_string());
+    }
+    if out.iter().any(|f| f.frame_id == id) {
+        return Err("Duplicate CDP frame identity.".to_string());
+    }
+    out.push(CdpFrameDescriptor {
+        frame_id: id.to_string(),
+        parent_id: parent_id.map(|s| s.to_string()),
+        depth,
+        origin: cdp_frame_origin_only(
+            node.pointer("/frame/url").and_then(|v| v.as_str()).unwrap_or(""),
+        ),
+        is_main: parent_id.is_none(),
+    });
+    let children = node.get("childFrames").and_then(|v| v.as_array());
+    if depth >= 8 && children.map(|c| !c.is_empty()).unwrap_or(false) {
+        return Err("CDP frame nesting exceeds safety capacity.".to_string());
+    }
+    if let Some(children) = children {
+        for child in children {
+            cdp_frame_tree_visit(child, Some(id), depth + 1, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn cdp_inspect_frame_tree(client: &mut CdpClient) -> Result<Vec<CdpFrameDescriptor>, String> {
+    let result = client.call("Page.getFrameTree", serde_json::json!({}))?;
+    let root = result
+        .get("frameTree")
+        .cloned()
+        .ok_or_else(|| "CDP frame tree unavailable.".to_string())?;
+    let root_id = root.pointer("/frame/id").and_then(|v| v.as_str()).unwrap_or("");
+    if !cdp_valid_frame_id(root_id) {
+        return Err("CDP frame tree unavailable.".to_string());
+    }
+    let mut out: Vec<CdpFrameDescriptor> = Vec::new();
+    cdp_frame_tree_visit(&root, None, 0, &mut out)?;
+    // OOPIF descendants via Target.getTargets (best effort except capacity).
+    if let Ok(infos_res) = client.call("Target.getTargets", serde_json::json!({})) {
+        let mut pending: Vec<Value> = infos_res
+            .get("targetInfos")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter(|x| {
+                        x.get("type").and_then(|v| v.as_str()) == Some("iframe")
+                            && x.get("targetId")
+                                .and_then(|v| v.as_str())
+                                .map(cdp_valid_frame_id)
+                                .unwrap_or(false)
+                            && x.get("parentId")
+                                .and_then(|v| v.as_str())
+                                .map(cdp_valid_frame_id)
+                                .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        for _pass in 0..8 {
+            if pending.is_empty() {
+                break;
+            }
+            let mut found = false;
+            let mut i = pending.len();
+            while i > 0 {
+                i -= 1;
+                let entry = &pending[i];
+                let entry_target = entry
+                    .get("targetId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let entry_parent = entry
+                    .get("parentId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let parent = out.iter().find(|f| f.frame_id == entry_parent).cloned();
+                let Some(parent) = parent else {
+                    continue;
+                };
+                if out.iter().any(|f| f.frame_id == entry_target) {
+                    pending.remove(i);
+                    continue;
+                }
+                if out.len() >= 64 {
+                    return Err("CDP frame tree exceeds safety capacity.".to_string());
+                }
+                let parent_frame_id = entry
+                    .get("parentFrameId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !parent_frame_id.is_empty()
+                    && parent_frame_id != entry_parent
+                    && !out.iter().any(|f| f.frame_id == parent_frame_id)
+                {
+                    continue;
+                }
+                let effective_parent =
+                    if cdp_valid_frame_id(parent_frame_id) && !parent_frame_id.is_empty() {
+                        parent_frame_id.to_string()
+                    } else {
+                        entry_parent.clone()
+                    };
+                out.push(CdpFrameDescriptor {
+                    frame_id: entry_target.clone(),
+                    parent_id: Some(effective_parent),
+                    depth: parent.depth + 1,
+                    origin: cdp_frame_origin_only(
+                        entry.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                    ),
+                    is_main: false,
+                });
+                pending.remove(i);
+                found = true;
+            }
+            if !found {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+enum CdpFrameCtx {
+    ContextId(i64),
+    SessionId(String),
+}
+
+fn cdp_resolve_frame_context(
+    client: &mut CdpClient,
+    frame_id: &str,
+) -> Result<CdpFrameCtx, String> {
+    if !cdp_valid_frame_id(frame_id) {
+        return Err("Explicit valid frameId required.".to_string());
+    }
+    let frames = cdp_inspect_frame_tree(client)?;
+    let matched = frames.iter().find(|f| f.frame_id == frame_id).cloned();
+    let Some(matched) = matched else {
+        return Err("Explicit child iframe identity required; refresh inspect_frames.".to_string());
+    };
+    if matched.is_main {
+        return Err("Explicit child iframe identity required; refresh inspect_frames.".to_string());
+    }
+    let parent_id = matched.parent_id.clone().unwrap_or_default();
+    let mut ctx: Option<CdpFrameCtx> = None;
+    if let Ok(isolated) = client.call(
+        "Page.createIsolatedWorld",
+        serde_json::json!({"frameId": frame_id, "worldName": "__superagent_qualified_frame__", "grantUniveralAccess": false}),
+    ) {
+        if let Some(cid) = isolated.get("executionContextId").and_then(|v| v.as_i64()) {
+            if cid > 0 {
+                ctx = Some(CdpFrameCtx::ContextId(cid));
+            }
+        }
+    }
+    if ctx.is_none() {
+        let attached = client.call(
+            "Target.attachToTarget",
+            serde_json::json!({"targetId": frame_id, "flatten": true}),
+        )?;
+        let session_id = attached
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "Cross-origin iframe session unavailable; refusing parent fallback.".to_string()
+            })?
+            .to_string();
+        let verify = (|| -> Result<(), String> {
+            client.call_session("Page.enable", serde_json::json!({}), Some(&session_id))?;
+            let child =
+                client.call_session("Page.getFrameTree", serde_json::json!({}), Some(&session_id))?;
+            if child.pointer("/frameTree/frame/id").and_then(|v| v.as_str()) != Some(frame_id) {
+                return Err("Attached CDP child target identity mismatch.".to_string());
+            }
+            Ok(())
+        })();
+        if let Err(e) = verify {
+            let _ = client.call(
+                "Target.detachFromTarget",
+                serde_json::json!({"sessionId": session_id}),
+            );
+            return Err(e);
+        }
+        ctx = Some(CdpFrameCtx::SessionId(session_id));
+    }
+    let ctx_ref = ctx.as_ref().unwrap();
+    let latest = cdp_inspect_frame_tree(client);
+    let requalified = latest.map(|frames| {
+        frames.iter().any(|f| {
+            f.frame_id == frame_id && f.parent_id.as_deref() == Some(parent_id.as_str())
+        })
+    });
+    match requalified {
+        Ok(true) => Ok(ctx.unwrap()),
+        Ok(false) => {
+            cdp_frame_detach(client, ctx_ref);
+            Err("CDP iframe detached or navigated during qualification.".to_string())
+        }
+        Err(e) => {
+            cdp_frame_detach(client, ctx_ref);
+            Err(e)
+        }
+    }
+}
+
+fn cdp_frame_detach(client: &mut CdpClient, ctx: &CdpFrameCtx) {
+    if let CdpFrameCtx::SessionId(sid) = ctx {
+        let _ = client.call(
+            "Target.detachFromTarget",
+            serde_json::json!({"sessionId": sid}),
+        );
+    }
+}
+
+fn cdp_frame_call(
+    client: &mut CdpClient,
+    ctx: &CdpFrameCtx,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    match ctx {
+        CdpFrameCtx::ContextId(cid) => {
+            if method == "Runtime.evaluate" {
+                let mut p = params;
+                p["contextId"] = Value::Number((*cid).into());
+                client.call(method, p)
+            } else {
+                Err("Only scoped Runtime.evaluate is supported for same-process frames.".to_string())
+            }
+        }
+        CdpFrameCtx::SessionId(sid) => client.call_session(method, params, Some(sid)),
+    }
+}
+
+fn cdp_frame_evaluate_value(
+    client: &mut CdpClient,
+    ctx: &CdpFrameCtx,
+    expression: &str,
+) -> Result<Value, String> {
+    let res = cdp_frame_call(
+        client,
+        ctx,
+        "Runtime.evaluate",
+        serde_json::json!({"expression": expression, "returnByValue": true}),
+    )?;
+    Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
+}
+
+fn cdp_frame_highlight_rect(
+    client: &mut CdpClient,
+    ctx: &CdpFrameCtx,
+    selector: &str,
+    ttl_ms: i64,
+) -> Result<Value, String> {
+    let value = cdp_frame_evaluate_value(client, ctx, &cdp_build_highlight_js(selector, ttl_ms))?;
+    if value.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let code = value
+            .get("code")
+            .and_then(|v| v.as_str())
+            .unwrap_or("HIGHLIGHT_UNAVAILABLE");
+        return Err(format!("control_chrome_cdp failed: {}", code));
+    }
+    let rect = value.get("rect").cloned().unwrap_or(Value::Null);
+    let finite = ["x", "y", "width", "height"].iter().all(|k| {
+        rect.get(*k)
+            .and_then(|v| v.as_f64())
+            .map(|f| f.is_finite())
+            .unwrap_or(false)
+    });
+    if !finite {
+        return Err("Iframe target geometry unavailable.".to_string());
+    }
+    Ok(rect)
+}
+
+fn cdp_json_string_literal(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn cdp_build_frame_click_js(selector: &str) -> String {
+    format!(
+        r#"(() => {{
+    const selector={};
+    const locate=(root,depth)=>{{
+      let node=root.querySelector(selector);
+      if(node||depth>=3)return node;
+      let visited=0;
+      for(const element of root.querySelectorAll('*')){{
+        if(++visited>3000)break;
+        if(element.shadowRoot){{node=locate(element.shadowRoot,depth+1);if(node)return node;}}
+      }}
+      return null;
+    }};
+    try {{
+      const element=locate(document,0);
+      if(!element)return {{ok:false,code:'TARGET_NOT_FOUND'}};
+      if(element.matches(':disabled')||element.getAttribute('aria-disabled')==='true')
+        return {{ok:false,code:'TARGET_DISABLED'}};
+      element.click();
+      return {{ok:true,code:'FRAME_CLICK_DISPATCHED',tag:String(element.tagName||'').toLowerCase()}};
+    }} catch{{return {{ok:false,code:'FRAME_CLICK_UNVERIFIED'}};}}
+  }})()"#,
+        cdp_json_string_literal(selector)
+    )
+}
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -27769,6 +28167,13 @@ fn execute_control_chrome_cdp(
         "read_debug_capture",
         "stop_debug_capture",
         "clear_debug_capture",
+        "inspect_qualified_frames",
+        "frame_read",
+        "frame_highlight",
+        "frame_click",
+        "frame_snapshot",
+        "frame_type",
+        "frame_scroll",
     ];
     if command_raw.is_empty() {
         return (
@@ -29348,6 +29753,258 @@ fn execute_control_chrome_cdp(
                     command.as_str(),
                     &payload,
                 )
+            }
+            "inspect_qualified_frames" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let frames = cdp_inspect_frame_tree(&mut client)?;
+                let frames_json: Vec<Value> = frames.iter().map(|f| f.to_json()).collect();
+                Ok(serde_json::json!({
+                    "status": "qualified_frame_tree",
+                    "frames": frames_json,
+                })
+                .to_string())
+            }
+            "frame_read" | "frame_highlight" | "frame_click" => {
+                let frame_id = field_str("frameId");
+                let selector = field_str("selector");
+                if !cdp_valid_frame_id(&frame_id) {
+                    return Err("Explicit iframe frameId required.".to_string());
+                }
+                if command != "frame_read"
+                    && (selector.trim().is_empty() || selector.chars().count() > 500)
+                {
+                    return Err(
+                        "Explicit bounded CSS selector required for iframe action.".to_string(),
+                    );
+                }
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let ctx = cdp_resolve_frame_context(&mut client, &frame_id)?;
+                let result = (|| -> Result<String, String> {
+                    if command == "frame_read" {
+                        let v = cdp_frame_evaluate_value(
+                            &mut client,
+                            &ctx,
+                            "({title:String(document.title||'').slice(0,120),text:String(document.body?.innerText||'').slice(0,10000),frameId:location.origin})",
+                        )?;
+                        let text = v
+                            .get("text")
+                            .and_then(|t| t.as_str())
+                            .ok_or_else(|| "Iframe content unavailable.".to_string())?;
+                        let title: String = v
+                            .get("title")
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("")
+                            .chars()
+                            .take(120)
+                            .collect();
+                        let text: String = text.chars().take(10000).collect();
+                        return Ok(serde_json::json!({
+                            "status": "read",
+                            "frameId": frame_id,
+                            "title": title,
+                            "text": text,
+                        })
+                        .to_string());
+                    }
+                    let first =
+                        cdp_frame_highlight_rect(&mut client, &ctx, &selector, 1600)?;
+                    if command == "frame_highlight" {
+                        return Ok(serde_json::json!({
+                            "status": "highlighted",
+                            "frameId": frame_id,
+                            "rect": first,
+                        })
+                        .to_string());
+                    }
+                    let second =
+                        cdp_frame_highlight_rect(&mut client, &ctx, &selector, 1600)?;
+                    let moved = ["x", "y", "width", "height"].iter().any(|k| {
+                        let a = first.get(*k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let b = second.get(*k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        (a - b).abs() > 4.0
+                    });
+                    if moved {
+                        return Err("Iframe target moved before click; denied.".to_string());
+                    }
+                    let value = cdp_frame_evaluate_value(
+                        &mut client,
+                        &ctx,
+                        &cdp_build_frame_click_js(&selector),
+                    )?;
+                    if value.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                        let code = value
+                            .get("code")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("unknown");
+                        return Err(format!("Iframe click rejected: {}", code));
+                    }
+                    Ok(serde_json::json!({
+                        "status": "frame_dom_click_dispatched_once",
+                        "frameId": frame_id,
+                        "note": "One DOM click dispatched in the exact qualified iframe context.",
+                    })
+                    .to_string())
+                })();
+                cdp_frame_detach(&mut client, &ctx);
+                result
+            }
+            "frame_snapshot" | "frame_type" | "frame_scroll" => {
+                let frame_id = field_str("frameId");
+                if !cdp_valid_frame_id(&frame_id) {
+                    return Err("Explicit child iframe frameId required.".to_string());
+                }
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let ctx = cdp_resolve_frame_context(&mut client, &frame_id)?;
+                let result = (|| -> Result<String, String> {
+                    if command == "frame_snapshot" {
+                        let expression = "(() => Array.from(document.querySelectorAll('button,a,input,textarea,select,[role=button],[role=textbox]')).slice(0,80).map((el,index)=>({index,tag:String(el.tagName||'').toLowerCase(),type:String(el.getAttribute('type')||'').slice(0,24),label:String(el.getAttribute('aria-label')||el.textContent||'').trim().slice(0,100),disabled:!!el.disabled||el.getAttribute('aria-disabled')==='true'})))()";
+                        let value = cdp_frame_evaluate_value(&mut client, &ctx, expression)?;
+                        let arr = value
+                            .as_array()
+                            .ok_or_else(|| "Iframe snapshot unavailable.".to_string())?;
+                        let elements: Vec<Value> = arr.iter().take(80).cloned().collect();
+                        return Ok(serde_json::json!({
+                            "status": "frame_snapshot",
+                            "frameId": frame_id,
+                            "elements": elements,
+                        })
+                        .to_string());
+                    }
+                    if command == "frame_scroll" {
+                        let num_field = |key: &str| -> f64 {
+                            match field(key) {
+                                Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+                                Value::String(s) => {
+                                    s.trim().parse::<f64>().unwrap_or(f64::NAN)
+                                }
+                                _ => f64::NAN,
+                            }
+                        };
+                        let dx_raw = field("deltaX");
+                        let dy_raw = field("deltaY");
+                        let dx: f64 = if dx_raw.is_null() {
+                            0.0
+                        } else {
+                            num_field("deltaX")
+                        };
+                        let dy: f64 = if dy_raw.is_null() {
+                            0.0
+                        } else {
+                            num_field("deltaY")
+                        };
+                        if !dx.is_finite()
+                            || !dy.is_finite()
+                            || dx.abs() > 10000.0
+                            || dy.abs() > 10000.0
+                            || (dx == 0.0 && dy == 0.0)
+                        {
+                            return Err(
+                                "Frame scroll requires bounded nonzero delta.".to_string(),
+                            );
+                        }
+                        let dx_js = serde_json::Number::from_f64(dx)
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "0".to_string());
+                        let dy_js = serde_json::Number::from_f64(dy)
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "0".to_string());
+                        let expression = format!(
+                            "(() => {{const root=document.scrollingElement||document.documentElement;const before={{x:root.scrollLeft,y:root.scrollTop}};window.scrollBy({},{}) ;return {{before,after:{{x:root.scrollLeft,y:root.scrollTop}}}};}})()",
+                            dx_js, dy_js
+                        );
+                        let value = cdp_frame_evaluate_value(&mut client, &ctx, &expression)?;
+                        let after_ok = value
+                            .pointer("/after/x")
+                            .and_then(|v| v.as_f64())
+                            .map(|f| f.is_finite())
+                            .unwrap_or(false)
+                            && value
+                                .pointer("/after/y")
+                                .and_then(|v| v.as_f64())
+                                .map(|f| f.is_finite())
+                                .unwrap_or(false);
+                        if !after_ok {
+                            return Err("Iframe scroll unavailable.".to_string());
+                        }
+                        let mut out = Map::new();
+                        out.insert(
+                            "status".to_string(),
+                            Value::String("frame_scrolled".to_string()),
+                        );
+                        out.insert("frameId".to_string(), Value::String(frame_id.clone()));
+                        if let Value::Object(map) = &value {
+                            for (k, v) in map {
+                                out.insert(k.clone(), v.clone());
+                            }
+                        }
+                        out.insert(
+                            "note".to_string(),
+                            Value::String(
+                                "Frame-local DOM scroll, not a native mouseWheel event."
+                                    .to_string(),
+                            ),
+                        );
+                        return Ok(Value::Object(out).to_string());
+                    }
+                    let selector = field_str("selector");
+                    let text = field_str("text");
+                    if selector.is_empty()
+                        || selector.chars().count() > 500
+                        || text.is_empty()
+                        || text.chars().count() > 10000
+                        || text.contains('\0')
+                    {
+                        return Err(
+                            "Iframe type requires bounded CSS selector and nonempty text."
+                                .to_string(),
+                        );
+                    }
+                    if let Err(e) =
+                        cdp_frame_highlight_rect(&mut client, &ctx, &selector, 1000)
+                    {
+                        return Err(format!("Iframe input unavailable: {}", e));
+                    }
+                    let expression = format!(
+                        r#"(() => {{
+      try {{
+        const el=document.querySelector({});
+        if(!el||!(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)||
+           el.disabled||el.readOnly||el.type==='file')return {{ok:false,code:'FIELD_UNAVAILABLE'}};
+        const before=el.value;
+        const setter=Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value')?.set;
+        if(!setter)return {{ok:false,code:'NATIVE_SETTER_UNAVAILABLE'}};
+        setter.call(el,{});
+        if(el._valueTracker?.setValue)el._valueTracker.setValue(before);
+        el.dispatchEvent(new Event('input',{{bubbles:true}}));
+        el.dispatchEvent(new Event('change',{{bubbles:true}}));
+        return {{ok:true,length:el.value.length}};
+      }} catch{{return {{ok:false,code:'FRAME_TYPE_UNVERIFIED'}};}}
+    }})()"#,
+                        cdp_json_string_literal(&selector),
+                        cdp_json_string_literal(&text)
+                    );
+                    let value = cdp_frame_evaluate_value(&mut client, &ctx, &expression)?;
+                    if value.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                        let code = value
+                            .get("code")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("unknown");
+                        return Err(format!("Frame typing denied: {}", code));
+                    }
+                    Ok(serde_json::json!({
+                        "status": "frame_field_updated",
+                        "frameId": frame_id,
+                        "length": value.get("length").cloned().unwrap_or(Value::Null),
+                        "note": "Typed text is not included in the result or activity stream.",
+                    })
+                    .to_string())
+                })();
+                cdp_frame_detach(&mut client, &ctx);
+                result
             }
             "read_accessibility_tree" => {
                 let (mut client, _tid, _title) =
@@ -42315,6 +42972,20 @@ process.stdin.on("data", (chunk) => {
                             sse_text("launch-port-ok")
                         } else if last_content.contains("Playwright screenshot successfully captured and saved to:") {
                             sse_text("pw-ok")
+                        } else if last_content.contains("\"status\":\"qualified_frame_tree\"") {
+                            sse_text("frames-ok")
+                        } else if last_content.contains("FRAME52 TEXT") {
+                            sse_text("frame-read-ok")
+                        } else if last_content.contains("\"frameId\":\"CHILD52\"") && last_content.contains("\"status\":\"highlighted\"") {
+                            sse_text("frame-hl-ok")
+                        } else if last_content.contains("\"status\":\"frame_dom_click_dispatched_once\"") {
+                            sse_text("frame-click-ok")
+                        } else if last_content.contains("\"status\":\"frame_snapshot\"") {
+                            sse_text("frame-snap-ok")
+                        } else if last_content.contains("\"status\":\"frame_scrolled\"") {
+                            sse_text("frame-scroll-ok")
+                        } else if last_content.contains("\"status\":\"frame_field_updated\"") {
+                            sse_text("frame-type-ok")
                         } else if last_content.contains("debug capture started for") {
                             sse_text("dbg-start-ok")
                         } else if last_content.contains("slice52-marker") {
@@ -43165,6 +43836,48 @@ process.stdin.on("data", (chunk) => {
                             "call_301",
                             "playwright_screenshot",
                             &serde_json::json!({"url": pw_url, "outputPath": "shots47.png", "viewportWidth": 800, "viewportHeight": 600}),
+                        )
+                    } else if last_content.contains("inspect the qualified frames") {
+                        sse_tool(
+                            "call_311",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "inspect_qualified_frames"}),
+                        )
+                    } else if last_content.contains("read the child frame") {
+                        sse_tool(
+                            "call_312",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "frame_read", "frameId": "CHILD52"}),
+                        )
+                    } else if last_content.contains("highlight in the child frame") {
+                        sse_tool(
+                            "call_313",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "frame_highlight", "frameId": "CHILD52", "selector": "#kid52"}),
+                        )
+                    } else if last_content.contains("click in the child frame") {
+                        sse_tool(
+                            "call_314",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "frame_click", "frameId": "CHILD52", "selector": "#kid52"}),
+                        )
+                    } else if last_content.contains("snapshot the child frame") {
+                        sse_tool(
+                            "call_315",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "frame_snapshot", "frameId": "CHILD52"}),
+                        )
+                    } else if last_content.contains("scroll the child frame") {
+                        sse_tool(
+                            "call_316",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "frame_scroll", "frameId": "CHILD52", "deltaY": 120}),
+                        )
+                    } else if last_content.contains("type in the child frame") {
+                        sse_tool(
+                            "call_317",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "frame_type", "frameId": "CHILD52", "selector": "#kid52", "text": "hello52"}),
                         )
                     } else if last_content.contains("start the debug capture") {
                         sse_tool(
@@ -50215,6 +50928,178 @@ Bun.serve({
         assert!(
             run_turn(&mut engine, "clear the debug capture please", "dbgflow-005")
                 .contains("dbg-clear-ok")
+        );
+        std::env::remove_var("SUPERAGENT_CDP_PORT");
+        unsubscribe_events(sub_id);
+        let _ = cdp_child.kill();
+        let _ = cdp_child.wait();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cdp_frame_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let cdp_port: u16 = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let stub_source = r##"const port = Number(process.env.CDP_PORT || 19222);
+const targets = [{ id: "t1", type: "page", title: "Stub Title", url: "http://stub-r53/", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t1` }];
+const frameTree = { frame: { id: "MAIN53", url: "http://stub-r53/" }, childFrames: [{ frame: { id: "CHILD52", url: "http://child52/" } }] };
+Bun.serve({
+  port,
+  fetch(req, server) {
+    const url = new URL(req.url);
+    if (url.pathname === "/json/list") return Response.json(targets);
+    if (url.pathname === "/json/version") return Response.json({ Browser: "StubChrome/1.0", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stub` });
+    if (server.upgrade(req)) return undefined;
+    return new Response("no", { status: 404 });
+  },
+  websocket: {
+    message(ws, msg) {
+      let m;
+      try { m = JSON.parse(String(msg)); } catch { return; }
+      const p = m.params || {};
+      const reply = (result) => ws.send(JSON.stringify({ id: m.id, result }));
+      const evalValue = (value) => reply({ result: { type: "object", value } });
+      switch (m.method) {
+        case "Page.getFrameTree": reply({ frameTree }); break;
+        case "Target.getTargets": reply({ targetInfos: [] }); break;
+        case "Page.createIsolatedWorld": reply({ executionContextId: 42 }); break;
+        case "Runtime.evaluate": {
+          const e = String(p.expression || "");
+          if (e.includes("FRAME_CLICK_DISPATCHED")) evalValue({ ok: true, code: "FRAME_CLICK_DISPATCHED", tag: "button" });
+          else if (e.includes("__superagent_target_highlight__legacy")) evalValue({ ok: true, tag: "button", rect: { x: 10, y: 20, width: 80, height: 24 } });
+          else if (e.includes("location.origin")) evalValue({ title: "Child52", text: "FRAME52 TEXT", frameId: "http://child52" });
+          else if (e.includes("scrollBy")) evalValue({ before: { x: 0, y: 0 }, after: { x: 0, y: 120 } });
+          else if (e.includes("HTMLInputElement.prototype")) evalValue({ ok: true, length: 5 });
+          else if (e.includes("querySelectorAll('button,a,input,textarea,select")) evalValue([{ index: 0, tag: "button", type: "", label: "Kid52", disabled: false }]);
+          else evalValue({});
+          break;
+        }
+        default: reply({});
+      }
+    },
+  },
+});
+"##;
+        let stub_path = dir.join("cdp-frame-stub.mjs");
+        std::fs::write(&stub_path, stub_source).unwrap();
+        let mut cdp_child = std::process::Command::new("bun")
+            .arg(&stub_path)
+            .env("CDP_PORT", cdp_port.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn bun cdp stub");
+        let mut ready = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", cdp_port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(ready, "cdp stub did not start on port {cdp_port}");
+        std::env::set_var("SUPERAGENT_CDP_PORT", cdp_port.to_string());
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        let out_frames = run_turn(
+            &mut engine,
+            "inspect the qualified frames please",
+            "frameflow-001",
+        );
+        assert!(out_frames.contains("frames-ok"), "assembled: {out_frames}");
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("CHILD52"), "child frame missing");
+            assert!(reqs.contains("http://child52"), "child origin missing");
+        }
+        assert!(
+            run_turn(&mut engine, "read the child frame please", "frameflow-002")
+                .contains("frame-read-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "highlight in the child frame please", "frameflow-003")
+                .contains("frame-hl-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "click in the child frame please", "frameflow-004")
+                .contains("frame-click-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "snapshot the child frame please", "frameflow-005")
+                .contains("frame-snap-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "scroll the child frame please", "frameflow-006")
+                .contains("frame-scroll-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "type in the child frame please", "frameflow-007")
+                .contains("frame-type-ok")
         );
         std::env::remove_var("SUPERAGENT_CDP_PORT");
         unsubscribe_events(sub_id);

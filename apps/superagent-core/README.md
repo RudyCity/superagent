@@ -320,3 +320,8 @@ ownership (port closed afterwards).
 Slice 52 (CDP debug capture) evidence: fixture test with bun CDP stub
 proves start/record/read/stop/clear; live run captured real console +
 network events from headless Chrome with safe-URL stripping.
+
+Slice 53 (CDP qualified frames) evidence: fixture test with bun CDP stub
+proves tree inspection + all six frame actions; live run qualified a real
+srcdoc iframe child via isolated world and executed read/snapshot/click/
+type/scroll against it.
