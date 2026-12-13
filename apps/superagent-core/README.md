@@ -341,3 +341,7 @@ the full lifecycle with node subprocess test in a temp workspace.
 Slice 57 (CDP coordinator) evidence: fixture test with bun CDP stub runs
 the full 15-step lease lifecycle; live run repeated it against real
 headless Chrome (pause revision 1 → resume revision 2 → handover).
+
+Slice 58 (CDP record/replay) evidence: fixture test with bun CDP stub
+runs record→export→workflow→preview→cursor→prepare→execute→release;
+live run recorded real move+click on a local page and replayed both.

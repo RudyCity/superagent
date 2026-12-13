@@ -4840,7 +4840,7 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, inspect_qualified_frames, frame_read, frame_highlight, frame_click, frame_snapshot, frame_type, frame_scroll, claim_target, release_target, recover_session, recover_target, list_sessions, coordinator_status, transport_status, heartbeat_session, pause_target, resume_target, share_target, stop_sharing, invite_agent, join_target, leave_target, revoke_agent, handover_target, session_participants, shared_snapshot, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, inspect_qualified_frames, frame_read, frame_highlight, frame_click, frame_snapshot, frame_type, frame_scroll, claim_target, release_target, recover_session, recover_target, list_sessions, coordinator_status, transport_status, heartbeat_session, pause_target, resume_target, share_target, stop_sharing, invite_agent, join_target, leave_target, revoke_agent, handover_target, session_participants, shared_snapshot, record_start, record_stop, record_status, record_export, replay_preview, replay_cursor, replay_prepare_click, replay_execute_click, workflow_start, workflow_status, workflow_skip, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -33206,6 +33206,743 @@ fn cdp_coord_shared_precheck(
     }
 }
 
+fn cdp_trace_store() -> &'static Mutex<std::collections::HashMap<String, Value>> {
+    static STORE: OnceLock<Mutex<std::collections::HashMap<String, Value>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cdp_workflow_store() -> &'static Mutex<std::collections::HashMap<String, Value>> {
+    static STORE: OnceLock<Mutex<std::collections::HashMap<String, Value>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cdp_trace_key(target_key: &str, actor: &str) -> String {
+    format!("{}\0{}", target_key, actor)
+}
+
+fn cdp_trace_prune(map: &mut std::collections::HashMap<String, Value>, now: i64) {
+    map.retain(|_, t| t.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) > now);
+}
+
+fn cdp_trace_summary(trace: &Value) -> Value {
+    let count = trace
+        .get("events")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    serde_json::json!({
+        "recordingId": trace.get("id").cloned().unwrap_or(Value::Null),
+        "active": trace.get("active").and_then(|v| v.as_bool()).unwrap_or(false),
+        "startedAt": trace.get("startedAt").cloned().unwrap_or(Value::Null),
+        "expiresAt": trace.get("expiresAt").cloned().unwrap_or(Value::Null),
+        "recordedCount": count,
+        "capped": count >= 128,
+    })
+}
+
+fn cdp_trace_inspect<'a>(
+    map: &'a mut std::collections::HashMap<String, Value>,
+    target_key: &str,
+    actor: &str,
+    generation: &str,
+    id: Option<&str>,
+) -> Option<&'a mut Value> {
+    let now = now_ms_i64();
+    cdp_trace_prune(map, now);
+    let key = cdp_trace_key(target_key, actor);
+    let trace = map.get_mut(&key)?;
+    if trace.get("generation").and_then(|v| v.as_str()) != Some(generation) {
+        return None;
+    }
+    if let Some(want) = id {
+        if trace.get("id").and_then(|v| v.as_str()) != Some(want) {
+            return None;
+        }
+    }
+    Some(trace)
+}
+
+fn cdp_rec_begin(target_key: &str, actor: &str, generation: &str) -> Result<Value, String> {
+    if target_key.is_empty() || actor.is_empty() || generation.is_empty() {
+        return Err("Recording requires a verified target lease.".to_string());
+    }
+    let now = now_ms_i64();
+    let mut map = cdp_trace_store().lock().unwrap();
+    cdp_trace_prune(&mut map, now);
+    let key = cdp_trace_key(target_key, actor);
+    if !map.contains_key(&key) && map.len() >= 32 {
+        return Err("Browser action recorder capacity reached.".to_string());
+    }
+    let trace = serde_json::json!({
+        "id": sa_uuid(),
+        "targetKey": target_key,
+        "actorId": actor,
+        "generation": generation,
+        "startedAt": now,
+        "expiresAt": now + 600_000,
+        "active": true,
+        "events": [],
+    });
+    let summary = cdp_trace_summary(&trace);
+    map.insert(key, trace);
+    Ok(summary)
+}
+
+fn cdp_rec_stop(target_key: &str, actor: &str, generation: &str) -> Result<Value, String> {
+    let mut map = cdp_trace_store().lock().unwrap();
+    let Some(trace) = cdp_trace_inspect(&mut map, target_key, actor, generation, None) else {
+        return Err("No recording belongs to this active target generation.".to_string());
+    };
+    trace["active"] = Value::Bool(false);
+    Ok(cdp_trace_summary(trace))
+}
+
+fn cdp_rec_status(
+    target_key: &str,
+    actor: &str,
+    generation: &str,
+    recording_id: Option<&str>,
+) -> Value {
+    let mut map = cdp_trace_store().lock().unwrap();
+    match cdp_trace_inspect(&mut map, target_key, actor, generation, recording_id) {
+        Some(trace) => cdp_trace_summary(trace),
+        None => serde_json::json!({"active": false, "recordedCount": 0}),
+    }
+}
+
+fn cdp_rec_read(
+    target_key: &str,
+    actor: &str,
+    generation: &str,
+    recording_id: &str,
+) -> Result<Value, String> {
+    let mut map = cdp_trace_store().lock().unwrap();
+    let Some(trace) = cdp_trace_inspect(&mut map, target_key, actor, generation, Some(recording_id)) else {
+        return Err("Recording unavailable for the current target lease.".to_string());
+    };
+    let mut out = cdp_trace_summary(trace)
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    out.insert(
+        "events".to_string(),
+        trace.get("events").cloned().unwrap_or(Value::Array(Vec::new())),
+    );
+    Ok(Value::Object(out))
+}
+
+fn cdp_rec_has_active(target_key: &str, actor: &str) -> bool {
+    let mut map = cdp_trace_store().lock().unwrap();
+    cdp_trace_prune(&mut map, now_ms_i64());
+    map.get(&cdp_trace_key(target_key, actor))
+        .and_then(|t| t.get("active"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+fn cdp_rec_append(
+    target_key: &str,
+    actor: &str,
+    generation: &str,
+    action: &str,
+    position: Option<(f64, f64)>,
+    click_binding: Option<(String, String)>,
+) -> bool {
+    const KNOWN: &[&str] = &[
+        "move_cursor",
+        "click",
+        "type",
+        "drag_and_drop",
+        "navigate",
+        "scroll_cursor",
+    ];
+    if !KNOWN.contains(&action) {
+        return false;
+    }
+    let mut map = cdp_trace_store().lock().unwrap();
+    let Some(trace) = cdp_trace_inspect(&mut map, target_key, actor, generation, None) else {
+        return false;
+    };
+    if trace.get("active").and_then(|v| v.as_bool()) != Some(true) {
+        return false;
+    }
+    let count = trace
+        .get("events")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    if count >= 128 {
+        trace["active"] = Value::Bool(false);
+        return false;
+    }
+    let mut event = serde_json::json!({
+        "sequence": count + 1,
+        "action": action,
+        "status": "dispatched",
+        "at": now_ms_i64(),
+    });
+    if action == "move_cursor" {
+        if let Some((x, y)) = position {
+            if x.is_finite() && y.is_finite() && x.abs() <= 100_000.0 && y.abs() <= 100_000.0 {
+                event["position"] = serde_json::json!({"x": x, "y": y});
+            }
+        }
+    }
+    if action == "click" {
+        if let Some((locator, url)) = click_binding {
+            if !locator.is_empty()
+                && locator.chars().count() <= 500
+                && !url.is_empty()
+                && url.chars().count() <= 4096
+            {
+                event["locatorDigest"] = Value::String(cdp_coord_sha_hex(&locator));
+                event["pageDigest"] = Value::String(cdp_coord_sha_hex(&url));
+            }
+        }
+    }
+    if let Some(obj) = trace.as_object_mut() {
+        if let Some(arr) = obj.get_mut("events").and_then(|v| v.as_array_mut()) {
+            arr.push(event);
+        }
+    }
+    let new_count = trace
+        .get("events")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    if new_count >= 128 {
+        trace["active"] = Value::Bool(false);
+    }
+    true
+}
+
+fn cdp_rec_preview(
+    target_key: &str,
+    actor: &str,
+    generation: &str,
+    recording_id: &str,
+    sequence: i64,
+) -> Result<Value, String> {
+    let mut map = cdp_trace_store().lock().unwrap();
+    let Some(trace) = cdp_trace_inspect(&mut map, target_key, actor, generation, Some(recording_id))
+    else {
+        return Err("Replay blocked: recording or target generation mismatch.".to_string());
+    };
+    let trace_id = trace.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let found = trace
+        .get("events")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|e| e.get("sequence").and_then(|v| v.as_i64()) == Some(sequence))
+                .cloned()
+        })
+        .ok_or_else(|| "Replay blocked: action not found.".to_string())?;
+    if found.get("action").and_then(|v| v.as_str()) != Some("move_cursor")
+        || found.get("position").is_none()
+    {
+        return Err(
+            "Replay blocked: only recorded pointer movement can be safely repeated."
+                .to_string(),
+        );
+    }
+    Ok(serde_json::json!({
+        "recordingId": trace_id,
+        "sequence": sequence,
+        "action": "move_cursor",
+        "position": found.get("position").cloned().unwrap_or(Value::Null),
+        "requiresExplicitConfirmation": true,
+    }))
+}
+
+fn cdp_workflow_sweep(map: &mut std::collections::HashMap<String, Value>, now: i64) {
+    map.retain(|_, w| w.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) > now);
+}
+
+fn cdp_workflow_get<'a>(
+    map: &'a mut std::collections::HashMap<String, Value>,
+    key: &str,
+    actor: &str,
+    generation: &str,
+    workflow_id: &str,
+) -> Result<&'a mut Value, String> {
+    cdp_workflow_sweep(map, now_ms_i64());
+    let scope = format!("{}\0{}", key, actor);
+    let workflow = map
+        .get_mut(&scope)
+        .ok_or_else(|| "Replay workflow is unavailable for this actor or target generation.".to_string())?;
+    if workflow.get("id").and_then(|v| v.as_str()) != Some(workflow_id)
+        || workflow.get("generation").and_then(|v| v.as_str()) != Some(generation)
+    {
+        return Err(
+            "Replay workflow is unavailable for this actor or target generation.".to_string(),
+        );
+    }
+    Ok(workflow)
+}
+
+fn cdp_workflow_snapshot(workflow: &Value) -> Value {
+    let index = workflow.get("index").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
+    let steps = workflow
+        .get("steps")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let next = steps.get(index).cloned().unwrap_or(Value::Null);
+    serde_json::json!({
+        "workflowId": workflow.get("id").cloned().unwrap_or(Value::Null),
+        "recordingId": workflow.get("recordingId").cloned().unwrap_or(Value::Null),
+        "expiresAt": workflow.get("expiresAt").cloned().unwrap_or(Value::Null),
+        "completedCount": index,
+        "totalCount": steps.len(),
+        "done": steps.get(index).is_none(),
+        "next": next,
+        "steps": steps,
+    })
+}
+
+fn cdp_workflow_start(
+    key: &str,
+    actor: &str,
+    generation: &str,
+    recording_id: &str,
+    events: &[Value],
+) -> Result<Value, String> {
+    if key.is_empty()
+        || actor.is_empty()
+        || generation.is_empty()
+        || recording_id.is_empty()
+        || events.is_empty()
+        || events.len() > 128
+    {
+        return Err("A stopped, bounded recording is required to start a workflow.".to_string());
+    }
+    let mut steps: Vec<Value> = Vec::new();
+    for (idx, event) in events.iter().enumerate() {
+        let seq = event.get("sequence").and_then(|v| v.as_i64()).unwrap_or(-1);
+        let action = event.get("action").and_then(|v| v.as_str()).unwrap_or("");
+        if seq != idx as i64 + 1
+            || !["move_cursor", "click", "type", "navigate", "drag_and_drop", "scroll_cursor"]
+                .contains(&action)
+        {
+            return Err("Recorded actions are not a valid monotonic workflow.".to_string());
+        }
+        let locator = event.get("locatorDigest").and_then(|v| v.as_str()).unwrap_or("");
+        let page = event.get("pageDigest").and_then(|v| v.as_str()).unwrap_or("");
+        let hex64 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit() && !(b >= b'A' && b <= b'F'));
+        let bound = action == "click" && hex64(locator) && hex64(page);
+        let mode = if action == "move_cursor" && event.get("position").is_some() {
+            "cursor"
+        } else if bound {
+            "approval"
+        } else {
+            "manual"
+        };
+        steps.push(serde_json::json!({
+            "sequence": seq,
+            "action": action,
+            "mode": mode,
+            "status": "pending",
+            "hasBoundClick": bound,
+        }));
+    }
+    let now = now_ms_i64();
+    let workflow = serde_json::json!({
+        "id": sa_uuid(),
+        "key": key,
+        "actorId": actor,
+        "generation": generation,
+        "recordingId": recording_id,
+        "startedAt": now,
+        "expiresAt": now + 300_000,
+        "steps": steps,
+        "index": 0,
+    });
+    let snapshot = cdp_workflow_snapshot(&workflow);
+    let mut map = cdp_workflow_store().lock().unwrap();
+    cdp_workflow_sweep(&mut map, now);
+    let scope = format!("{}\0{}", key, actor);
+    if !map.contains_key(&scope) && map.len() >= 16 {
+        return Err("Replay workflow capacity reached.".to_string());
+    }
+    map.insert(scope, workflow);
+    Ok(snapshot)
+}
+
+fn cdp_workflow_active_id(key: &str, actor: &str, generation: &str) -> Option<String> {
+    let mut map = cdp_workflow_store().lock().unwrap();
+    cdp_workflow_sweep(&mut map, now_ms_i64());
+    let scope = format!("{}\0{}", key, actor);
+    let wf = map.get(&scope)?;
+    if wf.get("generation").and_then(|v| v.as_str()) != Some(generation) {
+        return None;
+    }
+    let index = wf.get("index").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
+    let total = wf.get("steps").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    if index < total {
+        wf.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())
+    } else {
+        None
+    }
+}
+
+fn cdp_workflow_assert_next(
+    workflow: &Value,
+    sequence: i64,
+    mode: &str,
+) -> Result<Value, String> {
+    let index = workflow.get("index").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
+    let next = workflow
+        .get("steps")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.get(index))
+        .cloned();
+    let Some(next) = next else {
+        return Err("Replay step out of order or not executable; refresh workflow status.".to_string());
+    };
+    if next.get("sequence").and_then(|v| v.as_i64()) != Some(sequence)
+        || next.get("mode").and_then(|v| v.as_str()) != Some(mode)
+        || next.get("status").and_then(|v| v.as_str()) != Some("pending")
+    {
+        return Err("Replay step out of order or not executable; refresh workflow status.".to_string());
+    }
+    Ok(next)
+}
+
+fn cdp_workflow_status(
+    key: &str,
+    actor: &str,
+    generation: &str,
+    workflow_id: &str,
+) -> Result<Value, String> {
+    let mut map = cdp_workflow_store().lock().unwrap();
+    let wf = cdp_workflow_get(&mut map, key, actor, generation, workflow_id)?;
+    Ok(cdp_workflow_snapshot(wf))
+}
+
+fn cdp_workflow_consume(
+    key: &str,
+    actor: &str,
+    generation: &str,
+    workflow_id: &str,
+    sequence: i64,
+    mode: &str,
+) -> Result<Value, String> {
+    let mut map = cdp_workflow_store().lock().unwrap();
+    let wf = cdp_workflow_get(&mut map, key, actor, generation, workflow_id)?;
+    let next = cdp_workflow_assert_next(wf, sequence, mode)?;
+    let index = wf.get("index").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
+    if let Some(obj) = wf.as_object_mut() {
+        if let Some(steps) = obj.get_mut("steps").and_then(|v| v.as_array_mut()) {
+            if let Some(slot) = steps.get_mut(index) {
+                *slot = next.clone();
+                if let Some(sobj) = slot.as_object_mut() {
+                    sobj.insert("status".to_string(), Value::String("consumed".to_string()));
+                }
+            }
+        }
+        obj.insert(
+            "index".to_string(),
+            Value::Number((index as i64 + 1).into()),
+        );
+    }
+    Ok(cdp_workflow_snapshot(wf))
+}
+
+fn cdp_workflow_skip(
+    key: &str,
+    actor: &str,
+    generation: &str,
+    workflow_id: &str,
+    sequence: i64,
+    confirmed: bool,
+) -> Result<Value, String> {
+    if !confirmed {
+        return Err("Skipping a manual replay step requires confirmation.".to_string());
+    }
+    let mut map = cdp_workflow_store().lock().unwrap();
+    let wf = cdp_workflow_get(&mut map, key, actor, generation, workflow_id)?;
+    let next = cdp_workflow_assert_next(wf, sequence, "manual")?;
+    let index = wf.get("index").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
+    if let Some(obj) = wf.as_object_mut() {
+        if let Some(steps) = obj.get_mut("steps").and_then(|v| v.as_array_mut()) {
+            if let Some(slot) = steps.get_mut(index) {
+                *slot = next.clone();
+                if let Some(sobj) = slot.as_object_mut() {
+                    sobj.insert("status".to_string(), Value::String("skipped".to_string()));
+                }
+            }
+        }
+        obj.insert(
+            "index".to_string(),
+            Value::Number((index as i64 + 1).into()),
+        );
+    }
+    Ok(cdp_workflow_snapshot(wf))
+}
+
+fn cdp_approval_root() -> PathBuf {
+    cdp_coord_dir().join("gateway").join("replay-approvals")
+}
+
+fn cdp_valid_uuid_shape(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+fn cdp_approval_read(id: &str) -> Result<Option<Value>, String> {
+    if !cdp_valid_uuid_shape(id) {
+        return Err("Invalid approval identifier.".to_string());
+    }
+    let path = cdp_approval_root().join(format!("{}.json", id));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Replay approval state unavailable; denied.".to_string()),
+    };
+    if text.chars().count() > 2300 {
+        return Err("Invalid approval metadata.".to_string());
+    }
+    let obj: Value = serde_json::from_str(&text)
+        .map_err(|_| "Replay approval state unavailable; denied.".to_string())?;
+    let valid_port = obj
+        .get("port")
+        .and_then(|v| v.as_i64())
+        .map(|p| (1024..=65535).contains(&p))
+        .unwrap_or(false);
+    let seq_ok = obj
+        .get("sequence")
+        .and_then(|v| v.as_i64())
+        .map(|s| s >= 1)
+        .unwrap_or(false);
+    let rev_ok = obj
+        .get("revision")
+        .and_then(|v| v.as_i64())
+        .map(|r| r >= 0)
+        .unwrap_or(false);
+    let hex64 = |k: &str| -> bool {
+        obj.get(k)
+            .and_then(|v| v.as_str())
+            .map(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit() && !(b >= b'A' && b <= b'F')))
+            .unwrap_or(false)
+    };
+    let status_ok = matches!(
+        obj.get("status").and_then(|v| v.as_str()),
+        Some("pending" | "approved" | "denied" | "consumed")
+    );
+    let valid = obj.get("id").and_then(|v| v.as_str()) == Some(id)
+        && obj
+            .get("targetId")
+            .and_then(|v| v.as_str())
+            .map(|t| {
+                !t.is_empty()
+                    && t.len() <= 128
+                    && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+            .unwrap_or(false)
+        && obj
+            .get("actorId")
+            .and_then(|v| v.as_str())
+            .map(|a| cdp_coord_valid_agent(a).is_ok())
+            .unwrap_or(false)
+        && valid_port
+        && obj
+            .get("generation")
+            .and_then(|v| v.as_str())
+            .map(cdp_valid_uuid_shape)
+            .unwrap_or(false)
+        && obj
+            .get("recordingId")
+            .and_then(|v| v.as_str())
+            .map(cdp_valid_uuid_shape)
+            .unwrap_or(false)
+        && seq_ok
+        && hex64("selectorHash")
+        && hex64("urlHash")
+        && rev_ok
+        && obj.get("expiresAt").and_then(|v| v.as_i64()).is_some()
+        && status_ok;
+    if !valid {
+        return Err("Invalid approval metadata.".to_string());
+    }
+    Ok(Some(obj))
+}
+
+fn cdp_approval_save(a: &Value) -> Result<(), String> {
+    let id = a
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Invalid approval metadata.".to_string())?;
+    let root = cdp_approval_root();
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let temp = root.join(format!("{}.{}.tmp", id, now_ms_i64()));
+    std::fs::write(&temp, a.to_string()).map_err(|e| e.to_string())?;
+    let target = root.join(format!("{}.json", id));
+    std::fs::rename(&temp, &target).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        e.to_string()
+    })
+}
+
+fn cdp_approval_public(a: &Value) -> Value {
+    serde_json::json!({
+        "approvalId": a.get("id").cloned().unwrap_or(Value::Null),
+        "port": a.get("port").cloned().unwrap_or(Value::Null),
+        "targetId": a.get("targetId").cloned().unwrap_or(Value::Null),
+        "actorId": a.get("actorId").cloned().unwrap_or(Value::Null),
+        "action": "click",
+        "recordingId": a.get("recordingId").cloned().unwrap_or(Value::Null),
+        "sequence": a.get("sequence").cloned().unwrap_or(Value::Null),
+        "revision": a.get("revision").cloned().unwrap_or(Value::Null),
+        "createdAt": a.get("createdAt").cloned().unwrap_or(Value::Null),
+        "expiresAt": a.get("expiresAt").cloned().unwrap_or(Value::Null),
+        "status": a.get("status").cloned().unwrap_or(Value::Null),
+        "warning": "One-time browser click. Review the exact visible managed tab before approving.",
+    })
+}
+
+fn cdp_approval_current(a: &Value) -> Result<(), String> {
+    let port = a.get("port").and_then(|v| v.as_i64()).unwrap_or(0);
+    let target_id = a.get("targetId").and_then(|v| v.as_str()).unwrap_or("");
+    let sessions = cdp_coord_list()?;
+    let session = sessions.iter().find(|s| {
+        s.get("port").and_then(|v| v.as_i64()).unwrap_or(-1) == port
+            && s.get("targetId").and_then(|v| v.as_str()) == Some(target_id)
+    });
+    let Some(session) = session else {
+        return Err("Replay target lease/revision changed; approval denied.".to_string());
+    };
+    let actor = a.get("actorId").and_then(|v| v.as_str()).unwrap_or("");
+    let participant_ok = session
+        .get("participants")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .any(|p| p.get("agentId").and_then(|v| v.as_str()) == Some(actor))
+        })
+        .unwrap_or(false);
+    if session.get("generation").and_then(|v| v.as_str())
+        != a.get("generation").and_then(|v| v.as_str())
+        || session.get("revision").and_then(|v| v.as_i64()).unwrap_or(-1)
+            != a.get("revision").and_then(|v| v.as_i64()).unwrap_or(-2)
+        || session.get("paused") == Some(&Value::Bool(true))
+        || !participant_ok
+    {
+        return Err("Replay target lease/revision changed; approval denied.".to_string());
+    }
+    if a.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) <= now_ms_i64() {
+        return Err("Replay approval expired.".to_string());
+    }
+    Ok(())
+}
+
+struct CdpReplayProposal {
+    port: u16,
+    target_id: String,
+    actor_id: String,
+    generation: String,
+    recording_id: String,
+    sequence: i64,
+    selector: String,
+    target_url: String,
+    revision: i64,
+}
+
+fn cdp_approval_prepare(p: &CdpReplayProposal) -> Result<Value, String> {
+    let selector_ok = !p.selector.is_empty()
+        && p.selector.chars().count() <= 500
+        && !p.selector.chars().any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f);
+    if p.port < 1024
+        || p.target_id.is_empty()
+        || p.target_id.len() > 128
+        || !p
+            .target_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        || cdp_coord_valid_agent(&p.actor_id).is_err()
+        || !cdp_valid_uuid_shape(&p.generation)
+        || !cdp_valid_uuid_shape(&p.recording_id)
+        || p.sequence < 1
+        || !selector_ok
+        || p.target_url.is_empty()
+        || p.target_url.chars().count() > 4096
+        || p.revision < 0
+    {
+        return Err("Invalid replay proposal.".to_string());
+    }
+    let root = cdp_approval_root();
+    let existing_count = std::fs::read_dir(&root)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .ends_with(".json")
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    if existing_count >= 48 {
+        return Err("Replay approval capacity reached.".to_string());
+    }
+    let now = now_ms_i64();
+    let a = serde_json::json!({
+        "id": sa_uuid(),
+        "port": p.port,
+        "targetId": p.target_id,
+        "actorId": p.actor_id,
+        "generation": p.generation,
+        "recordingId": p.recording_id,
+        "sequence": p.sequence,
+        "selectorHash": cdp_coord_sha_hex(&p.selector),
+        "urlHash": cdp_coord_sha_hex(&p.target_url),
+        "revision": p.revision,
+        "createdAt": now,
+        "expiresAt": now + 120_000,
+        "status": "pending",
+    });
+    cdp_approval_current(&a)?;
+    cdp_approval_save(&a)?;
+    Ok(cdp_approval_public(&a))
+}
+
+fn cdp_recorder_scope(
+    port: u16,
+    target_id: &str,
+    agent_id: Option<&str>,
+) -> Result<(String, String, String), String> {
+    let Some(actor) = agent_id.filter(|s| !s.is_empty()) else {
+        return Err("Recording requires a claimed, authenticated CDP agent.".to_string());
+    };
+    let sessions = cdp_coord_list()?;
+    let session = sessions.iter().find(|s| {
+        s.get("port").and_then(|v| v.as_i64()) == Some(port as i64)
+            && s.get("targetId").and_then(|v| v.as_str()) == Some(target_id)
+            && s.get("participants")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .any(|p| p.get("agentId").and_then(|v| v.as_str()) == Some(actor))
+                })
+                .unwrap_or(false)
+    });
+    let Some(session) = session else {
+        return Err("Recording requires a live target lease.".to_string());
+    };
+    let generation = session
+        .get("generation")
+        .and_then(|v| v.as_str())
+        .filter(|g| !g.is_empty())
+        .ok_or_else(|| "Recording requires a live target lease.".to_string())?
+        .to_string();
+    Ok((
+        format!("managed:{}:{}", port, target_id),
+        actor.to_string(),
+        generation,
+    ))
+}
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -33327,6 +34064,17 @@ fn execute_control_chrome_cdp(
         "handover_target",
         "session_participants",
         "shared_snapshot",
+        "record_start",
+        "record_stop",
+        "record_status",
+        "record_export",
+        "replay_preview",
+        "replay_cursor",
+        "replay_prepare_click",
+        "replay_execute_click",
+        "workflow_start",
+        "workflow_status",
+        "workflow_skip",
     ];
     if command_raw.is_empty() {
         return (
@@ -33720,6 +34468,447 @@ fn execute_control_chrome_cdp(
                     }
                     _ => Err(command.clone()),
                 }
+            }
+            "record_start" | "record_stop" | "record_status" | "record_export"
+            | "replay_preview" | "replay_cursor" | "replay_prepare_click"
+            | "replay_execute_click" | "workflow_start" | "workflow_status"
+            | "workflow_skip" => {
+                let picked = cdp_pick_page_target(port, target_id_opt.as_deref())?;
+                let tid = picked
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let target_url = picked
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let (target_key, actor_id, generation) =
+                    cdp_recorder_scope(port, &tid, agent_id_opt.as_deref())?;
+                let payload_recording_id = field_str("recordingId");
+                if command == "record_start" {
+                    let summary = cdp_rec_begin(&target_key, &actor_id, &generation)?;
+                    let mut out = summary.as_object().cloned().unwrap_or_default();
+                    out.insert(
+                        "status".to_string(),
+                        Value::String("recording".to_string()),
+                    );
+                    return Ok(Value::Object(out).to_string());
+                }
+                if command == "record_stop" {
+                    let summary = cdp_rec_stop(&target_key, &actor_id, &generation)?;
+                    let mut out = summary.as_object().cloned().unwrap_or_default();
+                    out.insert(
+                        "status".to_string(),
+                        Value::String("stopped".to_string()),
+                    );
+                    return Ok(Value::Object(out).to_string());
+                }
+                if command == "record_status" {
+                    let status = cdp_rec_status(
+                        &target_key,
+                        &actor_id,
+                        &generation,
+                        if payload_recording_id.is_empty() {
+                            None
+                        } else {
+                            Some(payload_recording_id.as_str())
+                        },
+                    );
+                    return Ok(status.to_string());
+                }
+                if payload_recording_id.is_empty() || payload_recording_id.len() > 80 {
+                    return Ok(
+                        "control_chrome_cdp failed: recordingId is required for export/replay."
+                            .to_string(),
+                    );
+                }
+                let recording_id = payload_recording_id.clone();
+                if command == "record_export" {
+                    let trace = cdp_rec_read(
+                        &target_key,
+                        &actor_id,
+                        &generation,
+                        &recording_id,
+                    )?;
+                    return Ok(trace.to_string());
+                }
+                let workflow_id = field_str("workflowId");
+                if command == "workflow_start" {
+                    let sessions = cdp_coord_list()?;
+                    let session = sessions.iter().find(|s| {
+                        s.get("port").and_then(|v| v.as_i64()) == Some(port as i64)
+                            && s.get("targetId").and_then(|v| v.as_str()) == Some(tid.as_str())
+                    });
+                    let current_revision =
+                        session.and_then(|s| s.get("revision").and_then(|v| v.as_i64()));
+                    if expected_revision_opt.is_none()
+                        || current_revision != expected_revision_opt
+                    {
+                        return Err(
+                            "Workflow start requires the current CDP revision.".to_string()
+                        );
+                    }
+                    let trace = cdp_rec_read(
+                        &target_key,
+                        &actor_id,
+                        &generation,
+                        &recording_id,
+                    )?;
+                    if trace.get("active").and_then(|v| v.as_bool()) == Some(true) {
+                        return Err(
+                            "Stop recording before starting a replay workflow.".to_string()
+                        );
+                    }
+                    let events = trace
+                        .get("events")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let snapshot = cdp_workflow_start(
+                        &target_key,
+                        &actor_id,
+                        &generation,
+                        &recording_id,
+                        &events,
+                    )?;
+                    return Ok(snapshot.to_string());
+                }
+                if command == "workflow_status" {
+                    let snapshot = cdp_workflow_status(
+                        &target_key,
+                        &actor_id,
+                        &generation,
+                        &workflow_id,
+                    )?;
+                    return Ok(snapshot.to_string());
+                }
+                let sequence_v = field("sequence");
+                let sequence: i64 = match &sequence_v {
+                    Value::Number(n) => n.as_i64().filter(|i| n.as_f64().map(|f| f.fract() == 0.0).unwrap_or(false)).unwrap_or(-1),
+                    Value::String(s) => s.trim().parse::<i64>().unwrap_or(-1),
+                    _ => -1,
+                };
+                if sequence < 1 {
+                    return Ok("control_chrome_cdp failed: a positive recorded action sequence is required.".to_string());
+                }
+                if command == "workflow_skip" {
+                    let sessions = cdp_coord_list()?;
+                    let session = sessions.iter().find(|s| {
+                        s.get("port").and_then(|v| v.as_i64()) == Some(port as i64)
+                            && s.get("targetId").and_then(|v| v.as_str()) == Some(tid.as_str())
+                    });
+                    let current_revision =
+                        session.and_then(|s| s.get("revision").and_then(|v| v.as_i64()));
+                    if expected_revision_opt.is_none()
+                        || current_revision != expected_revision_opt
+                    {
+                        return Err("Workflow skip requires a fresh CDP revision.".to_string());
+                    }
+                    let confirmed = field("confirmSkip") == Value::Bool(true);
+                    let snapshot = cdp_workflow_skip(
+                        &target_key,
+                        &actor_id,
+                        &generation,
+                        &workflow_id,
+                        sequence,
+                        confirmed,
+                    )?;
+                    return Ok(snapshot.to_string());
+                }
+                let active_workflow =
+                    cdp_workflow_active_id(&target_key, &actor_id, &generation);
+                if let Some(active) = &active_workflow {
+                    if workflow_id != *active
+                        && matches!(
+                            command.as_str(),
+                            "replay_prepare_click" | "replay_execute_click" | "replay_cursor"
+                        )
+                    {
+                        return Err("An active replay workflow requires its workflowId; action order cannot be bypassed.".to_string());
+                    }
+                }
+                if command == "replay_prepare_click" || command == "replay_execute_click" {
+                    if !workflow_id.is_empty() {
+                        let mut map = cdp_workflow_store().lock().unwrap();
+                        let wf = cdp_workflow_get(
+                            &mut map,
+                            &target_key,
+                            &actor_id,
+                            &generation,
+                            &workflow_id,
+                        )?;
+                        cdp_workflow_assert_next(wf, sequence, "approval")?;
+                    }
+                    let sessions = cdp_coord_list()?;
+                    let session = sessions.iter().find(|s| {
+                        s.get("port").and_then(|v| v.as_i64()) == Some(port as i64)
+                            && s.get("targetId").and_then(|v| v.as_str()) == Some(tid.as_str())
+                    });
+                    let current_revision =
+                        session.and_then(|s| s.get("revision").and_then(|v| v.as_i64()));
+                    if expected_revision_opt.is_none()
+                        || current_revision != expected_revision_opt
+                    {
+                        return Err(
+                            "Replay click requires exact current target revision."
+                                .to_string(),
+                        );
+                    }
+                    let expected_revision = expected_revision_opt.unwrap();
+                    let trace = cdp_rec_read(
+                        &target_key,
+                        &actor_id,
+                        &generation,
+                        &recording_id,
+                    )?;
+                    if trace.get("active").and_then(|v| v.as_bool()) == Some(true) {
+                        return Err(
+                            "Stop recording before requesting replay approval."
+                                .to_string(),
+                        );
+                    }
+                    let step = trace
+                        .get("events")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| {
+                            arr.iter()
+                                .find(|e| e.get("sequence").and_then(|v| v.as_i64()) == Some(sequence))
+                                .cloned()
+                        })
+                        .ok_or_else(|| {
+                            "Replay click requires a recorded click action; type and navigation cannot be replayed."
+                                .to_string()
+                        })?;
+                    if step.get("action").and_then(|v| v.as_str()) != Some("click") {
+                        return Err("Replay click requires a recorded click action; type and navigation cannot be replayed.".to_string());
+                    }
+                    let selector = field_str("selector");
+                    if selector.trim().is_empty() || selector.chars().count() > 500 {
+                        return Err(
+                            "Replay click requires an explicit fresh CSS selector."
+                                .to_string(),
+                        );
+                    }
+                    let locator_digest = cdp_coord_sha_hex(&selector);
+                    let page_digest = cdp_coord_sha_hex(&target_url);
+                    if step.get("locatorDigest").and_then(|v| v.as_str()) != Some(locator_digest.as_str())
+                        || step.get("pageDigest").and_then(|v| v.as_str()) != Some(page_digest.as_str())
+                    {
+                        return Err("Replay click refused: recorded selector or document URL no longer matches.".to_string());
+                    }
+                    let highlight_check = |client: &mut CdpClient| -> Result<Value, String> {
+                        let res = client.call(
+                            "Runtime.evaluate",
+                            serde_json::json!({"expression": cdp_build_highlight_js(&selector, 1500), "returnByValue": true}),
+                        )?;
+                        let value = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
+                        if value.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                            let code = value
+                                .get("code")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("HIGHLIGHT_UNAVAILABLE");
+                            return Err(format!(
+                                "Replay target unavailable: control_chrome_cdp failed: {}",
+                                code
+                            ));
+                        }
+                        let rect = value.get("rect").cloned().unwrap_or(Value::Null);
+                        let ok = ["x", "y", "width", "height"].iter().all(|k| {
+                            rect.get(*k)
+                                .and_then(|v| v.as_f64())
+                                .map(|f| f.is_finite())
+                                .unwrap_or(false)
+                        }) && rect.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0
+                            && rect.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0;
+                        if !ok {
+                            return Err(
+                                "Replay target geometry cannot be verified.".to_string()
+                            );
+                        }
+                        Ok(rect)
+                    };
+                    let proposal = CdpReplayProposal {
+                        port,
+                        target_id: tid.clone(),
+                        actor_id: actor_id.clone(),
+                        generation: generation.clone(),
+                        recording_id: recording_id.clone(),
+                        sequence,
+                        selector: selector.clone(),
+                        target_url: target_url.clone(),
+                        revision: expected_revision,
+                    };
+                    if command == "replay_prepare_click" {
+                        {
+                            let (mut client, _, _) = cdp_page_client(port, Some(&tid))?;
+                            highlight_check(&mut client)?;
+                        }
+                        let prepared = cdp_approval_prepare(&proposal)?;
+                        let mut out = prepared.as_object().cloned().unwrap_or_default();
+                        out.insert(
+                            "approvalState".to_string(),
+                            Value::String("awaiting_local_operator_approval".to_string()),
+                        );
+                        out.insert(
+                            "note".to_string(),
+                            Value::String(
+                                "No browser click executed. Inspect the exact live target in SuperAgent Tray."
+                                    .to_string(),
+                            ),
+                        );
+                        return Ok(Value::Object(out).to_string());
+                    }
+                    if field("confirmReplay") != Value::Bool(true) {
+                        return Err("replay_execute_click requires confirmReplay=true in addition to native operator approval.".to_string());
+                    }
+                    let approval_id = field_str("approvalId");
+                    let (mut client, _, _) = cdp_page_client(port, Some(&tid))?;
+                    let before = highlight_check(&mut client)?;
+                    // Consume approval before any physical click.
+                    let approval = cdp_approval_read(&approval_id)?
+                        .ok_or_else(|| {
+                            "Explicit local operator approval required or already consumed."
+                                .to_string()
+                        })?;
+                    let mut approval = approval.clone();
+                    if approval.get("status").and_then(|v| v.as_str()) == Some("pending") {
+                        let granted = session_granted(&req.session_id)
+                            || yolo_mode() == "full"
+                            || yolo_mode() == "scoped"
+                            || ask_permission(req, tc, args, description, false);
+                        if !granted {
+                            return Err("Explicit local operator approval required or already consumed.".to_string());
+                        }
+                        approval["status"] = Value::String("approved".to_string());
+                        cdp_approval_save(&approval)?;
+                    }
+                    if approval.get("status").and_then(|v| v.as_str()) != Some("approved") {
+                        return Err("Explicit local operator approval required or already consumed.".to_string());
+                    }
+                    let context_ok = approval.get("port").and_then(|v| v.as_i64()) == Some(port as i64)
+                        && approval.get("targetId").and_then(|v| v.as_str()) == Some(tid.as_str())
+                        && approval.get("actorId").and_then(|v| v.as_str()) == Some(actor_id.as_str())
+                        && approval.get("generation").and_then(|v| v.as_str()) == Some(generation.as_str())
+                        && approval.get("recordingId").and_then(|v| v.as_str()) == Some(recording_id.as_str())
+                        && approval.get("sequence").and_then(|v| v.as_i64()) == Some(sequence)
+                        && approval.get("revision").and_then(|v| v.as_i64()) == Some(expected_revision)
+                        && approval.get("selectorHash").and_then(|v| v.as_str()) == Some(locator_digest.as_str())
+                        && approval.get("urlHash").and_then(|v| v.as_str()) == Some(page_digest.as_str());
+                    if !context_ok {
+                        return Err("Replay context changed; operator approval does not match.".to_string());
+                    }
+                    cdp_approval_current(&approval)?;
+                    approval["status"] = Value::String("consumed".to_string());
+                    cdp_approval_save(&approval)?;
+                    if !workflow_id.is_empty() {
+                        cdp_workflow_consume(
+                            &target_key,
+                            &actor_id,
+                            &generation,
+                            &workflow_id,
+                            sequence,
+                            "approval",
+                        )?;
+                    }
+                    let bx = before.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let by = before.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let bw = before.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let bh = before.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let center = (bx + bw / 2.0, by + bh / 2.0);
+                    let fresh = highlight_check(&mut client)?;
+                    let moved = ["x", "y", "width", "height"].iter().any(|k| {
+                        let a = before.get(*k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let b = fresh.get(*k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        (a - b).abs() > 4.0
+                    });
+                    if moved {
+                        return Err("Replay click target moved after approval; action blocked.".to_string());
+                    }
+                    let from = cdp_cursor_get(&tid);
+                    let steps = cdp_dispatch_mouse_move(
+                        &mut client,
+                        &tid,
+                        from,
+                        center,
+                        field("steps").as_i64(),
+                        0,
+                        true,
+                        &actor_id,
+                    )?;
+                    client.call(
+                        "Input.dispatchMouseEvent",
+                        serde_json::json!({"type": "mousePressed", "x": cdp_num_value(center.0), "y": cdp_num_value(center.1), "button": "left", "clickCount": 1}),
+                    )?;
+                    client.call(
+                        "Input.dispatchMouseEvent",
+                        serde_json::json!({"type": "mouseReleased", "x": cdp_num_value(center.0), "y": cdp_num_value(center.1), "button": "left", "clickCount": 1}),
+                    )?;
+                    return Ok(serde_json::json!({
+                        "status": "approved_click_dispatched_once",
+                        "approvalId": approval_id,
+                        "recordingId": recording_id,
+                        "sequence": sequence,
+                        "steps": steps,
+                        "note": "One native click dispatched; no duplicate retry on uncertain outcome.",
+                    })
+                    .to_string());
+                }
+                let preview = cdp_rec_preview(
+                    &target_key,
+                    &actor_id,
+                    &generation,
+                    &recording_id,
+                    sequence,
+                )?;
+                if command == "replay_preview" {
+                    let mut out = preview.as_object().cloned().unwrap_or_default();
+                    out.insert(
+                        "status".to_string(),
+                        Value::String("dry-run".to_string()),
+                    );
+                    return Ok(Value::Object(out).to_string());
+                }
+                if field("confirmReplay") != Value::Bool(true) || expected_revision_opt.is_none() {
+                    return Ok("control_chrome_cdp failed: replay_cursor requires confirmReplay=true and expectedRevision.".to_string());
+                }
+                if !workflow_id.is_empty() {
+                    cdp_workflow_consume(
+                        &target_key,
+                        &actor_id,
+                        &generation,
+                        &workflow_id,
+                        sequence,
+                        "cursor",
+                    )?;
+                }
+                let position = preview
+                    .get("position")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let px = position.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let py = position.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let (mut client, _, _) = cdp_page_client(port, Some(&tid))?;
+                let from = cdp_cursor_get(&tid);
+                let steps = cdp_dispatch_mouse_move(
+                    &mut client,
+                    &tid,
+                    from,
+                    (px, py),
+                    field("steps").as_i64(),
+                    0,
+                    true,
+                    &actor_id,
+                )?;
+                Ok(serde_json::json!({
+                    "status": "cursor_movement_dispatched",
+                    "recordingId": recording_id,
+                    "sequence": sequence,
+                    "steps": steps,
+                    "note": "No click, type, navigation or form submission was replayed.",
+                })
+                .to_string())
             }
             "list_targets" => {
                 let targets = cdp_list_targets(port)?;
@@ -36099,7 +37288,67 @@ fn execute_control_chrome_cdp(
         }
     })();
     match run {
-        Ok(text) => (text, false),
+        Ok(text) => {
+            // Best-effort action journal (TS appends only on success categories).
+            if let Some(agent) = agent_id_opt.as_deref() {
+                let action = match command.as_str() {
+                    "move_mouse" | "hover_cursor" => Some("move_cursor"),
+                    "click_cursor" => Some("click"),
+                    "drag" => Some("drag_and_drop"),
+                    "click" | "type" | "drag_and_drop" | "navigate" | "scroll_cursor"
+                    | "move_cursor" => Some(command.as_str()),
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    if !text.starts_with("control_chrome_cdp failed") {
+                        if let Ok(picked) =
+                            cdp_pick_page_target(port, target_id_opt.as_deref())
+                        {
+                            let tid = picked
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let url = picked
+                                .get("url")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            if let Ok((target_key, actor_id, generation)) =
+                                cdp_recorder_scope(port, &tid, Some(agent))
+                            {
+                                if cdp_rec_has_active(&target_key, &actor_id) {
+                                    let position = if action == "move_cursor" {
+                                        Some(cdp_cursor_get(&tid))
+                                    } else {
+                                        None
+                                    };
+                                    let binding = if action == "click" {
+                                        let sel = field_str("selector");
+                                        if !sel.is_empty() && sel.chars().count() <= 500 {
+                                            Some((sel, url.clone()))
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    cdp_rec_append(
+                                        &target_key,
+                                        &actor_id,
+                                        &generation,
+                                        action,
+                                        position,
+                                        binding,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            (text, false)
+        }
         Err(e) => (format!("control_chrome_cdp failed: {e}"), true),
     }
 }
@@ -48723,6 +49972,24 @@ process.stdin.on("data", (chunk) => {
                             sse_text("shot-ok")
                         } else if last_content.contains("Stub Title") {
                             sse_text("eval-ok")
+                        } else if last_content.contains("\"status\":\"recording\"") {
+                            sse_text("rec-start-ok")
+                        } else if last_content.contains("\"status\":\"stopped\"") {
+                            sse_text("rec-stop-ok")
+                        } else if last_content.contains("\"recordedCount\":2") {
+                            sse_text("rec-export-ok")
+                        } else if last_content.contains("\"workflowId\"") {
+                            sse_text("wf-start-ok")
+                        } else if last_content.contains("\"status\":\"dry-run\"") {
+                            sse_text("rec-preview-ok")
+                        } else if last_content.contains("\"approvalState\":\"awaiting_local_operator_approval\"") {
+                            sse_text("rec-prepare-ok")
+                        } else if last_content.contains("cursor_movement_dispatched") {
+                            sse_text("rec-cursor-ok")
+                        } else if last_content.contains("approved_click_dispatched_once") {
+                            sse_text("rec-exec-ok")
+                        } else if last_content.contains("released target t1 for agent agent57") {
+                            sse_text("rec-release-ok")
                         } else if last_content.contains("\"status\":\"claimed\"") {
                             sse_text("coord-claim-ok")
                         } else if last_content.contains("Shared snapshot requires shared mode") {
@@ -49233,6 +50500,93 @@ process.stdin.on("data", (chunk) => {
                             "call_99",
                             "rmemory_conversation_add",
                             &serde_json::json!({"session_id": "sess-live-1", "role": "user", "content": "remember the launch code phrase falcon"}),
+                        )
+                    } else if last_content.contains("start the action recording") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_311",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "record_start", "targetId": "t1", "agentId": "agent57", "sessionToken": tok}),
+                        )
+                    } else if last_content.contains("move the cursor recorded") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_312",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "move_cursor", "targetId": "t1", "agentId": "agent57", "sessionToken": tok, "x": 150, "y": 120}),
+                        )
+                    } else if last_content.contains("click the recorded button") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_313",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "click", "targetId": "t1", "agentId": "agent57", "sessionToken": tok, "selector": "#kid58"}),
+                        )
+                    } else if last_content.contains("stop the action recording") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_314",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "record_stop", "targetId": "t1", "agentId": "agent57", "sessionToken": tok}),
+                        )
+                    } else if last_content.contains("export the action recording") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        let rec = std::env::var("SUPERAGENT_TEST_REC_ID").unwrap_or_default();
+                        sse_tool(
+                            "call_315",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "record_export", "targetId": "t1", "agentId": "agent57", "sessionToken": tok, "recordingId": rec}),
+                        )
+                    } else if last_content.contains("start the replay workflow") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        let rec = std::env::var("SUPERAGENT_TEST_REC_ID").unwrap_or_default();
+                        sse_tool(
+                            "call_316",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "workflow_start", "targetId": "t1", "agentId": "agent57", "sessionToken": tok, "recordingId": rec, "expectedRevision": 0}),
+                        )
+                    } else if last_content.contains("preview the cursor replay") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        let rec = std::env::var("SUPERAGENT_TEST_REC_ID").unwrap_or_default();
+                        sse_tool(
+                            "call_317",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "replay_preview", "targetId": "t1", "agentId": "agent57", "sessionToken": tok, "recordingId": rec, "sequence": 1}),
+                        )
+                    } else if last_content.contains("prepare the replay click") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        let rec = std::env::var("SUPERAGENT_TEST_REC_ID").unwrap_or_default();
+                        let wf = std::env::var("SUPERAGENT_TEST_WF_ID").unwrap_or_default();
+                        sse_tool(
+                            "call_318",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "replay_prepare_click", "targetId": "t1", "agentId": "agent57", "sessionToken": tok, "recordingId": rec, "workflowId": wf, "sequence": 2, "selector": "#kid58", "expectedRevision": 0}),
+                        )
+                    } else if last_content.contains("replay the cursor movement") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        let rec = std::env::var("SUPERAGENT_TEST_REC_ID").unwrap_or_default();
+                        let wf = std::env::var("SUPERAGENT_TEST_WF_ID").unwrap_or_default();
+                        sse_tool(
+                            "call_319",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "replay_cursor", "targetId": "t1", "agentId": "agent57", "sessionToken": tok, "recordingId": rec, "workflowId": wf, "sequence": 1, "confirmReplay": true, "expectedRevision": 0}),
+                        )
+                    } else if last_content.contains("execute the replay click") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        let rec = std::env::var("SUPERAGENT_TEST_REC_ID").unwrap_or_default();
+                        let wf = std::env::var("SUPERAGENT_TEST_WF_ID").unwrap_or_default();
+                        let appr = std::env::var("SUPERAGENT_TEST_APPR_ID").unwrap_or_default();
+                        sse_tool(
+                            "call_320",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "replay_execute_click", "targetId": "t1", "agentId": "agent57", "sessionToken": tok, "recordingId": rec, "workflowId": wf, "approvalId": appr, "sequence": 2, "selector": "#kid58", "confirmReplay": true, "expectedRevision": 0}),
+                        )
+                    } else if last_content.contains("release the recording tab") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_321",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "release_target", "targetId": "t1", "agentId": "agent57", "sessionToken": tok}),
                         )
                     } else if last_content.contains("claim the stub tab") {
                         sse_tool(
@@ -57654,6 +59008,238 @@ Bun.serve({
         std::env::remove_var("SUPERAGENT_TEST_COORD_TOKEN");
         std::env::remove_var("SUPERAGENT_TEST_COORD_GUEST_TOKEN");
         std::env::remove_var("SUPERAGENT_TEST_COORD_INVITE");
+        unsubscribe_events(sub_id);
+        let _ = cdp_child.kill();
+        let _ = cdp_child.wait();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cdp_record_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let cdp_port: u16 = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let stub_source = r##"const port = Number(process.env.CDP_PORT || 19222);
+const targets = [{ id: "t1", type: "page", title: "Stub58", url: "http://stub-r58/", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t1` }];
+Bun.serve({
+  port,
+  fetch(req, server) {
+    const url = new URL(req.url);
+    if (url.pathname === "/json/list") return Response.json(targets);
+    if (url.pathname === "/json/version") return Response.json({ Browser: "StubChrome/1.0", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stub` });
+    if (server.upgrade(req)) return undefined;
+    return new Response("no", { status: 404 });
+  },
+  websocket: {
+    message(ws, msg) {
+      let m;
+      try { m = JSON.parse(String(msg)); } catch { return; }
+      const p = m.params || {};
+      const reply = (result) => ws.send(JSON.stringify({ id: m.id, result }));
+      if (m.method === "Runtime.evaluate") {
+        const e = String(p.expression || "");
+        if (e.includes("__superagent_target_highlight__legacy")) {
+          reply({ result: { type: "object", value: { ok: true, tag: "button", rect: { x: 10, y: 20, width: 80, height: 24 } } } });
+        } else if (e.includes("cdp-click")) {
+          reply({ result: { type: "string", value: JSON.stringify({ ok: true, tag: "button", text: "Kid58" }) } });
+        } else if (e.includes("cdp-wait-for")) {
+          reply({ result: { type: "object", value: { ok: true, kind: "selector", tag: "button", foundText: "Kid58" } } });
+        } else {
+          reply({ result: { type: "boolean", value: true } });
+        }
+        return;
+      }
+      reply({});
+    },
+  },
+});
+"##;
+        let stub_path = dir.join("cdp-rec-stub.mjs");
+        std::fs::write(&stub_path, stub_source).unwrap();
+        let mut cdp_child = std::process::Command::new("bun")
+            .arg(&stub_path)
+            .env("CDP_PORT", cdp_port.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn bun cdp stub");
+        let mut ready = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", cdp_port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(ready, "cdp stub did not start on port {cdp_port}");
+        std::env::set_var("SUPERAGENT_CDP_PORT", cdp_port.to_string());
+        std::env::set_var(
+            "SUPERAGENT_CDP_SESSION_DIR",
+            dir.join("cdp-sessions").to_string_lossy().replace('\\', "/"),
+        );
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+        let extract_after = |key: &str| -> String {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            let Some(pos) = reqs.rfind(key) else {
+                return String::new();
+            };
+            let rest = &reqs[pos + key.len()..];
+            let mut best = String::new();
+            let mut cur = String::new();
+            for ch in rest.chars() {
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                    cur.push(ch);
+                    if cur.len() > best.len() {
+                        best = cur.clone();
+                    }
+                    if cur.len() >= 100 {
+                        break;
+                    }
+                } else if cur.len() >= 20 {
+                    break;
+                } else {
+                    cur.clear();
+                }
+            }
+            if best.len() >= 20 {
+                best
+            } else {
+                String::new()
+            }
+        };
+
+        assert!(
+            run_turn(&mut engine, "claim the stub tab please", "recflow-001")
+                .contains("coord-claim-ok")
+        );
+        {
+            let tok = extract_after("sessionToken");
+            assert!(!tok.is_empty(), "owner sessionToken must be issued");
+            std::env::set_var("SUPERAGENT_TEST_COORD_TOKEN", &tok);
+        }
+        assert!(
+            run_turn(&mut engine, "start the action recording please", "recflow-002")
+                .contains("rec-start-ok")
+        );
+        {
+            let rec_id = extract_after("recordingId");
+            assert!(!rec_id.is_empty(), "recordingId must be issued");
+            std::env::set_var("SUPERAGENT_TEST_REC_ID", &rec_id);
+        }
+        let out_move = run_turn(&mut engine, "move the cursor recorded please", "recflow-003");
+        assert!(out_move.contains("cur-move-ok"), "assembled: {out_move}");
+        let out_click = run_turn(
+            &mut engine,
+            "click the recorded button please",
+            "recflow-004",
+        );
+        assert!(out_click.contains("clicked-ok"), "assembled: {out_click}");
+        assert!(
+            run_turn(&mut engine, "stop the action recording please", "recflow-005")
+                .contains("rec-stop-ok")
+        );
+        let out_export = run_turn(&mut engine, "export the action recording please", "recflow-006");
+        assert!(out_export.contains("rec-export-ok"), "assembled: {out_export}");
+        assert!(
+            run_turn(&mut engine, "start the replay workflow please", "recflow-007")
+                .contains("wf-start-ok")
+        );
+        {
+            let wf_id = extract_after("workflowId");
+            assert!(!wf_id.is_empty(), "workflowId must be issued");
+            std::env::set_var("SUPERAGENT_TEST_WF_ID", &wf_id);
+        }
+        assert!(
+            run_turn(&mut engine, "preview the cursor replay please", "recflow-008")
+                .contains("rec-preview-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "replay the cursor movement please", "recflow-009")
+                .contains("rec-cursor-ok")
+        );
+        let out_prepare = run_turn(&mut engine, "prepare the replay click please", "recflow-010");
+        assert!(out_prepare.contains("rec-prepare-ok"), "assembled: {out_prepare}");
+        {
+            let appr = extract_after("approvalId");
+            assert!(!appr.is_empty(), "approvalId must be issued");
+            std::env::set_var("SUPERAGENT_TEST_APPR_ID", &appr);
+        }
+        let out_exec = run_turn(&mut engine, "execute the replay click please", "recflow-011");
+        assert!(out_exec.contains("rec-exec-ok"), "assembled: {out_exec}");
+        assert!(
+            run_turn(&mut engine, "release the recording tab please", "recflow-012")
+                .contains("rec-release-ok")
+        );
+        std::env::remove_var("SUPERAGENT_CDP_PORT");
+        std::env::remove_var("SUPERAGENT_CDP_SESSION_DIR");
+        std::env::remove_var("SUPERAGENT_TEST_COORD_TOKEN");
+        std::env::remove_var("SUPERAGENT_TEST_REC_ID");
+        std::env::remove_var("SUPERAGENT_TEST_WF_ID");
+        std::env::remove_var("SUPERAGENT_TEST_APPR_ID");
         unsubscribe_events(sub_id);
         let _ = cdp_child.kill();
         let _ = cdp_child.wait();
