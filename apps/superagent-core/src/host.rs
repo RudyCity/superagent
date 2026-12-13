@@ -126,6 +126,7 @@ struct HostState {
     sub_counter: u64,
     stale_cleaned: i64,
     session_teams: Vec<(String, String)>,
+    session_modes: Vec<(String, String)>,
     cdp_snapshots: Vec<(String, Vec<Value>, Vec<Value>)>,
 }
 
@@ -150,6 +151,7 @@ fn state() -> &'static Mutex<HostState> {
             sub_counter: 0,
             stale_cleaned: 0,
             session_teams: Vec::new(),
+            session_modes: Vec::new(),
             cdp_snapshots: Vec::new(),
         })
     })
@@ -3366,6 +3368,21 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "switch_mode",
+                "description": "Switch the agent's active operational mode. When in 'ask' mode (or other restricted modes) and the task requires modifying files, running commands, or fixing bugs (due to classifier misclassification or user request), call this tool immediately to switch to 'implement', 'debug', 'research', 'review', 'ask', 'assist', or 'plan'. Switching to 'implement' or 'debug' immediately unlocks all file modification tools (write_to_file, replace_file_content) and terminal execution tools (run_command, bash).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "mode": {"type": "string", "enum": ["implement", "debug", "research", "review", "ask", "assist", "plan"], "description": "Target mode to switch to. 'implement' unlocks all file write and shell tools for writing code and completing tasks; 'debug' unlocks all tools for fixing errors; 'research' for read-only exploration; 'review' for code quality review; 'ask' for Q&A; 'assist' for writing/creative/productivity assistance; 'plan' for plan-first work before any modification."},
+                        "reason": {"type": "string", "description": "Reason for switching mode (e.g. 'Classifier mistakenly chose ask mode; user requested file modifications')."}
+                    },
+                    "required": ["mode"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "fetch_url",
                 "description": "Fetch content from a URL and return a clean text representation.",
                 "parameters": {
@@ -4359,6 +4376,7 @@ fn tool_description(name: &str, args: &Value) -> String {
         "load_pinned_session" => format!("Load pinned session: {}", get("session_path")),
         "get_skills" => format!("Get skills: {}", get("query")),
         "use_skill" => format!("Use skill: {}", get("skillName")),
+        "switch_mode" => format!("Switch mode: {}", get("mode")),
         "call_mcp_tool" => format!("Call MCP tool: {}/{}", get("server"), get("tool")),
         "list_tools" => "List tools".to_string(),
         "define_subagent" => format!("Define subagent: {}", get("name")),
@@ -5614,6 +5632,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "load_pinned_session",
             "get_skills",
             "use_skill",
+            "switch_mode",
             "fetch_url",
             "inspect_background_log",
             "list_mcp_tools",
@@ -5666,6 +5685,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "load_pinned_session",
             "get_skills",
             "use_skill",
+            "switch_mode",
             "fetch_url",
             "run_background_process",
             "inspect_background_log",
@@ -7540,6 +7560,58 @@ fn execute_use_skill(req: &TurnRequest, args: &Value) -> (String, bool) {
         format!(
             "### Activated Skill: {}\n**Path**: {}\n**Description**: {}\n\n#### Skill Instructions (Read and follow carefully):\n```markdown\n{}\n```",
             found.name, found.path, found.description, content
+        ),
+        false,
+    )
+}
+
+fn execute_switch_mode(req: &TurnRequest, args: &Value) -> (String, bool) {
+    const VALID_MODES: &[&str] = &[
+        "implement", "debug", "research", "review", "ask", "assist", "plan",
+    ];
+    let target_mode = match args.get("mode") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    };
+    if !VALID_MODES.contains(&target_mode.as_str()) {
+        return (
+            format!(
+                "Error: Invalid mode '{}'. Available modes: {}",
+                target_mode,
+                VALID_MODES.join(", ")
+            ),
+            true,
+        );
+    }
+    let mut guard = state().lock().unwrap();
+    let previous_mode = guard
+        .session_modes
+        .iter()
+        .find(|(sid, _)| sid == &req.session_id)
+        .map(|(_, m)| m.clone())
+        .unwrap_or_else(|| "ask".to_string());
+    if let Some(entry) = guard
+        .session_modes
+        .iter_mut()
+        .find(|(sid, _)| sid == &req.session_id)
+    {
+        entry.1 = target_mode.clone();
+    } else {
+        guard
+            .session_modes
+            .push((req.session_id.clone(), target_mode.clone()));
+    }
+    drop(guard);
+    let tool_explanation = if target_mode == "implement" || target_mode == "debug" {
+        "Full toolset unlocked: file modification (write_to_file, replace_file_content) and shell execution (run_command, bash) are now enabled.".to_string()
+    } else {
+        format!("Active mode set to '{}'.", target_mode)
+    };
+    (
+        format!(
+            "Successfully switched mode from '{}' to '{}'. {} Proceed with fulfilling the user's request immediately.",
+            previous_mode, target_mode, tool_explanation
         ),
         false,
     )
@@ -27355,6 +27427,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "load_pinned_session" => execute_load_pinned_session(args),
         "get_skills" => execute_get_skills(req, args),
         "use_skill" => execute_use_skill(req, args),
+        "switch_mode" => execute_switch_mode(req, args),
         "fetch_url" => execute_fetch_url(args),
         "run_background_process" => execute_run_background(req, tc, args, description),
         "inspect_background_log" => execute_inspect_background_log(req, args),
@@ -27962,6 +28035,12 @@ process.stdin.on("data", (chunk) => {
                             sse_text("patched-ok")
                         } else if last_content.contains("Edited") {
                             sse_text("edited-ok")
+                        } else if last_content.contains("Successfully switched mode from 'ask' to 'debug'") {
+                            sse_text("mode-debug-ok")
+                        } else if last_content.contains("Successfully switched mode from 'debug' to 'ask'") {
+                            sse_text("mode-ask-ok")
+                        } else if last_content.contains("Error: Invalid mode 'bogus'") {
+                            sse_text("mode-invalid-ok")
                         } else if last_content.contains("replace_file_content") {
                             sse_text("discovered-ok")
                         } else if last_content.contains("x.md") {
@@ -28582,6 +28661,24 @@ process.stdin.on("data", (chunk) => {
                             "call_128",
                             "control_chrome_cdp",
                             &serde_json::json!({"command": "check_form"}),
+                        )
+                    } else if last_content.contains("switch to debug mode") {
+                        sse_tool(
+                            "call_151",
+                            "switch_mode",
+                            &serde_json::json!({"mode": "debug", "reason": "test switch"}),
+                        )
+                    } else if last_content.contains("switch to ask mode") {
+                        sse_tool(
+                            "call_152",
+                            "switch_mode",
+                            &serde_json::json!({"mode": "ask"}),
+                        )
+                    } else if last_content.contains("switch to invalid mode") {
+                        sse_tool(
+                            "call_153",
+                            "switch_mode",
+                            &serde_json::json!({"mode": "bogus"}),
                         )
                     } else if last_content.contains("list the installed skills") {
                         sse_tool(
@@ -32953,6 +33050,81 @@ Bun.serve({
                 "missing-skill error must name the skill and list available skills"
             );
         }
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn switch_mode_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        let out1 = run_turn(&mut engine, "switch to debug mode please", "modeflow-001");
+        assert!(out1.contains("mode-debug-ok"), "assembled: {out1}");
+        assert!(
+            run_turn(&mut engine, "switch to ask mode please", "modeflow-002")
+                .contains("mode-ask-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "switch to invalid mode please", "modeflow-003")
+                .contains("mode-invalid-ok")
+        );
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

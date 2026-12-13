@@ -212,3 +212,7 @@ Slice 29 (installed skills) evidence: fixture test seeds frontmatter,
 heading-only, and multi-mode skills and proves list/query/activate/gate/
 missing flows; live run chained get_skills → use_skill with the real
 provider on a seeded workspace skill.
+
+Slice 30 (switch_mode) evidence: fixture test proves chained per-session
+mode transitions and the verbatim invalid-mode error; live run chained
+debug→ask switches with the real provider.

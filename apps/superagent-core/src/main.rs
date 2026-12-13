@@ -6,7 +6,7 @@
 //! (`core.rn`); this host only owns the socket, request parsing, the
 //! server-info token bootstrap, and response writing.
 
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 
 mod host;
 
