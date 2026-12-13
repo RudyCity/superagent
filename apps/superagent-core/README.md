@@ -228,3 +228,8 @@ suggestion; live run chained the same sequence with the real provider.
 Slice 33 (schedule) evidence: fixture test proves wait/background/recurring
 results and all three verbatim error paths; live run fired both timer
 kinds with the real provider (trigger lines observed on server stderr).
+
+Slice 34 (process inspection) evidence: fixture test against a real
+listener + own PID proves busy/free/bad-port, find, free-on-free, and the
+protected-PID refusal; live run identified the slice server's own PID and
+command line via netstat + CIM.

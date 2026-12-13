@@ -3477,6 +3477,50 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "inspect_port",
+                "description": "Inspect a TCP port to discover which process is listening on it, including PID, process name, full command line, and whether it is a Superagent background task.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "port": {"type": "integer", "description": "The TCP port number to inspect (1-65535), e.g. 7001, 7101, 3000."}
+                    },
+                    "required": ["port"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "free_port",
+                "description": "Safely terminate the specific process occupying a TCP port and its process tree, preventing port conflicts (EADDRINUSE) without mass-killing other development servers.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "port": {"type": "integer", "description": "The TCP port number to release, e.g. 7001, 7101, 3000."},
+                        "force": {"type": "boolean", "description": "Whether to force-kill if graceful termination does not release the port within 2s (default: true)."}
+                    },
+                    "required": ["port"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "find_process",
+                "description": "Search active system processes or Superagent tasks by port number, process name (e.g. 'bun', 'vite'), or command line substring.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Port number (e.g. '7001'), process name (e.g. 'bun'), or command line substring to search for."},
+                        "limit": {"type": "integer", "description": "Maximum number of process matches to return (default: 10)."}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "kill_process",
                 "description": "Safely terminate a specific process by its PID and its child process tree, verifying against critical operating system processes.",
                 "parameters": {
@@ -4428,6 +4472,10 @@ fn tool_description(name: &str, args: &Value) -> String {
         "use_skill" => format!("Use skill: {}", get("skillName")),
         "switch_mode" => format!("Switch mode: {}", get("mode")),
         "web_search" => format!("Web search: {}", get("query")),
+        "kill_process" => format!("Kill process: {}", get("pid")),
+        "inspect_port" => format!("Inspect port: {}", get("port")),
+        "free_port" => format!("Free port: {}", get("port")),
+        "find_process" => format!("Find process: {}", get("query")),
         "call_mcp_tool" => format!("Call MCP tool: {}/{}", get("server"), get("tool")),
         "list_tools" => "List tools".to_string(),
         "define_subagent" => format!("Define subagent: {}", get("name")),
@@ -5955,6 +6003,9 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "web_search",
             "git_worktree",
             "schedule",
+            "inspect_port",
+            "free_port",
+            "find_process",
             "fetch_url",
             "inspect_background_log",
             "list_mcp_tools",
@@ -6011,6 +6062,9 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "web_search",
             "git_worktree",
             "schedule",
+            "inspect_port",
+            "free_port",
+            "find_process",
             "fetch_url",
             "run_background_process",
             "inspect_background_log",
@@ -8551,7 +8605,12 @@ fn execute_inspect_background_log(req: &TurnRequest, args: &Value) -> (String, b
     }
 }
 
-fn execute_kill_process(req: &TurnRequest, args: &Value) -> (String, bool) {
+fn execute_kill_process(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
     let pid_value = args.get("pid").cloned().unwrap_or(Value::Null);
     let process_id_arg = args
         .get("processId")
@@ -8559,6 +8618,7 @@ fn execute_kill_process(req: &TurnRequest, args: &Value) -> (String, bool) {
         .unwrap_or("")
         .to_string();
     let mut guard = state().lock().unwrap();
+    let mut pid_num_outer: Option<i64> = None;
     let idx = if pid_value.is_null() && process_id_arg.is_empty() {
         // Convenience fallback (U68): most recent own background process.
         guard
@@ -8571,6 +8631,7 @@ fn execute_kill_process(req: &TurnRequest, args: &Value) -> (String, bool) {
                 .as_str()
                 .and_then(|s| s.trim().parse::<i64>().ok())
         });
+        pid_num_outer = pid_num;
         match pid_num {
             Some(pid) if pid > 0 => guard
                 .background
@@ -8596,31 +8657,883 @@ fn execute_kill_process(req: &TurnRequest, args: &Value) -> (String, bool) {
             }
         }
     };
-    let Some(idx) = idx else {
-        let raw = if pid_value.is_null() {
-            if process_id_arg.is_empty() {
-                "0".to_string()
-            } else {
-                process_id_arg.clone()
-            }
+    if let Some(idx) = idx {
+        let mut proc_rec = guard.background.remove(idx);
+        let pid = proc_rec.pid;
+        let id = proc_rec.id.clone();
+        if let Some(mut child) = proc_rec.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        return (format!("Killed background process {id} (pid {pid})."), false);
+    }
+    // TS killSpecificProcess fallthrough for unmanaged PIDs (slice 34).
+    if let Some(pid) = pid_num_outer.filter(|p| *p > 0) {
+        drop(guard);
+        let mode = yolo_mode();
+        let allowed = session_granted(&req.session_id) || mode == "full" || mode == "scoped";
+        if !allowed && !ask_permission(req, tc, args, description, false) {
+            return ("Permission denied by user".to_string(), true);
+        }
+        let force = args.get("force") != Some(&Value::Bool(false));
+        return kill_specific_process(pid as u32, force);
+    }
+    let raw = if pid_value.is_null() {
+        if process_id_arg.is_empty() {
+            "0".to_string()
         } else {
-            pid_value.to_string()
+            process_id_arg.clone()
+        }
+    } else {
+        pid_value.to_string()
+    };
+    (
+        format!(
+            "Error: process {raw} is not a managed background process; refusing to kill unmanaged PIDs."
+        ),
+        true,
+    )
+}
+
+fn hidden_command(program: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    cmd
+}
+
+fn run_hidden(program: &str, args: &[String], timeout_ms: u64) -> Option<(bool, String)> {
+    let mut child = hidden_command(program).args(args).spawn().ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_status)) => {
+                let output = child.wait_with_output().ok()?;
+                return Some((
+                    _status.success(),
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                ));
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+const PROTECTED_PROCESS_NAMES: &[&str] = &[
+    "system",
+    "system idle process",
+    "csrss.exe",
+    "lsass.exe",
+    "services.exe",
+    "smss.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "explorer.exe",
+    "dwm.exe",
+    "svchost.exe",
+    "init",
+    "systemd",
+    "launchd",
+    "kernel_task",
+    "kthreadd",
+];
+
+fn proc_parent_pid() -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+        let after = stat.rsplit(')').next()?;
+        after.split_whitespace().nth(1)?.parse().ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+fn is_protected_process(name: &str, pid: u32) -> bool {
+    if pid <= 4 {
+        return true;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    if proc_parent_pid() == Some(pid) {
+        return true;
+    }
+    PROTECTED_PROCESS_NAMES.contains(&name.trim().to_lowercase().as_str())
+}
+
+#[derive(Clone)]
+struct ProcDetails {
+    name: String,
+    command_line: String,
+    cwd: Option<String>,
+    is_task: bool,
+    task_id: Option<String>,
+}
+
+fn get_process_details(pid: u32) -> ProcDetails {
+    let task_id = {
+        let guard = state().lock().unwrap();
+        guard
+            .background
+            .iter()
+            .find(|b| b.pid == pid)
+            .map(|b| b.id.clone())
+    };
+    let mut details = ProcDetails {
+        name: "unknown".to_string(),
+        command_line: "unknown".to_string(),
+        cwd: None,
+        is_task: task_id.is_some(),
+        task_id,
+    };
+    #[cfg(windows)]
+    {
+        let ps_cmd = format!(
+            "Get-CimInstance Win32_Process -Filter \"ProcessId = {pid}\" | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress"
+        );
+        if let Some((_, stdout)) = run_hidden(
+            "powershell",
+            &[
+                "-NoProfile".to_string(),
+                "-Command".to_string(),
+                ps_cmd.clone(),
+            ],
+            3000,
+        ) {
+            let trimmed = stdout.trim();
+            if trimmed.starts_with('{') {
+                if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                    details.name = parsed
+                        .get("Name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let cmd = parsed
+                        .get("CommandLine")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    details.command_line = if cmd.is_empty() {
+                        details.name.clone()
+                    } else {
+                        cmd.to_string()
+                    };
+                    return details;
+                }
+            }
+        }
+        if let Some((_, stdout)) = run_hidden(
+            "tasklist",
+            &[
+                "/FI".to_string(),
+                format!("PID eq {pid}"),
+                "/FO".to_string(),
+                "CSV".to_string(),
+                "/NH".to_string(),
+            ],
+            2000,
+        ) {
+            let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+            if let Some(first) = lines.first() {
+                if !first.to_lowercase().contains("no tasks") {
+                    let parts: Vec<String> = first
+                        .split("\",\"")
+                        .map(|s| s.trim_matches('"').to_string())
+                        .collect();
+                    if let Some(name) = parts.first() {
+                        if !name.is_empty() {
+                            details.name = name.clone();
+                            details.command_line = name.clone();
+                            return details;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        let cmdline_path = format!("/proc/{pid}/cmdline");
+        if let Ok(raw) = std::fs::read_to_string(&cmdline_path) {
+            let cmd = raw.replace('\0', " ").trim().to_string();
+            let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let cwd = std::fs::read_link(format!("/proc/{pid}/cwd"))
+                .map(|p| p.to_string_lossy().into_owned())
+                .ok();
+            let name = if !comm.is_empty() {
+                comm
+            } else {
+                cmd.split_whitespace().next().unwrap_or("unknown").to_string()
+            };
+            details.name = name;
+            details.command_line = if cmd.is_empty() {
+                details.name.clone()
+            } else {
+                cmd
+            };
+            details.cwd = cwd;
+            return details;
+        }
+        if let Some((_, stdout)) = run_hidden(
+            "ps",
+            &["-p".to_string(), pid.to_string(), "-o".to_string(), "comm=,args=".to_string()],
+            2000,
+        ) {
+            let line = stdout.trim().to_string();
+            if !line.is_empty() {
+                details.name = line
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("unknown")
+                    .to_string();
+                details.command_line = line;
+                return details;
+            }
+        }
+    }
+    details
+}
+
+fn remove_background_record(task_id: &str) {
+    let mut guard = state().lock().unwrap();
+    guard.background.retain(|b| b.id != task_id);
+}
+
+fn taskkill_sync(pid: u32, tree: bool, timeout_ms: u64) -> bool {
+    #[cfg(windows)]
+    {
+        if pid == 0 {
+            return false;
+        }
+        let args: Vec<String> = if tree {
+            vec![
+                "/F".to_string(),
+                "/T".to_string(),
+                "/PID".to_string(),
+                pid.to_string(),
+            ]
+        } else {
+            vec!["/F".to_string(), "/PID".to_string(), pid.to_string()]
         };
+        match run_hidden("taskkill", &args, timeout_ms) {
+            Some((success, _)) => success,
+            None => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, tree, timeout_ms);
+        false
+    }
+}
+
+fn kill_process_tree(pid: u32) -> Result<(), String> {
+    if pid == 0 || pid == std::process::id() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        if taskkill_sync(pid, true, 3000) {
+            return Ok(());
+        }
+        if taskkill_sync(pid, false, 3000) {
+            return Ok(());
+        }
+        return Err("taskkill failed".to_string());
+    }
+    #[cfg(unix)]
+    {
+        let _ = hidden_command("pkill")
+            .args(["-P", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        match std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                let _ = hidden_command("kill")
+                    .args(["-9", &pid.to_string()])
+                    .status();
+                Err(e.to_string())
+            }
+        }
+    }
+}
+
+fn kill_specific_process(pid: u32, force: bool) -> (String, bool) {
+    let details = get_process_details(pid);
+    if is_protected_process(&details.name, pid) {
         return (
             format!(
-                "Error: process {raw} is not a managed background process; refusing to kill unmanaged PIDs."
+                "Cannot terminate protected process: {} (PID: {}).",
+                details.name, pid
             ),
             true,
         );
-    };
-    let mut proc_rec = guard.background.remove(idx);
-    let pid = proc_rec.pid;
-    let id = proc_rec.id.clone();
-    if let Some(mut child) = proc_rec.child.take() {
-        let _ = child.kill();
-        let _ = child.wait();
     }
-    (format!("Killed background process {id} (pid {pid})."), false)
+    if details.is_task {
+        if let Some(task_id) = &details.task_id {
+            remove_background_record(task_id);
+        }
+    }
+    match kill_process_tree(pid) {
+        Ok(()) => {
+            #[cfg(windows)]
+            if force {
+                let _ = taskkill_sync(pid, false, 3000);
+            }
+            #[cfg(not(windows))]
+            let _ = force;
+            (
+                format!(
+                    "Successfully terminated process {} (PID: {}, Command: \"{}\").",
+                    details.name, pid, details.command_line
+                ),
+                false,
+            )
+        }
+        Err(e) => (
+            format!("Failed to terminate process PID {pid}: {e}"),
+            true,
+        ),
+    }
+}
+
+#[derive(Clone)]
+struct PortProcInfo {
+    pid: u32,
+    process_name: String,
+    command_line: String,
+    local_address: String,
+    is_task: bool,
+    task_id: Option<String>,
+    cwd: Option<String>,
+}
+
+fn inspect_port_impl(port: u16) -> Vec<PortProcInfo> {
+    let mut pids_with_addr: Vec<(u32, String)> = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some((_, stdout)) = run_hidden(
+            "netstat",
+            &["-ano".to_string(), "-p".to_string(), "tcp".to_string()],
+            5000,
+        ) {
+            for line in stdout.lines() {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() < 5 || !parts[0].eq_ignore_ascii_case("TCP") {
+                    continue;
+                }
+                if !parts[3].eq_ignore_ascii_case("LISTENING") {
+                    continue;
+                }
+                let local = parts[1];
+                let local_port = local.rsplit(':').next().unwrap_or("");
+                if local_port != port.to_string() {
+                    continue;
+                }
+                if let Ok(pid) = parts[4].parse::<u32>() {
+                    if pid > 0 && !pids_with_addr.iter().any(|(p, _)| *p == pid) {
+                        pids_with_addr.push((pid, local.to_string()));
+                    }
+                }
+            }
+        }
+        if pids_with_addr.is_empty() {
+            let ps_cmd = format!(
+                "Get-NetTCPConnection -LocalPort {port} -ErrorAction SilentlyContinue | Where-Object {{ $_.State -eq 'Listen' -or $_.State -eq 2 -or $null -eq $_.State }} | Select-Object -Property LocalAddress,LocalPort,OwningProcess | ConvertTo-Json"
+            );
+            if let Some((_, stdout)) = run_hidden(
+                "powershell",
+                &["-NoProfile".to_string(), "-Command".to_string(), ps_cmd],
+                4000,
+            ) {
+                let trimmed = stdout.trim();
+                if !trimmed.is_empty() {
+                    if let Ok(raw) = serde_json::from_str::<Value>(trimmed) {
+                        let items: Vec<Value> = match raw {
+                            Value::Array(arr) => arr,
+                            other => vec![other],
+                        };
+                        for item in &items {
+                            if let Some(pid) = item.get("OwningProcess").and_then(|v| v.as_u64()) {
+                                if pid > 0 && !pids_with_addr.iter().any(|(p, _)| *p as u64 == pid) {
+                                    let addr = item
+                                        .get("LocalAddress")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("0.0.0.0");
+                                    pids_with_addr.push((pid as u32, format!("{addr}:{port}")));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        if let Some((_, stdout)) = run_hidden(
+            "lsof",
+            &[
+                format!("-iTCP:{port}"),
+                "-sTCP:LISTEN".to_string(),
+                "-n".to_string(),
+                "-P".to_string(),
+                "-Fp".to_string(),
+            ],
+            3000,
+        ) {
+            for line in stdout.lines() {
+                if let Some(rest) = line.strip_prefix('p') {
+                    if let Ok(pid) = rest.trim().parse::<u32>() {
+                        if pid > 0 && !pids_with_addr.iter().any(|(p, _)| *p == pid) {
+                            pids_with_addr.push((pid, format!("0.0.0.0:{port}")));
+                        }
+                    }
+                }
+            }
+        }
+        if pids_with_addr.is_empty() {
+            if let Some((_, stdout)) = run_hidden(
+                "ss",
+                &["-lptn".to_string(), format!("sport = :{port}")],
+                3000,
+            ) {
+                if let Some(pos) = stdout.find("pid=") {
+                    let rest = &stdout[pos + 4..];
+                    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if let Ok(pid) = digits.parse::<u32>() {
+                        if pid > 0 {
+                            pids_with_addr.push((pid, format!("0.0.0.0:{port}")));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pids_with_addr
+        .into_iter()
+        .map(|(pid, local_address)| {
+            let d = get_process_details(pid);
+            PortProcInfo {
+                pid,
+                process_name: d.name,
+                command_line: d.command_line,
+                local_address,
+                is_task: d.is_task,
+                task_id: d.task_id,
+                cwd: d.cwd,
+            }
+        })
+        .collect()
+}
+
+fn free_port_impl(port: u16, force: bool) -> (bool, String) {
+    let inspection = inspect_port_impl(port);
+    if inspection.is_empty() {
+        return (
+            true,
+            format!("Port {port} is already free (no active process listening)."),
+        );
+    }
+    let mut killed: Vec<PortProcInfo> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    for proc_info in &inspection {
+        if is_protected_process(&proc_info.process_name, proc_info.pid) {
+            errors.push(format!(
+                "Cannot kill protected process: {} (PID: {}). This process is vital to the system.",
+                proc_info.process_name, proc_info.pid
+            ));
+            continue;
+        }
+        if proc_info.is_task {
+            if let Some(task_id) = &proc_info.task_id {
+                remove_background_record(task_id);
+            }
+        }
+        match kill_process_tree(proc_info.pid) {
+            Ok(()) => killed.push(proc_info.clone()),
+            Err(e) => errors.push(format!(
+                "Failed to terminate PID {}: {}",
+                proc_info.pid, e
+            )),
+        }
+    }
+    let mut is_released = false;
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(3000) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if inspect_port_impl(port).is_empty() {
+            is_released = true;
+            break;
+        }
+    }
+    #[cfg(windows)]
+    if !is_released && force {
+        for proc_info in &killed {
+            let _ = taskkill_sync(proc_info.pid, false, 3000);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        is_released = inspect_port_impl(port).is_empty();
+    }
+    #[cfg(not(windows))]
+    let _ = force;
+    if is_released {
+        let list_str = killed
+            .iter()
+            .map(|p| {
+                let task_tag = if p.is_task {
+                    format!(", Superagent Task: {}", p.task_id.clone().unwrap_or_default())
+                } else {
+                    String::new()
+                };
+                format!(
+                    "- {} (PID: {}{}): \"{}\"",
+                    p.process_name, p.pid, task_tag, p.command_line
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        return (
+            true,
+            format!("Port {port} was successfully freed.\nTerminated processes:\n{list_str}"),
+        );
+    }
+    let error_detail = if errors.is_empty() {
+        String::new()
+    } else {
+        format!("\nErrors:\n{}", errors.join("\n"))
+    };
+    (
+        false,
+        format!(
+            "Attempted to free port {port}, but port remains occupied.{error_detail}"
+        ),
+    )
+}
+
+fn port_arg(args: &Value) -> Result<u16, String> {
+    let raw_value = args
+        .get("port")
+        .cloned()
+        .filter(|v| !v.is_null())
+        .or_else(|| args.get("portNumber").cloned().filter(|v| !v.is_null()));
+    let raw_display = match &raw_value {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => "undefined".to_string(),
+    };
+    let valid = raw_value
+        .as_ref()
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite() && f.fract() == 0.0 && *f >= 1.0 && *f <= 65535.0)
+        .map(|f| f as u16);
+    match valid {
+        Some(p) => Ok(p),
+        None => Err(format!(
+            "Error: Invalid port number \"{raw_display}\". Please provide an integer port between 1 and 65535."
+        )),
+    }
+}
+
+fn execute_inspect_port(args: &Value) -> (String, bool) {
+    let port = match port_arg(args) {
+        Ok(p) => p,
+        Err(e) => return (e, true),
+    };
+    let processes = inspect_port_impl(port);
+    if processes.is_empty() {
+        return (
+            format!("Port {port} is FREE (no active process is listening on this port)."),
+            false,
+        );
+    }
+    let mut lines: Vec<String> = vec![format!(
+        "Port {port} is currently OCCUPIED (LISTENING):"
+    )];
+    for p in &processes {
+        let task_tag = if p.is_task {
+            format!(" [Superagent Task: {}]", p.task_id.clone().unwrap_or_default())
+        } else {
+            String::new()
+        };
+        let cwd_tag = match &p.cwd {
+            Some(cwd) => format!("\n  Working Directory: {cwd}"),
+            None => String::new(),
+        };
+        lines.push(format!(
+            "- PID: {}{}\n  Process: {}\n  Command Line: {}\n  Local Address: {}{}",
+            p.pid, task_tag, p.process_name, p.command_line, p.local_address, cwd_tag
+        ));
+    }
+    lines.push(format!(
+        "\nRecommendation: To cleanly free this port without affecting unrelated processes, use free_port({{ port: {port} }})."
+    ));
+    (lines.join("\n"), false)
+}
+
+fn execute_free_port(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let port = match port_arg(args) {
+        Ok(p) => p,
+        Err(e) => return (e, true),
+    };
+    let force = args.get("force") != Some(&Value::Bool(false));
+    let mode = yolo_mode();
+    let allowed = session_granted(&req.session_id) || mode == "full" || mode == "scoped";
+    if !allowed && !ask_permission(req, tc, args, description, false) {
+        return ("Permission denied by user".to_string(), true);
+    }
+    let (success, message) = free_port_impl(port, force);
+    (message, !success)
+}
+
+fn js_parse_int_prefix(s: &str) -> Option<i64> {
+    let t = s.trim_start();
+    let mut chars = t.chars().peekable();
+    let mut sign: i64 = 1;
+    if let Some(&c) = chars.peek() {
+        if c == '-' {
+            sign = -1;
+            chars.next();
+        } else if c == '+' {
+            chars.next();
+        }
+    }
+    let mut value: i64 = 0;
+    let mut any = false;
+    for c in chars {
+        if let Some(d) = c.to_digit(10) {
+            value = value * 10 + d as i64;
+            any = true;
+        } else {
+            break;
+        }
+    }
+    if any {
+        Some(sign * value)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone)]
+struct ProcessSearchHit {
+    pid: u32,
+    name: String,
+    command_line: String,
+    is_task: bool,
+    task_id: Option<String>,
+    cwd: Option<String>,
+}
+
+fn execute_find_process(args: &Value) -> (String, bool) {
+    let query_owned: String = match args.get("query").filter(|v| !v.is_null()) {
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+        None => match args.get("q") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        },
+    };
+    let query = query_owned.trim().to_string();
+    if query.is_empty() {
+        return (
+            "Error: Missing required parameter 'query'. Provide a port, process name, or command substring."
+                .to_string(),
+            true,
+        );
+    }
+    let limit_num = args.get("limit").and_then(|v| v.as_f64()).filter(|f| f.is_finite() && *f != 0.0);
+    let limit: usize = match limit_num {
+        Some(f) => (f.trunc() as i64).clamp(1, 50) as usize,
+        None => 10,
+    };
+    let mut results: Vec<ProcessSearchHit> = Vec::new();
+    let mut seen: Vec<u32> = Vec::new();
+    if let Some(parsed_port) = js_parse_int_prefix(&query) {
+        if (1..=65535).contains(&parsed_port) {
+            for p in inspect_port_impl(parsed_port as u16) {
+                if !seen.contains(&p.pid) {
+                    seen.push(p.pid);
+                    results.push(ProcessSearchHit {
+                        pid: p.pid,
+                        name: p.process_name,
+                        command_line: p.command_line,
+                        is_task: p.is_task,
+                        task_id: p.task_id,
+                        cwd: p.cwd,
+                    });
+                }
+            }
+        }
+    }
+    let lower_query = query.to_lowercase();
+    {
+        let guard = state().lock().unwrap();
+        let task_hits: Vec<(String, u32)> = guard
+            .background
+            .iter()
+            .filter(|b| b.id.to_lowercase().contains(lower_query.as_str()))
+            .map(|b| (b.id.clone(), b.pid))
+            .collect();
+        drop(guard);
+        for (task_id, pid) in task_hits {
+            if pid > 0 && !seen.contains(&pid) {
+                seen.push(pid);
+                let d = get_process_details(pid);
+                results.push(ProcessSearchHit {
+                    pid,
+                    name: d.name,
+                    command_line: d.command_line,
+                    is_task: true,
+                    task_id: Some(task_id),
+                    cwd: d.cwd,
+                });
+            }
+        }
+    }
+    if results.len() < limit {
+        #[cfg(windows)]
+        {
+            let escaped = query.replace('\'', "''").replace('`', "``");
+            let ps_cmd = format!(
+                "Get-CimInstance Win32_Process | Where-Object {{ $_.Name -like '*{escaped}*' -or $_.CommandLine -like '*{escaped}*' }} | Select-Object -First {limit} ProcessId,Name,CommandLine | ConvertTo-Json"
+            );
+            if let Some((_, stdout)) = run_hidden(
+                "powershell",
+                &["-NoProfile".to_string(), "-Command".to_string(), ps_cmd],
+                4000,
+            ) {
+                let trimmed = stdout.trim();
+                if !trimmed.is_empty() {
+                    if let Ok(raw) = serde_json::from_str::<Value>(trimmed) {
+                        let items: Vec<Value> = match raw {
+                            Value::Array(arr) => arr,
+                            other => vec![other],
+                        };
+                        for item in &items {
+                            if results.len() >= limit {
+                                break;
+                            }
+                            if let Some(pid) = item.get("ProcessId").and_then(|v| v.as_u64()) {
+                                let pid = pid as u32;
+                                if pid > 0 && !seen.contains(&pid) {
+                                    seen.push(pid);
+                                    let name = item
+                                        .get("Name")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("unknown")
+                                        .to_string();
+                                    let cmd = item
+                                        .get("CommandLine")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    results.push(ProcessSearchHit {
+                                        pid,
+                                        name: name.clone(),
+                                        command_line: if cmd.is_empty() {
+                                            name
+                                        } else {
+                                            cmd.to_string()
+                                        },
+                                        is_task: false,
+                                        task_id: None,
+                                        cwd: None,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            if let Some((_, stdout)) = run_hidden("ps", &["aux".to_string()], 3000) {
+                for line in stdout.lines() {
+                    if results.len() >= limit {
+                        break;
+                    }
+                    if !line.to_lowercase().contains(lower_query.as_str()) || line.contains("ps aux") {
+                        continue;
+                    }
+                    let parts: Vec<&str> = line.trim().split_whitespace().collect();
+                    if parts.len() > 10 {
+                        if let Ok(pid) = parts[1].parse::<u32>() {
+                            if pid > 0 && !seen.contains(&pid) {
+                                seen.push(pid);
+                                results.push(ProcessSearchHit {
+                                    pid,
+                                    name: parts[10].to_string(),
+                                    command_line: parts[10..].join(" "),
+                                    is_task: false,
+                                    task_id: None,
+                                    cwd: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    results.truncate(limit);
+    if results.is_empty() {
+        return (
+            format!("No active processes found matching query: \"{query}\"."),
+            false,
+        );
+    }
+    let mut lines: Vec<String> =
+        vec![format!("Found {} active process(es) matching \"{}\":", results.len(), query)];
+    for p in &results {
+        let task_tag = if p.is_task {
+            format!(" [Superagent Task: {}]", p.task_id.clone().unwrap_or_default())
+        } else {
+            String::new()
+        };
+        let cwd_tag = match &p.cwd {
+            Some(cwd) => format!(" (cwd: {cwd})"),
+            None => String::new(),
+        };
+        lines.push(format!(
+            "- PID {}: {}{}{}\n  Command: {}",
+            p.pid, p.name, task_tag, cwd_tag, p.command_line
+        ));
+    }
+    (lines.join("\n"), false)
 }
 
 fn load_model_config_json() -> Value {
@@ -28154,7 +29067,10 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "fetch_url" => execute_fetch_url(args),
         "run_background_process" => execute_run_background(req, tc, args, description),
         "inspect_background_log" => execute_inspect_background_log(req, args),
-        "kill_process" => execute_kill_process(req, args),
+        "kill_process" => execute_kill_process(req, tc, args, description),
+        "inspect_port" => execute_inspect_port(args),
+        "free_port" => execute_free_port(req, tc, args, description),
+        "find_process" => execute_find_process(args),
         "present_plan" => execute_present_plan(req, args),
         "save_shared_memory" => execute_save_shared_memory(req, args),
         "read_shared_memory" => execute_read_shared_memory(req, args),
@@ -28792,6 +29708,18 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("is currently OCCUPIED (LISTENING)") {
+                            sse_text("port-busy-ok")
+                        } else if last_content.contains("is FREE (no active process is listening") {
+                            sse_text("port-free-ok")
+                        } else if last_content.contains("active process(es) matching") {
+                            sse_text("find-ok")
+                        } else if last_content.contains("Invalid port number \"70000\"") {
+                            sse_text("port-bad-ok")
+                        } else if last_content.contains("is already free (no active process listening)") {
+                            sse_text("port-already-ok")
+                        } else if last_content.contains("Cannot terminate protected process") {
+                            sse_text("kill-prot-ok")
                         } else if last_content.contains("triggered after waiting 1 seconds") {
                             sse_text("sched-wait-ok")
                         } else if last_content.contains("One-shot timer scheduled with ID:") {
@@ -29448,6 +30376,54 @@ process.stdin.on("data", (chunk) => {
                             "call_186",
                             "schedule",
                             &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
+                        )
+                    } else if last_content.contains("inspect the busy port") {
+                        let busy_port: u64 = std::env::var("SUPERAGENT_TEST_BUSY_PORT")
+                            .ok()
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        sse_tool(
+                            "call_191",
+                            "inspect_port",
+                            &serde_json::json!({"port": busy_port}),
+                        )
+                    } else if last_content.contains("inspect the free port") {
+                        let free_port: u64 = std::env::var("SUPERAGENT_TEST_FREE_PORT")
+                            .ok()
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        sse_tool(
+                            "call_192",
+                            "inspect_port",
+                            &serde_json::json!({"port": free_port}),
+                        )
+                    } else if last_content.contains("find the test process") {
+                        sse_tool(
+                            "call_193",
+                            "find_process",
+                            &serde_json::json!({"query": "superagent_core"}),
+                        )
+                    } else if last_content.contains("inspect a bad port") {
+                        sse_tool(
+                            "call_194",
+                            "inspect_port",
+                            &serde_json::json!({"port": 70000}),
+                        )
+                    } else if last_content.contains("free the free port") {
+                        let free_port: u64 = std::env::var("SUPERAGENT_TEST_FREE_PORT")
+                            .ok()
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        sse_tool(
+                            "call_195",
+                            "free_port",
+                            &serde_json::json!({"port": free_port}),
+                        )
+                    } else if last_content.contains("kill a protected process") {
+                        sse_tool(
+                            "call_196",
+                            "kill_process",
+                            &serde_json::json!({"pid": 4, "force": true}),
                         )
                     } else if last_content.contains("list the git worktrees") {
                         sse_tool(
@@ -34282,6 +35258,131 @@ Bun.serve({
             run_turn(&mut engine, "schedule a too long wait please", "schedflow-006")
                 .contains("sched-long-ok")
         );
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn process_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let _listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy_port = _listener.local_addr().unwrap().port();
+        let free_port = {
+            let tmp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let p = tmp.local_addr().unwrap().port();
+            drop(tmp);
+            p
+        };
+        std::env::set_var("SUPERAGENT_TEST_BUSY_PORT", busy_port.to_string());
+        std::env::set_var("SUPERAGENT_TEST_FREE_PORT", free_port.to_string());
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let own_pid = std::process::id();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "inspect the busy port please", "procflow-001")
+                .contains("port-busy-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(
+                reqs.contains(&format!("PID: {own_pid}")),
+                "busy-port inspection must name the owning test process"
+            );
+            assert!(
+                reqs.contains(&format!("Port {busy_port} is currently OCCUPIED")),
+                "occupied header missing"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "inspect the free port please", "procflow-002")
+                .contains("port-free-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "find the test process please", "procflow-003")
+                .contains("find-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(
+                reqs.contains("superagent_core"),
+                "find_process must surface the test executable"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "inspect a bad port please", "procflow-004")
+                .contains("port-bad-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "free the free port please", "procflow-005")
+                .contains("port-already-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "kill a protected process please", "procflow-006")
+                .contains("kill-prot-ok")
+        );
+        std::env::remove_var("SUPERAGENT_TEST_BUSY_PORT");
+        std::env::remove_var("SUPERAGENT_TEST_FREE_PORT");
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

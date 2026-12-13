@@ -417,6 +417,14 @@ contracts below, captured from source and live responses:
   (TS's schedule-change notification has no wired consumers). Abort
   signal and ⏳ progress writes are not ported. Source:
   `interactionTools.ts:209`, `state.ts:412`.
+- **C45 Process inspection tools** (slice 34): `inspect_port` (netstat →
+  Get-NetTCPConnection fallback on Windows; lsof → ss on Unix),
+  `free_port` (protected-process gate, tree-kill, 3s release poll,
+  taskkill fallback), `find_process` (port-prefix → background tasks →
+  CIM/`ps aux`), and `kill_process` unmanaged-PID fallthrough to TS
+  `killSpecificProcess` semantics (protected gate + tree kill + verbatim
+  messages). Mutating paths are permission-gated like `git_action`.
+  Source: `processInspectionTools.ts`, `helpers.ts:560`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -493,12 +501,16 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 34+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33
-  cover the tool round-trip, permission policy, eighty-four tools (incl.
+  graph/memory engines) — slice 35+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34
+  cover the tool round-trip, permission policy, eighty-seven tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive, documents, PDF subset, media, selfdev,
   pinned-knowledge search/load, installed skills, switch_mode, web_search,
-  git_worktree, schedule) and typed subagents.
+  git_worktree, schedule, process inspection) and typed subagents.
+- **U149** Slice background records carry no command/cwd (TS task map
+  does), so process details for own tasks resolve via the OS query with
+  `isSuperagentTask` flagged from the record; parent-PID protection is
+  unavailable on Windows (std-only).
 - **U148** `schedule` wait-mode progress/abort-signal handling is not
   ported; background timers are detached threads (lifetime = process,
   like TS `unref` timers).
@@ -1170,6 +1182,14 @@ Slice 33 (measured 2026-12-13):
 | Live timers (real provider) | — | model chained wait+background schedules; both TS result strings relayed; both `[Schedule Triggered]` lines hit server stderr | ✓ |
 | Regression: slices 1–32 tests | — | still green (31/31 suite) | ✓ |
 
+Slice 34 (measured 2026-12-13):
+
+| Target | Baseline | Slice 34 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `process_flow` | — | 1/1 pass (busy/free/bad port, find by name, free-on-free, protected PID refusal — all verbatim strings) | PARITY ✓ (slice scope) |
+| Live OS inspection (real provider) | — | server's own port reported OCCUPIED with real PID + CIM command line; free port reported FREE | ✓ |
+| Regression: slices 1–33 tests | — | still green (32/32 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1209,7 +1229,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–33 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–34 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
