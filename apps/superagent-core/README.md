@@ -220,3 +220,7 @@ debug→ask switches with the real provider.
 Slice 31 (web_search) evidence: fixture test against a local DDG-HTML stub
 proves primary extraction + uddg decoding and the TS status-failure string;
 live run returned a real rust-lang.org result block from DuckDuckGo.
+
+Slice 32 (git_worktree) evidence: fixture test drives a real git repo
+through list/add/list/remove/prune plus the Levenshtein unknown-action
+suggestion; live run chained the same sequence with the real provider.

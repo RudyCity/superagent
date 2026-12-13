@@ -3383,6 +3383,23 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "git_worktree",
+                "description": "Manage Git worktrees (list, add, remove, prune) to inspect or clean up isolated workspaces.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["list", "add", "remove", "prune"], "description": "The action to perform: 'list' (list worktrees), 'add' (create a worktree), 'remove' (remove a worktree), 'prune' (prune stale worktree metadata)"},
+                        "path": {"type": "string", "description": "Path for the worktree directory (required for add and remove)"},
+                        "branch": {"type": "string", "description": "Branch name or commit hash to check out (optional/required for add)"},
+                        "force": {"type": "boolean", "description": "Force remove the worktree (optional for remove)"}
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "web_search",
                 "description": "Search the web using DuckDuckGo HTML search.",
                 "parameters": {
@@ -4298,6 +4315,7 @@ fn tool_description(name: &str, args: &Value) -> String {
         }
         "list_directory" => format!("List directory: {}", get("path")),
         "git_action" => format!("Git {}", get("action")),
+        "git_worktree" => format!("Git worktree ({})", get("action")),
         "replace_file_content" => {
             let first = args
                 .pointer("/edits/0/filePath")
@@ -4678,6 +4696,274 @@ fn execute_git_action(
         _ => return (format!("Git action error: unsupported action '{action}'."), true),
     };
     run_argv(&req.workspace, "git", &argv)
+}
+
+fn suggest_closest_action(value: &str, options: &[&str]) -> Option<String> {
+    fn distance(a: &str, b: &str) -> usize {
+        let a_chars: Vec<char> = a.chars().collect();
+        let b_chars: Vec<char> = b.chars().collect();
+        let mut dp: Vec<Vec<usize>> = (0..=a_chars.len())
+            .map(|i| {
+                let mut row = vec![0usize; b_chars.len() + 1];
+                row[0] = i;
+                row
+            })
+            .collect();
+        for j in 0..=b_chars.len() {
+            dp[0][j] = j;
+        }
+        for i in 1..=a_chars.len() {
+            for j in 1..=b_chars.len() {
+                dp[i][j] = if a_chars[i - 1] == b_chars[j - 1] {
+                    dp[i - 1][j - 1]
+                } else {
+                    (dp[i - 1][j] + 1).min((dp[i][j - 1] + 1).min((dp[i - 1][j - 1] + 1)))
+                };
+            }
+        }
+        dp[a_chars.len()][b_chars.len()]
+    }
+    let mut best: Option<(&str, usize)> = None;
+    for option in options {
+        let score = distance(value, option);
+        match best {
+            Some((_, bs)) if bs <= score => {}
+            _ => best = Some((option, score)),
+        }
+    }
+    best.and_then(|(option, score)| {
+        let threshold = (2usize).max(option.chars().count() / 3);
+        if score <= threshold {
+            Some(option.to_string())
+        } else {
+            None
+        }
+    })
+}
+
+fn format_unknown_action_error(action: &str, valid_actions: &[&str]) -> String {
+    let is_missing = action.is_empty();
+    let safe_action = if is_missing { "missing" } else { action };
+    let suggestion = if is_missing {
+        None
+    } else {
+        suggest_closest_action(safe_action, valid_actions)
+    };
+    let fix = match &suggestion {
+        Some(s) => format!(
+            "Use action \"{}\". Valid actions: {}.",
+            s,
+            valid_actions.join(", ")
+        ),
+        None => format!("Use one of: {}.", valid_actions.join(", ")),
+    };
+    let error_msg = if is_missing {
+        "Action parameter is required.".to_string()
+    } else {
+        format!("Unknown action \"{}\".", safe_action)
+    };
+    format!("Error: {}\nFix: {}", error_msg, fix)
+}
+
+fn git_worktree_run(workspace: &str, argv: &[String]) -> Result<String, String> {
+    use std::process::Command;
+    let output = Command::new("git")
+        .args(argv)
+        .current_dir(workspace)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("exit {}", output.status.code().unwrap_or(-1))
+        })
+    }
+}
+
+fn execute_git_worktree(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    const VALID_ACTIONS: &[&str] = &["list", "add", "remove", "prune"];
+    let action = match args.get("action") {
+        Some(Value::String(s)) => s.clone(),
+        _ => String::new(),
+    };
+    if !VALID_ACTIONS.contains(&action.as_str()) {
+        return (format_unknown_action_error(&action, VALID_ACTIONS), true);
+    }
+    let get_str = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let worktree_path = get_str("path");
+    let branch = get_str("branch");
+    let force = args.get("force") == Some(&Value::Bool(true));
+    if action != "list" {
+        let mode = yolo_mode();
+        let allowed = session_granted(&req.session_id) || mode == "full" || mode == "scoped";
+        if !allowed && !ask_permission(req, tc, args, description, false) {
+            return ("Permission denied by user".to_string(), true);
+        }
+    }
+    let trimmed = |s: String| s.trim_end_matches(['\r', '\n']).to_string();
+    match action.as_str() {
+        "list" => match git_worktree_run(&req.workspace, &["worktree".to_string(), "list".to_string()]) {
+            Ok(stdout) => {
+                let out = trimmed(stdout);
+                if out.is_empty() {
+                    ("No Git worktrees found.".to_string(), false)
+                } else {
+                    (out, false)
+                }
+            }
+            Err(e) => (format!("Git worktree error: {e}"), true),
+        },
+        "prune" => match git_worktree_run(&req.workspace, &["worktree".to_string(), "prune".to_string()]) {
+            Ok(stdout) => {
+                let out = trimmed(stdout);
+                if out.is_empty() {
+                    ("Git worktrees pruned successfully.".to_string(), false)
+                } else {
+                    (out, false)
+                }
+            }
+            Err(e) => (format!("Git worktree error: {e}"), true),
+        },
+        "add" => {
+            if worktree_path.is_empty() {
+                return (
+                    "Error: path parameter is required to add a worktree.".to_string(),
+                    true,
+                );
+            }
+            let absolute_path = resolve_against_workspace(&req.workspace, &worktree_path);
+            let mut argv: Vec<String> = vec![
+                "worktree".to_string(),
+                "add".to_string(),
+                absolute_path.clone(),
+            ];
+            if !branch.is_empty() {
+                argv.push(branch.clone());
+            }
+            match git_worktree_run(&req.workspace, &argv) {
+                Ok(stdout) => {
+                    let out = trimmed(stdout);
+                    if out.is_empty() {
+                        (format!("Worktree added at {absolute_path}"), false)
+                    } else {
+                        (out, false)
+                    }
+                }
+                Err(e) => (format!("Git worktree error: {e}"), true),
+            }
+        }
+        "remove" => {
+            if worktree_path.is_empty() {
+                return (
+                    "Error: path parameter is required to remove a worktree.".to_string(),
+                    true,
+                );
+            }
+            let absolute_path = resolve_against_workspace(&req.workspace, &worktree_path);
+            let mut argv: Vec<String> = vec![
+                "worktree".to_string(),
+                "remove".to_string(),
+                absolute_path.clone(),
+            ];
+            if force {
+                argv.push("--force".to_string());
+            }
+            let lower_contains = |msg: &str, needle: &str| msg.to_lowercase().contains(needle);
+            match git_worktree_run(&req.workspace, &argv) {
+                Ok(stdout) => {
+                    let out = trimmed(stdout);
+                    if out.is_empty() {
+                        (
+                            format!("Worktree at {absolute_path} removed successfully."),
+                            false,
+                        )
+                    } else {
+                        (out, false)
+                    }
+                }
+                Err(e) => {
+                    if force && lower_contains(&e, "not a working tree") {
+                        match git_worktree_run(
+                            &req.workspace,
+                            &["worktree".to_string(), "prune".to_string()],
+                        ) {
+                            Ok(stdout) => {
+                                let out = trimmed(stdout);
+                                if out.is_empty() {
+                                    (
+                                        "Worktree metadata pruned after stale remove.".to_string(),
+                                        false,
+                                    )
+                                } else {
+                                    (
+                                        format!(
+                                            "Worktree metadata pruned after stale remove.\n{out}"
+                                        ),
+                                        false,
+                                    )
+                                }
+                            }
+                            Err(pe) => (format!("Git worktree error: {pe}"), true),
+                        }
+                    } else if force
+                        && (lower_contains(&e, "filename too long")
+                            || lower_contains(&e, "directory not empty")
+                            || lower_contains(&e, "failed to delete"))
+                    {
+                        let resolved = resolve_path(&absolute_path);
+                        if inside_root(&req.workspace, &resolved) {
+                            let _ = std::fs::remove_dir_all(&resolved);
+                        }
+                        match git_worktree_run(
+                            &req.workspace,
+                            &["worktree".to_string(), "prune".to_string()],
+                        ) {
+                            Ok(stdout) => {
+                                let out = trimmed(stdout);
+                                if out.is_empty() {
+                                    (
+                                        format!(
+                                            "Worktree directory removed with filesystem fallback: {absolute_path}"
+                                        ),
+                                        false,
+                                    )
+                                } else {
+                                    (
+                                        format!(
+                                            "Worktree directory removed with filesystem fallback: {absolute_path}\n{out}"
+                                        ),
+                                        false,
+                                    )
+                                }
+                            }
+                            Err(pe) => (format!("Git worktree error: {pe}"), true),
+                        }
+                    } else {
+                        (format!("Git worktree error: {e}"), true)
+                    }
+                }
+            }
+        }
+        _ => (format!("Error: Unknown action \"{action}\""), true),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -5649,6 +5935,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "use_skill",
             "switch_mode",
             "web_search",
+            "git_worktree",
             "fetch_url",
             "inspect_background_log",
             "list_mcp_tools",
@@ -5703,6 +5990,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "use_skill",
             "switch_mode",
             "web_search",
+            "git_worktree",
             "fetch_url",
             "run_background_process",
             "inspect_background_log",
@@ -27542,6 +27830,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             }
         }
         "git_action" => execute_git_action(req, tc, args, description),
+        "git_worktree" => execute_git_worktree(req, tc, args, description),
         "replace_file_content" => {
             let mut edits: Vec<TextEdit> = Vec::new();
             if let Some(items) = args.get("edits").and_then(|v| v.as_array()) {
@@ -28347,6 +28636,18 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("HEAD is now at") {
+                            sse_text("wt-add-ok")
+                        } else if last_content.contains("Worktree added at") {
+                            sse_text("wt-add-ok")
+                        } else if last_content.contains("removed successfully") {
+                            sse_text("wt-remove-ok")
+                        } else if last_content.contains("Git worktrees pruned successfully") {
+                            sse_text("wt-prune-ok")
+                        } else if last_content.contains("Use action \"list\"") {
+                            sse_text("wt-unknown-ok")
+                        } else if last_content.contains("/repo32 ") || last_content.contains("\\repo32 ") {
+                            sse_text("wt-list-ok")
                         } else if last_content.contains("sess_seed01") {
                             sse_text("history-ok")
                         } else if last_content.contains("FETCHED-PAGE-OK") {
@@ -28943,6 +29244,36 @@ process.stdin.on("data", (chunk) => {
                             "call_128",
                             "control_chrome_cdp",
                             &serde_json::json!({"command": "check_form"}),
+                        )
+                    } else if last_content.contains("list the git worktrees") {
+                        sse_tool(
+                            "call_171",
+                            "git_worktree",
+                            &serde_json::json!({"action": "list"}),
+                        )
+                    } else if last_content.contains("add a git worktree") {
+                        sse_tool(
+                            "call_172",
+                            "git_worktree",
+                            &serde_json::json!({"action": "add", "path": "../wt32-add", "branch": "wt32-branch"}),
+                        )
+                    } else if last_content.contains("remove the git worktree") {
+                        sse_tool(
+                            "call_173",
+                            "git_worktree",
+                            &serde_json::json!({"action": "remove", "path": "../wt32-add"}),
+                        )
+                    } else if last_content.contains("prune the git worktrees") {
+                        sse_tool(
+                            "call_174",
+                            "git_worktree",
+                            &serde_json::json!({"action": "prune"}),
+                        )
+                    } else if last_content.contains("unknown worktree action") {
+                        sse_tool(
+                            "call_175",
+                            "git_worktree",
+                            &serde_json::json!({"action": "lst"}),
                         )
                     } else if last_content.contains("search the web for otters") {
                         sse_tool(
@@ -33536,6 +33867,128 @@ Bun.serve({
                 .contains("websearch-fail-ok")
         );
         std::env::remove_var("SUPERAGENT_WEB_SEARCH_URL");
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_worktree_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let repo = dir.join("repo32");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git_ok = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .expect("git spawn");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git_ok(&["init"]);
+        git_ok(&["config", "user.email", "slice32@test.local"]);
+        git_ok(&["config", "user.name", "Slice32"]);
+        std::fs::write(repo.join("file.txt"), "hello32\n").unwrap();
+        git_ok(&["add", "."]);
+        git_ok(&["commit", "-m", "init32"]);
+        git_ok(&["branch", "wt32-branch"]);
+        let ws = repo.to_string_lossy().replace('\\', "/");
+        let added_path = dir.join("wt32-add");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "list the git worktrees please", "wtflow-001")
+                .contains("wt-list-ok")
+        );
+        let out_add = run_turn(&mut engine, "add a git worktree please", "wtflow-002");
+        assert!(out_add.contains("wt-add-ok"), "assembled: {out_add}");
+        assert!(added_path.exists(), "worktree directory must be created");
+        assert!(
+            run_turn(&mut engine, "list the git worktrees again please", "wtflow-003")
+                .contains("wt-list-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("wt32-add"), "list output must show the added worktree");
+            assert!(reqs.contains("wt32-branch"), "list output must show the branch");
+        }
+        assert!(
+            run_turn(&mut engine, "remove the git worktree please", "wtflow-004")
+                .contains("wt-remove-ok")
+        );
+        assert!(!added_path.exists(), "worktree directory must be removed");
+        assert!(
+            run_turn(&mut engine, "prune the git worktrees please", "wtflow-005")
+                .contains("wt-prune-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "unknown worktree action please", "wtflow-006")
+                .contains("wt-unknown-ok")
+        );
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

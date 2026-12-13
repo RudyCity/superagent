@@ -405,6 +405,12 @@ contracts below, captured from source and live responses:
   decoding and both TS fallbacks, top-5 cap. Endpoint overridable via
   `SUPERAGENT_WEB_SEARCH_URL` (`{query}` template) for fixture isolation.
   Source: `networkTools.ts:53`.
+- **C43 `git_worktree`** (slice 32): local list/add/remove/prune over real
+  git (stdout semantics + TS fallback texts ported, incl. force-remove
+  stale-prune and filesystem-fallback paths), unknown-action errors via
+  TS Levenshtein suggestion (`formatUnknownActionError`), mutating actions
+  permission-gated like `git_action`. Source: `otherTools.ts:669`,
+  `helpers.ts:86,108`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -481,12 +487,16 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 32+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31
-  cover the tool round-trip, permission policy, eighty-two tools (incl.
+  graph/memory engines) — slice 33+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32
+  cover the tool round-trip, permission policy, eighty-three tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive, documents, PDF subset, media, selfdev,
-  pinned-knowledge search/load, installed skills, switch_mode, web_search)
-  and typed subagents.
+  pinned-knowledge search/load, installed skills, switch_mode, web_search,
+  git_worktree) and typed subagents.
+- **U147** `git_worktree` SSH-workspace routing is not ported (ssh family
+  deferred); error text is git's stderr rather than TS/execa's wrapped
+  failure message; the force-remove filesystem fallback only deletes
+  inside the session workspace.
 - **U146** `web_search` endpoint override env (test isolation) and a
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
@@ -1135,6 +1145,14 @@ Slice 31 (measured 2026-12-13):
 | Live DDG (real provider) | — | real result block relayed (`Title: rust-lang.org`, `URL: https://rust-lang.org/`) after one 202 bot-challenge transient | ✓ |
 | Regression: slices 1–30 tests | — | still green (29/29 suite) | ✓ |
 
+Slice 32 (measured 2026-12-13):
+
+| Target | Baseline | Slice 32 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `git_worktree_flow` | — | 1/1 pass vs real git repo (list/add/list/remove/prune + Levenshtein unknown-action suggestion; fs side effects verified) | PARITY ✓ (slice scope) |
+| Live worktree (real provider) | — | model chained list→add→list→remove on a seeded repo; relayed TS fallback/output lines; worktree dir gone | ✓ |
+| Regression: slices 1–31 tests | — | still green (30/30 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1174,7 +1192,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–31 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–32 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
