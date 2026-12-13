@@ -527,7 +527,7 @@ contracts below, captured from source and live responses:
   (exact-match taskkill family), `close_chrome_window` (WM_CLOSE).
   Sources: `chromeProcessTools.ts`, `chromeProfileTools.ts`,
   `chromeBrowserTools.ts:67`, `managedChromeLaunchPlan.ts`.
-- **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
+- **C60 PDF signing** (slice 49): `pdf_sign` (incremental Sig placeholder +\n  OpenSSL CMS sign; host-env password only; confirmSign + source-hash\n  gates; pre-sign ByteRange finalization; self-verify before publish) and\n  `pdf_verify_signature` (single-ByteRange CMS verification with optional\n  operator CA/CRL bundles; pyHanko PAdES path fails closed). Sources:\n  `pdfSigning.ts`, `@signpdf/*` behavior.\n- **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
 - **C6 `GET /api/history`** (slice 2): `loadSessionFromDb` messages in
@@ -603,15 +603,20 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 49+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48
-  cover the tool round-trip, permission policy, one hundred two tools
+  graph/memory engines) — slice 50+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49
+  cover the tool round-trip, permission policy, one hundred four tools
   (incl. MCP list/call, present_plan, shared memory, file locks, teams,
   rmemory, browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs,
-  documents, PDF subset+tail+raster-redact, media, selfdev,
+  documents, PDF subset+tail+raster-redact+sign/verify, media, selfdev,
   pinned-knowledge search/load, installed skills, switch_mode, web_search,
   git_worktree, schedule, process inspection, manage_background_process,
   read_tool_archive, search_journal, manage_mcp, control_superagent_tray,
   playwright_screenshot, chrome profiles/process) and typed subagents.
+- **U164** PDF signing uses the host `openssl` CLI (CMS sign/verify) instead
+  of embedded @signpdf; placeholder capacity is 8 KiB CMS; `pdf_edit`
+  with `operation: "append_signature"` delegates to `pdf_sign` and fails
+  closed without its args; pyHanko independent PAdES validation fails
+  closed `unsupported_engine`.
 - **U163** Chrome launch/close paths skip the TS browser-lifecycle
   ownership registry, reuse detection, external-mutation assert, and
   lifecycle lock, and virtual-display mode fails closed; the 30s profile
@@ -1459,6 +1464,14 @@ Slice 48 (measured 2026-12-13):
 | Live profiles+launch (real provider) | — | real scan found 1 running browser (Profile 18), profiles table from real Local State, managed headless launch on 19243 with PID in isolated WS dir | ✓ |
 | Regression: slices 1–47 tests | — | still green (41/41 suite) | ✓ |
 
+Slice 49 (measured 2026-12-13):
+
+| Target | Baseline | Slice 49 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `pdf_sign_flow` | — | 1/1 pass (openssl-generated P12, incremental placeholder, ByteRange pre-finalization, self-verify, confirmSign gate) | PARITY ✓ (slice scope) |
+| Live sign+verify (real provider) | — | `pdf_sign` status verified + signatureCount 1, `pdf_verify_signature` cryptographicSignatureValid true with full warning relayed | ✓ |
+| Regression: slices 1–48 tests | — | still green (42/42 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1498,7 +1511,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–48 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–49 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

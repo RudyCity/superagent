@@ -303,3 +303,7 @@ Slice 48 (chrome profiles/process) evidence: fixture test proves Local
 State profile listing, real running-Chrome scan, safe close refusals, and
 launch-plan validation errors; live run enumerated the real browser +
 profiles and launched an isolated headless debug Chrome.
+
+Slice 49 (pdf sign/verify) evidence: fixture test generates a real P12
+via openssl, signs incrementally, self-verifies, and gates on
+confirmSign; live run signed and verified with verbatim relays.

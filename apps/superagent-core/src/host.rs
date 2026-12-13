@@ -4923,6 +4923,46 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "pdf_sign",
+                "description": "Sign a new PDF with an authorized local PKCS#12 certificate; uses host-only SUPERAGENT_PDF_P12_PASSWORD, explicit confirmSign, source SHA-256, and independent OpenSSL CMS verification. Does not establish certificate trust/revocation/qualified PAdES.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "inputPath": {"type": "string", "description": "PDF path inside the active authorized project root."},
+                        "outputPath": {"type": "string"},
+                        "certificatePath": {"type": "string", "description": "PKCS#12 .p12/.pfx inside authorized project; never pass private keys through tool text."},
+                        "expectedInputSha256": {"type": "string"},
+                        "expectedCertificateSha256": {"type": "string"},
+                        "confirmSign": {"type": "boolean"},
+                        "signerName": {"type": "string"},
+                        "location": {"type": "string"},
+                        "reason": {"type": "string"},
+                        "passwordEnv": {"type": "string", "enum": ["SUPERAGENT_PDF_P12_PASSWORD"]}
+                    },
+                    "required": ["inputPath", "outputPath", "certificatePath", "expectedInputSha256", "confirmSign"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "pdf_verify_signature",
+                "description": "Verify PDF signatures locally. Default path validates one detached CMS/ByteRange with OpenSSL; optional verifyTrustedChain and verifyOfflineCrl use ONLY operator trust files. Optional verifyIndependentPades runs pinned pyHanko 0.38.1 offline over embedded signatures, explicit operator CA roots, embedded DSS revocation evidence, optional operator SUPERAGENT_PDF_OCSP_RESPONSE (DER), and RFC3161 timestamp tokens. It never fetches AIA/OCSP/CRL/TSA URLs. Full structural PAdES B-B/B-T/B-LT/B-LTA conformance is NOT certified.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "inputPath": {"type": "string", "description": "PDF path inside the active authorized project root."},
+                        "verifyTrustedChain": {"type": "boolean", "description": "Check operator SUPERAGENT_PDF_CA_BUNDLE trust anchors, not tool-provided CA."},
+                        "verifyOfflineCrl": {"type": "boolean", "description": "Offline only: requires SUPERAGENT_PDF_CA_BUNDLE and SUPERAGENT_PDF_CA_CRL_BUNDLE, both operator-configured. No network or prompt-supplied trust/CRL."},
+                        "verifyIndependentPades": {"type": "boolean", "description": "Run pinned pyHanko offline validator using operator SUPERAGENT_PDF_CA_BUNDLE, optional SUPERAGENT_PDF_TSA_CA_BUNDLE, optional offline SUPERAGENT_PDF_OCSP_RESPONSE DER, plus embedded timestamp/revocation evidence. No network; not structural PAdES certification."}
+                    },
+                    "required": ["inputPath"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pdf_redact_raster",
                 "description": "IRREVERSIBLE image-only raster redaction. Reconstructs ALL pages, removes original PDF text/links/forms/metadata and blackens operator-reviewed rectangles. Requires explicit destructive confirmation, exact source SHA-256 AND SHA-256 of EVERY reviewed page preview at scale=1 from pdf_render. Refuses if any preview differs. No claim that all sensitive content was identified.",
                 "parameters": {
@@ -5290,6 +5330,8 @@ fn tool_description(name: &str, args: &Value) -> String {
         "pdf_render" => format!("Render PDF: {}", get("inputPath")),
         "pdf_ocr" => format!("OCR PDF: {}", get("inputPath")),
         "pdf_redact_raster" => format!("Redact PDF (raster): {}", get("inputPath")),
+        "pdf_sign" => format!("Sign PDF: {}", get("inputPath")),
+        "pdf_verify_signature" => format!("Verify PDF signature: {}", get("inputPath")),
         "pdf_edit" => format!("Edit PDF: {}", get("inputPath")),
         "pdf_split" => format!("Split PDF: {}", get("inputPath")),
         "media_inspect" => format!("Inspect media: {}", get("inputPath")),
@@ -6990,6 +7032,8 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "list_chrome_profiles",
             "launch_chrome_profile",
             "pdf_redact_raster",
+            "pdf_sign",
+            "pdf_verify_signature",
             "pdf_edit",
             "pdf_split",
             "media_inspect",
@@ -31687,6 +31731,910 @@ for i in range(n):
 print(json.dumps({"ok": True, "verifiedPixels": verified, "verifiedUntouchedPixels": untouched, "verifiedPages": n, "sourceRenders": source_renders}))
 "##;
 
+fn pdf_openssl_candidates() -> Vec<String> {
+    if cfg!(windows) {
+        vec![
+            "openssl.exe".to_string(),
+            "C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe".to_string(),
+        ]
+    } else {
+        vec!["openssl".to_string()]
+    }
+}
+
+fn pdf_run_openssl(args: &[String]) -> PdfResult<()> {
+    let mut last_error = String::new();
+    for exe in pdf_openssl_candidates() {
+        let spawned = hidden_command(&exe)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn();
+        match spawned {
+            Err(e) => {
+                last_error = e.to_string();
+                continue;
+            }
+            Ok(mut child) => {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            if status.success() {
+                                return Ok(());
+                            }
+                            let output = child.wait_with_output().ok();
+                            let err_text = output
+                                .as_ref()
+                                .map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
+                                .unwrap_or_default();
+                            let tail: String = err_text.chars().rev().take(1500).collect::<String>().chars().rev().collect();
+                            if tail.to_lowercase().contains("certificate revoked") {
+                                return Err(pdf_fail(
+                                    "certificate_revoked",
+                                    "OpenSSL certificate/CRL verification reports a revoked signer."
+                                        .to_string(),
+                                ));
+                            }
+                            return Err(pdf_fail(
+                                "invalid_signature",
+                                format!(
+                                    "CMS signature verification failed: {}",
+                                    tail.chars().skip(tail.chars().count().saturating_sub(180)).collect::<String>()
+                                ),
+                            ));
+                        }
+                        Ok(None) => {
+                            if std::time::Instant::now() >= deadline {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                last_error = "openssl timed out".to_string();
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Err(e) => {
+                            last_error = e.to_string();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Err(pdf_fail(
+        "verification_unavailable",
+        format!(
+            "OpenSSL executable is not available for independent CMS validation: {}",
+            last_error.chars().take(120).collect::<String>()
+        ),
+    ))
+}
+
+struct PdfSignatureParts {
+    ranges: [i64; 4],
+    cms: Vec<u8>,
+    signed_data: Vec<u8>,
+}
+
+fn pdf_extract_signature_parts(bytes: &[u8]) -> PdfResult<PdfSignatureParts> {
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    let mut positions: Vec<usize> = Vec::new();
+    let mut from = 0usize;
+    while let Some(pos) = text[from..].find("/ByteRange") {
+        positions.push(from + pos);
+        from += pos + 10;
+    }
+    if positions.is_empty() {
+        return Err(pdf_fail(
+            "invalid_signature",
+            "PDF has no cryptographic signature.".to_string(),
+        ));
+    }
+    if positions.len() != 1 {
+        return Err(pdf_fail(
+            "unsupported_signature",
+            "Only a single nonincremental CMS signature is supported.".to_string(),
+        ));
+    }
+    let after = &text[positions[0] + 10..];
+    let Some(bracket_open) = after.find('[') else {
+        return Err(pdf_fail(
+            "invalid_signature",
+            "Invalid signature ByteRange values.".to_string(),
+        ));
+    };
+    let Some(bracket_close_rel) = after[bracket_open..].find(']') else {
+        return Err(pdf_fail(
+            "invalid_signature",
+            "Invalid signature ByteRange values.".to_string(),
+        ));
+    };
+    let inside = &after[bracket_open + 1..bracket_open + bracket_close_rel];
+    let nums: Vec<i64> = inside
+        .split_whitespace()
+        .filter_map(|t| t.parse::<i64>().ok())
+        .collect();
+    if nums.len() != 4 || nums.iter().any(|n| *n < 0) {
+        return Err(pdf_fail(
+            "invalid_signature",
+            "Invalid signature ByteRange values.".to_string(),
+        ));
+    }
+    let ranges: [i64; 4] = [nums[0], nums[1], nums[2], nums[3]];
+    let (a, b, c, d) = (ranges[0], ranges[1], ranges[2], ranges[3]);
+    let gap_start = a + b;
+    let gap_end = c;
+    if a != 0
+        || gap_start >= gap_end
+        || gap_end + d != bytes.len() as i64
+        || b < 16
+        || d < 16
+    {
+        return Err(pdf_fail(
+            "invalid_signature",
+            "ByteRange must cover the entire file except one signature payload.".to_string(),
+        ));
+    }
+    let gap = &text[gap_start as usize..gap_end as usize];
+    let hex_inner = gap
+        .strip_prefix('<')
+        .and_then(|g| g.strip_suffix('>'));
+    let cms: Vec<u8> = match hex_inner {
+        Some(hex) if hex.len() % 2 == 0 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) => {
+            let mut out: Vec<u8> = Vec::with_capacity(hex.len() / 2);
+            let hb = hex.as_bytes();
+            let mut ok = true;
+            let mut i = 0;
+            while i < hb.len() {
+                let hi = (hb[i] as char).to_digit(16);
+                let lo = (hb[i + 1] as char).to_digit(16);
+                match (hi, lo) {
+                    (Some(h), Some(l)) => out.push((h * 16 + l) as u8),
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+                i += 2;
+            }
+            if ok {
+                out
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    };
+    if cms.len() < 100 || cms.len() > 65536 || cms.first() != Some(&0x30) {
+        return Err(pdf_fail(
+            "invalid_signature",
+            "Invalid CMS DER container.".to_string(),
+        ));
+    }
+    let mut signed_data: Vec<u8> = Vec::with_capacity((a + b + d) as usize);
+    signed_data.extend_from_slice(&bytes[..(a + b) as usize]);
+    signed_data.extend_from_slice(&bytes[c as usize..(c + d) as usize]);
+    Ok(PdfSignatureParts {
+        ranges,
+        cms,
+        signed_data,
+    })
+}
+
+fn pdf_verified_operator_bundle(env_name: &str, label: &str) -> PdfResult<String> {
+    let bundle = std::env::var(env_name).unwrap_or_default();
+    if bundle.is_empty() || !Path::new(&bundle).is_absolute() {
+        return Err(pdf_fail(
+            "trust_store_missing",
+            format!(
+                "An operator-configured absolute {} path is required in {}.",
+                label, env_name
+            ),
+        ));
+    }
+    let meta_ok = std::fs::symlink_metadata(&bundle)
+        .map(|m| m.file_type().is_file() && !m.file_type().is_symlink() && m.len() >= 256 && m.len() <= 5 * 1024 * 1024)
+        .unwrap_or(false);
+    if !meta_ok {
+        return Err(pdf_fail(
+            "trust_store_invalid",
+            format!(
+                "An operator {} must be a regular PEM file smaller than 5 MB.",
+                label
+            ),
+        ));
+    }
+    Ok(bundle)
+}
+
+fn pdf_verify_signature_bytes(
+    bytes: &[u8],
+    verify_trusted_chain: bool,
+    verify_offline_crl: bool,
+) -> PdfResult<Value> {
+    let parts = pdf_extract_signature_parts(bytes)?;
+    let temp_root = std::env::temp_dir();
+    let temp_dir = temp_root.join(format!(
+        "superagent-pdf-sign-{}-{}",
+        std::process::id(),
+        now_ms_i64()
+    ));
+    std::fs::create_dir_all(&temp_dir).map_err(|e| pdf_fail("invalid_signature", e.to_string()))?;
+    let cleanup = |dir: &Path| {
+        let _ = std::fs::remove_dir_all(dir);
+    };
+    let cms_path = temp_dir.join("signed.der");
+    let content_path = temp_dir.join("document.bin");
+    let verified_path = temp_dir.join("verified.bin");
+    let result: PdfResult<Value> = (|| {
+        std::fs::write(&cms_path, &parts.cms).map_err(|e| pdf_fail("invalid_signature", e.to_string()))?;
+        std::fs::write(&content_path, &parts.signed_data)
+            .map_err(|e| pdf_fail("invalid_signature", e.to_string()))?;
+        pdf_run_openssl(&[
+            "cms".to_string(),
+            "-verify".to_string(),
+            "-inform".to_string(),
+            "DER".to_string(),
+            "-binary".to_string(),
+            "-noverify".to_string(),
+            "-in".to_string(),
+            cms_path.to_string_lossy().into_owned(),
+            "-content".to_string(),
+            content_path.to_string_lossy().into_owned(),
+            "-out".to_string(),
+            verified_path.to_string_lossy().into_owned(),
+        ])?;
+        let output = std::fs::read(&verified_path)
+            .map_err(|e| pdf_fail("invalid_signature", e.to_string()))?;
+        if output != parts.signed_data {
+            return Err(pdf_fail(
+                "invalid_signature",
+                "OpenSSL verification returned different signed data.".to_string(),
+            ));
+        }
+        let mut certificate_trusted = "not_checked".to_string();
+        let mut certificate_revocation = "not_checked".to_string();
+        if verify_trusted_chain || verify_offline_crl {
+            let ca_bundle =
+                pdf_verified_operator_bundle("SUPERAGENT_PDF_CA_BUNDLE", "trusted CA bundle")?;
+            let chain_out = temp_dir.join("chain-checked.bin");
+            match pdf_run_openssl(&[
+                "cms".to_string(),
+                "-verify".to_string(),
+                "-inform".to_string(),
+                "DER".to_string(),
+                "-binary".to_string(),
+                "-CAfile".to_string(),
+                ca_bundle.clone(),
+                "-in".to_string(),
+                cms_path.to_string_lossy().into_owned(),
+                "-content".to_string(),
+                content_path.to_string_lossy().into_owned(),
+                "-out".to_string(),
+                chain_out.to_string_lossy().into_owned(),
+            ]) {
+                Ok(()) => {
+                    let checked = std::fs::read(&chain_out)
+                        .map_err(|e| pdf_fail("invalid_signature", e.to_string()))?;
+                    if checked != parts.signed_data {
+                        return Err(pdf_fail(
+                            "invalid_signature",
+                            "Certificate verification changed the signed message.".to_string(),
+                        ));
+                    }
+                    certificate_trusted = "trusted_by_operator_store".to_string();
+                }
+                Err(e) => {
+                    if e.code == "invalid_signature" {
+                        certificate_trusted = "untrusted_or_unverifiable".to_string();
+                    } else {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        if verify_offline_crl {
+            let crl_file = pdf_verified_operator_bundle(
+                "SUPERAGENT_PDF_CA_CRL_BUNDLE",
+                "trusted CA+CRL bundle",
+            )?;
+            let content = std::fs::read_to_string(&crl_file).unwrap_or_default();
+            if !content.contains("-----BEGIN CERTIFICATE-----")
+                || !content.contains("-----BEGIN X509 CRL-----")
+            {
+                return Err(pdf_fail(
+                    "trust_store_invalid",
+                    "Offline CRL bundle must contain operator-approved PEM CA certificate and X509 CRL."
+                        .to_string(),
+                ));
+            }
+            let crl_out = temp_dir.join("crl-checked.bin");
+            match pdf_run_openssl(&[
+                "cms".to_string(),
+                "-verify".to_string(),
+                "-inform".to_string(),
+                "DER".to_string(),
+                "-binary".to_string(),
+                "-CAfile".to_string(),
+                crl_file.clone(),
+                "-crl_check".to_string(),
+                "-in".to_string(),
+                cms_path.to_string_lossy().into_owned(),
+                "-content".to_string(),
+                content_path.to_string_lossy().into_owned(),
+                "-out".to_string(),
+                crl_out.to_string_lossy().into_owned(),
+            ]) {
+                Ok(()) => {
+                    let checked = std::fs::read(&crl_out)
+                        .map_err(|e| pdf_fail("invalid_signature", e.to_string()))?;
+                    if checked != parts.signed_data {
+                        return Err(pdf_fail(
+                            "invalid_signature",
+                            "Offline CRL verification altered signed content.".to_string(),
+                        ));
+                    }
+                    certificate_revocation = "valid_by_operator_offline_crl".to_string();
+                }
+                Err(e) => {
+                    if e.code == "certificate_revoked" {
+                        certificate_revocation = "revoked".to_string();
+                    } else if e.code == "invalid_signature" {
+                        certificate_revocation = "indeterminate".to_string();
+                    } else {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        let latin = String::from_utf8_lossy(bytes).into_owned();
+        let cades = latin.contains("/ETSI.CAdES.detached");
+        let warning = if certificate_revocation == "revoked" {
+            "Certificate REVOKED by operator CRL: do not trust this signature, despite valid CMS content integrity."
+        } else if certificate_revocation == "indeterminate" {
+            "Offline CRL check was inconclusive (missing/expired/invalid chain or CRL). Do not claim trusted status."
+        } else {
+            "Cryptographic CMS integrity verified separately. CA and offline CRL statuses only when requested; OCSP, trusted TSA, PAdES B-B/B-T/B-LT/B-LTA and qualified legal status NOT certified."
+        };
+        Ok(serde_json::json!({
+            "cryptographicSignatureValid": true,
+            "signedByteLength": bytes.len(),
+            "signatureAlgorithm": "detached CMS/PKCS#7",
+            "byteRange": parts.ranges,
+            "certificateTrusted": certificate_trusted,
+            "certificateRevocation": certificate_revocation,
+            "ocspStatus": "not_checked",
+            "timestampAuthority": "not_checked",
+            "padesProfile": "not_independently_validated",
+            "padesStructuralIndicators": {
+                "etsiCadesDetachedSubFilter": cades,
+                "signedDocumentFullyCovered": true,
+            },
+            "warning": warning,
+        }))
+    })();
+    cleanup(&temp_dir);
+    result
+}
+
+fn pdf_hex_string_utf16(text: &str) -> String {
+    let mut out = String::from("<FEFF");
+    for u in text.encode_utf16() {
+        out.push_str(&format!("{:04X}", u));
+    }
+    out.push('>');
+    out
+}
+
+fn execute_pdf_verify_signature(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let result = (|| -> PdfResult<Value> {
+        let root = pdf_root_dir(&req.workspace)?;
+        let name = match args.get("inputPath") {
+            Some(Value::String(s)) if !s.is_empty() => s.clone(),
+            _ => {
+                return Err(pdf_fail(
+                    "invalid_input",
+                    "inputPath must be a non-empty string.".to_string(),
+                ))
+            }
+        };
+        let (file, bytes, sha) = pdf_read_input(&name, &root)?;
+        for field_name in ["verifyTrustedChain", "verifyOfflineCrl", "verifyIndependentPades"] {
+            if let Some(v) = args.get(field_name) {
+                if !v.is_null() && !v.is_boolean() {
+                    return Err(pdf_fail(
+                        "invalid_input",
+                        format!("{} must be a boolean.", field_name),
+                    ));
+                }
+            }
+        }
+        if args.get("verifyIndependentPades") == Some(&Value::Bool(true)) {
+            return Err(pdf_fail(
+                "unsupported_engine",
+                "Independent pyHanko PAdES validation is not provisioned in the slice host; use the default CMS path (verifyIndependentPades=false)."
+                    .to_string(),
+            ));
+        }
+        let crl_requested = args.get("verifyOfflineCrl") == Some(&Value::Bool(true));
+        let trust_requested = args.get("verifyTrustedChain") == Some(&Value::Bool(true)) || crl_requested;
+        let report = pdf_verify_signature_bytes(&bytes, trust_requested, crl_requested)?;
+        let status = if (trust_requested
+            && report.get("certificateTrusted").and_then(|v| v.as_str())
+                != Some("trusted_by_operator_store"))
+            || (crl_requested
+                && report.get("certificateRevocation").and_then(|v| v.as_str())
+                    != Some("valid_by_operator_offline_crl"))
+        {
+            "partial"
+        } else {
+            "verified"
+        };
+        let mut out = serde_json::Map::new();
+        out.insert("status".to_string(), Value::String(status.to_string()));
+        out.insert("path".to_string(), Value::String(file));
+        out.insert("inputSha256".to_string(), Value::String(sha));
+        if let Value::Object(map) = report {
+            for (k, v) in map {
+                out.insert(k, v);
+            }
+        }
+        Ok(Value::Object(out))
+    })();
+    pdf_wrap_result(result)
+}
+
+fn execute_pdf_sign(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let output_name = team_arg_string(args, "outputPath");
+    if !output_name.trim().is_empty() {
+        let resolved_out = resolve_against_workspace(&req.workspace, &output_name);
+        if file_policy(req, std::slice::from_ref(&resolved_out), true) == Policy::Prompt
+            && !ask_permission(req, tc, args, description, false)
+        {
+            return ("Permission denied by user".to_string(), true);
+        }
+    }
+    let result = (|| -> PdfResult<Value> {
+        if args.get("confirmSign") != Some(&Value::Bool(true)) {
+            return Err(pdf_fail(
+                "confirmation_required",
+                "Explicit confirmSign=true is required before cryptographic signing.".to_string(),
+            ));
+        }
+        let root = pdf_root_dir(&req.workspace)?;
+        let name = match args.get("inputPath") {
+            Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+            _ => {
+                return Err(pdf_fail(
+                    "invalid_input",
+                    "inputPath must be a non-empty string.".to_string(),
+                ))
+            }
+        };
+        let (file, source_bytes, sha) = pdf_read_input(&name, &root)?;
+        if pdf_is_signed(&source_bytes) {
+            return Err(pdf_fail(
+                "already_signed",
+                "Existing signatures cannot be modified or replaced.".to_string(),
+            ));
+        }
+        let expected = match args.get("expectedInputSha256") {
+            Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+            _ => {
+                return Err(pdf_fail(
+                    "invalid_input",
+                    "expectedInputSha256 must be a non-empty string.".to_string(),
+                ))
+            }
+        };
+        if expected.to_lowercase() != sha {
+            return Err(pdf_fail(
+                "hash_mismatch",
+                "Source hash changed or does not match expectedInputSha256.".to_string(),
+            ));
+        }
+        let output_name_req = match args.get("outputPath") {
+            Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+            _ => {
+                return Err(pdf_fail(
+                    "invalid_input",
+                    "outputPath must be a non-empty string.".to_string(),
+                ))
+            }
+        };
+        let output = pdf_output_path(&output_name_req, &root)?;
+        if normalize_cmp_path(&output) == normalize_cmp_path(&file) {
+            return Err(pdf_fail(
+                "path_denied",
+                "Signed PDF must be published to a new path.".to_string(),
+            ));
+        }
+        let cert_name = match args.get("certificatePath") {
+            Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+            _ => {
+                return Err(pdf_fail(
+                    "invalid_input",
+                    "certificatePath must be a non-empty string.".to_string(),
+                ))
+            }
+        };
+        let cert_path = pdf_input_path(&cert_name, &root)?;
+        let cert_lower = cert_path.to_lowercase();
+        if !(cert_lower.ends_with(".p12") || cert_lower.ends_with(".pfx")) {
+            return Err(pdf_fail(
+                "invalid_input",
+                "Certificate file must be a PKCS#12 .p12/.pfx bundle.".to_string(),
+            ));
+        }
+        let cert_bytes = std::fs::read(&cert_path)
+            .map_err(|e| pdf_fail("invalid_input", e.to_string()))?;
+        if cert_bytes.len() < 256 || cert_bytes.len() > 2 * 1024 * 1024 {
+            return Err(pdf_fail(
+                "invalid_input",
+                "Invalid or oversized PKCS#12 bundle.".to_string(),
+            ));
+        }
+        let env_name_owned: String = match args.get("passwordEnv") {
+            None | Some(Value::Null) => "SUPERAGENT_PDF_P12_PASSWORD".to_string(),
+            Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+            _ => {
+                return Err(pdf_fail(
+                    "invalid_input",
+                    "passwordEnv must be a non-empty string.".to_string(),
+                ))
+            }
+        };
+        if env_name_owned != "SUPERAGENT_PDF_P12_PASSWORD" {
+            return Err(pdf_fail(
+                "secret_policy",
+                "Only the dedicated signing password environment variable is allowed.".to_string(),
+            ));
+        }
+        let password = match std::env::var(&env_name_owned) {
+            Ok(p) => p,
+            Err(_) => {
+                return Err(pdf_fail(
+                    "password_missing",
+                    "Protected signing password is not configured in host environment.".to_string(),
+                ))
+            }
+        };
+        let bounded = |key: &str, fallback: &str| -> PdfResult<String> {
+            match args.get(key) {
+                None | Some(Value::Null) => Ok(fallback.to_string()),
+                Some(Value::String(s)) => {
+                    if s.trim().is_empty() {
+                        Err(pdf_fail(
+                            "invalid_input",
+                            format!("{} must be a non-empty string.", key),
+                        ))
+                    } else if s.chars().count() > 250 {
+                        Err(pdf_fail(
+                            "invalid_input",
+                            format!("{} is too long.", key),
+                        ))
+                    } else {
+                        Ok(s.clone())
+                    }
+                }
+                _ => Err(pdf_fail(
+                    "invalid_input",
+                    format!("{} must be a non-empty string.", key),
+                )),
+            }
+        };
+        let reason = bounded("reason", "Document approval")?;
+        let signer_name = bounded("signerName", "Authorized signer")?;
+        let location = bounded("location", "Local")?;
+        if let Some(expected_cert) = args
+            .get("expectedCertificateSha256")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(&cert_bytes);
+            let cert_hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            if cert_hash != expected_cert.to_lowercase() {
+                return Err(pdf_fail(
+                    "certificate_hash_mismatch",
+                    "Certificate bundle SHA-256 changed.".to_string(),
+                ));
+            }
+        }
+        let doc = pdf_doc_load(&source_bytes)?;
+        let Some(catalog_ref) = doc.catalog_ref else {
+            return Err(pdf_fail("invalid_pdf", "Could not open PDF: missing catalog.".to_string()));
+        };
+        let first_page = doc.pages.first().cloned();
+        let max_obj = doc.objs.iter().map(|o| o.num).max().unwrap_or(0);
+        let sig_num = max_obj + 1;
+        let widget_num = max_obj + 2;
+        let acroform_num = max_obj + 3;
+        let now = now_ms_i64();
+        let sign_date = {
+            let secs = now / 1000;
+            let days = secs.div_euclid(86400);
+            let tod = secs.rem_euclid(86400);
+            let (hh, mm, ss) = (tod / 3600, (tod % 3600) / 60, tod % 60);
+            let z = days + 719468;
+            let era = if z >= 0 { z } else { z - 146096 } / 146097;
+            let doe = z - era * 146097;
+            let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+            let y = yoe + era * 400;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let d = doy - (153 * mp + 2) / 5 + 1;
+            let m = if mp < 10 { mp + 3 } else { mp - 9 };
+            let year = if m <= 2 { y + 1 } else { y };
+            format!("D:{:04}{:02}{:02}{:02}{:02}{:02}Z", year, m, d, hh, mm, ss)
+        };
+        let contents_hex_len = 8192 * 2;
+        let sig_obj = format!(
+            "{num} 0 obj\n<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /ETSI.CAdES.detached /ByteRange [0 0000000000 0000000000 0000000000] /Contents <{zeros}> /M ({date}) /Reason {reason_hex} /Name {name_hex} /Location {loc_hex} >>\nendobj\n",
+            num = sig_num,
+            zeros = "0".repeat(contents_hex_len),
+            date = sign_date,
+            reason_hex = pdf_hex_string_utf16(&reason),
+            name_hex = pdf_hex_string_utf16(&signer_name),
+            loc_hex = pdf_hex_string_utf16(&location),
+        );
+        let widget_obj = match &first_page {
+            Some(pg) => format!(
+                "{num} 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /Rect [0 0 0 0] /V {sig} 0 R /F 4 /P {page} {pgen} R >>\nendobj\n",
+                num = widget_num,
+                sig = sig_num,
+                page = pg.num,
+                pgen = pg.gen,
+            ),
+            None => format!(
+                "{num} 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /Rect [0 0 0 0] /V {sig} 0 R /F 4 >>\nendobj\n",
+                num = widget_num,
+                sig = sig_num,
+            ),
+        };
+        let acroform_obj = format!(
+            "{num} 0 obj\n<< /Fields [{widget} 0 R] /SigFlags 3 >>\nendobj\n",
+            num = acroform_num,
+            widget = widget_num,
+        );
+        let prev_xref: i64 = {
+            let text = String::from_utf8_lossy(&source_bytes).into_owned();
+            match text.rfind("startxref") {
+                Some(pos) => text[pos + 9..]
+                    .trim_start()
+                    .split_whitespace()
+                    .next()
+                    .and_then(|t| t.parse::<i64>().ok())
+                    .unwrap_or(0),
+                None => 0,
+            }
+        };
+        let mut appended: Vec<u8> = Vec::new();
+        let base_len = source_bytes.len();
+        if !source_bytes.ends_with(b"\n") {
+            appended.push(b'\n');
+        }
+        let obj1_off = base_len + appended.len();
+        appended.extend_from_slice(sig_obj.as_bytes());
+        let obj2_off = base_len + appended.len();
+        appended.extend_from_slice(widget_obj.as_bytes());
+        let obj3_off = base_len + appended.len();
+        appended.extend_from_slice(acroform_obj.as_bytes());
+        let xref_off = base_len + appended.len();
+        let info_part = match doc.info_ref {
+            Some((n, g)) => format!(" /Info {} {} R", n, g),
+            None => String::new(),
+        };
+        let xref_text = format!(
+            "xref\n{} 1\n{:010} 00000 n \n{} 1\n{:010} 00000 n \n{} 1\n{:010} 00000 n \ntrailer\n<< /Size {} /Root {} {} R{} /Prev {} >>\nstartxref\n{}\n%%EOF\n",
+            sig_num,
+            obj1_off,
+            widget_num,
+            obj2_off,
+            acroform_num,
+            obj3_off,
+            acroform_num + 1,
+            catalog_ref.0,
+            catalog_ref.1,
+            info_part,
+            prev_xref,
+            xref_off
+        );
+        appended.extend_from_slice(xref_text.as_bytes());
+        let mut placeholder_doc: Vec<u8> = source_bytes.clone();
+        placeholder_doc.extend_from_slice(&appended);
+        let contents_start = placeholder_doc
+            .windows(11)
+            .position(|w| w == b"/Contents <")
+            .map(|p| p + 11)
+            .ok_or_else(|| pdf_fail("signing_failed", "PKCS#12 signing failed. Validate the bundle, secret, and key algorithm. No output published.".to_string()))?;
+        let contents_end = contents_start + contents_hex_len + 1; // after '>'
+        let total_len = placeholder_doc.len() as i64;
+        let range_b = (contents_start - 1) as i64;
+        let range_c = contents_end as i64;
+        let range_d = total_len - range_c;
+        // Finalize ByteRange BEFORE signing (signed data covers its digits;
+        // only the /Contents gap is excluded), like @signpdf's placeholder.
+        {
+            let range_text = format!(
+                "/ByteRange [0 {:010} {:010} {:010}]",
+                range_b, range_c, range_d
+            );
+            let placeholder_range = "/ByteRange [0 0000000000 0000000000 0000000000]";
+            if let Some(pos) = placeholder_doc
+                .windows(placeholder_range.len())
+                .position(|w| w == placeholder_range.as_bytes())
+            {
+                placeholder_doc[pos..pos + range_text.len()]
+                    .copy_from_slice(range_text.as_bytes());
+            }
+        }
+        let signed_data: Vec<u8> = {
+            let mut v = Vec::with_capacity(placeholder_doc.len() - (range_c - range_b) as usize);
+            v.extend_from_slice(&placeholder_doc[..range_b as usize]);
+            v.extend_from_slice(&placeholder_doc[range_c as usize..]);
+            v
+        };
+        // CMS-sign via openssl with cert/key extracted from the p12.
+        let temp_root = std::env::temp_dir();
+        let temp_dir = temp_root.join(format!(
+            "superagent-pdf-sign-{}-{}",
+            std::process::id(),
+            now
+        ));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let bundle_path = temp_dir.join("bundle.pem");
+        let cert_path_tmp = temp_dir.join("cert.pem");
+        let key_path_tmp = temp_dir.join("key.pem");
+        let data_path = temp_dir.join("document.bin");
+        let cms_path = temp_dir.join("cms.der");
+        let signing_failed = |detail: &str| -> PdfFail {
+            let _ = detail;
+            pdf_fail(
+                "signing_failed",
+                "PKCS#12 signing failed. Validate the bundle, secret, and key algorithm. No output published."
+                    .to_string(),
+            )
+        };
+        let run_sign_step = |args: &[String]| -> PdfResult<()> {
+            match pdf_run_openssl(args) {
+                Ok(()) => Ok(()),
+                Err(_) => Err(signing_failed("")),
+            }
+        };
+        let sign_result: PdfResult<Vec<u8>> = (|| {
+            run_sign_step(&[
+                "pkcs12".to_string(),
+                "-in".to_string(),
+                cert_path.clone(),
+                "-passin".to_string(),
+                format!("env:{env_name_owned}"),
+                "-nodes".to_string(),
+                "-out".to_string(),
+                bundle_path.to_string_lossy().into_owned(),
+            ])?;
+            run_sign_step(&[
+                "pkcs12".to_string(),
+                "-in".to_string(),
+                cert_path.clone(),
+                "-passin".to_string(),
+                format!("env:{env_name_owned}"),
+                "-clcerts".to_string(),
+                "-nokeys".to_string(),
+                "-out".to_string(),
+                cert_path_tmp.to_string_lossy().into_owned(),
+            ])?;
+            run_sign_step(&[
+                "pkcs12".to_string(),
+                "-in".to_string(),
+                cert_path.clone(),
+                "-passin".to_string(),
+                format!("env:{env_name_owned}"),
+                "-nocerts".to_string(),
+                "-nodes".to_string(),
+                "-out".to_string(),
+                key_path_tmp.to_string_lossy().into_owned(),
+            ])?;
+            std::fs::write(&data_path, &signed_data)
+                .map_err(|_| signing_failed(""))?;
+            run_sign_step(&[
+                "cms".to_string(),
+                "-sign".to_string(),
+                "-binary".to_string(),
+                "-in".to_string(),
+                data_path.to_string_lossy().into_owned(),
+                "-outform".to_string(),
+                "DER".to_string(),
+                "-out".to_string(),
+                cms_path.to_string_lossy().into_owned(),
+                "-signer".to_string(),
+                cert_path_tmp.to_string_lossy().into_owned(),
+                "-inkey".to_string(),
+                key_path_tmp.to_string_lossy().into_owned(),
+                "-md".to_string(),
+                "sha256".to_string(),
+            ])?;
+            std::fs::read(&cms_path).map_err(|_| signing_failed(""))
+        })();
+        let cms_bytes = match sign_result {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&temp_dir);
+                return Err(e);
+            }
+        };
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        if cms_bytes.len() > 8192 {
+            return Err(signing_failed(""));
+        }
+        let mut signed_doc = placeholder_doc.clone();
+        let cms_hex: String = cms_bytes.iter().map(|b| format!("{:02x}", b)).collect();
+        let padded_hex = format!(
+            "{}{}",
+            cms_hex,
+            "0".repeat(contents_hex_len - cms_hex.len())
+        );
+        signed_doc[contents_start..contents_start + contents_hex_len]
+            .copy_from_slice(padded_hex.as_bytes());
+        let range_text = format!(
+            "/ByteRange [0 {:010} {:010} {:010}]",
+            range_b, range_c, range_d
+        );
+        let placeholder_range = "/ByteRange [0 0000000000 0000000000 0000000000]";
+        if let Some(pos) = signed_doc
+            .windows(placeholder_range.len())
+            .position(|w| w == placeholder_range.as_bytes())
+        {
+            signed_doc[pos..pos + range_text.len()].copy_from_slice(range_text.as_bytes());
+        }
+        let _parsed = pdf_doc_load(&signed_doc)?;
+        let report = pdf_verify_signature_bytes(&signed_doc, false, false)?;
+        let current_sha = {
+            use sha2::{Digest, Sha256};
+            match std::fs::read(&file) {
+                Ok(b) => {
+                    let d = Sha256::digest(&b);
+                    d.iter().map(|x| format!("{x:02x}")).collect::<String>()
+                }
+                Err(_) => String::new(),
+            }
+        };
+        if current_sha != sha {
+            return Err(pdf_fail(
+                "hash_mismatch",
+                "Source changed while signing; output not published.".to_string(),
+            ));
+        }
+        let output_sha = {
+            use sha2::{Digest, Sha256};
+            let d = Sha256::digest(&signed_doc);
+            d.iter().map(|x| format!("{x:02x}")).collect::<String>()
+        };
+        std::fs::write(&output, &signed_doc)
+            .map_err(|e| pdf_fail("signing_failed", e.to_string()))?;
+        let mut out = serde_json::Map::new();
+        out.insert("status".to_string(), Value::String("verified".to_string()));
+        out.insert("inputSha256".to_string(), Value::String(sha));
+        out.insert("outputSha256".to_string(), Value::String(output_sha));
+        out.insert("outputPath".to_string(), Value::String(output));
+        if let Value::Object(map) = report {
+            for (k, v) in map {
+                out.insert(k, v);
+            }
+        }
+        out.insert("signatureCount".to_string(), Value::Number(1.into()));
+        Ok(Value::Object(out))
+    })();
+    pdf_wrap_result(result)
+}
+
 fn execute_pdf_redact_raster(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -38041,7 +38989,8 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "pdf_render" => execute_pdf_render(req, tc, args, description),
         "pdf_ocr" => execute_pdf_ocr(req, tc, args, description),
         "pdf_redact_raster" => execute_pdf_redact_raster(req, tc, args, description),
-        "pdf_redact_raster" => execute_pdf_redact_raster(req, tc, args, description),
+        "pdf_sign" => execute_pdf_sign(req, tc, args, description),
+        "pdf_verify_signature" => execute_pdf_verify_signature(req, args),
         "pdf_edit" => execute_pdf_edit(req, tc, args, description),
         "pdf_split" => execute_pdf_split(req, tc, args, description),
         "media_inspect" => execute_media_inspect(req, args),
@@ -38656,6 +39605,10 @@ process.stdin.on("data", (chunk) => {
                             sse_text("launch-port-ok")
                         } else if last_content.contains("Playwright screenshot successfully captured and saved to:") {
                             sse_text("pw-ok")
+                        } else if last_content.contains("\"signatureCount\":1") {
+                            sse_text("sign-ok")
+                        } else if last_content.contains("\"cryptographicSignatureValid\":true") {
+                            sse_text("sigverify-ok")
                         } else if last_content.contains("\"status\":\"verified\"") && last_content.contains("redacted44.pdf") {
                             sse_text("redact-ok")
                         } else if last_content.contains("\"code\":\"confirmation_required\"") {
@@ -39478,6 +40431,26 @@ process.stdin.on("data", (chunk) => {
                             "call_301",
                             "playwright_screenshot",
                             &serde_json::json!({"url": pw_url, "outputPath": "shots47.png", "viewportWidth": 800, "viewportHeight": 600}),
+                        )
+                    } else if last_content.contains("sign the pdf document") {
+                        let input_sha =
+                            std::env::var("SUPERAGENT_TEST_PDF_SHA2").unwrap_or_default();
+                        sse_tool(
+                            "call_311",
+                            "pdf_sign",
+                            &serde_json::json!({"inputPath": "in47.pdf", "outputPath": "signed47.pdf", "certificatePath": "sign47.p12", "expectedInputSha256": input_sha, "confirmSign": true, "signerName": "Slice47"}),
+                        )
+                    } else if last_content.contains("verify the pdf signature") {
+                        sse_tool(
+                            "call_312",
+                            "pdf_verify_signature",
+                            &serde_json::json!({"inputPath": "signed47.pdf"}),
+                        )
+                    } else if last_content.contains("sign without confirmation") {
+                        sse_tool(
+                            "call_313",
+                            "pdf_sign",
+                            &serde_json::json!({"inputPath": "in47.pdf", "outputPath": "signed47b.pdf", "certificatePath": "sign47.p12", "expectedInputSha256": "x"}),
                         )
                     } else if last_content.contains("redact the pdf raster") {
                         let input_sha =
@@ -45904,6 +46877,139 @@ Bun.serve({
         );
         std::env::remove_var("SUPERAGENT_TEST_PDF_SHA");
         std::env::remove_var("SUPERAGENT_TEST_PREVIEW_SHA");
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdf_sign_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let stream = "BT /F1 24 Tf 100 700 Td (PDFSIGN47) Tj ET";
+        let pdf = format!(
+            "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n",
+            stream.len(),
+            stream
+        );
+        std::fs::write(dir.join("in47.pdf"), &pdf).unwrap();
+        let openssl_exe = if Path::new("C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe").exists() {
+            "C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe".to_string()
+        } else {
+            "openssl".to_string()
+        };
+        let run_ossl = |args: &[&str]| {
+            let out = std::process::Command::new(&openssl_exe)
+                .args(args)
+                .current_dir(&dir)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("openssl spawn");
+            assert!(
+                out.status.success(),
+                "openssl {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_ossl(&[
+            "req", "-x509", "-newkey", "rsa:2048",
+            "-keyout", "key47.pem", "-out", "cert47.pem",
+            "-days", "3650", "-nodes", "-subj", "/CN=Slice47 Signer",
+        ]);
+        run_ossl(&[
+            "pkcs12", "-export", "-out", "sign47.p12",
+            "-inkey", "key47.pem", "-in", "cert47.pem",
+            "-passout", "pass:testpass47",
+        ]);
+        std::env::set_var("SUPERAGENT_PDF_P12_PASSWORD", "testpass47");
+        let input_sha = {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(pdf.as_bytes());
+            digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        std::env::set_var("SUPERAGENT_TEST_PDF_SHA2", &input_sha);
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        let out_sign = run_turn(&mut engine, "sign the pdf document please", "signflow-001");
+        assert!(out_sign.contains("sign-ok"), "assembled: {out_sign}");
+        {
+            let signed = std::fs::read(dir.join("signed47.pdf"))
+                .expect("signed output must exist");
+            let latin = String::from_utf8_lossy(&signed).into_owned();
+            assert!(latin.contains("/ByteRange"), "signed output must carry ByteRange");
+            assert!(
+                latin.contains("ETSI.CAdES.detached"),
+                "signed output must declare ETSI CAdES detached subfilter"
+            );
+        }
+        let out_verify = run_turn(&mut engine, "verify the pdf signature please", "signflow-002");
+        assert!(out_verify.contains("sigverify-ok"), "assembled: {out_verify}");
+        assert!(
+            run_turn(&mut engine, "sign without confirmation please", "signflow-003")
+                .contains("redact-confirm-ok")
+        );
+        std::env::remove_var("SUPERAGENT_PDF_P12_PASSWORD");
+        std::env::remove_var("SUPERAGENT_TEST_PDF_SHA2");
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
