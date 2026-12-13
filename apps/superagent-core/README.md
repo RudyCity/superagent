@@ -216,3 +216,7 @@ provider on a seeded workspace skill.
 Slice 30 (switch_mode) evidence: fixture test proves chained per-session
 mode transitions and the verbatim invalid-mode error; live run chained
 debug→ask switches with the real provider.
+
+Slice 31 (web_search) evidence: fixture test against a local DDG-HTML stub
+proves primary extraction + uddg decoding and the TS status-failure string;
+live run returned a real rust-lang.org result block from DuckDuckGo.

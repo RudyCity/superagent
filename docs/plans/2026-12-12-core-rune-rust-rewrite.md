@@ -399,6 +399,12 @@ contracts below, captured from source and live responses:
   implement/debug unlock text). Also raises the crate `json!` recursion
   limit 256 → 512 (`tool_schemas` outgrew it at 81 tools).
   Source: `modeTools.ts`, `agent.ts:637`.
+- **C42 `web_search`** (slice 31): DuckDuckGo HTML search over the slice
+  HTTP client (2xx = parse, TS `response.ok` parity; non-2xx → TS status
+  string), hand-scanned result-block/snippet/url extraction with uddg
+  decoding and both TS fallbacks, top-5 cap. Endpoint overridable via
+  `SUPERAGENT_WEB_SEARCH_URL` (`{query}` template) for fixture isolation.
+  Source: `networkTools.ts:53`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -475,12 +481,16 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 31+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30
-  cover the tool round-trip, permission policy, eighty-one tools (incl.
+  graph/memory engines) — slice 32+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31
+  cover the tool round-trip, permission policy, eighty-two tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive, documents, PDF subset, media, selfdev,
-  pinned-knowledge search/load, installed skills, switch_mode) and typed
-  subagents.
+  pinned-knowledge search/load, installed skills, switch_mode, web_search)
+  and typed subagents.
+- **U146** `web_search` endpoint override env (test isolation) and a
+  hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
+  differ). DDG bot-challenge responses (202) parse-fail to
+  `No results found.` exactly like TS.
 - **U145** Mode state is recorded but NOT enforced: TS `setMode` re-derives
   the active toolset/classification per mode; the slice keeps all tools
   exposed and lets the permission system gate writes/execution. Mode is
@@ -1117,6 +1127,14 @@ Slice 30 (measured 2026-12-13):
 | Live switch (real provider) | — | model chained both switches and relayed both TS result strings | ✓ |
 | Regression: slices 1–29 tests | — | still green (28/28 suite) | ✓ |
 
+Slice 31 (measured 2026-12-13):
+
+| Target | Baseline | Slice 31 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `web_search_flow` | — | 1/1 pass vs local DDG stub (primary extraction + uddg decode; 503 → TS status string) | PARITY ✓ (slice scope) |
+| Live DDG (real provider) | — | real result block relayed (`Title: rust-lang.org`, `URL: https://rust-lang.org/`) after one 202 bot-challenge transient | ✓ |
+| Regression: slices 1–30 tests | — | still green (29/29 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1156,7 +1174,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–30 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–31 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

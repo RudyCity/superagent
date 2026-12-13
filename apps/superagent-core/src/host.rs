@@ -3383,6 +3383,20 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "web_search",
+                "description": "Search the web using DuckDuckGo HTML search.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "The search query"}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "fetch_url",
                 "description": "Fetch content from a URL and return a clean text representation.",
                 "parameters": {
@@ -4377,6 +4391,7 @@ fn tool_description(name: &str, args: &Value) -> String {
         "get_skills" => format!("Get skills: {}", get("query")),
         "use_skill" => format!("Use skill: {}", get("skillName")),
         "switch_mode" => format!("Switch mode: {}", get("mode")),
+        "web_search" => format!("Web search: {}", get("query")),
         "call_mcp_tool" => format!("Call MCP tool: {}/{}", get("server"), get("tool")),
         "list_tools" => "List tools".to_string(),
         "define_subagent" => format!("Define subagent: {}", get("name")),
@@ -5633,6 +5648,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "get_skills",
             "use_skill",
             "switch_mode",
+            "web_search",
             "fetch_url",
             "inspect_background_log",
             "list_mcp_tools",
@@ -5686,6 +5702,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "get_skills",
             "use_skill",
             "switch_mode",
+            "web_search",
             "fetch_url",
             "run_background_process",
             "inspect_background_log",
@@ -6401,6 +6418,266 @@ fn execute_fetch_url(args: &Value) -> (String, bool) {
             }
         }
         Err(e) => (format!("Failed to fetch URL: {e}"), true),
+    }
+}
+
+fn url_encode_component(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'!' | b'\''
+            | b'(' | b')' | b'*' => out.push(b as char),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn ddg_decode_uddg(url: &str) -> String {
+    if let Some(pos) = url.find("uddg=") {
+        let rest = &url[pos + 5..];
+        let enc = rest.split('&').next().unwrap_or("");
+        return percent_decode(enc);
+    }
+    url.to_string()
+}
+
+fn strip_tags_simple(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ => {
+                if !in_tag {
+                    out.push(ch);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn ddg_href_in_tag(tag: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let pos = lower.find("href=\"")?;
+    let rest = &tag[pos + 6..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn ddg_anchor_class_first(block: &str, class: &str) -> Option<(Option<String>, String)> {
+    let lower = block.to_ascii_lowercase();
+    let needle = format!("<a class=\"{}\"", class.to_ascii_lowercase());
+    let mut from = 0usize;
+    while let Some(off) = lower[from..].find(&needle) {
+        let tag_start = from + off;
+        let gt_rel = lower[tag_start..].find('>')?;
+        let tag_end = tag_start + gt_rel;
+        let tag = &block[tag_start..=tag_end];
+        let href = ddg_href_in_tag(tag);
+        let inner_start = tag_end + 1;
+        if let Some(close) = lower[inner_start..].find("</a>") {
+            return Some((href, block[inner_start..inner_start + close].to_string()));
+        }
+        from = tag_end + 1;
+    }
+    None
+}
+
+fn ddg_div_class_first(block: &str, class: &str) -> Option<String> {
+    let lower = block.to_ascii_lowercase();
+    let needle = format!("<div class=\"{}\"", class.to_ascii_lowercase());
+    let off = lower.find(&needle)?;
+    let gt_rel = lower[off..].find('>')?;
+    let inner_start = off + gt_rel + 1;
+    let close = lower[inner_start..].find("</div>")?;
+    Some(block[inner_start..inner_start + close].to_string())
+}
+
+fn ddg_result_blocks(html: &str) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut blocks: Vec<String> = Vec::new();
+    let mut from = 0usize;
+    while let Some(off) = lower[from..].find("<div class=\"result") {
+        let start = from + off;
+        let Some(gt) = lower[start..].find('>') else { break };
+        let inner_start = start + gt + 1;
+        let mut scan = inner_start;
+        let mut found: Option<usize> = None;
+        while let Some(c) = lower[scan..].find("</div>") {
+            let close1 = scan + c;
+            let after = close1 + 6;
+            let rest = &lower[after..];
+            let skipped = rest.len() - rest.trim_start().len();
+            if rest[skipped..].starts_with("</div>") {
+                found = Some(close1);
+                break;
+            }
+            scan = after;
+        }
+        let Some(end) = found else { break };
+        blocks.push(html[inner_start..end].to_string());
+        from = end + 6;
+    }
+    blocks
+}
+
+fn ddg_iter_anchors(html: &str) -> Vec<(String, String)> {
+    let lower = html.to_ascii_lowercase();
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut from = 0usize;
+    while let Some(off) = lower[from..].find("<a") {
+        let tag_start = from + off;
+        let after_a = tag_start + 2;
+        let next_ch = lower[after_a..].chars().next().unwrap_or(' ');
+        if next_ch != ' ' && next_ch != '>' && next_ch != '\t' && next_ch != '\n' {
+            from = after_a;
+            continue;
+        }
+        let Some(gt) = lower[tag_start..].find('>') else { break };
+        let tag_end = tag_start + gt;
+        let inner_start = tag_end + 1;
+        let Some(close) = lower[inner_start..].find("</a>") else { break };
+        out.push((
+            html[tag_start..=tag_end].to_string(),
+            html[inner_start..inner_start + close].to_string(),
+        ));
+        from = inner_start + close + 4;
+    }
+    out
+}
+
+fn execute_web_search(args: &Value) -> (String, bool) {
+    let query = match args.get("query") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => "undefined".to_string(),
+        Some(other) => other.to_string(),
+    };
+    let encoded = url_encode_component(&query);
+    let template = std::env::var("SUPERAGENT_WEB_SEARCH_URL")
+        .unwrap_or_else(|_| "https://html.duckduckgo.com/html/?q={query}".to_string());
+    let url = if template.contains("{query}") {
+        template.replace("{query}", &encoded)
+    } else if template.contains('?') {
+        format!("{template}&q={encoded}")
+    } else {
+        format!("{template}?q={encoded}")
+    };
+    let (status, html) = match http_get_text(&url) {
+        Ok((s, b, _)) => (s, b),
+        Err(e) => return (format!("Search error: {e}"), true),
+    };
+    if !(200..300).contains(&status) {
+        return (format!("Search failed with status {status}"), false);
+    }
+    let mut results: Vec<String> = Vec::new();
+    let mut count = 0usize;
+    for block in ddg_result_blocks(&html) {
+        if count >= 5 {
+            break;
+        }
+        let title_inner = ddg_anchor_class_first(&block, "result__snippet")
+            .map(|(_, inner)| inner)
+            .or_else(|| ddg_anchor_class_first(&block, "result__url").map(|(_, inner)| inner));
+        let snippet_inner = ddg_anchor_class_first(&block, "result__snippet")
+            .map(|(_, inner)| inner)
+            .or_else(|| ddg_div_class_first(&block, "result__snippet"));
+        let url_raw = ddg_anchor_class_first(&block, "result__url")
+            .and_then(|(h, _)| h)
+            .or_else(|| ddg_anchor_class_first(&block, "result__snippet").and_then(|(h, _)| h))
+            .unwrap_or_default();
+        let url = if let Some(rest) = url_raw.strip_prefix("//") {
+            format!("https://{rest}")
+        } else {
+            url_raw
+        };
+        let url = ddg_decode_uddg(&url);
+        let title = title_inner
+            .as_deref()
+            .map(|s| strip_tags_simple(s).trim().to_string())
+            .unwrap_or_default();
+        let snippet = snippet_inner
+            .as_deref()
+            .map(|s| strip_tags_simple(s).trim().to_string())
+            .unwrap_or_default();
+        if !title.is_empty() || !snippet.is_empty() {
+            results.push(format!("Title: {title}\nURL: {url}\nSnippet: {snippet}"));
+            count += 1;
+        }
+    }
+    if results.is_empty() {
+        for (tag, _inner) in ddg_iter_anchors(&html) {
+            if count >= 5 {
+                break;
+            }
+            let lower_tag = tag.to_ascii_lowercase();
+            if !lower_tag.starts_with("<a href=\"") {
+                continue;
+            }
+            let Some(class_pos) = lower_tag.find("class=\"") else {
+                continue;
+            };
+            if !lower_tag[class_pos..].contains("result__url") {
+                continue;
+            }
+            let Some(href) = ddg_href_in_tag(&tag) else {
+                continue;
+            };
+            let url = ddg_decode_uddg(&href);
+            results.push(format!("URL: {url}"));
+            count += 1;
+        }
+    }
+    if results.is_empty() {
+        for (tag, inner) in ddg_iter_anchors(&html) {
+            if count >= 5 {
+                break;
+            }
+            let Some(href) = ddg_href_in_tag(&tag) else {
+                continue;
+            };
+            let lower_tag = tag.to_ascii_lowercase();
+            let Some(class_pos) = lower_tag.find("class=\"") else {
+                continue;
+            };
+            let class_rest = &lower_tag[class_pos + 7..];
+            let Some(class_end) = class_rest.find('"') else {
+                continue;
+            };
+            if !class_rest[..class_end].contains("result__url") {
+                continue;
+            }
+            let title = strip_tags_simple(&inner).trim().to_string();
+            let url = ddg_decode_uddg(&href);
+            results.push(format!("Title: {title}\nURL: {url}"));
+            count += 1;
+        }
+    }
+    if results.is_empty() {
+        ("No results found.".to_string(), false)
+    } else {
+        (results.join("\n\n"), false)
     }
 }
 
@@ -27428,6 +27705,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "get_skills" => execute_get_skills(req, args),
         "use_skill" => execute_use_skill(req, args),
         "switch_mode" => execute_switch_mode(req, args),
+        "web_search" => execute_web_search(args),
         "fetch_url" => execute_fetch_url(args),
         "run_background_process" => execute_run_background(req, tc, args, description),
         "inspect_background_log" => execute_inspect_background_log(req, args),
@@ -28035,6 +28313,10 @@ process.stdin.on("data", (chunk) => {
                             sse_text("patched-ok")
                         } else if last_content.contains("Edited") {
                             sse_text("edited-ok")
+                        } else if last_content.contains("Title: Snippet one") {
+                            sse_text("websearch-ok")
+                        } else if last_content.contains("Search failed with status 503") {
+                            sse_text("websearch-fail-ok")
                         } else if last_content.contains("Successfully switched mode from 'ask' to 'debug'") {
                             sse_text("mode-debug-ok")
                         } else if last_content.contains("Successfully switched mode from 'debug' to 'ask'") {
@@ -28661,6 +28943,18 @@ process.stdin.on("data", (chunk) => {
                             "call_128",
                             "control_chrome_cdp",
                             &serde_json::json!({"command": "check_form"}),
+                        )
+                    } else if last_content.contains("search the web for otters") {
+                        sse_tool(
+                            "call_161",
+                            "web_search",
+                            &serde_json::json!({"query": "otter"}),
+                        )
+                    } else if last_content.contains("search the web and fail") {
+                        sse_tool(
+                            "call_162",
+                            "web_search",
+                            &serde_json::json!({"query": "fail31"}),
                         )
                     } else if last_content.contains("switch to debug mode") {
                         sse_tool(
@@ -33125,6 +33419,123 @@ Bun.serve({
             run_turn(&mut engine, "switch to invalid mode please", "modeflow-003")
                 .contains("mode-invalid-ok")
         );
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_search_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        // Local DuckDuckGo-HTML stub server.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ddg_port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            loop {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (status, body) = if req.contains("fail31") {
+                    ("503 Service Unavailable", "upstream unavailable".to_string())
+                } else {
+                    (
+                        "200 OK",
+                        "<div class=\"result results_links\"><div class=\"links_main\"><a class=\"result__snippet\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage&amp;rut=x\">Snippet <b>one</b></a><a class=\"result__url\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage&amp;rut=x\">example.com</a></div></div>".to_string(),
+                    )
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        std::env::set_var(
+            "SUPERAGENT_WEB_SEARCH_URL",
+            format!("http://127.0.0.1:{ddg_port}/html/?q={{query}}"),
+        );
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "search the web for otters please", "webflow-001")
+                .contains("websearch-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(
+                reqs.contains("URL: https://example.com/page"),
+                "uddg-decoded URL missing from search output"
+            );
+            assert!(
+                reqs.contains("Snippet: Snippet one"),
+                "snippet line missing from search output"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "search the web and fail please", "webflow-002")
+                .contains("websearch-fail-ok")
+        );
+        std::env::remove_var("SUPERAGENT_WEB_SEARCH_URL");
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
