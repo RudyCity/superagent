@@ -82,8 +82,13 @@ struct BgProc {
     id: String,
     session_id: String,
     pid: u32,
+    command: String,
+    cwd: String,
     log_path: String,
     child: Option<std::process::Child>,
+    stdin: Option<std::process::ChildStdin>,
+    exit_code: Option<i32>,
+    has_exited: bool,
 }
 
 struct McpSession {
@@ -3477,6 +3482,31 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "manage_background_process",
+                "description": "Manage background processes: list them, inspect/grep/tail logs, send input, wait for completion, or kill them.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["list", "status", "logs", "log", "send_input", "kill", "wait", "stream", "grep", "search", "tail", "head", "read", "slice", "list_logs"], "description": "Action to perform: 'status'/'logs' for recent output; 'grep'/'search' to find matching lines; 'tail' for last N lines; 'head' for first N lines; 'read'/'slice' for a line range; 'list_logs' to list log files on disk; 'wait' to block until process exits; 'kill' to terminate."},
+                        "processId": {"type": "string", "description": "The background process ID (e.g. returned by run_background_process)"},
+                        "logPath": {"type": "string", "description": "Direct path to a .log file on disk (optional alternative to processId)"},
+                        "query": {"type": "string", "description": "Search string or regex pattern (for 'grep' or 'search')"},
+                        "contextLines": {"type": "number", "description": "Number of context lines before/after matches in grep (default 2)"},
+                        "offset": {"type": "number", "description": "Starting line number, 1-indexed (for 'read'/'slice')"},
+                        "limit": {"type": "number", "description": "Max lines or matches to return (default 100 for slice/read, 50 for grep/tail)"},
+                        "lines": {"type": "number", "description": "Number of lines for tail/head (default 50)"},
+                        "caseSensitive": {"type": "boolean", "description": "Case-sensitive search for grep (default false)"},
+                        "isRegex": {"type": "boolean", "description": "Treat query as regular expression (default false)"},
+                        "input": {"type": "string", "description": "The input string to send (required for send_input)"},
+                        "timeout": {"type": "number", "description": "Timeout in milliseconds to wait for the process (default 600000 / 10 minutes)"}
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "inspect_port",
                 "description": "Inspect a TCP port to discover which process is listening on it, including PID, process name, full command line, and whether it is a Superagent background task.",
                 "parameters": {
@@ -4476,6 +4506,7 @@ fn tool_description(name: &str, args: &Value) -> String {
         "inspect_port" => format!("Inspect port: {}", get("port")),
         "free_port" => format!("Free port: {}", get("port")),
         "find_process" => format!("Find process: {}", get("query")),
+        "manage_background_process" => format!("Manage background ({})", get("action")),
         "call_mcp_tool" => format!("Call MCP tool: {}/{}", get("server"), get("tool")),
         "list_tools" => "List tools".to_string(),
         "define_subagent" => format!("Define subagent: {}", get("name")),
@@ -4808,6 +4839,14 @@ fn suggest_closest_action(value: &str, options: &[&str]) -> Option<String> {
 }
 
 fn format_unknown_action_error(action: &str, valid_actions: &[&str]) -> String {
+    format_unknown_action_error_note(action, valid_actions, None)
+}
+
+fn format_unknown_action_error_note(
+    action: &str,
+    valid_actions: &[&str],
+    note: Option<&str>,
+) -> String {
     let is_missing = action.is_empty();
     let safe_action = if is_missing { "missing" } else { action };
     let suggestion = if is_missing {
@@ -4822,6 +4861,10 @@ fn format_unknown_action_error(action: &str, valid_actions: &[&str]) -> String {
             valid_actions.join(", ")
         ),
         None => format!("Use one of: {}.", valid_actions.join(", ")),
+    };
+    let fix = match note {
+        Some(n) => format!("{} {}", fix, n),
+        None => fix,
     };
     let error_msg = if is_missing {
         "Action parameter is required.".to_string()
@@ -6006,6 +6049,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "inspect_port",
             "free_port",
             "find_process",
+            "manage_background_process",
             "fetch_url",
             "inspect_background_log",
             "list_mcp_tools",
@@ -6065,6 +6109,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "inspect_port",
             "free_port",
             "find_process",
+            "manage_background_process",
             "fetch_url",
             "run_background_process",
             "inspect_background_log",
@@ -8476,19 +8521,25 @@ fn execute_run_background(
         c
     };
     cmd.current_dir(&cwd)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(log_file2));
     match cmd.spawn() {
-        Ok(child) => {
+        Ok(mut child) => {
             let pid = child.id();
+            let stdin_handle = child.stdin.take();
             let log_display = log_path.to_string_lossy().replace('\\', "/");
             state().lock().unwrap().background.push(BgProc {
                 id: id.clone(),
                 session_id: req.session_id.clone(),
                 pid,
+                command: command.clone(),
+                cwd: cwd.clone(),
                 log_path: log_display.clone(),
                 child: Some(child),
+                stdin: stdin_handle,
+                exit_code: None,
+                has_exited: false,
             });
             (
                 format!("Background process started: {id} (pid {pid})\nLog: {log_display}"),
@@ -8496,6 +8547,916 @@ fn execute_run_background(
             )
         }
         Err(e) => (format!("Failed to start background process: {e}"), true),
+    }
+}
+
+fn strip_ansi(s: &str) -> String {
+    if !s.contains('\u{1b}') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '\u{1b}' && i + 1 < chars.len() && chars[i + 1] == '[' {
+            let mut j = i + 2;
+            while j < chars.len() && !(chars[j].is_ascii_alphabetic()) {
+                j += 1;
+            }
+            i = (j + 1).min(chars.len());
+            continue;
+        }
+        if chars[i] == '\u{1b}' && i + 1 < chars.len() && chars[i + 1] == ']' {
+            let mut j = i + 2;
+            while j < chars.len() && chars[j] != '\u{07}' && chars[j] != '\u{1b}' {
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == '\u{07}' {
+                i = j + 1;
+            } else if j + 1 < chars.len() && chars[j + 1] == '\\' {
+                i = j + 2;
+            } else {
+                i = j;
+            }
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn bg_format_bytes(bytes: u64) -> String {
+    if bytes <= 0 {
+        return "0 B".to_string();
+    }
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    if bytes < 1024 * 1024 {
+        return format!("{:.1} KB", bytes as f64 / 1024.0);
+    }
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+fn bg_format_time_ago(timestamp_ms: i64) -> String {
+    let now_ms = now_ms_i64();
+    let diff_sec = ((now_ms - timestamp_ms) / 1000).max(0);
+    if diff_sec < 60 {
+        return format!("{diff_sec}s ago");
+    }
+    let diff_min = diff_sec / 60;
+    if diff_min < 60 {
+        return format!("{diff_min}m ago");
+    }
+    let diff_hour = diff_min / 60;
+    if diff_hour < 24 {
+        return format!("{diff_hour}h ago");
+    }
+    format!("{}d ago", diff_hour / 24)
+}
+
+fn bg_poll_record(b: &mut BgProc) {
+    if b.has_exited {
+        return;
+    }
+    if let Some(child) = &mut b.child {
+        if let Ok(Some(status)) = child.try_wait() {
+            b.has_exited = true;
+            b.exit_code = status.code();
+        }
+    }
+}
+
+fn bg_poll_all() {
+    let mut guard = state().lock().unwrap();
+    for b in guard.background.iter_mut() {
+        bg_poll_record(b);
+    }
+}
+
+#[derive(Clone)]
+struct BgSnapshot {
+    id: String,
+    pid: u32,
+    command: String,
+    cwd: String,
+    log_path: String,
+    has_exited: bool,
+    exit_code: Option<i32>,
+}
+
+fn bg_snapshot_of(b: &BgProc) -> BgSnapshot {
+    BgSnapshot {
+        id: b.id.clone(),
+        pid: b.pid,
+        command: b.command.clone(),
+        cwd: b.cwd.clone(),
+        log_path: b.log_path.clone(),
+        has_exited: b.has_exited,
+        exit_code: b.exit_code,
+    }
+}
+
+fn bg_find_snapshot(process_id: &str) -> Option<BgSnapshot> {
+    let mut guard = state().lock().unwrap();
+    let idx = guard.background.iter().position(|b| b.id == process_id)?;
+    bg_poll_record(&mut guard.background[idx]);
+    Some(bg_snapshot_of(&guard.background[idx]))
+}
+
+fn bg_logs_dir() -> std::path::PathBuf {
+    Path::new(&current_config().config_dir).join("logs")
+}
+
+fn bg_read_log_text(log_path: &str) -> String {
+    match std::fs::read(log_path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => String::new(),
+    }
+}
+
+fn format_and_truncate_output(output: &str, max_lines: usize, log_path: &str) -> String {
+    let trimmed = output.trim();
+    let lines: Vec<&str> = trimmed.lines().collect();
+    if lines.len() > max_lines {
+        let last = lines[lines.len() - max_lines..].join("\n");
+        return format!(
+            "{last}\n\n... (output truncated, full logs saved at: {log_path})"
+        );
+    }
+    trimmed.to_string()
+}
+
+struct ResolvedLog {
+    task: Option<BgSnapshot>,
+    log_path: Option<String>,
+    lines: Vec<String>,
+    total_lines: usize,
+    file_size_bytes: usize,
+    status_text: String,
+}
+
+fn resolve_task_log_info(
+    req: &TurnRequest,
+    process_id: &str,
+    log_path_arg: &str,
+) -> Result<ResolvedLog, String> {
+    let mut task: Option<BgSnapshot> = None;
+    let mut resolved_log_path: Option<String> = None;
+    if !log_path_arg.is_empty() {
+        let candidate = resolve_against_workspace(&req.workspace, log_path_arg);
+        if Path::new(&candidate).exists() {
+            resolved_log_path = Some(candidate.clone());
+            let guard = state().lock().unwrap();
+            task = guard
+                .background
+                .iter()
+                .find(|b| b.log_path == candidate)
+                .map(|b| bg_snapshot_of(b));
+        } else {
+            return Err(format!("Error: Log file not found at path: {candidate}"));
+        }
+    }
+    if resolved_log_path.is_none() && !process_id.is_empty() {
+        if let Some(snap) = bg_find_snapshot(process_id) {
+            resolved_log_path = Some(snap.log_path.clone());
+            task = Some(snap);
+        }
+        if resolved_log_path.is_none() {
+            let log_dir = bg_logs_dir();
+            for name in [format!("{process_id}.log"), format!("bg_{process_id}.log")] {
+                let candidate = log_dir.join(&name);
+                if candidate.exists() {
+                    resolved_log_path = Some(candidate.to_string_lossy().replace('\\', "/"));
+                    break;
+                }
+            }
+        }
+    }
+    if resolved_log_path.is_none() && task.is_none() {
+        bg_poll_all();
+        let guard = state().lock().unwrap();
+        if guard.background.len() == 1 {
+            let only = &guard.background[0];
+            task = Some(bg_snapshot_of(only));
+            resolved_log_path = Some(only.log_path.clone());
+        } else if guard.background.len() > 1 {
+            let active_list = guard
+                .background
+                .iter()
+                .map(|b| format!("  - ID: {} | Command: {}", b.id, b.command))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(format!(
+                "Error: Multiple active background processes found. Please specify processId. Available:\n{active_list}"
+            ));
+        } else {
+            return Err(
+                "Error: processId or logPath is required. Use action: 'list_logs' to see available log files, or 'run_background_process' to start a task."
+                    .to_string(),
+            );
+        }
+    }
+    let status_text = match &task {
+        Some(t) if t.has_exited => format!("Exited (code {})", t.exit_code.unwrap_or(0)),
+        Some(_) => "Running".to_string(),
+        None => "Unknown".to_string(),
+    };
+    let log_path_final = resolved_log_path
+        .clone()
+        .or_else(|| task.as_ref().map(|t| t.log_path.clone()));
+    let mut lines: Vec<String> = Vec::new();
+    let mut file_size_bytes: usize = 0;
+    if let Some(lp) = &log_path_final {
+        if Path::new(lp).exists() {
+            if let Ok(meta) = std::fs::metadata(lp) {
+                file_size_bytes = meta.len() as usize;
+            }
+            let content = bg_read_log_text(lp);
+            lines = content.lines().map(|s| s.to_string()).collect();
+            if lines.last().map(|l| l.is_empty()).unwrap_or(false) && !lines.is_empty() {
+                lines.pop();
+            }
+        }
+    }
+    let total_lines = lines.len();
+    Ok(ResolvedLog {
+        task,
+        log_path: log_path_final,
+        lines,
+        total_lines,
+        file_size_bytes,
+        status_text,
+    })
+}
+
+fn resolved_id_str(resolved: &ResolvedLog) -> String {
+    if let Some(t) = &resolved.task {
+        format!("process \"{}\"", t.id)
+    } else if let Some(lp) = &resolved.log_path {
+        let base = lp.rsplit('/').next().unwrap_or(lp.as_str());
+        format!("file \"{base}\"")
+    } else {
+        "log".to_string()
+    }
+}
+
+fn resolved_pid_str(resolved: &ResolvedLog) -> String {
+    match &resolved.task {
+        Some(t) if t.pid > 0 => format!("PID: {} | ", t.pid),
+        _ => String::new(),
+    }
+}
+
+fn resolved_cmd_str(resolved: &ResolvedLog) -> String {
+    match &resolved.task {
+        Some(t) if !t.command.is_empty() => format!(" | Command: {}", t.command),
+        _ => String::new(),
+    }
+}
+
+fn perform_log_grep(
+    resolved: &ResolvedLog,
+    query: &str,
+    is_regex: bool,
+    case_sensitive: bool,
+    context_lines: Option<f64>,
+    limit: Option<f64>,
+    offset: Option<f64>,
+) -> String {
+    let lines = &resolved.lines;
+    let total_lines = resolved.total_lines;
+    let log_path_disp = resolved.log_path.clone().unwrap_or_else(|| "in-memory".to_string());
+    if query.is_empty() {
+        return "Error: query or pattern parameter is required for grep/search action."
+            .to_string();
+    }
+    let regex_obj: Option<regex::Regex> = if is_regex {
+        match regex::RegexBuilder::new(query)
+            .case_insensitive(!case_sensitive)
+            .build()
+        {
+            Ok(r) => Some(r),
+            Err(e) => return format!("Error invalid regular expression query \"{query}\": {e}"),
+        }
+    } else {
+        None
+    };
+    let query_lower = query.to_lowercase();
+    let is_match = |line: &str| -> bool {
+        let clean = strip_ansi(line);
+        if let Some(r) = &regex_obj {
+            r.is_match(&clean)
+        } else if case_sensitive {
+            clean.contains(query)
+        } else {
+            clean.to_lowercase().contains(&query_lower)
+        }
+    };
+    let context = context_lines.unwrap_or(2.0).max(0.0) as usize;
+    let max_matches = (limit.unwrap_or(50.0) as i64).max(1) as usize;
+    let start_from = (((offset.unwrap_or(1.0)) as i64) - 1).max(0) as usize;
+    let mut matched: Vec<usize> = Vec::new();
+    let mut i = start_from;
+    while i < lines.len() {
+        if is_match(&lines[i]) {
+            matched.push(i);
+            if matched.len() >= max_matches {
+                break;
+            }
+        }
+        i += 1;
+    }
+    let pid_str = resolved_pid_str(resolved);
+    let cmd_str = resolved_cmd_str(resolved);
+    let id_str = resolved_id_str(resolved);
+    if matched.is_empty() {
+        return format!(
+            "Search query: \"{query}\" in {id_str} ({pid_str}Status: {}{cmd_str})\nLog File: {log_path_disp}\nTotal lines searched: {total_lines}\n\nNo matching lines found.",
+            resolved.status_text
+        );
+    }
+    let mut blocks: Vec<(usize, usize)> = Vec::new();
+    for &idx in &matched {
+        let block_start = idx.saturating_sub(context);
+        let block_end = (idx + context).min(lines.len() - 1);
+        if let Some(last) = blocks.last_mut() {
+            if block_start <= last.1 + 1 {
+                if block_end > last.1 {
+                    last.1 = block_end;
+                }
+                continue;
+            }
+        }
+        blocks.push((block_start, block_end));
+    }
+    let match_set: std::collections::HashSet<usize> = matched.iter().copied().collect();
+    let max_line_num = blocks.last().map(|b| b.1 + 1).unwrap_or(0);
+    let pad_width = max_line_num.to_string().len().max(3);
+    let mut sections: Vec<String> = Vec::new();
+    for (start, end) in &blocks {
+        let mut block_lines: Vec<String> = Vec::new();
+        let mut li = *start;
+        while li <= *end {
+            let marker = if match_set.contains(&li) { ">" } else { " " };
+            block_lines.push(format!(
+                "{} {:>pad_width$} | {}",
+                marker,
+                li + 1,
+                strip_ansi(&lines[li]),
+                pad_width = pad_width
+            ));
+            li += 1;
+        }
+        sections.push(block_lines.join("\n"));
+    }
+    let capped_note = if matched.len() >= max_matches {
+        format!(" (capped at {max_matches} matches)")
+    } else {
+        String::new()
+    };
+    format!(
+        "Search query: \"{query}\" in {id_str} ({} matches found{}, total lines: {total_lines})\n{}Status: {}{}\nLog File: {log_path_disp}\n\n[Matches]:\n{}",
+        matched.len(),
+        capped_note,
+        pid_str,
+        resolved.status_text,
+        cmd_str,
+        sections.join("\n  ---\n")
+    )
+}
+
+fn perform_log_slice(
+    resolved: &ResolvedLog,
+    offset: Option<f64>,
+    limit: Option<f64>,
+) -> String {
+    let lines = &resolved.lines;
+    let total_lines = resolved.total_lines;
+    let log_path_disp = resolved.log_path.clone().unwrap_or_else(|| "in-memory".to_string());
+    let pid_str = resolved_pid_str(resolved);
+    let cmd_str = resolved_cmd_str(resolved);
+    let id_str = resolved_id_str(resolved);
+    if total_lines == 0 {
+        return format!(
+            "{id_str} ({pid_str}Status: {}{cmd_str})\nLog File: {log_path_disp}\nTotal lines: 0 (empty log).",
+            resolved.status_text
+        );
+    }
+    let offset_i: i64 = offset.map(|f| f.trunc() as i64).unwrap_or(1);
+    let start_line: usize = if offset.is_some() && offset_i < 0 {
+        ((total_lines as i64) + offset_i + 1).max(1) as usize
+    } else {
+        offset_i.max(1) as usize
+    };
+    let limit_num = (limit.unwrap_or(100.0) as i64).clamp(1, 1000) as usize;
+    let end_line = total_lines.min(start_line + limit_num - 1);
+    if start_line > total_lines {
+        return format!(
+            "Notice: Requested offset ({start_line}) is beyond total lines ({total_lines}).\nLog File: {log_path_disp}\nUse action: 'tail' to view recent lines."
+        );
+    }
+    let pad_width = end_line.to_string().len().max(3);
+    let mut formatted: Vec<String> = Vec::new();
+    let mut li = start_line - 1;
+    while li < end_line {
+        formatted.push(format!(
+            "  {:>pad_width$} | {}",
+            li + 1,
+            strip_ansi(&lines[li]),
+            pad_width = pad_width
+        ));
+        li += 1;
+    }
+    let size_str = if resolved.file_size_bytes > 0 {
+        format!(" ({})", bg_format_bytes(resolved.file_size_bytes as u64))
+    } else {
+        String::new()
+    };
+    let remaining = total_lines - end_line;
+    let nav_hint = if remaining > 0 {
+        format!(
+            "\n\n[Showing {} lines. Remaining: {} lines. Next chunk: offset={}, limit={}]",
+            end_line - start_line + 1,
+            remaining,
+            end_line + 1,
+            limit_num
+        )
+    } else {
+        format!("\n\n[End of log ({total_lines} lines total)]")
+    };
+    format!(
+        "Lines {start_line}-{end_line} of {total_lines}{size_str} from {id_str}\n{pid_str}Status: {}{cmd_str}\nLog File: {log_path_disp}\n\n{}{}",
+        resolved.status_text,
+        formatted.join("\n"),
+        nav_hint
+    )
+}
+
+fn perform_list_logs(limit: Option<f64>) -> String {
+    let log_dir = bg_logs_dir();
+    if !log_dir.exists() {
+        return "No background task logs directory found.".to_string();
+    }
+    let log_dir_disp = log_dir.to_string_lossy().replace('\\', "/");
+    let Ok(rd) = std::fs::read_dir(&log_dir) else {
+        return "No background task logs directory found.".to_string();
+    };
+    let mut entries: Vec<std::path::PathBuf> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().map(|x| x == "log").unwrap_or(false))
+        .collect();
+    if entries.is_empty() {
+        return format!("No background process log files found in {log_dir_disp}.");
+    }
+    bg_poll_all();
+    let snapshots: Vec<BgSnapshot> = {
+        let guard = state().lock().unwrap();
+        guard.background.iter().map(|b| bg_snapshot_of(b)).collect()
+    };
+    struct LogInfo {
+        status: String,
+        task_id: String,
+        command: String,
+        pid: Option<u32>,
+        full_path: String,
+        line_count: usize,
+        size: u64,
+        mtime_ms: i64,
+    }
+    let mut infos: Vec<LogInfo> = Vec::new();
+    for path in entries.drain(..) {
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let task_id = file_name.strip_suffix(".log").unwrap_or(&file_name).to_string();
+        let full_path = path.to_string_lossy().replace('\\', "/");
+        let snap = snapshots.iter().find(|s| s.id == task_id || s.log_path == full_path);
+        let (command, pid, status) = match snap {
+            Some(s) => {
+                let st = if s.has_exited {
+                    format!("Exited ({})", s.exit_code.unwrap_or(0))
+                } else {
+                    "Running".to_string()
+                };
+                (s.command.clone(), Some(s.pid), st)
+            }
+            None => ("Unknown command".to_string(), None, "Completed".to_string()),
+        };
+        let mut line_count = 0usize;
+        if let Ok(content) = std::fs::read(&path) {
+            let text = String::from_utf8_lossy(&content);
+            let split: Vec<&str> = text.lines().collect();
+            line_count = split.len();
+        }
+        let mtime_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        infos.push(LogInfo {
+            status,
+            task_id,
+            command,
+            pid,
+            full_path,
+            line_count,
+            size: meta.len(),
+            mtime_ms,
+        });
+    }
+    infos.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms));
+    let total = infos.len();
+    let max_items = (limit.unwrap_or(20.0) as i64).max(1) as usize;
+    let format_int = |n: usize| -> String {
+        let s = n.to_string();
+        let mut out = String::new();
+        for (i, c) in s.chars().enumerate() {
+            if i > 0 && (s.len() - i) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(c);
+        }
+        out
+    };
+    let items: Vec<String> = infos
+        .iter()
+        .take(max_items)
+        .map(|info| {
+            let pid_str = match info.pid {
+                Some(p) if p > 0 => format!(" | PID: {p}"),
+                _ => String::new(),
+            };
+            format!(
+                "- [{}] ID: {}{} | Command: \"{}\"\n  Log File: {} ({} lines, {}, updated {})",
+                info.status,
+                info.task_id,
+                pid_str,
+                info.command,
+                info.full_path,
+                format_int(info.line_count),
+                bg_format_bytes(info.size),
+                bg_format_time_ago(info.mtime_ms)
+            )
+        })
+        .collect();
+    let more_notice = if total > max_items {
+        format!("\n... and {} older log files.", total - max_items)
+    } else {
+        String::new()
+    };
+    format!(
+        "Background Task Log Files ({total} total in {log_dir_disp}):\n{}{more_notice}\n\nTip: Use manage_background_process(action: 'grep', processId: '<id>', query: '<term>') to search, or (action: 'tail', processId: '<id>') to view recent output.",
+        items.join("\n")
+    )
+}
+
+fn execute_manage_background(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let get_str = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let get_f64 = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_f64())
+            .filter(|f| f.is_finite())
+    };
+    let action = get_str("action");
+    let process_id = get_str("processId");
+    let log_path_arg = get_str("logPath");
+    let query_arg = {
+        let q = get_str("query");
+        if q.is_empty() {
+            get_str("pattern")
+        } else {
+            q
+        }
+    };
+    const REQUIRED_PID_ERR: &str =
+        "Error: processId is required for status, send_input, kill, and wait actions.";
+    let not_found = |id: &str| format!("Error: No background process found with ID \"{id}\"");
+    match action.as_str() {
+        "list" => {
+            bg_poll_all();
+            let guard = state().lock().unwrap();
+            if guard.background.is_empty() {
+                return ("No active background processes.".to_string(), false);
+            }
+            let lines: Vec<String> = guard
+                .background
+                .iter()
+                .map(|b| {
+                    let pid_str = if b.pid > 0 {
+                        format!(" | PID: {}", b.pid)
+                    } else {
+                        String::new()
+                    };
+                    let status_str = if b.has_exited {
+                        format!(" | Status: Exited ({})", b.exit_code.unwrap_or(0))
+                    } else {
+                        " | Status: Running".to_string()
+                    };
+                    let log_str = if b.log_path.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" | Log: {}", b.log_path)
+                    };
+                    format!(
+                        "Process ID: {}{}{} | Command: {}{}",
+                        b.id, pid_str, status_str, b.command, log_str
+                    )
+                })
+                .collect();
+            (lines.join("\n"), false)
+        }
+        "list_logs" => (perform_list_logs(get_f64("limit")), false),
+        "grep" | "search" => match resolve_task_log_info(req, &process_id, &log_path_arg) {
+            Ok(resolved) => (
+                perform_log_grep(
+                    &resolved,
+                    &query_arg,
+                    args.get("isRegex") == Some(&Value::Bool(true)),
+                    args.get("caseSensitive") == Some(&Value::Bool(true)),
+                    get_f64("contextLines"),
+                    get_f64("limit"),
+                    get_f64("offset"),
+                ),
+                false,
+            ),
+            Err(e) => (e, true),
+        },
+        "read" | "slice" => match resolve_task_log_info(req, &process_id, &log_path_arg) {
+            Ok(resolved) => (
+                perform_log_slice(&resolved, get_f64("offset"), get_f64("limit")),
+                false,
+            ),
+            Err(e) => (e, true),
+        },
+        "tail" => match resolve_task_log_info(req, &process_id, &log_path_arg) {
+            Ok(resolved) => {
+                let count = get_f64("lines").or_else(|| get_f64("limit")).unwrap_or(50.0);
+                let total = resolved.total_lines as f64;
+                let count_i = (count as i64).clamp(1, i64::MAX);
+                let start = ((total as i64) - count_i + 1).max(1) as f64;
+                (
+                    perform_log_slice(&resolved, Some(start), Some(count_i as f64)),
+                    false,
+                )
+            }
+            Err(e) => (e, true),
+        },
+        "head" => match resolve_task_log_info(req, &process_id, &log_path_arg) {
+            Ok(resolved) => {
+                let count = get_f64("lines").or_else(|| get_f64("limit")).unwrap_or(50.0);
+                (
+                    perform_log_slice(&resolved, Some(1.0), Some(count)),
+                    false,
+                )
+            }
+            Err(e) => (e, true),
+        },
+        "status" | "logs" | "log" => {
+            if !query_arg.is_empty() {
+                return match resolve_task_log_info(req, &process_id, &log_path_arg) {
+                    Ok(resolved) => (
+                        perform_log_grep(
+                            &resolved,
+                            &query_arg,
+                            args.get("isRegex") == Some(&Value::Bool(true)),
+                            args.get("caseSensitive") == Some(&Value::Bool(true)),
+                            get_f64("contextLines"),
+                            get_f64("limit"),
+                            get_f64("offset"),
+                        ),
+                        false,
+                    ),
+                    Err(e) => (e, true),
+                };
+            }
+            if args.get("offset").is_some()
+                && !args.get("offset").map(|v| v.is_null()).unwrap_or(false)
+                || (args.get("limit").is_some()
+                    && !args.get("limit").map(|v| v.is_null()).unwrap_or(false)
+                    && action != "status")
+            {
+                return match resolve_task_log_info(req, &process_id, &log_path_arg) {
+                    Ok(resolved) => (
+                        perform_log_slice(&resolved, get_f64("offset"), get_f64("limit")),
+                        false,
+                    ),
+                    Err(e) => (e, true),
+                };
+            }
+            if args.get("lines").is_some() && !args.get("lines").map(|v| v.is_null()).unwrap_or(false) {
+                return match resolve_task_log_info(req, &process_id, &log_path_arg) {
+                    Ok(resolved) => {
+                        let count = get_f64("lines").unwrap_or(50.0);
+                        let total = resolved.total_lines as i64;
+                        let start = (total - (count as i64) + 1).max(1) as f64;
+                        (
+                            perform_log_slice(&resolved, Some(start), Some(count)),
+                            false,
+                        )
+                    }
+                    Err(e) => (e, true),
+                };
+            }
+            if process_id.is_empty() {
+                return (REQUIRED_PID_ERR.to_string(), true);
+            }
+            match bg_find_snapshot(&process_id) {
+                None => (not_found(&process_id), true),
+                Some(snap) => {
+                    let full = bg_read_log_text(&snap.log_path);
+                    let formatted =
+                        format_and_truncate_output(&full, 50, &snap.log_path);
+                    (
+                        format!(
+                            "Process: {}\nStatus: Running/Completed\nOutput:\n{}",
+                            snap.command, formatted
+                        ),
+                        false,
+                    )
+                }
+            }
+        }
+        "send_input" => {
+            if process_id.is_empty() {
+                return (REQUIRED_PID_ERR.to_string(), true);
+            }
+            let input_owned: Option<String> = match args.get("input") {
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(Value::Null) | None => None,
+                Some(other) => Some(other.to_string()),
+            };
+            let Some(input) = input_owned else {
+                return ("Error: input is required for send_input action.".to_string(), true);
+            };
+            let mut guard = state().lock().unwrap();
+            let Some(rec) = guard.background.iter_mut().find(|b| b.id == process_id) else {
+                return (not_found(&process_id), true);
+            };
+            use std::io::Write as _;
+            match &mut rec.stdin {
+                Some(stdin) => match writeln!(stdin, "{}", input).and_then(|_| stdin.flush()) {
+                    Ok(()) => (format!("Sent input to process \"{process_id}\"."), false),
+                    Err(e) => (format!("Error sending input: {e}"), true),
+                },
+                None => (
+                    format!("Error sending input: process stdin is not available"),
+                    true,
+                ),
+            }
+        }
+        "kill" => {
+            if process_id.is_empty() {
+                return (REQUIRED_PID_ERR.to_string(), true);
+            }
+            let snap = bg_find_snapshot(&process_id);
+            let Some(snap) = snap else {
+                return (not_found(&process_id), true);
+            };
+            let _ = kill_process_tree(snap.pid);
+            {
+                let mut guard = state().lock().unwrap();
+                guard.background.retain(|b| b.id != process_id);
+            }
+            (format!("Process \"{process_id}\" has been killed successfully."), false)
+        }
+        "wait" => {
+            if process_id.is_empty() {
+                return (REQUIRED_PID_ERR.to_string(), true);
+            }
+            let Some(mut snap) = bg_find_snapshot(&process_id) else {
+                return (not_found(&process_id), true);
+            };
+            if snap.has_exited {
+                let logs = bg_read_log_text(&snap.log_path);
+                let formatted = format_and_truncate_output(&logs, 50, &snap.log_path);
+                return (
+                    format!(
+                        "Process has completed with exit code {}.\nOutput:\n{}",
+                        snap.exit_code.unwrap_or(0),
+                        formatted
+                    ),
+                    false,
+                );
+            }
+            let timeout_ms = get_f64("timeout").filter(|f| *f != 0.0).unwrap_or(600000.0);
+            let deadline = std::time::Instant::now()
+                + std::time::Duration::from_millis(timeout_ms.max(0.0) as u64);
+            let mut final_code: Option<i32> = None;
+            loop {
+                match bg_find_snapshot(&process_id) {
+                    Some(s) => {
+                        snap = s.clone();
+                        if s.has_exited {
+                            final_code = Some(s.exit_code.unwrap_or(0));
+                            break;
+                        }
+                    }
+                    None => {
+                        final_code = Some(-1);
+                        break;
+                    }
+                }
+                if std::time::Instant::now() >= deadline {
+                    return (
+                        format!(
+                            "Error: Timeout of {}ms exceeded while waiting for background process \"{}\".",
+                            schedule_num_fmt(timeout_ms),
+                            process_id
+                        ),
+                        true,
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let logs = bg_read_log_text(&snap.log_path);
+            let formatted = format_and_truncate_output(&logs, 50, &snap.log_path);
+            (
+                format!(
+                    "Process completed with exit code {}.\nOutput:\n{}",
+                    final_code.unwrap_or(0),
+                    formatted
+                ),
+                false,
+            )
+        }
+        "stream" => {
+            if process_id.is_empty() {
+                return (REQUIRED_PID_ERR.to_string(), true);
+            }
+            let Some(mut snap) = bg_find_snapshot(&process_id) else {
+                return (not_found(&process_id), true);
+            };
+            if snap.has_exited {
+                return (
+                    format!(
+                        "Process \"{process_id}\" has already exited with code {}. Use 'status' to read its final output.",
+                        snap.exit_code.unwrap_or(0)
+                    ),
+                    false,
+                );
+            }
+            let stream_ms = get_f64("timeout").filter(|f| *f > 0.0).unwrap_or(5000.0);
+            let deadline = std::time::Instant::now()
+                + std::time::Duration::from_millis(stream_ms as u64);
+            while std::time::Instant::now() < deadline {
+                match bg_find_snapshot(&process_id) {
+                    Some(s) => {
+                        let exited = s.has_exited;
+                        snap = s;
+                        if exited {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let logs = bg_read_log_text(&snap.log_path);
+            let formatted = format_and_truncate_output(&logs, 50, &snap.log_path);
+            if snap.has_exited {
+                (
+                    format!(
+                        "Process \"{process_id}\" completed with exit code {}.\nFull output:\n{}",
+                        snap.exit_code.unwrap_or(0),
+                        formatted
+                    ),
+                    false,
+                )
+            } else {
+                (
+                    format!(
+                        "Streaming finished for process \"{process_id}\" ({}ms window; process is still running).\nRecent output:\n{}",
+                        schedule_num_fmt(stream_ms),
+                        formatted
+                    ),
+                    false,
+                )
+            }
+        }
+        _ => (
+            format_unknown_action_error_note(
+                &action,
+                &[
+                    "list", "status", "logs", "grep", "search", "tail", "head", "read", "slice",
+                    "list_logs", "send_input", "kill", "wait", "stream",
+                ],
+                Some("Use 'list' to inspect active processes or 'list_logs' to see log files."),
+            ),
+            true,
+        ),
     }
 }
 
@@ -29071,6 +30032,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "inspect_port" => execute_inspect_port(args),
         "free_port" => execute_free_port(req, tc, args, description),
         "find_process" => execute_find_process(args),
+        "manage_background_process" => execute_manage_background(req, args),
         "present_plan" => execute_present_plan(req, args),
         "save_shared_memory" => execute_save_shared_memory(req, args),
         "read_shared_memory" => execute_read_shared_memory(req, args),
@@ -29708,6 +30670,18 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("matches found") {
+                            sse_text("mgmt-grep-ok")
+                        } else if last_content.contains("End of log (1 lines total)") {
+                            sse_text("mgmt-tail-ok")
+                        } else if last_content.contains("Process ID: bg_") {
+                            sse_text("mgmt-list-ok")
+                        } else if last_content.contains("Error: processId is required for status") {
+                            sse_text("mgmt-reqid-ok")
+                        } else if last_content.contains("Use 'list' to inspect active processes") {
+                            sse_text("mgmt-unknown-ok")
+                        } else if last_content.contains("Background Task Log Files (") {
+                            sse_text("mgmt-listlogs-ok")
                         } else if last_content.contains("is currently OCCUPIED (LISTENING)") {
                             sse_text("port-busy-ok")
                         } else if last_content.contains("is FREE (no active process is listening") {
@@ -30376,6 +31350,48 @@ process.stdin.on("data", (chunk) => {
                             "call_186",
                             "schedule",
                             &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
+                        )
+                    } else if last_content.contains("start a managed background echo") {
+                        sse_tool(
+                            "call_201",
+                            "run_background_process",
+                            &serde_json::json!({"command": "echo MANAGE-MARKER-35"}),
+                        )
+                    } else if last_content.contains("manage grep the log") {
+                        sse_tool(
+                            "call_202",
+                            "manage_background_process",
+                            &serde_json::json!({"action": "grep", "query": "MANAGE-MARKER-35"}),
+                        )
+                    } else if last_content.contains("manage tail the log") {
+                        sse_tool(
+                            "call_203",
+                            "manage_background_process",
+                            &serde_json::json!({"action": "tail"}),
+                        )
+                    } else if last_content.contains("manage list processes") {
+                        sse_tool(
+                            "call_204",
+                            "manage_background_process",
+                            &serde_json::json!({"action": "list"}),
+                        )
+                    } else if last_content.contains("manage status without id") {
+                        sse_tool(
+                            "call_205",
+                            "manage_background_process",
+                            &serde_json::json!({"action": "status"}),
+                        )
+                    } else if last_content.contains("manage unknown action") {
+                        sse_tool(
+                            "call_206",
+                            "manage_background_process",
+                            &serde_json::json!({"action": "explode"}),
+                        )
+                    } else if last_content.contains("manage list log files") {
+                        sse_tool(
+                            "call_207",
+                            "manage_background_process",
+                            &serde_json::json!({"action": "list_logs"}),
                         )
                     } else if last_content.contains("inspect the busy port") {
                         let busy_port: u64 = std::env::var("SUPERAGENT_TEST_BUSY_PORT")
@@ -35383,6 +36399,110 @@ Bun.serve({
         );
         std::env::remove_var("SUPERAGENT_TEST_BUSY_PORT");
         std::env::remove_var("SUPERAGENT_TEST_FREE_PORT");
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manage_background_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "start a managed background echo please", "mgmtflow-001")
+                .contains("bg-started-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "manage grep the log please", "mgmtflow-002")
+                .contains("mgmt-grep-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(
+                reqs.contains("Search query:") && reqs.contains("MANAGE-MARKER-35"),
+                "grep header missing"
+            );
+            assert!(
+                reqs.contains("MANAGE-MARKER-35"),
+                "echo output must appear in grep matches"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "manage tail the log please", "mgmtflow-003")
+                .contains("mgmt-tail-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "manage list processes please", "mgmtflow-004")
+                .contains("mgmt-list-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "manage status without id please", "mgmtflow-005")
+                .contains("mgmt-reqid-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "manage unknown action please", "mgmtflow-006")
+                .contains("mgmt-unknown-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "manage list log files please", "mgmtflow-007")
+                .contains("mgmt-listlogs-ok")
+        );
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

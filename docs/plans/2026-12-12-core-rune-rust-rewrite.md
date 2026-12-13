@@ -425,6 +425,13 @@ contracts below, captured from source and live responses:
   `killSpecificProcess` semantics (protected gate + tree kill + verbatim
   messages). Mutating paths are permission-gated like `git_action`.
   Source: `processInspectionTools.ts`, `helpers.ts:560`.
+- **C46 `manage_background_process`** (slice 35): TS-faithful log service
+  (resolve/grep-with-context/slice/tail/head/list_logs verbatim formats,
+  ANSI stripping, `regex` crate for isRegex grep) behind list/status/
+  logs routing, send_input (piped stdin now stored on `BgProc`), kill,
+  wait (poll loop), and stream (windowed poll). `BgProc` gains
+  command/cwd/stdin/exit-state. Sources: `backgroundProcessTools.ts:91`,
+  `backgroundLogService.ts`, `ansi.ts`, `shellTools.ts:115`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -501,12 +508,18 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 35+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34
-  cover the tool round-trip, permission policy, eighty-seven tools (incl.
+  graph/memory engines) — slice 36+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35
+  cover the tool round-trip, permission policy, eighty-eight tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive, documents, PDF subset, media, selfdev,
   pinned-knowledge search/load, installed skills, switch_mode, web_search,
-  git_worktree, schedule, process inspection) and typed subagents.
+  git_worktree, schedule, process inspection, manage_background_process)
+  and typed subagents.
+- **U150** `inspect_background_log` keeps its slice-14 simplified output
+  formats (the TS log service formats live behind
+  `manage_background_process`); stream emits no live tool-output events;
+  list_logs has no workspace-task DB registry (memory records only);
+  invalid-regex error detail is Rust `regex` text, not JS RegExp text.
 - **U149** Slice background records carry no command/cwd (TS task map
   does), so process details for own tasks resolve via the OS query with
   `isSuperagentTask` flagged from the record; parent-PID protection is
@@ -1190,6 +1203,14 @@ Slice 34 (measured 2026-12-13):
 | Live OS inspection (real provider) | — | server's own port reported OCCUPIED with real PID + CIM command line; free port reported FREE | ✓ |
 | Regression: slices 1–33 tests | — | still green (32/32 suite) | ✓ |
 
+Slice 35 (measured 2026-12-13):
+
+| Target | Baseline | Slice 35 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `manage_background_flow` | — | 1/1 pass (grep/tail/list/list_logs TS formats on a real echo log; required-id and unknown-action errors verbatim) | PARITY ✓ (slice scope) |
+| Live manage (real provider) | — | model chained run→list→grep by returned id; TS grep block relayed verbatim (`1 matches found`, `Exited (code 0)`) | ✓ |
+| Regression: slices 1–34 tests | — | still green (33/33 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1229,7 +1250,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–34 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–35 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

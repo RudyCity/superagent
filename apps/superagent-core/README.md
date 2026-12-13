@@ -233,3 +233,8 @@ Slice 34 (process inspection) evidence: fixture test against a real
 listener + own PID proves busy/free/bad-port, find, free-on-free, and the
 protected-PID refusal; live run identified the slice server's own PID and
 command line via netstat + CIM.
+
+Slice 35 (manage_background_process) evidence: fixture test drives a real
+background echo through grep/tail/list/list_logs plus verbatim error
+paths; live run chained run→list→grep by returned processId with the
+real provider.
