@@ -238,3 +238,8 @@ Slice 35 (manage_background_process) evidence: fixture test drives a real
 background echo through grep/tail/list/list_logs plus verbatim error
 paths; live run chained run→list→grep by returned processId with the
 real provider.
+
+Slice 36 (tool evidence archives) evidence: fixture test proves the
+archive store, evidence formatting with marker, schema bypass, and strip
+keep-cycle behavior, plus a dispatch read; live run compacted a 3.3k read
+result mid-turn and the model resolved the marker via read_tool_archive.

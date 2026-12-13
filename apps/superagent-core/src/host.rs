@@ -2576,6 +2576,24 @@ fn build_final_prompt(material: &str) -> String {
 }
 
 fn format_summary_input(msgs: &[Value]) -> String {
+    let mut id_to_name: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for m in msgs {
+        if m.get("role").and_then(|r| r.as_str()) == Some("assistant") {
+            if let Some(calls) = m.get("tool_calls").and_then(|v| v.as_array()) {
+                for tc in calls {
+                    let id = tc.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = tc
+                        .pointer("/function/name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !id.is_empty() {
+                        id_to_name.insert(id.to_string(), name.to_string());
+                    }
+                }
+            }
+        }
+    }
     let joined = msgs
         .iter()
         .map(|m| {
@@ -2584,7 +2602,19 @@ fn format_summary_input(msgs: &[Value]) -> String {
                 .and_then(|r| r.as_str())
                 .unwrap_or("")
                 .to_uppercase();
-            format!("[{role}]: {}", content_text_of(m))
+            let text = content_text_of(m);
+            let text = if m.get("role").and_then(|r| r.as_str()) == Some("tool") {
+                let name = m
+                    .get("tool_call_id")
+                    .and_then(|v| v.as_str())
+                    .and_then(|id| id_to_name.get(id))
+                    .cloned()
+                    .unwrap_or_default();
+                format_tool_evidence(&text, &name, false, 900, None)
+            } else {
+                text
+            };
+            format!("[{role}]: {}", text)
         })
         .collect::<Vec<_>>()
         .join("\n\n");
@@ -2670,6 +2700,391 @@ fn summarize_messages(req: &TurnRequest, to_summarize: &[Value]) -> String {
 /// SummarizationStrategy port (provider summary with heuristic fallback).
 /// Rewrites the provider message list to [summary, ...kept] and records a
 /// compaction_events row. DB history itself is left untouched (U37).
+fn tool_evidence_as_line(input: &str) -> String {
+    let mut out = String::with_capacity(input.len().min(200));
+    let mut last_ws = false;
+    for c in input.chars() {
+        if c.is_whitespace() {
+            if !last_ws {
+                out.push(' ');
+            }
+            last_ws = true;
+        } else {
+            out.push(c);
+            last_ws = false;
+        }
+    }
+    out.chars().take(180).collect()
+}
+
+struct ToolEvidenceData {
+    kind: String,
+    status: Option<String>,
+    paths: Vec<String>,
+    messages: Vec<String>,
+    counts: Vec<String>,
+    tail: Vec<String>,
+}
+
+fn extract_tool_evidence(output: &str) -> ToolEvidenceData {
+    use sha2::{Digest, Sha256};
+    let _ = Sha256::digest(b""); // keep sha2 path referenced for archive fns below
+    let mut out = ToolEvidenceData {
+        kind: "text".to_string(),
+        status: None,
+        paths: Vec::new(),
+        messages: Vec::new(),
+        counts: Vec::new(),
+        tail: Vec::new(),
+    };
+    let trimmed = output.trim_start();
+    let redacted_re = regex::Regex::new(
+        r"(?i)(?:api.?key|token|secret|password|authorization|cookie|credential|private.?key)",
+    )
+    .unwrap();
+    let evidence_keys_re = regex::Regex::new(
+        r"(?i)^(?:status|success|ok|error|errors|warning|warnings|message|reason|code|exitCode|path|file|files|changed|modified|created|deleted|count|total|tests|passed|failed)$",
+    )
+    .unwrap();
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && output.chars().count() < 2_000_000
+    {
+        if let Ok(json) = serde_json::from_str::<Value>(trimmed) {
+            out.kind = "json".to_string();
+            fn visit(
+                obj: &Value,
+                depth: usize,
+                out: &mut ToolEvidenceData,
+                evidence_keys_re: &regex::Regex,
+                redacted_re: &regex::Regex,
+            ) {
+                if depth > 2 {
+                    return;
+                }
+                match obj {
+                    Value::Array(items) => {
+                        for v in items.iter().take(4) {
+                            visit(v, depth + 1, out, evidence_keys_re, redacted_re);
+                        }
+                    }
+                    Value::Object(map) => {
+                        for (key, value) in map.iter().take(32) {
+                            if redacted_re.is_match(key) {
+                                continue;
+                            }
+                            if value.is_object() || value.is_array() {
+                                if evidence_keys_re.is_match(key) {
+                                    visit(value, depth + 1, out, evidence_keys_re, redacted_re);
+                                }
+                                continue;
+                            }
+                            if !evidence_keys_re.is_match(key) {
+                                continue;
+                            }
+                            let value_str = match value {
+                                Value::String(s) => s.clone(),
+                                Value::Null => String::new(),
+                                other => other.to_string(),
+                            };
+                            let entry = format!("{}: {}", key, tool_evidence_as_line(&value_str));
+                            if key.eq_ignore_ascii_case("status")
+                                || key.eq_ignore_ascii_case("success")
+                                || key.eq_ignore_ascii_case("ok")
+                            {
+                                out.status = Some(entry);
+                            } else if key.eq_ignore_ascii_case("code")
+                                || key.eq_ignore_ascii_case("exitCode")
+                            {
+                                if out.status.is_none() {
+                                    out.status = Some(entry);
+                                } else {
+                                    out.counts.push(entry);
+                                }
+                            } else if matches!(
+                                key.to_lowercase().as_str(),
+                                "count" | "total" | "tests" | "passed" | "failed"
+                            ) {
+                                out.counts.push(entry);
+                            } else if matches!(
+                                key.to_lowercase().as_str(),
+                                "path"
+                                    | "file"
+                                    | "files"
+                                    | "changed"
+                                    | "modified"
+                                    | "created"
+                                    | "deleted"
+                            ) {
+                                out.paths.push(entry);
+                            } else {
+                                out.messages.push(entry);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            visit(&json, 0, &mut out, &evidence_keys_re, &redacted_re);
+        }
+    }
+    let path_like_re =
+        regex::Regex::new(r#"(?:^|[\s\"'(])(?:[A-Za-z0-9_.\-]+[/\\]){1,10}[A-Za-z0-9_.\-]+"#)
+            .unwrap();
+    let status_line_re =
+        regex::Regex::new(r"(?i)^(?:exit code|status|result|error code)\s*:").unwrap();
+    let message_line_re =
+        regex::Regex::new(r"(?i)(?:\b(error|failed|exception|warning|succeeded|passed|tests?)\b|^\s*[-+]\s+\S)")
+            .unwrap();
+    let head: String = output.chars().take(750_000).collect();
+    for line in head.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.chars().count() > 3000 || redacted_re.is_match(l) {
+            continue;
+        }
+        if status_line_re.is_match(l) && out.status.is_none() {
+            out.status = Some(tool_evidence_as_line(l));
+        }
+        if path_like_re.is_match(l) && out.paths.len() < 6 {
+            out.paths.push(tool_evidence_as_line(l));
+        }
+        if message_line_re.is_match(l) && out.messages.len() < 9 {
+            out.messages.push(tool_evidence_as_line(l));
+        }
+    }
+    let total_chars = output.chars().count();
+    let tail_start = total_chars.saturating_sub(2000);
+    let tail_text: String = output.chars().skip(tail_start).collect();
+    let tail_lines: Vec<&str> = tail_text.lines().collect();
+    let last_two: Vec<&str> = tail_lines.iter().rev().take(2).rev().copied().collect();
+    out.tail = last_two
+        .into_iter()
+        .filter(|l| !l.is_empty())
+        .map(tool_evidence_as_line)
+        .collect();
+    out
+}
+
+fn is_schema_bearing_tool_result(name: &str, output: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    if !matches!(
+        n.as_str(),
+        "describe_tool" | "list_tools" | "get_skills" | "use_skill"
+    ) {
+        return false;
+    }
+    regex::Regex::new(r#""(?:parameters|properties|input_schema|inputSchema|required)"\s*:"#)
+        .map(|re| re.is_match(output))
+        .unwrap_or(false)
+}
+
+fn format_tool_evidence(
+    output: &str,
+    name: &str,
+    is_error: bool,
+    max_chars: usize,
+    archive_id: Option<&str>,
+) -> String {
+    let output_len = output.chars().count();
+    if output_len <= max_chars {
+        return output.to_string();
+    }
+    if is_schema_bearing_tool_result(name, output) {
+        return output.to_string();
+    }
+    let data = extract_tool_evidence(output);
+    let budget = (max_chars.saturating_sub(160)).max(100);
+    let mut facts: Vec<String> = vec![format!(
+        "Tool: {}{}",
+        name,
+        if is_error { " (error)" } else { "" }
+    )];
+    facts.push(format!("Format: {}", data.kind));
+    if let Some(s) = &data.status {
+        facts.push(s.clone());
+    }
+    facts.extend(data.counts.iter().take(3).cloned());
+    facts.extend(data.paths.iter().take(5).cloned());
+    facts.extend(data.messages.iter().take(8).cloned());
+    let tail_len = data.tail.len().min(2);
+    facts.extend(data.tail.iter().skip(data.tail.len() - tail_len).cloned());
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let unique: Vec<String> = facts
+        .into_iter()
+        .filter(|f| seen.insert(f.clone()))
+        .collect();
+    let joined = unique.join("\n");
+    let unique_sliced: String = joined.chars().take(budget).collect();
+    let archive_suffix = match archive_id {
+        Some(id) => format!("; /compact tool {id} [offset] to inspect original"),
+        None => "; original may be unavailable".to_string(),
+    };
+    format!(
+        "{unique_sliced}\n[truncated — structured tool result: {output_len} characters{archive_suffix}]"
+    )
+}
+
+fn archive_session_key(session_path: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let resolved = resolve_path(session_path).to_lowercase();
+    let digest = Sha256::digest(resolved.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect::<String>()[..32].to_string()
+}
+
+fn archive_tool_output(
+    session_path: &str,
+    output: &str,
+    name: &str,
+    is_error: bool,
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if session_path.is_empty()
+        || output.chars().count() < 800
+        || output.len() > 512 * 1024
+    {
+        return None;
+    }
+    let session_id = archive_session_key(session_path);
+    let id_input = format!("{}\0{}", name, output);
+    let id_digest = Sha256::digest(id_input.as_bytes());
+    let id: String = id_digest.iter().map(|b| format!("{b:02x}")).collect::<String>()[..24]
+        .to_string();
+    let conn = open_rw().ok()?;
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS compaction_tool_archive (session_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, is_error INTEGER NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(session_id,id))",
+    );
+    let now = now_ms_i64();
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO compaction_tool_archive (session_id,id,name,is_error,body,created_at) VALUES (?1,?2,?3,?4,?5,?6)",
+        rusqlite::params![
+            session_id,
+            id,
+            name.chars().take(128).collect::<String>(),
+            if is_error { 1 } else { 0 },
+            output,
+            now
+        ],
+    );
+    let _ = conn.execute(
+        "DELETE FROM compaction_tool_archive WHERE created_at < ?1",
+        rusqlite::params![now - 30 * 86400_000],
+    );
+    let _ = conn.execute(
+        "DELETE FROM compaction_tool_archive WHERE session_id=?1 AND id NOT IN (SELECT id FROM compaction_tool_archive WHERE session_id=?1 ORDER BY created_at DESC LIMIT 40)",
+        rusqlite::params![session_id],
+    );
+    Some(id)
+}
+
+fn read_archived_tool_output(
+    session_path: &str,
+    id: &str,
+    offset: i64,
+    page_size: i64,
+) -> Option<(String, String, usize, Option<usize>)> {
+    if session_path.is_empty()
+        || id.len() != 24
+        || !id.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let session_id = archive_session_key(session_path);
+    let conn = open_rw().ok()?;
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT name,body FROM compaction_tool_archive WHERE session_id=?1 AND id=?2",
+            rusqlite::params![session_id, id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .ok();
+    let (name, body) = row?;
+    let total = body.chars().count();
+    let at = (offset.max(0) as usize).min(total);
+    let page = page_size.clamp(200, 5000) as usize;
+    let end = (at + page).min(total);
+    let text: String = body.chars().skip(at).take(end - at).collect();
+    let next = if end < total { Some(end) } else { None };
+    Some((name, text, total, next))
+}
+
+fn session_file_path(req: &TurnRequest) -> Option<String> {
+    let conn = open_rw().ok()?;
+    conn.query_row(
+        "SELECT file_path FROM sessions WHERE id = ?1",
+        rusqlite::params![req.session_id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .filter(|s| !s.is_empty())
+}
+
+fn strip_old_tool_results(session_path: Option<&str>, messages: &mut Vec<Value>) {
+    const KEEP_CYCLES: usize = 2;
+    const ROUTINE: &[&str] = &[
+        "read_file",
+        "read",
+        "list_directory",
+        "list_dir",
+        "grep",
+        "grep_search",
+        "glob",
+        "view_file",
+        "view",
+    ];
+    let mut id_to_name: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for m in messages.iter() {
+        if m.get("role").and_then(|r| r.as_str()) == Some("assistant") {
+            if let Some(calls) = m.get("tool_calls").and_then(|v| v.as_array()) {
+                for tc in calls {
+                    let id = tc.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = tc
+                        .pointer("/function/name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !id.is_empty() {
+                        id_to_name.insert(id.to_string(), name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let mut tool_seen: usize = 0;
+    for idx in (0..messages.len()).rev() {
+        let is_tool = messages[idx].get("role").and_then(|r| r.as_str()) == Some("tool");
+        if !is_tool {
+            continue;
+        }
+        tool_seen += 1;
+        let name = messages[idx]
+            .get("tool_call_id")
+            .and_then(|v| v.as_str())
+            .and_then(|id| id_to_name.get(id))
+            .cloned()
+            .unwrap_or_default();
+        let keep_cycles = if ROUTINE.contains(&name.as_str()) {
+            (KEEP_CYCLES - 1).max(1)
+        } else {
+            KEEP_CYCLES
+        };
+        if tool_seen <= keep_cycles {
+            continue;
+        }
+        let Some(content) = messages[idx].get("content").and_then(|v| v.as_str()).map(|s| s.to_string()) else {
+            continue;
+        };
+        if content.contains("[truncated —") || content.contains("[Error truncated]") {
+            continue;
+        }
+        if content.chars().count() <= 1200 {
+            continue;
+        }
+        let archive_id = session_path
+            .and_then(|sp| archive_tool_output(sp, &content, &name, false));
+        let compacted =
+            format_tool_evidence(&content, &name, false, 1200, archive_id.as_deref());
+        messages[idx]["content"] = Value::String(compacted);
+    }
+}
+
 fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
     if messages.len() <= 10 {
         return;
@@ -2839,6 +3254,10 @@ fn run_provider_turn_inner(
     let mut all_calls: Vec<Value> = Vec::new();
     let mut all_results: Vec<Value> = Vec::new();
     for round in 0..25 {
+        if round > 0 {
+            let sp = session_file_path(req);
+            strip_old_tool_results(sp.as_deref(), &mut messages);
+        }
         let mut req_messages: Vec<Value> = Vec::new();
         if !req.system_prompt.is_empty() {
             req_messages.push(serde_json::json!({
@@ -3476,6 +3895,22 @@ fn tool_schemas() -> Value {
                         "offset": {"type": "number"},
                         "limit": {"type": "number"}
                     }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_tool_archive",
+                "description": "Read the full original output of a truncated tool result. Use the archive id shown in the truncated result marker ('/compact tool <id> [offset] to inspect original'). Pages through the archived output with offset/pageSize.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "24-char hex archive id from the truncated result marker"},
+                        "offset": {"type": "number", "description": "Character offset into the archived output (default 0)"},
+                        "pageSize": {"type": "number", "description": "Max characters to return (default 3000)"}
+                    },
+                    "required": ["id"]
                 }
             }
         },
@@ -4507,6 +4942,7 @@ fn tool_description(name: &str, args: &Value) -> String {
         "free_port" => format!("Free port: {}", get("port")),
         "find_process" => format!("Find process: {}", get("query")),
         "manage_background_process" => format!("Manage background ({})", get("action")),
+        "read_tool_archive" => format!("Read tool archive: {}", get("id")),
         "call_mcp_tool" => format!("Call MCP tool: {}/{}", get("server"), get("tool")),
         "list_tools" => "List tools".to_string(),
         "define_subagent" => format!("Define subagent: {}", get("name")),
@@ -6050,6 +6486,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "free_port",
             "find_process",
             "manage_background_process",
+            "read_tool_archive",
             "fetch_url",
             "inspect_background_log",
             "list_mcp_tools",
@@ -6110,6 +6547,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "free_port",
             "find_process",
             "manage_background_process",
+            "read_tool_archive",
             "fetch_url",
             "run_background_process",
             "inspect_background_log",
@@ -9116,6 +9554,50 @@ fn perform_list_logs(limit: Option<f64>) -> String {
         "Background Task Log Files ({total} total in {log_dir_disp}):\n{}{more_notice}\n\nTip: Use manage_background_process(action: 'grep', processId: '<id>', query: '<term>') to search, or (action: 'tail', processId: '<id>') to view recent output.",
         items.join("\n")
     )
+}
+
+fn execute_read_tool_archive(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    if id.is_empty() {
+        return ("Error: The 'id' parameter is required.".to_string(), true);
+    }
+    let offset: i64 = args
+        .get("offset")
+        .and_then(|v| v.as_f64())
+        .map(|f| f.trunc() as i64)
+        .unwrap_or(0);
+    let page_size: i64 = args
+        .get("pageSize")
+        .and_then(|v| v.as_f64())
+        .map(|f| f.trunc() as i64)
+        .unwrap_or(3000);
+    let Some(session_path) = session_file_path(req) else {
+        return (
+            "Error: No active session history path available.".to_string(),
+            true,
+        );
+    };
+    match read_archived_tool_output(&session_path, id, offset, page_size) {
+        None => (
+            format!("Error: Archived tool output \"{id}\" not found for this session."),
+            true,
+        ),
+        Some((name, text, total_chars, next_offset)) => {
+            let header = format!(
+                "[tool archive {} | {} | chars {}-{} of {}{}]",
+                id,
+                name,
+                offset.max(0),
+                offset.max(0) + text.chars().count() as i64,
+                total_chars,
+                match next_offset {
+                    Some(n) => format!(" | more available, next offset {n}"),
+                    None => String::new(),
+                }
+            );
+            (format!("{header}\n{text}"), false)
+        }
+    }
 }
 
 fn execute_manage_background(req: &TurnRequest, args: &Value) -> (String, bool) {
@@ -30033,6 +30515,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "free_port" => execute_free_port(req, tc, args, description),
         "find_process" => execute_find_process(args),
         "manage_background_process" => execute_manage_background(req, args),
+        "read_tool_archive" => execute_read_tool_archive(req, args),
         "present_plan" => execute_present_plan(req, args),
         "save_shared_memory" => execute_save_shared_memory(req, args),
         "read_shared_memory" => execute_read_shared_memory(req, args),
@@ -30670,6 +31153,8 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("[tool archive ") {
+                            sse_text("archive-read-ok")
                         } else if last_content.contains("matches found") {
                             sse_text("mgmt-grep-ok")
                         } else if last_content.contains("End of log (1 lines total)") {
@@ -31350,6 +31835,14 @@ process.stdin.on("data", (chunk) => {
                             "call_186",
                             "schedule",
                             &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
+                        )
+                    } else if last_content.contains("read the archived tool output") {
+                        let archive_id = std::env::var("SUPERAGENT_TEST_ARCHIVE_ID")
+                            .unwrap_or_default();
+                        sse_tool(
+                            "call_211",
+                            "read_tool_archive",
+                            &serde_json::json!({"id": archive_id}),
                         )
                     } else if last_content.contains("start a managed background echo") {
                         sse_tool(
@@ -36503,6 +36996,176 @@ Bun.serve({
             run_turn(&mut engine, "manage list log files please", "mgmtflow-007")
                 .contains("mgmt-listlogs-ok")
         );
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tool_evidence_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let sp = format!("{ws}/history/single/sess_archive36/sess_archive36.json");
+        let big = format!(
+            "ARCHIVE-MARKER-36 {}\nstatus: ok\n/path/to/file.txt",
+            "x".repeat(2000)
+        );
+        let big_chars = big.chars().count();
+        let id = archive_tool_output(&sp, &big, "read_file", false)
+            .expect("archive must be written");
+        assert_eq!(id.len(), 24);
+        let (name, text, total, next) =
+            read_archived_tool_output(&sp, &id, 0, 3000).expect("archive page");
+        assert_eq!(name, "read_file");
+        assert!(text.contains("ARCHIVE-MARKER-36"));
+        assert_eq!(total, big_chars);
+        assert_eq!(next, None);
+        let (_, tail_text, _, _) =
+            read_archived_tool_output(&sp, &id, (big_chars - 10) as i64, 300)
+                .expect("tail page");
+        assert_eq!(tail_text.chars().count(), 10);
+        let formatted = format_tool_evidence(&big, "read_file", false, 1200, Some(&id));
+        assert!(
+            formatted.contains(&format!("/compact tool {id} [offset] to inspect original")),
+            "marker missing: {formatted}"
+        );
+        assert!(formatted.contains("[truncated — structured tool result:"));
+        assert!(formatted.chars().count() < big_chars);
+        let schema_text = "{\"name\":\"x\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}".repeat(30);
+        assert_eq!(
+            format_tool_evidence(&schema_text, "describe_tool", false, 900, None),
+            schema_text,
+            "schema-bearing results must bypass evidence compaction"
+        );
+
+        // Strip: 4 tool cycles; oldest beyond keep-cycles compacted+archived.
+        let big_a = format!("MARKER-A36 {}", "a".repeat(2000));
+        let big_b = format!("MARKER-B36 {}", "b".repeat(2000));
+        let big_c = format!("MARKER-C36 {}", "c".repeat(2000));
+        let big_d = format!("MARKER-D36 {}", "d".repeat(2000));
+        let tc = |id: &str, name: &str| {
+            serde_json::json!({"role": "assistant", "content": Value::Null, "tool_calls": [{"id": id, "type": "function", "function": {"name": name, "arguments": "{}"}}]})
+        };
+        let tool_msg = |id: &str, content: &str| {
+            serde_json::json!({"role": "tool", "tool_call_id": id, "content": content})
+        };
+        let mut msgs: Vec<Value> = vec![
+            serde_json::json!({"role": "user", "content": "go36"}),
+            tc("c1", "read_file"),
+            tool_msg("c1", &big_a),
+            tc("c2", "run_command"),
+            tool_msg("c2", &big_b),
+            tc("c3", "read_file"),
+            tool_msg("c3", &big_c),
+            tc("c4", "run_command"),
+            tool_msg("c4", &big_d),
+        ];
+        strip_old_tool_results(Some(&sp), &mut msgs);
+        let content_of = |msgs: &[Value], i: usize| -> String {
+            msgs[i].get("content").and_then(|v| v.as_str()).unwrap_or("").to_string()
+        };
+        assert_eq!(content_of(&msgs, 8), big_d, "newest cycle must stay intact");
+        assert!(
+            content_of(&msgs, 6).contains("[truncated — structured tool result:"),
+            "routine cycle 2 back must compact"
+        );
+        assert!(
+            content_of(&msgs, 4).contains("[truncated — structured tool result:"),
+            "non-routine cycle 3 back must compact"
+        );
+        assert!(
+            content_of(&msgs, 2).contains("[truncated — structured tool result:"),
+            "oldest cycle must compact"
+        );
+        let c2_text = content_of(&msgs, 4);
+        let marker_pos = c2_text.find("/compact tool ").expect("archive marker");
+        let c2_id = &c2_text[marker_pos + 14..marker_pos + 38];
+        let (_, restored, _, _) =
+            read_archived_tool_output(&sp, c2_id, 0, 3000).expect("stripped archive readable");
+        assert!(restored.contains("MARKER-B36"), "archived original must round-trip");
+
+        // Dispatch turn: seed an archive under the real session file path.
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+        assert!(
+            run_turn(&mut engine, "save a memory please", "archflow-001")
+                .contains("memory-saved-ok")
+        );
+        let session_path = {
+            let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+            conn.query_row(
+                "SELECT file_path FROM sessions WHERE id = ?1",
+                rusqlite::params![sid],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        let live_big = format!("ARCHIVE-LIVE36 {}", "z".repeat(2500));
+        let live_id = archive_tool_output(&session_path, &live_big, "read_file", false)
+            .expect("live archive");
+        std::env::set_var("SUPERAGENT_TEST_ARCHIVE_ID", &live_id);
+        assert!(
+            run_turn(&mut engine, "read the archived tool output please", "archflow-002")
+                .contains("archive-read-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("[tool archive "), "archive header missing");
+            assert!(reqs.contains("ARCHIVE-LIVE36"), "archived body missing");
+        }
+        std::env::remove_var("SUPERAGENT_TEST_ARCHIVE_ID");
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
