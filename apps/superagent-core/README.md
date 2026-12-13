@@ -353,3 +353,7 @@ real DOM terminal lines from headless Chrome and dispatched input.
 Slice 60 (CDP session archive) evidence: fixture test with bun stub
 proves start/status/stop + transcript/manifest on disk; live run encoded
 a real 97-frame compact MP4 from headless Chrome screenshots (saved).
+
+Slice 61 (discover + takeover gate) evidence: fixture test with bun HTTP
+stub proves TLine hint detection + sanitized session status; live run
+discovered real Chrome targets and hit the virtual-display gate verbatim.

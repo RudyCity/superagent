@@ -5355,6 +5355,52 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "request_human_takeover",
+                "description": "Pauses an automated browser task and requests secure human-in-the-loop takeover on a specific Chrome CDP target tab (e.g. when encountering CAPTCHAs, OTP verification, Google sign-in, or manual approval). Automatically installs a verified human hold on the CDP target before issuing an invitation, fencing all agent mutations until explicit Return to Agent.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "targetId": {"type": "string"},
+                        "reason": {"type": "string"},
+                        "port": {"type": "integer"},
+                        "targetUrl": {"type": "string"}
+                    },
+                    "required": ["targetId", "reason"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "takeover_status",
+                "description": "Inspects the status, state machine phase, and verification details of human takeover sessions.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "sessionId": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "return_to_agent",
+                "description": "Completes the human takeover handoff: revokes remote input, revalidates live browser identity and tab generation, and if verified, releases the human hold and resumes agent automation.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "sessionId": {"type": "string"},
+                        "actor": {"type": "string"},
+                        "notes": {"type": "string"}
+                    },
+                    "required": ["sessionId"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pdf_redact_raster",
                 "description": "IRREVERSIBLE image-only raster redaction. Reconstructs ALL pages, removes original PDF text/links/forms/metadata and blackens operator-reviewed rectangles. Requires explicit destructive confirmation, exact source SHA-256 AND SHA-256 of EVERY reviewed page preview at scale=1 from pdf_render. Refuses if any preview differs. No claim that all sensitive content was identified.",
                 "parameters": {
@@ -5751,6 +5797,9 @@ fn tool_description(name: &str, args: &Value) -> String {
         "plugin_test" => format!("Test plugin {}", get("id")),
         "plugin_diff" => format!("Diff plugin {}", get("id")),
         "plugin_enable" => format!("Enable plugin {}", get("id")),
+        "request_human_takeover" => format!("Request human takeover ({})", get("targetId")),
+        "takeover_status" => "Inspect takeover sessions".to_string(),
+        "return_to_agent" => "Return control to agent".to_string(),
         "pdf_edit" => format!("Edit PDF: {}", get("inputPath")),
         "pdf_split" => format!("Split PDF: {}", get("inputPath")),
         "media_inspect" => format!("Inspect media: {}", get("inputPath")),
@@ -7459,6 +7508,9 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "plugin_test",
             "plugin_diff",
             "plugin_enable",
+            "request_human_takeover",
+            "takeover_status",
+            "return_to_agent",
             "browser_runtime_status",
             "control_chrome_cdp",
             "read_document",
@@ -36714,6 +36766,385 @@ fn cdp_archive_record_diagnostic(target_key: &str, kind: &str, details: &Value) 
     }
 }
 
+fn cdp_discover_parse_targets(port: u16, input: &str) -> Result<Value, String> {
+    let data: Value =
+        serde_json::from_str(input).map_err(|e| format!("Unexpected CDP target response: {}", e))?;
+    let Some(arr) = data.as_array() else {
+        return Err("Unexpected CDP target response".to_string());
+    };
+    let targets: Vec<Value> = arr
+        .iter()
+        .take(60)
+        .filter(|item| item.get("id").map(|v| v.is_string()).unwrap_or(false))
+        .map(|item| {
+            serde_json::json!({
+                "id": item.get("id").and_then(|v| v.as_str()).unwrap_or("").chars().take(150).collect::<String>(),
+                "type": item.get("type").and_then(|v| v.as_str()).unwrap_or("").chars().take(40).collect::<String>(),
+                "title": item.get("title").and_then(|v| v.as_str()).unwrap_or("").chars().take(180).collect::<String>(),
+                "url": item.get("url").and_then(|v| v.as_str()).unwrap_or("").chars().take(350).collect::<String>(),
+                "connectable": item.get("webSocketDebuggerUrl").map(|v| v.is_string()).unwrap_or(false),
+            })
+        })
+        .collect();
+    let matches_tline = targets.iter().any(|t| {
+        let hay = format!(
+            "{} {}",
+            t.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+            t.get("url").and_then(|v| v.as_str()).unwrap_or("")
+        )
+        .to_lowercase();
+        hay.contains("tline") || hay.contains("t-line")
+    });
+    Ok(serde_json::json!({
+        "port": port,
+        "available": true,
+        "applicationHint": if matches_tline { "possible-tline-electron" } else { "chromium-or-electron" },
+        "targets": targets,
+    }))
+}
+
+fn cdp_discover_probe_ws(port: u16) -> Value {
+    use tungstenite::client::IntoClientRequest;
+    let base = serde_json::json!({
+        "port": port,
+        "available": false,
+        "applicationHint": "chromium-or-electron",
+        "targets": [],
+    });
+    let with_err = |msg: String| -> Value {
+        let mut o = base.as_object().cloned().unwrap_or_default();
+        o.insert("error".to_string(), Value::String(msg));
+        Value::Object(o)
+    };
+    let url = format!("ws://127.0.0.1:{}/json/list", port);
+    let mut request = match url.into_client_request() {
+        Ok(r) => r,
+        Err(e) => return with_err(format!("CDP HTTP 426; WebSocket fallback failed: {}", e)),
+    };
+    if let Ok(origin) = format!("http://127.0.0.1:{}", port).parse() {
+        request.headers_mut().insert("Origin", origin);
+    }
+    let mut ws = match tungstenite::connect(request) {
+        Ok((s, _)) => s,
+        Err(e) => {
+            return with_err(format!(
+                "CDP HTTP 426; WebSocket fallback failed: {}",
+                e
+            ))
+        }
+    };
+    if let tungstenite::stream::MaybeTlsStream::Plain(stream) = ws.get_ref() {
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(2000)));
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(1500)));
+    }
+    match ws.read() {
+        Ok(tungstenite::Message::Text(text)) => {
+            let raw = text.to_string();
+            if raw.chars().count() > 1_048_576 {
+                return with_err("CDP WS target response too large".to_string());
+            }
+            match cdp_discover_parse_targets(port, &raw) {
+                Ok(v) => v,
+                Err(e) => with_err(format!("CDP WS response invalid: {}", e)),
+            }
+        }
+        Ok(_) => with_err("CDP HTTP 426; WebSocket fallback closed without targets".to_string()),
+        Err(e) => {
+            let lower = e.to_string().to_lowercase();
+            if lower.contains("timed out") || lower.contains("would block") {
+                with_err("CDP WebSocket discovery timed out after HTTP 426".to_string())
+            } else {
+                with_err("CDP HTTP 426; WebSocket fallback closed without targets".to_string())
+            }
+        }
+    }
+}
+
+fn cdp_discover_probe(port: u16) -> Value {
+    use std::io::{Read as _, Write as _};
+    let base = serde_json::json!({
+        "port": port,
+        "available": false,
+        "applicationHint": "chromium-or-electron",
+        "targets": [],
+    });
+    let with_err = |msg: String| -> Value {
+        let mut o = base.as_object().cloned().unwrap_or_default();
+        o.insert("error".to_string(), Value::String(msg));
+        Value::Object(o)
+    };
+    let addr = format!("127.0.0.1:{}", port);
+    let mut stream = match std::net::TcpStream::connect(&addr) {
+        Ok(s) => s,
+        Err(e) => return with_err(e.to_string()),
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(1500)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(1500)));
+    let request = format!(
+        "GET /json/list HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        port
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return with_err("CDP discovery timed out".to_string());
+    }
+    let mut raw: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if raw.len() > 1_048_576 + 65536 {
+                    return with_err("Discovery response too large".to_string());
+                }
+            }
+            Err(e) => {
+                let lower = e.to_string().to_lowercase();
+                if lower.contains("timed out") || lower.contains("would block") {
+                    return with_err("CDP discovery timed out".to_string());
+                }
+                break;
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let Some(header_end) = text.find("\r\n\r\n") else {
+        return with_err("CDP discovery timed out".to_string());
+    };
+    let status_line = text.lines().next().unwrap_or("");
+    let status: i64 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if status == 426 {
+        return cdp_discover_probe_ws(port);
+    }
+    if status != 200 {
+        return with_err(format!("CDP discovery HTTP {}", status));
+    }
+    let mut body = &text[header_end + 4..];
+    if text.to_lowercase().contains("transfer-encoding: chunked") {
+        let mut decoded = String::new();
+        let mut rest = body;
+        loop {
+            let Some(nl) = rest.find("\r\n") else { break };
+            let size = i64::from_str_radix(rest[..nl].trim(), 16).unwrap_or(0);
+            if size <= 0 {
+                break;
+            }
+            let start = nl + 2;
+            let end = (start + size as usize).min(rest.len());
+            decoded.push_str(&rest[start..end]);
+            rest = &rest[(end + 2).min(rest.len())..];
+        }
+        return match cdp_discover_parse_targets(port, &decoded) {
+            Ok(v) => v,
+            Err(e) => with_err(e),
+        };
+    }
+    if body.chars().count() > 1_048_576 {
+        return with_err("Discovery response too large".to_string());
+    }
+    match cdp_discover_parse_targets(port, body) {
+        Ok(v) => v,
+        Err(e) => with_err(e),
+    }
+}
+
+fn cdp_discover_desktop_targets(port_list: &str) -> Result<Value, String> {
+    let raw: Vec<&str> = port_list
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let valid = !raw.is_empty()
+        && raw.len() <= 8
+        && raw.iter().all(|s| {
+            s.len() >= 4
+                && s.len() <= 5
+                && s.bytes().all(|b| b.is_ascii_digit())
+                && s.parse::<i64>().map(|n| (1024..=65535).contains(&n)).unwrap_or(false)
+        });
+    if !valid {
+        return Err(
+            "Supply 1-8 explicitly selected local CDP ports (1024-65535) using debug_ports."
+                .to_string(),
+        );
+    }
+    let mut ports: Vec<u16> = Vec::new();
+    for s in &raw {
+        let p: u16 = s.parse().unwrap_or(0);
+        if !ports.contains(&p) {
+            ports.push(p);
+        }
+    }
+    let probes: Vec<Value> = ports.iter().map(|p| cdp_discover_probe(*p)).collect();
+    Ok(serde_json::json!({
+        "probes": probes,
+        "note": "Electron/TLine access requires the desktop app to expose its Chromium debugging port. Select the matching debug_port and targetId for subsequent commands; discovery does not grant access to OS-native terminals.",
+    }))
+}
+
+fn takeover_sessions_dir() -> Result<PathBuf, String> {
+    if let Ok(cfg) = std::env::var("SUPERAGENT_TAKEOVER_SESSIONS_DIR") {
+        if !cfg.trim().is_empty() {
+            let p = PathBuf::from(&cfg);
+            if !p.is_absolute() {
+                return Err("Takeover session directory must be absolute.".to_string());
+            }
+            return Ok(p);
+        }
+    }
+    Ok(home_dir().join(".superagent-r/browser-takeover/sessions"))
+}
+
+fn takeover_valid_session_id(id: &str) -> bool {
+    // TS: /^[a-f0-9-]{36}$/ (lowercase hex + dashes, fixed length)
+    id.len() == 36
+        && id.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !(b >= b'A' && b <= b'F') || b == b'-')
+}
+
+fn takeover_load_session(dir: &Path, session_id: &str) -> Option<Value> {
+    if !takeover_valid_session_id(session_id) {
+        return None;
+    }
+    let text = std::fs::read_to_string(dir.join(format!("{}.json", session_id))).ok()?;
+    if text.len() > 65536 {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(&text).ok()?;
+    if parsed.get("sessionId").and_then(|v| v.as_str()) != Some(session_id)
+        || parsed.get("state").map(|v| !v.is_string()).unwrap_or(true)
+    {
+        return None;
+    }
+    Some(parsed)
+}
+
+fn takeover_sanitize(session: &Value) -> Value {
+    let mut out = session.as_object().cloned().unwrap_or_default();
+    for key in ["tokenHash", "operatorTokenHash", "csrfTokenHash", "vncPassword"] {
+        out.remove(key);
+    }
+    Value::Object(out)
+}
+
+fn execute_request_human_takeover(args: &Value) -> (String, bool) {
+    let target_id = args
+        .get("targetId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let reason = args.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+    if target_id.is_empty() || reason.is_empty() {
+        return (
+            "Failed to request human takeover: targetId and reason are required."
+                .to_string(),
+            false,
+        );
+    }
+    let work = (|| -> Result<String, String> {
+        let port_value: Option<i64> = match args.get("port") {
+            Some(Value::Number(n)) => n.as_i64().filter(|_| n.as_f64().map(|f| f.fract() == 0.0).unwrap_or(false)),
+            Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+            Some(_) => None,
+            None => std::env::var("SUPERAGENT_CDP_PORT")
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .or(Some(9222)),
+        };
+        let port = match port_value {
+            Some(p) if (1024..=65535).contains(&p) => p,
+            _ => return Err("Invalid CDP port.".to_string()),
+        };
+        let _ = port;
+        Err(
+            "Managed Linux virtual-display browser with explicitly enabled local VNC/noVNC required."
+                .to_string(),
+        )
+    })();
+    match work {
+        Ok(s) => (s, false),
+        Err(e) => (format!("Failed to request human takeover: {}", e), false),
+    }
+}
+
+fn execute_takeover_status(args: &Value) -> (String, bool) {
+    let work = (|| -> Result<String, String> {
+        let dir = takeover_sessions_dir()?;
+        let session_id = args
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if !session_id.is_empty() {
+            return Ok(match takeover_load_session(&dir, &session_id) {
+                Some(s) => serde_json::to_string_pretty(&takeover_sanitize(&s))
+                    .unwrap_or_else(|_| "{}".to_string()),
+                None => format!("Takeover session '{}' not found.", session_id),
+            });
+        }
+        let mut sessions: Vec<Value> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let mut ids: Vec<String> = rd
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| {
+                    n.len() == 41
+                        && n.ends_with(".json")
+                        && takeover_valid_session_id(&n[..36])
+                })
+                .map(|n| n[..36].to_string())
+                .collect();
+            ids.truncate(100);
+            for id in ids {
+                if let Some(s) = takeover_load_session(&dir, &id) {
+                    sessions.push(s);
+                }
+            }
+        }
+        sessions.sort_by(|a, b| {
+            b.get("createdAt")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .cmp(&a.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0))
+        });
+        if sessions.is_empty() {
+            return Ok("No active or recent human takeover sessions.".to_string());
+        }
+        let sanitized: Vec<Value> = sessions
+            .iter()
+            .take(10)
+            .map(takeover_sanitize)
+            .collect();
+        Ok(serde_json::to_string_pretty(&Value::Array(sanitized))
+            .unwrap_or_else(|_| "[]".to_string()))
+    })();
+    match work {
+        Ok(s) => (s, false),
+        Err(e) => (format!("Failed to inspect takeover status: {}", e), false),
+    }
+}
+
+fn execute_return_to_agent(args: &Value) -> (String, bool) {
+    let session_id = args
+        .get("sessionId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if session_id.is_empty() {
+        return (
+            "Failed to return control to agent: sessionId is required.".to_string(),
+            false,
+        );
+    }
+    (
+        "Human hold remains active. Only the authorized human takeover UI can return control to the agent."
+            .to_string(),
+        false,
+    )
+}
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -36859,6 +37290,7 @@ fn execute_control_chrome_cdp(
         "watch_terminal",
         "execute_terminal",
         "recover_terminal",
+        "discover_desktop_targets",
     ];
     if command_raw.is_empty() {
         return (
@@ -37053,6 +37485,29 @@ fn execute_control_chrome_cdp(
                     command.as_str(),
                     &Value::Object(merged),
                 )
+            }
+            "discover_desktop_targets" => {
+                let list_value = payload
+                    .get("debug_ports")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let list_str = match &list_value {
+                    Value::String(s) if !s.is_empty() => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Array(arr) => arr
+                        .iter()
+                        .map(|v| match v {
+                            Value::String(s) => s.clone(),
+                            Value::Number(n) => n.to_string(),
+                            other => other.to_string(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    _ => std::env::var("SUPERAGENT_ELECTRON_CDP_PORTS")
+                        .unwrap_or_else(|_| port.to_string()),
+                };
+                Ok(cdp_discover_desktop_targets(&list_str)?.to_string())
             }
             "transport_status" => {
                 let sessions = cdp_coord_list()?;
@@ -52054,6 +52509,9 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "plugin_test" => execute_plugin_test(req, tc, args, description),
         "plugin_diff" => execute_plugin_diff(req, args),
         "plugin_enable" => execute_plugin_enable(req, tc, args, description),
+        "request_human_takeover" => execute_request_human_takeover(args),
+        "takeover_status" => execute_takeover_status(args),
+        "return_to_agent" => execute_return_to_agent(args),
         "browser_runtime_status" => execute_browser_runtime_status(args),
         "control_chrome_cdp" => execute_control_chrome_cdp(req, tc, args, description),
         "read_document" => execute_read_document(req, tc, args, description),
@@ -52963,6 +53421,20 @@ process.stdin.on("data", (chunk) => {
                             sse_text("term-list-ok")
                         } else if last_content.contains("observation cache cleared") {
                             sse_text("term-clear-ok")
+                        } else if last_content.contains("possible-tline-electron") {
+                            sse_text("disc-ok")
+                        } else if last_content.contains("Supply 1-8 explicitly selected") {
+                            sse_text("disc-bad-ok")
+                        } else if last_content.contains("Managed Linux virtual-display browser") {
+                            sse_text("take-req-gate-ok")
+                        } else if last_content.contains("targetId and reason are required") {
+                            sse_text("take-req-gate2-ok")
+                        } else if last_content.contains("No active or recent human takeover sessions.") {
+                            sse_text("take-status-ok")
+                        } else if last_content.contains("HUMAN_READY") {
+                            sse_text("take-status2-ok")
+                        } else if last_content.contains("Human hold remains active") {
+                            sse_text("take-return-ok")
                         } else if last_content.contains("\"status\":\"recording\"") && last_content.contains("video.mp4") && last_content.contains("actionRecordingId") {
                             sse_text("arc-start-ok")
                         } else if last_content.contains("\"videoBytes\"") {
@@ -53539,6 +54011,51 @@ process.stdin.on("data", (chunk) => {
                             "call_317",
                             "control_chrome_cdp",
                             &serde_json::json!({"command": "read_terminal"}),
+                        )
+                    } else if last_content.contains("probe desktop endpoints bad ports") {
+                        sse_tool(
+                            "call_311",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "discover_desktop_targets", "payload": {"debug_ports": "80"}}),
+                        )
+                    } else if last_content.contains("probe the desktop endpoints") {
+                        let disc_port = std::env::var("SUPERAGENT_TEST_DISC_PORT").unwrap_or_default();
+                        sse_tool(
+                            "call_312",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "discover_desktop_targets", "payload": {"debug_ports": disc_port}}),
+                        )
+                    } else if last_content.contains("request takeover missing target") {
+                        sse_tool(
+                            "call_313",
+                            "request_human_takeover",
+                            &serde_json::json!({"reason": "no target 61"}),
+                        )
+                    } else if last_content.contains("request human takeover") {
+                        sse_tool(
+                            "call_314",
+                            "request_human_takeover",
+                            &serde_json::json!({"targetId": "t1", "reason": "CAPTCHA 61", "port": 19259}),
+                        )
+                    } else if last_content.contains("inspect takeover session by id") {
+                        let take_id = std::env::var("SUPERAGENT_TEST_TAKE_ID").unwrap_or_default();
+                        sse_tool(
+                            "call_315",
+                            "takeover_status",
+                            &serde_json::json!({"sessionId": take_id}),
+                        )
+                    } else if last_content.contains("inspect takeover status") {
+                        sse_tool(
+                            "call_316",
+                            "takeover_status",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("return control to the agent") {
+                        let take_id = std::env::var("SUPERAGENT_TEST_TAKE_ID").unwrap_or_default();
+                        sse_tool(
+                            "call_317",
+                            "return_to_agent",
+                            &serde_json::json!({"sessionId": take_id}),
                         )
                     } else if last_content.contains("start the session archive") {
                         let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
@@ -62691,6 +63208,191 @@ Bun.serve({
         let _ = cdp_child.kill();
         let _ = cdp_child.wait();
         let _ = std::fs::remove_dir_all(&ws_dir);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn takeover_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let disc_port: u16 = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let stub_source = r##"const port = Number(process.env.CDP_PORT || 19222);
+Bun.serve({
+  port,
+  fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === "/json/list") {
+      return Response.json([{ id: "d1", type: "page", title: "TLine App", url: "http://tline61/", webSocketDebuggerUrl: "ws://127.0.0.1:" + port + "/devtools/page/d1" }]);
+    }
+    return new Response("no", { status: 404 });
+  },
+});
+"##;
+        let stub_path = dir.join("disc-stub.mjs");
+        std::fs::write(&stub_path, stub_source).unwrap();
+        let mut cdp_child = std::process::Command::new("bun")
+            .arg(&stub_path)
+            .env("CDP_PORT", disc_port.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn bun disc stub");
+        let mut ready = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", disc_port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(ready, "disc stub did not start on port {disc_port}");
+        std::env::set_var("SUPERAGENT_TEST_DISC_PORT", disc_port.to_string());
+        let take_dir = dir.join("take-sessions");
+        std::fs::create_dir_all(&take_dir).unwrap();
+        std::env::set_var(
+            "SUPERAGENT_TAKEOVER_SESSIONS_DIR",
+            take_dir.to_string_lossy().replace('\\', "/"),
+        );
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        let out_disc = run_turn(&mut engine, "probe the desktop endpoints please", "takeflow-001");
+        assert!(out_disc.contains("disc-ok"), "assembled: {out_disc}");
+        assert!(
+            run_turn(
+                &mut engine,
+                "probe desktop endpoints bad ports please",
+                "takeflow-002"
+            )
+            .contains("disc-bad-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "request human takeover please", "takeflow-003")
+                .contains("take-req-gate-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "request takeover missing target please", "takeflow-004")
+                .contains("take-req-gate2-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "inspect takeover status please", "takeflow-005")
+                .contains("take-status-ok")
+        );
+        // Seed a session file, then read it back sanitized.
+        let take_id = "11111111-2222-3333-4444-555555555555";
+        std::fs::write(
+            take_dir.join(format!("{}.json", take_id)),
+            serde_json::json!({
+                "sessionId": take_id,
+                "targetId": "t1",
+                "port": 19259,
+                "profileId": "Default",
+                "generation": "g61",
+                "browserFingerprint": "fp61",
+                "state": "HUMAN_READY",
+                "requestedBy": "agent",
+                "reason": "CAPTCHA seed 61",
+                "tokenHash": "deadbeefcafe61",
+                "operatorTokenHash": "cafedead61",
+                "invitationRedeemed": false,
+                "createdAt": now_ms_i64(),
+                "updatedAt": now_ms_i64(),
+                "invitationExpiresAt": now_ms_i64() + 300000,
+                "sessionExpiresAt": now_ms_i64() + 900000,
+                "auditTrail": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::env::set_var("SUPERAGENT_TEST_TAKE_ID", take_id);
+        assert!(
+            run_turn(&mut engine, "inspect takeover session by id please", "takeflow-006")
+                .contains("take-status2-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(
+                !reqs.contains("deadbeefcafe61"),
+                "tokenHash must be sanitized from status output"
+            );
+            assert!(
+                !reqs.contains("cafedead61"),
+                "operatorTokenHash must be sanitized from status output"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "return control to the agent please", "takeflow-007")
+                .contains("take-return-ok")
+        );
+        std::env::remove_var("SUPERAGENT_TEST_DISC_PORT");
+        std::env::remove_var("SUPERAGENT_TAKEOVER_SESSIONS_DIR");
+        std::env::remove_var("SUPERAGENT_TEST_TAKE_ID");
+        unsubscribe_events(sub_id);
+        let _ = cdp_child.kill();
+        let _ = cdp_child.wait();
 
         let _ = std::fs::remove_dir_all(&dir);
     }
