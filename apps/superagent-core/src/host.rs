@@ -3383,6 +3383,23 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "schedule",
+                "description": "Schedule a one-shot timer or recurring notification in the background. Optionally wait for it synchronously.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "prompt": {"type": "string", "description": "The message prompt to display when triggered"},
+                        "durationSeconds": {"type": "number", "description": "Wait duration in seconds before triggering (for one-shot)"},
+                        "cronExpression": {"type": "string", "description": "Simple interval (e.g. '1s' for 1 second, '5m' for 5 minutes, '1h' for 1 hour) for recurring checks"},
+                        "wait": {"type": "boolean", "description": "Whether the tool should block and wait synchronously for the duration before returning control to the agent"}
+                    },
+                    "required": ["prompt"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "git_worktree",
                 "description": "Manage Git worktrees (list, add, remove, prune) to inspect or clean up isolated workspaces.",
                 "parameters": {
@@ -4316,6 +4333,7 @@ fn tool_description(name: &str, args: &Value) -> String {
         "list_directory" => format!("List directory: {}", get("path")),
         "git_action" => format!("Git {}", get("action")),
         "git_worktree" => format!("Git worktree ({})", get("action")),
+        "schedule" => format!("Schedule: {}", get("prompt")),
         "replace_file_content" => {
             let first = args
                 .pointer("/edits/0/filePath")
@@ -5936,6 +5954,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "switch_mode",
             "web_search",
             "git_worktree",
+            "schedule",
             "fetch_url",
             "inspect_background_log",
             "list_mcp_tools",
@@ -5991,6 +6010,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "switch_mode",
             "web_search",
             "git_worktree",
+            "schedule",
             "fetch_url",
             "run_background_process",
             "inspect_background_log",
@@ -8177,6 +8197,141 @@ fn execute_switch_mode(req: &TurnRequest, args: &Value) -> (String, bool) {
         format!(
             "Successfully switched mode from '{}' to '{}'. {} Proceed with fulfilling the user's request immediately.",
             previous_mode, target_mode, tool_explanation
+        ),
+        false,
+    )
+}
+
+fn schedule_job_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut x = nanos
+        ^ COUNTER
+            .fetch_add(0x9E3779B97F4A7C15, Ordering::Relaxed)
+            .wrapping_mul(0x2545F4914F6CDD1D)
+        ^ (std::process::id() as u64).rotate_left(17);
+    let alphabet = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut out = String::with_capacity(7);
+    for _ in 0..7 {
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        let v = x.wrapping_mul(0x2545F4914F6CDD1D);
+        out.push(alphabet[(v >> 32) as usize % 36] as char);
+    }
+    out
+}
+
+fn schedule_num_fmt(f: f64) -> String {
+    if f.fract() == 0.0 && f.is_finite() && f.abs() < 9.0e15 {
+        format!("{}", f as i64)
+    } else {
+        format!("{f}")
+    }
+}
+
+fn execute_schedule(args: &Value) -> (String, bool) {
+    let prompt = match args.get("prompt") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => "undefined".to_string(),
+        Some(other) => other.to_string(),
+    };
+    let duration_seconds: f64 = args
+        .get("durationSeconds")
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite())
+        .unwrap_or(0.0);
+    let cron_expression = args
+        .get("cronExpression")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let wait = args.get("wait") == Some(&Value::Bool(true));
+    let job_id = schedule_job_id();
+    if duration_seconds == 0.0 && cron_expression.is_empty() {
+        return (
+            "Error: Either durationSeconds or cronExpression must be provided.".to_string(),
+            true,
+        );
+    }
+    if duration_seconds != 0.0 {
+        let dur_fmt = schedule_num_fmt(duration_seconds);
+        if wait {
+            const MAX_WAIT_SECONDS: f64 = 300.0;
+            if duration_seconds > MAX_WAIT_SECONDS {
+                return (
+                    format!(
+                        "Error: Maximum blocking wait duration is {} seconds (requested: {}s). Use background scheduling (wait: false) for longer delays.",
+                        schedule_num_fmt(MAX_WAIT_SECONDS),
+                        dur_fmt
+                    ),
+                    true,
+                );
+            }
+            if duration_seconds > 0.0 {
+                std::thread::sleep(std::time::Duration::from_secs_f64(duration_seconds));
+            }
+            eprintln!("\n[Schedule Triggered (ID: {job_id})]: {prompt}");
+            return (
+                format!(
+                    "One-shot timer ID: {job_id} triggered after waiting {dur_fmt} seconds. Prompt: {prompt}"
+                ),
+                false,
+            );
+        }
+        let prompt_bg = prompt.clone();
+        let job_bg = job_id.clone();
+        let secs = duration_seconds.max(0.0);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+            eprintln!("\n[Schedule Triggered (ID: {job_bg})]: {prompt_bg}");
+        });
+        return (
+            format!("One-shot timer scheduled with ID: {job_id} (triggers in {dur_fmt} seconds)"),
+            false,
+        );
+    }
+    let parsed: Option<(u64, char)> = (|| {
+        let bytes = cron_expression.as_bytes();
+        if bytes.len() < 2 {
+            return None;
+        }
+        let unit = bytes[bytes.len() - 1] as char;
+        if !matches!(unit, 's' | 'm' | 'h') {
+            return None;
+        }
+        let digits = &cron_expression[..cron_expression.len() - 1];
+        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<u64>().ok().map(|v| (v, unit))
+    })();
+    let Some((value, unit)) = parsed else {
+        return (
+            "Error: cronExpression must be a simple interval like '10s', '5m', or '2h'."
+                .to_string(),
+            true,
+        );
+    };
+    let mut secs = value as f64;
+    if unit == 'm' {
+        secs *= 60.0;
+    } else if unit == 'h' {
+        secs *= 3600.0;
+    }
+    let prompt_recur = prompt.clone();
+    let job_recur = job_id.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+        eprintln!("\n[Recurring Schedule Triggered (ID: {job_recur})]: {prompt_recur}");
+    });
+    (
+        format!(
+            "Recurring schedule configured with ID: {job_id} (triggers every {cron_expression})"
         ),
         false,
     )
@@ -27831,6 +27986,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         }
         "git_action" => execute_git_action(req, tc, args, description),
         "git_worktree" => execute_git_worktree(req, tc, args, description),
+        "schedule" => execute_schedule(args),
         "replace_file_content" => {
             let mut edits: Vec<TextEdit> = Vec::new();
             if let Some(items) = args.get("edits").and_then(|v| v.as_array()) {
@@ -28636,6 +28792,18 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("triggered after waiting 1 seconds") {
+                            sse_text("sched-wait-ok")
+                        } else if last_content.contains("One-shot timer scheduled with ID:") {
+                            sse_text("sched-bg-ok")
+                        } else if last_content.contains("Recurring schedule configured with ID:") {
+                            sse_text("sched-recur-ok")
+                        } else if last_content.contains("Maximum blocking wait duration is 300") {
+                            sse_text("sched-long-ok")
+                        } else if last_content.contains("Error: Either durationSeconds or cronExpression") {
+                            sse_text("sched-err-ok")
+                        } else if last_content.contains("cronExpression must be a simple interval") {
+                            sse_text("sched-cron-ok")
                         } else if last_content.contains("HEAD is now at") {
                             sse_text("wt-add-ok")
                         } else if last_content.contains("Worktree added at") {
@@ -29244,6 +29412,42 @@ process.stdin.on("data", (chunk) => {
                             "call_128",
                             "control_chrome_cdp",
                             &serde_json::json!({"command": "check_form"}),
+                        )
+                    } else if last_content.contains("schedule a waiting timer") {
+                        sse_tool(
+                            "call_181",
+                            "schedule",
+                            &serde_json::json!({"prompt": "SCHED-MARKER-33 wake", "durationSeconds": 1, "wait": true}),
+                        )
+                    } else if last_content.contains("schedule a background timer") {
+                        sse_tool(
+                            "call_182",
+                            "schedule",
+                            &serde_json::json!({"prompt": "SCHED-BG-33", "durationSeconds": 1}),
+                        )
+                    } else if last_content.contains("schedule a recurring timer") {
+                        sse_tool(
+                            "call_183",
+                            "schedule",
+                            &serde_json::json!({"prompt": "SCHED-RECUR-33", "cronExpression": "1s"}),
+                        )
+                    } else if last_content.contains("schedule without duration") {
+                        sse_tool(
+                            "call_184",
+                            "schedule",
+                            &serde_json::json!({"prompt": "x33"}),
+                        )
+                    } else if last_content.contains("schedule an invalid cron") {
+                        sse_tool(
+                            "call_185",
+                            "schedule",
+                            &serde_json::json!({"prompt": "x33", "cronExpression": "soon"}),
+                        )
+                    } else if last_content.contains("schedule a too long wait") {
+                        sse_tool(
+                            "call_186",
+                            "schedule",
+                            &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
                         )
                     } else if last_content.contains("list the git worktrees") {
                         sse_tool(
@@ -33988,6 +34192,95 @@ Bun.serve({
         assert!(
             run_turn(&mut engine, "unknown worktree action please", "wtflow-006")
                 .contains("wt-unknown-ok")
+        );
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schedule_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, _captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "schedule a waiting timer please", "schedflow-001")
+                .contains("sched-wait-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "schedule a background timer please", "schedflow-002")
+                .contains("sched-bg-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "schedule a recurring timer please", "schedflow-003")
+                .contains("sched-recur-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "schedule without duration please", "schedflow-004")
+                .contains("sched-err-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "schedule an invalid cron please", "schedflow-005")
+                .contains("sched-cron-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "schedule a too long wait please", "schedflow-006")
+                .contains("sched-long-ok")
         );
         unsubscribe_events(sub_id);
 

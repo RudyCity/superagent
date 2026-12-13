@@ -411,6 +411,12 @@ contracts below, captured from source and live responses:
   TS Levenshtein suggestion (`formatUnknownActionError`), mutating actions
   permission-gated like `git_action`. Source: `otherTools.ts:669`,
   `helpers.ts:86,108`.
+- **C44 `schedule`** (slice 33): one-shot (blocking-wait ≤300s or detached
+  background thread) and recurring interval timers with TS-verbatim
+  results/errors; firing logs the TS `[Schedule Triggered (ID: …)]` line
+  (TS's schedule-change notification has no wired consumers). Abort
+  signal and ⏳ progress writes are not ported. Source:
+  `interactionTools.ts:209`, `state.ts:412`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -487,12 +493,15 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 33+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32
-  cover the tool round-trip, permission policy, eighty-three tools (incl.
+  graph/memory engines) — slice 34+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33
+  cover the tool round-trip, permission policy, eighty-four tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive, documents, PDF subset, media, selfdev,
   pinned-knowledge search/load, installed skills, switch_mode, web_search,
-  git_worktree) and typed subagents.
+  git_worktree, schedule) and typed subagents.
+- **U148** `schedule` wait-mode progress/abort-signal handling is not
+  ported; background timers are detached threads (lifetime = process,
+  like TS `unref` timers).
 - **U147** `git_worktree` SSH-workspace routing is not ported (ssh family
   deferred); error text is git's stderr rather than TS/execa's wrapped
   failure message; the force-remove filesystem fallback only deletes
@@ -1153,6 +1162,14 @@ Slice 32 (measured 2026-12-13):
 | Live worktree (real provider) | — | model chained list→add→list→remove on a seeded repo; relayed TS fallback/output lines; worktree dir gone | ✓ |
 | Regression: slices 1–31 tests | — | still green (30/30 suite) | ✓ |
 
+Slice 33 (measured 2026-12-13):
+
+| Target | Baseline | Slice 33 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `schedule_flow` | — | 1/1 pass (wait/background/recurring results + missing-duration, invalid-cron, >300s wait errors verbatim) | PARITY ✓ (slice scope) |
+| Live timers (real provider) | — | model chained wait+background schedules; both TS result strings relayed; both `[Schedule Triggered]` lines hit server stderr | ✓ |
+| Regression: slices 1–32 tests | — | still green (31/31 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1192,7 +1209,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–32 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–33 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

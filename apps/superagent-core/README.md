@@ -224,3 +224,7 @@ live run returned a real rust-lang.org result block from DuckDuckGo.
 Slice 32 (git_worktree) evidence: fixture test drives a real git repo
 through list/add/list/remove/prune plus the Levenshtein unknown-action
 suggestion; live run chained the same sequence with the real provider.
+
+Slice 33 (schedule) evidence: fixture test proves wait/background/recurring
+results and all three verbatim error paths; live run fired both timer
+kinds with the real provider (trigger lines observed on server stderr).
