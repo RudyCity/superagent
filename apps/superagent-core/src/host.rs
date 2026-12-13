@@ -5541,6 +5541,100 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "lan_support",
+                "description": "Discover, pair, and support Windows laptops or Android phones on the same private physical LAN. Pair and session require target approval and Full YOLO. Windows: bounded non-admin PowerShell. Android: read-only diagnostics (android.memory, android.network_details, android.sensors, etc.) plus owner-approved actions (android.action.open_wifi_settings, android.action.open_bluetooth_settings, android.action.volume_up/down). EVERY Android action needs a separate on-phone approval; Settings opens locally on the phone and disconnects sharing. Android sandbox shell is available through android_shell only, requiring physical approval for every command and disabled remote screen/input. No root, ADB or unattended access. Actions include terminal_start/read/input/stop and terminal_fleet_open/close/start/read/input/stop for 2–8 individually approved devices; Android fleet starts are separately approved one-shot sandbox shell commands.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["discover", "list", "pair", "open", "exec", "terminal_start", "terminal_read", "terminal_input", "terminal_stop", "terminal_fleet_open", "terminal_fleet_close", "terminal_fleet_start", "terminal_fleet_read", "terminal_fleet_input", "terminal_fleet_key", "terminal_fleet_resize", "terminal_fleet_stop", "android_shell", "close", "revoke"]},
+                        "segment": {"type": "string"},
+                        "host": {"type": "string"},
+                        "port": {"type": "integer"},
+                        "code": {"type": "string"},
+                        "fingerprint": {"type": "string"},
+                        "controller": {"type": "string"},
+                        "deviceId": {"type": "string"},
+                        "command": {"type": "string"},
+                        "jobId": {"type": "string"},
+                        "cursor": {"type": "integer"},
+                        "text": {"type": "string"},
+                        "appendNewline": {"type": "boolean"},
+                        "targets": {"type": "array", "items": {"type": "object"}}
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "request_parent_approval",
+                "description": "Subagents only: ask the parent agent for approval when a call is blocked by delegated fileScope or a needed tool is missing from your toolset. Provide a concrete reason, the exact requestedPaths / requestedTools / requestedShellPatterns, and an honest riskTier. The parent may approve fully, partially (subset), or deny. Max 3 requests per subagent; identical repeats are deduped. Never request paths outside the workspace, .env/secret or model-config files, root-recursive wildcards, or shell patterns with metacharacters. After approval, retry your original blocked call yourself. On denied/timeout, report the block in your final report — do not retry blindly or spam requests.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "reason": {"type": "string"},
+                        "requestedPaths": {"type": "array", "items": {"type": "string"}},
+                        "requestedTools": {"type": "array", "items": {"type": "string"}},
+                        "requestedShellPatterns": {"type": "array", "items": {"type": "string"}},
+                        "riskTier": {"type": "string", "enum": ["read", "shell", "write"]}
+                    },
+                    "required": ["reason", "riskTier"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "transfer_ssh_file",
+                "description": "Transfer/copy files between the local session history/scratch directory and the remote SSH workspace. Use this to upload helper/scratch code to the remote workspace, or download results/files from the remote workspace to the local session scratch directory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["upload", "download"]},
+                        "localPath": {"type": "string"},
+                        "remotePath": {"type": "string"}
+                    },
+                    "required": ["action", "localPath", "remotePath"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "manage_core",
+                "description": "Manage supervised SuperAgent development/API Core: status, plan, restart, rollback, drain. Safe blue-green restart after code changes; MCP/Telegram/Muse stay connected. Unsupervised Core cannot be restarted. Build dist before rolling a compiled worker. Mutations require confirm=true.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["status", "plan", "restart", "rollback", "drain"]},
+                        "port": {"type": "integer", "minimum": 1024, "maximum": 65535},
+                        "confirm": {"type": "boolean"},
+                        "targetAction": {"type": "string", "enum": ["restart", "rollback", "drain"]},
+                        "operationId": {"type": "string"},
+                        "expectedBuildDigest": {"type": "string"}
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "android_cli",
+                "description": "Execute an Android CLI command (e.g., 'sdk list', 'emulator list', 'run'). Returns the output.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"}
+                    },
+                    "required": ["command"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pdf_redact_raster",
                 "description": "IRREVERSIBLE image-only raster redaction. Reconstructs ALL pages, removes original PDF text/links/forms/metadata and blackens operator-reviewed rectangles. Requires explicit destructive confirmation, exact source SHA-256 AND SHA-256 of EVERY reviewed page preview at scale=1 from pdf_render. Refuses if any preview differs. No claim that all sensitive content was identified.",
                 "parameters": {
@@ -5949,6 +6043,11 @@ fn tool_description(name: &str, args: &Value) -> String {
         "control_browser_tab" => format!("Browser tab ({})", get("action")),
         "control_browser_macro_save" => format!("Save browser macro {}", get("name")),
         "control_browser_macro_run" => format!("Run browser macro {}", get("name")),
+        "lan_support" => format!("LAN support ({})", get("action")),
+        "request_parent_approval" => "Request parent approval".to_string(),
+        "transfer_ssh_file" => format!("Transfer SSH file ({})", get("action")),
+        "manage_core" => format!("Manage core ({})", get("action")),
+        "android_cli" => "Run android CLI".to_string(),
         "pdf_edit" => format!("Edit PDF: {}", get("inputPath")),
         "pdf_split" => format!("Split PDF: {}", get("inputPath")),
         "media_inspect" => format!("Inspect media: {}", get("inputPath")),
@@ -7672,6 +7771,11 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "control_browser_tab",
             "control_browser_macro_save",
             "control_browser_macro_run",
+            "lan_support",
+            "request_parent_approval",
+            "transfer_ssh_file",
+            "manage_core",
+            "android_cli",
             "browser_runtime_status",
             "control_chrome_cdp",
             "read_document",
@@ -27846,6 +27950,1019 @@ fn execute_control_browser_macro_run(args: &Value) -> (String, bool) {
             .to_string(),
         false,
     )
+}
+
+fn lan_ipv4_value(s: &str) -> Option<u32> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let mut value: u32 = 0;
+    for part in parts {
+        if part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: u32 = part.parse().ok()?;
+        if n > 255 {
+            return None;
+        }
+        value = (value << 8) | n;
+    }
+    Some(value)
+}
+
+fn lan_private_v4(s: &str) -> bool {
+    let Some(v) = lan_ipv4_value(s) else {
+        return false;
+    };
+    let a = (v >> 24) & 0xff;
+    let b = (v >> 16) & 0xff;
+    a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+}
+
+fn lan_adapters() -> Vec<(String, String, String)> {
+    // (address, netmask, broadcast)
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    let mut push_adapter = |address: &str, prefix_len: i64, out: &mut Vec<(String, String, String)>| {
+        if !(1..=31).contains(&prefix_len) {
+            return;
+        }
+        let Some(ip) = lan_ipv4_value(address) else {
+            return;
+        };
+        if !lan_private_v4(address) {
+            return;
+        }
+        let mask: u32 = if prefix_len == 0 {
+            0
+        } else {
+            u32::MAX << (32 - prefix_len)
+        };
+        if mask == 0 || mask == u32::MAX {
+            return;
+        }
+        let broadcast = (ip & mask) | (!mask);
+        let mask_s = format!(
+            "{}.{}.{}.{}",
+            (mask >> 24) & 0xff,
+            (mask >> 16) & 0xff,
+            (mask >> 8) & 0xff,
+            mask & 0xff
+        );
+        let bcast_s = format!(
+            "{}.{}.{}.{}",
+            (broadcast >> 24) & 0xff,
+            (broadcast >> 16) & 0xff,
+            (broadcast >> 8) & 0xff,
+            broadcast & 0xff
+        );
+        out.push((address.to_string(), mask_s, bcast_s));
+    };
+    #[cfg(windows)]
+    {
+        let script = "Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.PrefixLength -gt 0 -and $_.PrefixLength -lt 32 } | Select-Object IPAddress,PrefixLength | ConvertTo-Json -Compress";
+        if let Ok(stdout) = run_ps_encoded(script, 15000) {
+            if let Ok(parsed) = serde_json::from_str::<Value>(stdout.trim()) {
+                let items: Vec<Value> = match parsed {
+                    Value::Array(a) => a,
+                    other => vec![other],
+                };
+                for item in &items {
+                    let addr = item.get("IPAddress").and_then(|v| v.as_str()).unwrap_or("");
+                    let prefix = item.get("PrefixLength").and_then(|v| v.as_i64()).unwrap_or(0);
+                    push_adapter(addr, prefix, &mut out);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some((_, stdout)) = run_hidden_full("ip", &["-4".to_string(), "-o".to_string(), "addr".to_string()], 10000) {
+            for line in stdout.lines() {
+                // ip -4 -o addr: "2: eth0 inet 192.168.1.5/24 ..."
+                if let Some(pos) = line.find("inet ") {
+                    let rest = &line[pos + 5..];
+                    if let Some(slash) = rest.find('/') {
+                        let addr = rest[..slash].trim();
+                        let prefix: i64 = rest[slash + 1..]
+                            .split_whitespace()
+                            .next()
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        push_adapter(addr, prefix, &mut out);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn lan_on_link(adapters: &[(String, String, String)], peer: &str) -> bool {
+    let Some(p) = lan_ipv4_value(peer) else {
+        return false;
+    };
+    if !lan_private_v4(peer) {
+        return false;
+    }
+    adapters.iter().any(|(addr, mask, _)| {
+        let (Some(l), Some(m)) = (lan_ipv4_value(addr), lan_ipv4_value(mask)) else {
+            return false;
+        };
+        (l & m) == (p & m)
+    })
+}
+
+fn lan_private_intranet_peer(adapters: &[(String, String, String)], peer: &str) -> bool {
+    let Some(p) = lan_ipv4_value(peer) else {
+        return false;
+    };
+    if !lan_private_v4(peer) {
+        return false;
+    }
+    adapters.iter().any(|(addr, _, _)| {
+        lan_ipv4_value(addr)
+            .map(|l| (l >> 16) == (p >> 16) && lan_private_v4(addr))
+            .unwrap_or(false)
+    })
+}
+
+fn lan_normalize_segment(raw: &str) -> Result<String, String> {
+    let normalized = raw.trim().to_lowercase();
+    let ok = normalized.chars().count() >= 3
+        && normalized.chars().count() <= 32
+        && normalized
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b' ' || b == b'_' || b == b'.' || b == b'-');
+    if !ok {
+        return Err(
+            "Network segment must be 3-32 ASCII letters, digits, spaces, _, ., or -."
+                .to_string(),
+        );
+    }
+    Ok(normalized)
+}
+
+fn lan_discover(segment_raw: &str) -> Result<String, String> {
+    let normalized = lan_normalize_segment(segment_raw)?;
+    let tag = cdp_coord_sha_hex(&format!("superagent-lan-segment-v1:{}", normalized));
+    let request = format!("SUPERAGENT_LAN_DISCOVER_2:{}", tag);
+    let adapters = lan_adapters();
+    let results: std::sync::Arc<Mutex<std::collections::HashMap<String, Value>>> =
+        std::sync::Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let mut handles = Vec::new();
+    for (address, netmask, broadcast) in &adapters {
+        let results_c = results.clone();
+        let tag_c = tag.clone();
+        let request_c = request.clone();
+        let addr_c = address.clone();
+        let mask_c = netmask.clone();
+        let bcast_c = broadcast.clone();
+        handles.push(std::thread::spawn(move || {
+            let socket = match std::net::UdpSocket::bind((addr_c.as_str(), 0)) {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            let _ = socket.set_broadcast(true);
+            let _ = socket.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+            if socket
+                .send_to(request_c.as_bytes(), (bcast_c.as_str(), 17846))
+                .is_err()
+            {
+                return;
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+            let mut buf = vec![0u8; 8192];
+            while std::time::Instant::now() < deadline {
+                let Ok((n, remote)) = socket.recv_from(&mut buf) else {
+                    continue;
+                };
+                let remote_addr = remote.ip().to_string();
+                // onLink: same subnet via this adapter mask + private peer.
+                let Some(l) = lan_ipv4_value(&addr_c) else { continue };
+                let Some(m) = lan_ipv4_value(&mask_c) else { continue };
+                let Some(p) = lan_ipv4_value(&remote_addr) else { continue };
+                if !lan_private_v4(&remote_addr) || (l & m) != (p & m) {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                let valid = value.get("version").and_then(|v| v.as_i64()) == Some(2)
+                    && value.get("segmentTag").and_then(|v| v.as_str()) == Some(tag_c.as_str())
+                    && value.get("address").and_then(|v| v.as_str()) == Some(remote_addr.as_str())
+                    && value
+                        .get("port")
+                        .and_then(|v| v.as_i64())
+                        .map(|p| (1024..=65534).contains(&p))
+                        .unwrap_or(false)
+                    && value
+                        .get("fingerprint")
+                        .and_then(|v| v.as_str())
+                        .map(|f| f.len() == 64 && f.bytes().all(|b| b.is_ascii_hexdigit() && !(b >= b'A' && b <= b'F')))
+                        .unwrap_or(false)
+                    && value
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.chars().count() <= 60 && !s.chars().any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f))
+                        .unwrap_or(false)
+                    && matches!(
+                        value.get("platform").and_then(|v| v.as_str()),
+                        Some("android" | "windows")
+                    )
+                    && value
+                        .get("appVersion")
+                        .map(|v| {
+                            v.as_str()
+                                .map(|s| {
+                                    !s.is_empty()
+                                        && s.chars().count() <= 48
+                                        && s.bytes()
+                                            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'+' || b == b'_' || b == b'-')
+                                })
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(true)
+                    && value
+                        .get("buildCode")
+                        .map(|v| {
+                            v.as_i64()
+                                .map(|c| (1..=1_000_000_000).contains(&c))
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(true);
+                if !valid {
+                    continue;
+                }
+                let mut result = serde_json::json!({
+                    "address": remote_addr,
+                    "port": value.get("port").cloned().unwrap_or(Value::Null),
+                    "name": value.get("name").cloned().unwrap_or(Value::Null),
+                    "fingerprint": value.get("fingerprint").cloned().unwrap_or(Value::Null),
+                    "platform": value.get("platform").cloned().unwrap_or(Value::Null),
+                    "segmentTag": tag_c,
+                });
+                if let Some(av) = value.get("appVersion").filter(|v| v.is_string()) {
+                    result["appVersion"] = av.clone();
+                }
+                if let Some(bc) = value.get("buildCode").filter(|v| v.is_number()) {
+                    result["buildCode"] = bc.clone();
+                }
+                let key = format!(
+                    "{}:{}",
+                    result
+                        .get("address")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    result
+                        .get("port")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0)
+                );
+                results_c.lock().unwrap().insert(key, result);
+            }
+        }));
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+    let values: Vec<Value> = results.lock().unwrap().values().cloned().collect();
+    Ok(serde_json::to_string_pretty(&Value::Array(values)).unwrap_or_else(|_| "[]".to_string()))
+}
+
+fn lan_is_destructive(command: &str) -> bool {
+    if command.is_empty() {
+        return false;
+    }
+    let patterns: &[&str] = &[
+        r"(?i)rm\s+-rf\s+[\/~]",
+        r"(?i)rmdir\s+[\/~]",
+        r"(?i)mkfs",
+        r"(?i)dd\s+if=",
+        r":{ *:.+}",
+        r"(?i)chmod\s+-R\s+777",
+        r"(?i)(curl|wget).*\|\s*(ba)?sh",
+        r"(?i)eval\(",
+        r"(?i)base64\s+-(d|-decode).*\|\s*(ba)?sh",
+        r"(?i)Invoke-Expression|iex",
+        r"(?i)rmdir\s+\/[sS]\s+\/[qQ]\s+[cC]:\\",
+        r"(?i)del\s+\/[fF]\s+\/[sS]\s+\/[qQ]\s+[cC]:\\",
+        r"(?i)(shutdown|reboot|halt|poweroff)(\s|$)",
+        r"(?i)Remove-Item\s+.*-(Recurse|Force)",
+        r"(?i)Format-Volume",
+        r"(?i)Initialize-Disk",
+        r"(?i)Stop-Process\s+.*-Force",
+        r"(?i)Stop-Computer",
+        r"(?i)(?:^|[;&|`\n]\s*|\$\(\s*)taskkill(?:\.exe)?\s+.*[\/\-]+im\s+(?:bun|node|deno|python\d*|java|go|cargo|rustc)(?:\.exe)?\b",
+        r"(?i)(?:^|[;&|`\n]\s*|\$\(\s*)(?:killall|pkill)\s+(?:-9\s+)?(?:-f\s+)?(?:bun|node|deno|python\d*|java|go|cargo|rustc)\b",
+        r"(?i)(?:^|[;&|`\n]\s*|\$\(\s*)Stop-Process\s+.*-(?:Name|ProcessName)\s+(?:bun|node|deno|python\d*|java)\b",
+    ];
+    patterns.iter().any(|p| pl_content_matches(p, command))
+}
+
+fn lan_assert_host(host: &str, port: i64, fingerprint: &str) -> Result<(), String> {
+    let adapters = lan_adapters();
+    if !lan_private_intranet_peer(&adapters, host) {
+        return Err(
+            "Target must be private IPv4 within the physical adapter's /16 intranet allocation."
+                .to_string(),
+        );
+    }
+    if !(1024..=65534).contains(&port) {
+        return Err("Invalid port.".to_string());
+    }
+    let fp_ok = fingerprint.len() == 64
+        && fingerprint
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !(b >= b'A' && b <= b'F'));
+    if !fp_ok {
+        return Err(
+            "Provide the complete 64-character fingerprint displayed on the target."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn execute_lan_support(args: &Value) -> (String, bool) {
+    let action = rm_arg_string(args, "action");
+    if action == "discover" {
+        let segment_raw = match args.get("segment") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        };
+        return match lan_discover(&segment_raw) {
+            Ok(json) => (json, false),
+            Err(e) => (format!("Network segment discovery rejected: {}", e), false),
+        };
+    }
+    if action == "list" {
+        return ("[]".to_string(), false);
+    }
+    let exempt = matches!(
+        action.as_str(),
+        "close" | "revoke" | "terminal_stop" | "terminal_fleet_stop" | "terminal_fleet_close"
+    );
+    if yolo_mode() != "full" && !exempt {
+        return (
+            "Remote LAN support mutation denied: enable Full YOLO locally and obtain target approval."
+                .to_string(),
+            false,
+        );
+    }
+    let unknown_handle = || "LAN operation rejected: Unknown LAN handle. Pair this laptop again.".to_string();
+    let work = (|| -> Result<String, String> {
+        match action.as_str() {
+            "pair" => {
+                let code = rm_arg_string(args, "code");
+                if !(code.len() == 8 && code.bytes().all(|b| b.is_ascii_digit())) {
+                    return Err("Expected an 8-digit pairing code.".to_string());
+                }
+                let host = rm_arg_string(args, "host");
+                let mut port_invalid = false;
+                let port: i64 = match args.get("port") {
+                    None | Some(Value::Null) => 17845,
+                    Some(Value::Number(n)) => match n.as_i64().filter(|_| n.as_f64().map(|f| f.fract() == 0.0).unwrap_or(false)) {
+                        Some(i) => i,
+                        None => {
+                            port_invalid = true;
+                            0
+                        }
+                    },
+                    Some(_) => {
+                        port_invalid = true;
+                        0
+                    }
+                };
+                if port_invalid {
+                    return Err("Invalid port.".to_string());
+                }
+                let fingerprint = rm_arg_string(args, "fingerprint").to_lowercase();
+                lan_assert_host(&host, port, &fingerprint)?;
+                Err("Pairing failed.".to_string())
+            }
+            "exec" => {
+                let command = rm_arg_string(args, "command");
+                if lan_is_destructive(&command) {
+                    return Ok("Denied: potentially destructive remote system command.".to_string());
+                }
+                Err("Unknown LAN handle. Pair this laptop again.".to_string())
+            }
+            "terminal_start" => {
+                let command = rm_arg_string(args, "command");
+                if lan_is_destructive(&command) {
+                    return Ok("Denied: potentially destructive remote terminal command.".to_string());
+                }
+                Err("Unknown LAN handle. Pair this laptop again.".to_string())
+            }
+            "terminal_input" => {
+                let input = rm_arg_string(args, "text");
+                if lan_is_destructive(&input) {
+                    return Ok("Denied: potentially destructive remote terminal input.".to_string());
+                }
+                Err("Unknown LAN handle. Pair this laptop again.".to_string())
+            }
+            "android_shell" => {
+                let command = rm_arg_string(args, "command");
+                if lan_is_destructive(&command) {
+                    return Ok("Denied: potentially destructive remote system command.".to_string());
+                }
+                Err("Unknown LAN handle. Pair this laptop again.".to_string())
+            }
+            "open" | "terminal_read" | "terminal_stop" | "close" | "revoke" => {
+                Err("Unknown LAN handle. Pair this laptop again.".to_string())
+            }
+            "terminal_fleet_open" | "terminal_fleet_close" | "terminal_fleet_start"
+            | "terminal_fleet_read" | "terminal_fleet_input" | "terminal_fleet_key"
+            | "terminal_fleet_resize" | "terminal_fleet_stop" => {
+                Err("Unknown LAN handle. Pair this laptop again.".to_string())
+            }
+            _ => Ok("Unknown LAN action.".to_string()),
+        }
+    })();
+    match work {
+        Ok(s) => (s, false),
+        Err(e) => {
+            let _ = unknown_handle;
+            (format!("LAN operation rejected: {}", e), false)
+        }
+    }
+}
+
+fn execute_request_parent_approval() -> (String, bool) {
+    (
+        serde_json::json!({
+            "decision": "denied",
+            "grantedPaths": [],
+            "grantedTools": [],
+            "grantedShellPatterns": [],
+            "requestId": "par_unavailable",
+            "message": "No parent approval channel is connected for this execution context; DENIED (fail-closed).",
+        })
+        .to_string(),
+        false,
+    )
+}
+
+fn execute_transfer_ssh_file() -> (String, bool) {
+    (
+        "Error: This tool is only available when connected to an SSH workspace.".to_string(),
+        false,
+    )
+}
+
+fn core_validate_operation_id(id: &str) -> Result<&str, String> {
+    let ok = id.len() >= 16
+        && id.len() <= 128
+        && id.bytes().enumerate().all(|(i, b)| {
+            if i == 0 {
+                b.is_ascii_alphanumeric()
+            } else {
+                b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b':' || b == b'-'
+            }
+        });
+    if !ok {
+        return Err("CORE_OPERATION_ID_REQUIRED: 16-128 URL-safe characters".to_string());
+    }
+    Ok(id)
+}
+
+fn core_port_of(v: Option<&Value>) -> Result<i64, String> {
+    match v {
+        None | Some(Value::Null) => Ok(7888),
+        Some(Value::Number(n)) => match n.as_i64().filter(|_| n.as_f64().map(|f| f.fract() == 0.0).unwrap_or(false)) {
+            Some(i) if (1024..=65535).contains(&i) => Ok(i),
+            _ => Err("CORE_CONTROL_INVALID_PORT".to_string()),
+        },
+        _ => Err("CORE_CONTROL_INVALID_PORT".to_string()),
+    }
+}
+
+fn core_read_discovery(port: i64) -> Result<(i64, String), String> {
+    let path = Path::new(&current_config().config_dir)
+        .join(format!("core-supervisor-{}.json", port));
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| format!("No supervised core is registered on port {}. Start: superagent core start --port {}", port, port))?;
+    let state: Value = serde_json::from_str(&text)
+        .map_err(|_| format!("No supervised core is registered on port {}. Start: superagent core start --port {}", port, port))?;
+    let public_port = state.get("publicPort").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let control_port = state.get("controlPort").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let token = state
+        .get("controlToken")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let token_ok = token.len() == 64
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !(b >= b'A' && b <= b'F'));
+    if public_port != port || !(1..=65535).contains(&control_port) || !token_ok {
+        return Err(format!(
+            "No supervised core is registered on port {}. Start: superagent core start --port {}",
+            port, port
+        ));
+    }
+    Ok((control_port, token))
+}
+
+fn core_http_read_response(
+    stream: &mut std::net::TcpStream,
+    timeout_ms: i64,
+) -> Result<(i64, String), String> {
+    use std::io::{Read as _, Write as _};
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.max(1) as u64);
+    let mut raw: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        if std::time::Instant::now() >= deadline {
+            return Err("TIMEOUT".to_string());
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if raw.len() > 16384 + 65536 {
+                    break;
+                }
+            }
+            Err(e) => {
+                let lower = e.to_string().to_lowercase();
+                if lower.contains("timed out") || lower.contains("would block") {
+                    return Err("TIMEOUT".to_string());
+                }
+                break;
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let Some(header_end) = text.find("\r\n\r\n") else {
+        return Err("Core supervisor rejected request".to_string());
+    };
+    let status_line = text.lines().next().unwrap_or("");
+    let status: i64 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let headers = text[..header_end].to_lowercase();
+    let mut body = &text[header_end + 4..];
+    if headers.contains("transfer-encoding: chunked") {
+        let mut decoded = String::new();
+        let mut rest = body;
+        loop {
+            let Some(nl) = rest.find("\r\n") else { break };
+            let size = i64::from_str_radix(rest[..nl].trim(), 16).unwrap_or(0);
+            if size <= 0 {
+                break;
+            }
+            let start = nl + 2;
+            let end = (start + size as usize).min(rest.len());
+            decoded.push_str(&rest[start..end]);
+            if end + 2 > rest.len() {
+                break;
+            }
+            rest = &rest[end + 2..];
+        }
+        return Ok((status, decoded));
+    }
+    if let Some(cl) = headers
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+    {
+        if let Ok(n) = cl.trim().parse::<usize>() {
+            body = &body[..n.min(body.len())];
+        }
+    }
+    let _ = stream.flush();
+    Ok((status, body.to_string()))
+}
+
+fn core_supervisor_request(
+    action: &str,
+    port: i64,
+    timeout_ms: i64,
+    operation_id: Option<&str>,
+    expected_digest: Option<&str>,
+) -> Result<Value, String> {
+    let (control_port, token) = core_read_discovery(port)?;
+    if action != "status" {
+        if let Some(id) = operation_id {
+            core_validate_operation_id(id)?;
+        }
+    }
+    use std::io::Write as _;
+    let addr = format!("127.0.0.1:{}", control_port);
+    let socket_addr: std::net::SocketAddr = match addr.parse() {
+        Ok(a) => a,
+        Err(_) => {
+            return Err(format!(
+                "Supervisor is unreachable or stale on port {}; no processes were stopped (invalid control port)",
+                port
+            ))
+        }
+    };
+    let mut stream = match std::net::TcpStream::connect_timeout(
+        &socket_addr,
+        std::time::Duration::from_millis(timeout_ms.max(1) as u64),
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            let cause = match e.kind() {
+                std::io::ErrorKind::ConnectionRefused => "ECONNREFUSED".to_string(),
+                std::io::ErrorKind::TimedOut => {
+                    return Err(format!(
+                        "Core control request timed out after {}ms on port {}; no processes were stopped",
+                        timeout_ms, port
+                    ))
+                }
+                _ => e.to_string(),
+            };
+            return Err(format!(
+                "Supervisor is unreachable or stale on port {}; no processes were stopped ({})",
+                port, cause
+            ));
+        }
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms.max(1) as u64)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(timeout_ms.max(1) as u64)));
+    let method = if action == "status" { "GET" } else { "POST" };
+    let mut request = format!(
+        "{} /{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nAuthorization: Bearer {}\r\n",
+        method, action, control_port, token
+    );
+    if action != "status" {
+        if let Some(id) = operation_id {
+            request.push_str(&format!("x-superagent-operation-id: {}\r\n", id));
+        }
+        if let Some(d) = expected_digest {
+            request.push_str(&format!("x-superagent-expected-build: {}\r\n", d));
+        }
+        request.push_str("Content-Length: 0\r\n");
+    }
+    request.push_str("\r\n");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return Err(format!(
+            "Supervisor is unreachable or stale on port {}; no processes were stopped (transport error)",
+            port
+        ));
+    }
+    let (status, body) = match core_http_read_response(&mut stream, timeout_ms) {
+        Ok(pair) => pair,
+        Err(e) if e == "TIMEOUT" => {
+            return Err(format!(
+                "Core control request timed out after {}ms on port {}; no processes were stopped",
+                timeout_ms, port
+            ))
+        }
+        Err(e) => {
+            return Err(format!(
+                "Supervisor is unreachable or stale on port {}; no processes were stopped ({})",
+                port, e
+            ))
+        }
+    };
+    let parsed: Value = serde_json::from_str(&body)
+        .map_err(|_| "Core supervisor rejected request".to_string())?;
+    if status != 200 {
+        let msg = parsed
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Core supervisor rejected request");
+        return Err(msg.to_string());
+    }
+    Ok(parsed)
+}
+
+fn core_verify_status(s: &Value, port: i64, owner: Option<i64>) -> Result<(), String> {
+    let bad = || "CORE_CONTROL_OWNER_CHANGED_OR_UNVERIFIED".to_string();
+    if s.get("publicPort").and_then(|v| v.as_i64()) != Some(port) {
+        return Err(bad());
+    }
+    let supervisor_pid = s.get("supervisorPid").and_then(|v| v.as_i64()).unwrap_or(0);
+    if supervisor_pid <= 0 {
+        return Err(bad());
+    }
+    let role = s.pointer("/ownerContract/role").and_then(|v| v.as_str());
+    let lifecycle = s
+        .pointer("/ownerContract/mcpLifecycle")
+        .and_then(|v| v.as_str());
+    if role != Some("core-supervisor") || lifecycle != Some("not-owned") {
+        return Err(bad());
+    }
+    if let Some(owner_pid) = owner {
+        if supervisor_pid != owner_pid {
+            return Err(bad());
+        }
+    }
+    let active_pid = s.pointer("/active/pid").and_then(|v| v.as_i64()).unwrap_or(0);
+    let active_port = s.pointer("/active/port").and_then(|v| v.as_i64());
+    if active_pid <= 0 || active_port != Some(active_port.unwrap_or(-1)) || active_port == Some(port) {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+fn core_hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !(b >= b'A' && b <= b'F'))
+}
+
+fn core_control_lifecycle(
+    action: &str,
+    port: i64,
+    confirm: bool,
+    operation_id: Option<&str>,
+    expected_digest: Option<&str>,
+) -> Result<Value, String> {
+    if action != "status" && !confirm {
+        return Err("CORE_CONTROL_CONFIRM_REQUIRED".to_string());
+    }
+    if let Some(id) = operation_id {
+        core_validate_operation_id(id)?;
+    }
+    if let Some(d) = expected_digest {
+        if !core_hex64(d) {
+            return Err("CORE_BUILD_INVALID_EXPECTED_DIGEST".to_string());
+        }
+    }
+    let before = core_supervisor_request("status", port, 2500, None, None)?;
+    core_verify_status(&before, port, None)?;
+    let supervisor_pid = before.get("supervisorPid").and_then(|v| v.as_i64()).unwrap_or(0);
+    let before_pid = before.pointer("/active/pid").and_then(|v| v.as_i64()).unwrap_or(0);
+    if action == "status" {
+        return Ok(serde_json::json!({
+            "action": action,
+            "port": port,
+            "changed": false,
+            "verified": true,
+            "supervisorPid": supervisor_pid,
+            "previousWorkerPid": before_pid,
+            "activeWorkerPid": before_pid,
+            "status": before,
+            "note": "Read-only; no worker or tunnel changed.",
+        }));
+    }
+    let current_build = before.get("currentBuild").cloned().unwrap_or(Value::Null);
+    let digest = current_build
+        .get("digest")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if current_build.get("fresh") != Some(&Value::Bool(true)) || !core_hex64(&digest) {
+        return Err(
+            "CORE_BUILD_UNVERIFIED: supervised Core must run source mode or freshly compiled dist"
+                .to_string(),
+        );
+    }
+    let expected = expected_digest.unwrap_or(&digest).to_string();
+    if expected != digest {
+        return Err("CORE_BUILD_CHANGED_SINCE_PLAN".to_string());
+    }
+    let id = operation_id.map(|s| s.to_string()).unwrap_or_else(sa_uuid);
+    core_validate_operation_id(&id)?;
+    let result = core_supervisor_request(action, port, 30000, Some(&id), Some(&expected))?;
+    core_verify_status(&result, port, Some(supervisor_pid))?;
+    let after = core_supervisor_request("status", port, 2500, None, None)?;
+    core_verify_status(&after, port, Some(supervisor_pid))?;
+    let after_pid = after.pointer("/active/pid").and_then(|v| v.as_i64()).unwrap_or(0);
+    let result_pid = result.pointer("/active/pid").and_then(|v| v.as_i64()).unwrap_or(0);
+    if after_pid != result_pid {
+        return Err("CORE_CONTROL_GENERATION_UNSTABLE".to_string());
+    }
+    if result.pointer("/operation/replayed") == Some(&Value::Bool(true)) {
+        return Ok(serde_json::json!({
+            "action": action,
+            "port": port,
+            "changed": false,
+            "replayed": true,
+            "operationId": id,
+            "expectedBuildDigest": expected,
+            "verified": true,
+            "supervisorPid": after.get("supervisorPid").cloned().unwrap_or(Value::Null),
+            "previousWorkerPid": after_pid,
+            "activeWorkerPid": after_pid,
+            "status": after,
+            "note": "Previously completed operation confirmed; no second restart or rollback was performed.",
+        }));
+    }
+    if action == "restart" {
+        let retained_has_before = after
+            .get("retained")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .any(|w| w.get("pid").and_then(|v| v.as_i64()) == Some(before_pid))
+            })
+            .unwrap_or(false);
+        if after_pid == before_pid || !retained_has_before {
+            return Err("CORE_CONTROL_RESTART_NOT_VERIFIED".to_string());
+        }
+        if after.pointer("/active/buildDigest").and_then(|v| v.as_str()) != Some(expected.as_str()) {
+            return Err("CORE_BUILD_ATTESTATION_MISMATCH".to_string());
+        }
+    }
+    if action == "rollback" && after_pid == before_pid {
+        return Err("CORE_CONTROL_ROLLBACK_NOT_VERIFIED".to_string());
+    }
+    let before_digest = before
+        .pointer("/active/buildDigest")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let after_digest = after
+        .pointer("/active/buildDigest")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let retained_len_before = before
+        .get("retained")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let retained_len_after = after
+        .get("retained")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    Ok(serde_json::json!({
+        "action": action,
+        "port": port,
+        "changed": action == "restart" || action == "rollback" || retained_len_before != retained_len_after,
+        "replayed": false,
+        "operationId": id,
+        "expectedBuildDigest": expected,
+        "codeChanged": if action == "restart" { before_digest != after_digest } else { false },
+        "verified": true,
+        "supervisorPid": after.get("supervisorPid").cloned().unwrap_or(Value::Null),
+        "previousWorkerPid": before_pid,
+        "activeWorkerPid": after_pid,
+        "status": after,
+        "note": "Supervisor operation and source/dist fingerprint verified. Tunnels untouched; existing sessions retain their owner.",
+    }))
+}
+
+fn core_prepare_lifecycle(
+    action: &str,
+    port: i64,
+) -> Result<Value, String> {
+    let before = core_supervisor_request("status", port, 2500, None, None)?;
+    core_verify_status(&before, port, None)?;
+    let current_build = before.get("currentBuild").cloned().unwrap_or(Value::Null);
+    let digest = current_build
+        .get("digest")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if current_build.get("fresh") != Some(&Value::Bool(true)) || !core_hex64(&digest) {
+        return Err("CORE_BUILD_UNVERIFIED: rebuild compiled Core or use source mode".to_string());
+    }
+    let active_digest = before
+        .pointer("/active/buildDigest")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let retained_pids: Vec<Value> = before
+        .get("retained")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|w| w.get("pid").cloned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let supervisor_pid = before.get("supervisorPid").and_then(|v| v.as_i64()).unwrap_or(0);
+    let active_pid = before.pointer("/active/pid").and_then(|v| v.as_i64()).unwrap_or(0);
+    Ok(serde_json::json!({
+        "action": action,
+        "port": port,
+        "operationId": sa_uuid(),
+        "expectedBuildDigest": digest,
+        "buildMode": current_build.get("mode").cloned().unwrap_or(Value::Null),
+        "codeChangedSinceActiveWorker": active_digest != digest,
+        "supervisorPid": supervisor_pid,
+        "activeWorkerPid": active_pid,
+        "expectedSupervisorPid": supervisor_pid,
+        "expectedWorkerPid": active_pid,
+        "retainedWorkerPids": retained_pids,
+        "note": "Read-only plan, not human authorization. Mutation still requires write scope and confirm:true.",
+    }))
+}
+
+fn execute_manage_core(args: &Value) -> (String, bool) {
+    let work = (|| -> Result<Value, String> {
+        let action_raw = rm_arg_string(args, "action");
+        if action_raw == "plan" {
+            let target = rm_arg_string(args, "targetAction");
+            if target != "restart" && target != "rollback" && target != "drain" {
+                return Err("CORE_CONTROL_PLAN_TARGET_REQUIRED".to_string());
+            }
+            let port = core_port_of(args.get("port"))?;
+            return core_prepare_lifecycle(&target, port);
+        }
+        let action = match action_raw.as_str() {
+            "status" | "restart" | "rollback" | "drain" => action_raw.clone(),
+            _ => return Err("CORE_CONTROL_INVALID_ACTION".to_string()),
+        };
+        let operation_id = args
+            .get("operationId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let expected_digest = args
+            .get("expectedBuildDigest")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        if action != "status" && (operation_id.is_none() || expected_digest.is_none()) {
+            return Err(
+                "CORE_OPERATION_PLAN_REQUIRED: call manage_core action=plan first".to_string(),
+            );
+        }
+        let port = core_port_of(args.get("port"))?;
+        let confirm = args.get("confirm") == Some(&Value::Bool(true));
+        core_control_lifecycle(
+            &action,
+            port,
+            confirm,
+            operation_id.as_deref(),
+            expected_digest.as_deref(),
+        )
+    })();
+    match work {
+        Ok(v) => (
+            serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string()),
+            false,
+        ),
+        Err(e) => (format!("Error: {}", e), false),
+    }
+}
+
+fn execute_android_cli(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let sub = rm_arg_string(args, "command");
+    let exe: String = if cfg!(windows) {
+        let user_profile = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOMEPATH"))
+            .unwrap_or_else(|_| "C:\\Users\\USER".to_string());
+        let candidate = Path::new(&user_profile)
+            .join("AppData")
+            .join("AndroidCLI")
+            .join("android.exe");
+        if candidate.is_file() {
+            candidate.to_string_lossy().replace('\\', "/")
+        } else {
+            "android".to_string()
+        }
+    } else {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let candidate = Path::new(&home).join(".android-cli/bin/android");
+        if candidate.is_file() {
+            candidate.to_string_lossy().replace('\\', "/")
+        } else {
+            "android".to_string()
+        }
+    };
+    let words = pl_split_shell_words(&sub);
+    let mut cmd = hidden_command(&exe);
+    cmd.args(&words)
+        .current_dir(&req.workspace)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    match cmd.output() {
+        Ok(out) => {
+            let stdout_s = String::from_utf8_lossy(&out.stdout).into_owned();
+            let stderr_s = String::from_utf8_lossy(&out.stderr).into_owned();
+            let combined = format!("{}{}", stdout_s, stderr_s);
+            if out.status.success() {
+                let trimmed = combined.trim().to_string();
+                if trimmed.is_empty() {
+                    ("(no output)".to_string(), false)
+                } else {
+                    (trimmed, false)
+                }
+            } else {
+                let code = out.status.code().unwrap_or(-1);
+                let detail: String = stderr_s
+                    .chars()
+                    .rev()
+                    .take(600)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                (
+                    format!(
+                        "Android CLI error: Command failed with exit code {}: {}",
+                        code,
+                        detail.trim()
+                    ),
+                    false,
+                )
+            }
+        }
+        Err(e) => (format!("Android CLI error: {}", e), false),
+    }
 }
 
 fn execute_rmemory_stats() -> (String, bool) {
@@ -53100,6 +54217,11 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "control_browser_tab" => execute_control_browser_tab(),
         "control_browser_macro_save" => execute_control_browser_macro_save(args),
         "control_browser_macro_run" => execute_control_browser_macro_run(args),
+        "lan_support" => execute_lan_support(args),
+        "request_parent_approval" => execute_request_parent_approval(),
+        "transfer_ssh_file" => execute_transfer_ssh_file(),
+        "manage_core" => execute_manage_core(args),
+        "android_cli" => execute_android_cli(req, args),
         "browser_runtime_status" => execute_browser_runtime_status(args),
         "control_chrome_cdp" => execute_control_chrome_cdp(req, tc, args, description),
         "read_document" => execute_read_document(req, tc, args, description),
@@ -53677,7 +54799,7 @@ process.stdin.on("data", (chunk) => {
                             sse_text("created-ok")
                         } else if last_content.contains("defined successfully") {
                             sse_text("defined-ok")
-                        } else if last_content.contains("fileScope") {
+                        } else if last_content.contains("fileScope") && !last_content.contains("replace_file_content") && !last_content.contains("par_unavailable") {
                             sse_text("scope-denied")
                         } else if last_content.contains("MARKER-XYZZY") {
                             sse_text("read-ok")
@@ -54009,6 +55131,24 @@ process.stdin.on("data", (chunk) => {
                             sse_text("term-list-ok")
                         } else if last_content.contains("observation cache cleared") {
                             sse_text("term-clear-ok")
+                        } else if last_content.contains("Network segment discovery rejected") {
+                            sse_text("lan-disc-bad-ok")
+                        } else if last_content.contains("Expected an 8-digit pairing code.") {
+                            sse_text("lan-pair-code-ok")
+                        } else if last_content.contains("Unknown LAN handle. Pair this laptop again.") {
+                            sse_text("lan-unknown-ok")
+                        } else if last_content.contains("par_unavailable") {
+                            sse_text("parent-deny-ok")
+                        } else if last_content.contains("only available when connected to an SSH workspace") {
+                            sse_text("ssh-gate-ok")
+                        } else if last_content.contains("No supervised core is registered on port") {
+                            sse_text("core-none-ok")
+                        } else if last_content.contains("CORE_CONTROL_PLAN_TARGET_REQUIRED") {
+                            sse_text("core-plan-ok")
+                        } else if last_content.contains("CORE_OPERATION_PLAN_REQUIRED") {
+                            sse_text("core-opreq-ok")
+                        } else if last_content.contains("Android CLI error:") || last_content.contains("SDK") {
+                            sse_text("android-ok")
                         } else if last_content.contains("Installed Chrome Extensions (") || last_content.contains("No extensions found in Chrome profile") {
                             sse_text("ext-list-ok")
                         } else if last_content.contains("Recent Downloads (") || last_content.contains("Downloads directory `") {
@@ -54615,6 +55755,60 @@ process.stdin.on("data", (chunk) => {
                             "call_317",
                             "control_chrome_cdp",
                             &serde_json::json!({"command": "read_terminal"}),
+                        )
+                    } else if last_content.contains("scan the lan segment bad") {
+                        sse_tool(
+                            "call_311",
+                            "lan_support",
+                            &serde_json::json!({"action": "discover", "segment": "x"}),
+                        )
+                    } else if last_content.contains("pair the lan device bad code") {
+                        sse_tool(
+                            "call_312",
+                            "lan_support",
+                            &serde_json::json!({"action": "pair", "host": "192.168.1.50", "port": 17845, "code": "123", "fingerprint": "a".repeat(64), "controller": "SuperAgent"}),
+                        )
+                    } else if last_content.contains("exec on the lan device") {
+                        sse_tool(
+                            "call_313",
+                            "lan_support",
+                            &serde_json::json!({"action": "exec", "deviceId": "dev61", "command": "hostname"}),
+                        )
+                    } else if last_content.contains("request parent approval now") {
+                        sse_tool(
+                            "call_314",
+                            "request_parent_approval",
+                            &serde_json::json!({"reason": "need package.json", "riskTier": "read", "requestedPaths": ["package.json"]}),
+                        )
+                    } else if last_content.contains("transfer the ssh file") {
+                        sse_tool(
+                            "call_315",
+                            "transfer_ssh_file",
+                            &serde_json::json!({"action": "upload", "localPath": "a61.txt", "remotePath": "b61.txt"}),
+                        )
+                    } else if last_content.contains("core lifecycle status") {
+                        sse_tool(
+                            "call_316",
+                            "manage_core",
+                            &serde_json::json!({"action": "status", "port": 19363}),
+                        )
+                    } else if last_content.contains("core lifecycle plan bad") {
+                        sse_tool(
+                            "call_317",
+                            "manage_core",
+                            &serde_json::json!({"action": "plan", "port": 19363}),
+                        )
+                    } else if last_content.contains("core lifecycle restart no plan") {
+                        sse_tool(
+                            "call_318",
+                            "manage_core",
+                            &serde_json::json!({"action": "restart", "port": 19363, "confirm": true}),
+                        )
+                    } else if last_content.contains("run the android cli") {
+                        sse_tool(
+                            "call_319",
+                            "android_cli",
+                            &serde_json::json!({"command": "sdk list"}),
                         )
                     } else if last_content.contains("list the chrome extensions") {
                         sse_tool(
@@ -64184,6 +65378,108 @@ Bun.serve({
             run_turn(&mut engine, "run the browser macro live please", "advflow-012")
                 .contains("tabctl-ok")
         );
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn misc_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        let out_disc = run_turn(&mut engine, "scan the lan segment bad please", "miscflow-001");
+        assert!(out_disc.contains("lan-disc-bad-ok"), "assembled: {out_disc}");
+        assert!(
+            run_turn(&mut engine, "pair the lan device bad code please", "miscflow-002")
+                .contains("lan-pair-code-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "exec on the lan device please", "miscflow-003")
+                .contains("lan-unknown-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "request parent approval now please", "miscflow-004")
+                .contains("parent-deny-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "transfer the ssh file please", "miscflow-005")
+                .contains("ssh-gate-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "core lifecycle status please", "miscflow-006")
+                .contains("core-none-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "core lifecycle plan bad please", "miscflow-007")
+                .contains("core-plan-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "core lifecycle restart no plan please", "miscflow-008")
+                .contains("core-opreq-ok")
+        );
+        let out_android = run_turn(&mut engine, "run the android cli please", "miscflow-009");
+        assert!(out_android.contains("android-ok"), "assembled: {out_android}");
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

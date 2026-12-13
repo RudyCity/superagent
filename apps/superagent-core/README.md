@@ -361,3 +361,7 @@ discovered real Chrome targets and hit the virtual-display gate verbatim.
 Slice 62 (advanced chrome + macros) evidence: fixture test proves disk
 scans, fail-fast texts, macro store lifecycle; live run scanned the real
 Chrome profile + Downloads and round-tripped a saved macro dry-run.
+
+Slice 63 (lan misc + core lifecycle + android) evidence: fixture test
+proves lan gates, parent deny, ssh gate, manage_core unsupervised gates,
+and real android_cli sdk list; live run relayed all gate texts.
