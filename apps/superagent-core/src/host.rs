@@ -3990,6 +3990,78 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "list_running_chrome",
+                "description": "List currently running Google Chrome browser processes: PID, profile directory + display name, start time, EVERY visible window per browser (full top-level enumeration via EnumWindows, not just the main window), and best-effort tab titles per window (UI Automation; titles only, no URLs; reported as unavailable when inaccessible). One browser process per open profile. All scans run under strict timeouts and never hang.",
+                "parameters": {"type": "object", "properties": {}}
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "close_chrome_profile",
+                "description": "Terminate the Chrome browser process whose command line carries exactly --profile-directory=\"<profileName>\" (e.g. \"Profile 1\"; \"Profile 1\" will NOT match \"Profile 10\"). WARNING: Chrome hosts every profile of one instance in a SINGLE shared browser process -- terminating it closes EVERY visible window of EVERY profile using that process, not just the named profile. To close one window gracefully, use close_chrome_window instead.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "profileName": {"type": "string", "description": "Directory name of the Chrome profile to close (e.g. \"Profile 1\"). Must match exactly."}
+                    },
+                    "required": ["profileName"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "close_chrome_window",
+                "description": "Gracefully close ONE Chrome window via WM_CLOSE (the window closes normally; the browser process and all other windows stay alive). Identify the window by HWND (from list_running_chrome) or by a title substring. Safer than close_chrome_profile, which terminates the whole shared browser process. Windows only.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hwnd": {"type": "number", "description": "Window handle (HWND) from list_running_chrome output. Exact match; must belong to a scanned Chrome window."},
+                        "titleSubstring": {"type": "string", "description": "Case-insensitive substring of the window title. Must match exactly ONE window; zero or ambiguous matches are rejected without action."}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_chrome_profiles",
+                "description": "Detect and list all local Google Chrome profiles installed on the system (Windows, macOS, Linux) with directory paths and user accounts.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "customUserDataPath": {"type": "string", "description": "Optional custom Chrome User Data directory path to inspect."},
+                        "strictLocalState": {"type": "boolean", "description": "When true, only Local State profiles are returned (no directory fallback)."}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "launch_chrome_profile",
+                "description": "Launch Google Chrome with a specific user profile (e.g. 'Default', 'Profile 1'), optional target URL, and optional remote debugging port for CDP automation (e.g. 9222). Note: When remoteDebuggingPort is provided, an isolated user-data-dir is used automatically so Chrome opens with CDP enabled without conflicting with or killing any already-running Chrome windows.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "profileName": {"type": "string", "description": "Directory name of the Chrome profile to launch (e.g. 'Default', 'Profile 1'). Defaults to 'Default'."},
+                        "url": {"type": "string", "description": "Optional URL to open on Chrome launch."},
+                        "managedCdp": {"type": "boolean", "description": "Explicitly launch an isolated Managed Chrome CDP instance. Defaults to debugging port 9222 when no remoteDebuggingPort is supplied."},
+                        "remoteDebuggingPort": {"type": "integer", "description": "Optional remote debugging port to enable CDP automation (e.g. 9222). When provided, launches Chrome with --remote-debugging-port=<port> and an isolated debug profile."},
+                        "userDataDir": {"type": "string", "description": "Optional custom Chrome user-data-dir path. Defaults to ~/.superagent-r/chrome-debug-profile when remoteDebuggingPort is provided to avoid singleton conflict."},
+                        "isolated": {"type": "boolean", "description": "Whether to launch in an isolated user-data-dir (default true when remoteDebuggingPort is specified)."},
+                        "autoSelectDesktopCaptureSource": {"type": "string", "description": "Optional title or 'Entire screen' to automatically select and confirm screen sharing without prompting."},
+                        "useFakeMediaUi": {"type": "boolean", "description": "Whether to bypass screen sharing and webcam/mic prompts with fake media UI (default true when remoteDebuggingPort is specified)."},
+                        "enableLocalHumanTakeover": {"type": "boolean", "description": "Linux virtual-display only: explicitly start locally password-protected VNC + noVNC for manual human takeover (disabled by default; remote access remains disabled)."},
+                        "mode": {"type": "string", "enum": ["auto", "headless", "headed", "virtual-display"], "description": "Browser execution mode: 'auto' (default; selects headless on displayless Linux, headed on desktop), 'headless' (Chromium --headless=new with CDP), 'headed' (visible browser window; requires DISPLAY/Wayland on Linux), or 'virtual-display' (reserved for Milestone M2)."}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "playwright_screenshot",
                 "description": "Capture a web page screenshot using Playwright CLI (bun x playwright screenshot). Supports custom viewports, full page scroll, browser engine, wait timeout, color scheme, and element selectors.",
                 "parameters": {
@@ -5238,6 +5310,11 @@ fn tool_description(name: &str, args: &Value) -> String {
         "manage_mcp" => format!("Manage MCP ({})", get("action")),
         "control_superagent_tray" => format!("Tray ({})", get("action")),
         "playwright_screenshot" => format!("Playwright screenshot: {}", get("url")),
+        "list_running_chrome" => "List running Chrome".to_string(),
+        "close_chrome_profile" => format!("Close Chrome profile: {}", get("profileName")),
+        "close_chrome_window" => "Close Chrome window".to_string(),
+        "list_chrome_profiles" => "List Chrome profiles".to_string(),
+        "launch_chrome_profile" => format!("Launch Chrome profile: {}", get("profileName")),
         "kill_process" => format!("Kill process: {}", get("pid")),
         "inspect_port" => format!("Inspect port: {}", get("port")),
         "free_port" => format!("Free port: {}", get("port")),
@@ -6817,6 +6894,8 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "pdf_verify",
             "pdf_ocr",
             "playwright_screenshot",
+            "list_running_chrome",
+            "list_chrome_profiles",
             "media_inspect",
             "media_capabilities",
             "media_plan",
@@ -6905,6 +6984,11 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "pdf_render",
             "pdf_ocr",
             "playwright_screenshot",
+            "list_running_chrome",
+            "close_chrome_profile",
+            "close_chrome_window",
+            "list_chrome_profiles",
+            "launch_chrome_profile",
             "pdf_redact_raster",
             "pdf_edit",
             "pdf_split",
@@ -12362,6 +12446,1135 @@ fn tray_runtime_status(config_dir: &str) -> Value {
             "blockedBy": blocked_by,
         },
     })
+}
+
+fn chrome_user_data_path() -> String {
+    let home = home_dir().to_string_lossy().replace('\\', "/");
+    if cfg!(windows) {
+        let local = std::env::var("LOCALAPPDATA")
+            .map(|v| v.replace('\\', "/"))
+            .unwrap_or_else(|_| format!("{home}/AppData/Local"));
+        format!("{local}/Google/Chrome/User Data")
+    } else if cfg!(target_os = "macos") {
+        format!("{home}/Library/Application Support/Google/Chrome")
+    } else {
+        format!("{home}/.config/google-chrome")
+    }
+}
+
+#[derive(Clone)]
+struct ChromeProfileInfo {
+    directory_name: String,
+    name: String,
+    email: Option<String>,
+    is_g_suite: bool,
+    avatar_icon: Option<String>,
+}
+
+fn detect_chrome_profiles(
+    custom_user_data_path: Option<&str>,
+    allow_directory_fallback: bool,
+) -> Vec<ChromeProfileInfo> {
+    let user_data_path = custom_user_data_path
+        .map(|s| s.to_string())
+        .unwrap_or_else(chrome_user_data_path);
+    let mut profiles: Vec<ChromeProfileInfo> = Vec::new();
+    let local_state_path = format!("{user_data_path}/Local State");
+    let read_result: Result<Value, String> = (|| {
+        let text = std::fs::read_to_string(&local_state_path)
+            .map_err(|e| e.to_string())?;
+        serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())
+    })();
+    match read_result {
+        Ok(local_state) => {
+            if let Some(info_cache) = local_state
+                .pointer("/profile/info_cache")
+                .and_then(|v| v.as_object())
+            {
+                for (dir_name, profile_data) in info_cache {
+                    let name = profile_data
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(dir_name.as_str())
+                        .to_string();
+                    let email = profile_data
+                        .get("user_name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            profile_data
+                                .get("user_email")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                        })
+                        .map(|s| s.to_string());
+                    let is_g_suite = profile_data
+                        .get("is_using_default_name")
+                        .and_then(|v| v.as_bool())
+                        .map(|b| !b)
+                        .unwrap_or(false)
+                        && profile_data
+                            .get("hosted_domain")
+                            .and_then(|v| v.as_str())
+                            .map(|s| !s.is_empty())
+                            .unwrap_or(false);
+                    profiles.push(ChromeProfileInfo {
+                        directory_name: dir_name.clone(),
+                        name,
+                        email,
+                        is_g_suite,
+                        avatar_icon: profile_data
+                            .get("avatar_icon")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string()),
+                    });
+                }
+            }
+        }
+        Err(_) => {
+            if allow_directory_fallback {
+                if let Ok(rd) = std::fs::read_dir(&user_data_path) {
+                    let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+                    entries.sort_by_key(|e| e.file_name());
+                    for entry in entries {
+                        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                        let entry_name = entry.file_name().to_string_lossy().to_string();
+                        if is_dir
+                            && (entry_name == "Default"
+                                || entry_name.starts_with("Profile "))
+                        {
+                            profiles.push(ChromeProfileInfo {
+                                directory_name: entry_name.clone(),
+                                name: entry_name,
+                                email: None,
+                                is_g_suite: false,
+                                avatar_icon: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    profiles
+}
+
+fn extract_chrome_profile_dir(command_line: &str) -> Option<String> {
+    let marker = "--profile-directory=";
+    let start = command_line.find(marker)? + marker.len();
+    let rest = &command_line[start..];
+    if let Some(stripped) = rest.strip_prefix('"') {
+        let end = stripped.find('"')?;
+        Some(stripped[..end].to_string())
+    } else {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let value = &rest[..end];
+        if value.is_empty() {
+            None
+        } else {
+            Some(value.to_string())
+        }
+    }
+}
+
+fn is_chrome_browser_main(command_line: &str) -> bool {
+    command_line.contains("--profile-directory=") && !command_line.contains("--type=")
+}
+
+#[derive(Clone)]
+struct ChromeWindowInfo {
+    hwnd: i64,
+    title: String,
+    tabs: Vec<String>,
+    tabs_available: bool,
+}
+
+#[derive(Clone)]
+struct ChromeBrowserInfo {
+    pid: i64,
+    profile_dir: String,
+    profile_name: String,
+    start_time: String,
+    windows: Vec<ChromeWindowInfo>,
+}
+
+fn parse_windows_scan_result(raw: &Value) -> Vec<ChromeBrowserInfo> {
+    let items: Vec<Value> = match raw {
+        Value::Array(arr) => arr.clone(),
+        other => vec![other.clone()],
+    };
+    let mut out: Vec<ChromeBrowserInfo> = Vec::new();
+    for item in &items {
+        if !item.is_object() {
+            continue;
+        }
+        let cmd = item
+            .get("commandLine")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !is_chrome_browser_main(cmd) {
+            continue;
+        }
+        let Some(dir) = extract_chrome_profile_dir(cmd) else {
+            continue;
+        };
+        let mut windows: Vec<ChromeWindowInfo> = Vec::new();
+        if let Some(raw_windows) = item.get("windows").and_then(|v| v.as_array()) {
+            for w in raw_windows {
+                if !w.is_object() {
+                    continue;
+                }
+                let tabs: Vec<String> = w
+                    .get("tabs")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|t| t.as_str().unwrap_or("").to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                windows.push(ChromeWindowInfo {
+                    hwnd: w.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0),
+                    title: w.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    tabs,
+                    tabs_available: w
+                        .get("tabsAvailable")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                });
+            }
+        }
+        out.push(ChromeBrowserInfo {
+            pid: item.get("pid").and_then(|v| v.as_i64()).unwrap_or(0),
+            profile_dir: dir.clone(),
+            profile_name: dir,
+            start_time: item
+                .get("startTime")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            windows,
+        });
+    }
+    out
+}
+
+const CHROME_SCAN_PS: &str = r##"Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class W32 {
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  public delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
+}
+"@
+$winMap = @{}
+$cb = {
+  param($h,$l)
+  if ([W32]::IsWindowVisible($h)) {
+    $sb = New-Object Text.StringBuilder 512
+    [W32]::GetWindowText($h,$sb,512) | Out-Null
+    $t = $sb.ToString()
+    if ($t -ne "") {
+      $procId = 0
+      [W32]::GetWindowThreadProcessId($h,[ref]$procId) | Out-Null
+      $k = "$procId"
+      if (-not $winMap.ContainsKey($k)) { $winMap[$k] = @() }
+      $winMap[$k] += @{ hwnd = [int64]$h; title = $t }
+    }
+  }
+  return $true
+}
+[W32]::EnumWindows($cb, [IntPtr]::Zero) | Out-Null
+$result = @()
+$procs = Get-CimInstance Win32_Process -Filter "Name='chrome.exe'"
+foreach ($p in $procs) {
+  $cl = "$($p.CommandLine)"
+  if ($cl -like '*--profile-directory=*' -and $cl -notlike '*--type=*') {
+    $wins = @()
+    foreach ($w in $winMap["$([int]$p.ProcessId)"]) {
+      $wins += @{ hwnd = $w.hwnd; title = $w.title; tabs = @(); tabsAvailable = $false }
+    }
+    $result += @{ pid = [int]$p.ProcessId; commandLine = $cl; startTime = $p.CreationDate.ToString('yyyy-MM-dd HH:mm:ss'); windows = @($wins) }
+  }
+}
+$result | ConvertTo-Json -Depth 5 -Compress"##;
+
+fn chrome_scan_browsers() -> Result<Vec<ChromeBrowserInfo>, String> {
+    #[cfg(windows)]
+    {
+        let stdout = run_ps_encoded(CHROME_SCAN_PS, 30000)?;
+        let raw = stdout.trim();
+        if raw.is_empty() {
+            return Ok(Vec::new());
+        }
+        let parsed: Value = match serde_json::from_str(raw) {
+            Ok(v) => v,
+            Err(_) => return Ok(Vec::new()),
+        };
+        Ok(parse_windows_scan_result(&parsed))
+    }
+    #[cfg(not(windows))]
+    {
+        let out = run_hidden_full(
+            "ps",
+            &["-ax".to_string(), "-o".to_string(), "pid,lstart,command".to_string()],
+            30000,
+        )
+        .ok_or_else(|| "ps scan failed".to_string())?;
+        let stdout = out.1;
+        let mut browsers: Vec<ChromeBrowserInfo> = Vec::new();
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            let mut parts = trimmed.splitn(7, char::is_whitespace);
+            let pid_str: String = parts.next().unwrap_or("").to_string();
+            let Ok(pid) = pid_str.parse::<i64>() else {
+                continue;
+            };
+            let day = parts.next().unwrap_or("");
+            let mon = parts.next().unwrap_or("");
+            let date = parts.next().unwrap_or("");
+            let time = parts.next().unwrap_or("");
+            let year = parts.next().unwrap_or("");
+            let cmd = parts.next().unwrap_or("");
+            if day.is_empty() || mon.is_empty() || date.is_empty() || time.is_empty() || year.is_empty() {
+                continue;
+            }
+            let exe = cmd
+                .trim()
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_lowercase();
+            if !exe.contains("chrome") {
+                continue;
+            }
+            if !is_chrome_browser_main(cmd) {
+                continue;
+            }
+            let Some(dir) = extract_chrome_profile_dir(cmd) else {
+                continue;
+            };
+            browsers.push(ChromeBrowserInfo {
+                pid,
+                profile_dir: dir.clone(),
+                profile_name: dir,
+                start_time: format!("{day} {mon} {date} {time} {year}"),
+                windows: Vec::new(),
+            });
+        }
+        Ok(browsers)
+    }
+}
+
+fn chrome_safe_scan(what: &str) -> Result<Vec<ChromeBrowserInfo>, String> {
+    chrome_scan_browsers()
+        .map_err(|e| format!("Failed to scan Chrome {}: {}", what, e))
+}
+
+fn chrome_apply_display_names(browsers: &mut [ChromeBrowserInfo]) {
+    for p in detect_chrome_profiles(None, true) {
+        for b in browsers.iter_mut() {
+            if b.profile_dir == p.directory_name && !p.name.is_empty() {
+                b.profile_name = p.name.clone();
+            }
+        }
+    }
+}
+
+fn chrome_enrich_tabs(browsers: &mut [ChromeBrowserInfo]) {
+    #[cfg(windows)]
+    {
+        let mut hwnds: Vec<i64> = Vec::new();
+        for b in browsers.iter() {
+            for w in &b.windows {
+                if w.hwnd != 0 {
+                    hwnds.push(w.hwnd);
+                }
+            }
+        }
+        if hwnds.is_empty() {
+            return;
+        }
+        let hwnd_list: Vec<String> = hwnds.iter().map(|h| h.to_string()).collect();
+        let script = format!(
+            r##"$hwnds = @({list})
+$uiaOk = $false
+try {{ Add-Type -AssemblyName UIAutomationClient; $uiaOk = $true }} catch {{}}
+$out = @()
+foreach ($hwnd in $hwnds) {{
+  $tabs = @(); $ok = $false
+  if ($uiaOk) {{
+    try {{
+      $el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]([int64]$hwnd))
+      if ($null -ne $el) {{
+        $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+        $found = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        foreach ($t in $found) {{
+          try {{ $n = $t.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::NameProperty); if ($n) {{ $tabs += [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$n)) }} }} catch {{}}
+        }}
+        if ($tabs.Count -gt 0) {{ $ok = $true }}
+      }}
+    }} catch {{}}
+  }}
+  $out += @{{ hwnd = [int64]$hwnd; tabs = @($tabs); tabsAvailable = $ok }}
+}}
+$out | ConvertTo-Json -Depth 4 -Compress"##,
+            list = hwnd_list.join(", ")
+        );
+        let Ok(stdout) = run_ps_encoded(&script, 20000) else {
+            return;
+        };
+        let raw = stdout.trim();
+        if raw.is_empty() {
+            return;
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
+            return;
+        };
+        let items: Vec<Value> = match parsed {
+            Value::Array(arr) => arr,
+            other => vec![other],
+        };
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        for item in &items {
+            let Some(hwnd) = item.get("hwnd").and_then(|v| v.as_i64()) else {
+                continue;
+            };
+            let tabs_available = item
+                .get("tabsAvailable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let tabs: Vec<String> = item
+                .get("tabs")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|t| {
+                            let s = t.as_str()?;
+                            if s.is_empty() {
+                                return None;
+                            }
+                            match STANDARD.decode(s) {
+                                Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+                                Err(_) => Some(s.to_string()),
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            for b in browsers.iter_mut() {
+                for w in b.windows.iter_mut() {
+                    if w.hwnd == hwnd {
+                        w.tabs = tabs.clone();
+                        w.tabs_available = tabs_available;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn chrome_format_browser_block(b: &ChromeBrowserInfo) -> String {
+    let profile_label = if !b.profile_name.is_empty() && b.profile_name != b.profile_dir {
+        format!("{} (\"{}\")", b.profile_dir, b.profile_name)
+    } else {
+        b.profile_dir.clone()
+    };
+    let mut lines: Vec<String> = vec![format!(
+        "PID {} | Profile: {} | Started: {}",
+        b.pid, profile_label, b.start_time
+    )];
+    if b.windows.is_empty() {
+        lines.push("  (no visible windows enumerated)".to_string());
+    }
+    for w in &b.windows {
+        lines.push(format!("  Window: \"{}\"", w.title));
+        if w.tabs_available && !w.tabs.is_empty() {
+            lines.push(format!(
+                "    Tabs ({}): {}",
+                w.tabs.len(),
+                w.tabs
+                    .iter()
+                    .map(|t| format!("\"{t}\""))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            ));
+        } else {
+            lines.push("    Tabs: unavailable".to_string());
+        }
+    }
+    lines.join("\n")
+}
+
+fn execute_list_running_chrome() -> (String, bool) {
+    let mut browsers = match chrome_safe_scan("processes") {
+        Ok(b) => b,
+        Err(e) => return (e, true),
+    };
+    if browsers.is_empty() {
+        return ("No running Chrome browser processes found.".to_string(), false);
+    }
+    chrome_apply_display_names(&mut browsers);
+    chrome_enrich_tabs(&mut browsers);
+    let mut lines: Vec<String> = vec![format!(
+        "### Running Chrome browsers ({})",
+        browsers.len()
+    )];
+    for b in &browsers {
+        lines.push(chrome_format_browser_block(b));
+    }
+    lines.push(String::new());
+    lines.push("_Tabs_: titles only (no URLs). Tab data is UI-Automation best-effort and marked unavailable when inaccessible. Scans run under strict timeouts and never hang._".to_string());
+    (lines.join("\n"), false)
+}
+
+fn execute_close_chrome_profile(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let target = args
+        .get("profileName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if target.is_empty() {
+        return ("profileName is required and must not be empty.".to_string(), true);
+    }
+    let browsers = match chrome_safe_scan("processes") {
+        Ok(b) => b,
+        Err(e) => return (e, true),
+    };
+    let victims: Vec<&ChromeBrowserInfo> = browsers
+        .iter()
+        .filter(|b| b.profile_dir == target)
+        .collect();
+    if victims.is_empty() {
+        return (
+            format!(
+                "No running Chrome browser found for profile \"{}\". Nothing was closed.",
+                target
+            ),
+            false,
+        );
+    }
+    let mode = yolo_mode();
+    let allowed = session_granted(&req.session_id) || mode == "full" || mode == "scoped";
+    if !allowed && !ask_permission(req, tc, args, description, false) {
+        return ("Permission denied by user".to_string(), true);
+    }
+    let window_count: usize = victims.iter().map(|b| b.windows.len()).sum();
+    let mut killed: Vec<i64> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for b in &victims {
+        let result = if cfg!(windows) {
+            match hidden_command("taskkill")
+                .args(["/F", "/PID", &b.pid.to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .status()
+            {
+                Ok(s) if s.success() => Ok(()),
+                Ok(_) => Err("taskkill failed".to_string()),
+                Err(e) => Err(e.to_string()),
+            }
+        } else {
+            match hidden_command("kill")
+                .arg(b.pid.to_string())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .status()
+            {
+                Ok(s) if s.success() => Ok(()),
+                Ok(_) => Err("kill failed".to_string()),
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        match result {
+            Ok(()) => killed.push(b.pid),
+            Err(e) => failed.push(format!("PID {}: {}", b.pid, e)),
+        }
+    }
+    let mut parts: Vec<String> = vec![format!(
+        "Closed Chrome profile \"{}\": {} process(es) terminated{}.",
+        target,
+        killed.len(),
+        if killed.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " (PID {})",
+                killed
+                    .iter()
+                    .map(|p| p.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    )];
+    parts.push(format!(
+        "WARNING: Chrome shares one browser process across profiles -- this closed {} visible window(s) across ALL profiles using the terminated process, not just \"{}\".",
+        window_count, target
+    ));
+    if !failed.is_empty() {
+        parts.push(format!("Failed: {}", failed.join("; ")));
+    }
+    (parts.join("\n"), false)
+}
+
+fn execute_close_chrome_window(args: &Value) -> (String, bool) {
+    let hwnd_raw = args.get("hwnd").cloned().unwrap_or(Value::Null);
+    let sub = args
+        .get("titleSubstring")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let hwnd_present = !hwnd_raw.is_null();
+    if !hwnd_present && sub.is_empty() {
+        return (
+            "Provide hwnd (from list_running_chrome) or titleSubstring.".to_string(),
+            true,
+        );
+    }
+    let hwnd_valid: Option<i64> = hwnd_raw
+        .as_f64()
+        .filter(|f| f.is_finite() && f.fract() == 0.0 && *f > 0.0)
+        .map(|f| f as i64);
+    if hwnd_present && hwnd_valid.is_none() {
+        let shown = match &hwnd_raw {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        return (
+            format!(
+                "Invalid hwnd \"{}\": must be a positive integer from list_running_chrome.",
+                shown
+            ),
+            true,
+        );
+    }
+    if !cfg!(windows) {
+        return (
+            "close_chrome_window is only supported on Windows.".to_string(),
+            true,
+        );
+    }
+    let browsers = match chrome_safe_scan("windows") {
+        Ok(b) => b,
+        Err(e) => return (e, true),
+    };
+    let target_hit: (ChromeBrowserInfo, ChromeWindowInfo);
+    if let Some(hwnd) = hwnd_valid {
+        let mut found: Option<(ChromeBrowserInfo, ChromeWindowInfo)> = None;
+        for b in &browsers {
+            for w in &b.windows {
+                if w.hwnd == hwnd {
+                    found = Some((b.clone(), w.clone()));
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        let Some(hit) = found else {
+            return (
+                format!(
+                    "No scanned Chrome window has HWND {}. Nothing was closed. Run list_running_chrome to see current windows.",
+                    hwnd
+                ),
+                false,
+            );
+        };
+        target_hit = hit;
+    } else {
+        let sub_lower = sub.to_lowercase();
+        let mut hits: Vec<(ChromeBrowserInfo, ChromeWindowInfo)> = Vec::new();
+        for b in &browsers {
+            for w in &b.windows {
+                if w.title.to_lowercase().contains(sub_lower.as_str()) {
+                    hits.push((b.clone(), w.clone()));
+                }
+            }
+        }
+        if hits.is_empty() {
+            return (
+                format!(
+                    "No Chrome window title matches \"{}\". Nothing was closed.",
+                    sub
+                ),
+                false,
+            );
+        }
+        if hits.len() > 1 {
+            let list = hits
+                .iter()
+                .map(|(_, w)| format!("HWND {}: \"{}\"", w.hwnd, w.title))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return (
+                format!(
+                    "Title \"{}\" matched {} windows -- refusing to guess. Nothing was closed. Be more specific or use hwnd. Matches: {}",
+                    sub,
+                    hits.len(),
+                    list
+                ),
+                false,
+            );
+        }
+        target_hit = hits.into_iter().next().unwrap();
+    }
+    let (browser, window_info) = target_hit;
+    let ps_script = format!(
+        r##"Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class W32WmClose {{
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+}}
+"@
+[W32WmClose]::SendMessage([IntPtr]{}, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null"##,
+        window_info.hwnd
+    );
+    match run_ps_encoded(&ps_script, 15000) {
+        Ok(_) => (
+            format!(
+                "Sent WM_CLOSE to window \"{}\" (HWND {}, PID {}). The browser process was NOT terminated; other windows are unaffected.",
+                window_info.title, window_info.hwnd, browser.pid
+            ),
+            false,
+        ),
+        Err(e) => (
+            format!(
+                "Failed to close window \"{}\" (HWND {}): {}",
+                window_info.title, window_info.hwnd, e
+            ),
+            true,
+        ),
+    }
+}
+
+fn execute_list_chrome_profiles(args: &Value) -> (String, bool) {
+    let custom = args
+        .get("customUserDataPath")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let user_data_path = custom.clone().unwrap_or_else(chrome_user_data_path);
+    let allow_fallback = args.get("strictLocalState") != Some(&Value::Bool(true));
+    let profiles = detect_chrome_profiles(custom.as_deref(), allow_fallback);
+    if profiles.is_empty() {
+        return (
+            format!(
+                "No Chrome profiles detected in User Data directory: `{}`. Ensure Google Chrome is installed on this system.",
+                user_data_path
+            ),
+            false,
+        );
+    }
+    let mut lines: Vec<String> = vec![
+        format!("### Chrome Profiles Found ({})", profiles.len()),
+        format!("**User Data Path**: `{}`\n", user_data_path),
+        "| Directory | Profile Name | User / Email | Full Path |".to_string(),
+        "| --- | --- | --- | --- |".to_string(),
+    ];
+    for p in &profiles {
+        let email = p
+            .email
+            .as_ref()
+            .map(|e| format!("`{}`", e))
+            .unwrap_or_else(|| "—".to_string());
+        lines.push(format!(
+            "| `{}` | **{}** | {} | `{}/{}` |",
+            p.directory_name, p.name, email, user_data_path, p.directory_name
+        ));
+    }
+    lines.push("\n*To launch Chrome with a specific profile on Windows:*".to_string());
+    lines.push(format!(
+        "```cmd\nstart chrome --profile-directory=\"{}\"\n```",
+        profiles[0].directory_name
+    ));
+    (lines.join("\n"), false)
+}
+
+fn chrome_discover_executable() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let mut candidates: Vec<String> = vec![
+            "C:/Program Files/Google/Chrome/Application/chrome.exe".to_string(),
+            "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe".to_string(),
+        ];
+        if let Ok(lad) = std::env::var("LOCALAPPDATA") {
+            candidates.push(format!(
+                "{}/Google/Chrome/Application/chrome.exe",
+                lad.replace('\\', "/")
+            ));
+        }
+        for env_key in ["PROGRAMFILES", "PROGRAMFILES(X86)"] {
+            if let Ok(v) = std::env::var(env_key) {
+                candidates.push(format!(
+                    "{}/Google/Chrome/Application/chrome.exe",
+                    v.replace('\\', "/")
+                ));
+            }
+        }
+        for cand in candidates {
+            if Path::new(&cand).exists() {
+                return Some(cand);
+            }
+        }
+        Some("chrome.exe".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"] {
+            if hidden_command("which")
+                .arg(name)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                return Some(name.to_string());
+            }
+        }
+        None
+    }
+}
+
+fn execute_launch_chrome_profile(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let get_str = |key: &str| -> String {
+        match args.get(key) {
+            Some(Value::String(s)) => s.clone(),
+            _ => String::new(),
+        }
+    };
+    let profile_name_raw = match args.get("profileName") {
+        Some(Value::String(s)) => s.clone(),
+        _ => "Default".to_string(),
+    };
+    let safe_profile: String = profile_name_raw
+        .chars()
+        .filter(|c| *c != '"' && *c != '\'' && *c != '\\')
+        .collect();
+    let url = get_str("url");
+    let mode = {
+        let m = get_str("mode");
+        if m.is_empty() {
+            "auto".to_string()
+        } else {
+            m
+        }
+    };
+    if mode == "virtual-display" && !cfg!(target_os = "linux") {
+        return (
+            format!(
+                "Failed to launch Chrome: Virtual display mode (Xvfb/minimal WM) is only supported on Linux. On {}, use 'headed' or 'headless' mode.",
+                if cfg!(windows) {
+                    "win32"
+                } else if cfg!(target_os = "macos") {
+                    "darwin"
+                } else {
+                    "linux"
+                }
+            ),
+            true,
+        );
+    }
+    #[cfg(target_os = "linux")]
+    if mode == "headed" {
+        let has_display = std::env::var("DISPLAY").map(|v| !v.is_empty()).unwrap_or(false)
+            || std::env::var("WAYLAND_DISPLAY").map(|v| !v.is_empty()).unwrap_or(false);
+        if !has_display {
+            return (
+                "Failed to launch Chrome: Cannot launch Chrome in 'headed' mode on Linux because neither DISPLAY nor WAYLAND_DISPLAY is set. Use 'headless' mode or provide an active display server."
+                    .to_string(),
+                true,
+            );
+        }
+    }
+    let requested_port: Option<i64> = args
+        .get("remoteDebuggingPort")
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite())
+        .map(|f| f.trunc() as i64);
+    let managed_cdp = args.get("managedCdp") == Some(&Value::Bool(true));
+    let requested_debug_port: Option<i64> =
+        requested_port.or(if managed_cdp { Some(9222) } else { None });
+    let mode_is_virtual = mode == "virtual-display";
+    if requested_debug_port.is_some() || mode_is_virtual {
+        // planManagedChromeLaunch validation (verbatim codes).
+        let port = requested_debug_port.unwrap_or(9222);
+        let fail = |msg: String| -> (String, bool) {
+            (format!("Failed to launch Chrome with profile `{}`: {}", safe_profile, msg), true)
+        };
+        if !(1024..=65535).contains(&port) {
+            return fail(
+                "MANAGED_CDP_INVALID_PORT: select a local TCP port between 1024 and 65535."
+                    .to_string(),
+            );
+        }
+        if args.get("isolated") == Some(&Value::Bool(false)) {
+            return fail(
+                "MANAGED_CDP_ISOLATION_REQUIRED: debug Chrome must use an isolated profile; use Delegate-CDP for an existing login."
+                    .to_string(),
+            );
+        }
+        let plan_profile = profile_name_raw.clone();
+        let is_valid_profile = plan_profile == "Default"
+            || {
+                let rest = plan_profile.strip_prefix("Profile ");
+                match rest {
+                    Some(digits) => {
+                        !digits.is_empty()
+                            && digits.len() <= 3
+                            && digits.chars().all(|c| c.is_ascii_digit())
+                            && digits.chars().next().map(|c| c != '0').unwrap_or(false)
+                    }
+                    None => false,
+                }
+            };
+        if !is_valid_profile {
+            return fail(
+                "MANAGED_CDP_INVALID_PROFILE: use Default or Profile N inside the isolated data directory."
+                    .to_string(),
+            );
+        }
+        let plan_url = {
+            let u = url.trim();
+            if u.is_empty() {
+                "about:blank".to_string()
+            } else {
+                u.to_string()
+            }
+        };
+        if plan_url.chars().count() > 2048 {
+            return fail("MANAGED_CDP_INVALID_URL: URL exceeds 2048 characters.".to_string());
+        }
+        if plan_url != "about:blank" {
+            let valid_url = {
+                let lower = plan_url.to_lowercase();
+                let after = lower
+                    .strip_prefix("https://")
+                    .or_else(|| lower.strip_prefix("http://"));
+                match after {
+                    Some(rest) => {
+                        let hostpart = rest.split(['/', '?', '#']).next().unwrap_or("");
+                        !hostpart.is_empty() && !hostpart.contains('@')
+                    }
+                    None => false,
+                }
+            };
+            if !valid_url {
+                let has_creds = plan_url.contains('@');
+                return fail(if has_creds {
+                    "MANAGED_CDP_INVALID_URL: only HTTP(S) URLs without embedded credentials are permitted."
+                        .to_string()
+                } else {
+                    "MANAGED_CDP_INVALID_URL: use an absolute HTTP(S) URL or about:blank."
+                        .to_string()
+                });
+            }
+        }
+        let explicit_dir = {
+            let d = get_str("userDataDir");
+            if d.is_empty() {
+                None
+            } else {
+                Some(d)
+            }
+        };
+        let home_slashed = home_dir().to_string_lossy().replace('\\', "/");
+        let dir = explicit_dir.clone().unwrap_or_else(|| {
+            if port == 9222 {
+                format!("{home_slashed}/.superagent-r/chrome-debug-profile")
+            } else {
+                format!("{home_slashed}/.superagent-r/chrome-debug-profile-{port}")
+            }
+        });
+        if !Path::new(&dir).is_absolute() || dir.contains('\0') || dir.contains(['\r', '\n']) {
+            return fail(
+                "MANAGED_CDP_INVALID_PROFILE_DIR: supply an absolute user-data directory."
+                    .to_string(),
+            );
+        }
+        {
+            let default_chrome_dir = chrome_user_data_path();
+            if normalize_cmp_path(&dir) == normalize_cmp_path(&default_chrome_dir) {
+                return fail(
+                    "MANAGED_CDP_PROFILE_CONFLICT: default personal Chrome profile cannot be used for debugging; choose an isolated directory."
+                        .to_string(),
+                );
+            }
+        }
+        if mode_is_virtual {
+            return fail(
+                "Virtual display mode is not available in the slice host.".to_string(),
+            );
+        }
+        let resolved_mode = match mode.as_str() {
+            "headless" => "headless",
+            "headed" => "headed",
+            _ => {
+                #[cfg(target_os = "linux")]
+                {
+                    let has_display =
+                        std::env::var("DISPLAY").map(|v| !v.is_empty()).unwrap_or(false)
+                            || std::env::var("WAYLAND_DISPLAY")
+                                .map(|v| !v.is_empty())
+                                .unwrap_or(false);
+                    if has_display { "headed" } else { "headless" }
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    "headed"
+                }
+            }
+        };
+        let _ = (req, tc, description);
+        let Some(exe) = chrome_discover_executable() else {
+            return fail("No Chrome/Chromium executable could be discovered.".to_string());
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let mut cmd_args: Vec<String> = vec![
+            format!("--remote-debugging-port={port}"),
+            "--remote-debugging-address=127.0.0.1".to_string(),
+            format!("--user-data-dir={dir}"),
+            format!("--profile-directory={safe_profile}"),
+            "--no-first-run".to_string(),
+            "--no-default-browser-check".to_string(),
+        ];
+        if resolved_mode == "headless" {
+            cmd_args.push("--headless=new".to_string());
+            cmd_args.push("--disable-gpu".to_string());
+        }
+        let auto_select = get_str("autoSelectDesktopCaptureSource");
+        if !auto_select.is_empty() {
+            cmd_args.push(format!("--auto-select-desktop-capture-source={auto_select}"));
+        }
+        let use_fake = match args.get("useFakeMediaUi") {
+            Some(v) if !v.is_null() => cdp_loose_bool(v),
+            _ => true,
+        };
+        if use_fake {
+            cmd_args.push("--use-fake-ui-for-media-stream".to_string());
+            cmd_args.push("--enable-usermedia-screen-capturing".to_string());
+        }
+        cmd_args.push(plan_url.clone());
+        let spawn_result = hidden_command(&exe)
+            .args(&cmd_args)
+            .current_dir(&req.workspace)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        return match spawn_result {
+            Ok(child) => {
+                let pid = child.id();
+                drop(child);
+                (
+                    format!(
+                        "Launched Chrome in `{}` mode with profile `{}` (isolated debug profile: `{}`) (CDP port {}, PID {}). NEXT_ACTION: Verify with control_chrome_cdp(command: 'list_targets', transport: 'managed', debug_port: {}).",
+                        resolved_mode, safe_profile, dir, port, pid, port
+                    ),
+                    false,
+                )
+            }
+            Err(e) => fail(e.to_string()),
+        };
+    }
+    // Standard launch without remote debugging port.
+    let isolated = args.get("isolated") == Some(&Value::Bool(true));
+    let resolved_data_dir: Option<String> = {
+        let explicit = get_str("userDataDir");
+        if !explicit.is_empty() {
+            Some(explicit)
+        } else if isolated {
+            let home_slashed = home_dir().to_string_lossy().replace('\\', "/");
+            Some(format!("{home_slashed}/.superagent-r/chrome-debug-profile"))
+        } else {
+            None
+        }
+    };
+    if let Some(d) = &resolved_data_dir {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let Some(exe) = chrome_discover_executable() else {
+        return (
+            format!(
+                "Failed to launch Chrome with profile `{}`: No Chrome/Chromium executable could be discovered.",
+                safe_profile
+            ),
+            true,
+        );
+    };
+    let mut cmd_args: Vec<String> = vec![format!("--profile-directory={safe_profile}")];
+    if let Some(d) = &resolved_data_dir {
+        cmd_args.push(format!("--user-data-dir={}", d.replace('\\', "/")));
+        cmd_args.push("--no-first-run".to_string());
+        cmd_args.push("--no-default-browser-check".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    if mode == "headless" {
+        cmd_args.push("--headless=new".to_string());
+        cmd_args.push("--disable-gpu".to_string());
+    }
+    if !url.is_empty() {
+        cmd_args.push(url.clone());
+    }
+    match hidden_command(&exe)
+        .args(&cmd_args)
+        .current_dir(&req.workspace)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(child) => {
+            drop(child);
+            let isolated_note = match &resolved_data_dir {
+                Some(d) => format!(" (isolated debug profile: `{}`)", d),
+                None => String::new(),
+            };
+            (
+                format!(
+                    "Launched Chrome with profile `{}`{}{}.",
+                    safe_profile,
+                    isolated_note,
+                    if url.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" opening `{}`", url)
+                    }
+                ),
+                false,
+            )
+        }
+        Err(e) => (
+            format!(
+                "Failed to launch Chrome with profile `{}`: {}",
+                safe_profile, e
+            ),
+            true,
+        ),
+    }
 }
 
 fn execute_playwright_screenshot(
@@ -36770,6 +37983,11 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "manage_mcp" => execute_manage_mcp(req, args),
         "control_superagent_tray" => execute_control_superagent_tray(args),
         "playwright_screenshot" => execute_playwright_screenshot(req, tc, args, description),
+        "list_running_chrome" => execute_list_running_chrome(),
+        "close_chrome_profile" => execute_close_chrome_profile(req, tc, args, description),
+        "close_chrome_window" => execute_close_chrome_window(args),
+        "list_chrome_profiles" => execute_list_chrome_profiles(args),
+        "launch_chrome_profile" => execute_launch_chrome_profile(req, tc, args, description),
         "fetch_url" => execute_fetch_url(args),
         "run_background_process" => execute_run_background(req, tc, args, description),
         "inspect_background_log" => execute_inspect_background_log(req, args),
@@ -37422,6 +38640,20 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("Chrome Profiles Found (") {
+                            sse_text("profiles-ok")
+                        } else if last_content.contains("Running Chrome browsers (") || last_content.contains("No running Chrome browser processes found.") {
+                            sse_text("running-ok")
+                        } else if last_content.contains("No running Chrome browser found for profile") {
+                            sse_text("close-none-ok")
+                        } else if last_content.contains("Provide hwnd (from list_running_chrome) or titleSubstring.") {
+                            sse_text("win-guide-ok")
+                        } else if last_content.contains("must be a positive integer from list_running_chrome") {
+                            sse_text("win-invalid-ok")
+                        } else if last_content.contains("Virtual display mode (Xvfb/minimal WM) is only supported on Linux") {
+                            sse_text("launch-vd-ok")
+                        } else if last_content.contains("MANAGED_CDP_INVALID_PORT") {
+                            sse_text("launch-port-ok")
                         } else if last_content.contains("Playwright screenshot successfully captured and saved to:") {
                             sse_text("pw-ok")
                         } else if last_content.contains("\"status\":\"verified\"") && last_content.contains("redacted44.pdf") {
@@ -38194,6 +39426,50 @@ process.stdin.on("data", (chunk) => {
                             "call_186",
                             "schedule",
                             &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
+                        )
+                    } else if last_content.contains("list the chrome profiles") {
+                        let udd = std::env::var("SUPERAGENT_TEST_CHROME_UDD")
+                            .unwrap_or_default();
+                        sse_tool(
+                            "call_311",
+                            "list_chrome_profiles",
+                            &serde_json::json!({"customUserDataPath": udd}),
+                        )
+                    } else if last_content.contains("list the running chrome") {
+                        sse_tool(
+                            "call_312",
+                            "list_running_chrome",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("close a missing chrome profile") {
+                        sse_tool(
+                            "call_313",
+                            "close_chrome_profile",
+                            &serde_json::json!({"profileName": "Profile 999"}),
+                        )
+                    } else if last_content.contains("close a chrome window without target") {
+                        sse_tool(
+                            "call_314",
+                            "close_chrome_window",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("close a chrome window invalid hwnd") {
+                        sse_tool(
+                            "call_315",
+                            "close_chrome_window",
+                            &serde_json::json!({"hwnd": -5}),
+                        )
+                    } else if last_content.contains("launch chrome virtual display") {
+                        sse_tool(
+                            "call_316",
+                            "launch_chrome_profile",
+                            &serde_json::json!({"mode": "virtual-display"}),
+                        )
+                    } else if last_content.contains("launch chrome managed bad port") {
+                        sse_tool(
+                            "call_317",
+                            "launch_chrome_profile",
+                            &serde_json::json!({"managedCdp": true, "remoteDebuggingPort": 0}),
                         )
                     } else if last_content.contains("capture a playwright screenshot") {
                         let pw_url =
@@ -44716,6 +45992,124 @@ Bun.serve({
             assert!(png.len() > 1000, "screenshot must be non-trivial");
         }
         std::env::remove_var("SUPERAGENT_TEST_PW_URL");
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chrome_profile_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let udd = dir.join("chrome-udd");
+        std::fs::create_dir_all(udd.join("Default")).unwrap();
+        std::fs::create_dir_all(udd.join("Profile 1")).unwrap();
+        std::fs::write(
+            udd.join("Local State"),
+            serde_json::json!({
+                "profile": {"info_cache": {
+                    "Default": {"name": "Person48", "user_name": "p48@example.com"},
+                    "Profile 1": {"name": "Work48"},
+                }}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::env::set_var(
+            "SUPERAGENT_TEST_CHROME_UDD",
+            udd.to_string_lossy().replace('\\', "/"),
+        );
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "list the chrome profiles please", "chrprof-001")
+                .contains("profiles-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("Person48"), "profile display name missing");
+            assert!(reqs.contains("p48@example.com"), "profile email missing");
+            assert!(reqs.contains("Work48"), "second profile missing");
+        }
+        assert!(
+            run_turn(&mut engine, "list the running chrome please", "chrprof-002")
+                .contains("running-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "close a missing chrome profile please", "chrprof-003")
+                .contains("close-none-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "close a chrome window without target please", "chrprof-004")
+                .contains("win-guide-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "close a chrome window invalid hwnd please", "chrprof-005")
+                .contains("win-invalid-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "launch chrome virtual display please", "chrprof-006")
+                .contains("launch-vd-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "launch chrome managed bad port please", "chrprof-007")
+                .contains("launch-port-ok")
+        );
+        std::env::remove_var("SUPERAGENT_TEST_CHROME_UDD");
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

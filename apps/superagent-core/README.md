@@ -298,3 +298,8 @@ producer label present, confirmation gate verbatim); live run verified
 Slice 47 (playwright_screenshot) evidence: fixture test captured a real
 PNG through bunx playwright (auto-install path exercised on first run);
 live run captured example.com at 800×600 with verbatim success relay.
+
+Slice 48 (chrome profiles/process) evidence: fixture test proves Local
+State profile listing, real running-Chrome scan, safe close refusals, and
+launch-plan validation errors; live run enumerated the real browser +
+profiles and launched an isolated headless debug Chrome.

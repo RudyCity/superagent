@@ -519,6 +519,14 @@ contracts below, captured from source and live responses:
   selector/browser/color-scheme/https-errors), output-path resolution,
   missing-browser auto-install retry, verbatim success/failure strings.
   Source: `otherTools.ts:244`.
+- **C59 Chrome profile/process tools** (slice 48): `list_running_chrome`
+  (verbatim EnumWindows CIM scan + UIA tab enrichment + Local State
+  display names), `list_chrome_profiles` (Local State + directory
+  fallback), `launch_chrome_profile` (managed-plan validation verbatim;
+  isolated headless/headed spawn; standard launch), `close_chrome_profile`
+  (exact-match taskkill family), `close_chrome_window` (WM_CLOSE).
+  Sources: `chromeProcessTools.ts`, `chromeProfileTools.ts`,
+  `chromeBrowserTools.ts:67`, `managedChromeLaunchPlan.ts`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -595,15 +603,19 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 48+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47
-  cover the tool round-trip, permission policy, ninety-seven tools (incl.
-  MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
-  browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs,
+  graph/memory engines) — slice 49+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48
+  cover the tool round-trip, permission policy, one hundred two tools
+  (incl. MCP list/call, present_plan, shared memory, file locks, teams,
+  rmemory, browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs,
   documents, PDF subset+tail+raster-redact, media, selfdev,
   pinned-knowledge search/load, installed skills, switch_mode, web_search,
   git_worktree, schedule, process inspection, manage_background_process,
   read_tool_archive, search_journal, manage_mcp, control_superagent_tray,
-  playwright_screenshot) and typed subagents.
+  playwright_screenshot, chrome profiles/process) and typed subagents.
+- **U163** Chrome launch/close paths skip the TS browser-lifecycle
+  ownership registry, reuse detection, external-mutation assert, and
+  lifecycle lock, and virtual-display mode fails closed; the 30s profile
+  cache is not kept. Mutations remain permission-gated slice-side.
 - **U162** Playwright failure text is the subprocess combined output
   (TS wraps execa's formatted error message).
 - **U161** Raster-redaction forensic verification is approximated by
@@ -1439,6 +1451,14 @@ Slice 47 (measured 2026-12-13):
 | Live screenshot (real provider) | — | example.com captured at 800×600; success string + PNG verified on disk | ✓ |
 | Regression: slices 1–46 tests | — | still green (40/40 suite) | ✓ |
 
+Slice 48 (measured 2026-12-13):
+
+| Target | Baseline | Slice 48 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `chrome_profile_flow` | — | 1/1 pass (seeded Local State profiles, real EnumWindows scan, close-none/guidance/invalid-hwnd, virtual-display + managed-port plan errors) | PARITY ✓ (slice scope) |
+| Live profiles+launch (real provider) | — | real scan found 1 running browser (Profile 18), profiles table from real Local State, managed headless launch on 19243 with PID in isolated WS dir | ✓ |
+| Regression: slices 1–47 tests | — | still green (41/41 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1478,7 +1498,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–47 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–48 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
