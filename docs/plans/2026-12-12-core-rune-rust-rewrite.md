@@ -538,6 +538,15 @@ contracts below, captured from source and live responses:
   Sources: `lanRemote/*`, `parentApprovalTool.ts`, `sshTransferTools.ts`,
   `runtime/coreLifecycleControl.ts`, `runtime/coreSupervisor.ts` (read
   path only), `otherTools.ts` android_cli.
+- **C75 manage_services** (slice 64): full validation gates
+  (SERVICE_* codes), read-only status/inventory/owner_status/
+  doctor/health/dashboard/logs/profile/watchdog dryer, lifecycle
+  profiles file (defaults + configure with revision), lifecycle
+  audit jsonl appends on mutations, core plan/mutation delegation
+  to the slice supervisor client. Sources:
+  `runtime/serviceManager.ts`, `serviceReadPolicy.ts`,
+  `lifecycleProfiles.ts`, `lifecycleTimeline.ts`,
+  `serviceOwnerAttestation.ts`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -614,8 +623,8 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 64+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63
-  cover the tool round-trip, permission policy, one hundred forty-eight tools
+  graph/memory engines) — slice 65+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63/64
+  cover the tool round-trip, permission policy, one hundred forty-nine tools
   (incl. MCP list/call, present_plan, shared memory, file locks, teams,
   rmemory, browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs+debug-capture+qualified-frames,
   documents, PDF subset+tail+raster-redact+sign/verify+vector/searchable, media, selfdev,
@@ -623,6 +632,7 @@ contracts below, captured from source and live responses:
   git_worktree, schedule, process inspection, manage_background_process,
   read_tool_archive, search_journal, manage_mcp, control_superagent_tray,
   playwright_screenshot, chrome profiles/process, chrome extras) and typed subagents.
+- **U179** manage_services: read-only inspection is real (listener-owner scan, supervisor probe, HTTP probes, MCP state file in ~/.superagent-r, guardian lease + transport owner files, lifecycle profiles/audit files); channel hosts/tunnels report inactive (slice hosts none); daemon scheduler probe is unverified-only; tray owner is unverified when a record exists; core verified branch requires kernel listener == supervisorPid; doctor coreRecycleReadiness always blockers on build freshness; dashboard safeLifecycle/trayRelease are fail-closed approximations; watchdog never starts services (execute reports observed_only/blocked); mutations beyond core restart/rollback/drain (via slice supervisor client) and gate errors fail closed SERVICE_UNSUPPORTED_MUTATION after TS plan gates; core cold start is never spawned.
 - **U178** LAN pairing/sessions are fail-closed stubs (discover/list and arg validation are real; pair/open/exec/terminal/fleet actions never reach a peer — no paired-device store, TLS pinned request, or terminal sessions); `request_parent_approval` always denies `par_unavailable` (no parent channel in slice); `transfer_ssh_file` always returns the SSH-workspace gate; `manage_core` mutations require a real supervised core (discovery file + control HTTP) and were proven only on gate/error paths; `android_cli` skips TS auto-install (runs existing android.exe or PATH binary, shell-word split without a shell).
 - **U177** Extension-mediated tools return the verbatim absent-bridge/handler messages (U166 family): history falls back to the TS guidance text, headless/cursor/isolated/tab tools fail fast, macro live-run stops at the handler check (save/list/dry-run are fully local and functional).
 - **U176** Human takeover sessions can only be created by a managed Linux virtual-display runtime with VNC/noVNC (absent in the slice host and on Windows, so requests fail at the same gate as TS on this platform); invitation redemption/verification/UI and CDP hold fencing are not implemented (no slice sessions are ever created, so no fencing state exists).
@@ -1603,6 +1613,14 @@ Slice 63 (measured 2026-12-14):
 | Live misc (real provider) | — | discover/list `[]`, pair Full-YOLO gate, parent `par_unavailable`, ssh gate, core errors, android sdk list relayed | ✓ |
 | Regression: slices 1–62 tests | — | still green (56/56 suite) | ✓ |
 
+Slice 64 (measured 2026-12-14):
+
+| Target | Baseline | Slice 64 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `svc_flow` | — | 1/1 pass (19 turns: inventory/owner/profile/logs/doctor/health/dashboard/watchdog, validation + plan/confirm/configure gates) | PARITY ✓ (slice scope) |
+| Live manage_services (real provider) | — | inventory found real TS listener on 7888 unverified, embedded supervisor, doctor blockers, gate codes verbatim | ✓ |
+| Regression: slices 1–63 tests | — | still green (57/57 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1642,7 +1660,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–63 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–64 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

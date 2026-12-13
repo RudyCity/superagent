@@ -365,3 +365,7 @@ Chrome profile + Downloads and round-tripped a saved macro dry-run.
 Slice 63 (lan misc + core lifecycle + android) evidence: fixture test
 proves lan gates, parent deny, ssh gate, manage_core unsupervised gates,
 and real android_cli sdk list; live run relayed all gate texts.
+
+Slice 64 (manage_services) evidence: fixture test covers 19 read/gate
+turns; live inventory detected the real TS core listener on 7888 as
+unverified and relayed doctor/watchdog/plan gate codes.
