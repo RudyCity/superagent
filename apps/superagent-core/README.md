@@ -395,3 +395,7 @@ covered (remaining inventory names are enum values, not tools).
 Slice 70 (full prompt port) evidence: fixture test asserts all ported
 TS blocks in the captured provider request; live run showed batched
 reads, file:line citations, and the structured completion conclusion.
+
+Slice 71 (ask-mode gate) evidence: fixture tests prove the verbatim
+block + ACTIVE MODE prompt guidance; live run showed ask-mode write
+refusal (file absent) and implement-mode recovery (file written).

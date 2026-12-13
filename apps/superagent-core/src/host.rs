@@ -935,6 +935,21 @@ fn session_envelope(found: Option<&LiveSession>) -> String {
     }
 }
 
+/// Stored session mode ("") when unset; set by switch_mode.
+#[rune::function(keep)]
+fn sa_session_mode(session_id: &str) -> String {
+    state()
+        .lock()
+        .map(|g| {
+            g.session_modes
+                .iter()
+                .find(|(sid, _)| sid == session_id)
+                .map(|(_, m)| m.clone())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+}
+
 /// resolveSession target-id branch: id + clientMode must match, and the
 /// workspace must match when a non-empty one is supplied (case-insensitive).
 #[rune::function(keep)]
@@ -1756,6 +1771,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_sha256_hex__meta)?;
     m.function_meta(sa_default_client_mode__meta)?;
     m.function_meta(sa_session_lookup__meta)?;
+    m.function_meta(sa_session_mode__meta)?;
     m.function_meta(sa_session_bind__meta)?;
     m.function_meta(sa_session_by_workspace__meta)?;
     m.function_meta(sa_session_running__meta)?;
@@ -64352,6 +64368,64 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             );
         }
     }
+    // TS enforceModeToolPolicy (permissions.ts): only 'ask' restricts, and
+    // only the READ_ONLY_MODE_TOOLS set may run. Slice equivalents:
+    // read_file == TS read; git_action read-only subactions; switch_mode
+    // stays callable so the model can leave ask mode (switchNotice).
+    {
+        let ask_mode = state()
+            .lock()
+            .map(|g| {
+                g.session_modes
+                    .iter()
+                    .find(|(sid, _)| sid == &req.session_id)
+                    .map(|(_, m)| m.clone())
+            })
+            .unwrap_or(None)
+            == Some("ask".to_string());
+        if ask_mode {
+            const READ_ONLY_MODE_TOOLS: &[&str] = &[
+                "read",
+                "ripgrep_search",
+                "glob",
+                "grep",
+                "list_tools",
+                "describe_tool",
+                "get_skills",
+                "use_skill",
+                "ask_question",
+                "inspect_port",
+                "find_process",
+                "inspect_session",
+                "search_history",
+                "search_pinned_knowledge",
+                "load_pinned_session",
+                "rmemory_search",
+                "git_status",
+                "git_diff",
+                "git_log",
+                "git_show",
+                "git_worktree",
+            ];
+            let git_readonly = effective_name == "git_action"
+                && ["status", "diff", "log", "show"].contains(
+                    &args.get("action").and_then(|v| v.as_str()).unwrap_or(""),
+                );
+            let allowed = READ_ONLY_MODE_TOOLS.contains(&tc.name.as_str())
+                || effective_name == "read_file"
+                || tc.name == "switch_mode"
+                || git_readonly;
+            if !allowed {
+                return (
+                    format!(
+                        "Error: Tool \"{}\" is blocked because the agent is in 'ask' mode (read-only). Switch mode first with switch_mode, or ask the user to approve the change.",
+                        tc.name
+                    ),
+                    true,
+                );
+            }
+        }
+    }
     match effective_name {
         "run_command" => {
             let mut command = get_str("command");
@@ -65698,7 +65772,7 @@ process.stdin.on("data", (chunk) => {
                             sse_text("mode-ask-ok")
                         } else if last_content.contains("Error: Invalid mode 'bogus'") {
                             sse_text("mode-invalid-ok")
-                        } else if last_content.contains("replace_file_content") {
+                        } else if last_content.contains("replace_file_content") && !last_content.contains("Successfully switched mode") {
                             sse_text("discovered-ok")
                         } else if last_content.contains("x.md") {
                             sse_text("glob-ok")
@@ -66204,6 +66278,16 @@ process.stdin.on("data", (chunk) => {
                             sse_text("alias-wtf-ok")
                         } else if last_content.contains("Single-file write is disabled") {
                             sse_text("alias-wtf-bad-ok")
+                        } else if last_content.contains("Successfully switched mode from 'ask' to 'ask'") {
+                            sse_text("mode-ask-set-ok")
+                        } else if last_content.contains("Successfully switched mode from 'ask' to 'implement'") {
+                            sse_text("mode-impl-ok")
+                        } else if last_content.contains("is blocked because the agent is in 'ask' mode (read-only)") {
+                            sse_text("mode-blocked-ok")
+                        } else if last_content.contains("mode69content") {
+                            sse_text("mode-read-ok")
+                        } else if last_content.contains("Wrote mode69out.txt") {
+                            sse_text("mode-write-ok")
                         } else if last_content.contains("Installed Chrome Extensions (") || last_content.contains("No extensions found in Chrome profile") {
                             sse_text("ext-list-ok")
                         } else if last_content.contains("Recent Downloads (") || last_content.contains("Downloads directory `") {
@@ -67420,6 +67504,36 @@ process.stdin.on("data", (chunk) => {
                             "call_429",
                             "write_to_file",
                             &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("mode gate ask please") {
+                        sse_tool(
+                            "call_431",
+                            "switch_mode",
+                            &serde_json::json!({"mode": "ask"}),
+                        )
+                    } else if last_content.contains("mode gate write please") {
+                        sse_tool(
+                            "call_432",
+                            "write_file",
+                            &serde_json::json!({"files": [{"path": "mode69blocked.txt", "content": "nope69"}]}),
+                        )
+                    } else if last_content.contains("mode gate read please") {
+                        sse_tool(
+                            "call_433",
+                            "read_file",
+                            &serde_json::json!({"filePaths": ["mode69.txt"]}),
+                        )
+                    } else if last_content.contains("mode gate implement please") {
+                        sse_tool(
+                            "call_434",
+                            "switch_mode",
+                            &serde_json::json!({"mode": "implement"}),
+                        )
+                    } else if last_content.contains("mode gate write ok please") {
+                        sse_tool(
+                            "call_435",
+                            "write_file",
+                            &serde_json::json!({"files": [{"path": "mode69out.txt", "content": "yes69"}]}),
                         )
                     } else if last_content.contains("list the chrome extensions") {
                         sse_tool(
@@ -78052,6 +78166,105 @@ Bun.serve({
                 "windows shell prompt line missing"
             );
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mode_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(dir.join("mode69.txt"), "mode69content\n").unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        // Default (unset) mode prompt guidance is implement.
+        let out0 = run_turn(&mut engine, "mode gate read please", "modeflow-000");
+        assert!(out0.contains("mode-read-ok"), "assembled: {out0}");
+        let cases: &[(&str, &str, &str)] = &[
+            ("mode gate ask please", "modeflow-001", "mode-ask-set-ok"),
+            ("mode gate write please", "modeflow-002", "mode-blocked-ok"),
+            ("mode gate read please", "modeflow-003", "mode-read-ok"),
+            ("mode gate implement please", "modeflow-004", "mode-impl-ok"),
+            ("mode gate write ok please", "modeflow-005", "mode-write-ok"),
+        ];
+        for (message, cmid, marker) in cases {
+            let out = run_turn(&mut engine, message, cmid);
+            assert!(out.contains(marker), "{message} assembled: {out}");
+        }
+        unsubscribe_events(sub_id);
+
+        let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+        assert!(
+            reqs.contains("# ACTIVE MODE: implement"),
+            "implement guidance missing from captured prompt"
+        );
+        assert!(
+            reqs.contains("# ACTIVE MODE: ask"),
+            "ask guidance missing from captured prompt"
+        );
+        assert!(
+            reqs.contains("Do not edit or execute mutating commands"),
+            "ask guidance text missing from captured prompt"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

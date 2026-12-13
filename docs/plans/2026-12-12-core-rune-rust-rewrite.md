@@ -601,6 +601,11 @@ contracts below, captured from source and live responses:
   paging footer), `bash`→run_command. Sources:
   `tools/systemTools.ts`, `tools/fileReadTools.ts` grep,
   `tools/fileEditTools.ts` write_to_file, `tools/shellTools.ts` bash.
+- **C81 Ask-mode tool policy** (slice 71): TS
+  `enforceModeToolPolicy` READ_ONLY_MODE_TOOLS gate at execute_tool +
+  ACTIVE MODE prompt guidance (SystemPromptPolicy descriptions) via
+  new `sa_session_mode` Rune native. Sources:
+  `permissions.ts` enforceModeToolPolicy, `agent/SystemPromptPolicy.ts`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -677,7 +682,7 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 71+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69/70
+  graph/memory engines) — slice 72+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69/70/71
   cover the tool round-trip, permission policy, one hundred seventy-three tools
   (incl. MCP list/call, present_plan, shared memory, file locks, teams,
   rmemory, browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs+debug-capture+qualified-frames,
@@ -772,7 +777,17 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
-- **U145** Mode state is recorded but NOT enforced: TS `setMode` re-derives
+- **U185** Ask-mode gate (slice 71): `ask` now enforces TS
+  `enforceModeToolPolicy` (READ_ONLY_MODE_TOOLS + read_file/git_action
+  read-only equivalences) at execute_tool, with verbatim block text;
+  ACTIVE MODE guidance (SystemPromptPolicy descriptions) is injected
+  into every system prompt (unset defaults to implement). Deviations:
+  switch_mode stays callable in ask (TS gate would block it too —
+  slice follows the switchNotice intent); per-turn ModeRouter
+  classification/heuristic routing is not ported (mode changes only
+  via switch_mode); non-ask modes remain guidance-only like TS.
+- **U145** Mode state is recorded (slice 71 adds ask enforcement +
+  prompt guidance; see U185): TS `setMode` re-derives
   the active toolset/classification per mode; the slice keeps all tools
   exposed and lets the permission system gate writes/execution. Mode is
   in-memory only (lost on server restart; TS override is agent-scoped).
@@ -1736,6 +1751,14 @@ Slice 70 (measured 2026-12-14):
 | Live prompt (real provider) | — | batched read + file:line citations + structured Outcome/Verification/Next-steps conclusion | ✓ |
 | Regression: slices 1–69 tests | — | still green (63/63 suite) | ✓ |
 
+Slice 71 (measured 2026-12-14):
+
+| Target | Baseline | Slice 71 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `mode_flow` (+`switch_mode_flow`) | — | 2/2 pass (ask blocks write_file verbatim, read allowed, implement unblocks; ACTIVE MODE guidance in captured prompt) | PARITY ✓ (slice scope) |
+| Live mode gate (real provider) | — | ask write refused + file absent, read ok, implement write ok, FS-verified | ✓ |
+| Regression: slices 1–70 tests | — | still green (64/64 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1775,7 +1798,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–70 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–71 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
