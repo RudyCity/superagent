@@ -500,6 +500,13 @@ contracts below, captured from source and live responses:
   (read_document fallback with TS provenance fields); pretrained engines
   fail closed with `unsupported_engine`. Sources: `pdfTools.ts:57,107`,
   `pdf/pdfEngine.ts:215`.
+- **C56 CDP dialogs** (slice 45): `Page.javascriptDialogOpening`
+  intercepted inside the CDP client call loop (policy auto-accept/
+  dismiss + promptText, 25-entry per-tab store), `get_dialogs`/
+  `handle_dialog` commands, evaluate suffix and verify_action alert
+  merge; `Page.enable` on every page-session connect. Supersedes the
+  dialog parts of U134/U156. Sources: `chromeCdpHelpers.ts:663-799`,
+  `chromeCdpTools.ts:1410,1973`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -576,7 +583,7 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 45+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44
+  graph/memory engines) — slice 46+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45
   cover the tool round-trip, permission policy, ninety-five tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive+tail1+cursor+batch2+media/upload,
@@ -1390,6 +1397,14 @@ Slice 44 (measured 2026-12-13):
 | Live render/OCR (real provider) | — | 612×792 `verified` render + `partial` legacy OCR relayed; PNG magic verified on disk | ✓ |
 | Regression: slices 1–43 tests | — | still green (38/38 suite) | ✓ |
 
+Slice 45 (measured 2026-12-13):
+
+| Target | Baseline | Slice 45 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `cdp_tools_flow` (extended) | — | 1/1 pass, 42 turns (dialog auto-accept during evaluate + suffix, get/handle dialogs) | PARITY ✓ (slice scope) |
+| Live dialogs (real provider) | — | real `alert()` auto-dismissed mid-evaluate (no deadlock), suffix + store listing relayed verbatim, policy update relays | ✓ |
+| Regression: slices 1–44 tests | — | still green (38/38 suite; focused CDP re-verified after Page.enable change) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1429,7 +1444,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–44 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–45 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

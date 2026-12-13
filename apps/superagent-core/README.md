@@ -284,3 +284,8 @@ quirk verbatim).
 Slice 44 (PDF tail) evidence: fixture test renders a real PNG (magic
 verified) and proves legacy OCR provenance + unsupported-engine failure;
 live run rendered 612×792 verified and relayed partial OCR text.
+
+Slice 45 (CDP dialogs) evidence: extended cdp_tools_flow (42 turns)
+proves in-loop dialog interception with suffix/store/policy against the
+bun stub; live run auto-dismissed a real Chrome alert mid-evaluate with
+verbatim suffix and listing.

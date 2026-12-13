@@ -269,6 +269,8 @@ struct HostState {
     session_modes: Vec<(String, String)>,
     cursor_positions: Vec<(String, (f64, f64))>,
     cursor_scripts: Vec<(String, String)>,
+    dialog_store: Vec<(String, Vec<CdpDialogEntry>)>,
+    dialog_policies: Vec<(String, (bool, Option<String>))>,
     cdp_snapshots: Vec<(String, Vec<Value>, Vec<Value>)>,
 }
 
@@ -297,6 +299,8 @@ fn state() -> &'static Mutex<HostState> {
             session_modes: Vec::new(),
             cursor_positions: Vec::new(),
             cursor_scripts: Vec::new(),
+            dialog_store: Vec::new(),
+            dialog_policies: Vec::new(),
             cdp_snapshots: Vec::new(),
         })
     })
@@ -324,6 +328,8 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.cdp_snapshots.clear();
     guard.cursor_positions.clear();
     guard.cursor_scripts.clear();
+    guard.dialog_store.clear();
+    guard.dialog_policies.clear();
 }
 
 fn current_config() -> CoreConfig {
@@ -4739,11 +4745,11 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "click", "type", "wait_for", "extract_links", "select_option", "check_form", "pdf", "emulate_device", "drag_and_drop", "move_cursor", "hover_cursor", "click_cursor", "show_cursor", "hide_cursor", "get_cursor", "scroll_cursor", "read_accessibility_tree", "capture_dom_snapshot", "inspect_frames", "verify_action", "highlight_target", "clear_highlight", "page_audit", "accessibility_audit", "seo_audit", "responsive_audit", "performance_metrics", "inspect_media_devices", "mock_display_media", "handle_screen_share", "list_file_inputs", "upload_file", "verify_upload", "handle_file_chooser", "screenshot", "get_cookies"]},
+                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "click", "type", "wait_for", "extract_links", "select_option", "check_form", "pdf", "emulate_device", "drag_and_drop", "move_cursor", "hover_cursor", "click_cursor", "show_cursor", "hide_cursor", "get_cursor", "scroll_cursor", "read_accessibility_tree", "capture_dom_snapshot", "inspect_frames", "verify_action", "highlight_target", "clear_highlight", "page_audit", "accessibility_audit", "seo_audit", "responsive_audit", "performance_metrics", "inspect_media_devices", "mock_display_media", "handle_screen_share", "list_file_inputs", "upload_file", "verify_upload", "handle_file_chooser", "get_dialogs", "handle_dialog", "screenshot", "get_cookies"]},
                         "payload": {"type": ["object", "string"]},
                         "url": {"type": "string"},
                         "debug_port": {"type": "number"},
@@ -21480,9 +21486,94 @@ fn cdp_list_targets(port: u16) -> Result<Vec<Value>, String> {
     }
 }
 
+#[derive(Clone)]
+struct CdpDialogEntry {
+    dtype: String,
+    message: String,
+    url: Option<String>,
+    default_prompt: Option<String>,
+    timestamp: i64,
+    accepted: bool,
+    prompt_text: Option<String>,
+}
+
+fn cdp_dialog_policy(tid: &str) -> (bool, Option<String>) {
+    let guard = state().lock().unwrap();
+    if let Some((_, p)) = guard.dialog_policies.iter().find(|(t, _)| t == tid) {
+        return p.clone();
+    }
+    if let Some((_, p)) = guard.dialog_policies.iter().find(|(t, _)| t == "*") {
+        return p.clone();
+    }
+    (true, None)
+}
+
+fn cdp_set_dialog_policy(tid: &str, accept: bool, prompt_text: Option<String>) {
+    let mut guard = state().lock().unwrap();
+    if let Some(entry) = guard
+        .dialog_policies
+        .iter_mut()
+        .find(|(t, _)| t == tid)
+    {
+        entry.1 = (accept, prompt_text);
+    } else {
+        guard
+            .dialog_policies
+            .push((tid.to_string(), (accept, prompt_text)));
+    }
+}
+
+fn cdp_record_dialog(tid: &str, entry: CdpDialogEntry) {
+    let mut guard = state().lock().unwrap();
+    let existing = guard.dialog_store.iter_mut().find(|(t, _)| t == tid);
+    match existing {
+        Some((_, list)) => {
+            list.push(entry);
+            if list.len() > 25 {
+                let excess = list.len() - 25;
+                list.drain(0..excess);
+            }
+        }
+        None => guard.dialog_store.push((tid.to_string(), vec![entry])),
+    }
+}
+
+fn cdp_recent_dialogs(tid: &str, since_ms: i64) -> Vec<CdpDialogEntry> {
+    let guard = state().lock().unwrap();
+    let Some((_, list)) = guard.dialog_store.iter().find(|(t, _)| t == tid) else {
+        return Vec::new();
+    };
+    if since_ms <= 0 {
+        return list.clone();
+    }
+    list.iter()
+        .filter(|d| d.timestamp >= since_ms)
+        .cloned()
+        .collect()
+}
+
+fn cdp_format_dialog_entry(d: &CdpDialogEntry) -> String {
+    let kind = if d.dtype.is_empty() {
+        "ALERT".to_string()
+    } else {
+        d.dtype.to_uppercase()
+    };
+    let status = if d.accepted { "accepted" } else { "dismissed" };
+    let prompt_suffix = match &d.prompt_text {
+        Some(p) => format!(", promptText=\"{}\"", p),
+        None => String::new(),
+    };
+    format!(
+        "[NATIVE {}] \"{}\" ({}{})",
+        kind, d.message, status, prompt_suffix
+    )
+}
+
 struct CdpClient {
     ws: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
     next_id: i64,
+    target_id: String,
+    events: Vec<Value>,
 }
 
 fn cdp_connect(ws_url: &str) -> Result<CdpClient, String> {
@@ -21492,7 +21583,12 @@ fn cdp_connect(ws_url: &str) -> Result<CdpClient, String> {
         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
         let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(15)));
     }
-    Ok(CdpClient { ws, next_id: 0 })
+    Ok(CdpClient {
+        ws,
+        next_id: 0,
+        target_id: String::new(),
+        events: Vec::new(),
+    })
 }
 
 impl CdpClient {
@@ -21522,6 +21618,17 @@ impl CdpClient {
             let Ok(value) = serde_json::from_str::<Value>(&text) else {
                 continue;
             };
+            if let Some(method) = value.get("method").and_then(|v| v.as_str()) {
+                let method = method.to_string();
+                if method == "Page.javascriptDialogOpening" {
+                    let params = value.get("params").cloned().unwrap_or(Value::Null);
+                    self.handle_dialog_event(&params);
+                }
+                if self.events.len() < 1000 {
+                    self.events.push(value.clone());
+                }
+                continue;
+            }
             if value.get("id").and_then(|v| v.as_i64()) != Some(id) {
                 continue;
             }
@@ -21535,6 +21642,55 @@ impl CdpClient {
             }
             return Ok(value.get("result").cloned().unwrap_or(Value::Null));
         }
+    }
+
+    fn handle_dialog_event(&mut self, params: &Value) {
+        let dtype = params
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("alert")
+            .to_string();
+        let message = params
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let url = params
+            .get("url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let default_prompt = params
+            .get("defaultPrompt")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let (auto_accept, policy_prompt) = cdp_dialog_policy(&self.target_id);
+        let prompt_text = policy_prompt.clone().or_else(|| default_prompt.clone());
+        let entry = CdpDialogEntry {
+            dtype,
+            message,
+            url,
+            default_prompt,
+            timestamp: now_ms_i64(),
+            accepted: auto_accept,
+            prompt_text: prompt_text.clone(),
+        };
+        cdp_record_dialog(&self.target_id.clone(), entry);
+        self.next_id += 1;
+        let handle_id = self.next_id;
+        let mut handle_params = serde_json::json!({"accept": auto_accept});
+        if let Some(pt) = &prompt_text {
+            handle_params["promptText"] = Value::String(pt.clone());
+        }
+        let request = serde_json::json!({
+            "id": handle_id,
+            "method": "Page.handleJavaScriptDialog",
+            "params": handle_params,
+        });
+        let _ = self
+            .ws
+            .send(tungstenite::Message::Text(request.to_string().into()));
     }
 }
 
@@ -21595,7 +21751,9 @@ fn cdp_page_client(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let client = cdp_connect(&ws_url)?;
+    let mut client = cdp_connect(&ws_url)?;
+    client.target_id = tid.clone();
+    let _ = client.call("Page.enable", serde_json::json!({}));
     Ok((client, tid, title))
 }
 
@@ -25249,6 +25407,43 @@ if ($stillOpen) {{ throw "Native dialog remains visible after Open; file selecti
     }
 }
 
+fn cdp_evaluate_text(client: &mut CdpClient, expression: &str) -> Result<String, String> {
+    let result = client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": expression, "returnByValue": true}),
+    )?;
+    if let Some(exc) = result.get("exceptionDetails") {
+        let text = exc
+            .pointer("/exception/description")
+            .and_then(|v| v.as_str())
+            .or_else(|| exc.get("text").and_then(|v| v.as_str()))
+            .unwrap_or("unknown evaluation error");
+        return Err(format!("Page evaluation failed: {text}"));
+    }
+    let inner = result.get("result").cloned().unwrap_or(Value::Null);
+    if let Some(v) = inner.get("value") {
+        return Ok(match v {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            other => {
+                serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string())
+            }
+        });
+    }
+    if let Some(u) = inner.get("unserializableValue") {
+        return Ok(u.to_string());
+    }
+    if let Some(d) = inner.get("description").and_then(|v| v.as_str()) {
+        return Ok(d.to_string());
+    }
+    Ok(inner
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string())
+}
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -25338,6 +25533,8 @@ fn execute_control_chrome_cdp(
         "upload_file",
         "verify_upload",
         "handle_file_chooser",
+        "get_dialogs",
+        "handle_dialog",
     ];
     if command_raw.is_empty() {
         return (
@@ -25552,41 +25749,22 @@ fn execute_control_chrome_cdp(
                 if expression.is_empty() {
                     return Err("evaluate requires payload.expression".to_string());
                 }
-                let (mut client, _tid, _title) =
+                let (mut client, tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
-                let result = client.call(
-                    "Runtime.evaluate",
-                    serde_json::json!({"expression": expression, "returnByValue": true}),
-                )?;
-                if let Some(exc) = result.get("exceptionDetails") {
-                    let text = exc
-                        .pointer("/exception/description")
-                        .and_then(|v| v.as_str())
-                        .or_else(|| exc.get("text").and_then(|v| v.as_str()))
-                        .unwrap_or("unknown evaluation error");
-                    return Err(format!("Page evaluation failed: {text}"));
+                let eval_start_ts = now_ms_i64() - 2;
+                let base_text = cdp_evaluate_text(&mut client, &expression)?;
+                let recent = cdp_recent_dialogs(&tid, eval_start_ts);
+                if recent.is_empty() {
+                    return Ok(base_text);
                 }
-                let inner = result.get("result").cloned().unwrap_or(Value::Null);
-                if let Some(v) = inner.get("value") {
-                    return Ok(match v {
-                        Value::String(s) => s.clone(),
-                        Value::Number(n) => n.to_string(),
-                        Value::Bool(b) => b.to_string(),
-                        other => serde_json::to_string_pretty(other)
-                            .unwrap_or_else(|_| other.to_string()),
-                    });
-                }
-                if let Some(u) = inner.get("unserializableValue") {
-                    return Ok(u.to_string());
-                }
-                if let Some(d) = inner.get("description").and_then(|v| v.as_str()) {
-                    return Ok(d.to_string());
-                }
-                Ok(inner
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string())
+                let suffix = recent
+                    .iter()
+                    .map(cdp_format_dialog_entry)
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                return Ok(format!(
+                    "{base_text}\nIntercepted Native Dialog(s): {suffix}"
+                ));
             }
             "snapshot" => {
                 let (mut client, tid, target_title) =
@@ -26864,6 +27042,70 @@ fn execute_control_chrome_cdp(
                         .to_string(),
                 )
             }
+            "get_dialogs" => {
+                let (_client, tid, target_title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let dialogs = cdp_recent_dialogs(&tid, 0);
+                let should_clear = {
+                    let v = field("clear");
+                    !v.is_null() && cdp_loose_bool(&v)
+                };
+                if should_clear {
+                    let mut guard = state().lock().unwrap();
+                    guard.dialog_store.retain(|(t, _)| t != &tid);
+                }
+                if dialogs.is_empty() {
+                    return Ok(format!(
+                        "control_chrome_cdp: 0 native JavaScript dialogs recorded on '{}'.",
+                        target_title
+                    ));
+                }
+                let lines: Vec<String> = dialogs
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, d)| format!("{}. {}", idx + 1, cdp_format_dialog_entry(d)))
+                    .collect();
+                Ok(format!(
+                    "control_chrome_cdp: {} native JavaScript dialog(s) captured on '{}':\n{}",
+                    dialogs.len(),
+                    target_title,
+                    lines.join("\n")
+                ))
+            }
+            "handle_dialog" => {
+                let (mut client, tid, target_title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let accept = {
+                    let v = field("accept");
+                    if v.is_null() {
+                        true
+                    } else {
+                        cdp_loose_bool(&v)
+                    }
+                };
+                let prompt_text: Option<String> = ["promptText", "prompt_text", "text"]
+                    .iter()
+                    .find_map(|k| match field(k) {
+                        Value::String(s) => Some(s),
+                        Value::Null => None,
+                        other => Some(other.to_string()),
+                    });
+                cdp_set_dialog_policy(&tid, accept, prompt_text.clone());
+                let mut params = serde_json::json!({"accept": accept});
+                if let Some(pt) = &prompt_text {
+                    params["promptText"] = Value::String(pt.clone());
+                }
+                let _ = client.call("Page.handleJavaScriptDialog", params);
+                Ok(format!(
+                    "control_chrome_cdp: dialog policy updated for '{}' (autoAccept={}{}).",
+                    target_title,
+                    accept,
+                    match &prompt_text {
+                        Some(pt) => format!(", promptText=\"{}\"", pt),
+                        None => String::new(),
+                    }
+                ))
+            }
             "read_accessibility_tree" => {
                 let (mut client, _tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
@@ -27030,6 +27272,7 @@ fn execute_control_chrome_cdp(
                     }
                 }
                 let before = cdp_capture_dom_state(&mut client, &tid, &target_title);
+                let action_ts = now_ms_i64() - 2;
                 let click_res = client.call(
                     "Runtime.evaluate",
                     serde_json::json!({"expression": cdp_build_click_js(&resolved), "returnByValue": true}),
@@ -27083,7 +27326,16 @@ fn execute_control_chrome_cdp(
                         && cdp_dom_state_count(&after, "formInputsCount")
                             > cdp_dom_state_count(&before, "formInputsCount") + 1);
                 let before_alerts = cdp_dom_state_list(&before, "alerts");
-                let after_alerts = cdp_dom_state_list(&after, "alerts");
+                let mut after_alerts = cdp_dom_state_list(&after, "alerts");
+                {
+                    let recent = cdp_recent_dialogs(&tid, action_ts);
+                    if !recent.is_empty() {
+                        let mut merged: Vec<String> =
+                            recent.iter().map(cdp_format_dialog_entry).collect();
+                        merged.extend(after_alerts.iter().cloned());
+                        after_alerts = merged;
+                    }
+                }
                 let new_alerts: Vec<String> = after_alerts
                     .iter()
                     .filter(|a| !before_alerts.contains(a))
@@ -36535,6 +36787,12 @@ process.stdin.on("data", (chunk) => {
                             sse_text("ocr-ok")
                         } else if last_content.contains("\"code\":\"unsupported_engine\"") {
                             sse_text("ocr-tiny-ok")
+                        } else if last_content.contains("Intercepted Native Dialog(s):") {
+                            sse_text("dlg-eval-ok")
+                        } else if last_content.contains("native JavaScript dialog(s) captured on") {
+                            sse_text("dlg-list-ok")
+                        } else if last_content.contains("dialog policy updated for") {
+                            sse_text("dlg-handle-ok")
                         } else if last_content.contains("media device inspection for") {
                             sse_text("media-ok")
                         } else if last_content.contains("mock navigator.mediaDevices.getDisplayMedia active") {
@@ -37307,6 +37565,24 @@ process.stdin.on("data", (chunk) => {
                             "call_283",
                             "pdf_ocr",
                             &serde_json::json!({"inputPath": "in44.pdf", "engine": "tiny"}),
+                        )
+                    } else if last_content.contains("trigger the native dialog") {
+                        sse_tool(
+                            "call_291",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "evaluate", "expression": "triggerDialog38()"}),
+                        )
+                    } else if last_content.contains("list the native dialogs") {
+                        sse_tool(
+                            "call_292",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "get_dialogs"}),
+                        )
+                    } else if last_content.contains("handle the dialog policy") {
+                        sse_tool(
+                            "call_293",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "handle_dialog", "accept": false}),
                         )
                     } else if last_content.contains("inspect the media devices") {
                         sse_tool(
@@ -40838,6 +41114,9 @@ Bun.serve({
             reply({ result: { type: "object", value: { ok: true, code: "TARGET_HIGHLIGHTED", rect: { x: 10, y: 10, width: 100, height: 40 }, tag: "button" } } });
           } else if (e.includes("TARGET_HIGHLIGHT_CLEARED")) {
             reply({ result: { type: "object", value: { ok: true, code: "TARGET_HIGHLIGHT_CLEARED" } } });
+          } else if (e.includes("triggerDialog38")) {
+            ws.send(JSON.stringify({ method: "Page.javascriptDialogOpening", params: { type: "alert", message: "Dialog38", url: "http://stub/" } }));
+            reply({ result: { type: "string", value: "dialog-triggered" } });
           } else if (e.includes("cdp-capture-dom-state")) {
             domStateCalls++;
             const base = { url: "http://stub/", pathname: "/", search: "", title: "Stub Title", viewMode: "general_view", hasModal: false, hasDrawer: false, hasForm: false, formInputsCount: 0, formFields: [], hasTable: false, tableRowsCount: 0, headings: ["Stub Heading"], alerts: [] };
@@ -41124,6 +41403,18 @@ Bun.serve({
         assert!(
             run_turn(&mut engine, "arm the file chooser please", "cdpflow-039", true)
                 .contains("chooser-arm-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "trigger the native dialog please", "cdpflow-040", true)
+                .contains("dlg-eval-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "list the native dialogs please", "cdpflow-041", true)
+                .contains("dlg-list-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "handle the dialog policy please", "cdpflow-042", true)
+                .contains("dlg-handle-ok")
         );
         std::env::remove_var("SUPERAGENT_TEST_UPLOAD_PATH");
         let shot_meta = std::fs::metadata(dir.join("shot.png")).expect("screenshot file written");
