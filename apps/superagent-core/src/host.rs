@@ -5227,6 +5227,60 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "kill_background_process",
+                "description": "Terminate a background process by ID.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "processId": {"type": "string"}
+                    },
+                    "required": ["processId"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "view_background_processes",
+                "description": "List running background processes and show their recent output logs.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "processId": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_remote_service_status",
+                "description": "Inspect the real-time operational status of /muse tunnel (Cloudflare quick tunnels & WebSocket bridge), MCP (MCP servers exposed via tunnel/HTTP and connected client MCPs), and Telegram (Muse Telegram watcher, fallback watcher, and Gateway Telegram channel). Returns live endpoints, ports, PIDs, uptimes, and connection status.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "service": {"type": "string", "enum": ["all", "tunnel", "mcp", "telegram"]},
+                        "detailed": {"type": "boolean"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_muse_direct_chat_readiness",
+                "description": "Report whether direct two-way chat with Muse is ready right now. Requires an active Muse watcher, websocket transport, and a live connection so reply_to correlation can work.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "detailed": {"type": "boolean"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pdf_redact_raster",
                 "description": "IRREVERSIBLE image-only raster redaction. Reconstructs ALL pages, removes original PDF text/links/forms/metadata and blackens operator-reviewed rectangles. Requires explicit destructive confirmation, exact source SHA-256 AND SHA-256 of EVERY reviewed page preview at scale=1 from pdf_render. Refuses if any preview differs. No claim that all sensitive content was identified.",
                 "parameters": {
@@ -5614,6 +5668,10 @@ fn tool_description(name: &str, args: &Value) -> String {
         "rmemory_archive_recovery" => format!("Archive recovery ({})", get("action")),
         "rmemory_native" => format!("Native RMemory call ({})", get("method")),
         "rmemory_consolidate" => "Consolidate RMemory index".to_string(),
+        "kill_background_process" => format!("Kill background process {}", get("processId")),
+        "view_background_processes" => "View background processes".to_string(),
+        "get_remote_service_status" => format!("Remote service status ({})", get("service")),
+        "get_muse_direct_chat_readiness" => "Muse direct chat readiness".to_string(),
         "pdf_edit" => format!("Edit PDF: {}", get("inputPath")),
         "pdf_split" => format!("Split PDF: {}", get("inputPath")),
         "media_inspect" => format!("Inspect media: {}", get("inputPath")),
@@ -7227,6 +7285,9 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "capture_tab_fullpage_pdf",
             "get_browser_console_logs",
             "get_browser_network_logs",
+            "view_background_processes",
+            "get_remote_service_status",
+            "get_muse_direct_chat_readiness",
             "media_inspect",
             "media_capabilities",
             "media_plan",
@@ -7310,6 +7371,10 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "rmemory_archive_recovery",
             "rmemory_native",
             "rmemory_consolidate",
+            "kill_background_process",
+            "view_background_processes",
+            "get_remote_service_status",
+            "get_muse_direct_chat_readiness",
             "browser_runtime_status",
             "control_chrome_cdp",
             "read_document",
@@ -24409,6 +24474,228 @@ fn execute_rmemory_consolidate(req: &TurnRequest) -> (String, bool) {
     (
         "RMemory consolidate failed: slice host does not support native consolidation (slice-local lexical store)."
             .to_string(),
+        false,
+    )
+}
+
+fn execute_kill_background_process(args: &Value) -> (String, bool) {
+    let process_id = rm_arg_string(args, "processId");
+    let Some(snap) = bg_find_snapshot(&process_id) else {
+        return (
+            format!(
+                "Error: No background process found with ID \"{}\"",
+                process_id
+            ),
+            false,
+        );
+    };
+    match kill_process_tree(snap.pid) {
+        Ok(()) => {
+            let mut guard = state().lock().unwrap();
+            guard.background.retain(|b| b.id != process_id);
+            (
+                format!(
+                    "Background process \"{}\" has been killed successfully.",
+                    process_id
+                ),
+                false,
+            )
+        }
+        Err(e) => (format!("Error killing background process: {}", e), false),
+    }
+}
+
+fn execute_view_background_processes(args: &Value) -> (String, bool) {
+    let process_id = rm_arg_string(args, "processId");
+    if !process_id.is_empty() {
+        let Some(snap) = bg_find_snapshot(&process_id) else {
+            return (
+                format!("No background process found with ID \"{}\"", process_id),
+                false,
+            );
+        };
+        let full = bg_read_log_text(&snap.log_path);
+        let formatted = format_and_truncate_output(&full, 50, &snap.log_path);
+        return (
+            format!(
+                "Process: {}\nStatus: Running/Completed\nOutput:\n{}",
+                snap.command, formatted
+            ),
+            false,
+        );
+    }
+    bg_poll_all();
+    let snaps: Vec<BgSnapshot> = {
+        let guard = state().lock().unwrap();
+        guard.background.iter().map(bg_snapshot_of).collect()
+    };
+    if snaps.is_empty() {
+        return ("No active background processes.".to_string(), false);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for snap in &snaps {
+        let mut line = format!("Process ID: {}", snap.id);
+        if snap.pid != 0 {
+            line.push_str(&format!(" | PID: {}", snap.pid));
+        }
+        if snap.has_exited {
+            line.push_str(&format!(
+                " | Status: Exited ({})",
+                snap.exit_code.unwrap_or(0)
+            ));
+        } else {
+            line.push_str(" | Status: Running");
+        }
+        line.push_str(&format!(" | Command: {}", snap.command));
+        if !snap.log_path.is_empty() {
+            line.push_str(&format!(" | Log: {}", snap.log_path));
+        }
+        lines.push(line);
+    }
+    (lines.join("\n"), false)
+}
+
+fn execute_get_remote_service_status(args: &Value) -> (String, bool) {
+    let service_raw = rm_arg_string(args, "service").to_lowercase();
+    let service = match service_raw.trim() {
+        "tunnel" => "tunnel",
+        "mcp" => "mcp",
+        "telegram" => "telegram",
+        _ => "all",
+    };
+    let detailed = args.get("detailed") != Some(&Value::Bool(false));
+    // Client MCP servers from live slice sessions (tunnel servers: none in slice).
+    let client_servers: Vec<Value> = {
+        let guard = state().lock().unwrap();
+        guard
+            .mcp_sessions
+            .iter()
+            .map(|arc| {
+                let session = arc.lock().unwrap();
+                let tool_names: Vec<Value> = session
+                    .tools
+                    .iter()
+                    .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(|s| Value::String(s.to_string())))
+                    .collect();
+                serde_json::json!({
+                    "name": session.name,
+                    "status": "connected",
+                    "toolCount": session.tools.len(),
+                    "tools": tool_names,
+                })
+            })
+            .collect()
+    };
+    let client_count = client_servers.len();
+    let mcp_active = client_count > 0;
+    let any_active = mcp_active;
+    let include_tunnel = service == "all" || service == "tunnel";
+    let include_mcp = service == "all" || service == "mcp";
+    let include_telegram = service == "all" || service == "telegram";
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("Remote Services Status Overview:".to_string());
+    lines.push(format!(
+        "Overall state: {}",
+        if any_active {
+            "ACTIVE (one or more services online)"
+        } else {
+            "INACTIVE (no active services)"
+        }
+    ));
+    if include_tunnel {
+        lines.push(String::new());
+        lines.push("[1] Muse Tunnel (/muse tunnel):".to_string());
+        lines.push("- Status: INACTIVE".to_string());
+        lines.push("- Verified Muse tunnel process: INACTIVE".to_string());
+        lines.push("- Endpoint protocol probe: NOT PERFORMED (non-invasive status check)".to_string());
+        lines.push("- Muse authenticated session: NO".to_string());
+        lines.push("- Running Muse WebSocket tunnels: 0".to_string());
+        lines.push("- Muse Watcher: INACTIVE".to_string());
+    }
+    if include_mcp {
+        lines.push(String::new());
+        lines.push("[2] MCP (Model Context Protocol):".to_string());
+        lines.push(format!(
+            "- Status: {}",
+            if mcp_active { "ACTIVE" } else { "INACTIVE" }
+        ));
+        lines.push("- Exposed MCP tunnel servers: 0".to_string());
+        lines.push(format!(
+            "- Connected client MCP servers: {}",
+            client_count
+        ));
+        for cs in &client_servers {
+            let name = cs.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let status = cs.get("status").and_then(|v| v.as_str()).unwrap_or("");
+            let tool_count = cs.get("toolCount").and_then(|v| v.as_i64()).unwrap_or(0);
+            lines.push(format!(
+                "  - Client [{}]: Status: {} ({} tools)",
+                name, status, tool_count
+            ));
+            if detailed {
+                if let Some(tools) = cs.get("tools").and_then(|v| v.as_array()) {
+                    if !tools.is_empty() {
+                        let joined = tools
+                            .iter()
+                            .filter_map(|t| t.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        lines.push(format!("    Tools: {}", joined));
+                    }
+                }
+            }
+        }
+    }
+    if include_telegram {
+        lines.push(String::new());
+        lines.push("[3] Telegram:".to_string());
+        lines.push("- Status: INACTIVE".to_string());
+        lines.push("- Muse Telegram Watcher: INACTIVE".to_string());
+        lines.push("- Telegram Fallback Transport: INACTIVE".to_string());
+        lines.push("- Gateway Telegram: DISABLED (Configured: NO)".to_string());
+    }
+    (lines.join("\n"), false)
+}
+
+fn execute_get_muse_direct_chat_readiness(args: &Value) -> (String, bool) {
+    let detailed = args.get("detailed") != Some(&Value::Bool(false));
+    let details: Vec<String> = vec![
+        "Muse watcher is not running.".to_string(),
+        "Active transport is unknown; direct chat requires websocket.".to_string(),
+        "Muse websocket is not currently connected.".to_string(),
+    ];
+    let reason = details.first().cloned().unwrap_or_else(|| "not_ready".to_string());
+    let mut payload = serde_json::json!({
+        "ready": false,
+        "reason": reason,
+        "transport": Value::Null,
+        "watcherActive": false,
+        "watcherConnected": false,
+        "replyCorrelationSupported": false,
+    });
+    if detailed {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "details".to_string(),
+                Value::Array(details.iter().cloned().map(Value::String).collect()),
+            );
+            obj.insert(
+                "nextSteps".to_string(),
+                Value::Array(
+                    [
+                        "Start the Muse watcher / tunnel.",
+                        "Switch the watcher to the websocket transport.",
+                        "Connect the Muse client to the websocket bridge.",
+                    ]
+                    .iter()
+                    .map(|s| Value::String(s.to_string()))
+                    .collect(),
+                ),
+            );
+        }
+    }
+    (
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
         false,
     )
 }
@@ -43692,6 +43979,10 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "rmemory_archive_recovery" => execute_rmemory_archive_recovery(req, tc, args, description),
         "rmemory_native" => execute_rmemory_native(req, args),
         "rmemory_consolidate" => execute_rmemory_consolidate(req),
+        "kill_background_process" => execute_kill_background_process(args),
+        "view_background_processes" => execute_view_background_processes(args),
+        "get_remote_service_status" => execute_get_remote_service_status(args),
+        "get_muse_direct_chat_readiness" => execute_get_muse_direct_chat_readiness(args),
         "browser_runtime_status" => execute_browser_runtime_status(args),
         "control_chrome_cdp" => execute_control_chrome_cdp(req, tc, args, description),
         "read_document" => execute_read_document(req, tc, args, description),
@@ -44585,6 +44876,18 @@ process.stdin.on("data", (chunk) => {
                             sse_text("shot-ok")
                         } else if last_content.contains("Stub Title") {
                             sse_text("eval-ok")
+                        } else if last_content.contains("Process ID: bg55") {
+                            sse_text("bg-list55-ok")
+                        } else if last_content.contains("hello-bg55") {
+                            sse_text("bg-view55-ok")
+                        } else if last_content.contains("Background process \"bg55\" has been killed successfully.") {
+                            sse_text("bg-kill-ok")
+                        } else if last_content.contains("No background process found with ID") {
+                            sse_text("bg-kill-none-ok")
+                        } else if last_content.contains("Remote Services Status Overview:") {
+                            sse_text("remote-status-ok")
+                        } else if last_content.contains("Muse watcher is not running.") {
+                            sse_text("muse-ready-ok")
                         } else if last_content.contains("would_migrate") {
                             sse_text("mig-preview-ok")
                         } else if last_content.contains("\"migrated\": 1") {
@@ -45039,6 +45342,42 @@ process.stdin.on("data", (chunk) => {
                             "call_99",
                             "rmemory_conversation_add",
                             &serde_json::json!({"session_id": "sess-live-1", "role": "user", "content": "remember the launch code phrase falcon"}),
+                        )
+                    } else if last_content.contains("view the seeded background process") {
+                        sse_tool(
+                            "call_311",
+                            "view_background_processes",
+                            &serde_json::json!({"processId": "bg55"}),
+                        )
+                    } else if last_content.contains("view the background processes") {
+                        sse_tool(
+                            "call_312",
+                            "view_background_processes",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("kill the seeded background process") {
+                        sse_tool(
+                            "call_313",
+                            "kill_background_process",
+                            &serde_json::json!({"processId": "bg55"}),
+                        )
+                    } else if last_content.contains("kill a missing background process") {
+                        sse_tool(
+                            "call_314",
+                            "kill_background_process",
+                            &serde_json::json!({"processId": "nope-55"}),
+                        )
+                    } else if last_content.contains("get the remote service status") {
+                        sse_tool(
+                            "call_315",
+                            "get_remote_service_status",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("check muse chat readiness") {
+                        sse_tool(
+                            "call_316",
+                            "get_muse_direct_chat_readiness",
+                            &serde_json::json!({}),
                         )
                     } else if last_content.contains("preview the legacy memory migration") {
                         sse_tool(
@@ -52794,6 +53133,152 @@ Bun.serve({
                 .contains("consol-fail-ok")
         );
         std::env::remove_var("SUPERAGENT_TEST_ARC_FP");
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_remote_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        // Seed a live background process directly into the slice store.
+        let log_path = dir.join("bg55.log");
+        std::fs::write(&log_path, "hello-bg55\n").unwrap();
+        let log_str = log_path.to_string_lossy().replace('\\', "/");
+        let ping_cmd = if cfg!(windows) { "ping" } else { "sleep" };
+        let ping_args: Vec<&str> = if cfg!(windows) {
+            vec!["-n", "30", "127.0.0.1"]
+        } else {
+            vec!["30"]
+        };
+        let log_file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .unwrap();
+        let mut child = hidden_command(ping_cmd)
+            .args(&ping_args)
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(log_file)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn seeded bg process");
+        let pid = child.id();
+        {
+            let mut guard = state().lock().unwrap();
+            guard.background.push(BgProc {
+                id: "bg55".to_string(),
+                session_id: "seed55".to_string(),
+                pid,
+                command: "ping -n 30 127.0.0.1".to_string(),
+                cwd: ws.clone(),
+                log_path: log_str.clone(),
+                child: Some(child),
+                stdin: None,
+                exit_code: None,
+                has_exited: false,
+            });
+        }
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "view the background processes please", "bgflow55-001")
+                .contains("bg-list55-ok")
+        );
+        let out_view = run_turn(
+            &mut engine,
+            "view the seeded background process please",
+            "bgflow55-002",
+        );
+        assert!(out_view.contains("bg-view55-ok"), "assembled: {out_view}");
+        assert!(
+            run_turn(&mut engine, "kill the seeded background process please", "bgflow55-003")
+                .contains("bg-kill-ok")
+        );
+        {
+            let guard = state().lock().unwrap();
+            assert!(
+                !guard.background.iter().any(|b| b.id == "bg55"),
+                "bg55 must be removed after kill"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "kill a missing background process please", "bgflow55-004")
+                .contains("bg-kill-none-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "get the remote service status please", "bgflow55-005")
+                .contains("remote-status-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("Muse Tunnel"), "tunnel section missing");
+            assert!(reqs.contains("Gateway Telegram: DISABLED"), "telegram section missing");
+        }
+        assert!(
+            run_turn(&mut engine, "check muse chat readiness please", "bgflow55-006")
+                .contains("muse-ready-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("nextSteps"), "nextSteps missing");
+            assert!(reqs.contains("Start the Muse watcher"), "hint missing");
+        }
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

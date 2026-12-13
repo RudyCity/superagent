@@ -329,3 +329,7 @@ type/scroll against it.
 Slice 54 (rmemory extras) evidence: fixture test proves seeded legacy
 migration, archive scan/apply with fingerprint, task-summary save; live
 run repeated all five tools against the staging profile stores.
+
+Slice 55 (bg aliases + remote status) evidence: fixture test seeds a live
+ping process and proves list/detail/kill lifecycle plus remote-status
+formatter; live run repeated the lifecycle via run_background_process.
