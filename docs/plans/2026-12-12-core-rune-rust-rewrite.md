@@ -593,6 +593,14 @@ contracts below, captured from source and live responses:
   Sources: `desktopUiTools.ts`, `desktopUi/{discovery,session,
   types,desktopUiSessionAccessRequests}.ts`,
   `desktopApp/{service,types}.ts`.
+- **C80 Short-name alias tools** (slice 69): `read`→read_file
+  (now with per-file/global offset+limit slicing), `write`/
+  `write_to_file`→write_file (write_to_file keeps TS batch
+  validation), `edit`→replace_file_content (oldString/newString
+  key mapping), `grep` (real regex search with include filter +
+  paging footer), `bash`→run_command. Sources:
+  `tools/systemTools.ts`, `tools/fileReadTools.ts` grep,
+  `tools/fileEditTools.ts` write_to_file, `tools/shellTools.ts` bash.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -669,8 +677,8 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 69+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68
-  cover the tool round-trip, permission policy, one hundred sixty-seven tools
+  graph/memory engines) — slice 70+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69
+  cover the tool round-trip, permission policy, one hundred seventy-three tools
   (incl. MCP list/call, present_plan, shared memory, file locks, teams,
   rmemory, browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs+debug-capture+qualified-frames,
   documents, PDF subset+tail+raster-redact+sign/verify+vector/searchable, media, selfdev,
@@ -678,6 +686,7 @@ contracts below, captured from source and live responses:
   git_worktree, schedule, process inspection, manage_background_process,
   read_tool_archive, search_journal, manage_mcp, control_superagent_tray,
   playwright_screenshot, chrome profiles/process, chrome extras) and typed subagents.
+- **U184** Alias tools delegate to canonical slice executors: `read` shares read_file semantics plus offset/limit slicing only when explicitly provided (TS default limit 800 not applied); `write_to_file` overwrite=false is not enforced (slice overwrites like write_file; batch-size and missing-files validation preserved); `edit` maps onto replace_file_content semantics; `bash` maps onto run_command (timeout arg ignored, SSH mode unsupported); `grep` regex dialect is Rust regex (not JS RegExp), workspace-chain and cache-index paths not ported, file cap 500/1MB. json! recursion limit raised 512→1024 for the enlarged schema set.
 - **U183** desktop_ui: Tray Request Center approval, trusted-input/permanent-access registries, executable identity verification, native HWND capture worker, vision-detector elements, carrier prewarming, metrics fidelity, and desktopApp package lifecycle execution are not ported. Slice approval is an in-process pending→consumed round-trip bound to exact pid/nativeId/mode (view consumes freely; input additionally requires the slice Full-YOLO/scoped/session-granted consent gate instead of Tray proof); sessions are in-memory with TTL pruning; snapshots use PrintWindow + PowerShell UIA (element ids assigned by enumeration order); action fencing compares stored revision/hash (no TS pixel-equivalence re-verification); focus uses AttachThreadInput (best effort — locked/secure desktops correctly yield TARGET_NOT_ACTIVE); package plan returns digest without a real host approval, apply always fails closed INPUT_DISABLED; security-prompts report is empty. Windows-only; other platforms probe unavailable.
 - **U182** cli_bridge: jobs/sessions are in-memory only (no cross-restart persistence, no process-supervisor registration, no capacity scheduler/queues, no artifact-claim mutexes, no worktree isolation, no acceptance-contract verification beyond existence checks, no AGY NDJSON progress parsing, no TUI prompt detection for session.respond, no idle-TTL auto-kill scanner, no detached auto-kill immunity beyond marking); delegate.agents/recovery/slots/health formats are approximations; dag/speculative/consensus/recover-slot/retry and role.list return slice-unavailable/empty results; roles system prompt lookup is skipped. Core flows (list/delegate/start/get/tail/jobs/cancel/session lifecycle/profile.list) are real subprocesses with TS argv/log formats.
 - **U181** Studio/motion: project/job stores are read/written with TS paths and ownership checks, edit ops cover all TS operation types with history snapshots + lock + idempotency, but deep schema validation (`validateMotionProject`/`validateMotionEdits`), asset/audio resolution on update, effect-stack source rebasing/recompilation, and the quality inspector are not ported (status quality is an approximation); verified-copy storage cutover states collapse to the conflict error; both-dirs-present always fails closed. `motion_generate`/`studio_generate`/`motion_revise`/`studio_revise` run TS argument validation then fail closed (Director planner/renderer not ported; nothing is created). `studio_desktop_focus` returns the TS queued shape but no desktop receiver exists in the slice host.
@@ -1703,6 +1712,14 @@ Slice 68 (measured 2026-12-14):
 | Live desktop_ui (real provider) | — | inspected the actual OpenCode window (102 UIA elements, PrintWindow hash), view session + INPUT_DISABLED/STALE gates relayed | ✓ |
 | Regression: slices 1–67 tests | — | still green (61/61 suite; desktop sessionToken branch guarded against coordinator claim/join results) | ✓ |
 
+Slice 69 (measured 2026-12-14):
+
+| Target | Baseline | Slice 69 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `alias_flow` | — | 1/1 pass (9 turns: write/read+offset/edit/read/grep/bash/write_to_file+bad-batch over fixture workspace) | PARITY ✓ (slice scope) |
+| Live aliases (real provider) | — | all six alias tools round-tripped with FS-verified contents | ✓ |
+| Regression: slices 1–68 tests | — | still green (62/62 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1742,7 +1759,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–68 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–69 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

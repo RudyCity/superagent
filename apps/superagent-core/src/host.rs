@@ -6095,6 +6095,105 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "read",
+                "description": "Read file contents concurrently. Use the filePaths array even for one file (singular {filePath}/{path} shapes are auto-wrapped into a batch). Each entry can be a string (uses global offset/limit) or {path, offset?, limit?} for per-file ranges.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "filePaths": {"type": "array", "description": "REQUIRED batch input, even when reading one file. Must be a JSON array: [\"path/to/file\"]. Each entry: a string (uses global offset/limit) OR an object {path: string, offset?: number, limit?: number} for per-file ranges.", "minItems": 1, "maxItems": 50, "items": {"anyOf": [{"type": "string"}, {"type": "object", "properties": {"path": {"type": "string"}, "offset": {"type": "number"}, "limit": {"type": "number"}}, "required": ["path"]}]}},
+                        "offset": {"type": "number", "description": "Global line number to start from (1-indexed). Overridden by per-file offset."},
+                        "limit": {"type": "number", "description": "Global max lines to read (default 800). Overridden by per-file limit."}
+                    },
+                    "required": ["filePaths"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "write",
+                "description": "Write content to a file. Creates parent directories if needed.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "filePath": {"type": "string", "description": "Absolute or relative path to the file"},
+                        "content": {"type": "string", "description": "Content to write"}
+                    },
+                    "required": ["filePath", "content"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "edit",
+                "description": "Edit a file by replacing an exact string match (CRLF/LF tolerant). PREFER 'edits' array to batch multiple edits across files in ONE call — never edit files one-by-one.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "filePath": {"type": "string", "description": "Path to the file (optional if edits is provided)"},
+                        "oldString": {"type": "string", "description": "Exact string to find and replace (optional if edits is provided)"},
+                        "newString": {"type": "string", "description": "Replacement string (optional if edits is provided)"},
+                        "startLine": {"type": "number", "description": "Optional line number to start searching from (1-indexed)"},
+                        "endLine": {"type": "number", "description": "Optional line number to end searching at (1-indexed)"},
+                        "edits": {"type": "array", "description": "Optional list of edits to apply across files.", "items": {"type": "object", "properties": {"filePath": {"type": "string", "description": "Path to the file to edit"}, "oldString": {"type": "string", "description": "Exact string to find and replace"}, "newString": {"type": "string", "description": "Replacement string"}, "startLine": {"type": "number", "description": "Optional line number to start searching from (1-indexed)"}, "endLine": {"type": "number", "description": "Optional line number to end searching at (1-indexed)"}}, "required": ["filePath", "oldString", "newString"]}}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "grep",
+                "description": "Search file contents using regex. Returns matching lines.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pattern": {"type": "string", "description": "Regex pattern to search for"},
+                        "offset": {"type": "number", "description": "Zero-based offset into matching lines (default 0)."},
+                        "limit": {"type": "number", "description": "Maximum matches in this page (default 100, max 200)."},
+                        "isRegex": {"type": "boolean", "description": "Treat pattern as regex (default true)."},
+                        "caseSensitive": {"type": "boolean", "description": "Case-sensitive matching (default false)."},
+                        "include": {"type": "string", "description": "File pattern to include (e.g. *.ts)"},
+                        "path": {"type": "string", "description": "Directory to search in (default: cwd)"}
+                    },
+                    "required": ["pattern"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "bash",
+                "description": "Execute a shell command. Use for git, npm, build tools, etc. Returns stdout+stderr.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "description": "The command to execute"},
+                        "timeout": {"type": "number", "description": "Timeout in ms (default 600000)"}
+                    },
+                    "required": ["command"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "write_to_file",
+                "description": "Create or overwrite file contents concurrently. REQUIRED: use files array even for one file; single-file invocation is disabled in single and multi modes.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "overwrite": {"type": "boolean", "description": "If true, will overwrite an existing file. If false, will error if the file exists."},
+                        "files": {"type": "array", "description": "REQUIRED: list of files to write in bulk, including for one file.", "minItems": 1, "maxItems": 50, "items": {"type": "object", "properties": {"filePath": {"type": "string", "description": "Path to the file to write to"}, "content": {"type": "string", "description": "The complete content to write to the file"}, "overwrite": {"type": "boolean", "description": "If true, will overwrite an existing file. If false, will error if the file exists."}}, "required": ["filePath", "content"]}}
+                    },
+                    "required": ["files"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pdf_redact_raster",
                 "description": "IRREVERSIBLE image-only raster redaction. Reconstructs ALL pages, removes original PDF text/links/forms/metadata and blackens operator-reviewed rectangles. Requires explicit destructive confirmation, exact source SHA-256 AND SHA-256 of EVERY reviewed page preview at scale=1 from pdf_render. Refuses if any preview differs. No claim that all sensitive content was identified.",
                 "parameters": {
@@ -6368,6 +6467,12 @@ fn tool_description(name: &str, args: &Value) -> String {
         "run_command" => format!("Run command: {}", get("command")),
         "read_file" => format!("Read file: {}", get("path")),
         "write_file" => format!("Write file: {}", get("path")),
+        "read" => "Read files (alias)".to_string(),
+        "write" => format!("Write file: {}", get("filePath")),
+        "write_to_file" => "Write files (batch alias)".to_string(),
+        "edit" => format!("Edit file: {}", get("filePath")),
+        "grep" => format!("Grep: {}", get("pattern")),
+        "bash" => format!("Run command: {}", get("command")),
         "ask_question" => format!("Ask question: {}", get("question")),
         "ripgrep_search" => {
             let pattern = args
@@ -7811,6 +7916,12 @@ fn collect_read_paths(args: &Value) -> Vec<String> {
         for item in items {
             if let Some(s) = item.as_str() {
                 out.push(s.to_string());
+            } else if let Some(s) = item
+                .get("path")
+                .or_else(|| item.get("filePath"))
+                .and_then(|v| v.as_str())
+            {
+                out.push(s.to_string());
             }
         }
     }
@@ -8270,6 +8381,12 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "studio_desktop_focus",
             "cli_bridge",
             "desktop_ui",
+            "read",
+            "write",
+            "edit",
+            "grep",
+            "bash",
+            "write_to_file",
             "browser_runtime_status",
             "control_chrome_cdp",
             "read_document",
@@ -64159,6 +64276,61 @@ fn execute_synthesize_skill(req: &TurnRequest, args: &Value) -> (String, bool) {
 }
 
 fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
+    // Short-name aliases registered by TS systemTools/fileEditTools/
+    // shellTools delegate to the canonical slice tools.
+    let effective_name: &str = match tc.name.as_str() {
+        "read" => "read_file",
+        "write" | "write_to_file" => "write_file",
+        "edit" => "replace_file_content",
+        "bash" => "run_command",
+        other => other,
+    };
+    let mut args_owned: Value = args.clone();
+    if tc.name == "write_to_file" {
+        let files_present = args
+            .get("files")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+        let singular = args.get("filePath").and_then(|v| v.as_str()).is_some()
+            && args.get("content").and_then(|v| v.as_str()).is_some();
+        if !files_present && !singular {
+            return (
+                "Error: Single-file write is disabled in both single and multi modes. Always pass files as an array, including for one file: { files: [{ filePath, content, overwrite? }] }."
+                    .to_string(),
+                true,
+            );
+        }
+        if let Some(files) = args.get("files").and_then(|v| v.as_array()) {
+            if files.len() > 50 {
+                return (
+                    "Error: write_to_file accepts at most 50 files per batch.".to_string(),
+                    true,
+                );
+            }
+        }
+    }
+    if tc.name == "edit" {
+        fn rename_edit_keys(obj: &mut serde_json::Map<String, Value>) {
+            if let Some(v) = obj.remove("oldString") {
+                obj.entry("targetContent".to_string()).or_insert(v);
+            }
+            if let Some(v) = obj.remove("newString") {
+                obj.entry("replacementContent".to_string()).or_insert(v);
+            }
+        }
+        if let Some(obj) = args_owned.as_object_mut() {
+            rename_edit_keys(obj);
+        }
+        if let Some(edits) = args_owned.get_mut("edits").and_then(|v| v.as_array_mut()) {
+            for item in edits.iter_mut() {
+                if let Some(obj) = item.as_object_mut() {
+                    rename_edit_keys(obj);
+                }
+            }
+        }
+    }
+    let args = &args_owned;
     let get_str = |key: &str| {
         args.get(key)
             .and_then(|v| v.as_str())
@@ -64166,7 +64338,11 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             .to_string()
     };
     if let Some(sub) = &req.subagent {
-        if !sub.allowed_tools.iter().any(|t| t == &tc.name) {
+        if !sub
+            .allowed_tools
+            .iter()
+            .any(|t| t == &tc.name || t == effective_name)
+        {
             return (
                 format!(
                     "Error: Tool '{}' is not available to subagent role '{}'",
@@ -64176,7 +64352,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             );
         }
     }
-    match tc.name.as_str() {
+    match effective_name {
         "run_command" => {
             let mut command = get_str("command");
             if command.trim().is_empty() {
@@ -64215,19 +64391,67 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             {
                 return ("Permission denied by user".to_string(), true);
             }
+            let global_offset = args
+                .get("offset")
+                .and_then(|v| v.as_f64())
+                .filter(|n| *n >= 1.0)
+                .map(|n| n as usize);
+            let global_limit = args
+                .get("limit")
+                .and_then(|v| v.as_f64())
+                .filter(|n| *n >= 1.0)
+                .map(|n| n as usize);
+            let mut per_file_ranges: std::collections::HashMap<String, (Option<usize>, Option<usize>)> =
+                std::collections::HashMap::new();
+            if let Some(items) = args.get("filePaths").and_then(|v| v.as_array()) {
+                for item in items {
+                    if item.is_object() {
+                        if let Some(p) = item
+                            .get("path")
+                            .or_else(|| item.get("filePath"))
+                            .and_then(|v| v.as_str())
+                        {
+                            let off = item
+                                .get("offset")
+                                .and_then(|v| v.as_f64())
+                                .filter(|n| *n >= 1.0)
+                                .map(|n| n as usize);
+                            let lim = item
+                                .get("limit")
+                                .and_then(|v| v.as_f64())
+                                .filter(|n| *n >= 1.0)
+                                .map(|n| n as usize);
+                            if off.is_some() || lim.is_some() {
+                                per_file_ranges.insert(p.to_string(), (off, lim));
+                            }
+                        }
+                    }
+                }
+            }
             let mut sections: Vec<String> = Vec::new();
             let mut any_error = false;
             for (display, resolved) in paths.iter().zip(resolved_paths.iter()) {
                 match std::fs::read(resolved) {
                     Ok(bytes) => {
                         let text = String::from_utf8_lossy(&bytes).into_owned();
-                        if paths.len() == 1 {
-                            sections.push(text.chars().take(256_000).collect());
+                        let range = per_file_ranges
+                            .get(display)
+                            .cloned()
+                            .unwrap_or((global_offset, global_limit));
+                        let body: String = if range.0.is_some() || range.1.is_some() {
+                            let start = range.0.unwrap_or(1).saturating_sub(1);
+                            text.lines()
+                                .skip(start)
+                                .take(range.1.unwrap_or(usize::MAX))
+                                .collect::<Vec<_>>()
+                                .join("\n")
                         } else {
-                            sections.push(format!(
-                                "--- {display} ---\n{}",
-                                text.chars().take(256_000).collect::<String>()
-                            ));
+                            text.chars().take(256_000).collect()
+                        };
+                        if paths.len() == 1 {
+                            sections.push(body);
+                        } else {
+                            sections.push(format!("--- {display} ---\n{body}"));
                         }
                     }
                     Err(e) => {
@@ -64312,6 +64536,178 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
                 return ("Permission denied by user".to_string(), true);
             }
             (search_workspace(&resolved_root, &pattern), false)
+        }
+        "grep" => {
+            let mut pattern = get_str("pattern");
+            if pattern.is_empty() {
+                pattern = get_str("query");
+            }
+            if pattern.is_empty() {
+                return ("Error: grep pattern is required.".to_string(), true);
+            }
+            let is_regex = args.get("isRegex") != Some(&Value::Bool(false));
+            let case_sensitive = args.get("caseSensitive") == Some(&Value::Bool(true));
+            let pattern_owned = pattern.clone();
+            let regex_text = if is_regex {
+                if case_sensitive {
+                    pattern_owned.clone()
+                } else {
+                    format!("(?i){}", pattern_owned)
+                }
+            } else if case_sensitive {
+                regex::escape(&pattern_owned)
+            } else {
+                format!("(?i){}", regex::escape(&pattern_owned))
+            };
+            let compiled = match regex::Regex::new(&regex_text) {
+                Ok(r) => r,
+                Err(e) => return (format!("Error: {}", e), true),
+            };
+            let root_arg = get_str("path");
+            let resolved_root = if root_arg.is_empty() {
+                resolve_path(&req.workspace)
+            } else {
+                resolve_against_workspace(&req.workspace, &root_arg)
+            };
+            if !sub_scope_allows(req, std::slice::from_ref(&resolved_root)) {
+                return scope_denied();
+            }
+            if file_policy(req, std::slice::from_ref(&resolved_root), false) == Policy::Prompt
+                && !ask_permission(
+                    req,
+                    tc,
+                    args,
+                    description,
+                    is_protected_config_path(&resolved_root),
+                )
+            {
+                return ("Permission denied by user".to_string(), true);
+            }
+            let include = get_str("include");
+            let include_matches = |name: &str| -> bool {
+                if include.is_empty() || include == "*" {
+                    return true;
+                }
+                let pat = include.strip_prefix("**/").unwrap_or(&include);
+                if let Some(suffix) = pat.strip_prefix('*') {
+                    name.ends_with(suffix)
+                } else if pat.contains('*') {
+                    // Simple glob: split on '*', require ordered segments.
+                    let mut rest = name;
+                    for seg in pat.split('*') {
+                        if seg.is_empty() {
+                            continue;
+                        }
+                        match rest.find(seg) {
+                            Some(idx) => rest = &rest[idx + seg.len()..],
+                            None => return false,
+                        }
+                    }
+                    true
+                } else {
+                    name == pat || name.ends_with(&format!("/{}", pat))
+                }
+            };
+            fn grep_collect(dir: &str, out: &mut Vec<PathBuf>, depth: usize) {
+                if depth > 24 || out.len() >= 500 {
+                    return;
+                }
+                let Ok(entries) = std::fs::read_dir(dir) else {
+                    return;
+                };
+                let mut paths: Vec<PathBuf> =
+                    entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+                paths.sort();
+                for p in paths {
+                    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    if p.is_dir() {
+                        if matches!(name.as_str(), ".git" | "node_modules" | "target") {
+                            continue;
+                        }
+                        grep_collect(&p.to_string_lossy(), out, depth + 1);
+                    } else if p.is_file() {
+                        out.push(p);
+                        if out.len() >= 500 {
+                            return;
+                        }
+                    }
+                }
+            }
+            let is_file_root = Path::new(&resolved_root).is_file();
+            let mut files: Vec<PathBuf> = Vec::new();
+            if is_file_root {
+                files.push(PathBuf::from(&resolved_root));
+            } else {
+                grep_collect(&resolved_root, &mut files, 0);
+            }
+            let root_norm = resolved_root.replace('\\', "/").trim_end_matches('/').to_string();
+            let mut results: Vec<String> = Vec::new();
+            for file in &files {
+                let fname = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                if !include_matches(&fname) {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(file) else {
+                    continue;
+                };
+                if bytes.len() > 1_000_000 || bytes.contains(&0) {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                let full = file.to_string_lossy().replace('\\', "/");
+                let rel = if is_file_root {
+                    fname.clone()
+                } else if let Some(stripped) = full.strip_prefix(&format!("{}/", root_norm)) {
+                    stripped.to_string()
+                } else {
+                    full.clone()
+                };
+                for (i, line) in text.lines().enumerate() {
+                    if compiled.is_match(line) {
+                        results.push(format!("{}:{}: {}", rel, i + 1, line.trim()));
+                    }
+                }
+            }
+            results.sort();
+            let start = args
+                .get("offset")
+                .and_then(|v| v.as_f64())
+                .map(|n| if n.is_finite() && n > 0.0 { n.floor() as usize } else { 0 })
+                .unwrap_or(0);
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_f64())
+                .map(|n| {
+                    if n.is_finite() && n >= 1.0 {
+                        (n.floor() as usize).min(200)
+                    } else if n.is_finite() {
+                        1
+                    } else {
+                        100
+                    }
+                })
+                .unwrap_or(100);
+            if results.is_empty() {
+                ("No matches found.".to_string(), false)
+            } else {
+                let page: Vec<&String> = results.iter().skip(start).take(limit).collect();
+                let next_offset = start + page.len();
+                let mut out_text = page
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if next_offset < results.len() {
+                    out_text.push_str(&format!(
+                        "\n\nMore matches: {}. Next offset={}, limit={} (total {}).",
+                        results.len() - next_offset,
+                        next_offset,
+                        limit,
+                        results.len()
+                    ));
+                }
+                (out_text, false)
+            }
         }
         "list_directory" => {
             let path_arg = get_str("path");
@@ -65792,6 +66188,22 @@ process.stdin.on("data", (chunk) => {
                             sse_text("desk-coords-ok")
                         } else if last_content.contains("\"code\": \"TARGET_NOT_FOUND\"") {
                             sse_text("desk-target-ok")
+                        } else if last_content.contains("Wrote alias69.txt") {
+                            sse_text("alias-write-ok")
+                        } else if last_content.contains("second line") && !last_content.contains("hello69") {
+                            sse_text("alias-read-offset-ok")
+                        } else if last_content.contains("alias69.txt:2:") {
+                            sse_text("alias-grep-ok")
+                        } else if last_content.contains("2nd line") {
+                            sse_text("alias-edit-ok")
+                        } else if last_content.contains("hello69") {
+                            sse_text("alias-read-ok")
+                        } else if last_content.contains("bash69") {
+                            sse_text("alias-bash-ok")
+                        } else if last_content.contains("Wrote alias69b.txt") {
+                            sse_text("alias-wtf-ok")
+                        } else if last_content.contains("Single-file write is disabled") {
+                            sse_text("alias-wtf-bad-ok")
                         } else if last_content.contains("Installed Chrome Extensions (") || last_content.contains("No extensions found in Chrome profile") {
                             sse_text("ext-list-ok")
                         } else if last_content.contains("Recent Downloads (") || last_content.contains("Downloads directory `") {
@@ -66954,6 +67366,60 @@ process.stdin.on("data", (chunk) => {
                             "call_415",
                             "desktop_ui",
                             &serde_json::json!({"command": "snapshot", "sessionToken": "0".repeat(64)}),
+                        )
+                    } else if last_content.contains("alias write please") {
+                        sse_tool(
+                            "call_421",
+                            "write",
+                            &serde_json::json!({"filePath": "alias69.txt", "content": "hello69\nsecond line\n"}),
+                        )
+                    } else if last_content.contains("alias read offset please") {
+                        sse_tool(
+                            "call_423",
+                            "read",
+                            &serde_json::json!({"filePaths": ["alias69.txt"], "offset": 2, "limit": 1}),
+                        )
+                    } else if last_content.contains("alias read edited please") {
+                        sse_tool(
+                            "call_425",
+                            "read",
+                            &serde_json::json!({"filePaths": ["alias69.txt"]}),
+                        )
+                    } else if last_content.contains("alias read please") {
+                        sse_tool(
+                            "call_422",
+                            "read",
+                            &serde_json::json!({"filePaths": ["alias69.txt"]}),
+                        )
+                    } else if last_content.contains("alias edit please") {
+                        sse_tool(
+                            "call_424",
+                            "edit",
+                            &serde_json::json!({"filePath": "alias69.txt", "oldString": "second", "newString": "2nd"}),
+                        )
+                    } else if last_content.contains("alias grep please") {
+                        sse_tool(
+                            "call_426",
+                            "grep",
+                            &serde_json::json!({"pattern": "2nd"}),
+                        )
+                    } else if last_content.contains("alias bash please") {
+                        sse_tool(
+                            "call_427",
+                            "bash",
+                            &serde_json::json!({"command": "echo bash69"}),
+                        )
+                    } else if last_content.contains("alias write to file please") {
+                        sse_tool(
+                            "call_428",
+                            "write_to_file",
+                            &serde_json::json!({"files": [{"filePath": "alias69b.txt", "content": "w69"}]}),
+                        )
+                    } else if last_content.contains("alias write to file bad please") {
+                        sse_tool(
+                            "call_429",
+                            "write_to_file",
+                            &serde_json::json!({}),
                         )
                     } else if last_content.contains("list the chrome extensions") {
                         sse_tool(
@@ -77418,6 +77884,91 @@ Bun.serve({
         unsubscribe_events(sub_id);
         std::env::remove_var("SUPERAGENT_TEST_DESK_TARGET");
         std::env::remove_var("SUPERAGENT_TEST_DESK_ELEMENT");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn alias_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        let cases: &[(&str, &str, &str)] = &[
+            ("alias write please", "aliasflow-001", "alias-write-ok"),
+            ("alias read please", "aliasflow-002", "alias-read-ok"),
+            ("alias read offset please", "aliasflow-003", "alias-read-offset-ok"),
+            ("alias edit please", "aliasflow-004", "edited-ok"),
+            ("alias read edited please", "aliasflow-005", "alias-edit-ok"),
+            ("alias grep please", "aliasflow-006", "alias-grep-ok"),
+            ("alias bash please", "aliasflow-007", "alias-bash-ok"),
+            ("alias write to file please", "aliasflow-008", "alias-wtf-ok"),
+            ("alias write to file bad please", "aliasflow-009", "alias-wtf-bad-ok"),
+        ];
+        for (message, cmid, marker) in cases {
+            let out = run_turn(&mut engine, message, cmid);
+            assert!(out.contains(marker), "{message} assembled: {out}");
+        }
+        unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

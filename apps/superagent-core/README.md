@@ -386,3 +386,8 @@ and round-tripped delegate/job/session flows with tagged logs.
 Slice 68 (desktop_ui) evidence: fixture test drove real UIA/PrintWindow
 capture against a live desktop window; live run inspected the actual
 OpenCode window (102 elements) through the approval/view-session flow.
+
+Slice 69 (short-name aliases) evidence: fixture test covers all six
+aliases; live run round-tripped write/read(offset)/edit/grep/bash/
+write_to_file with FS-verified contents. TS tool inventory now fully
+covered (remaining inventory names are enum values, not tools).
