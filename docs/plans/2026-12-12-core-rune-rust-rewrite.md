@@ -485,6 +485,15 @@ contracts below, captured from source and live responses:
   spawn, `SUPERAGENT_TRAY_CHILD=1`). Sources: `trayTools.ts`,
   `runtime/trayAutoLauncher.ts`, `runtime/trayReleaseStore.ts`
   (read/validate path).
+- **C54 CDP batch 3 (media + upload)** (slice 43): `inspect_media_devices`
+  (verbatim MEDIA_INSPECT_JS + formatter, grant/reset permissions),
+  `mock_display_media` (canvas-stream override + new-document script),
+  `handle_screen_share` (Windows SendKeys accept/dismiss),
+  `list_file_inputs`/`upload_file`/`verify_upload` (workspace-bounded
+  path validation, DOM node resolution, setFileInputFiles, FileList
+  confirmation), `handle_file_chooser` (arm + native UIAutomation dialog
+  path). Sources: `chromeCdpMedia.ts`, `chromeCdpFileUpload.ts`,
+  `chromeCdpNativeFileDialog.ts`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -561,7 +570,7 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 43+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42
+  graph/memory engines) — slice 44+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43
   cover the tool round-trip, permission policy, ninety-three tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive+tail1+cursor+batch2, documents, PDF
@@ -572,6 +581,14 @@ contracts below, captured from source and live responses:
 - **U157** Tray status/start JSON keys are serde-sorted (TS insertion
   order); package root derives from compile-time `CARGO_MANIFEST_DIR`
   (dev builds; installed candidates remain existence-filtered).
+- **U158** `handle_file_chooser` intercepted-event flow cannot complete
+  on the slice per-command CDP client (arm returns TS-armed JSON but the
+  intercept does not persist across connections; with-files calls fail
+  with the exact TS no-event error). Native UIA dialog path is ported.
+- **U159** Upstream quirk preserved verbatim: TS `MEDIA_INSPECT_JS`
+  contains TypeScript `as any` casts inside the page script, so media
+  inspection evaluates empty (`media device inspection returned empty
+  result.`) in both runtimes.
 - **U155** `manage_mcp` connection diagnostics/retry counters and OAuth
   flows are not ported (status is connected/disconnected only); reload
   disconnects lazily (sessions respawn on next use); config saves rewrite
@@ -1346,6 +1363,14 @@ Slice 42 (measured 2026-12-13):
 | Live status (real provider, read-only) | — | staging profile reported `executable: null, installedReleases: 0, autostart.allowed: true` verbatim | ✓ |
 | Regression: slices 1–41 tests | — | still green (37/37 suite) | ✓ |
 
+Slice 43 (measured 2026-12-13):
+
+| Target | Baseline | Slice 43 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `cdp_tools_flow` (extended) | — | 1/1 pass, 39 turns (media inspect/format, mock install, list/upload/verify file inputs, chooser arm) | PARITY ✓ (slice scope) |
+| Live media/upload (real provider) | — | mock getDisplayMedia installed (`function`), media inspection empty-result parity, real CDP upload selected the seeded file (`Files:1:up43.txt`) | ✓ |
+| Regression: slices 1–42 tests | — | still green (37/37 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1385,7 +1410,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–42 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–43 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

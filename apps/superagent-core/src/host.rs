@@ -4739,11 +4739,11 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "click", "type", "wait_for", "extract_links", "select_option", "check_form", "pdf", "emulate_device", "drag_and_drop", "move_cursor", "hover_cursor", "click_cursor", "show_cursor", "hide_cursor", "get_cursor", "scroll_cursor", "read_accessibility_tree", "capture_dom_snapshot", "inspect_frames", "verify_action", "highlight_target", "clear_highlight", "page_audit", "accessibility_audit", "seo_audit", "responsive_audit", "performance_metrics", "screenshot", "get_cookies"]},
+                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "click", "type", "wait_for", "extract_links", "select_option", "check_form", "pdf", "emulate_device", "drag_and_drop", "move_cursor", "hover_cursor", "click_cursor", "show_cursor", "hide_cursor", "get_cursor", "scroll_cursor", "read_accessibility_tree", "capture_dom_snapshot", "inspect_frames", "verify_action", "highlight_target", "clear_highlight", "page_audit", "accessibility_audit", "seo_audit", "responsive_audit", "performance_metrics", "inspect_media_devices", "mock_display_media", "handle_screen_share", "list_file_inputs", "upload_file", "verify_upload", "handle_file_chooser", "screenshot", "get_cookies"]},
                         "payload": {"type": ["object", "string"]},
                         "url": {"type": "string"},
                         "debug_port": {"type": "number"},
@@ -24450,6 +24450,762 @@ const CDP_AUDIT_SEO: &str = r##"(() => { const meta=n=>document.querySelector('m
 const CDP_AUDIT_RESPONSIVE: &str = r##"(() => { const vw=innerWidth,offenders=[]; for(const e of [...document.body.querySelectorAll('*')].slice(0,3000)){const r=e.getBoundingClientRect();if(r.width>0&&r.height>0&&(r.left < -2 || r.right > vw+2)){offenders.push({tag:e.tagName.toLowerCase(),id:e.id||'',className:typeof e.className==='string'?e.className.slice(0,100):'',left:Math.round(r.left),right:Math.round(r.right),width:Math.round(r.width)});if(offenders.length>=30)break;}} return {url:location.href,viewport:{width:vw,height:innerHeight,devicePixelRatio},document:{scrollWidth:document.documentElement.scrollWidth,clientWidth:document.documentElement.clientWidth,scrollHeight:document.documentElement.scrollHeight},horizontalOverflow:document.documentElement.scrollWidth>document.documentElement.clientWidth+1,offscreenOrOverflowingElements:offenders,touchTargets:[...document.querySelectorAll('button,a[href],input,select,textarea,[role=button]')].map(e=>{const r=e.getBoundingClientRect();return {tag:e.tagName.toLowerCase(),name:(e.innerText||e.getAttribute('aria-label')||'').trim().slice(0,60),width:Math.round(r.width),height:Math.round(r.height)}}).filter(e=>e.width>0&&e.height>0&&(e.width<24||e.height<24)).slice(0,40)}; })()"##;
 const CDP_AUDIT_PERFORMANCE: &str = r##"(() => { const nav=performance.getEntriesByType('navigation')[0],paints=performance.getEntriesByType('paint'),resources=performance.getEntriesByType('resource'),round=n=>Number.isFinite(n)?Math.round(n*100)/100:null; return {url:location.href,readyState:document.readyState,visibilityState:document.visibilityState,now:round(performance.now()),navigation:nav?{type:nav.type,dns:round(nav.domainLookupEnd-nav.domainLookupStart),connect:round(nav.connectEnd-nav.connectStart),ttfb:round(nav.responseStart-nav.requestStart),download:round(nav.responseEnd-nav.responseStart),domInteractive:round(nav.domInteractive),domContentLoaded:round(nav.domContentLoadedEventEnd),load:round(nav.loadEventEnd),transferSize:nav.transferSize,encodedBodySize:nav.encodedBodySize}:null,paint:Object.fromEntries(paints.map(p=>[p.name,round(p.startTime)])),resources:{count:resources.length,transferBytes:resources.reduce((s,r)=>s+(r.transferSize||0),0),byType:resources.reduce((o,r)=>{const t=r.initiatorType||'other';o[t]=(o[t]||0)+1;return o;},{})},memory:performance.memory?{usedJSHeapSize:performance.memory.usedJSHeapSize,totalJSHeapSize:performance.memory.totalJSHeapSize,jsHeapSizeLimit:performance.memory.jsHeapSizeLimit}:null,note:'Point-in-time timing snapshot; Core Web Vitals require observation over time.'}; })()"##;
 
+const CDP_MEDIA_INSPECT_JS: &str = r##"(async () => {
+  const result = {
+    url: window.location.href,
+    origin: window.location.origin,
+    permissions: {},
+    audioInputs: [],
+    audioOutputs: [],
+    videoInputs: [],
+    sinkIdSupported: 'setSinkId' in HTMLMediaElement.prototype,
+    audioContextState: undefined,
+    autoplayPolicy: {
+      mediaElement: undefined,
+      audioContext: undefined,
+    },
+    mediaElements: [],
+  };
+
+  try {
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      try {
+        const p = await navigator.permissions.query({ name: 'microphone' as any });
+        result.permissions.microphone = p.state;
+      } catch {}
+      try {
+        const p = await navigator.permissions.query({ name: 'camera' as any });
+        result.permissions.camera = p.state;
+      } catch {}
+      try {
+        const p = await navigator.permissions.query({ name: 'speaker-selection' as any });
+        result.permissions.speakerSelection = p.state;
+      } catch {}
+      try {
+        const p = await navigator.permissions.query({ name: 'display-capture' as any });
+        result.permissions.displayCapture = p.state;
+      } catch {}
+    }
+  } catch {}
+
+  try {
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function') {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      for (const d of devices) {
+        const item = {
+          deviceId: d.deviceId || '',
+          kind: d.kind,
+          label: d.label || '',
+          groupId: d.groupId || '',
+        };
+        if (d.kind === 'audioinput') result.audioInputs.push(item);
+        else if (d.kind === 'audiooutput') result.audioOutputs.push(item);
+        else if (d.kind === 'videoinput') result.videoInputs.push(item);
+      }
+    }
+  } catch {}
+
+  try {
+    const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+    if (Ctx) {
+      result.audioContextState = 'running';
+    }
+  } catch {}
+
+  try {
+    if (typeof (navigator as any).getAutoplayPolicy === 'function') {
+      result.autoplayPolicy.mediaElement = (navigator as any).getAutoplayPolicy('mediaelement');
+      result.autoplayPolicy.audioContext = (navigator as any).getAutoplayPolicy('audiocontext');
+    }
+  } catch {}
+
+  try {
+    const elements = Array.from(document.querySelectorAll('audio, video'));
+    result.mediaElements = elements.map((el, i) => {
+      const media = el as HTMLMediaElement;
+      let selector = '';
+      if (media.id) selector = '#' + media.id;
+      else if (media.className && typeof media.className === 'string') {
+        const firstClass = media.className.trim().split(/\s+/)[0];
+        if (firstClass) selector = '.' + firstClass;
+      }
+      if (!selector) selector = '[' + i + ']';
+
+      const isPlaying = !media.paused && !media.ended && media.readyState > 2;
+      return {
+        tag: media.tagName.toLowerCase(),
+        selector,
+        isPlaying,
+        paused: media.paused,
+        muted: media.muted,
+        volume: media.volume,
+        currentTime: Math.round(media.currentTime * 10) / 10,
+        duration: isNaN(media.duration) ? 0 : Math.round(media.duration * 10) / 10,
+        sinkId: (media as any).sinkId || '',
+        readyState: media.readyState,
+        currentSrc: media.currentSrc || media.src || '',
+        error: media.error ? (media.error.message || 'Code ' + media.error.code) : null,
+      };
+    });
+  } catch {}
+
+  return result;
+})()"##;
+
+fn cdp_format_media_inspection(result: &Value) -> String {
+    let get_str = |obj: &Value, key: &str| -> String {
+        obj.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+    };
+    let url = get_str(result, "url");
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("control_chrome_cdp: media device inspection for '{url}':"));
+    lines.push(String::new());
+    lines.push("Permissions:".to_string());
+    let perm = |key: &str| -> String {
+        result
+            .pointer(&format!("/permissions/{key}"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_uppercase())
+            .unwrap_or_else(|| "UNKNOWN".to_string())
+    };
+    lines.push(format!("  Microphone: {}", perm("microphone")));
+    lines.push(format!("  Camera: {}", perm("camera")));
+    lines.push(format!("  Speaker Selection: {}", perm("speakerSelection")));
+    if let Some(dc) = result.pointer("/permissions/displayCapture").and_then(|v| v.as_str()) {
+        lines.push(format!("  Display Capture: {}", dc.to_uppercase()));
+    }
+    lines.push(String::new());
+    for (header, key) in [
+        ("Audio Input Devices / Microphones", "audioInputs"),
+        ("Audio Output Devices / Speakers", "audioOutputs"),
+        ("Video Input Devices / Cameras", "videoInputs"),
+    ] {
+        let devices: Vec<Value> = result
+            .get(key)
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        lines.push(format!("{} ({}):", header, devices.len()));
+        if devices.is_empty() {
+            lines.push("  (no audio input devices detected or permission required)".to_string());
+            if key == "audioOutputs" {
+                let last = lines.len() - 1;
+                lines[last] = "  (no audio output devices detected or permission required)".to_string();
+            } else if key == "videoInputs" {
+                let last = lines.len() - 1;
+                lines[last] = "  (no video input devices detected or permission required)".to_string();
+            }
+        } else {
+            for (idx, d) in devices.iter().enumerate() {
+                let label = get_str(d, "label");
+                let label = if label.is_empty() { "(unlabeled)".to_string() } else { label };
+                let device_id = get_str(d, "deviceId");
+                let device_id = if device_id.is_empty() { "default".to_string() } else { device_id };
+                let group_id = get_str(d, "groupId");
+                let group_id = if group_id.is_empty() { "default".to_string() } else { group_id };
+                lines.push(format!(
+                    "  {}. \"{}\" [{}] (group: {})",
+                    idx + 1,
+                    label,
+                    device_id,
+                    group_id
+                ));
+            }
+        }
+        lines.push(String::new());
+    }
+    lines.push(format!(
+        "Audio Output Routing (setSinkId): {}",
+        if result.get("sinkIdSupported").and_then(|v| v.as_bool()).unwrap_or(false) {
+            "SUPPORTED"
+        } else {
+            "UNSUPPORTED"
+        }
+    ));
+    lines.push(format!(
+        "AudioContext State: {}",
+        result
+            .get("audioContextState")
+            .and_then(|v| v.as_str())
+            .unwrap_or("N/A")
+            .to_uppercase()
+    ));
+    let auto_elem = result
+        .pointer("/autoplayPolicy/mediaElement")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    let auto_ctx = result
+        .pointer("/autoplayPolicy/audioContext")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    lines.push(format!(
+        "Autoplay Policy: mediaElement={}, audioContext={}",
+        auto_elem, auto_ctx
+    ));
+    lines.push(String::new());
+    let media_elements: Vec<Value> = result
+        .get("mediaElements")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    lines.push(format!("Active Media Elements ({}):", media_elements.len()));
+    if media_elements.is_empty() {
+        lines.push("  (no active audio or video elements detected on page)".to_string());
+    } else {
+        for el in &media_elements {
+            let state = if el.get("isPlaying").and_then(|v| v.as_bool()).unwrap_or(false) {
+                "PLAYING"
+            } else {
+                "PAUSED"
+            };
+            let vol = (el.get("volume").and_then(|v| v.as_f64()).unwrap_or(1.0) * 100.0).round() as i64;
+            let sink_raw = get_str(el, "sinkId");
+            let sink = if sink_raw.is_empty() {
+                "\"(default)\"".to_string()
+            } else {
+                format!("\"{sink_raw}\"")
+            };
+            lines.push(format!(
+                "  - <{}{}>: [{}] volume={}%, muted={}, sinkId={}",
+                get_str(el, "tag"),
+                get_str(el, "selector"),
+                state,
+                vol,
+                el.get("muted").and_then(|v| v.as_bool()).unwrap_or(false),
+                sink
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+fn cdp_build_mock_display_media_js(
+    label: &str,
+    width: i64,
+    height: i64,
+    fps: i64,
+    include_audio: bool,
+) -> String {
+    let audio_flag = if include_audio { "true" } else { "false" };
+    format!(
+        r##"(() => {{
+    try {{
+      if (!navigator.mediaDevices) {{
+        navigator.mediaDevices = {{}};
+      }}
+      navigator.mediaDevices.getDisplayMedia = async function(constraints) {{
+        const canvas = document.createElement('canvas');
+        canvas.width = {width};
+        canvas.height = {height};
+        const ctx = canvas.getContext('2d');
+        if (ctx) {{
+          ctx.fillStyle = '#181a1f';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.fillStyle = '#61afef';
+          ctx.font = 'bold 36px monospace';
+          ctx.fillText('{label}', 80, {});
+        }}
+        const stream = canvas.captureStream({fps});
+        if ({audio_flag} && constraints && (constraints.audio || constraints.video === undefined)) {{
+          try {{
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (AudioCtx) {{
+              const actx = new AudioCtx();
+              const osc = actx.createOscillator();
+              const dst = actx.createMediaStreamDestination();
+              const gain = actx.createGain();
+              gain.gain.value = 0.0001;
+              osc.connect(gain);
+              gain.connect(dst);
+              osc.start();
+              dst.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+            }}
+          }} catch {{}}
+        }}
+        return stream;
+      }};
+      window.__superagentMockDisplayMediaInstalled = true;
+      return {{ ok: true }};
+    }} catch (e) {{
+      return {{ ok: false, error: String(e) }};
+    }}
+  }})()"##,
+        height / 2
+    )
+}
+
+fn run_hidden_full(
+    program: &str,
+    args: &[String],
+    timeout_ms: u64,
+) -> Option<(bool, String, String)> {
+    let mut child = hidden_command(program).args(args).spawn().ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let output = child.wait_with_output().ok()?;
+                return Some((
+                    status.success(),
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                ));
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+fn run_ps_encoded(script: &str, timeout_ms: u64) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let mut utf16_bytes: Vec<u8> = Vec::with_capacity(script.len() * 2);
+    for u in script.encode_utf16() {
+        utf16_bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    let encoded = STANDARD.encode(&utf16_bytes);
+    match run_hidden_full(
+        "powershell.exe",
+        &[
+            "-NoProfile".to_string(),
+            "-NonInteractive".to_string(),
+            "-EncodedCommand".to_string(),
+            encoded,
+        ],
+        timeout_ms,
+    ) {
+        Some((_, stdout, _)) => Ok(stdout.trim().to_string()),
+        None => Err("powershell spawn failed or timed out".to_string()),
+    }
+}
+
+fn cdp_validate_upload_paths(
+    field: &dyn Fn(&str) -> Value,
+    workspace: &str,
+) -> Result<Vec<String>, String> {
+    let raw = ["files", "filePaths", "paths", "filePath", "path"]
+        .iter()
+        .find_map(|k| {
+            let v = field(k);
+            if v.is_null() { None } else { Some(v) }
+        });
+    let inputs: Vec<String> = match &raw {
+        Some(Value::String(s)) => vec![s.clone()],
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let valid_shape = matches!(&raw, Some(Value::Array(_)))
+        && (1..=10).contains(&inputs.len())
+        && inputs.iter().all(|p| !p.is_empty() && p.chars().count() <= 4096)
+        || matches!(&raw, Some(Value::String(_)))
+            && inputs.len() == 1
+            && !inputs[0].is_empty()
+            && inputs[0].chars().count() <= 4096;
+    if !valid_shape {
+        return Err(
+            "upload_file requires 1-10 absolute local file paths in files or filePath."
+                .to_string(),
+        );
+    }
+    let root = std::fs::canonicalize(workspace)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| resolve_path(workspace));
+    let allow_outside = field("allowOutsideWorkspace") == Value::Bool(true)
+        && field("confirmExternalFile") == Value::Bool(true);
+    let mut total: u64 = 0;
+    let mut result: Vec<String> = Vec::new();
+    for value in &inputs {
+        if !Path::new(value).is_absolute() {
+            return Err(
+                "File path must be absolute. Relative paths and URLs are not accepted."
+                    .to_string(),
+            );
+        }
+        let resolved = std::fs::canonicalize(value)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .map_err(|_| "Requested upload file does not exist or is inaccessible.".to_string())?;
+        if !allow_outside {
+            let root_norm = normalize_cmp_path(&root);
+            let resolved_norm = normalize_cmp_path(&resolved);
+            if resolved_norm != root_norm
+                && !resolved_norm.starts_with(&format!("{root_norm}/"))
+            {
+                return Err(
+                    "File is outside authorized workspace. To upload an explicitly requested external file, set allowOutsideWorkspace and confirmExternalFile to true."
+                        .to_string(),
+                );
+            }
+        }
+        let info = std::fs::metadata(&resolved).map_err(|e| e.to_string())?;
+        if !info.is_file() {
+            return Err("Upload input must refer to an ordinary file.".to_string());
+        }
+        if info.len() > 100 * 1024 * 1024 {
+            return Err("Upload file exceeds the 100 MiB per-file limit.".to_string());
+        }
+        total += info.len();
+        if total > 200 * 1024 * 1024 {
+            return Err("Upload files exceed the 200 MiB combined limit.".to_string());
+        }
+        result.push(resolved);
+    }
+    let mut lowered: Vec<String> = result.iter().map(|p| p.to_lowercase()).collect();
+    let dedup_len = {
+        let mut sorted = lowered.clone();
+        sorted.sort();
+        sorted.dedup();
+        sorted.len()
+    };
+    lowered.clear();
+    if dedup_len != result.len() {
+        return Err("Duplicate file paths are not permitted.".to_string());
+    }
+    Ok(result)
+}
+
+fn cdp_file_list_script(selector: &str) -> String {
+    let sel_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"input[type=file]\"".to_string());
+    format!(
+        "(() => {{ const selector={sel_json}; const els=Array.from(document.querySelectorAll(selector)); return els.map((e,i)=>({{index:i,tag:e.tagName.toLowerCase(),type:e.type,multiple:e.multiple,disabled:e.disabled,accept:e.accept,hidden:e.getClientRects().length===0,selected:Array.from(e.files||[]).map(f=>({{name:f.name,size:f.size}}))}})); }})()"
+    )
+}
+
+fn cdp_result_value(response: &Value) -> Result<Value, String> {
+    if response.get("exceptionDetails").is_some() {
+        return Err("Unable to inspect file input in the selected browser tab.".to_string());
+    }
+    Ok(response
+        .pointer("/result/value")
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
+fn cdp_list_file_inputs(
+    client: &mut CdpClient,
+    selector: &str,
+) -> Result<Vec<Value>, String> {
+    let res = client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": cdp_file_list_script(selector), "returnByValue": true}),
+    )?;
+    let value = cdp_result_value(&res)?;
+    match value {
+        Value::Array(rows) => Ok(rows),
+        _ => Err("Could not inspect file inputs.".to_string()),
+    }
+}
+
+struct CdpFileInput {
+    node_id: i64,
+    multiple: bool,
+    disabled: bool,
+}
+
+fn cdp_get_file_input(
+    client: &mut CdpClient,
+    field: &dyn Fn(&str) -> Value,
+) -> Result<CdpFileInput, String> {
+    let selector_raw = match field("selector") {
+        Value::String(s) if !s.is_empty() => s,
+        _ => "input[type=file]".to_string(),
+    };
+    if selector_raw.is_empty() || selector_raw.chars().count() > 512 {
+        return Err("Invalid file input CSS selector.".to_string());
+    }
+    let document = client.call(
+        "DOM.getDocument",
+        serde_json::json!({"depth": 1, "pierce": true}),
+    )?;
+    let root_node_id = document
+        .pointer("/root/nodeId")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| "Browser DOM is unavailable.".to_string())?;
+    let queried = client.call(
+        "DOM.querySelectorAll",
+        serde_json::json!({"nodeId": root_node_id, "selector": selector_raw}),
+    )?;
+    let ids: Vec<i64> = queried
+        .get("nodeIds")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_i64()).collect())
+        .unwrap_or_default();
+    let idx_raw = field("inputIndex");
+    let idx_raw = if idx_raw.is_null() {
+        field("input_index")
+    } else {
+        idx_raw
+    };
+    let idx: i64 = if idx_raw.is_null() {
+        0
+    } else {
+        match idx_raw.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.is_finite() => f as i64,
+            _ => -1,
+        }
+    };
+    if idx < 0 {
+        return Err("inputIndex must be a zero-based nonnegative integer.".to_string());
+    }
+    if ids.is_empty() {
+        return Err(
+            "No matching file input was found. For frames, select the correct tab or frame before upload."
+                .to_string(),
+        );
+    }
+    if idx_raw.is_null() && ids.len() > 1 {
+        return Err(
+            "More than one file input matches. Specify selector or inputIndex.".to_string(),
+        );
+    }
+    if idx as usize >= ids.len() {
+        return Err("inputIndex is out of range.".to_string());
+    }
+    let node_id = ids[idx as usize];
+    let described = client.call(
+        "DOM.describeNode",
+        serde_json::json!({"nodeId": node_id}),
+    )?;
+    let node = described.get("node").cloned().unwrap_or(Value::Null);
+    let attributes: Vec<String> = node
+        .get("attributes")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut type_value = String::new();
+    let mut multiple = false;
+    let mut disabled = false;
+    let mut i = 0;
+    while i < attributes.len() {
+        let key_l = attributes[i].to_lowercase();
+        let val = attributes.get(i + 1).cloned().unwrap_or_default();
+        if key_l == "type" {
+            type_value = val;
+        } else if key_l == "multiple" {
+            multiple = true;
+        } else if key_l == "disabled" {
+            disabled = true;
+        }
+        i += 2;
+    }
+    let node_name = node
+        .get("nodeName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if node_name != "input" || type_value.to_lowercase() != "file" {
+        return Err("Selected element must be an input type=file.".to_string());
+    }
+    Ok(CdpFileInput {
+        node_id,
+        multiple,
+        disabled,
+    })
+}
+
+fn cdp_confirm_selected(
+    client: &mut CdpClient,
+    field: &dyn Fn(&str) -> Value,
+    expected: &[String],
+) -> Result<Value, String> {
+    let selector = match field("selector") {
+        Value::String(s) if !s.is_empty() => s,
+        _ => "input[type=file]".to_string(),
+    };
+    let rows = cdp_list_file_inputs(client, &selector)?;
+    let idx_raw = field("inputIndex");
+    let idx_raw = if idx_raw.is_null() {
+        field("input_index")
+    } else {
+        idx_raw
+    };
+    let idx: i64 = idx_raw
+        .as_f64()
+        .filter(|f| f.is_finite())
+        .map(|f| f.trunc() as i64)
+        .unwrap_or(0);
+    let row = if idx >= 0 {
+        rows.get(idx as usize)
+    } else {
+        None
+    };
+    let Some(row) = row else {
+        return Err("File input disappeared before selection could be verified.".to_string());
+    };
+    if row.get("type").and_then(|v| v.as_str()) != Some("file") {
+        return Err("File input disappeared before selection could be verified.".to_string());
+    }
+    let actual: Vec<String> = row
+        .get("selected")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|f| f.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let matches = actual.len() == expected.len()
+        && actual.iter().zip(expected.iter()).all(|(a, e)| a == e);
+    Ok(serde_json::json!({
+        "status": if matches { "selected_in_browser" } else { "selection_unverified" },
+        "verification": "dom_file_list",
+        "files": actual,
+        "matchesExpected": matches,
+        "serverUploadConfirmed": false,
+    }))
+}
+
+fn cdp_handle_native_file_dialog(
+    files: &[String],
+    confirm_native: bool,
+    window_title: &str,
+) -> Result<Value, String> {
+    if !cfg!(windows) {
+        return Err("Native file picker automation is supported only on Windows.".to_string());
+    }
+    if !confirm_native {
+        return Err(
+            "Native Windows dialog automation requires confirmNativeDialog=true.".to_string(),
+        );
+    }
+    if files.is_empty() || files.len() > 10 {
+        return Err("Expected 1-10 validated files.".to_string());
+    }
+    if files.len() > 1 {
+        let first_dir = Path::new(&files[0])
+            .parent()
+            .map(|p| p.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let same_dir = files.iter().all(|f| {
+            Path::new(f)
+                .parent()
+                .map(|p| p.to_string_lossy().to_lowercase())
+                .unwrap_or_default()
+                == first_dir
+        });
+        if !same_dir {
+            return Err(
+                "Native multi-file picker requires files in the same folder. Use direct CDP upload for multiple folders."
+                    .to_string(),
+            );
+        }
+    }
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let payload_json = serde_json::json!({"files": files, "windowTitle": window_title}).to_string();
+    let payload_b64 = STANDARD.encode(payload_json.as_bytes());
+    let script = format!(
+        r##"$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+$payload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{payload_b64}')) | ConvertFrom-Json
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, '#32770')
+$dialogs = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)
+$matches = @()
+for ($i = 0; $i -lt $dialogs.Count; $i++) {{
+  $dialog = $dialogs.Item($i)
+  $title = [string]$dialog.Current.Name
+  if ($payload.windowTitle -and $title -ne [string]$payload.windowTitle) {{ continue }}
+  if (-not $payload.windowTitle -and $title -notmatch '^(Open|Buka|Choose File|Select File|Open File)$') {{ continue }}
+  $pidValue = [int]$dialog.Current.ProcessId
+  try {{ $processName = [System.Diagnostics.Process]::GetProcessById($pidValue).ProcessName.ToLowerInvariant() }}
+  catch {{ continue }}
+  if ($processName -notin @('chrome', 'msedge')) {{ continue }}
+  $matches += $dialog
+}}
+if ($matches.Count -ne 1) {{ throw "Expected exactly one Chrome-owned native Open dialog; found $($matches.Count)." }}
+$dialog = $matches[0]
+$editCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+$edits = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
+$matchingEdits = @()
+for ($i = 0; $i -lt $edits.Count; $i++) {{
+  $el = $edits.Item($i)
+  $id = [string]$el.Current.AutomationId
+  $name = [string]$el.Current.Name
+  if ($id -eq '1148' -or $name -match '(File name|Nama file)') {{ $matchingEdits += $el }}
+}}
+if ($matchingEdits.Count -ne 1) {{ throw "Cannot unambiguously identify the native File name input." }}
+$edit = $matchingEdits[0]
+$pattern = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+$paths = @($payload.files)
+if ($paths.Count -eq 1) {{ $textValue = [string]$paths[0] }}
+else {{ $textValue = ($paths | ForEach-Object {{ '"' + [string]$_ + '"' }}) -join ' ' }}
+$pattern.SetValue($textValue)
+$buttonCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+$buttons = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCond)
+$openButtons = @()
+for ($i = 0; $i -lt $buttons.Count; $i++) {{
+  $el = $buttons.Item($i)
+  if ([string]$el.Current.AutomationId -eq '1' -and [string]$el.Current.Name -match '(Open|Buka)') {{ $openButtons += $el }}
+}}
+if ($openButtons.Count -ne 1) {{ throw "Cannot unambiguously identify the native Open button." }}
+$openButtons[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+Start-Sleep -Milliseconds 350
+$stillOpen = $false
+try {{ $stillOpen = $dialog.Current.IsEnabled -and (-not $dialog.Current.IsOffscreen) }} catch {{}}
+if ($stillOpen) {{ throw "Native dialog remains visible after Open; file selection not confirmed." }}
+'{{"status":"native_dialog_closed"}}'
+"##
+    );
+    let mut utf16_bytes: Vec<u8> = Vec::with_capacity(script.len() * 2);
+    for u in script.encode_utf16() {
+        utf16_bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    let encoded = STANDARD.encode(&utf16_bytes);
+    match run_hidden_full(
+        "powershell.exe",
+        &[
+            "-NoProfile".to_string(),
+            "-NonInteractive".to_string(),
+            "-EncodedCommand".to_string(),
+            encoded,
+        ],
+        15000,
+    ) {
+        None => Err("Native file chooser timed out (15 seconds).".to_string()),
+        Some((success, stdout, stderr)) => {
+            if !success || !stdout.contains("\"native_dialog_closed\"") {
+                let detail = {
+                    let e = stderr.trim();
+                    let o = stdout.trim();
+                    let chosen = if !e.is_empty() { e } else { o };
+                    chosen.chars().take(700).collect::<String>()
+                };
+                return Err(format!(
+                    "Native Open dialog could not be handled: {}",
+                    if detail.is_empty() { "unknown error".to_string() } else { detail }
+                ));
+            }
+            let basenames: Vec<String> = files
+                .iter()
+                .map(|f| {
+                    Path::new(f)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                })
+                .collect();
+            Ok(serde_json::json!({
+                "status": "native_dialog_closed",
+                "files": basenames,
+                "serverUploadConfirmed": false,
+            }))
+        }
+    }
+}
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -24461,6 +25217,9 @@ fn execute_control_chrome_cdp(
         "select_dropdown" | "pick_option" => "select_option".to_string(),
         "check_form_readiness" | "audit_form" => "check_form".to_string(),
         "move_mouse" => "move_cursor".to_string(),
+        "media_devices" => "inspect_media_devices".to_string(),
+        "mock_screen_share" | "bypass_screen_share" => "mock_display_media".to_string(),
+        "accept_screen_share" | "dismiss_screen_share" => "handle_screen_share".to_string(),
         "drag" | "drag_drop" => "drag_and_drop".to_string(),
         "set_device" | "set_viewport" | "emulate_viewport" => "emulate_device".to_string(),
         _ => command_raw.clone(),
@@ -24529,6 +25288,13 @@ fn execute_control_chrome_cdp(
         "seo_audit",
         "responsive_audit",
         "performance_metrics",
+        "inspect_media_devices",
+        "mock_display_media",
+        "handle_screen_share",
+        "list_file_inputs",
+        "upload_file",
+        "verify_upload",
+        "handle_file_chooser",
     ];
     if command_raw.is_empty() {
         return (
@@ -25644,6 +26410,416 @@ fn execute_control_chrome_cdp(
                     &field,
                     &cursor_name,
                 )?)
+            }
+            "inspect_media_devices" => {
+                let (mut client, tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let loose_flag = |key: &str| -> bool {
+                    let v = field(key);
+                    if v.is_null() {
+                        false
+                    } else {
+                        cdp_loose_bool(&v)
+                    }
+                };
+                if loose_flag("resetPermissions") || loose_flag("reset_permissions") {
+                    let _ = client.call("Browser.resetPermissions", serde_json::json!({}));
+                }
+                if loose_flag("grantPermissions") || loose_flag("grant_permissions") {
+                    let target_url = cdp_list_targets(port)
+                        .ok()
+                        .and_then(|targets| {
+                            targets
+                                .iter()
+                                .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(tid.as_str()))
+                                .and_then(|t| t.get("url").and_then(|v| v.as_str()))
+                                .map(|s| s.to_string())
+                        })
+                        .unwrap_or_default();
+                    let origin = match target_url.split_once("://") {
+                        Some((scheme, rest)) => {
+                            let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+                            if host.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{scheme}://{host}")
+                            }
+                        }
+                        None => String::new(),
+                    };
+                    if !origin.is_empty() && origin != "about:blank" {
+                        let _ = client.call(
+                            "Browser.grantPermissions",
+                            serde_json::json!({
+                                "permissions": ["audioCapture", "videoCapture", "displayCapture", "speakerSelection"],
+                                "origin": origin,
+                            }),
+                        );
+                    }
+                }
+                let res = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": CDP_MEDIA_INSPECT_JS, "returnByValue": true, "awaitPromise": true}),
+                )?;
+                let value = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
+                if !value.is_object() {
+                    return Ok(
+                        "control_chrome_cdp: media device inspection returned empty result."
+                            .to_string(),
+                    );
+                }
+                Ok(cdp_format_media_inspection(&value))
+            }
+            "mock_display_media" => {
+                let (mut client, _tid, target_title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let label_raw = {
+                    let l = field_str("label");
+                    if l.is_empty() {
+                        "Superagent Screen Capture".to_string()
+                    } else {
+                        l
+                    }
+                };
+                let label: String = label_raw
+                    .chars()
+                    .filter(|c| *c != '"' && *c != '\'' && *c != '\\')
+                    .collect();
+                let num_or = |key: &str, fallback: i64| -> i64 {
+                    match field(key).as_f64() {
+                        Some(f) if f != 0.0 && f.is_finite() => f.trunc() as i64,
+                        _ => fallback,
+                    }
+                };
+                let width = num_or("width", 1280);
+                let height = num_or("height", 720);
+                let fps = num_or("fps", 30);
+                let include_audio = field("includeAudio") != Value::Bool(false);
+                let script =
+                    cdp_build_mock_display_media_js(&label, width, height, fps, include_audio);
+                let _ = client.call(
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    serde_json::json!({"source": script}),
+                );
+                let res = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": script, "returnByValue": true, "awaitPromise": true}),
+                )?;
+                let val = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
+                if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                    let err_text = val
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown error");
+                    return Ok(format!(
+                        "control_chrome_cdp: failed to install mock display media: {err_text}"
+                    ));
+                }
+                Ok(format!(
+                    "control_chrome_cdp: mock navigator.mediaDevices.getDisplayMedia active on '{}' ({}x{} @ {}fps{}). getDisplayMedia() will resolve immediately without native picker dialog.",
+                    target_title,
+                    width,
+                    height,
+                    fps,
+                    if include_audio { ", with audio" } else { "" }
+                ))
+            }
+            "handle_screen_share" => {
+                if !cfg!(windows) {
+                    return Ok(
+                        "handle_screen_share OS dialog interaction is currently implemented for Windows."
+                            .to_string(),
+                    );
+                }
+                let action_raw = if command_raw == "dismiss_screen_share" {
+                    "dismiss".to_string()
+                } else {
+                    let a = field_str("action");
+                    if a.is_empty() {
+                        "accept".to_string()
+                    } else {
+                        a
+                    }
+                };
+                let tab_index: i64 = {
+                    let raw = field("tabIndex");
+                    let raw = if raw.is_null() { field("tab_index") } else { raw };
+                    match raw.as_f64().filter(|f| f.is_finite() && *f != 0.0) {
+                        Some(f) => (f.trunc() as i64).max(1),
+                        None => 1,
+                    }
+                };
+                if action_raw == "dismiss" {
+                    let script = [
+                        "$wshell = New-Object -ComObject wscript.shell",
+                        "if ($wshell.AppActivate('Chrome')) {",
+                        "  Start-Sleep -Milliseconds 250",
+                        "  $wshell.SendKeys('{ESC}')",
+                        "  Write-Output 'DISMISSED'",
+                        "} else {",
+                        "  Write-Output 'CHROME_NOT_FOCUSED'",
+                        "}",
+                    ]
+                    .join("\n");
+                    let out = run_ps_encoded(&script, 10000)?;
+                    if out == "CHROME_NOT_FOCUSED" {
+                        return Ok(
+                            "control_chrome_cdp: Chrome window was not found or could not be focused to dismiss screen share dialog."
+                                .to_string(),
+                        );
+                    }
+                    return Ok(
+                        "control_chrome_cdp: sent ESC to dismiss the native screen share picker dialog."
+                            .to_string(),
+                    );
+                }
+                let down_keys = "{DOWN}".repeat(tab_index.max(1) as usize);
+                let script = [
+                    "$wshell = New-Object -ComObject wscript.shell",
+                    "if ($wshell.AppActivate('Chrome')) {",
+                    "  Start-Sleep -Milliseconds 300",
+                    &format!("  $wshell.SendKeys('{}')", down_keys),
+                    "  Start-Sleep -Milliseconds 200",
+                    "  $wshell.SendKeys('{ENTER}')",
+                    "  Write-Output 'ACCEPTED'",
+                    "} else {",
+                    "  Write-Output 'CHROME_NOT_FOCUSED'",
+                    "}",
+                ]
+                .join("\n");
+                let out = run_ps_encoded(&script, 10000)?;
+                if out == "CHROME_NOT_FOCUSED" {
+                    return Ok(
+                        "control_chrome_cdp: Chrome window was not found or could not be focused to accept screen share dialog."
+                            .to_string(),
+                    );
+                }
+                Ok(format!(
+                    "control_chrome_cdp: automatically selected tab (item {}) and confirmed native screen share dialog.",
+                    tab_index
+                ))
+            }
+            "list_file_inputs" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let selector = {
+                    let s = field_str("selector");
+                    if s.is_empty() {
+                        "input[type=file]".to_string()
+                    } else {
+                        s
+                    }
+                };
+                let rows = cdp_list_file_inputs(&mut client, &selector)?;
+                let report = serde_json::json!({
+                    "command": command,
+                    "count": rows.len(),
+                    "inputs": rows,
+                });
+                Ok(report.to_string())
+            }
+            "verify_upload" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let selector = {
+                    let s = field_str("selector");
+                    if s.is_empty() {
+                        "input[type=file]".to_string()
+                    } else {
+                        s
+                    }
+                };
+                let rows = cdp_list_file_inputs(&mut client, &selector)?;
+                let idx_raw = field("inputIndex");
+                let idx_raw = if idx_raw.is_null() {
+                    field("input_index")
+                } else {
+                    idx_raw
+                };
+                let idx: i64 = idx_raw
+                    .as_f64()
+                    .filter(|f| f.is_finite())
+                    .map(|f| f.trunc() as i64)
+                    .unwrap_or(0);
+                let entry = if idx >= 0 {
+                    rows.get(idx as usize)
+                } else {
+                    None
+                };
+                let Some(entry) = entry else {
+                    let report = serde_json::json!({
+                        "status": "input_not_found",
+                        "serverUploadConfirmed": false,
+                    });
+                    return Ok(report.to_string());
+                };
+                let expected: Vec<String> = {
+                    let raw = field("expectedNames");
+                    let raw = if raw.is_null() { field("fileNames") } else { raw };
+                    match &raw {
+                        Value::Array(arr) => {
+                            if arr.iter().all(|v| v.is_string()) {
+                                arr.iter()
+                                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                                    .collect()
+                            } else {
+                                return Err(
+                                    "expectedNames must be an array of file names.".to_string()
+                                );
+                            }
+                        }
+                        Value::Null => Vec::new(),
+                        _ => {
+                            return Err(
+                                "expectedNames must be an array of file names.".to_string()
+                            )
+                        }
+                    }
+                };
+                let selected_names: Vec<String> = entry
+                    .get("selected")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|f| f.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let matches_expected = !expected.is_empty()
+                    && expected.len() == selected_names.len()
+                    && expected.iter().zip(selected_names.iter()).all(|(e, a)| e == a);
+                let success_selector = field_str("successSelector");
+                let page_evidence = if !success_selector.is_empty() {
+                    let sel_json = serde_json::to_string(&success_selector)
+                        .unwrap_or_else(|_| "\"\"".to_string());
+                    let expr = format!("Boolean(document.querySelector({sel_json}))");
+                    let res = client.call(
+                        "Runtime.evaluate",
+                        serde_json::json!({"expression": expr, "returnByValue": true}),
+                    )?;
+                    cdp_result_value(&res)?.as_bool().unwrap_or(false)
+                } else {
+                    false
+                };
+                let status = if page_evidence {
+                    "page_evidence_observed"
+                } else if matches_expected {
+                    "selected_in_browser"
+                } else {
+                    "unverified"
+                };
+                let report = serde_json::json!({
+                    "status": status,
+                    "selectedNames": selected_names,
+                    "matchesExpected": matches_expected,
+                    "pageEvidenceObserved": page_evidence,
+                    "serverUploadConfirmed": false,
+                    "note": "CDP FileList and page selector do not prove a server accepted or stored the upload.",
+                });
+                Ok(report.to_string())
+            }
+            "upload_file" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let files = cdp_validate_upload_paths(&field, &req.workspace)?;
+                let input = cdp_get_file_input(&mut client, &field)?;
+                if input.disabled {
+                    return Err("File input is disabled.".to_string());
+                }
+                if !input.multiple && files.len() > 1 {
+                    return Err("File input does not support multiple files.".to_string());
+                }
+                client.call(
+                    "DOM.setFileInputFiles",
+                    serde_json::json!({"files": files, "nodeId": input.node_id}),
+                )?;
+                let expected: Vec<String> = files
+                    .iter()
+                    .map(|f| {
+                        Path::new(f)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                let confirmed = cdp_confirm_selected(&mut client, &field, &expected)?;
+                let mut report = serde_json::Map::new();
+                report.insert("command".to_string(), Value::String(command.clone()));
+                if let Value::Object(map) = confirmed {
+                    for (k, v) in map {
+                        report.insert(k, v);
+                    }
+                }
+                Ok(Value::Object(report).to_string())
+            }
+            "handle_file_chooser" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                if field("nativeDialog") == Value::Bool(true) {
+                    let files = cdp_validate_upload_paths(&field, &req.workspace)?;
+                    let confirm_native = field("confirmNativeDialog") == Value::Bool(true);
+                    let window_title = field_str("windowTitle");
+                    let dialog_result =
+                        cdp_handle_native_file_dialog(&files, confirm_native, &window_title)?;
+                    let expected: Vec<String> = files
+                        .iter()
+                        .map(|f| {
+                            Path::new(f)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        })
+                        .collect();
+                    return Ok(match cdp_confirm_selected(&mut client, &field, &expected) {
+                        Ok(selected) => {
+                            let matches = selected
+                                .get("matchesExpected")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let mut report = dialog_result;
+                            report["status"] = Value::String(
+                                if matches {
+                                    "selected_in_browser"
+                                } else {
+                                    "native_dialog_closed_selection_unverified"
+                                }
+                                .to_string(),
+                            );
+                            report["browserSelection"] = selected;
+                            report.to_string()
+                        }
+                        Err(_) => {
+                            let mut report = dialog_result;
+                            report["status"] =
+                                Value::String("native_dialog_closed_selection_unverified".to_string());
+                            report["note"] = Value::String(
+                                "Windows dialog closed, but the website file input was not independently verified."
+                                    .to_string(),
+                            );
+                            report.to_string()
+                        }
+                    });
+                }
+                let no_files = ["files", "filePath", "filePaths", "paths"]
+                    .iter()
+                    .all(|k| field(k).is_null());
+                if field("arm") == Value::Bool(true) || no_files {
+                    client.call("Page.enable", serde_json::json!({}))?;
+                    client.call(
+                        "Page.setInterceptFileChooserDialog",
+                        serde_json::json!({"enabled": true}),
+                    )?;
+                    let report = serde_json::json!({
+                        "status": "armed",
+                        "note": "Trigger the webpage file chooser, then call handle_file_chooser with files. An already-open native Windows Open dialog cannot be controlled through CDP.",
+                    });
+                    return Ok(report.to_string());
+                }
+                let _files = cdp_validate_upload_paths(&field, &req.workspace)?;
+                Err(
+                    "No intercepted file chooser event. Call handle_file_chooser with arm:true before clicking the upload button; a native Open dialog already on screen needs OS-level automation."
+                        .to_string(),
+                )
             }
             "read_accessibility_tree" => {
                 let (mut client, _tid, _title) =
@@ -35049,6 +36225,18 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("media device inspection for") {
+                            sse_text("media-ok")
+                        } else if last_content.contains("mock navigator.mediaDevices.getDisplayMedia active") {
+                            sse_text("mock-ok")
+                        } else if last_content.contains("\"command\":\"list_file_inputs\"") {
+                            sse_text("files-list-ok")
+                        } else if last_content.contains("\"command\":\"upload_file\"") {
+                            sse_text("upload-ok")
+                        } else if last_content.contains("\"status\":\"unverified\"") {
+                            sse_text("verify-up-ok")
+                        } else if last_content.contains("\"status\":\"armed\"") {
+                            sse_text("chooser-arm-ok")
                         } else if last_content.contains("Transition: [MODAL_DIALOG]") {
                             sse_text("verify-ok")
                         } else if last_content.contains("\"status\":\"highlighted\"") {
@@ -35791,6 +36979,44 @@ process.stdin.on("data", (chunk) => {
                             "call_186",
                             "schedule",
                             &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
+                        )
+                    } else if last_content.contains("inspect the media devices") {
+                        sse_tool(
+                            "call_271",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "inspect_media_devices"}),
+                        )
+                    } else if last_content.contains("mock the display media") {
+                        sse_tool(
+                            "call_272",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "mock_display_media", "label": "Slice43 Screen"}),
+                        )
+                    } else if last_content.contains("list the file inputs") {
+                        sse_tool(
+                            "call_273",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "list_file_inputs"}),
+                        )
+                    } else if last_content.contains("upload the test file") {
+                        let upload_path =
+                            std::env::var("SUPERAGENT_TEST_UPLOAD_PATH").unwrap_or_default();
+                        sse_tool(
+                            "call_274",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "upload_file", "files": [upload_path]}),
+                        )
+                    } else if last_content.contains("verify the upload") {
+                        sse_tool(
+                            "call_275",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "verify_upload", "expectedNames": ["up43.txt"], "successSelector": "#done43"}),
+                        )
+                    } else if last_content.contains("arm the file chooser") {
+                        sse_tool(
+                            "call_276",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "handle_file_chooser", "arm": true}),
                         )
                     } else if last_content.contains("verify the button action") {
                         sse_tool(
@@ -39234,6 +40460,9 @@ Bun.serve({
         case "Page.captureScreenshot": reply({ data: png1x1 }); break;
         case "Page.printToPDF": reply({ data: "JVBERi0xLjQgc3R1YiBkb2M=" }); break;
         case "Network.getCookies": reply({ cookies: [] }); break;
+        case "DOM.getDocument": reply({ root: { nodeId: 1 } }); break;
+        case "DOM.querySelectorAll": reply({ nodeIds: [42] }); break;
+        case "DOM.describeNode": reply({ node: { nodeName: "INPUT", attributes: ["type", "file"] } }); break;
         case "Accessibility.getFullAXTree": reply({ nodes: [
           { role: { value: "heading" }, name: { value: "Stub Heading" } },
           { role: { value: "StaticText" }, name: { value: "Stub Text" } },
@@ -39261,6 +40490,12 @@ Bun.serve({
             reply({ result: { type: "string", value: JSON.stringify({ ok: true, type: "native", selected: "Basic", selectedIndex: 1, availableCount: 2 }) } });
           } else if (e.includes("fieldElements")) {
             reply({ result: { type: "string", value: JSON.stringify({ ok: true, readyToSubmit: false, status: "INCOMPLETE", fieldCount: 1, filledCount: 0, missingRequired: [{ tag: "input", type: "text", label: "Name", validationMessage: "" }], visibleErrors: [], submitButtons: [{ text: "Submit", disabled: false, type: "submit" }] }) } });
+          } else if (e.includes("enumerateDevices")) {
+            reply({ result: { type: "object", value: { url: "http://stub/", origin: "http://stub", permissions: { microphone: "granted", camera: "prompt" }, audioInputs: [{ deviceId: "mic1", kind: "audioinput", label: "Stub Mic", groupId: "g1" }], audioOutputs: [], videoInputs: [{ deviceId: "cam1", kind: "videoinput", label: "Stub Cam", groupId: "g1" }], sinkIdSupported: false, audioContextState: "running", autoplayPolicy: { mediaElement: "allowed", audioContext: "allowed" }, mediaElements: [] } } });
+          } else if (e.includes("__superagentMockDisplayMediaInstalled")) {
+            reply({ result: { type: "object", value: { ok: true } } });
+          } else if (e.includes("input[type=file]") && e.includes("querySelectorAll")) {
+            reply({ result: { type: "object", value: [{ index: 0, tag: "input", type: "file", multiple: false, disabled: false, accept: "", hidden: false, selected: [] }] } });
           } else if (e.includes("imagesWithoutAlt") && e.includes("emptyLinks")) {
             reply({ result: { type: "object", value: { url: "http://stub/", title: "Stub Title", counts: { images: 1, links: 2, forms: 0, inputs: 1 }, imagesWithoutAlt: [], emptyLinks: [], unlabeledInputs: [], formsWithoutAction: 0 } } });
           } else if (e.includes("unnamedControls")) {
@@ -39533,6 +40768,36 @@ Bun.serve({
             run_turn(&mut engine, "run the seo audit please", "cdpflow-033", true)
                 .contains("seo-ok")
         );
+        std::env::set_var(
+            "SUPERAGENT_TEST_UPLOAD_PATH",
+            dir.join("up43.txt").to_string_lossy().replace('\\', "/"),
+        );
+        std::fs::write(dir.join("up43.txt"), "upload-body-43\n").unwrap();
+        assert!(
+            run_turn(&mut engine, "inspect the media devices please", "cdpflow-034", true)
+                .contains("media-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "mock the display media please", "cdpflow-035", true)
+                .contains("mock-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "list the file inputs please", "cdpflow-036", true)
+                .contains("files-list-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "upload the test file please", "cdpflow-037", true)
+                .contains("upload-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "verify the upload please", "cdpflow-038", true)
+                .contains("verify-up-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "arm the file chooser please", "cdpflow-039", true)
+                .contains("chooser-arm-ok")
+        );
+        std::env::remove_var("SUPERAGENT_TEST_UPLOAD_PATH");
         let shot_meta = std::fs::metadata(dir.join("shot.png")).expect("screenshot file written");
         assert!(shot_meta.len() > 0, "screenshot must be non-empty");
         unsubscribe_events(sub_id);
