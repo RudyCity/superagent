@@ -349,3 +349,7 @@ live run recorded real move+click on a local page and replayed both.
 Slice 59 (CDP terminal) evidence: fixture test with stateful bun stub
 proves read/delta/write/list/execute-marker/watch/clear; live run read
 real DOM terminal lines from headless Chrome and dispatched input.
+
+Slice 60 (CDP session archive) evidence: fixture test with bun stub
+proves start/status/stop + transcript/manifest on disk; live run encoded
+a real 97-frame compact MP4 from headless Chrome screenshots (saved).

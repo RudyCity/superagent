@@ -4840,7 +4840,7 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, inspect_qualified_frames, frame_read, frame_highlight, frame_click, frame_snapshot, frame_type, frame_scroll, claim_target, release_target, recover_session, recover_target, list_sessions, coordinator_status, transport_status, heartbeat_session, pause_target, resume_target, share_target, stop_sharing, invite_agent, join_target, leave_target, revoke_agent, handover_target, session_participants, shared_snapshot, record_start, record_stop, record_status, record_export, replay_preview, replay_cursor, replay_prepare_click, replay_execute_click, workflow_start, workflow_status, workflow_skip, read_terminal, read_terminal_delta, write_terminal, send_terminal_key, list_terminal_sessions, clear_terminal_sessions, monitor_terminal_agents, watch_terminal, execute_terminal, recover_terminal, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, inspect_qualified_frames, frame_read, frame_highlight, frame_click, frame_snapshot, frame_type, frame_scroll, claim_target, release_target, recover_session, recover_target, list_sessions, coordinator_status, transport_status, heartbeat_session, pause_target, resume_target, share_target, stop_sharing, invite_agent, join_target, leave_target, revoke_agent, handover_target, session_participants, shared_snapshot, record_start, record_stop, record_status, record_export, replay_preview, replay_cursor, replay_prepare_click, replay_execute_click, workflow_start, workflow_status, workflow_skip, read_terminal, read_terminal_delta, write_terminal, send_terminal_key, list_terminal_sessions, clear_terminal_sessions, monitor_terminal_agents, watch_terminal, execute_terminal, recover_terminal, record_session_start, record_session_stop, record_session_status, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -27462,6 +27462,7 @@ struct CdpClient {
     ws: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
     next_id: i64,
     target_id: String,
+    port: u16,
     events: Vec<Value>,
 }
 
@@ -27472,10 +27473,18 @@ fn cdp_connect(ws_url: &str) -> Result<CdpClient, String> {
         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
         let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(15)));
     }
+    let port_from_url: u16 = ws_url
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|hostport| hostport.rsplit(':').next())
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(9222);
     Ok(CdpClient {
         ws,
         next_id: 0,
         target_id: String::new(),
+        port: port_from_url,
         events: Vec::new(),
     })
 }
@@ -27526,6 +27535,44 @@ impl CdpClient {
                     self.handle_dialog_event(&params);
                 }
                 cdp_debug_record_event(&self.target_id.clone(), &method, &params);
+                {
+                    let archive_key = format!("managed:{}:{}", self.port, self.target_id);
+                    if let Some(kind) = match method.as_str() {
+                        "Runtime.consoleAPICalled" => Some("console"),
+                        "Runtime.exceptionThrown" => Some("exception"),
+                        "Log.entryAdded" => Some("log"),
+                        "Network.requestWillBeSent" => Some("request"),
+                        "Network.responseReceived" => Some("response"),
+                        "Network.loadingFailed" => Some("request_failed"),
+                        "Network.loadingFinished" => Some("request_finished"),
+                        _ => None,
+                    } {
+                        let details = match kind {
+                            "console" => serde_json::json!({
+                                "level": params.get("type").cloned().unwrap_or(Value::Null),
+                            }),
+                            "exception" => serde_json::json!({
+                                "lineNumber": params.pointer("/exceptionDetails/lineNumber").cloned().unwrap_or(Value::Null),
+                                "columnNumber": params.pointer("/exceptionDetails/columnNumber").cloned().unwrap_or(Value::Null),
+                            }),
+                            "log" => serde_json::json!({
+                                "level": params.pointer("/entry/level").cloned().unwrap_or(Value::Null),
+                                "lineNumber": params.pointer("/entry/lineNumber").cloned().unwrap_or(Value::Null),
+                            }),
+                            "request" => serde_json::json!({
+                                "method": params.pointer("/request/method").cloned().unwrap_or(Value::Null),
+                            }),
+                            "response" => serde_json::json!({
+                                "status": params.pointer("/response/status").cloned().unwrap_or(Value::Null),
+                            }),
+                            "request_failed" => serde_json::json!({
+                                "canceled": params.get("canceled").cloned().unwrap_or(Value::Null),
+                            }),
+                            _ => serde_json::json!({}),
+                        };
+                        cdp_archive_record_diagnostic(&archive_key, kind, &details);
+                    }
+                }
                 if self.events.len() < 1000 {
                     self.events.push(value.clone());
                 }
@@ -35643,6 +35690,1030 @@ fn cdp_execute_terminal(
     result
 }
 
+struct CdpArchiveInner {
+    id: String,
+    target_key: String,
+    actor_id: String,
+    generation: String,
+    directory: String,
+    start_ms: i64,
+    preset: String,
+    fps: i64,
+    width: i64,
+    height: i64,
+    crf: i64,
+    status: String,
+    frames: i64,
+    dropped: i64,
+    consecutive_failures: i64,
+    commands: i64,
+    diagnostics: i64,
+    problems: Vec<String>,
+    total_frame_bytes: i64,
+    last_capture_at: i64,
+    encoder_stdin: Option<std::process::ChildStdin>,
+    encoder_exit: std::sync::Arc<Mutex<Option<(i32, String)>>>,
+    stop_diagnostics: bool,
+    finalized: bool,
+    final_manifest: Option<Value>,
+}
+
+fn cdp_archive_store() -> &'static Mutex<std::collections::HashMap<String, std::sync::Arc<Mutex<CdpArchiveInner>>>> {
+    static STORE: OnceLock<Mutex<std::collections::HashMap<String, std::sync::Arc<Mutex<CdpArchiveInner>>>>> =
+        OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cdp_archive_scope_key(target_key: &str, actor: &str) -> String {
+    format!("{}\0{}", target_key, actor)
+}
+
+fn cdp_archive_safe_error(message: &str) -> String {
+    let lower = message.to_lowercase();
+    if ["ffmpeg", "encoder", "codec", "pipe:"].iter().any(|k| lower.contains(k)) {
+        "RECORDING_ENCODER_ERROR".to_string()
+    } else if ["screenshot", "target", "detach", "websocket", "navigation", "capture", "frame"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        "RECORDING_CAPTURE_ERROR".to_string()
+    } else if ["lease", "owner", "generation", "permission", "authorized"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        "RECORDING_OWNERSHIP_ERROR".to_string()
+    } else if ["directory", "filesystem", "file", "write", "space", "enoent", "eacces", "eperm"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        "RECORDING_STORAGE_ERROR".to_string()
+    } else {
+        "RECORDING_OPERATION_ERROR".to_string()
+    }
+}
+
+fn cdp_archive_append_line(dir: &str, file: &str, payload: &Value) {
+    let path = Path::new(dir).join(file);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write as _;
+        let _ = writeln!(f, "{}", payload.to_string());
+    }
+}
+
+fn cdp_archive_public_status(item: &CdpArchiveInner) -> Value {
+    let source = if item.target_key.starts_with("native:") {
+        "native-window-exact-window"
+    } else if item.target_key.starts_with("delegate:") {
+        "delegate-cdp-exact-tab"
+    } else {
+        "managed-cdp-exact-tab"
+    };
+    serde_json::json!({
+        "recordingId": item.id,
+        "status": item.status,
+        "startedAt": ms_to_iso8601(item.start_ms),
+        "elapsedMs": (now_ms_i64() - item.start_ms).max(0),
+        "video": true,
+        "source": source,
+        "fps": item.fps,
+        "videoPreset": item.preset,
+        "videoWidth": item.width,
+        "videoHeight": item.height,
+        "frameCount": item.frames,
+        "droppedFrames": item.dropped,
+        "commandCount": item.commands,
+        "diagnosticCount": item.diagnostics,
+        "directory": item.directory,
+        "videoFile": format!("{}/video.mp4", item.directory),
+        "transcriptFile": format!("{}/transcript.jsonl", item.directory),
+        "diagnosticsFile": format!("{}/diagnostics.jsonl", item.directory),
+        "consoleFile": format!("{}/console.jsonl", item.directory),
+        "networkFile": format!("{}/network.jsonl", item.directory),
+        "errorsFile": format!("{}/errors.jsonl", item.directory),
+        "manifestFile": format!("{}/manifest.json", item.directory),
+        "errors": item.problems.clone(),
+    })
+}
+
+fn cdp_archive_find(
+    target_key: &str,
+    actor: &str,
+    generation: &str,
+) -> Result<std::sync::Arc<Mutex<CdpArchiveInner>>, String> {
+    let store = cdp_archive_store().lock().unwrap();
+    let item = store
+        .get(&cdp_archive_scope_key(target_key, actor))
+        .cloned()
+        .ok_or_else(|| {
+            "Session recording not available for this verified actor and target generation."
+                .to_string()
+        })?;
+    let gen_ok = item.lock().unwrap().generation == generation;
+    if !gen_ok {
+        return Err(
+            "Session recording not available for this verified actor and target generation."
+                .to_string(),
+        );
+    }
+    Ok(item)
+}
+
+fn cdp_archive_preset(value: Option<&Value>) -> Result<(String, i64, i64, i64, i64), String> {
+    match value {
+        None | Some(Value::Null) => Ok(("standard".to_string(), 5, 960, 540, 29)),
+        Some(Value::String(s)) => match s.as_str() {
+            "compact" => Ok(("compact".to_string(), 3, 640, 360, 32)),
+            "standard" => Ok(("standard".to_string(), 5, 960, 540, 29)),
+            "detail" => Ok(("detail".to_string(), 5, 1280, 720, 26)),
+            _ => Err("videoPreset must be compact, standard, or detail.".to_string()),
+        },
+        Some(_) => Err("videoPreset must be compact, standard, or detail.".to_string()),
+    }
+}
+
+fn cdp_archive_root(project_directory: &str) -> Result<String, String> {
+    if project_directory.is_empty() || !Path::new(project_directory).is_absolute() {
+        return Err(
+            "Recording requires an explicit active project directory.".to_string(),
+        );
+    }
+    let desired = Path::new(project_directory)
+        .canonicalize()
+        .unwrap_or_else(|_| PathBuf::from(project_directory))
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut protected: Vec<String> = vec![current_config().config_dir.replace('\\', "/")];
+    if let Some(scripts_dir) = resolve_bundled_script_dir("pdf_vector_backend.py") {
+        if let Some(parent) = Path::new(&scripts_dir).parent() {
+            protected.push(parent.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    let outside = |base: &str, candidate: &str| -> bool {
+        let strip = |s: &str| -> String {
+            s.strip_prefix(r"\\?\")
+                .or_else(|| s.strip_prefix("//?/"))
+                .unwrap_or(s)
+                .to_string()
+        };
+        let b = strip(base);
+        let c = strip(candidate);
+        let b_parts: Vec<String> = b
+            .trim_end_matches('/')
+            .split('/')
+            .map(|s| s.to_lowercase())
+            .collect();
+        let c_parts: Vec<String> = c
+            .trim_end_matches('/')
+            .split('/')
+            .map(|s| s.to_lowercase())
+            .collect();
+        // TS outside(): candidate is NOT base itself and NOT inside base.
+        !(c_parts.len() >= b_parts.len() && c_parts[..b_parts.len()] == b_parts[..])
+    };
+    for base in &protected {
+        if !base.is_empty() && !outside(base, &desired) {
+            return Err("Recording may not be saved in the SuperAgent runtime/configuration/source directory; select an active external project.".to_string());
+        }
+    }
+    let project = Path::new(project_directory)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if project.parent().is_none() {
+        return Err("Recording at a filesystem root is prohibited.".to_string());
+    }
+    let project_str = project.to_string_lossy().replace('\\', "/");
+    for base in &protected {
+        if base.is_empty() {
+            continue;
+        }
+        let forbidden = Path::new(base)
+            .canonicalize()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| base.trim_end_matches('/').to_string());
+        if !outside(&forbidden, &project_str) {
+            return Err("Recording may not be saved in the SuperAgent runtime/configuration/source directory; select an active external project.".to_string());
+        }
+    }
+    let parent = project.join(".superagent");
+    let recordings = parent.join("recordings");
+    let cdp_dir = recordings.join("cdp");
+    for folder in [&parent, &recordings, &cdp_dir] {
+        if folder.exists() {
+            let meta = std::fs::symlink_metadata(folder).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("Recording destination is not a real project directory.".to_string());
+            }
+        } else {
+            std::fs::create_dir(folder).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    folder,
+                    std::fs::Permissions::from_mode(0o700),
+                );
+            }
+        }
+    }
+    let ignore = recordings.join(".gitignore");
+    if ignore.exists() {
+        let meta = std::fs::symlink_metadata(&ignore).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err("Unsafe recording ignore file.".to_string());
+        }
+    } else {
+        std::fs::write(&ignore, "*\n").map_err(|e| e.to_string())?;
+    }
+    Ok(cdp_dir.to_string_lossy().replace('\\', "/"))
+}
+
+fn cdp_archive_capture_frame(port: u16, tid: &str) -> Result<String, String> {
+    let (mut client, _, _) = cdp_page_client(port, Some(tid))?;
+    let shot = client.call(
+        "Page.captureScreenshot",
+        serde_json::json!({"format": "jpeg", "quality": 42, "captureBeyondViewport": false, "fromSurface": true, "optimizeForSpeed": true}),
+    )?;
+    shot.get("data")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "CDP screenshot unavailable for the active project recording.".to_string())
+}
+
+fn cdp_archive_lease_valid(port: u16, tid: &str, generation: &str, actor: &str) -> bool {
+    let Ok(sessions) = cdp_coord_list() else {
+        return false;
+    };
+    let now = now_ms_i64();
+    sessions.iter().any(|s| {
+        s.get("port").and_then(|v| v.as_i64()) == Some(port as i64)
+            && s.get("targetId").and_then(|v| v.as_str()) == Some(tid)
+            && s.get("generation").and_then(|v| v.as_str()) == Some(generation)
+            && s.get("agentId").and_then(|v| v.as_str()) == Some(actor)
+            && s.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) > now
+    })
+}
+
+fn cdp_archive_frame_tick(
+    item: &std::sync::Arc<Mutex<CdpArchiveInner>>,
+    port: u16,
+    tid: &str,
+) -> Result<(), String> {
+    let (start_ms, fps, generation, actor_id, directory) = {
+        let g = item.lock().unwrap();
+        (g.start_ms, g.fps, g.generation.clone(), g.actor_id.clone(), g.directory.clone())
+    };
+    {
+        let mut g = item.lock().unwrap();
+        if g.status != "recording" {
+            return Ok(());
+        }
+        if now_ms_i64() - start_ms >= 600_000 || g.frames >= fps * 600 {
+            g.problems.push(
+                "Maximum 10-minute video duration reached; recording needs an explicit stop."
+                    .to_string(),
+            );
+            g.status = "stopping".to_string();
+            return Ok(());
+        }
+    }
+    if !cdp_archive_lease_valid(port, tid, &generation, &actor_id) {
+        let mut g = item.lock().unwrap();
+        g.problems.push(
+            "Target ownership or session generation changed; capture stopped.".to_string(),
+        );
+        g.status = "stopping".to_string();
+        return Ok(());
+    }
+    let base64 = cdp_archive_capture_frame(port, tid)?;
+    let valid_b64 = !base64.is_empty()
+        && base64.len() <= (1_000_000 * 4 / 3) + 4
+        && base64
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=');
+    if !valid_b64 {
+        return Err("CDP video frame is invalid or exceeds the size bound.".to_string());
+    }
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let frame = STANDARD
+        .decode(base64.as_bytes())
+        .map_err(|_| "CDP video frame is invalid or exceeds the size bound.".to_string())?;
+    if frame.len() < 100
+        || frame.len() > 1_000_000
+        || frame[0] != 0xff
+        || frame[1] != 0xd8
+        || frame[2] != 0xff
+    {
+        return Err("CDP frame must be a bounded JPEG.".to_string());
+    }
+    use std::io::Write as _;
+    let mut g = item.lock().unwrap();
+    if g.total_frame_bytes + frame.len() as i64 > 160_000_000 {
+        return Err("Session capture byte budget exceeded.".to_string());
+    }
+    match g.encoder_stdin.as_mut() {
+        Some(stdin) => {
+            if stdin.write_all(&frame).is_err() {
+                return Err(
+                    "Video encoder backpressure; capture halted to avoid unbounded buffering."
+                        .to_string(),
+                );
+            }
+        }
+        None => {
+            return Err(
+                "Video encoder backpressure; capture halted to avoid unbounded buffering."
+                    .to_string(),
+            );
+        }
+    }
+    let _ = directory;
+    g.frames += 1;
+    g.consecutive_failures = 0;
+    g.total_frame_bytes += frame.len() as i64;
+    g.last_capture_at = now_ms_i64();
+    Ok(())
+}
+
+fn cdp_archive_finalize(
+    item: &std::sync::Arc<Mutex<CdpArchiveInner>>,
+    action_transcript: Option<&Value>,
+) -> Result<Value, String> {
+    let (already_finalized, was_saved) = {
+        let g = item.lock().unwrap();
+        (g.finalized, g.status == "saved")
+    };
+    if was_saved {
+        let g = item.lock().unwrap();
+        if let Some(m) = &g.final_manifest {
+            return Ok(m.clone());
+        }
+        let status = cdp_archive_public_status(&g);
+        return Ok(status);
+    }
+    if already_finalized {
+        let g = item.lock().unwrap();
+        if let Some(m) = &g.final_manifest {
+            return Ok(m.clone());
+        }
+        return Err("Session archive cannot be stopped again.".to_string());
+    }
+    {
+        let mut g = item.lock().unwrap();
+        if g.status != "recording" && g.status != "stopping" {
+            return Err("Session archive cannot be stopped again.".to_string());
+        }
+        g.status = "stopping".to_string();
+        g.finalized = true;
+    }
+    let (directory, id, width, height, fps) = {
+        let g = item.lock().unwrap();
+        (
+            g.directory.clone(),
+            g.id.clone(),
+            g.width,
+            g.height,
+            g.fps,
+        )
+    };
+    cdp_archive_append_line(
+        &directory,
+        "transcript.jsonl",
+        &serde_json::json!({
+            "at": ms_to_iso8601(now_ms_i64()),
+            "category": "recording_stopped",
+            "frameCount": item.lock().unwrap().frames,
+            "droppedFrames": item.lock().unwrap().dropped,
+        }),
+    );
+    let stop_diag = item.lock().unwrap().stop_diagnostics;
+    if stop_diag {
+        // Stop the debug capture this recording started (best-effort).
+        let (port, tid) = {
+            let g = item.lock().unwrap();
+            let tid = g
+                .target_key
+                .rsplit(':')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let port: u16 = g
+                .target_key
+                .split(':')
+                .nth(1)
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(9222);
+            (port, tid)
+        };
+        let _ = cdp_execute_debug_capture(port, Some(&tid), "stop_debug_capture", &serde_json::json!({}));
+    }
+    {
+        let mut g = item.lock().unwrap();
+        if let Some(stdin) = g.encoder_stdin.take() {
+            drop(stdin);
+        }
+    }
+    // Wait encoder exit ≤15s.
+    let exit_code: i32 = {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let done = item.lock().unwrap().encoder_exit.lock().unwrap().clone();
+            if let Some((code, _log)) = done {
+                break code;
+            }
+            if std::time::Instant::now() >= deadline {
+                break -1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    let mut mp4_bytes: i64 = 0;
+    if exit_code != 0 {
+        let log = item
+            .lock()
+            .unwrap()
+            .encoder_exit
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|(_, l)| l)
+            .unwrap_or_default();
+        let problem = format!("Video encoding failed: {}", cdp_archive_safe_error(&log));
+        item.lock().unwrap().problems.push(problem.clone());
+        cdp_archive_append_line(
+            &directory,
+            "errors.jsonl",
+            &serde_json::json!({
+                "at": ms_to_iso8601(now_ms_i64()),
+                "kind": "video_encoder_failed",
+                "error": problem,
+            }),
+        );
+    }
+    if let Ok(meta) = std::fs::metadata(format!("{}/video.mp4", directory)) {
+        mp4_bytes = meta.len() as i64;
+    }
+    if mp4_bytes < 256 || mp4_bytes > 160_000_000 {
+        item.lock()
+            .unwrap()
+            .problems
+            .push("MP4 output is missing, incomplete, or oversized.".to_string());
+    }
+    let outcome = if exit_code == 0 && mp4_bytes >= 256 && mp4_bytes <= 160_000_000 {
+        "saved"
+    } else {
+        "failed"
+    };
+    item.lock().unwrap().status = outcome.to_string();
+    // Allowlisted actions.json
+    const ARCHIVE_ALLOWED_ACTIONS: &[&str] = &[
+        "move_cursor", "hover_cursor", "click_cursor", "click", "type", "navigate", "drag",
+        "drag_and_drop", "scroll_cursor", "show_cursor", "hide_cursor", "select_option",
+        "upload_file", "handle_file_chooser", "frame_click", "frame_type", "frame_scroll",
+        "evaluate", "handle_dialog", "activate", "close_tab", "new_tab",
+    ];
+    let mut actions: Vec<Value> = Vec::new();
+    if let Some(src) = action_transcript {
+        if let Some(events) = src.get("events").and_then(|v| v.as_array()) {
+            for value in events.iter().take(128) {
+                let Some(obj) = value.as_object() else {
+                    continue;
+                };
+                let Some(seq) = obj.get("sequence").and_then(|v| v.as_i64()) else {
+                    continue;
+                };
+                let Some(action) = obj.get("action").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if !ARCHIVE_ALLOWED_ACTIONS.contains(&action) {
+                    continue;
+                }
+                let mut row = serde_json::json!({
+                    "sequence": seq,
+                    "action": action,
+                    "status": "dispatched",
+                });
+                if let Some(at) = obj.get("at").and_then(|v| v.as_i64()) {
+                    row["at"] = Value::Number(at.into());
+                }
+                if let Some(pos) = obj.get("position") {
+                    let px = pos.get("x").and_then(|v| v.as_f64());
+                    let py = pos.get("y").and_then(|v| v.as_f64());
+                    if let (Some(x), Some(y)) = (px, py) {
+                        if x.is_finite() && y.is_finite() && x.abs() <= 100_000.0 && y.abs() <= 100_000.0 {
+                            row["position"] = serde_json::json!({"x": x, "y": y});
+                        }
+                    }
+                }
+                for digest in ["locatorDigest", "pageDigest"] {
+                    if let Some(d) = obj.get(digest).and_then(|v| v.as_str()) {
+                        if d.len() == 64
+                            && d.bytes()
+                                .all(|b| b.is_ascii_hexdigit() && !(b >= b'A' && b <= b'F'))
+                        {
+                            row[digest] = Value::String(d.to_string());
+                        }
+                    }
+                }
+                actions.push(row);
+            }
+        }
+    }
+    let actions_count = actions.len();
+    let actions_doc = serde_json::json!({
+        "source": "redacted_action_journal",
+        "recordedCount": actions_count,
+        "events": actions,
+    });
+    let _ = std::fs::write(
+        format!("{}/actions.json", directory),
+        format!("{}\n", serde_json::to_string_pretty(&actions_doc).unwrap_or_default()),
+    );
+    let mut manifest = cdp_archive_public_status(&item.lock().unwrap())
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    manifest.insert(
+        "finishedAt".to_string(),
+        Value::String(ms_to_iso8601(now_ms_i64())),
+    );
+    manifest.insert("videoBytes".to_string(), Value::Number(mp4_bytes.into()));
+    manifest.insert("sensitiveVisualContent".to_string(), Value::Bool(true));
+    manifest.insert("includesAudio".to_string(), Value::Bool(false));
+    manifest.insert("includesNetworkBodies".to_string(), Value::Bool(false));
+    manifest.insert("includesTypedText".to_string(), Value::Bool(false));
+    manifest.insert(
+        "source".to_string(),
+        Value::String("managed-cdp-exact-tab".to_string()),
+    );
+    manifest.insert(
+        "retention".to_string(),
+        Value::String("Local; delete manually when no longer required.".to_string()),
+    );
+    let _ = std::fs::write(
+        format!("{}/manifest.json", directory),
+        format!("{}\n", serde_json::to_string_pretty(&Value::Object(manifest.clone())).unwrap_or_default()),
+    );
+    let (frames_n, dropped_n, commands_n, diagnostics_n, problems) = {
+        let g = item.lock().unwrap();
+        (g.frames, g.dropped, g.commands, g.diagnostics, g.problems.clone())
+    };
+    let mut summary = vec![
+        "# SuperAgent exact-target session recording".to_string(),
+        format!("Recording ID: {}", id),
+        format!("Status: {}", outcome),
+        format!("Captured frames: {}", frames_n),
+        format!("Dropped frames: {}", dropped_n),
+        format!("Recorded commands: {}", commands_n),
+        format!("Captured diagnostics: {}", diagnostics_n),
+        format!(
+            "Video: video.mp4 ({}×{}, {} FPS, no audio)",
+            width, height, fps
+        ),
+        "Action transcript: transcript.jsonl, actions.json".to_string(),
+        "Console: console.jsonl | Errors: errors.jsonl | Network metadata: network.jsonl".to_string(),
+        "Combined diagnostics: diagnostics.jsonl".to_string(),
+        "Sensitive contents of the approved window may appear in the video. Keep the archive private."
+            .to_string(),
+    ];
+    for p in &problems {
+        summary.push(format!("Warning: {}", cdp_archive_safe_error(p)));
+    }
+    let _ = std::fs::write(
+        format!("{}/README.txt", directory),
+        format!("{}\n", summary.join("\n")),
+    );
+    {
+        let mut g = item.lock().unwrap();
+        g.final_manifest = Some(Value::Object(manifest.clone()));
+    }
+    Ok(Value::Object(manifest))
+}
+
+fn cdp_archive_start(
+    port: u16,
+    tid: &str,
+    target_key: &str,
+    actor_id: &str,
+    generation: &str,
+    project_directory: &str,
+    preset_value: Option<&Value>,
+    stop_diagnostics: bool,
+) -> Result<Value, String> {
+    if !target_key.starts_with("managed:")
+        && !target_key.starts_with("delegate:")
+        && !target_key.starts_with("native:")
+        || actor_id.is_empty()
+        || generation.is_empty()
+    {
+        return Err(
+            "A verified managed/Delegate CDP target or native approved window is required."
+                .to_string(),
+        );
+    }
+    let scope_key = cdp_archive_scope_key(target_key, actor_id);
+    {
+        let store = cdp_archive_store().lock().unwrap();
+        if let Some(prev) = store.get(&scope_key) {
+            let status = prev.lock().unwrap().status.clone();
+            if status != "saved" && status != "failed" {
+                return Err(
+                    "A recording already exists for this actor/target. Stop it first."
+                        .to_string(),
+                );
+            }
+        }
+        let recording_count = store
+            .values()
+            .filter(|x| x.lock().unwrap().status == "recording")
+            .count();
+        if recording_count >= 4 {
+            return Err("Too many concurrent recordings.".to_string());
+        }
+    }
+    let (preset, fps, width, height, crf) = cdp_archive_preset(preset_value)?;
+    // ffmpeg presence (spawnSync -version equivalent: run and check exit).
+    let ffmpeg_ok = hidden_command("ffmpeg")
+        .args(["-version"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ffmpeg_ok {
+        return Err(
+            "Video recording requires an installed ffmpeg executable on PATH.".to_string()
+        );
+    }
+    let root = cdp_archive_root(project_directory)?;
+    let id = sa_uuid();
+    let directory = format!("{}/{}", root, id);
+    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    for file in [
+        "transcript.jsonl",
+        "diagnostics.jsonl",
+        "errors.jsonl",
+        "console.jsonl",
+        "network.jsonl",
+    ] {
+        let _ = std::fs::write(format!("{}/{}", directory, file), "");
+    }
+    let filter = format!(
+        "scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2",
+        width, height, width, height
+    );
+    let encoder_args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-nostdin".into(),
+        "-y".into(),
+        "-f".into(),
+        "image2pipe".into(),
+        "-framerate".into(),
+        fps.to_string(),
+        "-vcodec".into(),
+        "mjpeg".into(),
+        "-i".into(),
+        "pipe:0".into(),
+        "-vf".into(),
+        filter,
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "ultrafast".into(),
+        "-crf".into(),
+        crf.to_string(),
+        "-movflags".into(),
+        "+faststart".into(),
+        format!("{}/video.mp4", directory),
+    ];
+    let mut encoder = hidden_command("ffmpeg")
+        .args(&encoder_args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let encoder_stdin = encoder.stdin.take();
+    let stderr_tail = std::sync::Arc::new(Mutex::new(String::new()));
+    let stderr_handle = encoder.stderr.take();
+    {
+        let tail = stderr_tail.clone();
+        std::thread::spawn(move || {
+            if let Some(mut se) = stderr_handle {
+                use std::io::Read as _;
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match se.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let text = String::from_utf8_lossy(&chunk[..n]).into_owned();
+                            let mut g = tail.lock().unwrap();
+                            *g = format!("{}{}", g, text);
+                            let chars: Vec<char> = g.chars().collect();
+                            if chars.len() > 1500 {
+                                *g = chars[chars.len() - 1500..].iter().collect();
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    let exit_slot: std::sync::Arc<Mutex<Option<(i32, String)>>> =
+        std::sync::Arc::new(Mutex::new(None));
+    {
+        let slot = exit_slot.clone();
+        let tail = stderr_tail.clone();
+        std::thread::spawn(move || {
+            let code = match encoder.wait() {
+                Ok(s) => s.code().unwrap_or(-1),
+                Err(_) => -1,
+            };
+            let log = cdp_archive_safe_error(&tail.lock().unwrap().clone());
+            *slot.lock().unwrap() = Some((code, log));
+        });
+    }
+    let item = std::sync::Arc::new(Mutex::new(CdpArchiveInner {
+        id: id.clone(),
+        target_key: target_key.to_string(),
+        actor_id: actor_id.to_string(),
+        generation: generation.to_string(),
+        directory: directory.clone(),
+        start_ms: now_ms_i64(),
+        preset: preset.clone(),
+        fps,
+        width,
+        height,
+        crf,
+        status: "recording".to_string(),
+        frames: 0,
+        dropped: 0,
+        consecutive_failures: 0,
+        commands: 0,
+        diagnostics: 0,
+        problems: Vec::new(),
+        total_frame_bytes: 0,
+        last_capture_at: 0,
+        encoder_stdin,
+        encoder_exit: exit_slot,
+        stop_diagnostics,
+        finalized: false,
+        final_manifest: None,
+    }));
+    // First frame must succeed before announcing.
+    if let Err(e) = cdp_archive_frame_tick(&item, port, tid) {
+        let _ = std::fs::remove_dir_all(&directory);
+        return Err(e);
+    }
+    cdp_archive_append_line(
+        &directory,
+        "transcript.jsonl",
+        &serde_json::json!({
+            "at": ms_to_iso8601(now_ms_i64()),
+            "category": "recording_started",
+            "actorHash": cdp_coord_sha_hex(actor_id).chars().take(12).collect::<String>(),
+        }),
+    );
+    // Capture thread.
+    {
+        let item_c = item.clone();
+        let tid_c = tid.to_string();
+        let (fps_i, generation_c, actor_c) = {
+            let g = item.lock().unwrap();
+            (g.fps, g.generation.clone(), g.actor_id.clone())
+        };
+        let _ = (generation_c.clone(), actor_c.clone());
+        std::thread::spawn(move || {
+            let interval_ms = if fps_i > 0 { 1000 / fps_i } else { 200 };
+            loop {
+                let status = item_c.lock().unwrap().status.clone();
+                if status != "recording" {
+                    break;
+                }
+                let tick = cdp_archive_frame_tick(&item_c, port, &tid_c);
+                if let Err(e) = tick {
+                    let transient = {
+                        let lower = e.to_lowercase();
+                        (lower.contains("capture") || lower.contains("screenshot"))
+                            && (lower.contains("not attached")
+                                || lower.contains("closed")
+                                || lower.contains("detach")
+                                || lower.contains("cannot find context")
+                                || lower.contains("navigat"))
+                    };
+                    let problem = cdp_archive_safe_error(&e);
+                    let should_stop = {
+                        let mut g = item_c.lock().unwrap();
+                        g.dropped += 1;
+                        g.problems.push(problem.clone());
+                        if transient {
+                            g.consecutive_failures += 1;
+                            g.consecutive_failures > 8
+                        } else {
+                            true
+                        }
+                    };
+                    cdp_archive_append_line(
+                        &item_c.lock().unwrap().directory.clone(),
+                        "errors.jsonl",
+                        &serde_json::json!({
+                            "at": ms_to_iso8601(now_ms_i64()),
+                            "kind": "video_frame_capture_failed",
+                            "error": problem,
+                        }),
+                    );
+                    if should_stop {
+                        item_c.lock().unwrap().status = "stopping".to_string();
+                        let _ = cdp_archive_finalize(&item_c, None);
+                        break;
+                    }
+                } else {
+                    let now_stopped = item_c.lock().unwrap().status != "recording";
+                    if now_stopped {
+                        // External stop requested: loop head will exit; if we set
+                        // stopping internally (limits/lease), finalize here.
+                        let internal = {
+                            let g = item_c.lock().unwrap();
+                            g.problems.iter().any(|p| {
+                                p.contains("Maximum 10-minute")
+                                    || p.contains("ownership or session generation changed")
+                            })
+                        };
+                        if internal {
+                            let _ = cdp_archive_finalize(&item_c, None);
+                        }
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(interval_ms as u64));
+            }
+        });
+    }
+    {
+        let mut store = cdp_archive_store().lock().unwrap();
+        store.insert(scope_key, item.clone());
+    }
+    let status = {
+        let g = item.lock().unwrap();
+        cdp_archive_public_status(&g)
+    };
+    Ok(status)
+}
+
+fn cdp_archive_status(
+    target_key: &str,
+    actor: &str,
+    generation: &str,
+) -> Result<Value, String> {
+    let item = cdp_archive_find(target_key, actor, generation)?;
+    let status = {
+        let g = item.lock().unwrap();
+        cdp_archive_public_status(&g)
+    };
+    Ok(status)
+}
+
+fn cdp_archive_stop(
+    target_key: &str,
+    actor: &str,
+    generation: &str,
+    action_transcript: Option<&Value>,
+) -> Result<Value, String> {
+    let item = cdp_archive_find(target_key, actor, generation)?;
+    {
+        let mut g = item.lock().unwrap();
+        if g.status == "recording" {
+            g.status = "stopping".to_string();
+        }
+    }
+    // Give capture thread a moment to observe stopping before finalizing
+    // (finalize is idempotent via finalized flag).
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    cdp_archive_finalize(&item, action_transcript)
+}
+
+const CDP_ARCHIVE_ALLOWED_ACTIONS: &[&str] = &[
+    "move_cursor", "hover_cursor", "click_cursor", "click", "type", "navigate", "drag",
+    "drag_and_drop", "scroll_cursor", "show_cursor", "hide_cursor", "select_option",
+    "upload_file", "handle_file_chooser", "frame_click", "frame_type", "frame_scroll",
+    "evaluate", "handle_dialog", "activate", "close_tab", "new_tab",
+];
+
+fn cdp_archive_record_command(
+    target_key: &str,
+    actor: &str,
+    generation: &str,
+    command: &str,
+    result: &str,
+) {
+    if !CDP_ARCHIVE_ALLOWED_ACTIONS.contains(&command) {
+        return;
+    }
+    let item = {
+        let store = cdp_archive_store().lock().unwrap();
+        store.get(&cdp_archive_scope_key(target_key, actor)).cloned()
+    };
+    let Some(item) = item else {
+        return;
+    };
+    let (directory, seq) = {
+        let mut g = item.lock().unwrap();
+        if g.generation != generation || g.status != "recording" || g.commands >= 2500 {
+            return;
+        }
+        g.commands += 1;
+        (g.directory.clone(), g.commands)
+    };
+    let failed = result.starts_with("control_chrome_cdp failed:");
+    let mut row = serde_json::json!({
+        "at": ms_to_iso8601(now_ms_i64()),
+        "sequence": seq,
+        "action": command,
+        "outcome": if failed { "failed" } else { "completed" },
+    });
+    if failed {
+        row["errorCode"] = Value::String("BROWSER_ACTION_FAILED".to_string());
+    }
+    cdp_archive_append_line(&directory, "transcript.jsonl", &row);
+    if failed {
+        cdp_archive_append_line(&directory, "errors.jsonl", &row);
+    }
+}
+
+fn cdp_archive_record_diagnostic(target_key: &str, kind: &str, details: &Value) {
+    const KINDS: &[&str] = &[
+        "console", "log", "exception", "request", "response", "request_failed",
+        "request_finished",
+    ];
+    if !KINDS.contains(&kind) {
+        return;
+    }
+    let mut clean = Map::new();
+    if let Some(level) = details.get("level").and_then(|v| v.as_str()) {
+        let lv = level.to_lowercase();
+        if ["error", "warning", "warn", "info", "debug", "log", "verbose"].contains(&lv.as_str()) {
+            clean.insert("level".to_string(), Value::String(lv));
+        }
+    }
+    if let Some(method) = details.get("method").and_then(|v| v.as_str()) {
+        let m = method.to_uppercase();
+        if ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].contains(&m.as_str()) {
+            clean.insert("method".to_string(), Value::String(m));
+        }
+    }
+    for field in ["status", "lineNumber", "columnNumber", "durationMs"] {
+        if let Some(v) = details.get(field).and_then(|v| v.as_f64()) {
+            if v.is_finite() && (0.0..=1_000_000.0).contains(&v) {
+                clean.insert(field.to_string(), Value::Number(serde_json::Number::from_f64(v).unwrap_or(0.into())));
+            }
+        }
+    }
+    if let Some(c) = details.get("canceled").and_then(|v| v.as_bool()) {
+        clean.insert("canceled".to_string(), Value::Bool(c));
+    }
+    clean.insert("messageRedacted".to_string(), Value::Bool(true));
+    let items: Vec<std::sync::Arc<Mutex<CdpArchiveInner>>> = {
+        let store = cdp_archive_store().lock().unwrap();
+        store.values().cloned().collect()
+    };
+    for item in items {
+        let directory = {
+            let mut g = item.lock().unwrap();
+            if g.target_key != target_key || g.status != "recording" || g.diagnostics >= 2500 {
+                continue;
+            }
+            g.diagnostics += 1;
+            g.directory.clone()
+        };
+        let row = serde_json::json!({
+            "at": ms_to_iso8601(now_ms_i64()),
+            "kind": kind,
+            "details": Value::Object(clean.clone()),
+        });
+        cdp_archive_append_line(&directory, "diagnostics.jsonl", &row);
+        if kind == "console" || kind == "log" || kind == "exception" {
+            cdp_archive_append_line(&directory, "console.jsonl", &row);
+        }
+        if ["request", "response", "request_failed", "request_finished"].contains(&kind) {
+            cdp_archive_append_line(&directory, "network.jsonl", &row);
+        }
+        let level_str = clean.get("level").and_then(|v| v.as_str()).unwrap_or("");
+        let status_num = clean.get("status").and_then(|v| v.as_i64()).unwrap_or(0);
+        if kind == "exception"
+            || kind == "request_failed"
+            || ((kind == "console" || kind == "log")
+                && ["error", "warning", "warn"].contains(&level_str))
+            || (kind == "response" && status_num >= 400)
+        {
+            cdp_archive_append_line(&directory, "errors.jsonl", &row);
+        }
+    }
+}
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -35775,6 +36846,9 @@ fn execute_control_chrome_cdp(
         "workflow_start",
         "workflow_status",
         "workflow_skip",
+        "record_session_start",
+        "record_session_stop",
+        "record_session_status",
         "read_terminal",
         "read_terminal_delta",
         "write_terminal",
@@ -36221,6 +37295,113 @@ fn execute_control_chrome_cdp(
                     }
                     _ => Err(command.clone()),
                 }
+            }
+            "record_session_start" | "record_session_stop" | "record_session_status" => {
+                let picked = cdp_pick_page_target(port, target_id_opt.as_deref())?;
+                let tid = picked
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let target_key = format!("managed:{}:{}", port, tid);
+                let (_scope_key_2, actor_id, generation) =
+                    cdp_recorder_scope(port, &tid, agent_id_opt.as_deref())?;
+                if command == "record_session_status" {
+                    let status = cdp_archive_status(&target_key, &actor_id, &generation)?;
+                    return Ok(status.to_string());
+                }
+                if command == "record_session_start" {
+                    if field("confirmSensitiveVideo") != Value::Bool(true)
+                        || field("video") == Value::Bool(false)
+                    {
+                        return Err("Recording requires explicit confirmSensitiveVideo:true (video enabled by default).".to_string());
+                    }
+                    let sessions = cdp_coord_list()?;
+                    let lease_ok = sessions.iter().any(|s| {
+                        s.get("port").and_then(|v| v.as_i64()) == Some(port as i64)
+                            && s.get("targetId").and_then(|v| v.as_str()) == Some(tid.as_str())
+                            && s.get("generation").and_then(|v| v.as_str())
+                                == Some(generation.as_str())
+                            && s.get("agentId").and_then(|v| v.as_str())
+                                == Some(actor_id.as_str())
+                    });
+                    if !lease_ok {
+                        return Err("Only the verified managed CDP tab owner can start sensitive video recording.".to_string());
+                    }
+                    if cdp_rec_has_active(&target_key, &actor_id) {
+                        return Err("Stop the previous action journal before starting a session archive.".to_string());
+                    }
+                    let was_debug_active = cdp_debug_capture_active(&tid);
+                    if !was_debug_active {
+                        let _ = cdp_execute_debug_capture(
+                            port,
+                            Some(&tid),
+                            "start_debug_capture",
+                            &serde_json::json!({}),
+                        );
+                    }
+                    let preset_arg = args
+                        .get("videoPreset")
+                        .filter(|v| !v.is_null())
+                        .cloned()
+                        .or_else(|| payload.get("videoPreset").filter(|v| !v.is_null()).cloned());
+                    let started = (|| -> Result<Value, String> {
+                        let out = cdp_archive_start(
+                            port,
+                            &tid,
+                            &target_key,
+                            &actor_id,
+                            &generation,
+                            &req.workspace,
+                            preset_arg.as_ref(),
+                            !was_debug_active,
+                        )?;
+                        let journal = cdp_rec_begin(&target_key, &actor_id, &generation)?;
+                        let mut merged = out.as_object().cloned().unwrap_or_default();
+                        merged.insert(
+                            "actionRecordingId".to_string(),
+                            journal
+                                .get("recordingId")
+                                .cloned()
+                                .unwrap_or(Value::Null),
+                        );
+                        Ok(Value::Object(merged))
+                    })();
+                    match started {
+                        Ok(v) => return Ok(v.to_string()),
+                        Err(e) => {
+                            if !was_debug_active {
+                                let _ = cdp_execute_debug_capture(
+                                    port,
+                                    Some(&tid),
+                                    "stop_debug_capture",
+                                    &serde_json::json!({}),
+                                );
+                            }
+                            return Err(e);
+                        }
+                    }
+                }
+                // record_session_stop
+                let mut actions: Option<Value> = None;
+                if cdp_rec_has_active(&target_key, &actor_id) {
+                    let _ = cdp_rec_stop(&target_key, &actor_id, &generation);
+                    let status = cdp_rec_status(&target_key, &actor_id, &generation, None);
+                    if let Some(rid) = status.get("recordingId").and_then(|v| v.as_str()) {
+                        if let Ok(trace) =
+                            cdp_rec_read(&target_key, &actor_id, &generation, rid)
+                        {
+                            actions = Some(trace);
+                        }
+                    }
+                }
+                let manifest = cdp_archive_stop(
+                    &target_key,
+                    &actor_id,
+                    &generation,
+                    actions.as_ref(),
+                )?;
+                Ok(manifest.to_string())
             }
             "record_start" | "record_stop" | "record_status" | "record_export"
             | "replay_preview" | "replay_cursor" | "replay_prepare_click"
@@ -39100,9 +40281,52 @@ fn execute_control_chrome_cdp(
                     }
                 }
             }
+            if let Some(agent) = agent_id_opt.as_deref() {
+                if let Ok(picked) = cdp_pick_page_target(port, target_id_opt.as_deref()) {
+                    let tid2 = picked
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if let Ok((tk, actor_id2, gen2)) =
+                        cdp_recorder_scope(port, &tid2, Some(agent))
+                    {
+                        cdp_archive_record_command(
+                            &tk,
+                            &actor_id2,
+                            &gen2,
+                            command.as_str(),
+                            &text,
+                        );
+                    }
+                }
+            }
             (text, false)
         }
-        Err(e) => (format!("control_chrome_cdp failed: {e}"), true),
+        Err(e) => {
+            let failed_text = format!("control_chrome_cdp failed: {}", e);
+            if let Some(agent) = agent_id_opt.as_deref() {
+                if let Ok(picked) = cdp_pick_page_target(port, target_id_opt.as_deref()) {
+                    let tid2 = picked
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if let Ok((tk, actor_id2, gen2)) =
+                        cdp_recorder_scope(port, &tid2, Some(agent))
+                    {
+                        cdp_archive_record_command(
+                            &tk,
+                            &actor_id2,
+                            &gen2,
+                            command.as_str(),
+                            &failed_text,
+                        );
+                    }
+                }
+            }
+            (failed_text, true)
+        }
     }
 }
 
@@ -51739,6 +52963,12 @@ process.stdin.on("data", (chunk) => {
                             sse_text("term-list-ok")
                         } else if last_content.contains("observation cache cleared") {
                             sse_text("term-clear-ok")
+                        } else if last_content.contains("\"status\":\"recording\"") && last_content.contains("video.mp4") && last_content.contains("actionRecordingId") {
+                            sse_text("arc-start-ok")
+                        } else if last_content.contains("\"videoBytes\"") {
+                            sse_text("arc-stop-ok")
+                        } else if last_content.contains("\"fps\":3") {
+                            sse_text("arc-status-ok")
                         } else if last_content.contains("\"status\":\"recording\"") {
                             sse_text("rec-start-ok")
                         } else if last_content.contains("\"status\":\"stopped\"") {
@@ -52309,6 +53539,27 @@ process.stdin.on("data", (chunk) => {
                             "call_317",
                             "control_chrome_cdp",
                             &serde_json::json!({"command": "read_terminal"}),
+                        )
+                    } else if last_content.contains("start the session archive") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_311",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "record_session_start", "targetId": "t1", "agentId": "agent57", "sessionToken": tok, "confirmSensitiveVideo": true, "videoPreset": "compact"}),
+                        )
+                    } else if last_content.contains("status of the session archive") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_312",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "record_session_status", "targetId": "t1", "agentId": "agent57", "sessionToken": tok}),
+                        )
+                    } else if last_content.contains("stop the session archive") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_313",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "record_session_stop", "targetId": "t1", "agentId": "agent57", "sessionToken": tok}),
                         )
                     } else if last_content.contains("start the action recording") {
                         let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
@@ -61217,6 +62468,229 @@ Bun.serve({
         unsubscribe_events(sub_id);
         let _ = cdp_child.kill();
         let _ = cdp_child.wait();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cdp_archive_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws_dir = std::env::temp_dir().join(format!(
+            "sa-arc-ws-{}-{}",
+            std::process::id(),
+            now_ms_i64()
+        ));
+        let _ = std::fs::remove_dir_all(&ws_dir);
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let ws = ws_dir.to_string_lossy().replace('\\', "/");
+        let cdp_port: u16 = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let stub_source = r##"const port = Number(process.env.CDP_PORT || 19222);
+const targets = [{ id: "t1", type: "page", title: "Stub60", url: "http://stub-r60/", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t1` }];
+const jpegB64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, ...Array(300).fill(7)]).toString("base64");
+Bun.serve({
+  port,
+  fetch(req, server) {
+    const url = new URL(req.url);
+    if (url.pathname === "/json/list") return Response.json(targets);
+    if (url.pathname === "/json/version") return Response.json({ Browser: "StubChrome/1.0", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stub` });
+    if (server.upgrade(req)) return undefined;
+    return new Response("no", { status: 404 });
+  },
+  websocket: {
+    message(ws, msg) {
+      let m;
+      try { m = JSON.parse(String(msg)); } catch { return; }
+      const p = m.params || {};
+      const reply = (result) => ws.send(JSON.stringify({ id: m.id, result }));
+      if (m.method === "Page.captureScreenshot") {
+        reply({ data: jpegB64 });
+        return;
+      }
+      if (m.method === "Runtime.evaluate") {
+        reply({ result: { type: "boolean", value: true } });
+        return;
+      }
+      reply({});
+    },
+  },
+});
+"##;
+        let stub_path = dir.join("cdp-arc-stub.mjs");
+        std::fs::write(&stub_path, stub_source).unwrap();
+        let mut cdp_child = std::process::Command::new("bun")
+            .arg(&stub_path)
+            .env("CDP_PORT", cdp_port.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn bun cdp stub");
+        let mut ready = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", cdp_port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(ready, "cdp stub did not start on port {cdp_port}");
+        std::env::set_var("SUPERAGENT_CDP_PORT", cdp_port.to_string());
+        std::env::set_var(
+            "SUPERAGENT_CDP_SESSION_DIR",
+            dir.join("cdp-sessions").to_string_lossy().replace('\\', "/"),
+        );
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+        let extract_after = |key: &str| -> String {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            let Some(pos) = reqs.rfind(key) else {
+                return String::new();
+            };
+            let rest = &reqs[pos + key.len()..];
+            let mut best = String::new();
+            let mut cur = String::new();
+            for ch in rest.chars() {
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                    cur.push(ch);
+                    if cur.len() > best.len() {
+                        best = cur.clone();
+                    }
+                    if cur.len() >= 100 {
+                        break;
+                    }
+                } else if cur.len() >= 20 {
+                    break;
+                } else {
+                    cur.clear();
+                }
+            }
+            if best.len() >= 20 {
+                best
+            } else {
+                String::new()
+            }
+        };
+
+        assert!(
+            run_turn(&mut engine, "claim the stub tab please", "arcflow-001")
+                .contains("coord-claim-ok")
+        );
+        {
+            let tok = extract_after("sessionToken");
+            assert!(!tok.is_empty(), "owner sessionToken must be issued");
+            std::env::set_var("SUPERAGENT_TEST_COORD_TOKEN", &tok);
+        }
+        let out_start = run_turn(&mut engine, "start the session archive please", "arcflow-002");
+        assert!(out_start.contains("arc-start-ok"), "assembled: {out_start}");
+        assert!(
+            run_turn(&mut engine, "move the cursor recorded please", "arcflow-003")
+                .contains("cur-move-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "status of the session archive please", "arcflow-004")
+                .contains("arc-status-ok")
+        );
+        let out_stop = run_turn(&mut engine, "stop the session archive please", "arcflow-005");
+        assert!(out_stop.contains("arc-stop-ok"), "assembled: {out_stop}");
+        {
+            let recordings_root = ws_dir.join(".superagent/recordings/cdp");
+            let mut found: Option<PathBuf> = None;
+            if let Ok(rd) = std::fs::read_dir(&recordings_root) {
+                for entry in rd.filter_map(|e| e.ok()) {
+                    if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                        found = Some(entry.path());
+                        break;
+                    }
+                }
+            }
+            let Some(archive_dir) = found else {
+                panic!("no archive directory created under .superagent/recordings/cdp");
+            };
+            assert!(archive_dir.join("manifest.json").is_file(), "manifest missing");
+            assert!(archive_dir.join("actions.json").is_file(), "actions missing");
+            let transcript =
+                std::fs::read_to_string(archive_dir.join("transcript.jsonl")).unwrap_or_default();
+            assert!(
+                transcript.contains("move_cursor"),
+                "transcript must contain recorded move_cursor: {transcript}"
+            );
+            assert!(
+                transcript.contains("recording_stopped"),
+                "transcript must contain recording_stopped"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "release the recording tab please", "arcflow-006")
+                .contains("rec-release-ok")
+        );
+        std::env::remove_var("SUPERAGENT_CDP_PORT");
+        std::env::remove_var("SUPERAGENT_CDP_SESSION_DIR");
+        std::env::remove_var("SUPERAGENT_TEST_COORD_TOKEN");
+        unsubscribe_events(sub_id);
+        let _ = cdp_child.kill();
+        let _ = cdp_child.wait();
+        let _ = std::fs::remove_dir_all(&ws_dir);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
