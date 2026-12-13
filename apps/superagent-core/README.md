@@ -258,3 +258,8 @@ Slice 39 (CDP cursor batch) evidence: extended cdp_tools_flow (25 turns)
 proves all seven cursor commands against the bun stub; live run drove
 headless Chrome hover→native-click with on-page mouseenter/click side
 effects and consistent cursor-store reads.
+
+Slice 40 (manage_mcp) evidence: fixture test drives list/add (config
+persistence verified on disk)/call (metrics recorded)/stats/refresh/
+remove/reload against the bun MCP stub; live run relayed verbatim empty
+list+stats states from the staging profile.

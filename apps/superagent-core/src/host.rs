@@ -91,6 +91,140 @@ struct BgProc {
     has_exited: bool,
 }
 
+#[derive(Clone)]
+struct McpMetricEntry {
+    tool: String,
+    calls: i64,
+    failures: i64,
+    total_ms: i64,
+    last_ms: i64,
+    total_bytes: i64,
+    last_bytes: i64,
+    max_bytes: i64,
+    samples: Vec<i64>,
+}
+
+fn mcp_metrics_record(tool: &str, elapsed_ms: i64, failed: bool, response_bytes: usize) {
+    let duration = elapsed_ms.max(0);
+    let bytes = response_bytes as i64;
+    let mut guard = state().lock().unwrap();
+    let existing = guard.mcp_metrics.iter().position(|e| e.tool == tool);
+    let mut entry = match existing {
+        Some(idx) => guard.mcp_metrics.remove(idx),
+        None => McpMetricEntry {
+            tool: tool.to_string(),
+            calls: 0,
+            failures: 0,
+            total_ms: 0,
+            last_ms: 0,
+            total_bytes: 0,
+            last_bytes: 0,
+            max_bytes: 0,
+            samples: Vec::new(),
+        },
+    };
+    entry.calls += 1;
+    if failed {
+        entry.failures += 1;
+    }
+    entry.total_ms += duration;
+    entry.last_ms = duration;
+    entry.total_bytes += bytes;
+    entry.last_bytes = bytes;
+    entry.max_bytes = entry.max_bytes.max(bytes);
+    entry.samples.push(duration);
+    if entry.samples.len() > 64 {
+        entry.samples.remove(0);
+    }
+    guard.mcp_metrics.push(entry);
+    while guard.mcp_metrics.len() > 256 {
+        guard.mcp_metrics.remove(0);
+    }
+}
+
+fn mcp_metrics_snapshot(server: Option<&str>) -> Vec<McpMetricEntry> {
+    let guard = state().lock().unwrap();
+    let prefix = server.map(|s| format!("{}_", s.to_lowercase()));
+    let mut entries: Vec<McpMetricEntry> = guard
+        .mcp_metrics
+        .iter()
+        .filter(|e| match &prefix {
+            None => true,
+            Some(p) => e.tool.to_lowercase().starts_with(p.as_str()),
+        })
+        .cloned()
+        .collect();
+    entries.sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.tool.cmp(&b.tool)));
+    entries
+}
+
+fn mcp_metric_percentile(entry: &McpMetricEntry, fraction: f64) -> i64 {
+    if entry.samples.is_empty() {
+        return 0;
+    }
+    let mut sorted = entry.samples.clone();
+    sorted.sort();
+    let idx = ((sorted.len() as f64 * fraction).ceil() as i64 - 1).max(0) as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+fn save_model_config_json(cfg: &Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    std::fs::write(
+        Path::new(&current_config().config_dir).join("model-config.json"),
+        format!("{text}\n"),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn mcp_disconnect(name: &str) {
+    let removed: Vec<Arc<Mutex<McpSession>>> = {
+        let mut guard = state().lock().unwrap();
+        let mut removed = Vec::new();
+        guard.mcp_sessions.retain(|s| {
+            let is_target = s.lock().unwrap().name.eq_ignore_ascii_case(name);
+            if is_target {
+                removed.push(s.clone());
+            }
+            !is_target
+        });
+        removed
+    };
+    for arc in removed {
+        if let Ok(mut session) = arc.lock() {
+            let _ = session.child.kill();
+        }
+    }
+}
+
+fn mcp_disconnect_all() {
+    let removed: Vec<Arc<Mutex<McpSession>>> = {
+        let mut guard = state().lock().unwrap();
+        std::mem::take(&mut guard.mcp_sessions)
+    };
+    for arc in removed {
+        if let Ok(mut session) = arc.lock() {
+            let _ = session.child.kill();
+        }
+    }
+}
+
+fn mcp_session_status(name: &str) -> Option<(bool, Vec<String>)> {
+    let guard = state().lock().unwrap();
+    let arc = guard
+        .mcp_sessions
+        .iter()
+        .find(|s| s.lock().unwrap().name.eq_ignore_ascii_case(name))?;
+    let mut session = arc.lock().unwrap();
+    let alive = matches!(session.child.try_wait(), Ok(None));
+    let tools: Vec<String> = session
+        .tools
+        .iter()
+        .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(|n| n.to_string()))
+        .collect();
+    Some((alive, tools))
+}
+
 struct McpSession {
     name: String,
     child: std::process::Child,
@@ -126,6 +260,7 @@ struct HostState {
     sub_records: Vec<SubRecord>,
     background: Vec<BgProc>,
     mcp_sessions: Vec<Arc<Mutex<McpSession>>>,
+    mcp_metrics: Vec<McpMetricEntry>,
     session_grants: Vec<String>,
     running_sessions: Vec<String>,
     sub_counter: u64,
@@ -153,6 +288,7 @@ fn state() -> &'static Mutex<HostState> {
             sub_records: Vec::new(),
             background: Vec::new(),
             mcp_sessions: Vec::new(),
+            mcp_metrics: Vec::new(),
             session_grants: Vec::new(),
             running_sessions: Vec::new(),
             sub_counter: 0,
@@ -180,6 +316,7 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.sub_records.clear();
     guard.background.clear();
     guard.mcp_sessions.clear();
+    guard.mcp_metrics.clear();
     guard.session_grants.clear();
     guard.running_sessions.clear();
     guard.stale_cleaned = 0;
@@ -3847,6 +3984,29 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "manage_mcp",
+                "description": "Manage MCP (Model Context Protocol) servers. Use this to list, add, remove, or reload MCP servers so they can expose new tools to you.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["list", "add", "remove", "reload", "refresh", "reconnect", "stats"], "description": "The action to perform: 'list' configured servers and status; 'add' a new server; 'remove' a server; 'reload' all connections, or 'refresh' tools in-place, or 'reconnect' one server."},
+                        "name": {"type": "string", "description": "The unique name of the MCP server. Required for 'add' and 'remove'."},
+                        "transport": {"type": "string", "enum": ["stdio", "http", "streamable-http"], "description": "Transport to use when adding a server. Defaults to stdio."},
+                        "url": {"type": "string", "description": "Remote Streamable HTTP MCP endpoint URL. Required when transport is http."},
+                        "headersFromEnv": {"type": "object", "description": "HTTP header name -> environment variable name. Do not place raw tokens in model-config.json."},
+                        "oauth": {"type": "boolean", "description": "Enable OAuth 2.1 browser login for remote HTTP MCP servers."},
+                        "command": {"type": "string", "description": "The command to run the MCP server (e.g., 'bunx' or an external server's required executable). Required for 'add'."},
+                        "args": {"type": "array", "items": {"type": "string"}, "description": "Arguments to pass to the MCP server command. Optional for 'add'."},
+                        "autoReconnect": {"type": "boolean", "description": "Reconnect after unexpected disconnect (default on; OAuth requires explicit opt-in)."},
+                        "env": {"type": "object", "description": "Environment variables to pass to the MCP server. Optional for 'add'."}
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "search_journal",
                 "description": "Search academic journals using Semantic Scholar, ArXiv, OpenAlex, Crossref, and CORE APIs, with fallback to Google/DuckDuckGo.",
                 "parameters": {
@@ -4972,6 +5132,7 @@ fn tool_description(name: &str, args: &Value) -> String {
         "switch_mode" => format!("Switch mode: {}", get("mode")),
         "web_search" => format!("Web search: {}", get("query")),
         "search_journal" => format!("Search journals: {}", get("query")),
+        "manage_mcp" => format!("Manage MCP ({})", get("action")),
         "kill_process" => format!("Kill process: {}", get("pid")),
         "inspect_port" => format!("Inspect port: {}", get("port")),
         "free_port" => format!("Free port: {}", get("port")),
@@ -6523,6 +6684,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "manage_background_process",
             "read_tool_archive",
             "search_journal",
+            "manage_mcp",
             "fetch_url",
             "inspect_background_log",
             "list_mcp_tools",
@@ -6585,6 +6747,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "manage_background_process",
             "read_tool_archive",
             "search_journal",
+            "manage_mcp",
             "fetch_url",
             "run_background_process",
             "inspect_background_log",
@@ -11607,13 +11770,26 @@ fn mcp_ensure_session(
     workspace: &str,
 ) -> Result<Arc<Mutex<McpSession>>, String> {
     {
-        let guard = state().lock().unwrap();
-        if let Some(existing) = guard
-            .mcp_sessions
-            .iter()
-            .find(|s| s.lock().unwrap().name == name)
-        {
-            return Ok(existing.clone());
+        let existing = {
+            let guard = state().lock().unwrap();
+            guard
+                .mcp_sessions
+                .iter()
+                .find(|s| s.lock().unwrap().name == name)
+                .cloned()
+        };
+        if let Some(existing) = existing {
+            let alive = {
+                let mut session = existing.lock().unwrap();
+                matches!(session.child.try_wait(), Ok(None))
+            };
+            if alive {
+                return Ok(existing);
+            }
+            let mut guard = state().lock().unwrap();
+            guard
+                .mcp_sessions
+                .retain(|s| !Arc::ptr_eq(s, &existing));
         }
     }
     if cfg.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -11722,6 +11898,374 @@ fn mcp_ensure_session(
     Ok(arc)
 }
 
+fn execute_manage_mcp(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let get_str = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let action = get_str("action");
+    let name = get_str("name");
+    match action.as_str() {
+        "list" => {
+            let config = load_model_config_json();
+            let names = configured_mcp_names();
+            if names.is_empty() {
+                return ("No MCP servers configured.".to_string(), false);
+            }
+            let mut result = format!("Configured MCP Servers ({}):\n", names.len());
+            for srv_name in &names {
+                let srv_config = config
+                    .get("mcpServers")
+                    .and_then(|s| s.get(srv_name))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let status = match mcp_session_status(srv_name) {
+                    Some((true, _)) => "connected".to_string(),
+                    _ => "disconnected".to_string(),
+                };
+                result.push_str(&format!("- [{}] | Status: {}\n", srv_name, status));
+                if !srv_config.as_object().map(|o| o.contains_key("command")).unwrap_or(false) {
+                    let transport = srv_config
+                        .get("transport")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("undefined");
+                    let url = srv_config
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("undefined");
+                    result.push_str(&format!("  Transport: {transport}\n"));
+                    result.push_str(&format!("  URL: {url}\n"));
+                    if srv_config.get("oauth").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        result.push_str("  OAuth: enabled\n");
+                    }
+                } else {
+                    let command = srv_config
+                        .get("command")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let cmd_args: Vec<String> = srv_config
+                        .get("args")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|a| a.as_str().map(|s| s.to_string()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    result.push_str(&format!(
+                        "  Command: {} {}\n",
+                        command,
+                        cmd_args.join(" ")
+                    ));
+                }
+                if let Some((_, tools)) = mcp_session_status(srv_name) {
+                    if !tools.is_empty() {
+                        result.push_str(&format!("  Tools: {}\n", tools.join(", ")));
+                    }
+                }
+            }
+            (result, false)
+        }
+        "add" => {
+            if name.is_empty() {
+                return (
+                    "Error: 'name' is required to add an MCP server.".to_string(),
+                    true,
+                );
+            }
+            let mut config = load_model_config_json();
+            if config.get("mcpServers").map(|v| !v.is_object()).unwrap_or(false)
+                || config.get("mcpServers").is_none()
+            {
+                config["mcpServers"] = serde_json::json!({});
+            }
+            let transport = {
+                let t = get_str("transport");
+                if t.is_empty() {
+                    "stdio".to_string()
+                } else {
+                    t
+                }
+            };
+            let entry: Value = if transport == "http" || transport == "streamable-http" {
+                let url = get_str("url");
+                if url.is_empty() {
+                    return (
+                        "Error: 'url' is required for HTTP MCP servers.".to_string(),
+                        true,
+                    );
+                }
+                let rest_ok = url
+                    .strip_prefix("https://")
+                    .or_else(|| url.strip_prefix("http://"))
+                    .map(|rest| {
+                        let host = rest
+                            .split(['/', '?', '#'])
+                            .next()
+                            .unwrap_or("");
+                        !host.is_empty() && !url.chars().any(|c| c.is_whitespace())
+                    })
+                    .unwrap_or(false);
+                if !rest_ok {
+                    let looks_absolute = url.starts_with("http://") || url.starts_with("https://");
+                    return (
+                        if looks_absolute {
+                            "Error: 'url' must be a valid absolute HTTP(S) URL.".to_string()
+                        } else {
+                            "Error: MCP HTTP URL must use http or https.".to_string()
+                        },
+                        true,
+                    );
+                }
+                let mut obj = serde_json::json!({
+                    "transport": transport,
+                    "url": url,
+                    "headersFromEnv": args.get("headersFromEnv").cloned().filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({})),
+                    "oauth": args.get("oauth").and_then(|v| v.as_bool()).unwrap_or(false),
+                });
+                if let Some(ar) = args.get("autoReconnect").and_then(|v| v.as_bool()) {
+                    obj["autoReconnect"] = Value::Bool(ar);
+                }
+                obj
+            } else {
+                let command = get_str("command");
+                if command.is_empty() {
+                    return (
+                        "Error: 'command' is required for stdio MCP servers.".to_string(),
+                        true,
+                    );
+                }
+                let cmd_args: Vec<String> = args
+                    .get("args")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|a| a.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut obj = serde_json::json!({
+                    "transport": "stdio",
+                    "command": command,
+                    "args": cmd_args,
+                    "env": args.get("env").cloned().filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({})),
+                });
+                if let Some(ar) = args.get("autoReconnect").and_then(|v| v.as_bool()) {
+                    obj["autoReconnect"] = Value::Bool(ar);
+                }
+                obj
+            };
+            config["mcpServers"][&name] = entry.clone();
+            if let Err(e) = save_model_config_json(&config) {
+                return (format!("Error: {e}"), true);
+            }
+            match mcp_ensure_session(&name, &entry, &req.workspace) {
+                Ok(arc) => {
+                    let tools: Vec<String> = {
+                        let session = arc.lock().unwrap();
+                        session
+                            .tools
+                            .iter()
+                            .filter_map(|t| {
+                                t.get("name").and_then(|v| v.as_str()).map(|n| n.to_string())
+                            })
+                            .collect()
+                    };
+                    (
+                        format!(
+                            "Successfully added and connected MCP server \"{}\". Discovered tools: {}",
+                            name,
+                            tools.join(", ")
+                        ),
+                        false,
+                    )
+                }
+                Err(e) => (
+                    format!(
+                        "Added MCP server \"{name}\" to config, but connection failed: {e}"
+                    ),
+                    false,
+                ),
+            }
+        }
+        "remove" => {
+            if name.is_empty() {
+                return (
+                    "Error: 'name' is required to remove an MCP server.".to_string(),
+                    true,
+                );
+            }
+            let mut config = load_model_config_json();
+            let exists = config
+                .get("mcpServers")
+                .and_then(|s| s.as_object())
+                .map(|o| o.contains_key(&name))
+                .unwrap_or(false);
+            if !exists {
+                return (
+                    format!("Error: MCP server \"{name}\" is not configured."),
+                    true,
+                );
+            }
+            if let Some(servers) = config["mcpServers"].as_object_mut() {
+                servers.remove(&name);
+            }
+            if let Err(e) = save_model_config_json(&config) {
+                return (format!("Error: {e}"), true);
+            }
+            mcp_disconnect(&name);
+            (
+                format!(
+                    "Successfully removed MCP server \"{name}\" and refreshed toolsets."
+                ),
+                false,
+            )
+        }
+        "stats" => {
+            let name_opt = if name.is_empty() { None } else { Some(name.as_str()) };
+            let metrics = mcp_metrics_snapshot(name_opt);
+            let top: Vec<&McpMetricEntry> = metrics.iter().take(40).collect();
+            if top.is_empty() {
+                return ("No MCP tool execution metrics recorded.".to_string(), false);
+            }
+            let lines: Vec<String> = top
+                .iter()
+                .map(|m| {
+                    let avg_ms = if m.calls > 0 {
+                        (m.total_ms as f64 / m.calls as f64).round() as i64
+                    } else {
+                        0
+                    };
+                    let avg_bytes = if m.calls > 0 {
+                        (m.total_bytes as f64 / m.calls as f64).round() as i64
+                    } else {
+                        0
+                    };
+                    format!(
+                        "{}: calls={} failures={} avgMs={} p95Ms={} lastMs={} avgResponseBytes={} maxResponseBytes={}",
+                        m.tool,
+                        m.calls,
+                        m.failures,
+                        avg_ms,
+                        mcp_metric_percentile(m, 0.95),
+                        m.last_ms,
+                        avg_bytes,
+                        m.max_bytes
+                    )
+                })
+                .collect();
+            (lines.join("\n"), false)
+        }
+        "refresh" => {
+            if name.is_empty() {
+                return (
+                    "Error: 'name' is required to refresh a single MCP server.".to_string(),
+                    true,
+                );
+            }
+            let arc = {
+                let guard = state().lock().unwrap();
+                guard
+                    .mcp_sessions
+                    .iter()
+                    .find(|s| s.lock().unwrap().name.eq_ignore_ascii_case(&name))
+                    .cloned()
+            };
+            let Some(arc) = arc else {
+                return (
+                    format!("Error: MCP server \"{name}\" is not connected."),
+                    true,
+                );
+            };
+            let mut session = arc.lock().unwrap();
+            let alive = matches!(session.child.try_wait(), Ok(None));
+            if !alive {
+                return (
+                    format!("Error: MCP server \"{name}\" is not connected."),
+                    true,
+                );
+            }
+            match mcp_request_locked(&mut session, "tools/list", serde_json::json!({})) {
+                Ok(result) => {
+                    let new_tools: Vec<Value> = result
+                        .get("tools")
+                        .and_then(|t| t.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let names_of = |tools: &[Value]| -> Vec<String> {
+                        tools
+                            .iter()
+                            .filter_map(|t| {
+                                t.get("name").and_then(|v| v.as_str()).map(|n| n.to_string())
+                            })
+                            .collect()
+                    };
+                    let changed = names_of(&new_tools) != names_of(&session.tools);
+                    session.tools = new_tools;
+                    let total = session.tools.len();
+                    (
+                        format!(
+                            "MCP server \"{name}\" tools {}; total: {}.",
+                            if changed { "refreshed" } else { "already up to date" },
+                            total
+                        ),
+                        false,
+                    )
+                }
+                Err(_) => (
+                    format!(
+                        "Error refreshing MCP server \"{name}\". Inspect MCP connection status for diagnostics."
+                    ),
+                    true,
+                ),
+            }
+        }
+        "reconnect" => {
+            let shown_name = if name.is_empty() {
+                "undefined".to_string()
+            } else {
+                name.clone()
+            };
+            let Some(cfg) = mcp_server_config(&name) else {
+                return (
+                    format!(
+                        "MCP server \"{shown_name}\" reconnect failed. Check status for diagnostics."
+                    ),
+                    true,
+                );
+            };
+            mcp_disconnect(&name);
+            match mcp_ensure_session(&name, &cfg, &req.workspace) {
+                Ok(arc) => {
+                    let total = arc.lock().unwrap().tools.len();
+                    (
+                        format!(
+                            "MCP server \"{shown_name}\" reconnected; tools: {total}."
+                        ),
+                        false,
+                    )
+                }
+                Err(_) => (
+                    format!(
+                        "MCP server \"{shown_name}\" did not reconnect. Check the configuration and status."
+                    ),
+                    false,
+                ),
+            }
+        }
+        "reload" => {
+            mcp_disconnect_all();
+            (
+                "Successfully reloaded all MCP servers and updated toolsets.".to_string(),
+                false,
+            )
+        }
+        _ => (format!("Error: Unknown action \"{action}\"."), true),
+    }
+}
+
 fn execute_list_mcp_tools(args: &Value) -> (String, bool) {
     let server = args
         .get("server")
@@ -11807,41 +12351,65 @@ fn execute_call_mcp_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, de
             return ("Permission denied by user".to_string(), true);
         }
     }
+    let started = std::time::Instant::now();
     let session_arc = match mcp_ensure_session(&server, &cfg, &req.workspace) {
         Ok(s) => s,
-        Err(e) => return (format!("Error: {e}"), true),
+        Err(e) => {
+            mcp_metrics_record(
+                &format!("{server}_{tool}"),
+                started.elapsed().as_millis() as i64,
+                true,
+                0,
+            );
+            return (format!("Error: {e}"), true);
+        }
     };
     let mut session = session_arc.lock().unwrap();
     let params = serde_json::json!({"name": tool, "arguments": arguments});
-    match mcp_request_locked(&mut session, "tools/call", params) {
-        Ok(result) => {
-            let is_error = result
-                .get("isError")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let text = match result.get("content").and_then(|c| c.as_array()) {
-                Some(parts) => parts
-                    .iter()
-                    .filter_map(|p| {
-                        if p.get("type").and_then(|v| v.as_str()) == Some("text") {
-                            p.get("text").and_then(|v| v.as_str()).map(|s| s.to_string())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                None => result.to_string(),
-            };
-            let text = if text.is_empty() {
-                result.to_string()
-            } else {
-                text
-            };
-            (text.chars().take(100_000).collect(), is_error)
-        }
-        Err(e) => (format!("Error: {e}"), true),
-    }
+    let (ret_text, ret_is_error, rec_failed, rec_bytes) =
+        match mcp_request_locked(&mut session, "tools/call", params) {
+            Ok(result) => {
+                let is_error = result
+                    .get("isError")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let text = match result.get("content").and_then(|c| c.as_array()) {
+                    Some(parts) => parts
+                        .iter()
+                        .filter_map(|p| {
+                            if p.get("type").and_then(|v| v.as_str()) == Some("text") {
+                                p.get("text").and_then(|v| v.as_str()).map(|s| s.to_string())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    None => result.to_string(),
+                };
+                let text = if text.is_empty() {
+                    result.to_string()
+                } else {
+                    text
+                };
+                let bytes = text.len();
+                (
+                    text.chars().take(100_000).collect::<String>(),
+                    is_error,
+                    is_error,
+                    bytes,
+                )
+            }
+            Err(e) => (format!("Error: {e}"), true, true, 0usize),
+        };
+    drop(session);
+    mcp_metrics_record(
+        &format!("{server}_{tool}"),
+        started.elapsed().as_millis() as i64,
+        rec_failed,
+        rec_bytes,
+    );
+    (ret_text, ret_is_error)
 }
 
 #[rune::function(keep)]
@@ -32563,6 +33131,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "switch_mode" => execute_switch_mode(req, args),
         "web_search" => execute_web_search(args),
         "search_journal" => execute_search_journal(args),
+        "manage_mcp" => execute_manage_mcp(req, args),
         "fetch_url" => execute_fetch_url(args),
         "run_background_process" => execute_run_background(req, tc, args, description),
         "inspect_background_log" => execute_inspect_background_log(req, args),
@@ -33233,6 +33802,18 @@ process.stdin.on("data", (chunk) => {
                             sse_text("cdp-reset-ok")
                         } else if last_content.contains("dragged successfully from selector '#card' to selector '#column'") {
                             sse_text("cdp-drag-ok")
+                        } else if last_content.contains("Configured MCP Servers (") {
+                            sse_text("mcp-list-ok")
+                        } else if last_content.contains("Successfully added and connected MCP server") {
+                            sse_text("mcp-add-ok")
+                        } else if last_content.contains("Successfully removed MCP server") {
+                            sse_text("mcp-remove-ok")
+                        } else if last_content.contains("stub-mcp_echo_marker: calls=") {
+                            sse_text("mcp-stats-ok")
+                        } else if last_content.contains("tools already up to date") {
+                            sse_text("mcp-refresh-ok")
+                        } else if last_content.contains("Successfully reloaded all MCP servers") {
+                            sse_text("mcp-reload-ok")
                         } else if last_content.contains("--- OpenAlex Results ---") {
                             sse_text("journal-ok")
                         } else if last_content.contains("arxiv.org/abs/1234.5678") {
@@ -33985,6 +34566,44 @@ process.stdin.on("data", (chunk) => {
                             "call_234",
                             "control_chrome_cdp",
                             &serde_json::json!({"command": "drag_and_drop", "source": "#card", "target": "#column"}),
+                        )
+                    } else if last_content.contains("list the mcp servers") {
+                        sse_tool(
+                            "call_251",
+                            "manage_mcp",
+                            &serde_json::json!({"action": "list"}),
+                        )
+                    } else if last_content.contains("add an mcp echo server") {
+                        let stub_path =
+                            std::env::var("SUPERAGENT_TEST_MCP_STUB_PATH").unwrap_or_default();
+                        sse_tool(
+                            "call_252",
+                            "manage_mcp",
+                            &serde_json::json!({"action": "add", "name": "echo2-mcp", "command": "bun", "args": [stub_path]}),
+                        )
+                    } else if last_content.contains("remove the mcp echo server") {
+                        sse_tool(
+                            "call_253",
+                            "manage_mcp",
+                            &serde_json::json!({"action": "remove", "name": "echo2-mcp"}),
+                        )
+                    } else if last_content.contains("show mcp stats") {
+                        sse_tool(
+                            "call_254",
+                            "manage_mcp",
+                            &serde_json::json!({"action": "stats"}),
+                        )
+                    } else if last_content.contains("refresh the mcp server") {
+                        sse_tool(
+                            "call_255",
+                            "manage_mcp",
+                            &serde_json::json!({"action": "refresh", "name": "stub-mcp"}),
+                        )
+                    } else if last_content.contains("reload the mcp servers") {
+                        sse_tool(
+                            "call_256",
+                            "manage_mcp",
+                            &serde_json::json!({"action": "reload"}),
                         )
                     } else if last_content.contains("search academic journals") {
                         sse_tool(
@@ -39585,6 +40204,132 @@ Bun.serve({
         for (k, _) in &envs {
             std::env::remove_var(k);
         }
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manage_mcp_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::env::set_var(
+            "SUPERAGENT_TEST_MCP_STUB_PATH",
+            format!("{ws}/mcp-stub.mjs"),
+        );
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "list the mcp servers please", "mcpflow-001")
+                .contains("mcp-list-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("[stub-mcp]"), "configured stub server missing from list");
+            assert!(reqs.contains("Status:"), "status line missing");
+        }
+        assert!(
+            run_turn(&mut engine, "add an mcp echo server please", "mcpflow-002")
+                .contains("mcp-add-ok")
+        );
+        {
+            let cfg_text =
+                std::fs::read_to_string(format!("{config_dir}/model-config.json")).unwrap();
+            assert!(cfg_text.contains("echo2-mcp"), "added server must persist to config");
+        }
+        let out_call = run_turn(&mut engine, "call mcp echo please", "mcpflow-003");
+        assert!(out_call.contains("called-ok"), "assembled: {out_call}");
+        assert!(
+            run_turn(&mut engine, "show mcp stats please", "mcpflow-004")
+                .contains("mcp-stats-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(
+                reqs.contains("stub-mcp_echo_marker: calls=1"),
+                "metrics must count the echo call"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "refresh the mcp server please", "mcpflow-005")
+                .contains("mcp-refresh-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "remove the mcp echo server please", "mcpflow-006")
+                .contains("mcp-remove-ok")
+        );
+        {
+            let cfg_text =
+                std::fs::read_to_string(format!("{config_dir}/model-config.json")).unwrap();
+            assert!(
+                !cfg_text.contains("echo2-mcp"),
+                "removed server must disappear from config"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "reload the mcp servers please", "mcpflow-007")
+                .contains("mcp-reload-ok")
+        );
+        std::env::remove_var("SUPERAGENT_TEST_MCP_STUB_PATH");
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

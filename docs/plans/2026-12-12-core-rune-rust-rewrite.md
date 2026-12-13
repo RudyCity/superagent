@@ -463,6 +463,12 @@ contracts below, captured from source and live responses:
   wheel; drag now starts from the cursor store and updates the visual
   overlay. Sources: `chromeCdpCursor.ts` (executeCursorCommand,
   dispatchHumanMouseMove/Click, overlay builders).
+- **C51 `manage_mcp`** (slice 40): list/add/remove/refresh/reconnect/
+  reload/stats over the slice MCP session store + model-config
+  persistence (new `save_model_config_json`); per-tool call metrics
+  recorded in `call_mcp_tool` (TS `McpToolMetrics` semantics: LRU 256,
+  64 samples, p50/p95). Dead-session respawn added to
+  `mcp_ensure_session`. Sources: `mcpTools.ts`, `mcpToolMetrics.ts`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -539,14 +545,18 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 40+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39
-  cover the tool round-trip, permission policy, ninety-one tools (incl.
+  graph/memory engines) — slice 41+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40
+  cover the tool round-trip, permission policy, ninety-two tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
-  browser CDP subset+interactive+tail1, documents, PDF subset, media,
-  selfdev, pinned-knowledge search/load, installed skills, switch_mode,
-  web_search, git_worktree, schedule, process inspection,
-  manage_background_process, read_tool_archive, search_journal) and
-  typed subagents.
+  browser CDP subset+interactive+tail1+cursor, documents, PDF subset,
+  media, selfdev, pinned-knowledge search/load, installed skills,
+  switch_mode, web_search, git_worktree, schedule, process inspection,
+  manage_background_process, read_tool_archive, search_journal,
+  manage_mcp) and typed subagents.
+- **U155** `manage_mcp` connection diagnostics/retry counters and OAuth
+  flows are not ported (status is connected/disconnected only); reload
+  disconnects lazily (sessions respawn on next use); config saves rewrite
+  keys in sorted order (serde_json BTreeMap).
 - **U153** Drag source fallback is `(0, 0)` (TS: cursor-store position);
   screenshot attachment on drag/emulate results is skipped (U133
   family). Visual overlay itself is ported in slice 39.
@@ -1290,6 +1300,14 @@ Slice 39 (measured 2026-12-13):
 | Live cursor (real provider) | — | hover fired mouseenter (`yes`), native click changed title (`Clicked39`), get_cursor reported verified center (88, 33) | ✓ |
 | Regression: slices 1–38 tests | — | still green (35/35 suite) | ✓ |
 
+Slice 40 (measured 2026-12-13):
+
+| Target | Baseline | Slice 40 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `manage_mcp_flow` | — | 1/1 pass (list/add-persist/call-metrics/stats/refresh/remove/reload vs bun MCP stub) | PARITY ✓ (slice scope) |
+| Live manage (real provider) | — | list + stats relayed verbatim empty states against staging profile | ✓ |
+| Regression: slices 1–39 tests | — | still green (36/36 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1329,7 +1347,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–39 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–40 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
