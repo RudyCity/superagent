@@ -1203,6 +1203,19 @@ fn build_system_prompt(workspace, session_id) {
     if s_trim(memory_notice) != "" {
         parts.push(s_trim(memory_notice));
     }
+    let ctx_sections = sa_prompt_context_sections(workspace, session_id);
+    let pinned_notice = js(jget(ctx_sections, "pinned"));
+    if pinned_notice != "" {
+        parts.push(pinned_notice);
+    }
+    let selfdev_notice = js(jget(ctx_sections, "selfdev"));
+    if selfdev_notice != "" {
+        parts.push(selfdev_notice);
+    }
+    let ledger_notice = js(jget(ctx_sections, "workLedger"));
+    if ledger_notice != "" {
+        parts.push(ledger_notice);
+    }
     s_join(parts, "\n\n")
 }
 

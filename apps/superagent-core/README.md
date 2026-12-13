@@ -196,3 +196,8 @@ stub with snapshot/read_page/click/type/wait/extract/select/check_form
 marker responses; live run drove headless Chrome through snapshot →
 index click (title side effect) → index type (value read-back) →
 wait_for/extract_links/select_option/check_form with on-page proofs.
+
+Slice 27 (prompt context) evidence: fixture test proves pinned/active-
+lesson sections reach the captured provider request and the work-ledger
+section appears after seeding; live run had the model recall all three
+sections verbatim with zero tool calls.

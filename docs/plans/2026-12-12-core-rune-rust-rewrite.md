@@ -368,6 +368,16 @@ contracts below, captured from source and live responses:
   Sources: `chromeCdpHelpers.ts` (SNAPSHOT_JS:54, READ_PAGE_JS:171,
   builders:260-491, formatters:497-619), `chromeCdpForm.ts`,
   `chromeCdpTools.ts:1416,1753,1809,1910,1940`.
+- **C38 Prompt context completion** (slice 27): per-turn system prompt now
+  also injects (a) pinned knowledge — last-10 `memory_records(pinned)`
+  rows formatted TS-exact (`📌 PINNED KNOWLEDGE…`, 8 entries × 1500 chars,
+  legacy `pinned-knowledge.json` imported then deleted), capped 900;
+  (b) active selfdev lessons (valid-only, approvedAt-desc, top 5 × 280
+  chars, TS block format) under the shared 2500-char memory budget
+  (pinned 900 + shared 800 + selfdev remainder, secret-redacted);
+  (c) work ledger from `<sessionFile>.ledger.md` (4000 chars).
+  Sources: `ContextBuilder.ts:218,433,464,478`, `pinnedKnowledge.ts:410`,
+  `selfdev/injector.ts`, `selfdev/selfdevAgent.ts:155`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -444,11 +454,19 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 27+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26
+  graph/memory engines) — slice 28+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27
   cover the tool round-trip, permission policy, seventy-six tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive, documents, PDF subset, media, selfdev)
   and typed subagents.
+- **U136** Pinned/selfdev/ledger sections append after the shared-memory
+  notice (TS budgeted order differs); token budgets are approximated by
+  the ported char caps (900/800/remainder of 2500).
+- **U137** Pinned-knowledge WRITE tools (pin/search/load surface) are not
+  ported; injection reads DB/legacy rows only.
+- **U138** Selfdev injection feedback telemetry is not recorded.
+- **U139** Work-ledger WRITER (eviction-time ledger persistence) is not
+  ported; the slice reads existing `{session}.json.ledger.md` files.
 - **U133** CDP click skips TS cursor rendering, native mouse dispatch,
   guarded-highlight geometry verification, transition observation, and
   screenshot attachment (DOM click only; side effects verified live).
@@ -1025,6 +1043,14 @@ Slice 26 (measured 2026-12-13):
 | Live interactive Chrome 159 (real provider) | — | snapshot numbered 4 elements with FORM_VIEW context; click by index changed title (`Clicked21`), type filled Ada (read back `Clicked21\|Ada`); wait_for/extract/select/check_form all succeeded with value proof `Basic` | ✓ |
 | Regression: slices 1–25 tests | — | still green (24/24 suite) | ✓ |
 
+Slice 27 (measured 2026-12-13):
+
+| Target | Baseline | Slice 27 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `prompt_context_injection` | — | 1/1 pass (captured provider request carries pinned section + active-lesson block on turn 1; work-ledger section appears after ledger seeding) | PARITY ✓ (slice scope) |
+| Live recall (real provider) | — | model recalled pinned + lessons sections verbatim with zero tool calls; after ledger seeding recalled `# WORK LEDGER` + marker verbatim | ✓ |
+| Regression: slices 1–26 tests | — | still green (25/25 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1064,7 +1090,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–26 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–27 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

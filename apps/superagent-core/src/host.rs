@@ -1613,6 +1613,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_pending_plan_ids__meta)?;
     m.function_meta(sa_resolve_plan__meta)?;
     m.function_meta(sa_shared_memory_notice__meta)?;
+    m.function_meta(sa_prompt_context_sections__meta)?;
     m.function_meta(sa_session_approved__meta)?;
     m.function_meta(sa_supervised__meta)?;
     m.function_meta(sa_receipt_read__meta)?;
@@ -7740,8 +7741,7 @@ fn cap_memory_notice(text: String, limit: usize) -> String {
 /// Shared-memory prompt injection (ContextBuilder parity): discloses the
 /// last visible global/project/team entries, capped at 800 chars after
 /// secret redaction. Computed per turn by the Rune script.
-#[rune::function(keep)]
-fn sa_shared_memory_notice(workspace: &str, session_id: &str) -> String {
+fn shared_memory_notice_raw(workspace: &str, session_id: &str) -> String {
     let entries = match list_shared_entries() {
         Ok(v) => v,
         Err(_) => return String::new(),
@@ -7785,7 +7785,358 @@ fn sa_shared_memory_notice(workspace: &str, session_id: &str) -> String {
     if sections.is_empty() {
         return String::new();
     }
-    cap_memory_notice(format!("\n\n{}", sections.join("\n\n")), 800)
+    format!("\n\n{}", sections.join("\n\n"))
+}
+
+#[rune::function(keep)]
+fn sa_shared_memory_notice(workspace: &str, session_id: &str) -> String {
+    cap_memory_notice(shared_memory_notice_raw(workspace, session_id), 800)
+}
+
+fn import_legacy_pinned(conn: &Connection) {
+    let path = Path::new(&current_config().config_dir).join("pinned-knowledge.json");
+    if !path.exists() {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
+        return;
+    };
+    let Some(Value::Array(entries)) = parsed.get("entries") else {
+        return;
+    };
+    let now = now_ms_i64();
+    for entry in entries {
+        let id = entry
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("pk-{}-{}", now, rand_hex(4)));
+        let seq: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM memory_records WHERE kind = 'pinned'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(1);
+        let agent_tag_json = entry
+            .get("agentTag")
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "null".to_string());
+        let tool_calls_json = entry
+            .get("toolCalls")
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "null".to_string());
+        let tool_results_json = entry
+            .get("toolResults")
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "null".to_string());
+        let _ = conn.execute(
+            "INSERT INTO memory_records (id, kind, content, source_session_path, working_directory, role, agent_tag, tag, preview, tool_calls, tool_results, workspace_id, entry_timestamp, pinned_at, seq, created_at, updated_at) VALUES (?1, 'pinned', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12, ?13, ?14, ?14) ON CONFLICT(id) DO UPDATE SET content = excluded.content, role = excluded.role, agent_tag = excluded.agent_tag, tag = excluded.tag, source_session_path = excluded.source_session_path, working_directory = excluded.working_directory, pinned_at = excluded.pinned_at, entry_timestamp = excluded.entry_timestamp, updated_at = excluded.updated_at",
+            rusqlite::params![
+                id,
+                entry.get("content").and_then(|v| v.as_str()).unwrap_or(""),
+                entry
+                    .get("sourceSessionPath")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+                entry
+                    .get("workingDirectory")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+                entry.get("role").and_then(|v| v.as_str()).unwrap_or(""),
+                agent_tag_json,
+                entry.get("tag").and_then(|v| v.as_str()),
+                entry.get("preview").and_then(|v| v.as_str()).unwrap_or(""),
+                tool_calls_json,
+                tool_results_json,
+                entry.get("timestamp").and_then(|v| v.as_i64()).unwrap_or(0),
+                entry.get("pinnedAt").and_then(|v| v.as_i64()).unwrap_or(0),
+                seq,
+                now,
+            ],
+        );
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+fn pinned_knowledge_notice(conn: &Connection) -> String {
+    #[derive(Clone)]
+    struct PinnedRow {
+        content: String,
+        role: String,
+        agent_tag: Option<Value>,
+        tag: Option<String>,
+        source_session_path: String,
+        working_directory: Option<String>,
+    }
+    let mut rows: Vec<PinnedRow> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT content, role, agent_tag, tag, source_session_path, working_directory FROM memory_records WHERE kind = 'pinned' ORDER BY pinned_at DESC LIMIT 10",
+    ) {
+        if let Ok(mut rs) = stmt.query([]) {
+            while let Ok(Some(r)) = rs.next() {
+                let agent_tag_raw: Option<String> =
+                    r.get::<_, Option<String>>(2).ok().flatten();
+                rows.push(PinnedRow {
+                    content: r.get::<_, String>(0).unwrap_or_default(),
+                    role: r.get::<_, String>(1).unwrap_or_default(),
+                    agent_tag: agent_tag_raw.and_then(|t| {
+                        if t == "null" {
+                            None
+                        } else {
+                            serde_json::from_str::<Value>(&t).ok()
+                        }
+                    }),
+                    tag: r.get::<_, Option<String>>(3).ok().flatten(),
+                    source_session_path: r.get::<_, String>(4).unwrap_or_default(),
+                    working_directory: r.get::<_, Option<String>>(5).ok().flatten(),
+                });
+            }
+        }
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    let total = rows.len();
+    let mut lines: Vec<String> = vec![
+        "📌 PINNED KNOWLEDGE FROM PAST SESSIONS:".to_string(),
+        "Use search_pinned_knowledge, load_pinned_session, or search_history when past context is referenced."
+            .to_string(),
+        String::new(),
+    ];
+    for (i, e) in rows.iter().take(8).enumerate() {
+        let tag_str = match &e.tag {
+            Some(t) if !t.is_empty() => format!(" #{}", t),
+            _ => String::new(),
+        };
+        let agent_str = match &e.agent_tag {
+            Some(tag) => {
+                let tier = tag.get("tier").and_then(|v| v.as_str()).unwrap_or("");
+                let sub = tag
+                    .get("subagentType")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if sub.is_empty() {
+                    format!(" [{}]", tier)
+                } else {
+                    format!(" [{}:{}]", tier, sub)
+                }
+            }
+            None => String::new(),
+        };
+        let project_str = match &e.working_directory {
+            Some(wd) if !wd.is_empty() => format!(" ({})", wd),
+            _ => String::new(),
+        };
+        lines.push(format!(
+            "--- [{}] {}{}{}{} ---",
+            i + 1,
+            e.role.to_uppercase(),
+            agent_str,
+            tag_str,
+            project_str
+        ));
+        let content = if e.content.chars().count() > 1500 {
+            format!(
+                "{}\n... [truncated — session: {}]",
+                e.content.chars().take(1500).collect::<String>(),
+                e.source_session_path
+            )
+        } else {
+            e.content.clone()
+        };
+        lines.push(content);
+        lines.push(String::new());
+    }
+    if total > 8 {
+        lines.push(format!(
+            "... and {} more entries available via search_pinned_knowledge or search_history(cross_session=true).",
+            total - 8
+        ));
+    }
+    lines.join("\n")
+}
+
+fn selfdev_injection_block(workspace: &str) -> String {
+    let cfg = selfdev_config_full();
+    if !cfg.0 || !cfg.1 {
+        return String::new();
+    }
+    let Ok(path) = selfdev_store_path() else {
+        return String::new();
+    };
+    let Ok(data) = selfdev_read_store(&path) else {
+        return String::new();
+    };
+    let mut lessons: Vec<Value> = data
+        .get("lessons")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|l| {
+                    l.get("workspace").and_then(|v| v.as_str()) == Some(workspace)
+                        && l.get("status").and_then(|v| v.as_str()) == Some("active")
+                        && selfdev_is_valid_lesson(l)
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    lessons.sort_by(|a, b| {
+        let key = |l: &Value| -> i64 {
+            l.get("approvedAt")
+                .and_then(|v| v.as_i64())
+                .or_else(|| l.get("updatedAt").and_then(|v| v.as_i64()))
+                .unwrap_or(0)
+        };
+        key(b).cmp(&key(a))
+    });
+    lessons.truncate(5);
+    if lessons.is_empty() {
+        return String::new();
+    }
+    let mut lines: Vec<String> = vec![
+        "=== WORKSPACE OPERATIONAL LESSONS ===".to_string(),
+        "The following advisory lessons were previously verified and approved for this workspace:"
+            .to_string(),
+    ];
+    for lesson in &lessons {
+        let stmt = lesson
+            .get("statement")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let shown = if stmt.chars().count() > 280 {
+            format!("{}...", stmt.chars().take(277).collect::<String>())
+        } else {
+            stmt.to_string()
+        };
+        lines.push(format!("- {}", shown));
+    }
+    lines.push(
+        "Use these operational lessons as helpful context to avoid previously encountered issues."
+            .to_string(),
+    );
+    lines.push("=====================================".to_string());
+    lines.join("\n")
+}
+
+fn selfdev_config_full() -> (bool, bool, Option<String>) {
+    let raw = load_model_config_json();
+    let s = raw.get("settings").and_then(|x| x.get("selfdev")).cloned();
+    let Some(s) = s else {
+        return (true, true, None);
+    };
+    if !s.is_object() {
+        return (false, true, None);
+    }
+    let mut enabled = true;
+    let mut injection = true;
+    let mut invalid = false;
+    for key in [
+        "enabled",
+        "collectionEnabled",
+        "injectionEnabled",
+        "redactSecrets",
+        "requireKnownEvidence",
+        "userOptOut",
+    ] {
+        match s.get(key) {
+            None => {}
+            Some(Value::Bool(b)) => {
+                if key == "enabled" {
+                    enabled = *b;
+                }
+                if key == "injectionEnabled" {
+                    injection = *b;
+                }
+                if key == "userOptOut" && *b {
+                    enabled = false;
+                }
+            }
+            Some(_) => invalid = true,
+        }
+    }
+    if invalid {
+        enabled = false;
+    }
+    let store_path = s
+        .get("storePath")
+        .and_then(|v| v.as_str())
+        .filter(|p| !p.trim().is_empty() && p.chars().count() <= 4096)
+        .map(|p| p.to_string());
+    (enabled, injection, store_path)
+}
+
+fn work_ledger_block(session_id: &str) -> String {
+    let Ok(conn) = open_rw() else {
+        return String::new();
+    };
+    let file_path: Option<String> = conn
+        .query_row(
+            "SELECT file_path FROM sessions WHERE id = ?1",
+            rusqlite::params![session_id],
+            |r| r.get::<_, String>(0),
+        )
+        .ok();
+    let Some(file_path) = file_path else {
+        return String::new();
+    };
+    if file_path.trim().is_empty() {
+        return String::new();
+    }
+    let ledger_path = format!("{}.ledger.md", file_path);
+    let Ok(content) = std::fs::read_to_string(&ledger_path) else {
+        return String::new();
+    };
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    format!(
+        "# WORK LEDGER (persisted work state)\n{}",
+        trimmed.chars().take(4000).collect::<String>()
+    )
+}
+
+/// Combined pinned/selfdev/ledger prompt sections with the TS shared
+/// 2500-char memory budget across pinned (900) + shared (800) + selfdev.
+#[rune::function(keep)]
+fn sa_prompt_context_sections(workspace: &str, session_id: &str) -> String {
+    let mut pinned = String::new();
+    let mut selfdev = String::new();
+    let mut ledger = String::new();
+    if let Ok(conn) = open_rw() {
+        let _ = conn.execute_batch(MEMORY_SCHEMA);
+        import_legacy_pinned(&conn);
+        let pinned_raw = pinned_knowledge_notice(&conn);
+        if !pinned_raw.is_empty() {
+            pinned = cap_memory_notice(format!("\n\n{}", pinned_raw), 900);
+        }
+        let shared_len = cap_memory_notice(
+            shared_memory_notice_raw(workspace, session_id),
+            800,
+        )
+        .chars()
+        .count() as i64;
+        let remaining = (2500i64
+            - pinned.chars().count() as i64
+            - shared_len)
+            .max(0) as usize;
+        let raw_block = selfdev_injection_block(workspace);
+        if !raw_block.is_empty() {
+            selfdev = cap_memory_notice(raw_block, remaining);
+        }
+    }
+    ledger = work_ledger_block(session_id);
+    serde_json::json!({
+        "pinned": pinned,
+        "selfdev": selfdev,
+        "workLedger": ledger,
+    })
+    .to_string()
 }
 
 fn execute_present_plan(req: &TurnRequest, args: &Value) -> (String, bool) {
@@ -31006,6 +31357,170 @@ Bun.serve({
         assert_eq!(lesson["status"], "retired");
         assert_eq!(lesson["version"], 3);
         assert_eq!(store["reviewDecisions"].as_array().unwrap().len(), 2);
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prompt_context_injection() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        {
+            let cfg_path = format!("{config_dir}/model-config.json");
+            let mut cfg: Value =
+                serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+            cfg["settings"]["selfdev"] = serde_json::json!({"enabled": true});
+            std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+        }
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        // Seed pinned knowledge row.
+        {
+            let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+            conn.execute_batch(MEMORY_SCHEMA).unwrap();
+            conn.execute(
+                "INSERT INTO memory_records (id, kind, content, source_session_path, working_directory, role, agent_tag, tag, preview, entry_timestamp, pinned_at, seq, created_at, updated_at) VALUES ('pk-seed-1', 'pinned', 'PINNED-FACT-27', '/sess/x.json', ?1, 'user', NULL, 'fact', 'PINNED-FACT-27', 1500, 2000, 1, 2000, 2000)",
+                rusqlite::params![ws],
+            )
+            .unwrap();
+        }
+        // Seed an active selfdev lesson.
+        std::fs::write(
+            format!("{config_dir}/selfdev.json"),
+            serde_json::json!({
+                "schemaVersion": 1,
+                "updatedAt": 1500,
+                "lessons": [{
+                    "id": "lesson-active",
+                    "version": 2,
+                    "status": "active",
+                    "workspace": ws,
+                    "statement": "Probe ports before connecting",
+                    "evidenceIds": ["ev1"],
+                    "tags": [],
+                    "createdAt": 1000,
+                    "updatedAt": 1500,
+                    "approvedBy": "human_reviewer",
+                    "approvedAt": 1500,
+                }],
+                "reviewDecisions": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "save a memory please", "ctxinj-001")
+                .contains("memory-saved-ok")
+        );
+        {
+            let requests = captured.lock().unwrap().clone();
+            let main_req = requests.last().expect("provider request captured");
+            assert!(
+                main_req.contains("📌 PINNED KNOWLEDGE FROM PAST SESSIONS:"),
+                "pinned header missing"
+            );
+            assert!(main_req.contains("PINNED-FACT-27"), "pinned content missing");
+            assert!(
+                main_req.contains("=== WORKSPACE OPERATIONAL LESSONS ==="),
+                "selfdev header missing"
+            );
+            assert!(
+                main_req.contains("Probe ports before connecting"),
+                "active lesson statement missing"
+            );
+            assert!(
+                !main_req.contains("# WORK LEDGER"),
+                "ledger must be absent before seeding"
+            );
+        }
+
+        // Seed the work ledger next to the session file, then re-turn.
+        {
+            let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+            let file_path: String = conn
+                .query_row(
+                    "SELECT file_path FROM sessions WHERE id = ?1",
+                    rusqlite::params![sid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let ledger_path = format!("{}.ledger.md", file_path);
+            if let Some(parent) = Path::new(&ledger_path).parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&ledger_path, "LEDGER-MARKER-27 shipped the thing\n").unwrap();
+        }
+        assert!(
+            run_turn(&mut engine, "save a memory please", "ctxinj-002")
+                .contains("memory-saved-ok")
+        );
+        {
+            let requests = captured.lock().unwrap().clone();
+            let main_req = requests.last().expect("provider request captured");
+            assert!(
+                main_req.contains("# WORK LEDGER (persisted work state)"),
+                "ledger header missing"
+            );
+            assert!(
+                main_req.contains("LEDGER-MARKER-27"),
+                "ledger content missing"
+            );
+        }
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
