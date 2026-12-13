@@ -207,3 +207,8 @@ wd-filtered BM25 search, TS transcript header with tool-role filtering,
 SQLite fallback, and verbatim missing-query error; live run chained
 search → load with the real provider against seeded DB rows + a real
 transcript JSON file.
+
+Slice 29 (installed skills) evidence: fixture test seeds frontmatter,
+heading-only, and multi-mode skills and proves list/query/activate/gate/
+missing flows; live run chained get_skills → use_skill with the real
+provider on a seeded workspace skill.

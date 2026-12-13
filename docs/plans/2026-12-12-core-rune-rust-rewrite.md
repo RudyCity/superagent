@@ -386,6 +386,14 @@ contracts below, captured from source and live responses:
   to the session's SQLite messages when the file is absent). Legacy
   `pinned-knowledge.json` import runs before reads (slice 27 path).
   Sources: `otherTools.ts:526,604`, `pinnedKnowledge.ts:216,293,470`.
+- **C40 Installed-skills tools** (slice 29): `getInstalledSkills` scan port
+  (home base dirs + active plugin/hook roots + workspace-local roots;
+  frontmatter/heading metadata, skills-lock + Obra author resolution,
+  multi-mode classification, path dedupe with later-roots-win) behind
+  `get_skills` (TS exact-match → keyword-IDF fallback, top 15, indented
+  content on query) and `use_skill` (name/path/folder resolution,
+  multi-mode gate, TS activation format). Sources: `config/skills.ts`,
+  `otherTools.ts:852,1011`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -462,11 +470,19 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 29+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28
-  cover the tool round-trip, permission policy, seventy-eight tools (incl.
+  graph/memory engines) — slice 30+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29
+  cover the tool round-trip, permission policy, eighty tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive, documents, PDF subset, media, selfdev,
-  pinned-knowledge search/load) and typed subagents.
+  pinned-knowledge search/load, installed skills) and typed subagents.
+- **U142** `get_skills` semantic (rmemory embedding) ranking is skipped;
+  the TS keyword fallback runs directly. SKILL DISCOVERY prompt section
+  (`loadAgentSkills`) is not yet in the slice prompt (U36 family).
+- **U143** Skills scan runs uncached per call (TS: 5-min cache, 60-s lock
+  TTL) and scans the staging `config_dir/skills` root in addition to
+  `~/.superagent-r/skills` (identical path in production).
+- **U144** Package-root skill dirs and workspace-chain skill dirs are not
+  scanned; `process.cwd()` maps to the session workspace.
 - **U136** Pinned/selfdev/ledger sections append after the shared-memory
   notice (TS budgeted order differs); token budgets are approximated by
   the ported char caps (900/800/remainder of 2500).
@@ -1075,6 +1091,14 @@ Slice 28 (measured 2026-12-13):
 | Live search→load (real provider) | — | model chained search_pinned_knowledge → load_pinned_session, recalled codename + transcript marker; tool-role message filtered | ✓ |
 | Regression: slices 1–27 tests | — | still green (26/26 suite) | ✓ |
 
+Slice 29 (measured 2026-12-13):
+
+| Target | Baseline | Slice 29 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `skills_tools_flow` | — | 1/1 pass (seeded frontmatter skill listed with author; keyword query returns indented content; use_skill activates; multi-mode skill gated; missing skill lists available) | PARITY ✓ (slice scope) |
+| Live discovery (real provider) | — | model chained get_skills → use_skill on a seeded workspace skill, recalled activation header + marker | ✓ |
+| Regression: slices 1–28 tests | — | still green (27/27 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1114,7 +1138,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–28 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–29 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
