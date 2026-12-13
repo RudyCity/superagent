@@ -126,6 +126,7 @@ struct HostState {
     sub_counter: u64,
     stale_cleaned: i64,
     session_teams: Vec<(String, String)>,
+    cdp_snapshots: Vec<(String, Vec<Value>, Vec<Value>)>,
 }
 
 static STATE: OnceLock<Mutex<HostState>> = OnceLock::new();
@@ -149,6 +150,7 @@ fn state() -> &'static Mutex<HostState> {
             sub_counter: 0,
             stale_cleaned: 0,
             session_teams: Vec::new(),
+            cdp_snapshots: Vec::new(),
         })
     })
 }
@@ -171,6 +173,7 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.running_sessions.clear();
     guard.stale_cleaned = 0;
     guard.session_teams.clear();
+    guard.cdp_snapshots.clear();
 }
 
 fn current_config() -> CoreConfig {
@@ -3906,11 +3909,11 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "screenshot", "get_cookies"]},
+                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "click", "type", "wait_for", "extract_links", "select_option", "check_form", "screenshot", "get_cookies"]},
                         "payload": {"type": ["object", "string"]},
                         "url": {"type": "string"},
                         "debug_port": {"type": "number"},
@@ -15382,7 +15385,7 @@ fn cdp_browser_client(port: u16) -> Result<CdpClient, String> {
 fn cdp_page_client(
     port: u16,
     target_id: Option<&str>,
-) -> Result<(CdpClient, String), String> {
+) -> Result<(CdpClient, String, String), String> {
     let targets = cdp_list_targets(port)?;
     let pages: Vec<&Value> = targets
         .iter()
@@ -15418,8 +15421,13 @@ fn cdp_page_client(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let title = target
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let client = cdp_connect(&ws_url)?;
-    Ok((client, tid))
+    Ok((client, tid, title))
 }
 
 fn cdp_listening_pid(port: u16) -> Option<u32> {
@@ -15513,13 +15521,1171 @@ fn execute_browser_runtime_status(args: &Value) -> (String, bool) {
     (lines.join("\n"), false)
 }
 
+const CDP_SNAPSHOT_JS: &str = r##"/*cdp-snapshot-walk*/(() => {
+  function collectInteractive(root, list) {
+    if (!root) return;
+    try {
+      const found = root.querySelectorAll(
+        'button, a, input, select, textarea, [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="combobox"], [role="option"], [role="menuitem"], [role="searchbox"], [contenteditable="true"], [onclick], summary'
+      );
+      for (let i = 0; i < found.length; i++) list.push(found[i]);
+    } catch (e) {}
+    try {
+      const all = root.querySelectorAll('*');
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].shadowRoot) {
+          collectInteractive(all[i].shadowRoot, list);
+        }
+      }
+    } catch (e) {}
+  }
+  const els = [];
+  collectInteractive(document, els);
+  function visible(el) {
+    const r = el.getBoundingClientRect();
+    if (!r || r.width === 0 || r.height === 0) return false;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none') return false;
+    if (el.getAttribute('aria-hidden') === 'true') return false;
+    const role = el.getAttribute('role');
+    if (role === 'presentation' || role === 'none') return false;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'a' && !el.getAttribute('href') && !el.getAttribute('onclick') && !role) return false;
+    return true;
+  }
+  function genSelector(el) {
+    if (el.id) return '#' + CSS.escape(el.id);
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && cur !== document.documentElement && parts.length < 5) {
+      let seg = cur.tagName.toLowerCase();
+      const parent = cur.parentElement;
+      if (parent) {
+        const same = Array.from(parent.children).filter((c) => c.tagName === cur.tagName);
+        if (same.length > 1) seg += ':nth-of-type(' + (same.indexOf(cur) + 1) + ')';
+      }
+      parts.unshift(seg);
+      cur = parent;
+    }
+    return parts.join(' > ');
+  }
+  function label(el) {
+    const t = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+    return t.slice(0, 140);
+  }
+  const elements = els.filter(visible).map((el, i) => {
+    const roleAttr = el.getAttribute('role') || undefined;
+    const isDis = el.disabled || el.getAttribute('aria-disabled') === 'true' || undefined;
+    const expAttr = el.getAttribute('aria-expanded');
+    const ariaExp = expAttr === 'true' ? true : expAttr === 'false' ? false : undefined;
+    return {
+      index: i,
+      tag: el.tagName.toLowerCase(),
+      text: label(el),
+      type: el.getAttribute('type') || undefined,
+      placeholder: el.getAttribute('placeholder') || undefined,
+      ariaLabel: el.getAttribute('aria-label') || undefined,
+      id: el.id || undefined,
+      name: el.getAttribute('name') || undefined,
+      selector: genSelector(el),
+      role: roleAttr,
+      disabled: isDis,
+      ariaExpanded: ariaExp,
+    };
+  });
+
+  const headings = Array.from(document.querySelectorAll('h1, h2, [role="heading"]'))
+    .map(h => ({ tag: h.tagName.toLowerCase(), text: (h.innerText || '').replace(/\s+/g, ' ').trim() }))
+    .filter(h => h.text.length > 0 && h.text.length < 150)
+    .slice(0, 6);
+
+  const alerts = Array.from(document.querySelectorAll('[role="alert"], [role="status"], [role="alertdialog"], [aria-live="assertive"], [aria-live="polite"], [data-sonner-toast], [data-radix-toast-viewport] > *, .toast, .alert, .error, .notification, .banner, [class*="toast" i], [class*="snackbar" i]'))
+    .map(a => (a.innerText || '').replace(/\s+/g, ' ').trim())
+    .filter(t => t.length > 0 && t.length < 200)
+    .slice(0, 5);
+
+  const hasModal = Boolean(document.querySelector('[role="dialog"], dialog[open], [class*="modal" i]:not(body), div.fixed.inset-0:not(#__next):not(#root)'));
+  const hasDrawer = Boolean(document.querySelector('[role="region"][class*="drawer" i], [class*="slide-over" i], aside.fixed'));
+  const formInputs = els.filter(e => visible(e) && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' || e.tagName === 'SELECT') && e.type !== 'hidden' && e.type !== 'search');
+  const hasForm = (formInputs.length >= 2 && !hasModal) || Boolean(document.querySelector('form, [data-form], #form'));
+  const hasTable = Boolean(document.querySelector('table, [role="table"], [role="grid"], tbody tr'));
+
+  const workspacePath = window.location.pathname || '';
+  const workspaceHost = window.location.hostname || '';
+  let viewMode = 'general_view';
+  if (workspaceHost === 'docs.google.com' && workspacePath.includes('/document/')) viewMode = 'google_docs_editor';
+  else if (workspaceHost === 'docs.google.com' && workspacePath.includes('/spreadsheets/')) viewMode = 'google_sheets_editor';
+  else if (workspaceHost === 'docs.google.com' && workspacePath.includes('/presentation/')) viewMode = 'google_slides_editor';
+  else if (workspaceHost === 'docs.google.com' && workspacePath.includes('/forms/')) viewMode = 'google_forms';
+  else if (workspaceHost === 'drive.google.com') viewMode = 'google_drive';
+  else if (hasModal) viewMode = 'modal_view';
+  else if (hasDrawer) viewMode = 'drawer_view';
+  else if (hasForm && (!hasTable || formInputs.length >= 3)) viewMode = 'form_view';
+  else if (hasTable) viewMode = 'table_list_view';
+
+  return {
+    title: document.title,
+    url: window.location.href,
+    headings,
+    alerts,
+    viewMode,
+    elements
+  };
+})()"##;
+
+const CDP_READ_PAGE_JS: &str = r##"/*cdp-read-page*/(() => {
+  const url = window.location.href;
+  const title = document.title;
+
+  const headings = Array.from(document.querySelectorAll('h1, h2, h3, [role="heading"]'))
+    .map(h => ({ tag: h.tagName.toLowerCase(), text: (h.innerText || '').replace(/\s+/g, ' ').trim() }))
+    .filter(h => h.text.length > 0)
+    .slice(0, 10);
+
+  const alerts = Array.from(document.querySelectorAll('[role="alert"], [role="status"], [role="alertdialog"], [aria-live="assertive"], [aria-live="polite"], [data-sonner-toast], [data-radix-toast-viewport] > *, .toast, .alert, .error, .notification, .banner, [class*="toast" i], [class*="snackbar" i]'))
+    .map(a => (a.innerText || '').replace(/\s+/g, ' ').trim())
+    .filter(t => t.length > 0)
+    .slice(0, 5);
+
+  function cleanText(v) {
+    return String(v || "").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  function readDocumentText(doc) {
+    if (!doc || !doc.body) return "";
+    const clone = doc.body.cloneNode(true);
+    const unneeded = clone.querySelectorAll('script, style, noscript, svg, iframe');
+    unneeded.forEach(el => el.remove());
+    return cleanText(clone.innerText || "");
+  }
+  let bodyText = readDocumentText(document);
+  let sameOriginFrames = 0;
+  let crossOriginFrames = 0;
+  const frameTexts = [];
+  for (const frame of Array.from(document.querySelectorAll('iframe'))) {
+    try {
+      const doc = frame.contentDocument;
+      if (doc && doc.body) {
+        sameOriginFrames++;
+        const text = readDocumentText(doc);
+        if (text) frameTexts.push(text);
+      } else {
+        crossOriginFrames++;
+      }
+    } catch (e) {
+      crossOriginFrames++;
+    }
+  }
+  if (frameTexts.length > 0) bodyText = cleanText([bodyText, ...frameTexts].filter(Boolean).join("\n\n"));
+
+  const links = Array.from(document.querySelectorAll('a[href]'))
+    .map(a => {
+      const text = (a.innerText || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      const href = a.href || '';
+      return { text: text.slice(0, 100), href };
+    })
+    .filter(l => l.href && !l.href.startsWith('javascript:') && !l.href.startsWith('#'))
+    .slice(0, 30);
+
+  const hasModal = Boolean(document.querySelector('[role="dialog"], dialog[open], [class*="modal" i]:not(body), div.fixed.inset-0:not(#__next):not(#root)'));
+  const hasDrawer = Boolean(document.querySelector('[role="region"][class*="drawer" i], [class*="slide-over" i], aside.fixed'));
+  const editableInputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="search"]), select, textarea'));
+  const hasForm = (editableInputs.length >= 2 && !hasModal) || Boolean(document.querySelector('form, [data-form], #form'));
+  const hasTable = Boolean(document.querySelector('table, [role="table"], [role="grid"], tbody tr'));
+
+  const workspacePath = window.location.pathname || '';
+  const workspaceHost = window.location.hostname || '';
+  let viewMode = 'general_view';
+  if (workspaceHost === 'docs.google.com' && workspacePath.includes('/document/')) viewMode = 'google_docs_editor';
+  else if (workspaceHost === 'docs.google.com' && workspacePath.includes('/spreadsheets/')) viewMode = 'google_sheets_editor';
+  else if (workspaceHost === 'docs.google.com' && workspacePath.includes('/presentation/')) viewMode = 'google_slides_editor';
+  else if (workspaceHost === 'docs.google.com' && workspacePath.includes('/forms/')) viewMode = 'google_forms';
+  else if (workspaceHost === 'drive.google.com') viewMode = 'google_drive';
+  else if (hasModal) viewMode = 'modal_view';
+  else if (hasDrawer) viewMode = 'drawer_view';
+  else if (hasForm && (!hasTable || editableInputs.length >= 3)) viewMode = 'form_view';
+  else if (hasTable) viewMode = 'table_list_view';
+
+  return {
+    url,
+    title,
+    headings,
+    alerts,
+    viewMode,
+    bodyText,
+    bodyLength: bodyText.length,
+    sameOriginFrames,
+    crossOriginFrames,
+    links
+  };
+})()"##;
+
+fn cdp_build_click_js(selector: &str) -> String {
+    let template = r##"/*cdp-click*/(() => {
+    function findEl(sel) {
+      try { const el = document.querySelector(sel); if (el) return el; } catch (e) {}
+      function walk(root) {
+        const all = root.querySelectorAll('*');
+        for (let i = 0; i < all.length; i++) {
+          if (all[i].shadowRoot) {
+            try {
+              const found = all[i].shadowRoot.querySelector(sel) || walk(all[i].shadowRoot);
+              if (found) return found;
+            } catch (e) {}
+          }
+        }
+        return null;
+      }
+      return walk(document);
+    }
+    const el = findEl(__SEL_JSON__);
+    if (!el) return JSON.stringify({ ok: false, reason: "no element matches selector" });
+    try { el.scrollIntoView({ block: "center" }); } catch (e) {}
+    el.click();
+    const t = (el.innerText || el.value || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    return JSON.stringify({ ok: true, tag: el.tagName.toLowerCase(), text: t });
+  })()"##;
+    template.replace("__SEL_JSON__", &serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string()))
+}
+
+fn cdp_build_type_js(selector: &str, text: &str, clear: bool, native: bool) -> String {
+    let template = r##"/*cdp-type*/(() => {
+    function findEl(sel) {
+      try { const el = document.querySelector(sel); if (el) return el; } catch (e) {}
+      function walk(root) {
+        const all = root.querySelectorAll('*');
+        for (let i = 0; i < all.length; i++) {
+          if (all[i].shadowRoot) {
+            try {
+              const found = all[i].shadowRoot.querySelector(sel) || walk(all[i].shadowRoot);
+              if (found) return found;
+            } catch (e) {}
+          }
+        }
+        return null;
+      }
+      return walk(document);
+    }
+    const el = findEl(__SEL_JSON__);
+    if (!el) return JSON.stringify({ ok: false, reason: "no element matches selector" });
+    try { el.scrollIntoView({ block: "center" }); } catch (e) {}
+    try { el.focus(); } catch (e) {}
+    const tag = el.tagName.toLowerCase();
+    const text = __TEXT_JSON__;
+    const doClear = __CLEAR__;
+    if (__NATIVE__) { if (tag === "input" || tag === "textarea") { const end = el.value.length; el.setSelectionRange(doClear ? 0 : end, end); } else if (el.isContentEditable) { const range = document.createRange(); range.selectNodeContents(el); if (!doClear) range.collapse(false); const selection = window.getSelection(); if (selection) { selection.removeAllRanges(); selection.addRange(range); } } else return JSON.stringify({ ok: false, reason: "element is not editable" }); return JSON.stringify({ ok: true, tag, typed: "" }); }
+    function fire(prevVal) {
+      if (el._valueTracker) {
+        try { el._valueTracker.setValue(prevVal !== undefined ? String(prevVal) : ""); } catch (e) {}
+      }
+      try {
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: text }));
+      } catch (e) {
+        el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+      }
+      el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    }
+    if (tag === "input" || tag === "textarea") {
+      const proto = tag === "input" ? window.HTMLInputElement.prototype : window.HTMLTextAreaElement.prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, "value");
+      const setter = desc && desc.set;
+      if (doClear) {
+        const beforeClear = el.value || "";
+        if (setter) setter.call(el, ""); else el.value = "";
+        fire(beforeClear);
+      }
+      const prevVal = el.value || "";
+      const finalVal = doClear ? text : (prevVal + text);
+      if (setter) setter.call(el, finalVal); else el.value = finalVal;
+      fire(prevVal);
+      try {
+        el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, composed: true, key: text.slice(-1) || "a" }));
+        el.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, composed: true, key: text.slice(-1) || "a" }));
+      } catch (e) {}
+      try {
+        el.dispatchEvent(new FocusEvent("blur", { bubbles: true, composed: true }));
+      } catch (e) {
+        el.dispatchEvent(new Event("blur", { bubbles: true, composed: true }));
+      }
+    } else if (el.isContentEditable) {
+      const sel = window.getSelection();
+      if (doClear) el.textContent = "";
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+      let inserted = false;
+      try { inserted = document.execCommand("insertText", false, text); } catch (e) {}
+      if (!inserted) el.textContent = doClear ? text : el.textContent + text;
+      fire(el.textContent);
+      try {
+        el.dispatchEvent(new FocusEvent("blur", { bubbles: true, composed: true }));
+      } catch (e) {
+        el.dispatchEvent(new Event("blur", { bubbles: true, composed: true }));
+      }
+    } else {
+      return JSON.stringify({ ok: false, reason: "element is not editable (not input/textarea/contenteditable)" });
+    }
+    return JSON.stringify({ ok: true, tag: tag, typed: text.slice(0, 120) });
+  })()"##;
+    template
+        .replace("__SEL_JSON__", &serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string()))
+        .replace("__TEXT_JSON__", &serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string()))
+        .replace("__CLEAR__", if clear { "true" } else { "false" })
+        .replace("__NATIVE__", if native { "true" } else { "false" })
+}
+
+fn cdp_build_wait_for_js(selector: Option<&str>, text: Option<&str>, timeout_ms: i64) -> String {
+    let mut opts = serde_json::Map::new();
+    if let Some(s) = selector {
+        opts.insert("selector".to_string(), Value::String(s.to_string()));
+    }
+    if let Some(t) = text {
+        opts.insert("text".to_string(), Value::String(t.to_string()));
+    }
+    opts.insert("timeoutMs".to_string(), Value::Number(timeout_ms.into()));
+    let opts_json = serde_json::to_string(&Value::Object(opts)).unwrap_or_else(|_| "{}".to_string());
+    let template = r##"/*cdp-wait-for*/(() => {
+    const o = __OPTS_JSON__;
+    return new Promise((resolve) => {
+      const timeoutMs = o.timeoutMs;
+      const deadline = Date.now() + timeoutMs;
+      function visible(el) {
+        if (!el || el.nodeType !== 1) return false;
+        const r = el.getBoundingClientRect();
+        if (!r || r.width === 0 || r.height === 0) return false;
+        try {
+          const cs = getComputedStyle(el);
+          if (cs.visibility === "hidden" || cs.display === "none") return false;
+        } catch (e) {}
+        return true;
+      }
+      function finishOk(kind, el) {
+        const t = el ? ((el.innerText || el.value || "").replace(/\s+/g, " ").trim()).slice(0, 120) : "";
+        resolve(JSON.stringify({
+          ok: true, kind: kind,
+          selector: o.selector || undefined, text: o.text || undefined,
+          tag: el ? el.tagName.toLowerCase() : undefined, foundText: t || undefined
+        }));
+      }
+      function finishTimeout() {
+        const waiting = o.selector ? ("selector '" + o.selector + "'") : ("text '" + o.text + "'");
+        resolve(JSON.stringify({ ok: false, reason: "timeout after " + timeoutMs + "ms waiting for " + waiting }));
+      }
+      function check() {
+        if (o.selector) {
+          let el = null;
+          try {
+            el = document.querySelector(o.selector);
+            if (!el) {
+              const all = document.querySelectorAll('*');
+              for (let i = 0; i < all.length; i++) {
+                if (all[i].shadowRoot) {
+                  try {
+                    el = all[i].shadowRoot.querySelector(o.selector);
+                    if (el) break;
+                  } catch (e) {}
+                }
+              }
+            }
+          } catch (e) {}
+          if (el && visible(el)) { finishOk("selector", el); return true; }
+        }
+        if (o.text) {
+          try {
+            const bodyText = (document.body && document.body.innerText) || "";
+            if (bodyText.indexOf(o.text) !== -1) { finishOk("text", null); return true; }
+          } catch (e) {}
+        }
+        return false;
+      }
+      if (check()) return;
+      const iv = setInterval(() => {
+        if (check()) { clearInterval(iv); return; }
+        if (Date.now() >= deadline) { clearInterval(iv); finishTimeout(); }
+      }, 200);
+    });
+  })()"##;
+    template.replace("__OPTS_JSON__", &opts_json)
+}
+
+fn cdp_build_extract_links_js(pattern: &str) -> String {
+    let template = r##"/*cdp-extract-links*/(() => {
+    const filter = __PAT_JSON__.toLowerCase();
+    const links = Array.from(document.querySelectorAll('a[href]'))
+      .map(a => {
+        const text = (a.innerText || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+        const href = a.href || '';
+        return { text: text.slice(0, 120), href };
+      })
+      .filter(l => l.href && !l.href.startsWith('javascript:') && !l.href.startsWith('#'))
+      .filter(l => !filter || l.text.toLowerCase().includes(filter) || l.href.toLowerCase().includes(filter));
+    return links.slice(0, 50);
+  })()"##;
+    template.replace(
+        "__PAT_JSON__",
+        &serde_json::to_string(pattern).unwrap_or_else(|_| "\"\"".to_string()),
+    )
+}
+
+fn cdp_build_select_option_js(
+    selector: &str,
+    target: &Value,
+    exact: bool,
+    wait_ms: i64,
+) -> String {
+    let sel_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string());
+    let is_num = target.is_number();
+    let target_json = serde_json::to_string(&match target {
+        Value::String(s) => Value::String(s.clone()),
+        Value::Number(n) => Value::String(n.to_string()),
+        other => Value::String(other.to_string()),
+    })
+    .unwrap_or_else(|_| "\"\"".to_string());
+    let num_code = if is_num {
+        format!("matchIdx = {};", target.to_string())
+    } else {
+        format!(
+            "const targetStr = {}.trim().toLowerCase();\n        matchIdx = options.findIndex((opt, idx) => {{\n          const text = (opt.textContent || opt.text || \"\").trim().toLowerCase();\n          const val = (opt.value || \"\").trim().toLowerCase();\n          return {} ? (text === targetStr || val === targetStr) : (text.includes(targetStr) || val.includes(targetStr));\n        }});",
+            target_json,
+            if exact { "true" } else { "false" }
+        )
+    };
+    let custom_match = if is_num {
+        format!(
+            "const idx = {};\n          if (idx >= 0 && idx < itemSummaries.length) {{\n            matched = itemSummaries[idx];\n          }}",
+            target.to_string()
+        )
+    } else {
+        format!(
+            "const targetStr = {}.trim().toLowerCase();\n          matched = itemSummaries.find((it) => {{\n            const t = it.text.toLowerCase();\n            const v = it.val.toLowerCase();\n            return {} ? (t === targetStr || v === targetStr) : (t.includes(targetStr) || v.includes(targetStr));\n          }});",
+            target_json,
+            if exact { "true" } else { "false" }
+        )
+    };
+    let template = r##"(() => {
+    return new Promise((resolve) => {
+      const trigger = document.querySelector(__SEL_JSON__);
+      if (!trigger) {
+        return resolve(JSON.stringify({ ok: false, reason: "Trigger element not found: " + __SEL_JSON__ }));
+      }
+
+      // 1. Native <select> handling
+      if (trigger.tagName.toLowerCase() === "select") {
+        const sel = trigger;
+        const options = Array.from(sel.options);
+        if (options.length === 0) {
+          return resolve(JSON.stringify({ ok: false, reason: "Native select element contains 0 options.", availableOptions: [] }));
+        }
+
+        let matchIdx = -1;
+        __NUM_CODE__
+
+        if (matchIdx >= 0 && matchIdx < options.length) {
+          sel.selectedIndex = matchIdx;
+          sel.dispatchEvent(new Event("input", { bubbles: true }));
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+          return resolve(JSON.stringify({
+            ok: true,
+            type: "native",
+            selected: options[matchIdx].text || options[matchIdx].value,
+            selectedIndex: matchIdx,
+            availableCount: options.length,
+          }));
+        }
+
+        return resolve(JSON.stringify({
+          ok: false,
+          reason: "Option not found in native select: " + __TARGET_JSON__,
+          availableOptions: options.map(o => o.text || o.value).slice(0, 15),
+        }));
+      }
+
+      // 2. Custom headless / Radix / Shadcn / ARIA dropdown handling
+      const isAlreadyExpanded = trigger.getAttribute("aria-expanded") === "true";
+      if (!isAlreadyExpanded) {
+        trigger.scrollIntoView({ block: "nearest" });
+        if (typeof trigger.focus === "function") trigger.focus();
+        trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        trigger.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+        trigger.click();
+      }
+
+      const startTime = Date.now();
+      const pollInterval = 100;
+      const maxWait = __WAITMS__;
+
+      const checkOverlay = () => {
+        const optionSelectors = [
+          '[role="option"]',
+          '[role="menuitem"]',
+          '[role="menuitemradio"]',
+          '[data-radix-collection-item]',
+          '[data-radix-select-item]',
+          '.select__option',
+          '.ant-select-item-option-content',
+          'ul[role="listbox"] > li',
+          'div[role="listbox"] > div'
+        ];
+
+        let items = [];
+        for (const s of optionSelectors) {
+          const found = Array.from(document.querySelectorAll(s)).filter((el) => {
+            const style = window.getComputedStyle(el);
+            return style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
+          });
+          if (found.length > 0) {
+            items = found;
+            break;
+          }
+        }
+
+        if (items.length > 0) {
+          const itemSummaries = items.map((it) => {
+            const text = (it.innerText || it.textContent || it.getAttribute("data-value") || it.getAttribute("value") || "").trim();
+            const val = (it.getAttribute("data-value") || it.getAttribute("value") || text).trim();
+            return { el: it, text, val };
+          });
+
+          let matched = null;
+          __CUSTOM_MATCH__
+
+          if (matched) {
+            matched.el.scrollIntoView({ block: "nearest" });
+            matched.el.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+            matched.el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+            matched.el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+            matched.el.click();
+            return resolve(JSON.stringify({
+              ok: true,
+              type: "custom",
+              selected: matched.text || matched.val,
+              availableCount: items.length,
+            }));
+          }
+
+          return resolve(JSON.stringify({
+            ok: false,
+            reason: "Option '" + __TARGET_JSON__ + "' not found in dropdown.",
+            availableOptions: itemSummaries.map((i) => i.text).filter(Boolean).slice(0, 20),
+            availableCount: itemSummaries.length,
+          }));
+        }
+
+        if (Date.now() - startTime >= maxWait) {
+          return resolve(JSON.stringify({
+            ok: false,
+            reason: "Dropdown opened but no selectable options appeared within " + maxWait + "ms (empty list or slow render).",
+            availableOptions: [],
+            availableCount: 0,
+          }));
+        }
+
+        setTimeout(checkOverlay, pollInterval);
+      };
+
+      setTimeout(checkOverlay, 100);
+    });
+  })()"##;
+    template
+        .replace("__SEL_JSON__", &sel_json)
+        .replace("__TARGET_JSON__", &target_json)
+        .replace("__WAITMS__", &wait_ms.to_string())
+        .replace("__NUM_CODE__", &num_code)
+        .replace("__CUSTOM_MATCH__", &custom_match)
+}
+
+fn cdp_build_check_form_js(form_selector: Option<&str>) -> String {
+    let sel_json = match form_selector {
+        Some(s) => serde_json::to_string(s).unwrap_or_else(|_| "null".to_string()),
+        None => "null".to_string(),
+    };
+    let template = r##"(() => {
+    const root = __SEL_JSON__ ? document.querySelector(__SEL_JSON__) : document;
+    if (!root) {
+      return JSON.stringify({ ok: false, reason: "Form root element not found: " + __SEL_JSON__ });
+    }
+
+    const fieldElements = Array.from(root.querySelectorAll("input, select, textarea, [role='combobox']"));
+    const fields = [];
+    const missingRequired = [];
+
+    for (const el of fieldElements) {
+      const tag = el.tagName.toLowerCase();
+      const type = (el.getAttribute("type") || "").toLowerCase();
+
+      if (type === "hidden" || type === "submit" || type === "button" || type === "reset" || type === "image") continue;
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
+
+      const id = el.id || "";
+      const name = el.getAttribute("name") || "";
+      let label = "";
+
+      if (id) {
+        const lblEl = document.querySelector("label[for='" + CSS.escape(id) + "']");
+        if (lblEl) label = (lblEl.innerText || lblEl.textContent || "").trim();
+      }
+      if (!label && el.closest("label")) {
+        label = (el.closest("label").innerText || el.closest("label").textContent || "").trim();
+      }
+      if (!label) {
+        label = el.getAttribute("aria-label") || el.getAttribute("placeholder") || name || id || "";
+      }
+
+      const isRequired = Boolean(
+        el.required ||
+        el.getAttribute("required") !== null ||
+        el.getAttribute("aria-required") === "true" ||
+        el.getAttribute("data-required") === "true"
+      );
+
+      const val = tag === "select"
+        ? (el.selectedIndex >= 0 && el.options[el.selectedIndex] ? el.options[el.selectedIndex].text : "")
+        : (el.value !== undefined ? String(el.value) : (el.innerText || "").trim());
+
+      const isEmpty = !val || !val.trim();
+      const isDisabled = Boolean(el.disabled || el.getAttribute("aria-disabled") === "true");
+      const isValid = typeof el.checkValidity === "function" ? el.checkValidity() : (isRequired ? !isEmpty : true);
+      const validationMessage = el.validationMessage || (el.getAttribute("aria-invalid") === "true" ? "Invalid value" : "");
+
+      const fieldInfo = {
+        tag,
+        type: type || (tag === "select" ? "select" : "text"),
+        id,
+        name,
+        label,
+        required: isRequired,
+        value: val ? (type === "password" ? "••••••••" : val.slice(0, 80)) : "",
+        isEmpty,
+        isValid,
+        disabled: isDisabled,
+        validationMessage,
+      };
+
+      fields.push(fieldInfo);
+
+      if (isRequired && (isEmpty || !isValid)) {
+        missingRequired.push(fieldInfo);
+      }
+    }
+
+    const errorSelectors = [
+      '[role="alert"]',
+      '.error-message',
+      '.text-red-500',
+      '.text-danger',
+      '.invalid-feedback',
+      '[data-error]'
+    ];
+    const visibleErrors = [];
+    for (const s of errorSelectors) {
+      const errNodes = Array.from(root.querySelectorAll(s));
+      for (const en of errNodes) {
+        const text = (en.innerText || en.textContent || "").trim();
+        if (text && !visibleErrors.includes(text) && text.length < 150) {
+          const style = window.getComputedStyle(en);
+          if (style.display !== "none" && style.visibility !== "hidden") {
+            visibleErrors.push(text);
+          }
+        }
+      }
+    }
+
+    const submitBtnCandidates = Array.from(root.querySelectorAll("button[type='submit'], input[type='submit'], button"));
+    const submitButtons = [];
+    for (const btn of submitBtnCandidates) {
+      const text = (btn.innerText || btn.textContent || btn.value || "").trim();
+      const isExplicitSubmit = btn.type === "submit";
+      const isSubmitKeyword = /submit|kirim|bayar|beli|checkout|lanjut|save|simpan|pesan|register|daftar/i.test(text);
+
+      if (isExplicitSubmit || isSubmitKeyword) {
+        const isDisabled = Boolean(btn.disabled || btn.getAttribute("aria-disabled") === "true" || btn.classList.contains("disabled"));
+        submitButtons.push({
+          text: text || "Submit",
+          disabled: isDisabled,
+          type: btn.type || "button",
+        });
+      }
+    }
+
+    const readyToSubmit = missingRequired.length === 0 && visibleErrors.length === 0 && submitButtons.some(b => !b.disabled);
+
+    return JSON.stringify({
+      ok: true,
+      readyToSubmit,
+      status: readyToSubmit ? "READY" : "INCOMPLETE",
+      fieldCount: fields.length,
+      filledCount: fields.filter(f => !f.isEmpty).length,
+      missingRequiredCount: missingRequired.length,
+      missingRequired,
+      visibleErrors,
+      submitButtons,
+    });
+  })()"##;
+    template.replace("__SEL_JSON__", &sel_json)
+}
+
+fn cdp_truncate(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+fn cdp_parse_timeout(v: Option<&Value>, def: i64) -> i64 {
+    match v {
+        None | Some(Value::Null) => def,
+        Some(Value::String(s)) if s.is_empty() => def,
+        Some(Value::Number(n)) => match n.as_f64() {
+            Some(f) if f.is_finite() && f >= 0.0 => f.trunc() as i64,
+            _ => def,
+        },
+        Some(Value::Bool(b)) => {
+            if *b {
+                1
+            } else {
+                0
+            }
+        }
+        Some(Value::String(s)) => match s.trim().parse::<f64>() {
+            Ok(f) if f.is_finite() && f >= 0.0 => f.trunc() as i64,
+            _ => def,
+        },
+        _ => def,
+    }
+}
+
+fn cdp_loose_bool(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
+        Value::String(s) => !s.is_empty(),
+        Value::Null => false,
+        _ => true,
+    }
+}
+
+fn cdp_snapshot_entry_str(e: &Value, compact: bool) -> String {
+    let get = |k: &str| e.get(k);
+    let text_of = get("text")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| get("placeholder").and_then(|v| v.as_str()))
+        .or_else(|| get("ariaLabel").and_then(|v| v.as_str()))
+        .unwrap_or("");
+    let text_str = if text_of.is_empty() {
+        String::new()
+    } else {
+        format!(" \"{}\"", text_of)
+    };
+    let index = get("index").and_then(|v| v.as_i64()).unwrap_or(0);
+    let tag = get("tag").and_then(|v| v.as_str()).unwrap_or("");
+    if compact {
+        let mut extra = String::new();
+        let role = get("role").and_then(|v| v.as_str());
+        let typ = get("type").and_then(|v| v.as_str());
+        let is_form_tag = matches!(tag, "input" | "textarea" | "select" | "button");
+        if is_form_tag || role.is_some() {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(t) = typ {
+                if t != "text" {
+                    parts.push(format!("type=\"{}\"", t));
+                }
+            }
+            if let Some(r) = role {
+                if r != "button" && r != "link" {
+                    parts.push(format!("role=\"{}\"", r));
+                }
+            }
+            if let Some(id) = get("id").and_then(|v| v.as_str()) {
+                if !id.is_empty() {
+                    parts.push(format!("id=\"{}\"", id));
+                }
+            } else if let Some(nm) = get("name").and_then(|v| v.as_str()) {
+                if !nm.is_empty() {
+                    parts.push(format!("name=\"{}\"", nm));
+                }
+            }
+            if get("disabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+                parts.push("disabled".to_string());
+            }
+            if let Some(exp) = get("ariaExpanded").and_then(|v| v.as_bool()) {
+                parts.push(if exp { "expanded" } else { "collapsed" }.to_string());
+            }
+            if !parts.is_empty() {
+                extra = format!(" [{}]", parts.join(" "));
+            }
+        }
+        format!("[{}] <{}>{}{}", index, tag, extra, text_str)
+    } else {
+        let mut attrs: Vec<String> = Vec::new();
+        if let Some(r) = get("role").and_then(|v| v.as_str()) {
+            if !r.is_empty() {
+                attrs.push(format!("role=\"{}\"", r));
+            }
+        }
+        if let Some(t) = get("type").and_then(|v| v.as_str()) {
+            if !t.is_empty() {
+                attrs.push(format!("type=\"{}\"", t));
+            }
+        }
+        if let Some(p) = get("placeholder").and_then(|v| v.as_str()) {
+            if !p.is_empty() {
+                attrs.push(format!("placeholder=\"{}\"", p));
+            }
+        }
+        if let Some(a) = get("ariaLabel").and_then(|v| v.as_str()) {
+            if !a.is_empty() {
+                attrs.push(format!("aria-label=\"{}\"", a));
+            }
+        }
+        if let Some(id) = get("id").and_then(|v| v.as_str()) {
+            if !id.is_empty() {
+                attrs.push(format!("id=\"{}\"", id));
+            }
+        }
+        if get("disabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+            attrs.push("disabled".to_string());
+        }
+        if let Some(exp) = get("ariaExpanded").and_then(|v| v.as_bool()) {
+            attrs.push(format!("aria-expanded=\"{}\"", exp));
+        }
+        let attr_str = if attrs.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", attrs.join(" "))
+        };
+        format!("[{}] <{}{}>{}", index, tag, attr_str, text_str)
+    }
+}
+
+fn cdp_context_header(overview: Option<&Value>) -> String {
+    let Some(overview) = overview else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(vm) = overview.get("viewMode").and_then(|v| v.as_str()) {
+        if !vm.is_empty() {
+            parts.push(format!("View Mode: [{}]", vm.to_uppercase()));
+        }
+    }
+    if let Some(headings) = overview.get("headings").and_then(|v| v.as_array()) {
+        let h_list: Vec<String> = headings
+            .iter()
+            .map(|h| {
+                format!(
+                    "[{}] {}",
+                    h.get("tag")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_uppercase(),
+                    h.get("text").and_then(|v| v.as_str()).unwrap_or("")
+                )
+            })
+            .collect();
+        if !h_list.is_empty() {
+            parts.push(format!("Headings: {}", h_list.join(" | ")));
+        }
+    }
+    if let Some(alerts) = overview.get("alerts").and_then(|v| v.as_array()) {
+        let a_list: Vec<String> = alerts
+            .iter()
+            .filter_map(|a| a.as_str().map(|s| format!("[ALERT] {}", s)))
+            .collect();
+        if !a_list.is_empty() {
+            parts.push(format!("Alerts/Status: {}", a_list.join(" | ")));
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", parts.join("\n"))
+    }
+}
+
+fn cdp_format_snapshot_diff(
+    title_quoted: &str,
+    entries: &[Value],
+    prev: &[Value],
+    compact: bool,
+) -> String {
+    let entry_line = |e: &Value| cdp_snapshot_entry_str(e, compact);
+    if prev.is_empty() {
+        let lines: Vec<String> = entries.iter().map(|e| entry_line(e)).collect();
+        return format!(
+            "control_chrome_cdp: snapshot diff of {} - no previous snapshot, showing full list ({} interactive element(s)).\nUse click/type with {{\"index\": N}}.\n{}",
+            title_quoted,
+            entries.len(),
+            lines.join("\n")
+        );
+    }
+    let sel_of = |e: &Value| {
+        e.get("selector")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut added: Vec<&Value> = Vec::new();
+    let mut changed: Vec<(&Value, String)> = Vec::new();
+    for e in entries {
+        let sel = sel_of(e);
+        match prev.iter().find(|p| sel_of(p) == sel) {
+            None => added.push(e),
+            Some(p) => {
+                let p_text = p.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let e_text = e.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let p_tag = p.get("tag").and_then(|v| v.as_str()).unwrap_or("");
+                let e_tag = e.get("tag").and_then(|v| v.as_str()).unwrap_or("");
+                if p_text != e_text || p_tag != e_tag {
+                    changed.push((e, p_text.to_string()));
+                }
+            }
+        }
+    }
+    let removed: Vec<&Value> = prev
+        .iter()
+        .filter(|p| !entries.iter().any(|e| sel_of(e) == sel_of(p)))
+        .collect();
+    let mut dlines: Vec<String> = Vec::new();
+    for e in &added {
+        dlines.push(format!("+ {}", entry_line(e)));
+    }
+    for e in &removed {
+        dlines.push(format!("- {}", entry_line(e)));
+    }
+    for (e, was) in &changed {
+        dlines.push(format!("~ {} (was \"{}\")", entry_line(e), was));
+    }
+    format!(
+        "control_chrome_cdp: snapshot diff of {} - +{} added, -{} removed, ~{} changed.\n{}",
+        title_quoted,
+        added.len(),
+        removed.len(),
+        changed.len(),
+        if dlines.is_empty() {
+            "(no changes)".to_string()
+        } else {
+            dlines.join("\n")
+        }
+    )
+}
+
+fn cdp_snapshot_store_set(target_id: &str, fresh: Vec<Value>) {
+    let mut guard = state().lock().unwrap();
+    if let Some(entry) = guard
+        .cdp_snapshots
+        .iter_mut()
+        .find(|(t, _, _)| t == target_id)
+    {
+        entry.2 = std::mem::take(&mut entry.1);
+        entry.1 = fresh;
+    } else {
+        guard
+            .cdp_snapshots
+            .push((target_id.to_string(), fresh, Vec::new()));
+    }
+}
+
+fn cdp_snapshot_get(target_id: &str) -> Option<Vec<Value>> {
+    state()
+        .lock()
+        .unwrap()
+        .cdp_snapshots
+        .iter()
+        .find(|(t, _, _)| t == target_id)
+        .map(|(_, cur, _)| cur.clone())
+}
+
+fn cdp_resolve_action_selector(
+    field: &dyn Fn(&str) -> Value,
+    target_id: &str,
+) -> Result<String, String> {
+    let index_val = field("index");
+    let index_int: Option<i64> = match &index_val {
+        Value::Number(n) => n
+            .as_f64()
+            .filter(|f| f.fract() == 0.0 && f.is_finite())
+            .map(|f| f as i64),
+        _ => None,
+    };
+    if let Some(idx) = index_int {
+        let Some(entries) = cdp_snapshot_get(target_id) else {
+            return Err(
+                "control_chrome_cdp failed: no snapshot for this tab yet. Run command 'snapshot' first, then click/type with {\"index\": N}."
+                    .to_string(),
+            );
+        };
+        if entries.is_empty() {
+            return Err(
+                "control_chrome_cdp failed: the snapshot for this tab is empty — 'snapshot' found no interactive elements on this page."
+                    .to_string(),
+            );
+        }
+        if idx < 0 || idx as usize >= entries.len() {
+            return Err(format!(
+                "control_chrome_cdp failed: index {} out of range — snapshot has {} element(s) (indices 0..{}). Run 'snapshot' again to refresh.",
+                idx,
+                entries.len(),
+                entries.len() - 1
+            ));
+        }
+        return Ok(entries[idx as usize]
+            .get("selector")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string());
+    }
+    let selector = match field("selector") {
+        Value::String(s) => s,
+        _ => String::new(),
+    };
+    if selector.is_empty() {
+        return Err(
+            "control_chrome_cdp failed: provide either {\"index\": N} (from 'snapshot') or {\"selector\": \"<css>\"}."
+                .to_string(),
+        );
+    }
+    Ok(selector)
+}
+
+struct CdpWaitOutcome {
+    ok: bool,
+    kind: Option<String>,
+    tag: Option<String>,
+    found_text: Option<String>,
+    reason: Option<String>,
+}
+
+fn cdp_wait_for_in_page(
+    client: &mut CdpClient,
+    selector: Option<&str>,
+    text: Option<&str>,
+    timeout_ms: i64,
+) -> CdpWaitOutcome {
+    let expression = cdp_build_wait_for_js(selector, text, timeout_ms);
+    let res = client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": expression, "awaitPromise": true, "returnByValue": true}),
+    );
+    let raw = match res {
+        Ok(v) => {
+            let value = v.get("result").and_then(|r| r.get("value")).cloned().unwrap_or(Value::Null);
+            match value {
+                Value::String(s) => s,
+                other => other.to_string(),
+            }
+        }
+        Err(e) => {
+            return CdpWaitOutcome {
+                ok: false,
+                kind: None,
+                tag: None,
+                found_text: None,
+                reason: Some(e),
+            }
+        }
+    };
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(obj) if obj.is_object() => CdpWaitOutcome {
+            ok: obj.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+            kind: obj.get("kind").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            tag: obj.get("tag").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            found_text: obj
+                .get("foundText")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            reason: obj
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+        },
+        _ => CdpWaitOutcome {
+            ok: false,
+            kind: None,
+            tag: None,
+            found_text: None,
+            reason: Some(format!(
+                "unexpected wait_for result: {}",
+                raw.chars().take(200).collect::<String>()
+            )),
+        },
+    }
+}
+
+struct CdpActionParsed {
+    ok: bool,
+    tag: String,
+    text: String,
+    typed: String,
+    reason: String,
+}
+
+fn cdp_parse_action_result(raw: &str) -> CdpActionParsed {
+    if let Ok(obj) = serde_json::from_str::<Value>(raw) {
+        if obj.is_object() {
+            let get_str = |k: &str| {
+                obj.get(k)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            return CdpActionParsed {
+                ok: obj.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                tag: get_str("tag"),
+                text: get_str("text"),
+                typed: get_str("typed"),
+                reason: get_str("reason"),
+            };
+        }
+    }
+    CdpActionParsed {
+        ok: false,
+        tag: String::new(),
+        text: String::new(),
+        typed: String::new(),
+        reason: format!(
+            "unexpected result: {}",
+            raw.chars().take(200).collect::<String>()
+        ),
+    }
+}
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
     args: &Value,
     description: &str,
 ) -> (String, bool) {
-    let command = team_arg_string(args, "command");
+    let command_raw = team_arg_string(args, "command");
+    let command = match command_raw.as_str() {
+        "select_dropdown" | "pick_option" => "select_option".to_string(),
+        "check_form_readiness" | "audit_form" => "check_form".to_string(),
+        _ => command_raw.clone(),
+    };
+    const TS_ENUM: &[&str] = &[
+        "list_targets", "claim_target", "release_target", "recover_session", "recover_target",
+        "list_sessions", "coordinator_status", "transport_status", "heartbeat_session",
+        "pause_target", "resume_target", "share_target", "stop_sharing", "invite_agent",
+        "join_target", "leave_target", "revoke_agent", "handover_target",
+        "session_participants", "shared_snapshot", "new_tab", "close_tab", "activate",
+        "navigate", "evaluate", "snapshot", "read_page", "read_workspace",
+        "read_accessibility_tree", "inspect_frames", "capture_dom_snapshot", "read_terminal",
+        "read_terminal_delta", "write_terminal", "send_terminal_key",
+        "list_terminal_sessions", "clear_terminal_sessions", "monitor_terminal_agents",
+        "watch_terminal", "execute_terminal", "recover_terminal", "discover_desktop_targets",
+        "extract_links", "click", "type", "wait_for", "select_option", "check_form",
+        "verify_action", "get_dialogs", "handle_dialog", "list_file_inputs", "upload_file",
+        "handle_file_chooser", "verify_upload", "screenshot", "pdf", "get_cookies",
+        "inspect_media_devices", "mock_display_media", "handle_screen_share", "move_cursor",
+        "hover_cursor", "click_cursor", "scroll_cursor", "show_cursor", "hide_cursor",
+        "get_cursor", "drag_and_drop", "drag", "emulate_device", "highlight_target",
+        "clear_highlight", "inspect_qualified_frames", "frame_read", "frame_highlight",
+        "frame_click", "frame_snapshot", "frame_type", "frame_scroll", "record_start",
+        "record_stop", "record_status", "record_export", "record_session_start",
+        "record_session_stop", "record_session_status", "replay_preview", "replay_cursor",
+        "replay_prepare_click", "replay_execute_click", "workflow_start", "workflow_status",
+        "workflow_skip", "page_audit", "accessibility_audit", "seo_audit", "responsive_audit",
+        "performance_metrics", "start_debug_capture", "read_debug_capture", "stop_debug_capture",
+        "clear_debug_capture",
+    ];
     let supported = [
         "list_targets",
         "new_tab",
@@ -15531,19 +16697,35 @@ fn execute_control_chrome_cdp(
         "read_page",
         "screenshot",
         "get_cookies",
+        "click",
+        "type",
+        "wait_for",
+        "extract_links",
+        "select_option",
+        "check_form",
     ];
-    if command.is_empty() {
+    if command_raw.is_empty() {
         return (
             "control_chrome_cdp failed: command is required.".to_string(),
             true,
         );
     }
     if !supported.contains(&command.as_str()) {
+        if TS_ENUM.contains(&command_raw.as_str()) {
+            return (
+                format!(
+                    "control_chrome_cdp failed: CDP command \"{}\" is not supported by the slice host yet (supported: {}).",
+                    command_raw,
+                    supported.join(", ")
+                ),
+                true,
+            );
+        }
         return (
             format!(
-                "control_chrome_cdp failed: CDP command \"{}\" is not supported by the slice host yet (supported: {}).",
-                command,
-                supported.join(", ")
+                "control_chrome_cdp failed: unknown command '{}'. Valid commands: {}.",
+                command_raw,
+                TS_ENUM.join(", ")
             ),
             true,
         );
@@ -15696,7 +16878,7 @@ fn execute_control_chrome_cdp(
                 if url.is_empty() {
                     return Err("navigate requires a url".to_string());
                 }
-                let (mut client, _tid) =
+                let (mut client, _tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
                 let _ = client.call("Page.enable", serde_json::json!({}));
                 let result = client.call(
@@ -15735,7 +16917,7 @@ fn execute_control_chrome_cdp(
                 if expression.is_empty() {
                     return Err("evaluate requires payload.expression".to_string());
                 }
-                let (mut client, _tid) =
+                let (mut client, _tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
                 let result = client.call(
                     "Runtime.evaluate",
@@ -15771,36 +16953,810 @@ fn execute_control_chrome_cdp(
                     .unwrap_or("")
                     .to_string())
             }
-            "snapshot" | "read_page" => {
-                let (mut client, _tid) =
+            "snapshot" => {
+                let (mut client, tid, target_title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
-                let expression = "JSON.stringify({title:document.title,url:location.href,text:(document.body?document.body.innerText:\"\").slice(0,20000)})";
+                let compact = match field("compact") {
+                    Value::Null => true,
+                    v => cdp_loose_bool(&v),
+                };
+                let diff_v = field("diff");
+                let diff = !diff_v.is_null() && cdp_loose_bool(&diff_v);
+                let max_raw = field("max_elements");
+                let max_present = !max_raw.is_null()
+                    && !matches!(&max_raw, Value::String(s) if s.is_empty());
+                let max_elements: usize = if max_present {
+                    match max_raw.as_f64().filter(|f| f.is_finite()) {
+                        Some(f) if f.trunc() >= 1.0 => f.trunc() as usize,
+                        _ => {
+                            return Err(
+                                "'max_elements' must be a positive integer."
+                                    .to_string(),
+                            )
+                        }
+                    }
+                } else {
+                    100
+                };
+                let eval_snapshot = |client: &mut CdpClient| -> Result<(Vec<Value>, Option<Value>), String> {
+                    let result = client.call(
+                        "Runtime.evaluate",
+                        serde_json::json!({"expression": CDP_SNAPSHOT_JS, "returnByValue": true}),
+                    )?;
+                    let value = result
+                        .pointer("/result/value")
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    Ok(match &value {
+                        Value::Array(items) => (items.clone(), None),
+                        Value::Object(obj) => {
+                            if let Some(Value::Array(items)) = obj.get("elements") {
+                                (items.clone(), Some(value.clone()))
+                            } else {
+                                (Vec::new(), None)
+                            }
+                        }
+                        _ => (Vec::new(), None),
+                    })
+                };
+                let (mut fresh, mut overview) = eval_snapshot(&mut client)?;
+                let wait_field = field("wait_for_elements");
+                if fresh.is_empty()
+                    && !wait_field.is_null()
+                    && cdp_loose_bool(&wait_field)
+                {
+                    let wait_ms = cdp_parse_timeout(Some(&wait_field), 2000);
+                    let deadline = std::time::Instant::now()
+                        + std::time::Duration::from_millis(wait_ms.max(0) as u64);
+                    while std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                        match eval_snapshot(&mut client) {
+                            Ok((f, o)) => {
+                                fresh = f;
+                                overview = o;
+                                if !fresh.is_empty() {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+                let prev: Vec<Value> = {
+                    let mut guard = state().lock().unwrap();
+                    match guard
+                        .cdp_snapshots
+                        .iter_mut()
+                        .find(|(t, _, _)| t == &tid)
+                    {
+                        Some(entry) => {
+                            let p = std::mem::take(&mut entry.1);
+                            entry.1 = fresh.clone();
+                            p
+                        }
+                        None => {
+                            guard
+                                .cdp_snapshots
+                                .push((tid.clone(), fresh.clone(), Vec::new()));
+                            Vec::new()
+                        }
+                    }
+                };
+                let entries: Vec<Value> =
+                    fresh.iter().take(max_elements).cloned().collect();
+                let title_q = format!("'{}'", cdp_truncate(&target_title, 60));
+                if diff {
+                    return Ok(cdp_format_snapshot_diff(
+                        &title_q, &entries, &prev, compact,
+                    ));
+                }
+                if entries.is_empty() {
+                    return Ok(
+                        "control_chrome_cdp: snapshot found no interactive elements on this page."
+                            .to_string(),
+                    );
+                }
+                let is_limited = max_present || fresh.len() > max_elements;
+                let context_header = cdp_context_header(overview.as_ref());
+                let lines: Vec<String> = entries
+                    .iter()
+                    .map(|e| cdp_snapshot_entry_str(e, compact))
+                    .collect();
+                Ok(format!(
+                    "control_chrome_cdp: snapshot of {} - {} interactive element(s){}{}.\n{}Use click/type with {{\"index\": N}}.\n{}",
+                    title_q,
+                    entries.len(),
+                    if compact { " (compact)" } else { "" },
+                    if is_limited {
+                        format!(" (limited to {})", max_elements)
+                    } else {
+                        String::new()
+                    },
+                    if context_header.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}\n", context_header)
+                    },
+                    lines.join("\n")
+                ))
+            }
+            "read_page" => {
+                let (mut client, tid, target_title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let _ = &tid;
                 let result = client.call(
                     "Runtime.evaluate",
-                    serde_json::json!({"expression": expression, "returnByValue": true}),
+                    serde_json::json!({"expression": CDP_READ_PAGE_JS, "returnByValue": true}),
                 )?;
-                let raw = result
+                let data = result
                     .pointer("/result/value")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let parsed: Value =
-                    serde_json::from_str(raw).unwrap_or(Value::Null);
-                let title = parsed
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                if !data.is_object() {
+                    return Ok(format!(
+                        "control_chrome_cdp: could not read page content from tab '{}'.",
+                        cdp_truncate(&target_title, 80)
+                    ));
+                }
+                let title = data
                     .get("title")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let url = parsed
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| target_title.clone());
+                let url = data
                     .get("url")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let text = parsed
-                    .get("text")
+                    .unwrap_or("")
+                    .to_string();
+                let headings: Vec<Value> = data
+                    .get("headings")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let dom_alerts: Vec<String> = data
+                    .get("alerts")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let body_text = data
+                    .get("bodyText")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let source_body_length = data
+                    .get("bodyLength")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(body_text.chars().count() as i64);
+                let links: Vec<Value> = data
+                    .get("links")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let mut sections: Vec<String> = Vec::new();
+                sections.push(format!(
+                    "control_chrome_cdp: page content for '{}' ({}):",
+                    title, url
+                ));
+                if let Some(vm) = data.get("viewMode").and_then(|v| v.as_str()) {
+                    if !vm.is_empty() {
+                        sections.push(format!("View Mode: [{}]", vm.to_uppercase()));
+                    }
+                }
+                if !headings.is_empty() {
+                    let lines: Vec<String> = headings
+                        .iter()
+                        .map(|h| {
+                            format!(
+                                "- [{}] {}",
+                                h.get("tag")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_uppercase(),
+                                h.get("text").and_then(|v| v.as_str()).unwrap_or("")
+                            )
+                        })
+                        .collect();
+                    sections.push(format!("Headings:\n{}", lines.join("\n")));
+                }
+                if !dom_alerts.is_empty() {
+                    let lines: Vec<String> =
+                        dom_alerts.iter().map(|a| format!("- {}", a)).collect();
+                    sections.push(format!("Alerts / Status:\n{}", lines.join("\n")));
+                }
+                let requested_chars = field("max_chars");
+                let requested_chars = if requested_chars.is_null() {
+                    field("maxChars")
+                } else {
+                    requested_chars
+                };
+                let max_chars: usize = match requested_chars.as_f64() {
+                    Some(f) if f.is_finite() => {
+                        (f.trunc() as i64).clamp(500, 20000) as usize
+                    }
+                    _ => 5000,
+                };
+                let body_len_chars = body_text.chars().count();
+                let clipped: String = body_text.chars().take(max_chars).collect();
+                sections.push(if clipped.is_empty() {
+                    "Visible Content: (no visible text)".to_string()
+                } else {
+                    format!("Visible Content:\n{}", clipped)
+                });
+                if body_len_chars > max_chars {
+                    sections.push(format!(
+                        "Read Status: [PARTIAL] returned {} of {} extracted characters. Retry with a larger max_chars (up to 20000) or use read_workspace pagination for Google Workspace content.",
+                        max_chars, body_len_chars
+                    ));
+                } else {
+                    let same_frames = data
+                        .get("sameOriginFrames")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let cross_frames = data
+                        .get("crossOriginFrames")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let src_note = if source_body_length != body_len_chars as i64 {
+                        format!(" (source reports {})", source_body_length)
+                    } else {
+                        String::new()
+                    };
+                    sections.push(format!(
+                        "Read Status: [VERIFIED_VISIBLE_DOM] {} extracted characters{}. Same-origin frames: {}; cross-origin frames: {}.",
+                        body_len_chars, src_note, same_frames, cross_frames
+                    ));
+                }
+                let requested_links = field("max_links");
+                let requested_links = if requested_links.is_null() {
+                    field("maxLinks")
+                } else {
+                    requested_links
+                };
+                let max_links: usize = match requested_links.as_f64() {
+                    Some(f) if f.is_finite() => {
+                        (f.trunc() as i64).clamp(0, 30) as usize
+                    }
+                    _ => 20,
+                };
+                if !links.is_empty() && max_links > 0 {
+                    let shown = links.len().min(max_links);
+                    let lines: Vec<String> = links
+                        .iter()
+                        .take(max_links)
+                        .map(|l| {
+                            format!(
+                                "- \"{}\" -> {}",
+                                cdp_truncate(
+                                    l.get("text").and_then(|v| v.as_str()).unwrap_or("(no text)"),
+                                    100
+                                ),
+                                cdp_truncate(
+                                    l.get("href").and_then(|v| v.as_str()).unwrap_or(""),
+                                    500
+                                )
+                            )
+                        })
+                        .collect();
+                    sections.push(format!(
+                        "Key Links (showing {} of {}):\n{}",
+                        shown,
+                        links.len(),
+                        lines.join("\n")
+                    ));
+                }
+                Ok(sections.join("\n\n"))
+            }
+            "click" => {
+                let (mut client, tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let resolved = match cdp_resolve_action_selector(&field, &tid) {
+                    Ok(s) => s,
+                    Err(e) => return Ok(e),
+                };
+                let wait_ms = {
+                    let v = field("timeout_ms");
+                    if v.is_null() {
+                        10000
+                    } else {
+                        cdp_parse_timeout(Some(&v), 10000)
+                    }
+                };
+                if wait_ms > 0 {
+                    let w = cdp_wait_for_in_page(&mut client, Some(&resolved), None, wait_ms);
+                    if !w.ok {
+                        return Ok(format!(
+                            "control_chrome_cdp: click timed out after {}ms waiting for '{}' to appear and become visible. Run 'snapshot' to refresh the element list, or 'wait_for' with a longer timeout.",
+                            wait_ms, resolved
+                        ));
+                    }
+                }
+                let result = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": cdp_build_click_js(&resolved), "returnByValue": true}),
+                )?;
+                let raw = match result.pointer("/result/value") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(other) => other.to_string(),
+                    None => String::new(),
+                };
+                let parsed = cdp_parse_action_result(&raw);
+                if !parsed.ok {
+                    let reason = if parsed.reason.is_empty() {
+                        "unknown reason".to_string()
+                    } else {
+                        parsed.reason.clone()
+                    };
+                    return Ok(format!(
+                        "control_chrome_cdp: click failed - {}.",
+                        reason
+                    ));
+                }
+                let text_str = if parsed.text.is_empty() {
+                    String::new()
+                } else {
+                    format!(" \"{}\"", parsed.text)
+                };
+                Ok(format!(
+                    "control_chrome_cdp: clicked <{}>{}.",
+                    parsed.tag, text_str
+                ))
+            }
+            "type" => {
+                let text = field_str("text");
+                if text.is_empty() {
+                    return Ok(
+                        "control_chrome_cdp failed: command 'type' needs payload {\"text\": \"...\"} plus {\"index\": N} (from 'snapshot') or {\"selector\": \"<css>\"}."
+                            .to_string(),
+                    );
+                }
+                let mut client_pair = cdp_page_client(port, target_id_opt.as_deref())?;
+                let client = &mut client_pair.0;
+                let tid = client_pair.1.clone();
+                let resolved = match cdp_resolve_action_selector(&field, &tid) {
+                    Ok(s) => s,
+                    Err(e) => return Ok(e),
+                };
+                let wait_ms = {
+                    let v = field("timeout_ms");
+                    if v.is_null() {
+                        10000
+                    } else {
+                        cdp_parse_timeout(Some(&v), 10000)
+                    }
+                };
+                if wait_ms > 0 {
+                    let w = cdp_wait_for_in_page(client, Some(&resolved), None, wait_ms);
+                    if !w.ok {
+                        return Ok(format!(
+                            "control_chrome_cdp: type timed out after {}ms waiting for '{}' to appear and become visible. Run 'snapshot' to refresh the element list, or 'wait_for' with a longer timeout.",
+                            wait_ms, resolved
+                        ));
+                    }
+                }
+                let clear_v = field("clear");
+                let clear = clear_v.is_null() || cdp_loose_bool(&clear_v);
+                let native = {
+                    let n1 = field("native");
+                    let n2 = field("dispatch_keys");
+                    (!n1.is_null() && cdp_loose_bool(&n1))
+                        || (!n2.is_null() && cdp_loose_bool(&n2))
+                };
+                let result = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": cdp_build_type_js(&resolved, &text, clear, native), "returnByValue": true}),
+                )?;
+                let raw = match result.pointer("/result/value") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(other) => other.to_string(),
+                    None => String::new(),
+                };
+                let parsed = cdp_parse_action_result(&raw);
+                if !parsed.ok {
+                    let reason = if parsed.reason.is_empty() {
+                        "unknown reason".to_string()
+                    } else {
+                        parsed.reason.clone()
+                    };
+                    return Ok(format!(
+                        "control_chrome_cdp: type failed - {}.",
+                        reason
+                    ));
+                }
+                if native {
+                    client.call(
+                        "Input.insertText",
+                        serde_json::json!({"text": text}),
+                    )?;
+                }
+                let typed_shown = if parsed.typed.is_empty() {
+                    text.clone()
+                } else {
+                    parsed.typed.clone()
+                };
+                Ok(format!(
+                    "control_chrome_cdp: typed into <{}>: \"{}\".",
+                    parsed.tag,
+                    cdp_truncate(&typed_shown, 80)
+                ))
+            }
+            "wait_for" => {
+                let selector = field_str("selector");
+                let text = field_str("text");
+                if selector.is_empty() && text.is_empty() {
+                    return Ok(
+                        "control_chrome_cdp failed: command 'wait_for' needs payload {\"selector\": \"<css>\"} or {\"text\": \"<teks>\"} (optionally \"timeout_ms\")."
+                            .to_string(),
+                    );
+                }
+                let wait_ms = {
+                    let v = field("timeout_ms");
+                    if v.is_null() {
+                        15000
+                    } else {
+                        cdp_parse_timeout(Some(&v), 15000)
+                    }
+                };
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let w = cdp_wait_for_in_page(
+                    &mut client,
+                    if selector.is_empty() { None } else { Some(selector.as_str()) },
+                    if text.is_empty() { None } else { Some(text.as_str()) },
+                    wait_ms,
+                );
+                if !w.ok {
+                    let reason = w.reason.clone().unwrap_or_else(|| "timed out".to_string());
+                    return Ok(format!(
+                        "control_chrome_cdp: wait_for {}.",
+                        reason
+                    ));
+                }
+                let what = if w.kind.as_deref() == Some("text") {
+                    format!("text \"{}\"", text)
+                } else {
+                    let mut s = format!("selector '{}'", selector);
+                    if let Some(tag) = &w.tag {
+                        s.push_str(&format!(" (<{}>", tag));
+                        if let Some(ft) = &w.found_text {
+                            if !ft.is_empty() {
+                                s.push_str(&format!(" \"{}\"", ft));
+                            }
+                        }
+                        s.push(')');
+                    }
+                    s
+                };
+                Ok(format!("control_chrome_cdp: wait_for matched {}.", what))
+            }
+            "extract_links" => {
+                let (mut client, _tid, target_title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let pattern = {
+                    let mut p = field_str("pattern");
+                    if p.is_empty() {
+                        p = field_str("query");
+                    }
+                    if p.is_empty() {
+                        p = field_str("filter");
+                    }
+                    p
+                };
+                let result = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": cdp_build_extract_links_js(&pattern), "returnByValue": true}),
+                )?;
+                let links: Vec<Value> = result
+                    .pointer("/result/value")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let title = cdp_truncate(&target_title, 60);
+                if links.is_empty() {
+                    return Ok(format!(
+                        "control_chrome_cdp: found 0 links on '{}'{}.",
+                        title,
+                        if pattern.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" matching '{}'", pattern)
+                        }
+                    ));
+                }
+                let formatted: Vec<String> = links
+                    .iter()
+                    .map(|l| {
+                        format!(
+                            "- \"{}\" -> {}",
+                            l.get("text").and_then(|v| v.as_str()).unwrap_or("(no text)"),
+                            l.get("href").and_then(|v| v.as_str()).unwrap_or("")
+                        )
+                    })
+                    .collect();
+                Ok(format!(
+                    "control_chrome_cdp: extracted {} link(s) on '{}'{}:\n{}",
+                    links.len(),
+                    title,
+                    if pattern.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" matching '{}'", pattern)
+                    },
+                    formatted.join("\n")
+                ))
+            }
+            "select_option" => {
+                let (mut client, tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let resolved = match cdp_resolve_action_selector(&field, &tid) {
+                    Ok(s) => s,
+                    Err(e) => return Ok(e),
+                };
+                let raw_option: Option<Value> = ["option", "value", "optionText", "text", "optionIndex"]
+                    .iter()
+                    .find_map(|k| {
+                        let v = field(k);
+                        if v.is_null() {
+                            None
+                        } else if matches!(&v, Value::String(s) if s.is_empty()) {
+                            None
+                        } else {
+                            Some(v)
+                        }
+                    });
+                let Some(raw_option) = raw_option else {
+                    return Ok(
+                        "control_chrome_cdp failed: command 'select_option' needs \"option\" or \"value\" (e.g. {\"index\": 5, \"option\": \"Paket Basic\"})."
+                            .to_string(),
+                    );
+                };
+                let exact_v = field("exact");
+                let exact = !exact_v.is_null() && cdp_loose_bool(&exact_v);
+                let wait_ms = {
+                    let t1 = field("timeout_ms");
+                    let t2 = field("wait_ms");
+                    let chosen = if !t1.is_null() && cdp_loose_bool(&t1) {
+                        t1
+                    } else if !t2.is_null() {
+                        t2
+                    } else {
+                        Value::Null
+                    };
+                    if chosen.is_null() {
+                        3000
+                    } else {
+                        cdp_parse_timeout(Some(&chosen), 3000)
+                    }
+                };
+                let result = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": cdp_build_select_option_js(&resolved, &raw_option, exact, wait_ms), "returnByValue": true, "awaitPromise": true}),
+                )?;
+                let val = result
+                    .pointer("/result/value")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let parsed: Option<Value> = match &val {
+                    Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                    other => Some(other.clone()),
+                };
+                let Some(parsed) = parsed else {
+                    let shown = match &val {
+                        Value::String(s) => s.clone(),
+                        Value::Null => "undefined".to_string(),
+                        other => other.to_string(),
+                    };
+                    return Ok(format!(
+                        "control_chrome_cdp: select_option returned unparseable result: {}",
+                        shown
+                    ));
+                };
+                if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                    let reason = parsed
+                        .get("reason")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown reason");
+                    let mut msg = format!(
+                        "control_chrome_cdp: select_option failed — {}.",
+                        reason
+                    );
+                    if let Some(Value::Array(avail)) =
+                        parsed.get("availableOptions")
+                    {
+                        if !avail.is_empty() {
+                            let joined: Vec<String> = avail
+                                .iter()
+                                .map(|o| {
+                                    format!(
+                                        "\"{}\"",
+                                        o.as_str()
+                                            .map(|s| s.to_string())
+                                            .unwrap_or_else(|| o.to_string())
+                                    )
+                                })
+                                .collect();
+                            msg.push_str(&format!(
+                                "\nAvailable options: {}",
+                                joined.join(", ")
+                            ));
+                        }
+                    }
+                    return Ok(msg);
+                }
+                let selected = match parsed.get("selected") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(other) => other.to_string(),
+                    None => String::new(),
+                };
+                let typ = parsed
+                    .get("type")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                Ok(format!("{}\n{}\n\n{}", title, url, text))
+                let count = parsed
+                    .get("availableCount")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                Ok(format!(
+                    "control_chrome_cdp: selected option \"{}\" via {} dropdown ({} options available).",
+                    selected, typ, count
+                ))
+            }
+            "check_form" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let form_selector = {
+                    let s = field_str("selector");
+                    if s.is_empty() {
+                        None
+                    } else {
+                        Some(s)
+                    }
+                };
+                let result = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": cdp_build_check_form_js(form_selector.as_deref()), "returnByValue": true}),
+                )?;
+                let val = result
+                    .pointer("/result/value")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let parsed: Option<Value> = match &val {
+                    Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                    other => Some(other.clone()),
+                };
+                let Some(parsed) = parsed else {
+                    let shown = match &val {
+                        Value::String(s) => s.clone(),
+                        Value::Null => "undefined".to_string(),
+                        other => other.to_string(),
+                    };
+                    return Ok(format!(
+                        "control_chrome_cdp: check_form returned unparseable result: {}",
+                        shown
+                    ));
+                };
+                if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                    let reason = parsed
+                        .get("reason")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown reason");
+                    return Ok(format!(
+                        "control_chrome_cdp: check_form failed — {}.",
+                        reason
+                    ));
+                }
+                let mut lines: Vec<String> = vec![format!(
+                    "[Form Readiness Check] Status: {} ({}/{} fields filled)",
+                    parsed.get("status").and_then(|v| v.as_str()).unwrap_or(""),
+                    parsed.get("filledCount").and_then(|v| v.as_i64()).unwrap_or(0),
+                    parsed.get("fieldCount").and_then(|v| v.as_i64()).unwrap_or(0),
+                )];
+                let missing: Vec<Value> = parsed
+                    .get("missingRequired")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                if !missing.is_empty() {
+                    lines.push(format!(
+                        "\nUnfilled / Invalid Required Fields ({}):",
+                        missing.len()
+                    ));
+                    for f in &missing {
+                        let identifier = f
+                            .get("label")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| f.get("name").and_then(|v| v.as_str()))
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| f.get("id").and_then(|v| v.as_str()))
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "<{}>",
+                                    f.get("tag").and_then(|v| v.as_str()).unwrap_or("")
+                                )
+                            });
+                        let validation_message = f
+                            .get("validationMessage")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let issue = if !validation_message.is_empty() {
+                            format!("INVALID ({})", validation_message)
+                        } else {
+                            "EMPTY".to_string()
+                        };
+                        lines.push(format!(
+                            "  - <{} type=\"{}\"> \"{}\": {}",
+                            f.get("tag").and_then(|v| v.as_str()).unwrap_or(""),
+                            f.get("type").and_then(|v| v.as_str()).unwrap_or(""),
+                            identifier,
+                            issue
+                        ));
+                    }
+                } else {
+                    lines.push("\nAll required fields are completed.".to_string());
+                }
+                let visible_errors: Vec<Value> = parsed
+                    .get("visibleErrors")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                if !visible_errors.is_empty() {
+                    lines.push("\nVisible Page Validation Errors:".to_string());
+                    for e in &visible_errors {
+                        lines.push(format!(
+                            "  - \"{}\"",
+                            e.as_str().unwrap_or("")
+                        ));
+                    }
+                }
+                let submit_buttons: Vec<Value> = parsed
+                    .get("submitButtons")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                if !submit_buttons.is_empty() {
+                    lines.push("\nSubmit Button Status:".to_string());
+                    for b in &submit_buttons {
+                        let disabled = b
+                            .get("disabled")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        lines.push(format!(
+                            "  - \"{}\": {}",
+                            b.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+                            if disabled {
+                                "DISABLED"
+                            } else {
+                                "ENABLED (Ready to click)"
+                            }
+                        ));
+                    }
+                }
+                if parsed
+                    .get("readyToSubmit")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    lines.push(
+                        "\nVerdict: Form is completely filled and ready for submission."
+                            .to_string(),
+                    );
+                } else {
+                    lines.push(
+                        "\nVerdict: Form is not ready. Complete the missing required fields before clicking submit."
+                            .to_string(),
+                    );
+                }
+                Ok(lines.join("\n"))
             }
             "screenshot" => {
-                let (mut client, _tid) =
+                let (mut client, _tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
                 let _ = client.call("Page.enable", serde_json::json!({}));
                 let full_page = field("fullPage")
@@ -15844,7 +17800,7 @@ fn execute_control_chrome_cdp(
                 ))
             }
             "get_cookies" => {
-                let (mut client, _tid) =
+                let (mut client, _tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
                 let _ = client.call("Network.enable", serde_json::json!({}));
                 let result =
@@ -24657,6 +26613,22 @@ process.stdin.on("data", (chunk) => {
                             sse_text("doc-pdf-ok")
                         } else if last_content.contains("install it using") {
                             sse_text("officecli-missing-ok")
+                        } else if last_content.contains("interactive element(s)") {
+                            sse_text("snap-ok")
+                        } else if last_content.contains("Visible Content:") {
+                            sse_text("readpage-ok")
+                        } else if last_content.contains("clicked <button>") {
+                            sse_text("clicked-ok")
+                        } else if last_content.contains("typed into <input>") {
+                            sse_text("typed-ok")
+                        } else if last_content.contains("wait_for matched selector") {
+                            sse_text("wait-ok")
+                        } else if last_content.contains("extracted 1 link(s)") {
+                            sse_text("links-ok")
+                        } else if last_content.contains("selected option \"Basic\" via native dropdown") {
+                            sse_text("selected-ok")
+                        } else if last_content.contains("[Form Readiness Check] Status: INCOMPLETE") {
+                            sse_text("formcheck-ok")
                         } else if last_content.contains("Browser Runtime Health") {
                             sse_text("cdp-status-ok")
                         } else if last_content.contains("t1 [page]") {
@@ -25143,6 +27115,54 @@ process.stdin.on("data", (chunk) => {
                             "call_105",
                             "rmemory_save",
                             &serde_json::json!({"id": "user-name", "content": "user name is Ada", "type": "preference", "scope": "project"}),
+                        )
+                    } else if last_content.contains("take a snapshot") {
+                        sse_tool(
+                            "call_121",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "snapshot"}),
+                        )
+                    } else if last_content.contains("read the page") {
+                        sse_tool(
+                            "call_122",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "read_page"}),
+                        )
+                    } else if last_content.contains("click the button") {
+                        sse_tool(
+                            "call_123",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "click", "index": 0}),
+                        )
+                    } else if last_content.contains("type into the field") {
+                        sse_tool(
+                            "call_124",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "type", "index": 1, "text": "Ada"}),
+                        )
+                    } else if last_content.contains("wait for the button") {
+                        sse_tool(
+                            "call_125",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "wait_for", "selector": "#push"}),
+                        )
+                    } else if last_content.contains("extract the links") {
+                        sse_tool(
+                            "call_126",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "extract_links"}),
+                        )
+                    } else if last_content.contains("select the option") {
+                        sse_tool(
+                            "call_127",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "select_option", "selector": "select#plan", "option": "Basic"}),
+                        )
+                    } else if last_content.contains("check the form") {
+                        sse_tool(
+                            "call_128",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "check_form"}),
                         )
                     } else if last_content.contains("check browser status") {
                         sse_tool(
@@ -28186,7 +30206,26 @@ Bun.serve({
         case "Network.getCookies": reply({ cookies: [] }); break;
         case "Runtime.evaluate": {
           const e = String(p.expression || "");
-          if (e.includes("innerText")) {
+          if (e.includes("cdp-snapshot-walk")) {
+            reply({ result: { type: "object", value: { title: "Stub Title", url: "http://stub/", headings: [{ tag: "h1", text: "Stub Heading" }], alerts: [], viewMode: "general_view", elements: [
+              { index: 0, tag: "button", text: "Push Me", selector: "#push", id: "push" },
+              { index: 1, tag: "input", type: "text", placeholder: "Your name", selector: "#name", id: "name" },
+            ] } } });
+          } else if (e.includes("cdp-read-page")) {
+            reply({ result: { type: "object", value: { title: "Stub Title", url: "http://stub/", headings: [{ tag: "h1", text: "Stub Heading" }], alerts: [], viewMode: "general_view", bodyText: "STUB PAGE TEXT hello", bodyLength: 19, links: [{ text: "Example", href: "https://example.com/" }], sameOriginFrames: 0, crossOriginFrames: 0 } } });
+          } else if (e.includes("cdp-click")) {
+            reply({ result: { type: "string", value: JSON.stringify({ ok: true, tag: "button", text: "Push Me" }) } });
+          } else if (e.includes("cdp-type")) {
+            reply({ result: { type: "string", value: JSON.stringify({ ok: true, tag: "input", typed: "Ada" }) } });
+          } else if (e.includes("cdp-wait-for")) {
+            reply({ result: { type: "string", value: JSON.stringify({ ok: true, kind: "selector", tag: "button", foundText: "Push Me" }) } });
+          } else if (e.includes("cdp-extract-links")) {
+            reply({ result: { type: "object", value: [{ text: "Example", href: "https://example.com/" }] } });
+          } else if (e.includes("Native select element contains")) {
+            reply({ result: { type: "string", value: JSON.stringify({ ok: true, type: "native", selected: "Basic", selectedIndex: 1, availableCount: 2 }) } });
+          } else if (e.includes("fieldElements")) {
+            reply({ result: { type: "string", value: JSON.stringify({ ok: true, readyToSubmit: false, status: "INCOMPLETE", fieldCount: 1, filledCount: 0, missingRequired: [{ tag: "input", type: "text", label: "Name", validationMessage: "" }], visibleErrors: [], submitButtons: [{ text: "Submit", disabled: false, type: "submit" }] }) } });
+          } else if (e.includes("innerText")) {
             reply({ result: { type: "string", value: JSON.stringify({ title: "Stub Title", url: "http://stub/", text: "STUB PAGE TEXT" }) } });
           } else if (e.includes("readyState")) {
             reply({ result: { type: "string", value: "complete" } });
@@ -28316,6 +30355,38 @@ Bun.serve({
         assert!(
             run_turn(&mut engine, "take a screenshot please", "cdpflow-006", true)
                 .contains("shot-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "take a snapshot please", "cdpflow-007", true)
+                .contains("snap-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "read the page please", "cdpflow-008", true)
+                .contains("readpage-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "click the button please", "cdpflow-009", true)
+                .contains("clicked-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "type into the field please", "cdpflow-010", true)
+                .contains("typed-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "wait for the button please", "cdpflow-011", true)
+                .contains("wait-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "extract the links please", "cdpflow-012", true)
+                .contains("links-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "select the option please", "cdpflow-013", true)
+                .contains("selected-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "check the form please", "cdpflow-014", true)
+                .contains("formcheck-ok")
         );
         let shot_meta = std::fs::metadata(dir.join("shot.png")).expect("screenshot file written");
         assert!(shot_meta.len() > 0, "screenshot must be non-empty");

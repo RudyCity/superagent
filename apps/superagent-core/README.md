@@ -190,3 +190,9 @@ then synthesizes a candidate skill verified on disk; live run had the
 real model list+approve the seeded lesson and synthesize ws-reconnect
 with the artifact verified in the workspace. Also strips Windows
 verbatim path prefixes from canonicalized outputs.
+
+Slice 26 (CDP interactive) evidence: fixture test extends the bun CDP
+stub with snapshot/read_page/click/type/wait/extract/select/check_form
+marker responses; live run drove headless Chrome through snapshot →
+index click (title side effect) → index type (value read-back) →
+wait_for/extract_links/select_option/check_form with on-page proofs.

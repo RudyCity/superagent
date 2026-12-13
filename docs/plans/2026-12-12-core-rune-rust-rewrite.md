@@ -356,6 +356,18 @@ contracts below, captured from source and live responses:
   `eventStore.ts`, `types.ts`, `lessonValidation.ts`,
   `synthesizeSkillTool.ts`, `skillSynthesizer.ts`, `skillLifecycle.ts`
   (create path), `selfdevConfig.ts`.
+- **C37 CDP interactive subset** (slice 26): full TS snapshot port
+  (verbatim in-page SNAPSHOT_JS/READ_PAGE_JS, compact/diff formatting,
+  per-target snapshot store with prev-diff retention, wait_for_elements
+  polling), read_page section formatting, click/type via verbatim
+  buildClickJs/buildTypeJs with index resolution against the snapshot
+  store and in-page wait, wait_for, extract_links, select_option
+  (native + custom dropdown JS), check_form readiness report.
+  Unknown commands now fail with the TS valid-commands list verbatim;
+  known-but-unsupported commands fail with the slice supported list.
+  Sources: `chromeCdpHelpers.ts` (SNAPSHOT_JS:54, READ_PAGE_JS:171,
+  builders:260-491, formatters:497-619), `chromeCdpForm.ts`,
+  `chromeCdpTools.ts:1416,1753,1809,1910,1940`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -432,11 +444,18 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 26+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25
+  graph/memory engines) — slice 27+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26
   cover the tool round-trip, permission policy, seventy-six tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
-  browser CDP subset, documents, PDF subset, media, selfdev) and typed
-  subagents.
+  browser CDP subset+interactive, documents, PDF subset, media, selfdev)
+  and typed subagents.
+- **U133** CDP click skips TS cursor rendering, native mouse dispatch,
+  guarded-highlight geometry verification, transition observation, and
+  screenshot attachment (DOM click only; side effects verified live).
+- **U134** Native dialog interception/history (get_dialogs/handle_dialog
+  and dialog suffixes on evaluate/click) is not ported.
+- **U135** Snapshot store is keyed by target id only (TS keys include
+  actor/port scoping for multi-agent sessions).
 - **U129** Skill candidate metadata digest is computed over the slice's
   sorted-key JSON serialization; TS-created candidate records will fail
   slice integrity verification (and vice versa) — creation is
@@ -998,6 +1017,14 @@ Slice 25 (measured 2026-12-13):
 | Live selfdev lifecycle (real provider) | — | model listed + approved seeded lesson verbatim; synthesized ws-reconnect candidate (artifact verified on disk) | ✓ |
 | Regression: slices 1–24 tests | — | still green (24/24 suite) | ✓ |
 
+Slice 26 (measured 2026-12-13):
+
+| Target | Baseline | Slice 26 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `cdp_tools_flow` (extended) | — | 1/1 pass vs bun CDP stub (snapshot/read_page/click/type/wait_for/extract_links/select_option/check_form after slice-21 turns) | PARITY ✓ (slice scope) |
+| Live interactive Chrome 159 (real provider) | — | snapshot numbered 4 elements with FORM_VIEW context; click by index changed title (`Clicked21`), type filled Ada (read back `Clicked21\|Ada`); wait_for/extract/select/check_form all succeeded with value proof `Basic` | ✓ |
+| Regression: slices 1–25 tests | — | still green (24/24 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1037,7 +1064,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–25 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–26 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
