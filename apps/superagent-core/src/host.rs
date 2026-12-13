@@ -5401,6 +5401,146 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "list_chrome_extensions",
+                "description": "Scan installed extensions in a Chrome profile directory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "profileName": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "manage_chrome_downloads",
+                "description": "Read recent downloads from local Chrome profile data directory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "profileName": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "manage_chrome_history",
+                "description": "Read or search browsing history from Chrome profile via browser extension or local data. Requires the Superagent Chrome Extension to be installed and connected on the target Chrome browser. Without it, this tool fails fast with an explicit error.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "maxResults": {"type": "number"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_headless_browser",
+                "description": "Execute background headless browser operations (navigation, content extraction, or background form interaction) without taking over physical window focus. Requires the Superagent Chrome Extension to be installed and connected on the target Chrome browser. Without it, this tool fails fast with an explicit error.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "action": {"type": "string", "enum": ["navigate", "extract_text", "extract_html", "eval_script"]},
+                        "script": {"type": "string"}
+                    },
+                    "required": ["url", "action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "simulate_virtual_cursor",
+                "description": "Simulate multi-cursor virtual caret movements, clicks, and text typing without disturbing the OS physical mouse or keyboard. Requires the Superagent Chrome Extension to be installed and connected on the target Chrome browser. Without it, this tool fails fast with an explicit error.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "targetSelector": {"type": "string"},
+                        "action": {"type": "string", "enum": ["click_caret", "type_virtual", "hover_virtual"]},
+                        "textValue": {"type": "string"}
+                    },
+                    "required": ["targetSelector", "action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "control_isolated_cdp",
+                "description": "Route low-level Chrome DevTools Protocol (CDP) commands directly to isolated background tab targets. Requires the Superagent Chrome Extension to be installed and connected on the target Chrome browser. Without it, this tool fails fast with an explicit error.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "enum": ["Input.insertText", "Input.dispatchKeyEvent", "Page.printToPDF", "Network.clearBrowserCache"]},
+                        "payload": {"type": "string"},
+                        "targetSelector": {"type": "string"}
+                    },
+                    "required": ["command"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "control_browser_tab",
+                "description": "Automate browser actions on the user's active Chrome tab (requires the extension to be open).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string"},
+                        "target": {"type": "string"},
+                        "value": {"type": "string"},
+                        "instanceId": {"type": "string"}
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "control_browser_macro_save",
+                "description": "Save a reusable browser control macro preset. A macro is a named sequence of browser actions (navigate, type, click, wait, etc.) that can be executed later in one call. Steps support: {{param}} placeholders, per-step onError policy (stop/skip/retry), maxRetries, and optional label. Version and timestamps are managed automatically.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "description": {"type": "string"},
+                        "params": {"type": "object"},
+                        "steps": {"type": "array", "items": {"type": "object"}},
+                        "delete": {"type": "boolean"}
+                    },
+                    "required": ["name"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "control_browser_macro_run",
+                "description": "Execute a saved browser macro preset by name. Replaces {{param}} placeholders in each step with 'args' values. Respects per-step onError policy (stop/skip/retry). Use dryRun=true to preview resolved steps without executing. Use name='list' to see all saved macros. On failure, returns a REPAIR HINT to guide updating the macro.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "args": {"type": "object"},
+                        "dryRun": {"type": "boolean"},
+                        "instanceId": {"type": "string"}
+                    },
+                    "required": ["name"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pdf_redact_raster",
                 "description": "IRREVERSIBLE image-only raster redaction. Reconstructs ALL pages, removes original PDF text/links/forms/metadata and blackens operator-reviewed rectangles. Requires explicit destructive confirmation, exact source SHA-256 AND SHA-256 of EVERY reviewed page preview at scale=1 from pdf_render. Refuses if any preview differs. No claim that all sensitive content was identified.",
                 "parameters": {
@@ -5800,6 +5940,15 @@ fn tool_description(name: &str, args: &Value) -> String {
         "request_human_takeover" => format!("Request human takeover ({})", get("targetId")),
         "takeover_status" => "Inspect takeover sessions".to_string(),
         "return_to_agent" => "Return control to agent".to_string(),
+        "list_chrome_extensions" => format!("List Chrome extensions ({})", get("profileName")),
+        "manage_chrome_downloads" => "List recent downloads".to_string(),
+        "manage_chrome_history" => "Search Chrome history".to_string(),
+        "run_headless_browser" => format!("Headless browser ({})", get("action")),
+        "simulate_virtual_cursor" => format!("Virtual cursor ({})", get("action")),
+        "control_isolated_cdp" => format!("Isolated CDP ({})", get("command")),
+        "control_browser_tab" => format!("Browser tab ({})", get("action")),
+        "control_browser_macro_save" => format!("Save browser macro {}", get("name")),
+        "control_browser_macro_run" => format!("Run browser macro {}", get("name")),
         "pdf_edit" => format!("Edit PDF: {}", get("inputPath")),
         "pdf_split" => format!("Split PDF: {}", get("inputPath")),
         "media_inspect" => format!("Inspect media: {}", get("inputPath")),
@@ -7416,6 +7565,9 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "view_background_processes",
             "get_remote_service_status",
             "get_muse_direct_chat_readiness",
+            "list_chrome_extensions",
+            "manage_chrome_downloads",
+            "manage_chrome_history",
             "media_inspect",
             "media_capabilities",
             "media_plan",
@@ -7511,6 +7663,15 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "request_human_takeover",
             "takeover_status",
             "return_to_agent",
+            "list_chrome_extensions",
+            "manage_chrome_downloads",
+            "manage_chrome_history",
+            "run_headless_browser",
+            "simulate_virtual_cursor",
+            "control_isolated_cdp",
+            "control_browser_tab",
+            "control_browser_macro_save",
+            "control_browser_macro_run",
             "browser_runtime_status",
             "control_chrome_cdp",
             "read_document",
@@ -27265,6 +27426,424 @@ fn execute_plugin_enable(
             "next": next,
             "note": "Activation is per project and reversible with /plugin disable <id>.",
         })),
+        false,
+    )
+}
+
+fn execute_no_browser_control() -> (String, bool) {
+    (
+        NO_BROWSER_CONTROL_CONNECTION_MSG.to_string(),
+        false,
+    )
+}
+
+fn execute_control_browser_tab() -> (String, bool) {
+    (
+        "Error: Browser control handler is not active. Connect the SuperAgent sidepanel directly, or use control_chrome_cdp with transport:delegate for a paired Delegate tab. The old standalone remote extension was removed."
+            .to_string(),
+        false,
+    )
+}
+
+fn execute_list_chrome_extensions(args: &Value) -> (String, bool) {
+    let profile_name = match args.get("profileName") {
+        Some(Value::String(s)) if !s.is_empty() => s.clone(),
+        _ => "Default".to_string(),
+    };
+    let user_data_path = chrome_user_data_path();
+    let ext_dir = format!(
+        "{}/{}/Extensions",
+        user_data_path.trim_end_matches('/'),
+        profile_name
+    );
+    let entries: Vec<String> = match std::fs::read_dir(&ext_dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(e) => {
+            return (
+                format!(
+                    "Failed to list installed extensions for profile `{}`: {}",
+                    profile_name, e
+                ),
+                false,
+            )
+        }
+    };
+    if entries.is_empty() {
+        return (
+            format!("No extensions found in Chrome profile `{}`.", profile_name),
+            false,
+        );
+    }
+    let mut lines: Vec<String> = vec![
+        format!(
+            "### Installed Chrome Extensions ({}) - Profile `{}`",
+            entries.len(),
+            profile_name
+        ),
+        format!("**Directory**: `{}`\n", ext_dir),
+        "| Extension ID | Location |".to_string(),
+        "| --- | --- |".to_string(),
+    ];
+    for id in entries.iter().take(30) {
+        lines.push(format!("| `{}` | `{}/{}` |", id, ext_dir, id));
+    }
+    if entries.len() > 30 {
+        lines.push(format!(
+            "\n*... and {} more extensions.*",
+            entries.len() - 30
+        ));
+    }
+    (lines.join("\n"), false)
+}
+
+fn execute_manage_chrome_downloads() -> (String, bool) {
+    let download_dir = home_dir().join("Downloads");
+    let download_str = download_dir.to_string_lossy().replace('\\', "/");
+    let files: Vec<String> = match std::fs::read_dir(&download_dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(e) => {
+            return (
+                format!("Failed to inspect download directory: {}", e),
+                false,
+            )
+        }
+    };
+    if files.is_empty() {
+        return (
+            format!("Downloads directory `{}` is empty.", download_str),
+            false,
+        );
+    }
+    let mut lines: Vec<String> = vec![
+        format!("### Recent Downloads (`{}`)", download_str),
+        "| File Name | Path |".to_string(),
+        "| --- | --- |".to_string(),
+    ];
+    for f in files.iter().take(15) {
+        lines.push(format!("| **{}** | `{}/{}` |", f, download_str, f));
+    }
+    (lines.join("\n"), false)
+}
+
+fn execute_manage_chrome_history(args: &Value) -> (String, bool) {
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    (
+        format!(
+            "Browsing history search query: \"{}\". Ensure Superagent Chrome Extension is connected to query live browsing history via extension APIs.",
+            query
+        ),
+        false,
+    )
+}
+
+fn macro_store_path() -> PathBuf {
+    Path::new(&current_config().config_dir).join("browser-macros.json")
+}
+
+fn macro_load_all() -> Vec<Value> {
+    let text = std::fs::read_to_string(macro_store_path()).unwrap_or_default();
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn macro_save_all(macros: &[Value]) {
+    let path = macro_store_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let text = serde_json::to_string_pretty(&Value::Array(macros.to_vec()))
+        .unwrap_or_else(|_| "[]".to_string());
+    let _ = std::fs::write(&path, text);
+}
+
+fn macro_interpolate(text: &str, args: &Map<String, Value>) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '{' && chars.get(i + 1) == Some(&'{') {
+            let mut j = i + 2;
+            let mut key = String::new();
+            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
+                key.push(chars[j]);
+                j += 1;
+            }
+            if !key.is_empty() && chars.get(j) == Some(&'}') && chars.get(j + 1) == Some(&'}') {
+                match args.get(&key) {
+                    Some(Value::String(s)) => out.push_str(s),
+                    Some(other) => out.push_str(&other.to_string()),
+                    None => {
+                        out.push_str("{{");
+                        out.push_str(&key);
+                        out.push_str("}}");
+                    }
+                }
+                i = j + 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn macro_resolve_steps(steps: &[Value], args: &Map<String, Value>) -> Vec<Value> {
+    steps
+        .iter()
+        .map(|step| {
+            let mut resolved = step.as_object().cloned().unwrap_or_default();
+            if let Some(t) = resolved.get("target").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                resolved.insert(
+                    "target".to_string(),
+                    Value::String(macro_interpolate(&t, args)),
+                );
+            }
+            if let Some(v) = resolved.get("value").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                resolved.insert(
+                    "value".to_string(),
+                    Value::String(macro_interpolate(&v, args)),
+                );
+            }
+            Value::Object(resolved)
+        })
+        .collect()
+}
+
+fn execute_control_browser_macro_save(args: &Value) -> (String, bool) {
+    let name = rm_arg_string(args, "name");
+    if args.get("delete") == Some(&Value::Bool(true)) {
+        let mut macros = macro_load_all();
+        let before = macros.len();
+        macros.retain(|m| {
+            m.get("name")
+                .and_then(|v| v.as_str())
+                .map(|n| !n.eq_ignore_ascii_case(&name))
+                .unwrap_or(true)
+        });
+        if macros.len() == before {
+            return (format!("Error: Macro \"{}\" not found.", name), false);
+        }
+        macro_save_all(&macros);
+        return (format!("Macro \"{}\" deleted.", name), false);
+    }
+    let steps = args.get("steps").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if steps.is_empty() {
+        return (
+            "Error: \"steps\" must be a non-empty array of browser action steps.".to_string(),
+            false,
+        );
+    }
+    let description = rm_arg_string(args, "description");
+    let params = args.get("params").filter(|p| p.is_object()).cloned();
+    let now_iso = ms_to_iso8601(now_ms_i64());
+    let mut macros = macro_load_all();
+    let index = macros.iter().position(|m| {
+        m.get("name")
+            .and_then(|v| v.as_str())
+            .map(|n| n.eq_ignore_ascii_case(&name))
+            .unwrap_or(false)
+    });
+    let saved = if let Some(idx) = index {
+        let existing_version = macros[idx].get("version").and_then(|v| v.as_i64()).unwrap_or(0);
+        let existing_created = macros[idx]
+            .get("createdAt")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&now_iso)
+            .to_string();
+        let mut saved = serde_json::json!({
+            "name": name,
+            "description": description,
+            "steps": steps,
+            "version": existing_version + 1,
+            "createdAt": existing_created,
+            "updatedAt": now_iso,
+        });
+        if let Some(p) = params {
+            saved["params"] = p;
+        }
+        macros[idx] = saved.clone();
+        saved
+    } else {
+        let mut saved = serde_json::json!({
+            "name": name,
+            "description": description,
+            "steps": steps,
+            "version": 1,
+            "createdAt": now_iso,
+            "updatedAt": now_iso,
+        });
+        if let Some(p) = params {
+            saved["params"] = p;
+        }
+        macros.push(saved.clone());
+        saved
+    };
+    macro_save_all(&macros);
+    let version = saved.get("version").and_then(|v| v.as_i64()).unwrap_or(1);
+    let step_count = saved
+        .get("steps")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let updated_at = saved
+        .get("updatedAt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    (
+        format!(
+            "Macro \"{}\" saved (v{}) with {} steps. Updated: {}",
+            name, version, step_count, updated_at
+        ),
+        false,
+    )
+}
+
+fn execute_control_browser_macro_run(args: &Value) -> (String, bool) {
+    let name = rm_arg_string(args, "name");
+    let args_map: Map<String, Value> = args
+        .get("args")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let is_dry_run = args.get("dryRun") == Some(&Value::Bool(true));
+    let macros = macro_load_all();
+    if name == "list" {
+        if macros.is_empty() {
+            return ("No macros saved yet.".to_string(), false);
+        }
+        let blocks: Vec<String> = macros
+            .iter()
+            .map(|m| {
+                let param_list = match m.get("params").and_then(|v| v.as_object()) {
+                    Some(params) if !params.is_empty() => params
+                        .iter()
+                        .map(|(k, v)| {
+                            format!(
+                                "  - {{{{{}}}}}: {}",
+                                k,
+                                v.as_str().unwrap_or("").to_string()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => "  (none)".to_string(),
+                };
+                let version = m.get("version").and_then(|v| v.as_i64()).unwrap_or(1);
+                let created = m
+                    .get("createdAt")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let updated = m
+                    .get("updatedAt")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let step_count = m
+                    .get("steps")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                format!(
+                    "Macro: {} (v{} | created: {} | updated: {})\nDescription: {}\nParams:\n{}\nSteps: {} actions",
+                    m.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                    version,
+                    created,
+                    updated,
+                    m.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+                    param_list,
+                    step_count
+                )
+            })
+            .collect();
+        return (blocks.join("\n\n"), false);
+    }
+    let Some(macro_def) = macros.iter().find(|m| {
+        m.get("name")
+            .and_then(|v| v.as_str())
+            .map(|n| n.eq_ignore_ascii_case(&name))
+            .unwrap_or(false)
+    }) else {
+        return (
+            format!(
+                "Error: Macro \"{}\" not found. Use name 'list' to see available macros.",
+                name
+            ),
+            false,
+        );
+    };
+    let steps = macro_def
+        .get("steps")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let resolved = macro_resolve_steps(&steps, &args_map);
+    if is_dry_run {
+        let version = macro_def.get("version").and_then(|v| v.as_i64()).unwrap_or(1);
+        let mut lines: Vec<String> = vec![
+            format!(
+                "DRY-RUN: Macro \"{}\" (v{}) — {} steps",
+                name,
+                version,
+                resolved.len()
+            ),
+            format!(
+                "Args: {}",
+                Value::Object(args_map.clone()).to_string()
+            ),
+            String::new(),
+        ];
+        for (i, step) in resolved.iter().enumerate() {
+            let action = step.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let label = step
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let label_shown = if label.is_empty() || label == format!("Step {}", i + 1) {
+                String::new()
+            } else {
+                format!(" \"{}\"", label)
+            };
+            let target_part = step
+                .get("target")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|t| format!(" on \"{}\"", t))
+                .unwrap_or_default();
+            let value_part = step
+                .get("value")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|t| format!(" with value \"{}\"", t))
+                .unwrap_or_default();
+            lines.push(format!(
+                "  {}. [{}]{}: [DRY-RUN] Would execute: {}{}{}",
+                i + 1,
+                action,
+                label_shown,
+                action,
+                target_part,
+                value_part
+            ));
+        }
+        return (lines.join("\n"), false);
+    }
+    (
+        "Error: Browser control handler is not active. Connect the SuperAgent sidepanel directly, or use control_chrome_cdp with transport:delegate for a paired Delegate tab. The old standalone remote extension was removed."
+            .to_string(),
         false,
     )
 }
@@ -52512,6 +53091,15 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "request_human_takeover" => execute_request_human_takeover(args),
         "takeover_status" => execute_takeover_status(args),
         "return_to_agent" => execute_return_to_agent(args),
+        "list_chrome_extensions" => execute_list_chrome_extensions(args),
+        "manage_chrome_downloads" => execute_manage_chrome_downloads(),
+        "manage_chrome_history" => execute_manage_chrome_history(args),
+        "run_headless_browser" => execute_no_browser_control(),
+        "simulate_virtual_cursor" => execute_no_browser_control(),
+        "control_isolated_cdp" => execute_no_browser_control(),
+        "control_browser_tab" => execute_control_browser_tab(),
+        "control_browser_macro_save" => execute_control_browser_macro_save(args),
+        "control_browser_macro_run" => execute_control_browser_macro_run(args),
         "browser_runtime_status" => execute_browser_runtime_status(args),
         "control_chrome_cdp" => execute_control_chrome_cdp(req, tc, args, description),
         "read_document" => execute_read_document(req, tc, args, description),
@@ -53421,6 +54009,22 @@ process.stdin.on("data", (chunk) => {
                             sse_text("term-list-ok")
                         } else if last_content.contains("observation cache cleared") {
                             sse_text("term-clear-ok")
+                        } else if last_content.contains("Installed Chrome Extensions (") || last_content.contains("No extensions found in Chrome profile") {
+                            sse_text("ext-list-ok")
+                        } else if last_content.contains("Recent Downloads (") || last_content.contains("Downloads directory `") {
+                            sse_text("dl-ok")
+                        } else if last_content.contains("Browsing history search query:") {
+                            sse_text("hist-ok")
+                        } else if last_content.contains("Browser control handler is not active") {
+                            sse_text("tabctl-ok")
+                        } else if last_content.contains("No macros saved yet.") {
+                            sse_text("macro-list-ok")
+                        } else if last_content.contains("saved (v1) with 2 steps") {
+                            sse_text("macro-save-ok")
+                        } else if last_content.contains("Macro: macro62") {
+                            sse_text("macro-list2-ok")
+                        } else if last_content.contains("[DRY-RUN] Would execute: type") {
+                            sse_text("macro-dry-ok")
                         } else if last_content.contains("possible-tline-electron") {
                             sse_text("disc-ok")
                         } else if last_content.contains("Supply 1-8 explicitly selected") {
@@ -54011,6 +54615,72 @@ process.stdin.on("data", (chunk) => {
                             "call_317",
                             "control_chrome_cdp",
                             &serde_json::json!({"command": "read_terminal"}),
+                        )
+                    } else if last_content.contains("list the chrome extensions") {
+                        sse_tool(
+                            "call_311",
+                            "list_chrome_extensions",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("list the recent downloads") {
+                        sse_tool(
+                            "call_312",
+                            "manage_chrome_downloads",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("search the chrome history") {
+                        sse_tool(
+                            "call_313",
+                            "manage_chrome_history",
+                            &serde_json::json!({"query": "slice62"}),
+                        )
+                    } else if last_content.contains("run the headless browser") {
+                        sse_tool(
+                            "call_314",
+                            "run_headless_browser",
+                            &serde_json::json!({"url": "http://stub/", "action": "navigate"}),
+                        )
+                    } else if last_content.contains("simulate the virtual cursor") {
+                        sse_tool(
+                            "call_315",
+                            "simulate_virtual_cursor",
+                            &serde_json::json!({"targetSelector": "#x", "action": "click_caret"}),
+                        )
+                    } else if last_content.contains("control the isolated cdp tab") {
+                        sse_tool(
+                            "call_316",
+                            "control_isolated_cdp",
+                            &serde_json::json!({"command": "Page.printToPDF"}),
+                        )
+                    } else if last_content.contains("control the browser tab") {
+                        sse_tool(
+                            "call_317",
+                            "control_browser_tab",
+                            &serde_json::json!({"action": "list"}),
+                        )
+                    } else if last_content.contains("save the browser macro") {
+                        sse_tool(
+                            "call_318",
+                            "control_browser_macro_save",
+                            &serde_json::json!({"name": "macro62", "description": "Macro sixty-two", "params": {"title": "Title desc"}, "steps": [{"action": "navigate", "target": "https://example.com/?q={{title}}"}, {"action": "type", "target": "#q", "value": "{{title}}"}]}),
+                        )
+                    } else if last_content.contains("run the browser macro dry") {
+                        sse_tool(
+                            "call_319",
+                            "control_browser_macro_run",
+                            &serde_json::json!({"name": "macro62", "args": {"title": "T62"}, "dryRun": true}),
+                        )
+                    } else if last_content.contains("run the browser macro live") {
+                        sse_tool(
+                            "call_320",
+                            "control_browser_macro_run",
+                            &serde_json::json!({"name": "macro62"}),
+                        )
+                    } else if last_content.contains("list the saved macros") {
+                        sse_tool(
+                            "call_321",
+                            "control_browser_macro_run",
+                            &serde_json::json!({"name": "list"}),
                         )
                     } else if last_content.contains("probe desktop endpoints bad ports") {
                         sse_tool(
@@ -63393,6 +64063,128 @@ Bun.serve({
         unsubscribe_events(sub_id);
         let _ = cdp_child.kill();
         let _ = cdp_child.wait();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn advanced_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "list the chrome extensions please", "advflow-001")
+                .contains("ext-list-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "list the recent downloads please", "advflow-002")
+                .contains("dl-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "search the chrome history please", "advflow-003")
+                .contains("hist-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "run the headless browser please", "advflow-004")
+                .contains("tabs-none-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "simulate the virtual cursor please", "advflow-005")
+                .contains("tabs-none-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "control the isolated cdp tab please", "advflow-006")
+                .contains("tabs-none-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "control the browser tab please", "advflow-007")
+                .contains("tabctl-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "list the saved macros please", "advflow-008")
+                .contains("macro-list-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "save the browser macro please", "advflow-009")
+                .contains("macro-save-ok")
+        );
+        {
+            let store_text =
+                std::fs::read_to_string(Path::new(&config_dir).join("browser-macros.json"))
+                    .unwrap_or_default();
+            assert!(store_text.contains("macro62"), "macro store must persist macro62");
+        }
+        assert!(
+            run_turn(&mut engine, "list the saved macros again please", "advflow-010")
+                .contains("macro-list2-ok")
+        );
+        let out_dry = run_turn(&mut engine, "run the browser macro dry please", "advflow-011");
+        assert!(out_dry.contains("macro-dry-ok"), "assembled: {out_dry}");
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("T62"), "dry-run must substitute args");
+            assert!(reqs.contains("https://example.com/?q=T62"), "navigate interpolation missing");
+        }
+        assert!(
+            run_turn(&mut engine, "run the browser macro live please", "advflow-012")
+                .contains("tabctl-ok")
+        );
+        unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -357,3 +357,7 @@ a real 97-frame compact MP4 from headless Chrome screenshots (saved).
 Slice 61 (discover + takeover gate) evidence: fixture test with bun HTTP
 stub proves TLine hint detection + sanitized session status; live run
 discovered real Chrome targets and hit the virtual-display gate verbatim.
+
+Slice 62 (advanced chrome + macros) evidence: fixture test proves disk
+scans, fail-fast texts, macro store lifecycle; live run scanned the real
+Chrome profile + Downloads and round-tripped a saved macro dry-run.
