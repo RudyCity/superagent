@@ -307,3 +307,7 @@ profiles and launched an isolated headless debug Chrome.
 Slice 49 (pdf sign/verify) evidence: fixture test generates a real P12
 via openssl, signs incrementally, self-verifies, and gates on
 confirmSign; live run signed and verified with verbatim relays.
+
+Slice 50 (pdf vector/searchable) evidence: fixture test proves pikepdf
+replace + extraction, redact confirmation gate, and searchable gates;
+live run replaced exact text and ran real RapidOCR on an image-only page.

@@ -527,7 +527,7 @@ contracts below, captured from source and live responses:
   (exact-match taskkill family), `close_chrome_window` (WM_CLOSE).
   Sources: `chromeProcessTools.ts`, `chromeProfileTools.ts`,
   `chromeBrowserTools.ts:67`, `managedChromeLaunchPlan.ts`.
-- **C60 PDF signing** (slice 49): `pdf_sign` (incremental Sig placeholder +\n  OpenSSL CMS sign; host-env password only; confirmSign + source-hash\n  gates; pre-sign ByteRange finalization; self-verify before publish) and\n  `pdf_verify_signature` (single-ByteRange CMS verification with optional\n  operator CA/CRL bundles; pyHanko PAdES path fails closed). Sources:\n  `pdfSigning.ts`, `@signpdf/*` behavior.\n- **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
+- **C60 PDF signing** (slice 49): `pdf_sign` (incremental Sig placeholder +\n  OpenSSL CMS sign; host-env password only; confirmSign + source-hash\n  gates; pre-sign ByteRange finalization; self-verify before publish) and\n  `pdf_verify_signature` (single-ByteRange CMS verification with optional\n  operator CA/CRL bundles; pyHanko PAdES path fails closed). Sources:\n  `pdfSigning.ts`, `@signpdf/*` behavior.\n- **C61 PDF tail completion** (slice 50): `pdf_edit_vector_exact`\n  (verbatim gates; bundled `pdf_vector_backend.py` via pdf-advanced venv\n  python; staging-hash + extraction + leftover-bytes verification) and\n  `pdf_ocr_searchable` (verbatim gates; bundled RapidOCR/Tesseract worker\n  via pdf-ocr-rapid venv; invisible text layer via pymupdf; pixel-parity\n  + extraction verification; pinned NotoSans gate for non-WinAnsi lines).\n  Also fixes the host parser: PDF FlateDecode is zlib-wrapped (was raw\n  deflate, so compressed streams extracted empty). Sources:\n  `pdfVector.ts`, `pdfSearchable.ts`, `pdfOcrAdvanced.ts`.\n- **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
 - **C6 `GET /api/history`** (slice 2): `loadSessionFromDb` messages in
@@ -603,20 +603,16 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 50+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49
-  cover the tool round-trip, permission policy, one hundred four tools
+  graph/memory engines) — slice 51+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50
+  cover the tool round-trip, permission policy, one hundred six tools
   (incl. MCP list/call, present_plan, shared memory, file locks, teams,
   rmemory, browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs,
-  documents, PDF subset+tail+raster-redact+sign/verify, media, selfdev,
+  documents, PDF subset+tail+raster-redact+sign/verify+vector/searchable, media, selfdev,
   pinned-knowledge search/load, installed skills, switch_mode, web_search,
   git_worktree, schedule, process inspection, manage_background_process,
   read_tool_archive, search_journal, manage_mcp, control_superagent_tray,
   playwright_screenshot, chrome profiles/process) and typed subagents.
-- **U164** PDF signing uses the host `openssl` CLI (CMS sign/verify) instead
-  of embedded @signpdf; placeholder capacity is 8 KiB CMS; `pdf_edit`
-  with `operation: "append_signature"` delegates to `pdf_sign` and fails
-  closed without its args; pyHanko independent PAdES validation fails
-  closed `unsupported_engine`.
+- **U165** PDF vector/OCR backends resolve the bundled `scripts/*.py` from\n  the runtime bundle (exe-dir or ancestor `scripts/` search, or\n  `SUPERAGENT_BUNDLED_SCRIPTS_DIR`) instead of embedding them; fitBounds\n  pixel failures surface as the single \"Cannot verify pixel parity\"\n  message; embedded-subset `allowable` uses a combining-mark range check\n  instead of full NFC; standard-font eligibility approximates WinAnsi\n  with cp1252 printable ranges.\n- **U164** PDF signing uses the host `openssl` CLI (CMS sign/verify) instead\n  of embedded @signpdf; placeholder capacity is 8 KiB CMS; pyHanko\n  independent PAdES validation fails closed `unsupported_engine`. (There\n  is no `append_signature` op in TS `pdf_edit`; an earlier draft of this\n  entry claimed a delegation that does not exist.)
 - **U163** Chrome launch/close paths skip the TS browser-lifecycle
   ownership registry, reuse detection, external-mutation assert, and
   lifecycle lock, and virtual-display mode fails closed; the 30s profile
@@ -1472,6 +1468,14 @@ Slice 49 (measured 2026-12-13):
 | Live sign+verify (real provider) | — | `pdf_sign` status verified + signatureCount 1, `pdf_verify_signature` cryptographicSignatureValid true with full warning relayed | ✓ |
 | Regression: slices 1–48 tests | — | still green (42/42 suite) | ✓ |
 
+Slice 50 (measured 2026-12-13):
+
+| Target | Baseline | Slice 50 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `pdf_vector_searchable_flow` | — | 1/1 pass (pikepdf replace verified by extraction in-test, redact confirm gate, not_scanned + hash_required gates) | PARITY ✓ (slice scope) |
+| Live vector+OCR (real provider) | — | `pdf_edit_vector_exact` verified (vectorGraphicsPreserved true); `pdf_ocr_searchable` via RapidOCR PP-OCRv6-small on image-only page (newSearchablePages [1], mappedTextLines 1) | ✓ |
+| Regression: slices 1–49 tests | — | still green (43/43 suite; zlib FlateDecode fix) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1511,7 +1515,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–49 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–50 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
