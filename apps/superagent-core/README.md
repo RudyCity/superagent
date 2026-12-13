@@ -253,3 +253,8 @@ Slice 38 (CDP tail batch 1) evidence: extended cdp_tools_flow (18 turns)
 proves pdf artifact bytes, emulate/reset strings, and drag result against
 the bun stub; live run drove headless Chrome through a real HTML5 drop
 (title side effect), mobile emulation, and a 19.5 KB PDF artifact.
+
+Slice 39 (CDP cursor batch) evidence: extended cdp_tools_flow (25 turns)
+proves all seven cursor commands against the bun stub; live run drove
+headless Chrome hover→native-click with on-page mouseenter/click side
+effects and consistent cursor-store reads.

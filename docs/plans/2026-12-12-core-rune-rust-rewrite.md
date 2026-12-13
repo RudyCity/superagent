@@ -456,6 +456,13 @@ contracts below, captured from source and live responses:
   aliases drag/drag_drop). Sources: `chromeCdpTools.ts:1995,2281`,
   `chromeCdpArtifacts.ts`, `chromeCdpEmulation.ts`,
   `chromeCdpCursor.ts:479,664,709,881`.
+- **C50 CDP cursor batch** (slice 39): move/hover/click_cursor (native
+  Bézier mouse with elementFromPoint hit-verification gate), show/hide
+  visual overlay (legacy actor, persistent script registration),
+  get_cursor (per-tab position store, TS (400,300) default), scroll_cursor
+  wheel; drag now starts from the cursor store and updates the visual
+  overlay. Sources: `chromeCdpCursor.ts` (executeCursorCommand,
+  dispatchHumanMouseMove/Click, overlay builders).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -532,7 +539,7 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 39+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38
+  graph/memory engines) — slice 40+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39
   cover the tool round-trip, permission policy, ninety-one tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive+tail1, documents, PDF subset, media,
@@ -540,10 +547,13 @@ contracts below, captured from source and live responses:
   web_search, git_worktree, schedule, process inspection,
   manage_background_process, read_tool_archive, search_journal) and
   typed subagents.
-- **U153** Visual cursor overlay/persistence and the cursor-position
-  store are not ported: drag pre-move starts at (0,0), source fallback is
-  `current cursor position (0, 0)`, and screenshot attachment on
-  drag/emulate results is skipped (U133 family).
+- **U153** Drag source fallback is `(0, 0)` (TS: cursor-store position);
+  screenshot attachment on drag/emulate results is skipped (U133
+  family). Visual overlay itself is ported in slice 39.
+- **U154** Cursor commands use the single legacy actor identity (name
+  from `cursorName` payload or "SuperAgent"); per-agent cursor ids/
+  colors and multi-actor overlays are not ported. Screenshot attachment
+  on cursor results is skipped (U133 family).
 - **U152** `search_journal` missing-API-key interactive prompts (and
   config mutation) are skipped — keyless Semantic Scholar/CORE run with
   TS auto-mode semantics; per-request 8s abort timeouts are not enforced
@@ -1272,6 +1282,14 @@ Slice 38 (measured 2026-12-13):
 | Live Chrome 159 tail (real provider) | — | drag fired the page's HTML5 drop handler (title `Dropped38`), pdf saved 19,520 bytes to workspace, emulate set 390x844 | ✓ |
 | Regression: slices 1–37 tests | — | still green (35/35 suite) | ✓ |
 
+Slice 39 (measured 2026-12-13):
+
+| Target | Baseline | Slice 39 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `cdp_tools_flow` (extended) | — | 1/1 pass, 25 turns (show/move/hover/native-click/get/scroll/hide cursor strings + position store (400,300)→(150,120)→(100,50)) | PARITY ✓ (slice scope) |
+| Live cursor (real provider) | — | hover fired mouseenter (`yes`), native click changed title (`Clicked39`), get_cursor reported verified center (88, 33) | ✓ |
+| Regression: slices 1–38 tests | — | still green (35/35 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1311,7 +1329,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–38 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–39 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

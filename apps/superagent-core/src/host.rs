@@ -132,6 +132,8 @@ struct HostState {
     stale_cleaned: i64,
     session_teams: Vec<(String, String)>,
     session_modes: Vec<(String, String)>,
+    cursor_positions: Vec<(String, (f64, f64))>,
+    cursor_scripts: Vec<(String, String)>,
     cdp_snapshots: Vec<(String, Vec<Value>, Vec<Value>)>,
 }
 
@@ -157,6 +159,8 @@ fn state() -> &'static Mutex<HostState> {
             stale_cleaned: 0,
             session_teams: Vec::new(),
             session_modes: Vec::new(),
+            cursor_positions: Vec::new(),
+            cursor_scripts: Vec::new(),
             cdp_snapshots: Vec::new(),
         })
     })
@@ -181,6 +185,8 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.stale_cleaned = 0;
     guard.session_teams.clear();
     guard.cdp_snapshots.clear();
+    guard.cursor_positions.clear();
+    guard.cursor_scripts.clear();
 }
 
 fn current_config() -> CoreConfig {
@@ -4559,11 +4565,11 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "click", "type", "wait_for", "extract_links", "select_option", "check_form", "pdf", "emulate_device", "drag_and_drop", "screenshot", "get_cookies"]},
+                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "click", "type", "wait_for", "extract_links", "select_option", "check_form", "pdf", "emulate_device", "drag_and_drop", "move_cursor", "hover_cursor", "click_cursor", "show_cursor", "hide_cursor", "get_cursor", "scroll_cursor", "screenshot", "get_cookies"]},
                         "payload": {"type": ["object", "string"]},
                         "url": {"type": "string"},
                         "debug_port": {"type": "number"},
@@ -22190,13 +22196,275 @@ fn cdp_generate_bezier(
     points
 }
 
+fn cdp_cursor_get(tid: &str) -> (f64, f64) {
+    let guard = state().lock().unwrap();
+    guard
+        .cursor_positions
+        .iter()
+        .find(|(t, _)| t == tid)
+        .map(|(_, p)| *p)
+        .unwrap_or((400.0, 300.0))
+}
+
+fn cdp_cursor_set(tid: &str, pt: (f64, f64)) {
+    let rounded = ((pt.0 * 10.0).round() / 10.0, (pt.1 * 10.0).round() / 10.0);
+    let mut guard = state().lock().unwrap();
+    if let Some(entry) = guard.cursor_positions.iter_mut().find(|(t, _)| t == tid) {
+        entry.1 = rounded;
+    } else {
+        guard.cursor_positions.push((tid.to_string(), rounded));
+    }
+}
+
+fn cdp_cursor_display_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(40)
+        .collect();
+    if cleaned.is_empty() {
+        "SuperAgent".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn cdp_cursor_initials(name: &str) -> String {
+    let clean = cdp_cursor_display_name(name);
+    let segments: Vec<&str> = clean
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let raw = if segments.len() > 1 {
+        let mut s = String::new();
+        s.push(segments[0].chars().next().unwrap_or('S'));
+        s.push(segments[1].chars().next().unwrap_or('A'));
+        s
+    } else {
+        let first = segments.first().copied().unwrap_or("SA");
+        first.chars().take(2).collect()
+    };
+    raw.to_uppercase()
+}
+
+const CDP_CURSOR_DOM_ID: &str = "__superagent_virtual_cursor__";
+const CDP_CURSOR_COLOR: &str = "#1d4ed8";
+
+fn cdp_cursor_overlay_js(name: &str) -> String {
+    let dom_id_json = serde_json::to_string(CDP_CURSOR_DOM_ID).unwrap();
+    let label_json = serde_json::to_string(&cdp_cursor_display_name(name)).unwrap();
+    let initials_json = serde_json::to_string(&cdp_cursor_initials(name)).unwrap();
+    format!(
+        r##"(() => {{
+    let el = document.getElementById({dom_id_json});
+    if (!el) {{
+      el = document.createElement('div');
+      el.id = {dom_id_json};
+      el.setAttribute('data-superagent-cursor', 'true');
+      el.setAttribute('aria-hidden', 'true');
+      el.style.cssText = 'position:fixed;top:0;left:0;width:22px;height:22px;z-index:2147483647;pointer-events: none;transform:translate3d(-50px,-50px,0);opacity:0;transition:opacity .18s ease;will-change:transform;';
+      el.innerHTML = '<span data-superagent-cursor-glyph style="display:block;width:22px;height:22px;pointer-events:none"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 3px rgba(0,0,0,.4))"><path d="M4 3L18 12L11.5 13.5L9 20L4 3Z" fill="{CDP_CURSOR_COLOR}" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/></svg></span><div data-superagent-cursor-ripple style="position:absolute;top:0;left:0;width:24px;height:24px;border:2px solid {CDP_CURSOR_COLOR};border-radius:50%;opacity:0;transform:scale(.4);pointer-events:none;"></div><span data-superagent-cursor-name style="position:absolute;top:19px;left:14px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:{CDP_CURSOR_COLOR};color:#fff;padding:4px 8px;border:1px solid rgba(255,255,255,.75);border-radius:7px;font:600 12px/1.2 system-ui,-apple-system,Segoe UI,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.25);pointer-events:none;"></span>';
+      (document.body || document.documentElement).appendChild(el);
+    }}
+    const label = el.querySelector('[data-superagent-cursor-name]');
+    if (label) label.textContent = {label_json};
+    let avatar = el.querySelector('[data-superagent-cursor-avatar]');
+    if (!avatar) {{
+      avatar = document.createElement('span');
+      avatar.setAttribute('data-superagent-cursor-avatar', 'true');
+      avatar.style.cssText = 'position:absolute;top:-16px;left:14px;min-width:20px;height:20px;padding:0 3px;box-sizing:border-box;border-radius:50%;background:{CDP_CURSOR_COLOR};border:1px solid #fff;color:#fff;text-align:center;font:600 9px/19px system-ui,sans-serif;pointer-events:none;';
+      el.appendChild(avatar);
+    }}
+    avatar.textContent = {initials_json};
+    if (!el.hasAttribute('data-superagent-cursor-state')) {{
+      el.setAttribute('data-superagent-cursor-state', 'hidden');
+    }}
+    return true;
+  }})()"##
+    )
+}
+
+fn cdp_cursor_update_js(x: f64, y: f64, ripple: bool, reveal: bool) -> String {
+    let dom_id_json = serde_json::to_string(CDP_CURSOR_DOM_ID).unwrap();
+    let xs = cdp_num_fmt(x);
+    let ys = cdp_num_fmt(y);
+    let reveal_block = if reveal {
+        r##"        el.style.opacity = '1';
+        el.setAttribute('data-superagent-cursor-state', 'active');
+        if (el.__superagentCursorHideTimer !== undefined) {
+          clearTimeout(el.__superagentCursorHideTimer);
+        }
+        el.__superagentCursorHideTimer = setTimeout(() => {
+          if (el.isConnected) {
+            el.style.opacity = '0';
+            el.setAttribute('data-superagent-cursor-state', 'hidden');
+          }
+          el.__superagentCursorHideTimer = undefined;
+        }, 4000);
+"##
+    } else {
+        ""
+    };
+    let ripple_block = if ripple {
+        r##"        const rip = el.querySelector('[data-superagent-cursor-ripple]');
+        if (rip) {
+          rip.style.transition = 'none';
+          rip.style.transform = 'scale(0.4)';
+          rip.style.opacity = '0.9';
+          rip.offsetHeight;
+          rip.style.transition = 'transform .35s cubic-bezier(0,0,0.2,1), opacity .35s ease-out';
+          rip.style.transform = 'scale(2.2)';
+          rip.style.opacity = '0';
+        }
+"##
+    } else {
+        ""
+    };
+    format!(
+        r##"(() => {{
+    const el = document.getElementById({dom_id_json});
+    if (el) {{
+      el.style.transform = 'translate3d({xs}px, {ys}px, 0)';
+      try {{
+        let hit = document.elementFromPoint({xs}, {ys});
+        for (let depth = 0; hit && hit.shadowRoot && depth < 4; depth++) {{
+          const inner = hit.shadowRoot.elementFromPoint({xs}, {ys});
+          if (!inner || inner === hit) break;
+          hit = inner;
+        }}
+        const cssCursor = hit ? getComputedStyle(hit).cursor : 'default';
+        const semanticText = hit && (hit.matches('input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]),textarea,[contenteditable="true"]'));
+        const kind = cssCursor === 'pointer' || cssCursor === 'grab' || cssCursor === 'grabbing' ? 'pointer'
+          : cssCursor === 'text' || semanticText ? 'text'
+          : cssCursor === 'crosshair' ? 'crosshair' : 'arrow';
+        if (el.getAttribute('data-superagent-cursor-kind') !== kind) {{
+          const glyph = el.querySelector('[data-superagent-cursor-glyph]');
+          if (glyph) {{
+            const shape = kind === 'pointer'
+              ? '<path d="M9 21l-3-6a2 2 0 0 1 3-2l1 1V5a2 2 0 0 1 4 0v6a2 2 0 0 1 3 0 2 2 0 0 1 3 2v4c0 2-2 4-4 4H9Z" fill="white" stroke="black" stroke-width="1.4"/>'
+              : kind === 'text'
+              ? '<path d="M9 3h6M12 3v18M9 21h6M9 8L7 10M15 8l2 2M9 16l-2-2M15 16l2-2" fill="none" stroke="white" stroke-width="2.8" stroke-linecap="round"/><path d="M9 3h6M12 3v18M9 21h6" stroke="black" stroke-width="1.3"/>'
+              : kind === 'crosshair'
+              ? '<circle cx="12" cy="12" r="5" fill="none" stroke="white" stroke-width="2.4"/><path d="M12 1v7m0 8v7M1 12h7m8 0h7" stroke="white" stroke-width="2.4"/>'
+              : '<path d="M4 3L18 12L11.5 13.5L9 20L4 3Z" fill="{CDP_CURSOR_COLOR}" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/>';
+            glyph.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 3px rgba(0,0,0,.4))">' + shape + '</svg>';
+          }}
+          el.setAttribute('data-superagent-cursor-kind', kind);
+        }}
+      }} catch {{ /* Cosmetic glyph lookup must never block native mouse input. */ }}
+{reveal_block}{ripple_block}    }}
+    return true;
+  }})()"##
+    )
+}
+
+fn cdp_cursor_remove_js() -> String {
+    let dom_id_json = serde_json::to_string(CDP_CURSOR_DOM_ID).unwrap();
+    format!(
+        r##"(() => {{
+    const el = document.getElementById({dom_id_json});
+    if (el) {{
+      if (el.__superagentCursorHideTimer !== undefined) {{
+        clearTimeout(el.__superagentCursorHideTimer);
+      }}
+      el.remove();
+    }}
+    return true;
+  }})()"##
+    )
+}
+
+fn cdp_cursor_persist(
+    client: &mut CdpClient,
+    tid: &str,
+    pos: (f64, f64),
+    name: &str,
+) -> bool {
+    let previous: Option<String> = {
+        let guard = state().lock().unwrap();
+        guard
+            .cursor_scripts
+            .iter()
+            .find(|(t, _)| t == tid)
+            .map(|(_, id)| id.clone())
+    };
+    if let Some(prev) = previous {
+        match client.call(
+            "Page.removeScriptToEvaluateOnNewDocument",
+            serde_json::json!({"identifier": prev}),
+        ) {
+            Ok(_) => {
+                let mut guard = state().lock().unwrap();
+                guard.cursor_scripts.retain(|(t, _)| t != tid);
+            }
+            Err(_) => return false,
+        }
+    }
+    let source = format!(
+        "(() => {{\n    if (window !== window.top) return;\n    const mount = () => {{\n      if (!document.body && !document.documentElement) return;\n      {};\n      {};\n    }};\n    if (document.documentElement) mount();\n    else document.addEventListener('DOMContentLoaded', mount, {{ once: true }});\n  }})()",
+        cdp_cursor_overlay_js(name),
+        cdp_cursor_update_js(pos.0, pos.1, false, false)
+    );
+    match client.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        serde_json::json!({"source": source}),
+    ) {
+        Ok(res) => match res.get("identifier").and_then(|v| v.as_str()) {
+            Some(identifier) if !identifier.is_empty() => {
+                let mut guard = state().lock().unwrap();
+                guard
+                    .cursor_scripts
+                    .push((tid.to_string(), identifier.to_string()));
+                true
+            }
+            _ => false,
+        },
+        Err(_) => false,
+    }
+}
+
+fn cdp_cursor_remove_persistent(client: &mut CdpClient, tid: &str) {
+    let identifier: Option<String> = {
+        let guard = state().lock().unwrap();
+        guard
+            .cursor_scripts
+            .iter()
+            .find(|(t, _)| t == tid)
+            .map(|(_, id)| id.clone())
+    };
+    if let Some(id) = identifier {
+        let _ = client.call(
+            "Page.removeScriptToEvaluateOnNewDocument",
+            serde_json::json!({"identifier": id}),
+        );
+        let mut guard = state().lock().unwrap();
+        guard.cursor_scripts.retain(|(t, _)| t != tid);
+    }
+    let _ = client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": cdp_cursor_remove_js()}),
+    );
+}
+
 fn cdp_dispatch_mouse_move(
     client: &mut CdpClient,
+    tid: &str,
     from: (f64, f64),
     to: (f64, f64),
     steps_opt: Option<i64>,
     step_delay_ms: i64,
+    visual: bool,
+    name: &str,
 ) -> Result<usize, String> {
+    if visual {
+        let _ = client.call(
+            "Runtime.evaluate",
+            serde_json::json!({"expression": cdp_cursor_overlay_js(name)}),
+        );
+    }
     let trajectory = cdp_generate_bezier(from, to, steps_opt);
     let total = trajectory.len();
     for (i, pt) in trajectory.iter().enumerate() {
@@ -22204,9 +22472,19 @@ fn cdp_dispatch_mouse_move(
             "Input.dispatchMouseEvent",
             serde_json::json!({"type": "mouseMoved", "x": cdp_num_value(pt.0), "y": cdp_num_value(pt.1), "buttons": 0}),
         )?;
+        if visual {
+            let _ = client.call(
+                "Runtime.evaluate",
+                serde_json::json!({"expression": cdp_cursor_update_js(pt.0, pt.1, false, true)}),
+            );
+        }
         if step_delay_ms > 0 && i + 1 < total {
             std::thread::sleep(std::time::Duration::from_millis(step_delay_ms as u64));
         }
+    }
+    cdp_cursor_set(tid, to);
+    if visual {
+        cdp_cursor_persist(client, tid, to, name);
     }
     Ok(total)
 }
@@ -22433,6 +22711,7 @@ fn cdp_build_html5_drag_js(source_selector: &str, target_selector: &str) -> Stri
 
 fn cdp_dispatch_drag(
     client: &mut CdpClient,
+    tid: &str,
     start: (f64, f64),
     target: (f64, f64),
     mode: &str,
@@ -22442,16 +22721,34 @@ fn cdp_dispatch_drag(
     drop_dwell_ms: i64,
     source_selector: Option<&str>,
     target_selector: Option<&str>,
+    visual: bool,
+    name: &str,
 ) -> Result<usize, String> {
     let mut total_steps: usize = 0;
     if mode == "mouse" || mode == "both" {
-        let pre = cdp_dispatch_mouse_move(client, (0.0, 0.0), start, Some(8), 8)?;
+        let cursor_from = cdp_cursor_get(tid);
+        let pre = cdp_dispatch_mouse_move(
+            client,
+            tid,
+            cursor_from,
+            start,
+            Some(8),
+            8,
+            visual,
+            name,
+        )?;
         total_steps += pre;
         std::thread::sleep(std::time::Duration::from_millis(50));
         client.call(
             "Input.dispatchMouseEvent",
             serde_json::json!({"type": "mousePressed", "x": cdp_num_value(start.0), "y": cdp_num_value(start.1), "button": "left", "buttons": 1, "clickCount": 1}),
         )?;
+        if visual {
+            let _ = client.call(
+                "Runtime.evaluate",
+                serde_json::json!({"expression": cdp_cursor_update_js(start.0, start.1, true, true)}),
+            );
+        }
         if hold_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(hold_ms as u64));
         }
@@ -22473,6 +22770,12 @@ fn cdp_dispatch_drag(
                 "Input.dispatchMouseEvent",
                 serde_json::json!({"type": "mouseMoved", "x": cdp_num_value(pt.0), "y": cdp_num_value(pt.1), "button": "left", "buttons": 1}),
             )?;
+            if visual {
+                let _ = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": cdp_cursor_update_js(pt.0, pt.1, false, true)}),
+                );
+            }
             if step_delay_ms > 0 && i + 1 < tlen {
                 std::thread::sleep(std::time::Duration::from_millis(step_delay_ms as u64));
             }
@@ -22485,6 +22788,10 @@ fn cdp_dispatch_drag(
             "Input.dispatchMouseEvent",
             serde_json::json!({"type": "mouseReleased", "x": cdp_num_value(target.0), "y": cdp_num_value(target.1), "button": "left", "buttons": 0, "clickCount": 1}),
         )?;
+        cdp_cursor_set(tid, target);
+        if visual {
+            cdp_cursor_persist(client, tid, target, name);
+        }
     }
     if mode == "html5" || mode == "both" {
         if let (Some(ss), Some(ts)) = (source_selector, target_selector) {
@@ -22503,6 +22810,297 @@ fn cdp_dispatch_drag(
     Ok(total_steps)
 }
 
+fn cdp_execute_cursor_command(
+    client: &mut CdpClient,
+    tid: &str,
+    command: &str,
+    field: &dyn Fn(&str) -> Value,
+    name: &str,
+) -> Result<String, String> {
+    let field_str = |key: &str| -> String {
+        match field(key) {
+            Value::String(s) => s,
+            _ => String::new(),
+        }
+    };
+    let num_ts = |key: &str| -> f64 {
+        match field(key) {
+            Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+            Value::String(s) => s.trim().parse::<f64>().unwrap_or(f64::NAN),
+            _ => f64::NAN,
+        }
+    };
+    match command {
+        "get_cursor" => {
+            let pos = cdp_cursor_get(tid);
+            Ok(format!(
+                "control_chrome_cdp: Current cursor position: ({}, {}) for tab '{}'.",
+                cdp_num_fmt(pos.0),
+                cdp_num_fmt(pos.1),
+                tid
+            ))
+        }
+        "show_cursor" => {
+            client.call(
+                "Runtime.evaluate",
+                serde_json::json!({"expression": cdp_cursor_overlay_js(name)}),
+            )?;
+            let position = cdp_cursor_get(tid);
+            client.call(
+                "Input.dispatchMouseEvent",
+                serde_json::json!({"type": "mouseMoved", "x": cdp_num_value(position.0), "y": cdp_num_value(position.1), "buttons": 0}),
+            )?;
+            let _ = client.call(
+                "Runtime.evaluate",
+                serde_json::json!({"expression": cdp_cursor_update_js(position.0, position.1, false, true)}),
+            );
+            let persistent = cdp_cursor_persist(client, tid, position, name);
+            Ok(if persistent {
+                "control_chrome_cdp: visual cursor overlay enabled on page (persistent across navigation).".to_string()
+            } else {
+                "control_chrome_cdp: visual cursor overlay enabled on page (navigation persistence unavailable).".to_string()
+            })
+        }
+        "hide_cursor" => {
+            cdp_cursor_remove_persistent(client, tid);
+            Ok(
+                "control_chrome_cdp: visual cursor overlay removed from page and navigation registration removed."
+                    .to_string(),
+            )
+        }
+        "scroll_cursor" => {
+            let delta_x = num_ts("deltaX");
+            let delta_y = num_ts("deltaY");
+            if !delta_x.is_finite()
+                || !delta_y.is_finite()
+                || (delta_x == 0.0 && delta_y == 0.0)
+                || delta_x.abs() > 10000.0
+                || delta_y.abs() > 10000.0
+            {
+                return Ok(
+                    "control_chrome_cdp failed: scroll_cursor requires bounded nonzero deltaX/deltaY."
+                        .to_string(),
+                );
+            }
+            let current = cdp_cursor_get(tid);
+            let x_raw = field("x");
+            let y_raw = field("y");
+            let x = if matches!(x_raw, Value::Number(_)) {
+                x_raw.as_f64().unwrap_or(f64::NAN)
+            } else {
+                current.0
+            };
+            let y = if matches!(y_raw, Value::Number(_)) {
+                y_raw.as_f64().unwrap_or(f64::NAN)
+            } else {
+                current.1
+            };
+            if !x.is_finite() || !y.is_finite() {
+                return Ok(
+                    "control_chrome_cdp failed: scroll_cursor coordinates must be finite."
+                        .to_string(),
+                );
+            }
+            let visual = field("visualCursor") != Value::Bool(false)
+                && field("visual") != Value::Bool(false);
+            if visual {
+                client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": cdp_cursor_overlay_js(name)}),
+                )?;
+                let _ = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": cdp_cursor_update_js(x, y, false, true)}),
+                );
+            }
+            client.call(
+                "Input.dispatchMouseEvent",
+                serde_json::json!({"type": "mouseMoved", "x": cdp_num_value(x), "y": cdp_num_value(y), "buttons": 0}),
+            )?;
+            client.call(
+                "Input.dispatchMouseEvent",
+                serde_json::json!({"type": "mouseWheel", "x": cdp_num_value(x), "y": cdp_num_value(y), "deltaX": cdp_num_value(delta_x), "deltaY": cdp_num_value(delta_y)}),
+            )?;
+            cdp_cursor_set(tid, (x, y));
+            if visual {
+                cdp_cursor_persist(client, tid, (x, y), name);
+            }
+            Ok(format!(
+                "control_chrome_cdp: real CDP wheel dispatched at ({}, {}) delta ({}, {}).",
+                cdp_num_fmt(x),
+                cdp_num_fmt(y),
+                cdp_num_fmt(delta_x),
+                cdp_num_fmt(delta_y)
+            ))
+        }
+        "move_cursor" | "hover_cursor" | "click_cursor" => {
+            let x_num = field("x").as_f64().filter(|f| f.is_finite());
+            let y_num = field("y").as_f64().filter(|f| f.is_finite());
+            let selector_raw = field_str("selector");
+            let mut target_pt: Option<(f64, f64)> = None;
+            if let (Some(xv), Some(yv)) = (x_num, y_num) {
+                target_pt = Some((xv, yv));
+            } else if !selector_raw.is_empty() {
+                match cdp_resolve_element_center(client, &selector_raw) {
+                    Some(p) => target_pt = Some(p),
+                    None => {
+                        return Ok(format!(
+                            "control_chrome_cdp failed: could not locate element with selector '{selector_raw}'."
+                        ));
+                    }
+                }
+            }
+            let Some(target_pt) = target_pt else {
+                return Ok(
+                    "control_chrome_cdp failed: cursor interaction requires either { x, y } coordinates or { selector }."
+                        .to_string(),
+                );
+            };
+            if !target_pt.0.is_finite() || !target_pt.1.is_finite() {
+                return Ok(
+                    "control_chrome_cdp failed: cursor coordinates must be finite numbers."
+                        .to_string(),
+                );
+            }
+            let steps_opt = field("steps")
+                .as_f64()
+                .filter(|f| f.is_finite())
+                .map(|f| f.trunc() as i64);
+            let step_delay = field("step_delay_ms")
+                .as_f64()
+                .filter(|f| f.is_finite())
+                .map(|f| f.trunc() as i64)
+                .unwrap_or(8);
+            let visual = field("visualCursor") != Value::Bool(false)
+                && field("visual") != Value::Bool(false);
+            let dwell_ms: f64 = match field("dwell_ms") {
+                Value::Null => 450.0,
+                other => other
+                    .as_f64()
+                    .unwrap_or_else(|| match &other {
+                        Value::String(s) => s.trim().parse::<f64>().unwrap_or(f64::NAN),
+                        _ => f64::NAN,
+                    }),
+            };
+            if !dwell_ms.is_finite() || dwell_ms < 0.0 || dwell_ms > 5000.0 {
+                return Ok(
+                    "control_chrome_cdp failed: dwell_ms must be 0–5000 milliseconds."
+                        .to_string(),
+                );
+            }
+            let ensure_hit = |client: &mut CdpClient, selector: &str, pt: (f64, f64)| -> Result<(), String> {
+                if selector.is_empty() {
+                    return Ok(());
+                }
+                let sel_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string());
+                let expr = format!(
+                    "(() => {{\n            const selected = document.querySelector({sel_json});\n            const hit = document.elementFromPoint({}, {});\n            return !!selected && !!hit &&\n              (selected === hit || selected.contains(hit) || !!hit.closest?.({sel_json}));\n          }})()",
+                    cdp_num_fmt(pt.0),
+                    cdp_num_fmt(pt.1)
+                );
+                let report = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": expr, "returnByValue": true}),
+                )?;
+                if report.pointer("/result/value").and_then(|v| v.as_bool()) != Some(true) {
+                    return Err(
+                        "Native cursor target is covered or moved; action aborted.".to_string()
+                    );
+                }
+                Ok(())
+            };
+            if command == "click_cursor" {
+                let press_ms: f64 = match field("press_ms") {
+                    Value::Null => 65.0,
+                    other => other
+                        .as_f64()
+                        .unwrap_or_else(|| match &other {
+                            Value::String(s) => s.trim().parse::<f64>().unwrap_or(f64::NAN),
+                            _ => f64::NAN,
+                        }),
+                };
+                if !press_ms.is_finite() || press_ms < 0.0 || press_ms > 1000.0 {
+                    return Ok(
+                        "control_chrome_cdp failed: press_ms must be 0–1000 milliseconds."
+                            .to_string(),
+                    );
+                }
+                let from = cdp_cursor_get(tid);
+                let move_result = (|| -> Result<usize, String> {
+                    let steps_dispatched = cdp_dispatch_mouse_move(
+                        client,
+                        tid,
+                        from,
+                        target_pt,
+                        steps_opt,
+                        step_delay,
+                        visual,
+                        name,
+                    )?;
+                    if dwell_ms > 0.0 {
+                        std::thread::sleep(std::time::Duration::from_millis(dwell_ms as u64));
+                    }
+                    if visual {
+                        let _ = client.call(
+                            "Runtime.evaluate",
+                            serde_json::json!({"expression": cdp_cursor_update_js(target_pt.0, target_pt.1, true, true)}),
+                        );
+                    }
+                    ensure_hit(client, &selector_raw, target_pt)?;
+                    client.call(
+                        "Input.dispatchMouseEvent",
+                        serde_json::json!({"type": "mousePressed", "x": cdp_num_value(target_pt.0), "y": cdp_num_value(target_pt.1), "button": "left", "clickCount": 1}),
+                    )?;
+                    if press_ms > 0.0 {
+                        std::thread::sleep(std::time::Duration::from_millis(press_ms as u64));
+                    }
+                    client.call(
+                        "Input.dispatchMouseEvent",
+                        serde_json::json!({"type": "mouseReleased", "x": cdp_num_value(target_pt.0), "y": cdp_num_value(target_pt.1), "button": "left", "clickCount": 1}),
+                    )?;
+                    Ok(steps_dispatched)
+                })();
+                return Ok(match move_result {
+                    Ok(steps) => format!(
+                        "control_chrome_cdp: native mouse click dispatched once at ({}, {}) in {} trajectory steps.",
+                        cdp_num_fmt(target_pt.0),
+                        cdp_num_fmt(target_pt.1),
+                        steps
+                    ),
+                    Err(e) => format!("control_chrome_cdp failed: {e}"),
+                });
+            }
+            let from = cdp_cursor_get(tid);
+            let steps_dispatched =
+                cdp_dispatch_mouse_move(client, tid, from, target_pt, steps_opt, step_delay, visual, name)?;
+            if command == "hover_cursor" {
+                if dwell_ms > 0.0 {
+                    std::thread::sleep(std::time::Duration::from_millis(dwell_ms as u64));
+                }
+                if let Err(e) = ensure_hit(client, &selector_raw, target_pt) {
+                    return Ok(format!("control_chrome_cdp failed: {e}"));
+                }
+                return Ok(format!(
+                    "control_chrome_cdp: native mouse hover dispatched at ({}, {}) with {}ms dwell, across {} steps.",
+                    cdp_num_fmt(target_pt.0),
+                    cdp_num_fmt(target_pt.1),
+                    cdp_num_fmt(dwell_ms),
+                    steps_dispatched
+                ));
+            }
+            Ok(format!(
+                "control_chrome_cdp: cursor moved naturally to ({}, {}) in {} trajectory steps.",
+                cdp_num_fmt(target_pt.0),
+                cdp_num_fmt(target_pt.1),
+                steps_dispatched
+            ))
+        }
+        _ => Ok(format!(
+            "control_chrome_cdp: unknown cursor command '{command}'."
+        )),
+    }
+}
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -22513,6 +23111,7 @@ fn execute_control_chrome_cdp(
     let command = match command_raw.as_str() {
         "select_dropdown" | "pick_option" => "select_option".to_string(),
         "check_form_readiness" | "audit_form" => "check_form".to_string(),
+        "move_mouse" => "move_cursor".to_string(),
         "drag" | "drag_drop" => "drag_and_drop".to_string(),
         "set_device" | "set_viewport" | "emulate_viewport" => "emulate_device".to_string(),
         _ => command_raw.clone(),
@@ -22563,6 +23162,13 @@ fn execute_control_chrome_cdp(
         "pdf",
         "emulate_device",
         "drag_and_drop",
+        "move_cursor",
+        "hover_cursor",
+        "click_cursor",
+        "show_cursor",
+        "hide_cursor",
+        "get_cursor",
+        "scroll_cursor",
     ];
     if command_raw.is_empty() {
         return (
@@ -23659,6 +24265,26 @@ fn execute_control_chrome_cdp(
                     out_path.replace('\\', "/")
                 ))
             }
+            "move_cursor" | "hover_cursor" | "click_cursor" | "show_cursor" | "hide_cursor"
+            | "get_cursor" | "scroll_cursor" => {
+                let (mut client, tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let cursor_name = {
+                    let n = field_str("cursorName");
+                    if n.trim().is_empty() {
+                        "SuperAgent".to_string()
+                    } else {
+                        n
+                    }
+                };
+                Ok(cdp_execute_cursor_command(
+                    &mut client,
+                    &tid,
+                    &command,
+                    &field,
+                    &cursor_name,
+                )?)
+            }
             "pdf" => {
                 let (mut client, _tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
@@ -23742,8 +24368,19 @@ fn execute_control_chrome_cdp(
                 let step_delay = num_opt(&["step_delay_ms", "stepDelayMs"]).unwrap_or(8);
                 let hold_ms = num_opt(&["hold_duration_ms", "holdDurationMs"]).unwrap_or(60);
                 let drop_dwell = num_opt(&["drop_dwell_ms", "dropDwellMs"]).unwrap_or(60);
+                let visual = field("visualCursor") != Value::Bool(false)
+                    && field("visual") != Value::Bool(false);
+                let drag_name = {
+                    let n = field_str("cursorName");
+                    if n.trim().is_empty() {
+                        "SuperAgent".to_string()
+                    } else {
+                        n
+                    }
+                };
                 let total_steps = cdp_dispatch_drag(
                     &mut client,
+                    &tid,
                     src_pt,
                     tgt_pt,
                     mode,
@@ -23753,6 +24390,8 @@ fn execute_control_chrome_cdp(
                     drop_dwell,
                     src_sel.as_deref(),
                     tgt_sel.as_deref(),
+                    visual,
+                    &drag_name,
                 )?;
                 Ok(format!(
                     "control_chrome_cdp: dragged successfully from {src_desc} to {tgt_desc} in {total_steps} trajectory steps [mode: {mode}]."
@@ -32572,6 +33211,20 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("visual cursor overlay enabled on page") {
+                            sse_text("cur-show-ok")
+                        } else if last_content.contains("cursor moved naturally to (150, 120)") {
+                            sse_text("cur-move-ok")
+                        } else if last_content.contains("native mouse hover dispatched") {
+                            sse_text("cur-hover-ok")
+                        } else if last_content.contains("native mouse click dispatched once") {
+                            sse_text("cur-click-ok")
+                        } else if last_content.contains("Current cursor position: (100, 50)") {
+                            sse_text("cur-get-ok")
+                        } else if last_content.contains("real CDP wheel dispatched") {
+                            sse_text("cur-scroll-ok")
+                        } else if last_content.contains("visual cursor overlay removed") {
+                            sse_text("cur-hide-ok")
                         } else if last_content.contains("PDF saved to") {
                             sse_text("cdp-pdf-ok")
                         } else if last_content.contains("device emulation set to 'mobile'") {
@@ -33266,6 +33919,48 @@ process.stdin.on("data", (chunk) => {
                             "call_186",
                             "schedule",
                             &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
+                        )
+                    } else if last_content.contains("show the cursor") {
+                        sse_tool(
+                            "call_241",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "show_cursor"}),
+                        )
+                    } else if last_content.contains("move the cursor") {
+                        sse_tool(
+                            "call_242",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "move_cursor", "x": 150, "y": 120}),
+                        )
+                    } else if last_content.contains("hover the button") {
+                        sse_tool(
+                            "call_243",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "hover_cursor", "selector": "#push", "dwell_ms": 10}),
+                        )
+                    } else if last_content.contains("native click the push button") {
+                        sse_tool(
+                            "call_244",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "click_cursor", "selector": "#push"}),
+                        )
+                    } else if last_content.contains("get the cursor position") {
+                        sse_tool(
+                            "call_245",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "get_cursor"}),
+                        )
+                    } else if last_content.contains("scroll the cursor") {
+                        sse_tool(
+                            "call_246",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "scroll_cursor", "deltaX": 0, "deltaY": 100}),
+                        )
+                    } else if last_content.contains("hide the cursor") {
+                        sse_tool(
+                            "call_247",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "hide_cursor"}),
                         )
                     } else if last_content.contains("print the page to pdf") {
                         sse_tool(
@@ -36583,6 +37278,8 @@ Bun.serve({
             reply({ result: { type: "string", value: JSON.stringify({ ok: true, type: "native", selected: "Basic", selectedIndex: 1, availableCount: 2 }) } });
           } else if (e.includes("fieldElements")) {
             reply({ result: { type: "string", value: JSON.stringify({ ok: true, readyToSubmit: false, status: "INCOMPLETE", fieldCount: 1, filledCount: 0, missingRequired: [{ tag: "input", type: "text", label: "Name", validationMessage: "" }], visibleErrors: [], submitButtons: [{ text: "Submit", disabled: false, type: "submit" }] }) } });
+          } else if (e.includes("elementFromPoint")) {
+            reply({ result: { type: "boolean", value: true } });
           } else if (e.includes("innerWidth")) {
             reply({ result: { type: "string", value: e.includes("navigator.userAgent") ? JSON.stringify({ innerWidth: 390, innerHeight: 844, dpr: 3, mobile: true }) : JSON.stringify({ innerWidth: 1280, innerHeight: 720, dpr: 1 }) } });
           } else if (e.includes("getBoundingClientRect")) {
@@ -36773,6 +37470,34 @@ Bun.serve({
         assert!(
             run_turn(&mut engine, "drag the card to the column please", "cdpflow-018", true)
                 .contains("cdp-drag-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "show the cursor please", "cdpflow-019", true)
+                .contains("cur-show-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "move the cursor please", "cdpflow-020", true)
+                .contains("cur-move-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "hover the button please", "cdpflow-021", true)
+                .contains("cur-hover-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "native click the push button please", "cdpflow-022", true)
+                .contains("cur-click-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "get the cursor position please", "cdpflow-023", true)
+                .contains("cur-get-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "scroll the cursor please", "cdpflow-024", true)
+                .contains("cur-scroll-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "hide the cursor please", "cdpflow-025", true)
+                .contains("cur-hide-ok")
         );
         let shot_meta = std::fs::metadata(dir.join("shot.png")).expect("screenshot file written");
         assert!(shot_meta.len() > 0, "screenshot must be non-empty");
