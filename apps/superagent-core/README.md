@@ -183,3 +183,10 @@ Slice 24 (media tools) evidence: fixture test inspects a generated 2×2
 PNG, probes capabilities/plan, resizes to verified 4×4 and converts to
 JPEG; live run had the real model run all five media calls in one turn
 with outputs verified by ffprobe and on disk.
+
+Slice 25 (selfdev lessons + synthesize) evidence: fixture test drives
+list→approve→retire over a seeded lessons store with the evidence gate,
+then synthesizes a candidate skill verified on disk; live run had the
+real model list+approve the seeded lesson and synthesize ws-reconnect
+with the artifact verified in the workspace. Also strips Windows
+verbatim path prefixes from canonicalized outputs.

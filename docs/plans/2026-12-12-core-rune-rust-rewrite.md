@@ -343,6 +343,19 @@ contracts below, captured from source and live responses:
   capabilities probing (ffmpeg/python module probe/soffice/realesrgan).
   Sources: `mediaTools.ts`, `media/mediaEngine.ts`,
   `media/mediaPlanner.ts`, `media/mediaFormatGuard.ts`.
+- **C36 Selfdev lessons + skill synthesis** (slice 25): `selfdev_review`
+  over the shared `<config>/selfdev.json` store (spin-lock atomic
+  mutate, revision-CAS lifecycle approve/reject/retire/edit with audit
+  decisions, evidence-gated approval via the `selfdev_events` history.db
+  table) and `synthesize_skill` (TS markdown generation/sanitization
+  ported verbatim; versioned inactive candidates under
+  `.superagent/skill-candidates/<name>/<sha12>/` with integrity-sealed
+  record.json). Also strips Windows `//?/` verbatim prefixes from
+  canonicalized paths (pdf/media/skill outputs now match Node realpath
+  forms). Sources: `selfdevReviewTool.ts`, `reviewService.ts`,
+  `eventStore.ts`, `types.ts`, `lessonValidation.ts`,
+  `synthesizeSkillTool.ts`, `skillSynthesizer.ts`, `skillLifecycle.ts`
+  (create path), `selfdevConfig.ts`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -419,10 +432,23 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 25+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24
-  cover the tool round-trip, permission policy, seventy-four tools (incl.
+  graph/memory engines) — slice 26+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25
+  cover the tool round-trip, permission policy, seventy-six tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
-  browser CDP subset, documents, PDF subset, media) and typed subagents.
+  browser CDP subset, documents, PDF subset, media, selfdev) and typed
+  subagents.
+- **U129** Skill candidate metadata digest is computed over the slice's
+  sorted-key JSON serialization; TS-created candidate records will fail
+  slice integrity verification (and vice versa) — creation is
+  slice-consistent only.
+- **U130** Selfdev evidence decode returns stored event JSON as-is
+  (TS validateEvent re-validation/redaction counting is approximated);
+  the slice has no event collector, so new evidence enters the store
+  only via TS-written rows.
+- **U131** Review-reason redaction reuses the slice token scanner with
+  URL stripping; marker spellings differ from TS on some patterns.
+- **U132** Skill tracker recording (recordSkillSynthesized) is skipped
+  in the slice (TS swallows its errors as well).
 - **U125** Media backend is ffmpeg (TS uses sharp + python); result
   `backend` fields report slice labels (`ffmpeg`, `ffmpeg + slice-pdf`,
   `slice-xlsx`) instead of TS backend names.
@@ -964,6 +990,14 @@ Slice 24 (measured 2026-12-13):
 | Live media chain (real provider + ffmpeg) | — | model ran inspect/capabilities/plan/transform/convert in one turn; resized.png probed 4×4; tiny.jpg written | ✓ |
 | Regression: slices 1–23 tests | — | still green (23/23 suite) | ✓ |
 
+Slice 25 (measured 2026-12-13):
+
+| Target | Baseline | Slice 25 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `selfdev_tools_flow` | — | 1/1 pass (list→approve(v2)→retire(v3) over seeded selfdev.json with ev1 evidence gate; synthesize writes candidate SKILL.md+record.json; audit decisions persisted) | PARITY ✓ (slice scope) |
+| Live selfdev lifecycle (real provider) | — | model listed + approved seeded lesson verbatim; synthesized ws-reconnect candidate (artifact verified on disk) | ✓ |
+| Regression: slices 1–24 tests | — | still green (24/24 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1003,7 +1037,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–24 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–25 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

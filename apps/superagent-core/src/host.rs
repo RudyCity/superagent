@@ -4139,6 +4139,45 @@ fn tool_schemas() -> Value {
                     "required": ["jobs"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "selfdev_review",
+                "description": "Inspect, approve, reject, retire, or edit Self-Dev behavioral lessons for the current workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["list", "inspect", "approve", "reject", "retire", "edit"]},
+                        "lessonId": {"type": "string"},
+                        "version": {"type": "number"},
+                        "status": {"type": "string", "enum": ["candidate", "active", "retired"]},
+                        "reason": {"type": "string"},
+                        "statement": {"type": "string"},
+                        "rationale": {"type": "string"},
+                        "tags": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "synthesize_skill",
+                "description": "Synthesizes an inactive, versioned skill candidate from a workflow. Candidate is stored outside runtime discovery and requires verified Selfdev task evidence, evaluation, and explicit interactive CLI approval before activation.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "taskDescription": {"type": "string"},
+                        "skillName": {"type": "string"},
+                        "category": {"type": "string"},
+                        "evidenceIds": {"type": "array", "items": {"type": "string"}},
+                        "metadata": {"type": "object"}
+                    },
+                    "required": ["taskDescription"]
+                }
+            }
         }
     ])
 }
@@ -4251,6 +4290,8 @@ fn tool_description(name: &str, args: &Value) -> String {
         "media_transform" => format!("Transform media ({}): {}", get("operation"), get("inputPath")),
         "media_convert" => format!("Convert media: {}", get("outputPath")),
         "media_batch" => "Batch media jobs".to_string(),
+        "selfdev_review" => format!("Selfdev review ({})", get("action")),
+        "synthesize_skill" => format!("Synthesize skill: {}", get("skillName")),
         "call_mcp_tool" => format!("Call MCP tool: {}/{}", get("server"), get("tool")),
         "list_tools" => "List tools".to_string(),
         "define_subagent" => format!("Define subagent: {}", get("name")),
@@ -5605,6 +5646,8 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "media_transform",
             "media_convert",
             "media_batch",
+            "selfdev_review",
+            "synthesize_skill",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -7421,6 +7464,10 @@ fn shared_visible(
 /// connection strings, well-known token shapes, JWTs, and key=value
 /// secrets. No regex dependency in the slice host by design.
 fn redact_memory_secrets(input: &str) -> String {
+    redact_memory_secrets_cap(input, 4000)
+}
+
+fn redact_memory_secrets_cap(input: &str, cap: usize) -> String {
     // 1) PEM private-key blocks.
     let mut text = String::with_capacity(input.len());
     let mut rest = input;
@@ -7508,7 +7555,7 @@ fn redact_memory_secrets(input: &str) -> String {
         out.push_str(&redact_token(token, &prev_core_lower));
         prev_core_lower = token_core(token).to_lowercase();
     }
-    out.chars().take(4000).collect()
+    out.chars().take(cap).collect()
 }
 
 fn token_core_bounds(token: &str) -> (usize, usize) {
@@ -16903,10 +16950,22 @@ fn pdf_optional_pages(value: Option<&Value>, count: i64) -> PdfResult<Vec<i64>> 
     }
 }
 
+fn strip_extended_prefix(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else if let Some(rest) = s.strip_prefix("//?/") {
+        rest.to_string()
+    } else {
+        s.to_string()
+    }
+}
+
 fn pdf_root_dir(workspace: &str) -> PdfResult<String> {
     let resolved = resolve_path(workspace);
     match std::fs::canonicalize(&resolved) {
-        Ok(p) => Ok(p.to_string_lossy().replace('\\', "/")),
+        Ok(p) => Ok(strip_extended_prefix(
+            &p.to_string_lossy().replace('\\', "/"),
+        )),
         Err(_) => Ok(resolved),
     }
 }
@@ -16929,7 +16988,7 @@ fn pdf_input_path(name: &str, root: &str) -> PdfResult<String> {
         ));
     }
     let real = match std::fs::canonicalize(&candidate) {
-        Ok(p) => p.to_string_lossy().replace('\\', "/"),
+        Ok(p) => strip_extended_prefix(&p.to_string_lossy().replace('\\', "/")),
         Err(_) => {
             return Err(pdf_fail("not_found", "Input file not found.".to_string()))
         }
@@ -16967,7 +17026,7 @@ fn pdf_output_path(name: &str, root: &str) -> PdfResult<String> {
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|| root.to_string());
     let real_parent = match std::fs::canonicalize(&parent) {
-        Ok(p) => p.to_string_lossy().replace('\\', "/"),
+        Ok(p) => strip_extended_prefix(&p.to_string_lossy().replace('\\', "/")),
         Err(_) => {
             return Err(pdf_fail(
                 "path_denied",
@@ -19135,7 +19194,7 @@ fn media_scoped_path(
         let real = std::fs::canonicalize(&requested).map_err(|_| {
             media_fail("input_missing", "Input file does not exist".to_string())
         })?;
-        let real_s = real.to_string_lossy().replace('\\', "/");
+        let real_s = strip_extended_prefix(&real.to_string_lossy().replace('\\', "/"));
         if !pdf_within(&root, &real_s) {
             return Err(media_fail(
                 "path_outside_workspace",
@@ -19162,7 +19221,7 @@ fn media_scoped_path(
             "Output directory must already exist".to_string(),
         )
     })?;
-    let real_parent_s = real_parent.to_string_lossy().replace('\\', "/");
+    let real_parent_s = strip_extended_prefix(&real_parent.to_string_lossy().replace('\\', "/"));
     if !pdf_within(&root, &real_parent_s) {
         return Err(media_fail(
             "path_outside_workspace",
@@ -20483,7 +20542,7 @@ fn media_plan_value(req: &TurnRequest, args: &Value) -> Value {
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|| root.clone());
         let real_parent = match std::fs::canonicalize(&parent) {
-            Ok(p) => p.to_string_lossy().replace('\\', "/"),
+            Ok(p) => strip_extended_prefix(&p.to_string_lossy().replace('\\', "/")),
             Err(_) => {
                 return Ok(plan_error(
                     "output_parent_missing",
@@ -21768,6 +21827,1824 @@ fn execute_media_batch(
     )
 }
 
+struct SelfDevCfg {
+    enabled: bool,
+    store_path: Option<String>,
+}
+
+fn selfdev_config() -> SelfDevCfg {
+    let raw = load_model_config_json();
+    let s = raw.get("settings").and_then(|x| x.get("selfdev")).cloned();
+    let Some(s) = s else {
+        return SelfDevCfg {
+            enabled: true,
+            store_path: None,
+        };
+    };
+    if !s.is_object() {
+        return SelfDevCfg {
+            enabled: false,
+            store_path: None,
+        };
+    }
+    let mut enabled = true;
+    let mut invalid = false;
+    for key in [
+        "enabled",
+        "collectionEnabled",
+        "injectionEnabled",
+        "redactSecrets",
+        "requireKnownEvidence",
+        "userOptOut",
+    ] {
+        match s.get(key) {
+            None => {}
+            Some(Value::Bool(b)) => {
+                if key == "enabled" {
+                    enabled = *b;
+                }
+                if key == "userOptOut" && *b {
+                    enabled = false;
+                }
+            }
+            Some(_) => invalid = true,
+        }
+    }
+    if invalid {
+        enabled = false;
+    }
+    let store_path = s
+        .get("storePath")
+        .and_then(|v| v.as_str())
+        .filter(|p| !p.trim().is_empty() && p.chars().count() <= 4096)
+        .map(|p| p.to_string());
+    SelfDevCfg {
+        enabled,
+        store_path,
+    }
+}
+
+fn selfdev_store_path() -> Result<String, String> {
+    let cfg = selfdev_config();
+    let path = match cfg.store_path {
+        Some(p) => p,
+        None => Path::new(&current_config().config_dir)
+            .join("selfdev.json")
+            .to_string_lossy()
+            .replace('\\', "/"),
+    };
+    if !Path::new(&path).is_absolute() {
+        return Err("storePath must be absolute".to_string());
+    }
+    Ok(path)
+}
+
+fn selfdev_empty_store() -> Value {
+    serde_json::json!({
+        "schemaVersion": 1,
+        "updatedAt": 0,
+        "lessons": [],
+        "reviewDecisions": [],
+    })
+}
+
+fn selfdev_read_store(path: &str) -> Result<Value, String> {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(selfdev_empty_store())
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if meta.len() > 16 * 1024 * 1024 {
+        return Err("Store file too large".to_string());
+    }
+    let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    if content.trim().is_empty() {
+        return Ok(selfdev_empty_store());
+    }
+    let parsed: Value = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+    match parsed.get("lessons") {
+        Some(Value::Array(_)) => {}
+        _ => return Err("Invalid store structure".to_string()),
+    }
+    if let Some(rd) = parsed.get("reviewDecisions") {
+        if !rd.is_array() {
+            return Err("Invalid review audit data".to_string());
+        }
+    }
+    Ok(parsed)
+}
+
+fn selfdev_mutate<F>(path: &str, mutator: F) -> Result<Value, String>
+where
+    F: FnOnce(&mut Value) -> Result<Value, String>,
+{
+    let lock_path = format!("{path}.lock");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut acquired = false;
+    while std::time::Instant::now() < deadline {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(_) => {
+                acquired = true;
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if !acquired {
+        return Err("Could not acquire store lock".to_string());
+    }
+    let run = (|| -> Result<Value, String> {
+        let mut data = selfdev_read_store(path)?;
+        let result = mutator(&mut data)?;
+        let result_time = result
+            .get("updatedAt")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let prev_updated = data
+            .get("updatedAt")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let new_updated = now_ms_i64().max(prev_updated).max(result_time);
+        if let Value::Object(map) = &mut data {
+            map.insert("updatedAt".to_string(), Value::Number(new_updated.into()));
+        }
+        let temp_path = format!("{path}.{}.tmp", rand_hex(16));
+        let write_result = (|| -> Result<(), String> {
+            let mut file = std::fs::File::create(&temp_path)
+                .map_err(|e| e.to_string())?;
+            use std::io::Write as _;
+            file.write_all(
+                serde_json::to_string_pretty(&data)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            )
+            .map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            drop(file);
+            std::fs::rename(&temp_path, path).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if write_result.is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+        }
+        write_result?;
+        Ok(result)
+    })();
+    let _ = std::fs::remove_file(&lock_path);
+    run
+}
+
+fn selfdev_is_valid_lesson(v: &Value) -> bool {
+    let text_ok = |val: Option<&Value>, max: usize| -> bool {
+        match val {
+            Some(Value::String(s)) => {
+                !s.trim().is_empty() && s.chars().count() <= max
+            }
+            _ => false,
+        }
+    };
+    let ts_ok = |val: Option<&Value>| -> Option<i64> {
+        match val {
+            Some(Value::Number(n)) => n.as_i64().filter(|x| *x >= 0),
+            _ => None,
+        }
+    };
+    let strings_ok = |val: Option<&Value>, max_items: usize, max_len: usize| -> bool {
+        match val {
+            Some(Value::Array(items)) => {
+                items.len() <= max_items
+                    && items.iter().all(|i| text_ok(Some(i), max_len))
+                    && {
+                        let mut seen: Vec<String> = Vec::new();
+                        let mut dup = false;
+                        for i in items {
+                            if let Value::String(s) = i {
+                                if seen.contains(s) {
+                                    dup = true;
+                                }
+                                seen.push(s.clone());
+                            }
+                        }
+                        !dup
+                    }
+            }
+            _ => false,
+        }
+    };
+    if !v.is_object() {
+        return false;
+    }
+    if !text_ok(v.get("id"), 200) {
+        return false;
+    }
+    let Some(version) = ts_ok(v.get("version")) else {
+        return false;
+    };
+    if version < 1 {
+        return false;
+    }
+    let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("");
+    if !matches!(status, "candidate" | "active" | "retired") {
+        return false;
+    }
+    if !text_ok(v.get("workspace"), 200) {
+        return false;
+    }
+    if !text_ok(v.get("statement"), 2000) {
+        return false;
+    }
+    if v.get("rationale").is_some() && !text_ok(v.get("rationale"), 4000) {
+        return false;
+    }
+    if !strings_ok(v.get("evidenceIds"), 20, 200) {
+        return false;
+    }
+    if v.get("evidenceIds").and_then(|x| x.as_array()).map(|a| a.len()) != Some(
+        v.get("evidenceIds")
+            .and_then(|x| x.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0),
+    ) {
+        return false;
+    }
+    if v.get("evidenceIds").and_then(|x| x.as_array()).map(|a| a.is_empty()) == Some(true) {
+        return false;
+    }
+    if !strings_ok(v.get("tags"), 20, 64) {
+        return false;
+    }
+    let (Some(created), Some(updated)) = (ts_ok(v.get("createdAt")), ts_ok(v.get("updatedAt")))
+    else {
+        return false;
+    };
+    if updated < created {
+        return false;
+    }
+    let has_approval = v.get("approvedBy").is_some() || v.get("approvedAt").is_some();
+    if has_approval {
+        if !text_ok(v.get("approvedBy"), 200) {
+            return false;
+        }
+        let Some(aa) = ts_ok(v.get("approvedAt")) else {
+            return false;
+        };
+        if aa < created || aa > updated {
+            return false;
+        }
+    }
+    if status == "active" && !has_approval {
+        return false;
+    }
+    if status == "candidate" && has_approval {
+        return false;
+    }
+    if v.get("retiredReason").is_some() && !text_ok(v.get("retiredReason"), 4000) {
+        return false;
+    }
+    if status == "retired" {
+        let Some(ra) = ts_ok(v.get("retiredAt")) else {
+            return false;
+        };
+        if ra < created || ra > updated {
+            return false;
+        }
+        if has_approval {
+            if let Some(aa) = ts_ok(v.get("approvedAt")) {
+                if ra < aa {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    v.get("retiredAt").is_none() && v.get("retiredReason").is_none()
+}
+
+fn selfdev_redact_reason(input: &str) -> String {
+    let redacted = redact_memory_secrets_cap(input.trim(), 100_000);
+    // Strip URLs (TS redactReviewReason replaces them with [URL REDACTED]).
+    let mut out = String::with_capacity(redacted.len());
+    let mut rest = redacted.as_str();
+    loop {
+        let http_at = rest.find("http://").or_else(|| rest.find("https://"));
+        match http_at {
+            None => {
+                out.push_str(rest);
+                break;
+            }
+            Some(idx) => {
+                out.push_str(&rest[..idx]);
+                out.push_str("[URL REDACTED]");
+                let after = &rest[idx..];
+                match after.find(|c: char| c.is_whitespace() || c == ')') {
+                    Some(end) => rest = &after[end..],
+                    None => break,
+                }
+            }
+        }
+    }
+    out.chars().take(500).collect()
+}
+
+fn selfdev_append_decision(
+    data: &mut Value,
+    workspace: &str,
+    lesson_id: &str,
+    lesson_version: i64,
+    action: &str,
+    actor: &str,
+    reason: Option<&str>,
+) -> Result<(), String> {
+    let actor_clean: String = {
+        let a: String = actor.trim().chars().take(120).collect();
+        if a.is_empty() {
+            "human_reviewer".to_string()
+        } else {
+            a
+        }
+    };
+    let reason_clean = reason.map(selfdev_redact_reason);
+    let existing_len = data
+        .get("reviewDecisions")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    if existing_len >= 500 {
+        return Err(
+            "Review audit limit reached; export/retention is required before more decisions."
+                .to_string(),
+        );
+    }
+    let mut decision = serde_json::Map::new();
+    decision.insert(
+        "workspace".to_string(),
+        Value::String(workspace.to_string()),
+    );
+    decision.insert(
+        "lessonId".to_string(),
+        Value::String(lesson_id.to_string()),
+    );
+    decision.insert(
+        "lessonVersion".to_string(),
+        Value::Number(lesson_version.into()),
+    );
+    decision.insert(
+        "action".to_string(),
+        Value::String(action.to_string()),
+    );
+    decision.insert("actor".to_string(), Value::String(actor_clean));
+    decision.insert(
+        "timestamp".to_string(),
+        Value::Number(now_ms_i64().into()),
+    );
+    if let Some(r) = reason_clean {
+        if !r.is_empty() {
+            decision.insert("reason".to_string(), Value::String(r));
+        }
+    }
+    if let Value::Object(map) = data {
+        match map.get_mut("reviewDecisions") {
+            Some(Value::Array(arr)) => arr.push(Value::Object(decision)),
+            _ => {
+                map.insert(
+                    "reviewDecisions".to_string(),
+                    Value::Array(vec![Value::Object(decision)]),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+const SELFDEV_EVENTS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS selfdev_events (
+  workspace TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL,
+  session_id TEXT NOT NULL, kind TEXT NOT NULL, event_json TEXT NOT NULL,
+  PRIMARY KEY (workspace, id)
+);
+CREATE INDEX IF NOT EXISTS selfdev_events_workspace_time ON selfdev_events(workspace, ts DESC, id DESC);
+";
+
+fn selfdev_event_get(workspace: &str, id: &str, enabled: bool) -> Option<Value> {
+    if !enabled || id.trim().is_empty() || id.chars().count() > 200 {
+        return None;
+    }
+    let conn = open_rw().ok()?;
+    let _ = conn.execute_batch(SELFDEV_EVENTS_SCHEMA);
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT event_json FROM selfdev_events WHERE workspace = ?1 AND id = ?2",
+            rusqlite::params![workspace, id],
+            |r| r.get::<_, String>(0),
+        )
+        .ok();
+    let raw = raw?;
+    if raw.chars().count() > 40000 {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    if parsed.get("workspace").and_then(|v| v.as_str()) != Some(workspace) {
+        return None;
+    }
+    Some(parsed)
+}
+
+fn selfdev_has_evidence(workspace: &str, id: &str, enabled: bool) -> bool {
+    selfdev_event_get(workspace, id, enabled).is_some()
+}
+
+fn selfdev_find_lesson<'a>(data: &'a Value, workspace: &str, id: &str) -> Option<(usize, &'a Value)> {
+    data.get("lessons")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter().enumerate().find(|(_, l)| {
+                l.get("workspace").and_then(|v| v.as_str()) == Some(workspace)
+                    && l.get("id").and_then(|v| v.as_str()) == Some(id)
+            })
+        })
+}
+
+fn selfdev_lesson_version(lesson: &Value) -> i64 {
+    lesson.get("version").and_then(|v| v.as_i64()).unwrap_or(0)
+}
+
+fn execute_selfdev_review(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let action = team_arg_string(args, "action");
+    let workspace = req.workspace.clone();
+    let lesson_id = team_arg_string(args, "lessonId");
+    let expected_version = team_arg_i64(args, "version");
+    let enabled = selfdev_config().enabled;
+    let path_result = selfdev_store_path();
+    let run = (|| -> Result<String, String> {
+        let path = path_result?;
+        match action.as_str() {
+            "list" => {
+                if !enabled {
+                    let status = team_arg_string(args, "status");
+                    return Ok(format!(
+                        "No {} lessons found for workspace: {}",
+                        status, workspace
+                    ));
+                }
+                let data = selfdev_read_store(&path)?;
+                let status_filter = team_arg_string(args, "status");
+                let lessons: Vec<Value> = data
+                    .get("lessons")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|l| {
+                                l.get("workspace").and_then(|v| v.as_str())
+                                    == Some(workspace.as_str())
+                                    && (status_filter.is_empty()
+                                        || l.get("status")
+                                            .and_then(|v| v.as_str())
+                                            == Some(status_filter.as_str()))
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if lessons.is_empty() {
+                    return Ok(format!(
+                        "No {} lessons found for workspace: {}",
+                        status_filter, workspace
+                    ));
+                }
+                Ok(serde_json::to_string_pretty(&Value::Array(lessons))
+                    .unwrap_or_else(|_| "[]".to_string()))
+            }
+            "inspect" => {
+                if lesson_id.trim().is_empty() {
+                    return Ok("Error: lessonId is required for inspect action".to_string());
+                }
+                if !enabled {
+                    return Ok(format!("Lesson not found: {}", lesson_id));
+                }
+                let data = selfdev_read_store(&path)?;
+                let Some((_, lesson)) =
+                    selfdev_find_lesson(&data, &workspace, &lesson_id)
+                else {
+                    return Ok(format!("Lesson not found: {}", lesson_id));
+                };
+                let lesson_clone = lesson.clone();
+                let mut result = serde_json::Map::new();
+                result.insert("lesson".to_string(), lesson_clone.clone());
+                let evidence_ids: Vec<String> = lesson_clone
+                    .get("evidenceIds")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !evidence_ids.is_empty() {
+                    let events: Vec<Value> = evidence_ids
+                        .iter()
+                        .filter_map(|eid| selfdev_event_get(&workspace, eid, enabled))
+                        .collect();
+                    result.insert("evidenceEvents".to_string(), Value::Array(events));
+                }
+                Ok(serde_json::to_string_pretty(&Value::Object(result))
+                    .unwrap_or_else(|_| "{}".to_string()))
+            }
+            "approve" => {
+                if lesson_id.trim().is_empty() {
+                    return Ok("Error: lessonId is required for approve action".to_string());
+                }
+                if expected_version.is_none() {
+                    return Ok(
+                        "Error: version is required for approve action to verify revision"
+                            .to_string(),
+                    );
+                }
+                let expected = expected_version.unwrap();
+                if !enabled {
+                    return Err("Self-dev review is disabled".to_string());
+                }
+                let ws_ev = workspace.clone();
+                let updated = selfdev_mutate(&path, |data| {
+                    let Some((idx, lesson)) =
+                        selfdev_find_lesson(data, &workspace, &lesson_id).map(|(i, l)| (i, l.clone()))
+                    else {
+                        return Err("Lesson not found".to_string());
+                    };
+                    let version = selfdev_lesson_version(&lesson);
+                    if version != expected {
+                        return Err("Lesson version conflict".to_string());
+                    }
+                    let status = lesson
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if status != "candidate" {
+                        return Err(format!(
+                            "Cannot approve lesson with status: {}",
+                            status
+                        ));
+                    }
+                    let evidence_ids: Vec<String> = lesson
+                        .get("evidenceIds")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if evidence_ids.is_empty()
+                        || evidence_ids
+                            .iter()
+                            .any(|eid| !selfdev_has_evidence(&ws_ev, eid, enabled))
+                    {
+                        return Err(
+                            "Cannot approve lesson: supporting evidence is missing or invalid"
+                                .to_string(),
+                        );
+                    }
+                    let now = now_ms_i64();
+                    let mut updated = lesson.clone();
+                    if let Value::Object(map) = &mut updated {
+                        map.insert(
+                            "status".to_string(),
+                            Value::String("active".to_string()),
+                        );
+                        map.insert(
+                            "version".to_string(),
+                            Value::Number((version + 1).into()),
+                        );
+                        map.insert(
+                            "approvedBy".to_string(),
+                            Value::String("human_reviewer".to_string()),
+                        );
+                        map.insert(
+                            "approvedAt".to_string(),
+                            Value::Number(now.into()),
+                        );
+                        let cur_updated = lesson
+                            .get("updatedAt")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        map.insert(
+                            "updatedAt".to_string(),
+                            Value::Number(now.max(cur_updated).into()),
+                        );
+                    }
+                    if !selfdev_is_valid_lesson(&updated) {
+                        return Err("Invalid lesson after approval".to_string());
+                    }
+                    if let Some(Value::Array(arr)) = data.get_mut("lessons") {
+                        arr[idx] = updated.clone();
+                    }
+                    selfdev_append_decision(
+                        data,
+                        &workspace,
+                        &lesson_id,
+                        version,
+                        "approved",
+                        "human_reviewer",
+                        Some("Approved after evidence review."),
+                    )?;
+                    Ok(updated)
+                })?;
+                let new_version = selfdev_lesson_version(&updated);
+                Ok(format!(
+                    "Successfully approved lesson {} (new version {}, status: active)",
+                    lesson_id, new_version
+                ))
+            }
+            "reject" => {
+                if lesson_id.trim().is_empty() {
+                    return Ok("Error: lessonId is required for reject action".to_string());
+                }
+                if expected_version.is_none() {
+                    return Ok(
+                        "Error: version is required for reject action to verify revision"
+                            .to_string(),
+                    );
+                }
+                let expected = expected_version.unwrap();
+                if !enabled {
+                    return Err("Self-dev review is disabled".to_string());
+                }
+                let reason = {
+                    let r = team_arg_string(args, "reason");
+                    if r.is_empty() {
+                        "rejected_by_user".to_string()
+                    } else {
+                        r
+                    }
+                };
+                selfdev_mutate(&path, |data| {
+                    let Some((idx, lesson)) =
+                        selfdev_find_lesson(data, &workspace, &lesson_id).map(|(i, l)| (i, l.clone()))
+                    else {
+                        return Err("Lesson not found".to_string());
+                    };
+                    let version = selfdev_lesson_version(&lesson);
+                    if version != expected {
+                        return Err("Lesson version conflict".to_string());
+                    }
+                    let status = lesson
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if status != "candidate" {
+                        return Err(format!(
+                            "Cannot reject non-candidate lesson: {}",
+                            status
+                        ));
+                    }
+                    selfdev_append_decision(
+                        data,
+                        &workspace,
+                        &lesson_id,
+                        version,
+                        "rejected",
+                        "human_reviewer",
+                        Some(&reason),
+                    )?;
+                    if let Some(Value::Array(arr)) = data.get_mut("lessons") {
+                        arr.remove(idx);
+                    }
+                    Ok(lesson)
+                })?;
+                Ok(format!(
+                    "Successfully rejected and deleted candidate lesson {}",
+                    lesson_id
+                ))
+            }
+            "retire" => {
+                if lesson_id.trim().is_empty() {
+                    return Ok("Error: lessonId is required for retire action".to_string());
+                }
+                if expected_version.is_none() {
+                    return Ok(
+                        "Error: version is required for retire action to verify revision"
+                            .to_string(),
+                    );
+                }
+                let reason = team_arg_string(args, "reason");
+                if reason.trim().is_empty() {
+                    return Ok(
+                        "Error: reason is required when retiring an active lesson".to_string(),
+                    );
+                }
+                let expected = expected_version.unwrap();
+                if !enabled {
+                    return Err("Self-dev review is disabled".to_string());
+                }
+                let updated = selfdev_mutate(&path, |data| {
+                    let Some((idx, lesson)) =
+                        selfdev_find_lesson(data, &workspace, &lesson_id).map(|(i, l)| (i, l.clone()))
+                    else {
+                        return Err("Lesson not found".to_string());
+                    };
+                    let version = selfdev_lesson_version(&lesson);
+                    if version != expected {
+                        return Err("Lesson version conflict".to_string());
+                    }
+                    let status = lesson
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if status != "active" {
+                        return Err(format!(
+                            "Cannot retire lesson with status: {}",
+                            status
+                        ));
+                    }
+                    let now = now_ms_i64();
+                    let mut updated = lesson.clone();
+                    if let Value::Object(map) = &mut updated {
+                        map.insert(
+                            "status".to_string(),
+                            Value::String("retired".to_string()),
+                        );
+                        map.insert(
+                            "version".to_string(),
+                            Value::Number((version + 1).into()),
+                        );
+                        map.insert(
+                            "retiredAt".to_string(),
+                            Value::Number(now.into()),
+                        );
+                        map.insert(
+                            "retiredReason".to_string(),
+                            Value::String(
+                                selfdev_redact_reason(&reason)
+                                    .chars()
+                                    .take(4000)
+                                    .collect(),
+                            ),
+                        );
+                        let cur_updated = lesson
+                            .get("updatedAt")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        map.insert(
+                            "updatedAt".to_string(),
+                            Value::Number(now.max(cur_updated).into()),
+                        );
+                    }
+                    if !selfdev_is_valid_lesson(&updated) {
+                        return Err("Invalid lesson after retirement".to_string());
+                    }
+                    if let Some(Value::Array(arr)) = data.get_mut("lessons") {
+                        arr[idx] = updated.clone();
+                    }
+                    selfdev_append_decision(
+                        data,
+                        &workspace,
+                        &lesson_id,
+                        version,
+                        "retired",
+                        "human_reviewer",
+                        Some(&reason),
+                    )?;
+                    Ok(updated)
+                })?;
+                let retired_reason = updated
+                    .get("retiredReason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                Ok(format!(
+                    "Successfully retired lesson {} (status: retired, reason: {})",
+                    lesson_id, retired_reason
+                ))
+            }
+            "edit" => {
+                if lesson_id.trim().is_empty() {
+                    return Ok("Error: lessonId is required for edit action".to_string());
+                }
+                if expected_version.is_none() {
+                    return Ok(
+                        "Error: version is required for edit action to verify revision".to_string(),
+                    );
+                }
+                let expected = expected_version.unwrap();
+                if !enabled {
+                    return Err("Self-dev review is disabled".to_string());
+                }
+                let patch_statement = match args.get("statement") {
+                    Some(Value::String(s)) => Some(s.clone()),
+                    _ => None,
+                };
+                let patch_rationale = match args.get("rationale") {
+                    Some(Value::String(s)) => Some(s.clone()),
+                    _ => None,
+                };
+                let patch_tags = team_arg_string_array(args, "tags");
+                let updated = selfdev_mutate(&path, |data| {
+                    let Some((idx, lesson)) =
+                        selfdev_find_lesson(data, &workspace, &lesson_id).map(|(i, l)| (i, l.clone()))
+                    else {
+                        return Err("Lesson not found".to_string());
+                    };
+                    let version = selfdev_lesson_version(&lesson);
+                    if version != expected {
+                        return Err("Lesson version conflict".to_string());
+                    }
+                    if lesson.get("status").and_then(|v| v.as_str()) == Some("retired") {
+                        return Err("Cannot edit a retired lesson".to_string());
+                    }
+                    let next_statement = match &patch_statement {
+                        Some(s) => s.trim().to_string(),
+                        None => lesson
+                            .get("statement")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    };
+                    let next_rationale: Option<String> = match &patch_rationale {
+                        Some(s) => Some(s.trim().to_string()),
+                        None => lesson
+                            .get("rationale")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string()),
+                    };
+                    let next_tags: Vec<String> = match &patch_tags {
+                        Some(t) => t.clone(),
+                        None => lesson
+                            .get("tags")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    };
+                    let now = now_ms_i64();
+                    let mut updated = serde_json::Map::new();
+                    updated.insert(
+                        "id".to_string(),
+                        lesson.get("id").cloned().unwrap_or(Value::Null),
+                    );
+                    updated.insert(
+                        "workspace".to_string(),
+                        lesson
+                            .get("workspace")
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    );
+                    updated.insert(
+                        "statement".to_string(),
+                        Value::String(next_statement),
+                    );
+                    if let Some(r) = next_rationale {
+                        updated.insert("rationale".to_string(), Value::String(r));
+                    }
+                    updated.insert(
+                        "evidenceIds".to_string(),
+                        lesson
+                            .get("evidenceIds")
+                            .cloned()
+                            .unwrap_or(Value::Array(Vec::new())),
+                    );
+                    updated.insert(
+                        "tags".to_string(),
+                        Value::Array(next_tags.into_iter().map(Value::String).collect()),
+                    );
+                    updated.insert(
+                        "version".to_string(),
+                        Value::Number((version + 1).into()),
+                    );
+                    updated.insert(
+                        "status".to_string(),
+                        Value::String("candidate".to_string()),
+                    );
+                    updated.insert(
+                        "createdAt".to_string(),
+                        lesson.get("createdAt").cloned().unwrap_or(Value::Null),
+                    );
+                    let cur_updated = lesson
+                        .get("updatedAt")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    updated.insert(
+                        "updatedAt".to_string(),
+                        Value::Number(now.max(cur_updated).into()),
+                    );
+                    let updated_value = Value::Object(updated);
+                    if !selfdev_is_valid_lesson(&updated_value) {
+                        return Err("Invalid lesson after edit".to_string());
+                    }
+                    if let Some(Value::Array(arr)) = data.get_mut("lessons") {
+                        arr[idx] = updated_value.clone();
+                    }
+                    selfdev_append_decision(
+                        data,
+                        &workspace,
+                        &lesson_id,
+                        version,
+                        "edited",
+                        "human_reviewer",
+                        Some("Lesson edited; any previous approval was cleared."),
+                    )?;
+                    Ok(updated_value)
+                })?;
+                let new_version = selfdev_lesson_version(&updated);
+                Ok(format!(
+                    "Successfully updated lesson {} (version {}, demoted to candidate for re-review)",
+                    lesson_id, new_version
+                ))
+            }
+            _ => Ok(format!("Unknown review action: {}", action)),
+        }
+    })();
+    match run {
+        Ok(text) => (text, false),
+        Err(e) => (format!("Self-dev review error: {}", e), false),
+    }
+}
+
+fn skill_redact_text(input: &str) -> (String, usize) {
+    let base = redact_memory_secrets_cap(input, 12000);
+    let mut count = 0usize;
+    let mut out = base.clone();
+    for marker in [
+        "[REDACTED_PRIVATE_KEY]",
+        "[REDACTED_AUTH]",
+        "[REDACTED_JWT]",
+        "[REDACTED_CONNECTION_STRING]",
+        "[REDACTED_COOKIE]",
+    ] {
+        count += out.matches(marker).count();
+        out = out.replace(marker, "[REDACTED]");
+    }
+    count += out.matches("[REDACTED]").count().saturating_sub(count);
+    (out, count)
+}
+
+fn skill_to_kebab(input: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = true;
+    for ch in input.to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            last_dash = false;
+        } else if !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+fn skill_sanitize_one_line(value: &str, limit: usize) -> String {
+    let mut collapsed = String::with_capacity(value.len());
+    let mut last_ws = false;
+    for ch in value.chars() {
+        let is_ctrl = ch.is_control()
+            || matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}');
+        if is_ctrl || ch.is_whitespace() {
+            if !last_ws {
+                collapsed.push(' ');
+            }
+            last_ws = true;
+        } else {
+            collapsed.push(ch);
+            last_ws = false;
+        }
+    }
+    let trimmed = collapsed.trim().to_string();
+    // Strip leading markdown heading #'s (#{1,6}\s* repeated).
+    let mut text = trimmed;
+    loop {
+        let stripped = text.trim_start_matches('#');
+        if stripped.len() == text.len() {
+            break;
+        }
+        text = stripped.trim_start().to_string();
+        if !text.starts_with('#') {
+            break;
+        }
+    }
+    // Collapse 3+ dashes to "--".
+    let mut out = String::with_capacity(text.len());
+    let mut dash_run = 0usize;
+    for ch in text.chars() {
+        if ch == '-' {
+            dash_run += 1;
+            if dash_run <= 2 {
+                out.push(ch);
+            }
+        } else {
+            dash_run = 0;
+            out.push(ch);
+        }
+    }
+    out.chars().take(limit).collect()
+}
+
+fn skill_frontmatter_scalar(value: &str, limit: usize) -> String {
+    let cleaned = skill_sanitize_one_line(value, limit);
+    let colon_replaced: String = cleaned.chars().flat_map(|c| {
+        if c == ':' {
+            " - ".chars().collect::<Vec<_>>()
+        } else {
+            vec![c]
+        }
+    }).collect();
+    let trimmed = colon_replaced
+        .trim_start_matches(['-', '*', '•', ' '])
+        .trim_start()
+        .to_string();
+    trimmed.chars().take(limit).collect()
+}
+
+fn skill_sanitize_body_step(value: &str, limit: usize) -> String {
+    let one = skill_sanitize_one_line(value, limit);
+    let mut text = one.trim_start().to_string();
+    loop {
+        let before = text.clone();
+        // Strip leading numbering "1. " / "1) " repeatedly.
+        let mut idx = 0usize;
+        let bytes: Vec<char> = text.chars().collect();
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        if idx > 0 && idx < bytes.len() && (bytes[idx] == '.' || bytes[idx] == ')') {
+            text = bytes[idx + 1..].iter().collect::<String>().trim_start().to_string();
+            continue;
+        }
+        let stripped = text
+            .trim_start_matches(['-', '*', '#', '•'])
+            .trim_start()
+            .to_string();
+        if stripped == before {
+            break;
+        }
+        text = stripped;
+    }
+    text.trim().to_string()
+}
+
+fn skill_sanitize_tool_name(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control() && *c != '`' && *c != '\u{0085}' && *c != '\u{2028}' && *c != '\u{2029}')
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        .take(60)
+        .collect()
+}
+
+fn skill_sanitize_error_item(value: &str, limit: usize) -> String {
+    skill_sanitize_body_step(&skill_sanitize_one_line(value, limit), limit)
+        .trim()
+        .to_string()
+}
+
+fn skill_metadata_list(values: Option<&Value>, limit: usize) -> Vec<String> {
+    let Some(Value::Array(items)) = values else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for item in items.iter().take(limit) {
+        let s = match item {
+            Value::String(s) => skill_sanitize_body_step(s, 220),
+            _ => continue,
+        };
+        if s.chars().count() >= 3 && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+fn skill_sanitize_name(value: &str) -> String {
+    let normalized: String = skill_to_kebab(&value.chars().take(320).collect::<String>())
+        .chars()
+        .take(80)
+        .collect();
+    if normalized.is_empty() {
+        "synthesized-skill".to_string()
+    } else {
+        normalized
+    }
+}
+
+fn skill_sanitize_category(value: &str) -> String {
+    let normalized: String = skill_to_kebab(&value.chars().take(320).collect::<String>())
+        .chars()
+        .take(60)
+        .collect();
+    if normalized.is_empty() {
+        "automation".to_string()
+    } else {
+        normalized
+    }
+}
+
+fn skill_bounded_redacted(value: &Value, limit: usize) -> Option<String> {
+    let Value::String(s) = value else {
+        return None;
+    };
+    let single_line: String = {
+        let mut collapsed = String::with_capacity(s.len());
+        let mut last_ws = false;
+        for ch in s.chars() {
+            if ch.is_control()
+                || matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}')
+                || ch.is_whitespace()
+            {
+                if !last_ws {
+                    collapsed.push(' ');
+                }
+                last_ws = true;
+            } else {
+                collapsed.push(ch);
+                last_ws = false;
+            }
+        }
+        collapsed.trim().to_string()
+    };
+    if single_line.is_empty() {
+        return None;
+    }
+    let (redacted, _) = skill_redact_text(&single_line);
+    let cut: String = redacted.chars().take(limit).collect();
+    if cut.is_empty() {
+        None
+    } else {
+        Some(cut)
+    }
+}
+
+fn skill_sanitize_metadata(input: Option<&Value>) -> Option<Value> {
+    let Some(obj) = input.filter(|v| v.is_object()) else {
+        return None;
+    };
+    let mut meta = serde_json::Map::new();
+    let clean_list = |key: &str, obj: &Value| -> Option<Vec<String>> {
+        let v = obj.get(key)?;
+        let items = v.as_array()?;
+        let mut out: Vec<String> = Vec::new();
+        for item in items.iter().take(10) {
+            if let Some(s) = skill_bounded_redacted(item, 240) {
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
+    };
+    if let Some(v) = obj.get("taskId").and_then(|x| skill_bounded_redacted(x, 120)) {
+        meta.insert("taskId".to_string(), Value::String(v));
+    }
+    if let Some(v) = obj.get("provider").and_then(|x| skill_bounded_redacted(x, 80)) {
+        meta.insert("provider".to_string(), Value::String(v));
+    }
+    if let Some(v) = obj.get("model").and_then(|x| skill_bounded_redacted(x, 100)) {
+        meta.insert("model".to_string(), Value::String(v));
+    }
+    if let Some(mode) = obj.get("executionMode").and_then(|v| v.as_str()) {
+        if ["single", "multi", "interactive", "background", "unknown"].contains(&mode) {
+            meta.insert(
+                "executionMode".to_string(),
+                Value::String(mode.to_string()),
+            );
+        }
+    }
+    if let Some(v) = obj.get("errorSummary").and_then(|x| skill_bounded_redacted(x, 600)) {
+        meta.insert("errorSummary".to_string(), Value::String(v));
+    }
+    if let Some(v) = obj
+        .get("recoverySummary")
+        .and_then(|x| skill_bounded_redacted(x, 600))
+    {
+        meta.insert("recoverySummary".to_string(), Value::String(v));
+    }
+    for key in [
+        "applicability",
+        "preconditions",
+        "expectedOutputs",
+        "verificationSteps",
+        "knownLimitations",
+    ] {
+        if let Some(list) = clean_list(key, obj) {
+            meta.insert(
+                key.to_string(),
+                Value::Array(list.into_iter().map(Value::String).collect()),
+            );
+        }
+    }
+    if let Some(rc) = obj.get("riskClassification").and_then(|v| v.as_str()) {
+        if ["low", "medium", "high"].contains(&rc) {
+            meta.insert(
+                "riskClassification".to_string(),
+                Value::String(rc.to_string()),
+            );
+        }
+    }
+    if let Some(feedback) = obj.get("userFeedback").filter(|v| v.is_object()) {
+        let sentiment = feedback.get("sentiment").and_then(|v| v.as_str()).unwrap_or("");
+        if ["positive", "negative", "neutral"].contains(&sentiment) {
+            if let Some(summary) = feedback
+                .get("summary")
+                .and_then(|x| skill_bounded_redacted(x, 400))
+            {
+                let mut fb = serde_json::Map::new();
+                fb.insert(
+                    "sentiment".to_string(),
+                    Value::String(sentiment.to_string()),
+                );
+                fb.insert("summary".to_string(), Value::String(summary));
+                meta.insert("userFeedback".to_string(), Value::Object(fb));
+            }
+        }
+    }
+    if meta.is_empty() {
+        None
+    } else {
+        Some(Value::Object(meta))
+    }
+}
+
+fn skill_validate_name(name: &str) -> Result<String, String> {
+    let normalized = name.trim().to_lowercase();
+    let valid = !normalized.is_empty()
+        && normalized.chars().count() <= 80
+        && normalized
+            .split('-')
+            .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphanumeric()));
+    if !valid {
+        return Err("Skill name must be kebab-case and at most 80 characters".to_string());
+    }
+    Ok(normalized)
+}
+
+fn skill_local_workspace(workspace: &str) -> Result<String, String> {
+    let trimmed = workspace.trim();
+    if trimmed.is_empty() || trimmed.to_lowercase().starts_with("ssh:") || trimmed.to_lowercase().starts_with("chain:") {
+        return Err(
+            "Skill lifecycle requires a local workspace path; remote/chain workspaces are not supported."
+                .to_string(),
+        );
+    }
+    let resolved = resolve_path(trimmed);
+    let meta = std::fs::metadata(&resolved)
+        .map_err(|_| "Workspace must be an existing local directory.".to_string())?;
+    if !meta.is_dir() {
+        return Err("Workspace must be an existing local directory.".to_string());
+    }
+    match std::fs::canonicalize(&resolved) {
+        Ok(p) => Ok(strip_extended_prefix(
+            &p.to_string_lossy().replace('\\', "/"),
+        )),
+        Err(_) => Ok(resolved),
+    }
+}
+
+fn skill_assert_no_symlink(root: &str, target: &str) -> Result<(), String> {
+    let root_n = slash_norm_path(root);
+    let target_n = slash_norm_path(&resolve_path(target));
+    if !pdf_within(&root_n, &target_n) && target_n != root_n {
+        return Err("Skill lifecycle path escaped the workspace.".to_string());
+    }
+    let rel = target_n
+        .strip_prefix(&format!("{}/", root_n.trim_end_matches('/')))
+        .unwrap_or("");
+    let mut cursor = root_n.clone();
+    for seg in rel.split('/').filter(|s| !s.is_empty()) {
+        cursor = format!("{}/{}", cursor, seg);
+        if let Ok(meta) = std::fs::symlink_metadata(&cursor) {
+            if meta.file_type().is_symlink() {
+                return Err(
+                    "Skill lifecycle refuses to follow symbolic links.".to_string(),
+                );
+            }
+        } else {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn skill_safe_mkdir(root: &str, directory: &str) -> Result<(), String> {
+    skill_assert_no_symlink(root, directory)?;
+    let root_n = slash_norm_path(root);
+    let dir_n = slash_norm_path(&resolve_path(directory));
+    let rel = dir_n
+        .strip_prefix(&format!("{}/", root_n.trim_end_matches('/')))
+        .unwrap_or("")
+        .to_string();
+    let mut cursor = root_n;
+    for seg in rel.split('/').filter(|s| !s.is_empty()) {
+        cursor = format!("{}/{}", cursor, seg);
+        match std::fs::create_dir(&cursor) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        let meta = std::fs::symlink_metadata(&cursor)
+            .map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(
+                "Skill lifecycle path contains a non-directory or symbolic link."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn skill_atomic_write(root: &str, file_path: &str, content: &str) -> Result<(), String> {
+    skill_assert_no_symlink(root, file_path)?;
+    let parent = Path::new(file_path)
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| root.to_string());
+    skill_safe_mkdir(root, &parent)?;
+    let temp = format!("{}/.tmp-{}", parent.trim_end_matches('/'), rand_hex(16));
+    let write_result = (|| -> Result<(), String> {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| e.to_string())?;
+        file.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        std::fs::rename(&temp, file_path).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    write_result
+}
+
+fn skill_validate_markdown(content: &str) -> Vec<String> {
+    let mut errors: Vec<String> = Vec::new();
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.len() > 1000 {
+        errors.push(format!(
+            "Skill content exceeds 1000 lines ({} lines)",
+            lines.len()
+        ));
+    }
+    let mut fm_end: Option<usize> = None;
+    if content.starts_with("---\n") || content.starts_with("---\r\n") {
+        let mut search_from = if content.starts_with("---\r\n") { 5 } else { 4 };
+        loop {
+            match content[search_from..].find("\n---") {
+                Some(rel) => {
+                    fm_end = Some(search_from + rel + 1);
+                    break;
+                }
+                None => break,
+            }
+        }
+    }
+    match fm_end {
+        None => errors.push(
+            "Missing YAML frontmatter (must start with '---' and end with '---')".to_string(),
+        ),
+        Some(end) => {
+            let yaml_body = &content[4..end];
+            let yaml_lines: Vec<&str> = yaml_body
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .collect();
+            let allowed = ["name", "description", "category", "version", "tools"];
+            let mut has_name = false;
+            let mut has_desc = false;
+            for line in &yaml_lines {
+                if let Some(colon) = line.find(':') {
+                    let key = &line[..colon];
+                    if !allowed.contains(&key) {
+                        errors.push(format!(
+                            "Frontmatter contains unauthorized field \"{}\"",
+                            key
+                        ));
+                    }
+                    if key == "name" && !line[colon + 1..].trim().is_empty() {
+                        has_name = true;
+                        let name_val = line[colon + 1..].trim();
+                        let kebab = !name_val.is_empty()
+                            && name_val
+                                .split('-')
+                                .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphanumeric()));
+                        if !kebab {
+                            errors.push(format!(
+                                "Skill name \"{}\" must be kebab-case (lowercase letters, numbers, and hyphens only)",
+                                name_val
+                            ));
+                        }
+                    }
+                    if key == "description" && !line[colon + 1..].trim().is_empty() {
+                        has_desc = true;
+                    }
+                }
+            }
+            if !has_name {
+                errors.push("Frontmatter missing required 'name' field".to_string());
+            }
+            if !has_desc {
+                errors.push("Frontmatter missing required 'description' field".to_string());
+            }
+        }
+    }
+    if !content.contains("# ") {
+        errors.push("Skill missing main markdown header (# Title)".to_string());
+    }
+    if !content.contains("## When to Use") {
+        errors.push("Skill missing '## When to Use' section".to_string());
+    }
+    if !content.contains("## Step-by-Step Workflow") {
+        errors.push("Skill missing '## Step-by-Step Workflow' section".to_string());
+    }
+    errors
+}
+
+fn skill_generate_markdown(
+    name: &str,
+    description: &str,
+    task_description: &str,
+    category: &str,
+    metadata: Option<&Value>,
+) -> String {
+    let safe_name = skill_sanitize_name(name);
+    let title = safe_name
+        .split('-')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let safe_description = {
+        let d = skill_frontmatter_scalar(description, 240);
+        if d.is_empty() {
+            "Automated workflow".to_string()
+        } else {
+            d
+        }
+    };
+    let safe_category = skill_sanitize_category(category);
+    let safe_task = {
+        let t = skill_sanitize_one_line(task_description, 500);
+        if t.is_empty() {
+            "Automated workflow".to_string()
+        } else {
+            t
+        }
+    };
+    let steps_list = "1. Inspect workspace configuration and relevant code files.\n2. Execute necessary changes and validation checks.\n3. Verify results and ensure zero regressions.".to_string();
+    let tools_list = "- `view_file`\n- `run_command`\n- `replace_file_content`".to_string();
+    let section = |title: &str, values: &[String]| -> String {
+        if values.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "## {}\n{}\n\n",
+                title,
+                values
+                    .iter()
+                    .map(|v| format!("- {}", v))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        }
+    };
+    let meta_list = |key: &str| -> Vec<String> {
+        metadata
+            .and_then(|m| m.get(key))
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let applicability = section("Applicability", &meta_list("applicability"));
+    let preconditions = section("Preconditions", &meta_list("preconditions"));
+    let expected_outputs = section("Expected Outputs", &meta_list("expectedOutputs"));
+    let verification_steps = meta_list("verificationSteps");
+    let verification_section = if verification_steps.is_empty() {
+        "## Verification Protocol\n1. Run relevant automated test suites to confirm correctness.\n2. Build the project using the standard build command to check for compile errors.\n3. Validate generated or modified files and report any uncommitted changes.\n\n".to_string()
+    } else {
+        section("Verification Protocol", &verification_steps)
+    };
+    let limitations = section("Known Limitations", &meta_list("knownLimitations"));
+    let risk_text = metadata
+        .and_then(|m| m.get("riskClassification"))
+        .and_then(|v| v.as_str())
+        .filter(|r| ["low", "medium", "high"].contains(r))
+        .unwrap_or("unclassified");
+    let risk_section = format!(
+        "## Risk Classification\n{}; owner review and existing permissions are still required.\n\n",
+        risk_text
+    );
+    format!(
+        "---\nname: {}\ndescription: {}\ncategory: {}\n---\n\n# {}\n\n## Overview\nAutomated skill synthesized from successful resolution of:\n\"{}\"\n\n## When to Use\nUse this skill when handling tasks that match:\n- {}\n- Automated workflows requiring targeted tooling\n\n## Step-by-Step Workflow\n{}\n\n{}{}{}{}## Key Tools & Dependencies\n{}\n\n{}{}",
+        safe_name,
+        safe_description,
+        safe_category,
+        title,
+        safe_task,
+        safe_task,
+        steps_list,
+        applicability,
+        preconditions,
+        expected_outputs,
+        risk_section,
+        tools_list,
+        limitations,
+        verification_section
+    )
+}
+
+fn execute_synthesize_skill(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let task_description_raw = team_arg_string(args, "taskDescription");
+    let task_description = task_description_raw.trim().to_string();
+    if task_description.is_empty() {
+        return ("Error: taskDescription is required.".to_string(), false);
+    }
+    let run = (|| -> Result<(String, String, String, String, Vec<String>), String> {
+        let workspace_raw = req.workspace.clone();
+        let root = skill_local_workspace(&workspace_raw)?;
+        let sanitized_task = skill_sanitize_one_line(&task_description, 1000);
+        if sanitized_task.is_empty() {
+            return Err(
+                "A non-empty task description is required to synthesize a skill candidate."
+                    .to_string(),
+            );
+        }
+        let raw_name = {
+            let sn = team_arg_string(args, "skillName");
+            if !sn.trim().is_empty() {
+                sn.trim().to_string()
+            } else {
+                task_description.chars().take(40).collect::<String>()
+            }
+        };
+        let name = skill_sanitize_name(&raw_name);
+        let validated_name = skill_validate_name(&name)?;
+        let category_in = {
+            let c = team_arg_string(args, "category");
+            if c.is_empty() {
+                "automation".to_string()
+            } else {
+                c
+            }
+        };
+        let category = skill_sanitize_category(&category_in);
+        let task100: String = sanitized_task.chars().take(100).collect();
+        let description = skill_frontmatter_scalar(
+            &format!("Automated skill for: {}", task100),
+            240,
+        );
+        let metadata = skill_sanitize_metadata(args.get("metadata"));
+        let markdown = skill_generate_markdown(
+            &validated_name,
+            &description,
+            &sanitized_task,
+            &category,
+            metadata.as_ref(),
+        );
+        let errors = skill_validate_markdown(&markdown);
+        if !errors.is_empty() {
+            return Err(format!(
+                "Skill validation failed: {}",
+                errors.join("; ")
+            ));
+        }
+        // createSkillCandidate (no parent/feedback from this tool path).
+        let (content, redacted_count) = skill_redact_text(&markdown);
+        let hash = {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(content.as_bytes());
+            digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        let version = hash[..12].to_string();
+        let dir = format!(
+            "{}/.superagent/skill-candidates/{}/{}",
+            root.trim_end_matches('/'),
+            validated_name,
+            version
+        );
+        let artifact = format!("{}/SKILL.md", dir);
+        let metadata_path = format!("{}/record.json", dir);
+        skill_safe_mkdir(&root, &dir)?;
+        if Path::new(&metadata_path).exists() || Path::new(&artifact).exists() {
+            // Collision path: verify integrity like TS readRecord.
+            let record_text = std::fs::read_to_string(&metadata_path)
+                .map_err(|e| e.to_string())?;
+            let record: Value =
+                serde_json::from_str(&record_text).map_err(|e| e.to_string())?;
+            let content_now = std::fs::read_to_string(&artifact)
+                .map_err(|e| e.to_string())?;
+            let now_hash = {
+                use sha2::{Digest, Sha256};
+                let d = Sha256::digest(content_now.as_bytes());
+                d.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            };
+            if record.get("contentSha256").and_then(|v| v.as_str()) != Some(hash.as_str())
+                || now_hash != hash
+            {
+                return Err("Skill version collision detected.".to_string());
+            }
+            return Ok((
+                validated_name,
+                description,
+                category,
+                artifact,
+                Vec::new(),
+            ));
+        }
+        let source_evidence: Vec<String> = {
+            let mut v: Vec<String> = Vec::new();
+            if let Some(Value::Array(items)) = args.get("evidenceIds") {
+                for item in items.iter().filter_map(|x| x.as_str()) {
+                    let t = item.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    let (redacted, _) = skill_redact_text(t);
+                    let cut: String = redacted.chars().take(200).collect();
+                    if !cut.is_empty() && !v.contains(&cut) {
+                        v.push(cut);
+                    }
+                    if v.len() >= 20 {
+                        break;
+                    }
+                }
+            }
+            v
+        };
+        let now = now_ms_i64();
+        let mut record = serde_json::Map::new();
+        record.insert("schemaVersion".to_string(), Value::Number(1.into()));
+        record.insert("workspace".to_string(), Value::String(root.clone()));
+        record.insert("name".to_string(), Value::String(validated_name.clone()));
+        record.insert("version".to_string(), Value::String(version.clone()));
+        record.insert(
+            "description".to_string(),
+            Value::String(
+                skill_redact_text(&description)
+                    .0
+                    .chars()
+                    .take(240)
+                    .collect::<String>(),
+            ),
+        );
+        record.insert(
+            "category".to_string(),
+            Value::String(
+                category
+                    .replace(|c: char| c.is_control(), " ")
+                    .chars()
+                    .take(80)
+                    .collect::<String>(),
+            ),
+        );
+        record.insert(
+            "status".to_string(),
+            Value::String("candidate".to_string()),
+        );
+        record.insert("contentSha256".to_string(), Value::String(hash.clone()));
+        record.insert("createdAt".to_string(), Value::Number(now.into()));
+        record.insert("updatedAt".to_string(), Value::Number(now.into()));
+        record.insert(
+            "sourceEvidenceIds".to_string(),
+            Value::Array(source_evidence.iter().map(|s| Value::String(s.clone())).collect()),
+        );
+        record.insert("sourceTaskIds".to_string(), Value::Array(Vec::new()));
+        let patterns = serde_json::json!({
+            "toolsUsed": [],
+            "commandPatterns": [],
+            "recoveredErrors": [],
+            "keySteps": [],
+        });
+        record.insert("extractedPatterns".to_string(), patterns);
+        if let Some(meta) = &metadata {
+            record.insert("metadata".to_string(), meta.clone());
+        }
+        record.insert("evaluations".to_string(), Value::Array(Vec::new()));
+        let mut history_event = serde_json::Map::new();
+        history_event.insert("id".to_string(), Value::String(new_uuid()));
+        history_event.insert(
+            "action".to_string(),
+            Value::String("created".to_string()),
+        );
+        history_event.insert("at".to_string(), Value::Number(now.into()));
+        history_event.insert(
+            "actor".to_string(),
+            Value::String("synthesizer".to_string()),
+        );
+        history_event.insert(
+            "reason".to_string(),
+            Value::String(
+                if redacted_count > 0 {
+                    "Sensitive patterns were redacted before persistence."
+                } else {
+                    "Saved as an inactive candidate."
+                }
+                .to_string(),
+            ),
+        );
+        history_event.insert(
+            "fromStatus".to_string(),
+            Value::String("candidate".to_string()),
+        );
+        history_event.insert(
+            "toStatus".to_string(),
+            Value::String("candidate".to_string()),
+        );
+        record.insert(
+            "history".to_string(),
+            Value::Array(vec![Value::Object(history_event)]),
+        );
+        // Seal metadata digest (slice digest over sorted-key payload; see U129).
+        let payload_digest = {
+            use sha2::{Digest, Sha256};
+            let payload = serde_json::to_string(&Value::Object(record.clone()))
+                .unwrap_or_default();
+            let d = Sha256::digest(payload.as_bytes());
+            d.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        record.insert(
+            "metadataSha256".to_string(),
+            Value::String(payload_digest),
+        );
+        skill_atomic_write(&root, &artifact, &content)?;
+        let record_json = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&Value::Object(record))
+                .unwrap_or_else(|_| "{}".to_string())
+        );
+        skill_atomic_write(&root, &metadata_path, &record_json)?;
+        Ok((validated_name, description, category, artifact, Vec::new()))
+    })();
+    match run {
+        Ok((name, description, category, file_path, tools_used)) => {
+            let version_line = {
+                let parent = file_path
+                    .rsplit_once('/')
+                    .map(|(p, _)| p.to_string())
+                    .unwrap_or_default();
+                path_last_segment(&parent)
+            };
+            let text = [
+                format!("Skill successfully synthesized: {}", name),
+                format!("- Path: {}", file_path),
+                format!("- Description: {}", description),
+                format!("- Category: {}", category),
+                format!(
+                    "- Key Tools: {}",
+                    if tools_used.is_empty() {
+                        "standard tools".to_string()
+                    } else {
+                        tools_used.join(", ")
+                    }
+                ),
+                "Status: candidate (inactive; not loaded by runtime skill discovery).".to_string(),
+                format!(
+                    "Candidate reference: {}@{}",
+                    name, version_line
+                ),
+                format!("Next: superagent skill evaluate {}@{}", name, version_line),
+                "Promotion requires verified evidence and explicit interactive CLI approval."
+                    .to_string(),
+            ]
+            .join("\n");
+            (text, false)
+        }
+        Err(e) => (format!("Failed to synthesize skill: {}", e), false),
+    }
+}
+
 fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     let get_str = |key: &str| {
         args.get(key)
@@ -22176,6 +24053,8 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "media_transform" => execute_media_transform(req, tc, args, description),
         "media_convert" => execute_media_convert(req, tc, args, description),
         "media_batch" => execute_media_batch(req, tc, args, description),
+        "selfdev_review" => execute_selfdev_review(req, args),
+        "synthesize_skill" => execute_synthesize_skill(req, args),
         "ask_question" => {
             let question = get_str("question");
             let options: Vec<String> = args
@@ -22746,6 +24625,14 @@ process.stdin.on("data", (chunk) => {
                             sse_text("called-ok")
                         } else if last_content.contains("\"files\"") {
                             sse_text("pdf-split-ok")
+                        } else if last_content.contains("Always probe before editing") {
+                            sse_text("lessons-ok")
+                        } else if last_content.contains("Successfully approved lesson") {
+                            sse_text("approved-ok")
+                        } else if last_content.contains("Successfully retired lesson") {
+                            sse_text("retired-ok")
+                        } else if last_content.contains("Skill successfully synthesized: ws-reconnect") {
+                            sse_text("synth-ok")
                         } else if last_content.contains("\"ffmpeg\":true") {
                             sse_text("caps-ok")
                         } else if last_content.contains("\"supported\":true") {
@@ -23376,6 +25263,30 @@ process.stdin.on("data", (chunk) => {
                             "call_145",
                             "media_convert",
                             &serde_json::json!({"inputPath": "tiny.png", "outputPath": "tiny.jpg"}),
+                        )
+                    } else if last_content.contains("list selfdev lessons") {
+                        sse_tool(
+                            "call_151",
+                            "selfdev_review",
+                            &serde_json::json!({"action": "list"}),
+                        )
+                    } else if last_content.contains("approve the lesson") {
+                        sse_tool(
+                            "call_152",
+                            "selfdev_review",
+                            &serde_json::json!({"action": "approve", "lessonId": "lesson-1", "version": 1}),
+                        )
+                    } else if last_content.contains("retire the lesson") {
+                        sse_tool(
+                            "call_153",
+                            "selfdev_review",
+                            &serde_json::json!({"action": "retire", "lessonId": "lesson-1", "version": 2, "reason": "superseded by new guidance"}),
+                        )
+                    } else if last_content.contains("synthesize a skill") {
+                        sse_tool(
+                            "call_154",
+                            "synthesize_skill",
+                            &serde_json::json!({"taskDescription": "Fix flaky websocket reconnects", "skillName": "ws-reconnect", "category": "networking"}),
                         )
                     } else if last_content.contains("make the dir") {
                         sse_tool(
@@ -26869,6 +28780,161 @@ Bun.serve({
         let jpg_meta =
             std::fs::metadata(dir.join("tiny.jpg")).expect("tiny.jpg written");
         assert!(jpg_meta.len() > 0);
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn selfdev_tools_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, _stub_port) = fixture();
+        {
+            // Fixture config disables selfdev by default (slice-3 settings
+            // derivation); enable it for this flow.
+            let cfg_path = format!("{config_dir}/model-config.json");
+            let mut cfg: Value =
+                serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+            cfg["settings"]["selfdev"] = serde_json::json!({"enabled": true});
+            std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+        }
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            format!("{config_dir}/selfdev.json"),
+            serde_json::json!({
+                "schemaVersion": 1,
+                "updatedAt": 1000,
+                "lessons": [{
+                    "id": "lesson-1",
+                    "version": 1,
+                    "status": "candidate",
+                    "workspace": ws,
+                    "statement": "Always probe before editing",
+                    "evidenceIds": ["ev1"],
+                    "tags": [],
+                    "createdAt": 1000,
+                    "updatedAt": 1000,
+                }],
+                "reviewDecisions": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        {
+            let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+            conn.execute_batch(SELFDEV_EVENTS_SCHEMA).unwrap();
+            let event_json = serde_json::json!({
+                "id": "ev1",
+                "ts": 900,
+                "sessionId": "sess_seed",
+                "workspace": ws,
+                "kind": "test_result",
+                "summary": "tests passed",
+                "evidence": [],
+                "tags": [],
+                "redactionCount": 0,
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO selfdev_events (workspace, id, ts, session_id, kind, event_json) VALUES (?1, 'ev1', 900, 'sess_seed', 'test_result', ?2)",
+                rusqlite::params![ws, event_json],
+            )
+            .unwrap();
+        }
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 40, completed);
+            assembled_of(&events)
+        };
+
+        let list_out = run_turn(&mut engine, "list selfdev lessons please", "selfdev-001");
+        assert!(
+            list_out.contains("lessons-ok"),
+            "list turn output: {list_out}"
+        );
+        assert!(
+            run_turn(&mut engine, "approve the lesson please", "selfdev-002")
+                .contains("approved-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "retire the lesson please", "selfdev-003")
+                .contains("retired-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "synthesize a skill please", "selfdev-004")
+                .contains("synth-ok")
+        );
+        // Candidate artifact + record written under the workspace.
+        let cand_root = dir.join(".superagent").join("skill-candidates").join("ws-reconnect");
+        let versions: Vec<_> = std::fs::read_dir(&cand_root)
+            .expect("candidate dir")
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(versions.len(), 1, "exactly one candidate version");
+        let vdir = versions[0].path();
+        assert!(vdir.join("SKILL.md").exists(), "SKILL.md artifact written");
+        assert!(vdir.join("record.json").exists(), "record.json written");
+        let skill_md = std::fs::read_to_string(vdir.join("SKILL.md")).unwrap();
+        assert!(skill_md.contains("name: ws-reconnect"), "frontmatter name");
+        assert!(skill_md.contains("Fix flaky websocket reconnects"), "task in body");
+        // Lesson lifecycle persisted.
+        let store: Value = serde_json::from_str(
+            &std::fs::read_to_string(format!("{config_dir}/selfdev.json")).unwrap(),
+        )
+        .unwrap();
+        let lesson = &store["lessons"][0];
+        assert_eq!(lesson["status"], "retired");
+        assert_eq!(lesson["version"], 3);
+        assert_eq!(store["reviewDecisions"].as_array().unwrap().len(), 2);
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
