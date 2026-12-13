@@ -325,3 +325,7 @@ Slice 53 (CDP qualified frames) evidence: fixture test with bun CDP stub
 proves tree inspection + all six frame actions; live run qualified a real
 srcdoc iframe child via isolated world and executed read/snapshot/click/
 type/scroll against it.
+
+Slice 54 (rmemory extras) evidence: fixture test proves seeded legacy
+migration, archive scan/apply with fingerprint, task-summary save; live
+run repeated all five tools against the staging profile stores.

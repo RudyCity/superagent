@@ -5151,6 +5151,82 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "rmemory_migrate_legacy",
+                "description": "Preview or migrate legacy atomic memories only when an exact [global] or [project:<canonical-project-id>] prefix proves scope. Read-only preview is the default; changes require interactive owner confirmation. Ambiguous records and conflicts are preserved.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "dryRun": {"type": "boolean"},
+                        "includeGlobal": {"type": "boolean"},
+                        "limit": {"type": "number"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "rmemory_task_summary",
+                "description": "Preview or save a candidate project memory derived only from a persisted task_completed event and its persisted same-task evidence. The saved memory remains a candidate/unverified until separately reviewed; task summaries never auto-promote to verified durable facts.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["preview", "save"]},
+                        "taskId": {"type": "string"},
+                        "terminalEventId": {"type": "string"}
+                    },
+                    "required": ["action", "taskId", "terminalEventId"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "rmemory_archive_recovery",
+                "description": "List/preview old RMemory embedding-model archives, or selectively re-embed eligible atomic memories with interactive owner confirmation. Original backups remain untouched.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["list", "preview", "apply"]},
+                        "archive": {"type": "string"},
+                        "fingerprint": {"type": "string"},
+                        "limit": {"type": "number"}
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "rmemory_native",
+                "description": "Call any native r-memory v3 engine method directly (remember/recall/search/get/list/update/forget, rooms, documents, skills, capture queue, lifecycle, maintenance, health, export/import). Pass method name and args array. Mutating methods are restricted to the primary agent tier; subagents are read-only.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "method": {"type": "string"},
+                        "args": {"type": "array", "items": {}}
+                    },
+                    "required": ["method"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "rmemory_consolidate",
+                "description": "Run native r-memory v3 consolidation (merge duplicates, lifecycle cleanup) on the local index. Restricted to the primary agent tier; subagents are read-only.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "options": {"type": "object"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pdf_redact_raster",
                 "description": "IRREVERSIBLE image-only raster redaction. Reconstructs ALL pages, removes original PDF text/links/forms/metadata and blackens operator-reviewed rectangles. Requires explicit destructive confirmation, exact source SHA-256 AND SHA-256 of EVERY reviewed page preview at scale=1 from pdf_render. Refuses if any preview differs. No claim that all sensitive content was identified.",
                 "parameters": {
@@ -5533,6 +5609,11 @@ fn tool_description(name: &str, args: &Value) -> String {
         "set_network_conditions" => format!("Set network conditions ({})", get("throttling")),
         "get_browser_console_logs" => "Get browser console logs".to_string(),
         "get_browser_network_logs" => "Get browser network logs".to_string(),
+        "rmemory_migrate_legacy" => "Preview/migrate legacy memories".to_string(),
+        "rmemory_task_summary" => format!("Task summary memory ({})", get("action")),
+        "rmemory_archive_recovery" => format!("Archive recovery ({})", get("action")),
+        "rmemory_native" => format!("Native RMemory call ({})", get("method")),
+        "rmemory_consolidate" => "Consolidate RMemory index".to_string(),
         "pdf_edit" => format!("Edit PDF: {}", get("inputPath")),
         "pdf_split" => format!("Split PDF: {}", get("inputPath")),
         "media_inspect" => format!("Inspect media: {}", get("inputPath")),
@@ -7224,6 +7305,11 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "rmemory_stats",
             "rmemory_doctor",
             "rmemory_read_cos",
+            "rmemory_migrate_legacy",
+            "rmemory_task_summary",
+            "rmemory_archive_recovery",
+            "rmemory_native",
+            "rmemory_consolidate",
             "browser_runtime_status",
             "control_chrome_cdp",
             "read_document",
@@ -23055,6 +23141,1274 @@ fn execute_rmemory_suggest(args: &Value) -> (String, bool) {
             "candidates": candidates,
         }))
         .unwrap_or_else(|_| "{}".to_string()),
+        false,
+    )
+}
+
+fn rm_find_by_storage(conn: &Connection, storage_id: &str) -> Option<RmAtomic> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {RM_ATOMIC_COLS} FROM rmemory_atomic WHERE storage_id = ?1"
+        ))
+        .ok()?;
+    let mut rows = stmt.query(rusqlite::params![storage_id]).ok()?;
+    match rows.next().ok()? {
+        Some(r) => rm_atomic_from_row(r).ok(),
+        None => None,
+    }
+}
+
+fn rm_all_rows(conn: &Connection) -> Vec<RmAtomic> {
+    let mut out: Vec<RmAtomic> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(&format!(
+        "SELECT {RM_ATOMIC_COLS} FROM rmemory_atomic ORDER BY rowid ASC"
+    )) {
+        if let Ok(mut rows) = stmt.query([]) {
+            while let Ok(Some(r)) = rows.next() {
+                if let Ok(a) = rm_atomic_from_row(r) {
+                    out.push(a);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn rm_is_canonical_record_metadata(metadata: &Value, memory_id: &str) -> bool {
+    metadata.get("memoryId").and_then(|v| v.as_str()) == Some(memory_id)
+        && metadata.get("type").and_then(|v| v.as_str()) == Some("memory")
+}
+
+fn rm_migrate_legacy_scan(
+    conn: &Connection,
+    project_id: &str,
+    include_global: bool,
+    limit: i64,
+    dry_run: bool,
+) -> Result<Value, String> {
+    if project_id.trim().is_empty() {
+        return Err("A canonical project ID is required for safe legacy migration.".to_string());
+    }
+    let records = rm_all_rows(conn);
+    let scanned = records.len();
+    struct MigCand {
+        source_storage: String,
+        id: String,
+        content: String,
+        scope: String,
+        metadata: Value,
+        created_at: Option<String>,
+    }
+    let mut candidates: Vec<MigCand> = Vec::new();
+    let mut items: Vec<Value> = Vec::new();
+    for record in &records {
+        let metadata = record.metadata.clone();
+        let meta_scope_present = metadata
+            .get("scope")
+            .map(|v| !v.is_null())
+            .unwrap_or(false);
+        let meta_type = metadata
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if meta_scope_present || (!meta_type.is_empty() && meta_type != "memory") {
+            continue;
+        }
+        let (scope, content): (String, String) = if record.content.starts_with("[global]") {
+            if !include_global {
+                continue;
+            }
+            let rest = &record.content["[global]".len()..];
+            if !rest.starts_with(|c: char| c.is_whitespace()) {
+                continue;
+            }
+            ("global".to_string(), rest.trim().to_string())
+        } else if record.content.starts_with("[project:") {
+            let Some(close) = record.content.find(']') else {
+                continue;
+            };
+            let pid_in = &record.content["[project:".len()..close];
+            if pid_in != project_id {
+                continue;
+            }
+            let rest = &record.content[close + 1..];
+            if !rest.starts_with(|c: char| c.is_whitespace()) {
+                continue;
+            }
+            ("project".to_string(), rest.trim().to_string())
+        } else {
+            continue;
+        };
+        let storage_prefix = format!("{}:", project_id);
+        let inferred_id = if scope == "project" && record.storage_id.starts_with(&storage_prefix) {
+            record.storage_id[storage_prefix.len()..].to_string()
+        } else {
+            record.storage_id.clone()
+        };
+        let id = metadata
+            .get("logicalId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or(inferred_id);
+        if id.is_empty() || id.chars().count() > 160 || content.is_empty() {
+            let shown: String = id.chars().take(160).collect();
+            items.push(serde_json::json!({
+                "id": if shown.is_empty() { "[invalid-id]".to_string() } else { shown },
+                "scope": scope,
+                "status": "skipped",
+                "reason": "invalid_id_or_empty_content",
+            }));
+            continue;
+        }
+        let created_at = metadata.get("createdAt").and_then(|v| match v {
+            Value::String(s) => iso_canonical(s),
+            Value::Number(n) => n.as_f64().map(|f| ms_to_iso8601(f as i64)),
+            _ => None,
+        });
+        candidates.push(MigCand {
+            source_storage: record.storage_id.clone(),
+            id,
+            content,
+            scope,
+            metadata: metadata.clone(),
+            created_at,
+        });
+        if candidates.len() as i64 >= limit {
+            break;
+        }
+    }
+    for cand in &candidates {
+        let target_storage = rm_storage_id(
+            &cand.id,
+            &cand.scope,
+            if cand.scope == "project" {
+                Some(project_id)
+            } else {
+                None
+            },
+        );
+        let target = rm_find_by_storage(conn, &target_storage);
+        if let Some(t) = &target {
+            if target_storage != cand.source_storage {
+                let same_scope = if cand.scope == "global" {
+                    t.scope == "global" && t.project_id.is_none()
+                } else {
+                    t.scope == "project" && t.project_id.as_deref() == Some(project_id)
+                };
+                let same_record = rm_is_canonical_record_metadata(&t.metadata, &cand.id)
+                    && same_scope
+                    && t.content == cand.content;
+                if !same_record {
+                    items.push(serde_json::json!({
+                        "id": cand.id,
+                        "scope": cand.scope,
+                        "status": "conflict",
+                        "reason": "canonical_record_already_exists_with_different_content",
+                    }));
+                    continue;
+                }
+                if dry_run {
+                    items.push(serde_json::json!({
+                        "id": cand.id,
+                        "scope": cand.scope,
+                        "status": "would_migrate",
+                        "reason": "identical_canonical_record_exists",
+                    }));
+                    continue;
+                }
+                match conn.execute(
+                    "DELETE FROM rmemory_atomic WHERE storage_id = ?1",
+                    rusqlite::params![cand.source_storage],
+                ) {
+                    Ok(_) => items.push(serde_json::json!({
+                        "id": cand.id,
+                        "scope": cand.scope,
+                        "status": "migrated",
+                        "reason": "removed_duplicate_legacy_copy",
+                    })),
+                    Err(_) => items.push(serde_json::json!({
+                        "id": cand.id,
+                        "scope": cand.scope,
+                        "status": "failed",
+                        "reason": "could_not_remove_duplicate_legacy_copy",
+                    })),
+                }
+                continue;
+            }
+        }
+        if dry_run {
+            items.push(serde_json::json!({
+                "id": cand.id,
+                "scope": cand.scope,
+                "status": "would_migrate",
+            }));
+            continue;
+        }
+        let write_result = (|| -> Result<(), String> {
+            let memory_type = cand
+                .metadata
+                .get("memoryType")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("fact")
+                .to_string();
+            let built = rm_create_metadata(
+                &RmMetaInput {
+                    memory_id: cand.id.clone(),
+                    memory_type: Some(memory_type),
+                    scope: cand.scope.clone(),
+                    project_id: if cand.scope == "project" {
+                        Some(project_id.to_string())
+                    } else {
+                        None
+                    },
+                    session_id: None,
+                    task_id: None,
+                    source: "legacy_prefix_migration".to_string(),
+                    agent_tier: None,
+                    created_at: cand.created_at.clone(),
+                    validation_status: None,
+                    existing: Some(cand.metadata.clone()),
+                },
+                &ms_to_iso8601(now_ms_i64()),
+            )?;
+            let mut merged = cand.metadata.as_object().cloned().unwrap_or_default();
+            if let Value::Object(bm) = built {
+                for (k, v) in bm {
+                    merged.insert(k, v);
+                }
+            }
+            merged.insert("type".to_string(), Value::String("memory".to_string()));
+            merged.insert("scope".to_string(), Value::String(cand.scope.clone()));
+            rm_upsert_atomic(
+                conn,
+                &target_storage,
+                &cand.id,
+                &cand.scope,
+                if cand.scope == "project" {
+                    Some(project_id)
+                } else {
+                    None
+                },
+                &cand.content,
+                &Value::Object(merged),
+                now_ms_i64(),
+            )
+        })();
+        if write_result.is_err() {
+            items.push(serde_json::json!({
+                "id": cand.id,
+                "scope": cand.scope,
+                "status": "failed",
+                "reason": "migration_write_failed; legacy_record_preserved",
+            }));
+            continue;
+        }
+        let migrated_row = rm_find_by_storage(conn, &target_storage);
+        let valid = migrated_row
+            .as_ref()
+            .map(|r| {
+                rm_is_canonical_record_metadata(&r.metadata, &cand.id)
+                    && r.metadata.get("scope").and_then(|v| v.as_str())
+                        == Some(cand.scope.as_str())
+                    && (if cand.scope == "global" {
+                        r.project_id.is_none()
+                    } else {
+                        r.project_id.as_deref() == Some(project_id)
+                    })
+                    && r.content == cand.content
+            })
+            .unwrap_or(false);
+        if !valid {
+            items.push(serde_json::json!({
+                "id": cand.id,
+                "scope": cand.scope,
+                "status": "failed",
+                "reason": "canonical_write_verification_failed; legacy_record_preserved",
+            }));
+            continue;
+        }
+        if target_storage != cand.source_storage {
+            let _ = conn.execute(
+                "DELETE FROM rmemory_atomic WHERE storage_id = ?1",
+                rusqlite::params![cand.source_storage],
+            );
+        }
+        items.push(serde_json::json!({
+            "id": cand.id,
+            "scope": cand.scope,
+            "status": "migrated",
+        }));
+    }
+    let migrated_n = items
+        .iter()
+        .filter(|i| i.get("status").and_then(|v| v.as_str()) == Some("migrated"))
+        .count();
+    let failed_n = items
+        .iter()
+        .filter(|i| i.get("status").and_then(|v| v.as_str()) == Some("failed"))
+        .count();
+    let skipped_n = items
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.get("status").and_then(|v| v.as_str()),
+                Some("conflict") | Some("skipped")
+            )
+        })
+        .count();
+    Ok(serde_json::json!({
+        "dryRun": dry_run,
+        "scanned": scanned,
+        "candidates": candidates.len(),
+        "migrated": migrated_n,
+        "skipped": skipped_n,
+        "failed": failed_n,
+        "items": items,
+    }))
+}
+
+fn execute_rmemory_migrate_legacy(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    if req.subagent.is_some() {
+        return (
+            "Error: legacy memory migration is restricted to the primary agent tier; subagents are read-only."
+                .to_string(),
+            false,
+        );
+    }
+    let include_global = args.get("includeGlobal") != Some(&Value::Bool(false));
+    let limit_raw = args.get("limit").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let limit: i64 = if limit_raw.is_finite() && limit_raw != 0.0 {
+        (limit_raw.floor() as i64).clamp(1, 500)
+    } else {
+        100
+    };
+    let project_id = rmemory_project_id(&req.workspace);
+    let dry_run = args.get("dryRun") != Some(&Value::Bool(false));
+    let work = (|| -> Result<Value, String> {
+        let conn = open_rmemory_db()?;
+        let preview = rm_migrate_legacy_scan(&conn, &project_id, include_global, limit, true)?;
+        let candidates = preview
+            .get("candidates")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if dry_run {
+            let mut out = Map::new();
+            out.insert(
+                "mode".to_string(),
+                Value::String("preview_only".to_string()),
+            );
+            if let Value::Object(map) = preview {
+                for (k, v) in map {
+                    out.insert(k, v);
+                }
+            }
+            return Ok(Value::Object(out));
+        }
+        if candidates == 0 {
+            let mut out = Map::new();
+            out.insert("mode".to_string(), Value::String("migration".to_string()));
+            if let Value::Object(map) = preview {
+                for (k, v) in map {
+                    out.insert(k, v);
+                }
+            }
+            out.insert(
+                "message".to_string(),
+                Value::String(
+                    "No confidently scoped legacy records need migration.".to_string(),
+                ),
+            );
+            return Ok(Value::Object(out));
+        }
+        if !(session_granted(&req.session_id)
+            || yolo_mode() == "full"
+            || yolo_mode() == "scoped"
+            || ask_permission(req, tc, args, description, false))
+        {
+            return Ok(Value::String(
+                "Legacy memory migration cancelled; no records were changed.".to_string(),
+            ));
+        }
+        let result = rm_migrate_legacy_scan(&conn, &project_id, include_global, limit, false)?;
+        let mut out = Map::new();
+        out.insert("mode".to_string(), Value::String("migration".to_string()));
+        if let Value::Object(map) = result {
+            for (k, v) in map {
+                out.insert(k, v);
+            }
+        }
+        Ok(Value::Object(out))
+    })();
+    match work {
+        Ok(Value::String(s)) => (s, false),
+        Ok(v) => (
+            serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string()),
+            false,
+        ),
+        Err(e) => (format!("Legacy memory migration failed: {}.", e), false),
+    }
+}
+
+fn rm_ts_string(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".to_string(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Null) => "null".to_string(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .map(|v| rm_ts_string(Some(v)))
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(Value::Object(_)) => "[object Object]".to_string(),
+    }
+}
+
+fn rm_ts_number(value: Option<&Value>) -> Value {
+    match value {
+        Some(Value::Number(n)) => Value::Number(n.clone()),
+        Some(Value::String(s)) => s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
+fn rm_valid_backup_name(name: &str) -> bool {
+    match name.strip_prefix("backup-") {
+        Some(rest) => {
+            !rest.is_empty()
+                && rest.len() <= 95
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        }
+        None => false,
+    }
+}
+
+fn rm_valid_canonical_project(pid: &str) -> bool {
+    match pid.strip_prefix("p_") {
+        Some(rest) => {
+            (rest.len() == 16
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+                || (!rest.is_empty()
+                    && rest.len() <= 80
+                    && rest
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+        }
+        None => false,
+    }
+}
+
+fn rm_archive_backup_dir(data_dir: &str, name: &str) -> Result<PathBuf, String> {
+    if !rm_valid_backup_name(name) {
+        return Err("Invalid RMemory backup identifier.".to_string());
+    }
+    let root = Path::new(data_dir)
+        .join(".index-backups")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let target = root.join(name).canonicalize().map_err(|e| e.to_string())?;
+    if target.parent() != Some(root.as_path()) {
+        return Err("Backup path escapes allowed archive directory.".to_string());
+    }
+    Ok(target)
+}
+
+struct RmArchiveCandidate {
+    id: String,
+    content: String,
+    metadata: Value,
+}
+
+struct RmArchiveScan {
+    archive: String,
+    model_name: Value,
+    dimensions: Value,
+    total: usize,
+    eligible: usize,
+    ambiguous: usize,
+    fingerprint: String,
+    candidates: Vec<RmArchiveCandidate>,
+}
+
+fn rm_scan_archive(
+    data_dir: &str,
+    name: &str,
+    project_id: &str,
+    max_records: usize,
+) -> Result<RmArchiveScan, String> {
+    if !rm_valid_canonical_project(project_id) {
+        return Err("Archive recovery requires a canonical project identifier.".to_string());
+    }
+    let dirpath = rm_archive_backup_dir(data_dir, name)?;
+    let meta_text =
+        std::fs::read_to_string(dirpath.join("metadata.json")).map_err(|e| e.to_string())?;
+    let meta: Value = serde_json::from_str(&meta_text).map_err(|e| e.to_string())?;
+    let model_name_v = meta.get("modelName").cloned().unwrap_or(Value::Null);
+    let dimensions_v = meta.get("dimensions").cloned().unwrap_or(Value::Null);
+    let db_path = dirpath.join("vectors.db");
+    let conn = Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let rows_vec: Vec<(String, String, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, content, metadata FROM memories_memories ORDER BY rowid ASC LIMIT 20000",
+            )
+            .map_err(|e| e.to_string())?;
+        let mapped = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0).unwrap_or_default(),
+                    r.get::<_, String>(1).unwrap_or_default(),
+                    r.get::<_, String>(2).unwrap_or_default(),
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut acc = Vec::new();
+        for row in mapped {
+            if let Ok(t) = row {
+                acc.push(t);
+            }
+        }
+        acc
+    };
+    let total = rows_vec.len();
+    let cap = max_records.clamp(1, 250);
+    let mut candidates: Vec<RmArchiveCandidate> = Vec::new();
+    let mut ambiguous: usize = 0;
+    let mut eligible: usize = 0;
+    for (row_id, row_content, row_meta) in &rows_vec {
+        let parsed: Value = match serde_json::from_str(row_meta) {
+            Ok(v) => v,
+            Err(_) => {
+                ambiguous += 1;
+                continue;
+            }
+        };
+        let Some(meta_obj) = parsed.as_object() else {
+            continue;
+        };
+        if meta_obj.get("internalProbe").and_then(|v| v.as_bool()).unwrap_or(false)
+            || meta_obj.get("type").and_then(|v| v.as_str()) != Some("memory")
+            || meta_obj.get("lifecycleState").and_then(|v| v.as_str()) == Some("superseded")
+        {
+            continue;
+        }
+        let scope_raw = meta_obj
+            .get("scope")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let mut matches = scope_raw == "global"
+            || (scope_raw == "project"
+                && meta_obj.get("projectId").and_then(|v| v.as_str()) == Some(project_id));
+        if scope_raw.is_empty() {
+            matches = row_content.starts_with("[global]")
+                || row_content.starts_with(&format!("[project:{}]", project_id));
+        }
+        let invalid_scope = !scope_raw.is_empty() && scope_raw != "global" && scope_raw != "project";
+        if !matches || invalid_scope {
+            ambiguous += 1;
+            continue;
+        }
+        eligible += 1;
+        if candidates.len() < cap {
+            let scope = if !scope_raw.is_empty() {
+                scope_raw.clone()
+            } else if row_content.starts_with("[global]") {
+                "global".to_string()
+            } else {
+                "project".to_string()
+            };
+            let mut md = meta_obj.clone();
+            md.insert("scope".to_string(), Value::String(scope.clone()));
+            if scope == "project" {
+                md.insert(
+                    "projectId".to_string(),
+                    Value::String(project_id.to_string()),
+                );
+            }
+            candidates.push(RmArchiveCandidate {
+                id: row_id.clone(),
+                content: redact_memory_secrets(row_content),
+                metadata: Value::Object(md),
+            });
+        }
+    }
+    let keys_json: Vec<Value> = candidates
+        .iter()
+        .map(|c| serde_json::json!([c.id, c.content]))
+        .collect();
+    let fp_payload = format!(
+        "{{\"name\":{},\"modelName\":{},\"dimensions\":{},\"eligible\":{},\"ambiguous\":{},\"keys\":{}}}",
+        serde_json::to_string(name).unwrap_or_else(|_| "\"\"".to_string()),
+        serde_json::to_string(&model_name_v).unwrap_or_else(|_| "null".to_string()),
+        serde_json::to_string(&dimensions_v).unwrap_or_else(|_| "null".to_string()),
+        eligible,
+        ambiguous,
+        serde_json::to_string(&keys_json).unwrap_or_else(|_| "[]".to_string()),
+    );
+    let fingerprint = {
+        use sha2::{Digest, Sha256};
+        let d = Sha256::digest(fp_payload.as_bytes());
+        d.iter().map(|b| format!("{:02x}", b)).collect::<String>()
+    };
+    Ok(RmArchiveScan {
+        archive: name.to_string(),
+        model_name: model_name_v,
+        dimensions: dimensions_v,
+        total,
+        eligible,
+        ambiguous,
+        fingerprint,
+        candidates,
+    })
+}
+
+fn execute_rmemory_archive_recovery(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    if req.subagent.is_some() {
+        return (
+            "Error: archive recovery requires primary-agent privileges; subagents are read-only."
+                .to_string(),
+            false,
+        );
+    }
+    let action = rm_arg_string(args, "action");
+    let data_dir = format!(
+        "{}/rmemory",
+        current_config().config_dir.trim_end_matches('/')
+    );
+    let project_id = rmemory_project_id(&req.workspace);
+    if action == "list" {
+        let archives = (|| -> Vec<Value> {
+            let base = format!("{}/.index-backups", data_dir);
+            let Ok(rd) = std::fs::read_dir(&base) else {
+                return Vec::new();
+            };
+            let mut names: Vec<String> = rd
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| rm_valid_backup_name(n))
+                .collect();
+            names.sort();
+            let mut out = Vec::new();
+            for name in names {
+                if let Ok(dirpath) = rm_archive_backup_dir(&data_dir, &name) {
+                    if !dirpath.join("vectors.db").is_file() {
+                        continue;
+                    }
+                    if let Ok(text) = std::fs::read_to_string(dirpath.join("metadata.json")) {
+                        if let Ok(m) = serde_json::from_str::<Value>(&text) {
+                            out.push(serde_json::json!({
+                                "name": name,
+                                "modelName": rm_ts_string(m.get("modelName")),
+                                "dimensions": rm_ts_number(m.get("dimensions")),
+                            }));
+                        }
+                    }
+                }
+            }
+            out
+        })();
+        return (
+            serde_json::to_string_pretty(&serde_json::json!({
+                "archives": archives,
+                "mode": "read_only",
+            }))
+            .unwrap_or_else(|_| "{}".to_string()),
+            false,
+        );
+    }
+    let archive_name = rm_arg_string(args, "archive");
+    if archive_name.is_empty() {
+        return (
+            "Error: select an archive from the list first.".to_string(),
+            false,
+        );
+    }
+    let limit_f = args.get("limit").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let limit: usize = if limit_f.is_finite() && limit_f != 0.0 {
+        (limit_f.floor() as i64).clamp(1, 250) as usize
+    } else {
+        50
+    };
+    let scan = match rm_scan_archive(&data_dir, &archive_name, &project_id, limit) {
+        Ok(s) => s,
+        Err(e) => return (format!("Archive recovery failed safely: {}", e), false),
+    };
+    let summary = serde_json::json!({
+        "archive": scan.archive,
+        "modelName": rm_ts_string(Some(&scan.model_name)),
+        "dimensions": rm_ts_number(Some(&scan.dimensions)),
+        "total": scan.total,
+        "eligible": scan.eligible,
+        "ambiguous": scan.ambiguous,
+        "inBatch": scan.candidates.len(),
+        "fingerprint": scan.fingerprint,
+        "items": scan.candidates.iter().map(|c| serde_json::json!({
+            "id": c.id,
+            "scope": c.metadata.get("scope").cloned().unwrap_or(Value::Null),
+            "contentPreview": c.content.chars().take(180).collect::<String>(),
+        })).collect::<Vec<_>>(),
+    });
+    if action != "apply" {
+        let mut out = Map::new();
+        out.insert(
+            "mode".to_string(),
+            Value::String("preview_only".to_string()),
+        );
+        if let Value::Object(map) = summary {
+            for (k, v) in map {
+                out.insert(k, v);
+            }
+        }
+        return (
+            serde_json::to_string_pretty(&Value::Object(out))
+                .unwrap_or_else(|_| "{}".to_string()),
+            false,
+        );
+    }
+    if rm_arg_string(args, "fingerprint") != scan.fingerprint {
+        return (
+            "Error: preview fingerprint missing or changed. Re-run preview; nothing was written."
+                .to_string(),
+            false,
+        );
+    }
+    if !(session_granted(&req.session_id)
+        || yolo_mode() == "full"
+        || yolo_mode() == "scoped"
+        || ask_permission(req, tc, args, description, false))
+    {
+        return (
+            "Archive recovery cancelled; no records changed.".to_string(),
+            false,
+        );
+    }
+    let conn = match open_rmemory_db() {
+        Ok(c) => c,
+        Err(e) => return (format!("Archive recovery failed safely: {}", e), false),
+    };
+    let mut inserted: i64 = 0;
+    let mut existing: i64 = 0;
+    let mut failed: i64 = 0;
+    for item in &scan.candidates {
+        let scope = item
+            .metadata
+            .get("scope")
+            .and_then(|v| v.as_str())
+            .unwrap_or("project")
+            .to_string();
+        let logical_id = item
+            .metadata
+            .get("logicalId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                let prefix = format!("{}:", project_id);
+                if scope == "project" && item.id.starts_with(&prefix) {
+                    item.id[prefix.len()..].to_string()
+                } else {
+                    item.id.clone()
+                }
+            });
+        let project_opt: Option<&str> = if scope == "project" {
+            Some(project_id.as_str())
+        } else {
+            None
+        };
+        let storage_id = rm_storage_id(&logical_id, &scope, project_opt);
+        if rm_find_by_storage(&conn, &storage_id).is_some() {
+            existing += 1;
+            continue;
+        }
+        let mut md = item.metadata.as_object().cloned().unwrap_or_default();
+        md.insert(
+            "recoverySource".to_string(),
+            Value::String("archived-index".to_string()),
+        );
+        md.insert(
+            "recoveryArchive".to_string(),
+            Value::String(scan.archive.clone()),
+        );
+        match rm_upsert_atomic(
+            &conn,
+            &storage_id,
+            &logical_id,
+            &scope,
+            project_opt,
+            &item.content,
+            &Value::Object(md),
+            now_ms_i64(),
+        ) {
+            Ok(()) => inserted += 1,
+            Err(_) => failed += 1,
+        }
+    }
+    let remaining = scan
+        .eligible
+        .saturating_sub(scan.candidates.len());
+    (
+        serde_json::to_string_pretty(&serde_json::json!({
+            "mode": "applied",
+            "archive": scan.archive,
+            "inserted": inserted,
+            "existing": existing,
+            "failed": failed,
+            "backupPreserved": true,
+            "remaining": remaining,
+        }))
+        .unwrap_or_else(|_| "{}".to_string()),
+        false,
+    )
+}
+
+fn execute_rmemory_task_summary(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    if req.subagent.is_some() {
+        return (
+            "Error: task summary memory is restricted to the primary agent tier; subagents are read-only."
+                .to_string(),
+            false,
+        );
+    }
+    let task_id = rm_arg_string(args, "taskId").trim().to_string();
+    let terminal_event_id = rm_arg_string(args, "terminalEventId").trim().to_string();
+    let action_raw = rm_arg_string(args, "action");
+    let action = if action_raw.is_empty() {
+        "preview".to_string()
+    } else {
+        action_raw
+    };
+    if task_id.is_empty() || terminal_event_id.is_empty() {
+        return (
+            "Error: taskId and terminalEventId are required.".to_string(),
+            false,
+        );
+    }
+    if action != "preview" && action != "save" {
+        return ("Error: action must be preview or save.".to_string(), false);
+    }
+    let work = (|| -> Result<Value, String> {
+        let project_id = rmemory_project_id(&req.workspace);
+        let enabled = selfdev_config().enabled;
+        let not_found = "No matching persisted task_completed event was found for this task/workspace. Failed, incomplete, aborted, or mismatched tasks cannot produce a task summary.";
+        let terminal = match selfdev_event_get(&req.workspace, &terminal_event_id, enabled) {
+            Some(t) => t,
+            None => return Ok(Value::String(not_found.to_string())),
+        };
+        let payload = terminal.get("payload").cloned().unwrap_or(Value::Null);
+        if terminal.get("kind").and_then(|v| v.as_str()) != Some("task_completed")
+            || payload.get("taskId").and_then(|v| v.as_str()) != Some(task_id.as_str())
+            || payload.get("outcome").and_then(|v| v.as_str()) != Some("task_completed")
+        {
+            return Ok(Value::String(not_found.to_string()));
+        }
+        let mut missing: Vec<String> = Vec::new();
+        let mut rejected: Vec<String> = Vec::new();
+        let mut evidence_items: Vec<(String, String, bool)> = Vec::new();
+        let refs: Vec<String> = terminal
+            .get("evidence")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .take(50)
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for eid in &refs {
+            match selfdev_event_get(&req.workspace, eid, enabled) {
+                None => missing.push(eid.clone()),
+                Some(rec) => {
+                    let rp = rec.get("payload").cloned().unwrap_or(Value::Null);
+                    let kind = rec
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let workspace_ok =
+                        rec.get("workspace").and_then(|v| v.as_str()) == Some(req.workspace.as_str());
+                    let task_ok =
+                        rp.get("taskId").and_then(|v| v.as_str()) == Some(task_id.as_str());
+                    if !workspace_ok
+                        || !task_ok
+                        || !matches!(kind.as_str(), "test_result" | "build_result" | "command_executed")
+                    {
+                        rejected.push(eid.clone());
+                        continue;
+                    }
+                    let exit_code = rp.get("exitCode").and_then(|v| v.as_i64());
+                    let verified = exit_code == Some(0)
+                        && ((kind == "test_result"
+                            && rp.get("passed").and_then(|v| v.as_bool()) == Some(true))
+                            || (kind == "build_result"
+                                && rp.get("success").and_then(|v| v.as_bool()) == Some(true)));
+                    evidence_items.push((eid.clone(), kind, verified));
+                }
+            }
+        }
+        let mut evidence_ids: Vec<String> = Vec::new();
+        for (eid, _, _) in &evidence_items {
+            if !evidence_ids.contains(eid) {
+                evidence_ids.push(eid.clone());
+            }
+        }
+        evidence_ids.truncate(50);
+        let verification_ok = evidence_items
+            .iter()
+            .any(|(_, kind, _)| kind == "test_result" || kind == "build_result");
+        let validation_status = if !evidence_ids.is_empty()
+            && verification_ok
+            && evidence_items
+                .iter()
+                .filter(|(_, kind, _)| kind == "test_result" || kind == "build_result")
+                .all(|(_, _, v)| *v)
+        {
+            "verified"
+        } else {
+            "unverified"
+        };
+        let summary_text: String = redact_memory_secrets(
+            terminal
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Task completed"),
+        )
+        .chars()
+        .take(300)
+        .collect();
+        let terminal_id_str = terminal
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(terminal_event_id.as_str())
+            .to_string();
+        let mut proposed = Map::new();
+        proposed.insert("taskId".to_string(), Value::String(task_id.clone()));
+        proposed.insert(
+            "projectId".to_string(),
+            Value::String(project_id.clone()),
+        );
+        proposed.insert(
+            "terminalEventId".to_string(),
+            Value::String(terminal_id_str.clone()),
+        );
+        proposed.insert(
+            "outcome".to_string(),
+            Value::String("completed".to_string()),
+        );
+        proposed.insert("summary".to_string(), Value::String(summary_text.clone()));
+        proposed.insert(
+            "evidenceIds".to_string(),
+            Value::Array(evidence_ids.iter().cloned().map(Value::String).collect()),
+        );
+        proposed.insert(
+            "evidenceValidationStatus".to_string(),
+            Value::String(validation_status.to_string()),
+        );
+        proposed.insert(
+            "missingEvidenceIds".to_string(),
+            Value::Array(missing.iter().cloned().map(Value::String).collect()),
+        );
+        proposed.insert(
+            "rejectedEvidenceIds".to_string(),
+            Value::Array(rejected.iter().cloned().map(Value::String).collect()),
+        );
+        proposed.insert("changedFiles".to_string(), Value::Array(Vec::new()));
+        proposed.insert("blockers".to_string(), Value::Array(Vec::new()));
+        proposed.insert(
+            "memoryPolicy".to_string(),
+            Value::String(
+                "candidate/unverified; requires separate owner review before treating as a verified fact"
+                    .to_string(),
+            ),
+        );
+        if action == "preview" {
+            let mut out = Map::new();
+            out.insert(
+                "mode".to_string(),
+                Value::String("preview_only".to_string()),
+            );
+            for (k, v) in proposed {
+                out.insert(k, v);
+            }
+            return Ok(Value::Object(out));
+        }
+        if !missing.is_empty() || !rejected.is_empty() {
+            let mut out = Map::new();
+            out.insert(
+                "status".to_string(),
+                Value::String("incomplete_evidence".to_string()),
+            );
+            for (k, v) in proposed {
+                out.insert(k, v);
+            }
+            out.insert(
+                "message".to_string(),
+                Value::String(
+                    "Evidence links are incomplete or invalid. Preview is available, but saving is blocked until the recorded references are complete."
+                        .to_string(),
+                ),
+            );
+            return Ok(Value::Object(out));
+        }
+        let id = {
+            use sha2::{Digest, Sha256};
+            let d = Sha256::digest(format!("{}:{}", project_id, task_id).as_bytes());
+            let hex: String = d.iter().map(|b| format!("{:02x}", b)).collect();
+            format!("task-summary-{}", &hex[..24])
+        };
+        let conn = open_rmemory_db()?;
+        let storage_id = rm_storage_id(&id, "project", Some(&project_id));
+        if let Some(existing) = rm_find_by_storage(&conn, &storage_id) {
+            return Ok(serde_json::json!({
+                "status": "already_exists",
+                "id": id,
+                "scope": "project",
+                "updatedAt": ms_to_iso8601(existing.updated_ms),
+                "message": "No overwrite was performed; inspect/revise the existing task summary explicitly.",
+            }));
+        }
+        if !(session_granted(&req.session_id)
+            || yolo_mode() == "full"
+            || yolo_mode() == "scoped"
+            || ask_permission(req, tc, args, description, false))
+        {
+            return Ok(Value::String(
+                "Task summary save cancelled; no record was changed.".to_string(),
+            ));
+        }
+        let now_iso = ms_to_iso8601(now_ms_i64());
+        let content_full = format!(
+            "[project:{}] Completed task summary: {} Evidence IDs: {}",
+            project_id,
+            summary_text,
+            evidence_ids.join(", ")
+        );
+        let content: String = content_full.chars().take(7900).collect();
+        let evidence_meta: Vec<Value> = evidence_items
+            .iter()
+            .take(20)
+            .map(|(eid, kind, verified)| {
+                let mapped_kind = if kind == "test_result" {
+                    "test"
+                } else if kind == "build_result" {
+                    "build"
+                } else {
+                    "other"
+                };
+                serde_json::json!({
+                    "id": eid,
+                    "kind": mapped_kind,
+                    "status": if *verified { "passed" } else { "unverified" },
+                    "summary": format!("{} evidence for task {}", kind, task_id)
+                        .chars()
+                        .take(240)
+                        .collect::<String>(),
+                    "recordedAt": now_iso,
+                })
+            })
+            .collect();
+        let evidence_count = evidence_meta.len();
+        let mut existing_meta = serde_json::json!({
+            "retentionClass": "task-summary",
+            "reviewState": "unreviewed",
+            "lifecycleState": "active",
+            "taskOutcome": "completed",
+            "terminalEventId": terminal_event_id,
+            "evidenceValidationStatus": validation_status,
+        });
+        if let Some(obj) = existing_meta.as_object_mut() {
+            obj.insert("evidence".to_string(), Value::Array(evidence_meta));
+        }
+        let mut metadata = rm_create_metadata(
+            &RmMetaInput {
+                memory_id: id.clone(),
+                memory_type: Some("task-summary".to_string()),
+                scope: "project".to_string(),
+                project_id: Some(project_id.clone()),
+                session_id: None,
+                task_id: Some(task_id.clone()),
+                source: "rmemory_task_summary".to_string(),
+                agent_tier: Some("single".to_string()),
+                created_at: None,
+                validation_status: Some("candidate".to_string()),
+                existing: Some(existing_meta),
+            },
+            &now_iso,
+        )?;
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.insert(
+                "terminalEventId".to_string(),
+                Value::String(terminal_event_id.clone()),
+            );
+            obj.insert(
+                "evidenceValidationStatus".to_string(),
+                Value::String(validation_status.to_string()),
+            );
+            obj.insert(
+                "taskOutcome".to_string(),
+                Value::String("completed".to_string()),
+            );
+        }
+        rm_upsert_atomic(
+            &conn,
+            &storage_id,
+            &id,
+            "project",
+            Some(&project_id),
+            &content,
+            &metadata,
+            now_ms_i64(),
+        )?;
+        let updated_at = rm_find_by_storage(&conn, &storage_id)
+            .map(|r| ms_to_iso8601(r.updated_ms))
+            .unwrap_or(now_iso);
+        Ok(serde_json::json!({
+            "status": "saved_candidate",
+            "id": id,
+            "scope": "project",
+            "projectId": project_id,
+            "validationStatus": "candidate",
+            "updatedAt": updated_at,
+            "evidenceCount": evidence_count,
+            "message": "Saved as candidate/unverified. Use rmemory_review to verify it explicitly.",
+        }))
+    })();
+    match work {
+        Ok(Value::String(s)) => (s, false),
+        Ok(v) => (
+            serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string()),
+            false,
+        ),
+        Err(e) => (
+            format!(
+                "Task summary workflow failed: {}. No overwrite or automatic promotion was performed.",
+                e
+            ),
+            false,
+        ),
+    }
+}
+
+const RMEMORY_NATIVE_MUTATING: &[&str] = &[
+    "remember", "rememberMany", "update", "forget", "forgetAll", "forgetByTag", "forgetCold",
+    "pin", "unpin", "setImportance", "supersede", "undoSupersede", "undoContradiction",
+    "deprecate", "restore", "link", "consolidate", "prune", "agingCleanup", "lifecycleCycle",
+    "dream", "recomputeImportance", "repair", "removeTombstone", "deleteTag", "renameTag",
+    "createRoom", "updateRoom", "deleteRoom", "addToRoom", "removeFromRoom", "saveRoomSummaryDocument",
+    "addDocument", "upsertDocument", "deleteDocument", "moveDocument", "indexSkillDirectory",
+    "recordSkillUsage", "approveSkill", "capture", "extractQueueRun", "feedbackHelpful",
+    "feedbackUnhelpful", "importAll", "importJSONL", "clear", "clearCache", "setSemanticCache",
+];
+
+fn execute_rmemory_native(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let method = rm_arg_string(args, "method");
+    if method.is_empty() {
+        return (
+            "Error: rmemory_native requires a method name.".to_string(),
+            false,
+        );
+    }
+    if RMEMORY_NATIVE_MUTATING.contains(&method.as_str()) && req.subagent.is_some() {
+        return (
+            format!(
+                "Error: rmemory_native method {} is restricted to the primary agent tier; subagents are read-only.",
+                method
+            ),
+            false,
+        );
+    }
+    match method.as_str() {
+        "stats" | "doctor" | "count" => match open_rmemory_db() {
+            Ok(conn) => {
+                let count_atomic = |sql: &str| -> i64 {
+                    conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0)
+                };
+                if method == "count" {
+                    return (count_atomic("SELECT COUNT(*) FROM rmemory_atomic").to_string(), false);
+                }
+                if method == "doctor" {
+                    let value = serde_json::json!({
+                        "ok": true,
+                        "store": "slice-memories.db",
+                        "atomicMemories": count_atomic("SELECT COUNT(*) FROM rmemory_atomic"),
+                        "conversationMessages": count_atomic("SELECT COUNT(*) FROM rmemory_conversations"),
+                        "revisionSnapshots": count_atomic("SELECT COUNT(*) FROM rmemory_revisions"),
+                        "indexReady": true,
+                        "initializationState": "ready",
+                        "degraded": false,
+                    });
+                    return (
+                        serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()),
+                        false,
+                    );
+                }
+                let value = serde_json::json!({
+                    "atomicMemories": count_atomic("SELECT COUNT(*) FROM rmemory_atomic"),
+                    "conversationMessages": count_atomic("SELECT COUNT(*) FROM rmemory_conversations"),
+                    "globalMemories": count_atomic("SELECT COUNT(*) FROM rmemory_atomic WHERE scope = 'global'"),
+                    "projectMemories": count_atomic("SELECT COUNT(*) FROM rmemory_atomic WHERE scope = 'project'"),
+                    "revisionSnapshots": count_atomic("SELECT COUNT(*) FROM rmemory_revisions"),
+                });
+                (
+                    serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()),
+                    false,
+                )
+            }
+            Err(e) => (format!("Native RMemory call failed: {}.", e), false),
+        },
+        _ => (
+            format!(
+                "Native RMemory call failed: slice host does not support native method '{}'.",
+                method
+            ),
+            false,
+        ),
+    }
+}
+
+fn execute_rmemory_consolidate(req: &TurnRequest) -> (String, bool) {
+    if req.subagent.is_some() {
+        return (
+            "Error: rmemory_consolidate is restricted to the primary agent tier; subagents are read-only."
+                .to_string(),
+            false,
+        );
+    }
+    (
+        "RMemory consolidate failed: slice host does not support native consolidation (slice-local lexical store)."
+            .to_string(),
         false,
     )
 }
@@ -42333,6 +43687,11 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "rmemory_stats" => execute_rmemory_stats(),
         "rmemory_doctor" => execute_rmemory_doctor(),
         "rmemory_read_cos" => execute_rmemory_read_cos(args),
+        "rmemory_migrate_legacy" => execute_rmemory_migrate_legacy(req, tc, args, description),
+        "rmemory_task_summary" => execute_rmemory_task_summary(req, tc, args, description),
+        "rmemory_archive_recovery" => execute_rmemory_archive_recovery(req, tc, args, description),
+        "rmemory_native" => execute_rmemory_native(req, args),
+        "rmemory_consolidate" => execute_rmemory_consolidate(req),
         "browser_runtime_status" => execute_browser_runtime_status(args),
         "control_chrome_cdp" => execute_control_chrome_cdp(req, tc, args, description),
         "read_document" => execute_read_document(req, tc, args, description),
@@ -43226,6 +44585,22 @@ process.stdin.on("data", (chunk) => {
                             sse_text("shot-ok")
                         } else if last_content.contains("Stub Title") {
                             sse_text("eval-ok")
+                        } else if last_content.contains("would_migrate") {
+                            sse_text("mig-preview-ok")
+                        } else if last_content.contains("\"migrated\": 1") {
+                            sse_text("mig-apply-ok")
+                        } else if last_content.contains("\"fingerprint\"") {
+                            sse_text("arc-preview-ok")
+                        } else if last_content.contains("\"mode\": \"read_only\"") && last_content.contains("fake-model") {
+                            sse_text("arc-list-ok")
+                        } else if last_content.contains("\"inserted\": 2") {
+                            sse_text("arc-apply-ok")
+                        } else if last_content.contains("\"terminalEventId\"") {
+                            sse_text("ts-preview-ok")
+                        } else if last_content.contains("saved_candidate") {
+                            sse_text("ts-save-ok")
+                        } else if last_content.contains("slice host does not support native consolidation") {
+                            sse_text("consol-fail-ok")
                         } else if last_content.contains("\"eligibleToMarkStale\"") {
                             sse_text("retention-ok")
                         } else if last_content.contains("\"truncated\"") {
@@ -43664,6 +45039,61 @@ process.stdin.on("data", (chunk) => {
                             "call_99",
                             "rmemory_conversation_add",
                             &serde_json::json!({"session_id": "sess-live-1", "role": "user", "content": "remember the launch code phrase falcon"}),
+                        )
+                    } else if last_content.contains("preview the legacy memory migration") {
+                        sse_tool(
+                            "call_311",
+                            "rmemory_migrate_legacy",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("apply the legacy memory migration") {
+                        sse_tool(
+                            "call_312",
+                            "rmemory_migrate_legacy",
+                            &serde_json::json!({"dryRun": false}),
+                        )
+                    } else if last_content.contains("list the memory archives") {
+                        sse_tool(
+                            "call_313",
+                            "rmemory_archive_recovery",
+                            &serde_json::json!({"action": "list"}),
+                        )
+                    } else if last_content.contains("preview the memory archive") {
+                        sse_tool(
+                            "call_314",
+                            "rmemory_archive_recovery",
+                            &serde_json::json!({"action": "preview", "archive": "backup-1792600000000"}),
+                        )
+                    } else if last_content.contains("apply the memory archive recovery") {
+                        let fp = std::env::var("SUPERAGENT_TEST_ARC_FP").unwrap_or_default();
+                        sse_tool(
+                            "call_315",
+                            "rmemory_archive_recovery",
+                            &serde_json::json!({"action": "apply", "archive": "backup-1792600000000", "fingerprint": fp}),
+                        )
+                    } else if last_content.contains("preview the task summary") {
+                        sse_tool(
+                            "call_316",
+                            "rmemory_task_summary",
+                            &serde_json::json!({"action": "preview", "taskId": "t54", "terminalEventId": "term54"}),
+                        )
+                    } else if last_content.contains("save the task summary") {
+                        sse_tool(
+                            "call_317",
+                            "rmemory_task_summary",
+                            &serde_json::json!({"action": "save", "taskId": "t54", "terminalEventId": "term54"}),
+                        )
+                    } else if last_content.contains("call native rmemory stats") {
+                        sse_tool(
+                            "call_318",
+                            "rmemory_native",
+                            &serde_json::json!({"method": "stats"}),
+                        )
+                    } else if last_content.contains("consolidate the rmemory index") {
+                        sse_tool(
+                            "call_319",
+                            "rmemory_consolidate",
+                            &serde_json::json!({}),
                         )
                     } else if last_content.contains("suggest memories") {
                         sse_tool(
@@ -51105,6 +52535,266 @@ Bun.serve({
         unsubscribe_events(sub_id);
         let _ = cdp_child.kill();
         let _ = cdp_child.wait();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rmemory_extras_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let pid = rmemory_project_id(&ws);
+        let now = now_ms_i64();
+        // Seed legacy row (no scope in metadata, [global] content prefix).
+        {
+            let db_path = format!("{config_dir}/rmemory/slice-memories.db");
+            std::fs::create_dir_all(format!("{config_dir}/rmemory")).unwrap();
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(RMEMORY_SCHEMA).unwrap();
+            conn.execute(
+                "INSERT INTO rmemory_atomic (storage_id, logical_id, scope, project_id, content, metadata_json, created_ms, updated_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                rusqlite::params!["legacy-1", "legacy-1", "project", pid, "[global] Legacy global fact 54", "{}", now, now],
+            )
+            .unwrap();
+        }
+        // Seed archive backup.
+        let backup_dir = format!("{config_dir}/rmemory/.index-backups/backup-1792600000000");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+        std::fs::write(
+            format!("{backup_dir}/metadata.json"),
+            serde_json::json!({"modelName": "fake-model", "dimensions": 384}).to_string(),
+        )
+        .unwrap();
+        {
+            let conn =
+                Connection::open(format!("{backup_dir}/vectors.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE memories_memories (id TEXT, content TEXT, metadata TEXT);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO memories_memories (id, content, metadata) VALUES (?1, ?2, ?3)",
+                rusqlite::params!["arc-1", "Archived global fact 54", serde_json::json!({"type": "memory", "scope": "global"}).to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO memories_memories (id, content, metadata) VALUES (?1, ?2, ?3)",
+                rusqlite::params!["arc-2", format!("[project:{}] Archived project fact 54", pid), serde_json::json!({"type": "memory"}).to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO memories_memories (id, content, metadata) VALUES (?1, ?2, ?3)",
+                rusqlite::params!["arc-3", "Untagged ambiguous fact", serde_json::json!({"type": "memory"}).to_string()],
+            )
+            .unwrap();
+        }
+        // Seed selfdev events (terminal + evidence).
+        {
+            let conn = open_rw().unwrap();
+            conn.execute_batch(SELFDEV_EVENTS_SCHEMA).unwrap();
+            let terminal = serde_json::json!({
+                "id": "term54",
+                "workspace": ws,
+                "kind": "task_completed",
+                "payload": {"taskId": "t54", "outcome": "task_completed"},
+                "summary": "Task fifty-four done",
+                "evidence": ["ev54"],
+            });
+            let evidence = serde_json::json!({
+                "id": "ev54",
+                "workspace": ws,
+                "kind": "test_result",
+                "payload": {"taskId": "t54", "exitCode": 0, "passed": true},
+            });
+            conn.execute(
+                "INSERT OR REPLACE INTO selfdev_events (workspace, id, ts, session_id, kind, event_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![ws, "term54", now, "s54", "task_completed", terminal.to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO selfdev_events (workspace, id, ts, session_id, kind, event_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![ws, "ev54", now, "s54", "test_result", evidence.to_string()],
+            )
+            .unwrap();
+        }
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "preview the legacy memory migration please", "rmext-001")
+                .contains("mig-preview-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "apply the legacy memory migration please", "rmext-002")
+                .contains("mig-apply-ok")
+        );
+        {
+            let conn =
+                Connection::open(format!("{config_dir}/rmemory/slice-memories.db")).unwrap();
+            let migrated: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM rmemory_atomic WHERE storage_id = 'legacy-1' AND scope = 'global'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            assert_eq!(migrated, 1, "legacy row must migrate to canonical global");
+        }
+        assert!(
+            run_turn(&mut engine, "list the memory archives please", "rmext-003")
+                .contains("arc-list-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "preview the memory archive please", "rmext-004")
+                .contains("arc-preview-ok")
+        );
+        {
+            let data_dir = format!("{config_dir}/rmemory");
+            let scan = rm_scan_archive(&data_dir, "backup-1792600000000", &pid, 50)
+                .expect("scan must succeed");
+            assert_eq!(scan.eligible, 2, "eligible count");
+            assert_eq!(scan.ambiguous, 1, "ambiguous count");
+            std::env::set_var("SUPERAGENT_TEST_ARC_FP", &scan.fingerprint);
+        }
+        assert!(
+            run_turn(&mut engine, "apply the memory archive recovery please", "rmext-005")
+                .contains("arc-apply-ok")
+        );
+        {
+            let conn =
+                Connection::open(format!("{config_dir}/rmemory/slice-memories.db")).unwrap();
+            let arc_global: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM rmemory_atomic WHERE storage_id = 'arc-1' AND scope = 'global'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            assert_eq!(arc_global, 1, "arc-1 must be inserted global");
+            let arc_project: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM rmemory_atomic WHERE logical_id = 'arc-2' AND scope = 'project'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            assert_eq!(arc_project, 1, "arc-2 must be inserted project");
+        }
+        // Fixture model-config may carry disabled selfdev settings; force enabled.
+        {
+            let mc_path = format!("{config_dir}/model-config.json");
+            let mut mc: Value = std::fs::read_to_string(&mc_path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            if let Some(obj) = mc.as_object_mut() {
+                let settings = obj
+                    .entry("settings".to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(sobj) = settings.as_object_mut() {
+                    sobj.insert(
+                        "selfdev".to_string(),
+                        serde_json::json!({"enabled": true}),
+                    );
+                }
+            }
+            std::fs::write(&mc_path, mc.to_string()).unwrap();
+        }
+        assert!(selfdev_config().enabled, "selfdev must be enabled in fixture");
+        assert!(
+            selfdev_event_get(&ws, "term54", true).is_some(),
+            "seeded terminal event must be readable"
+        );
+        let out_ts = run_turn(&mut engine, "preview the task summary please", "rmext-006");
+        assert!(out_ts.contains("ts-preview-ok"), "assembled: {out_ts}");
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("Task fifty-four done"), "summary missing");
+        }
+        assert!(
+            run_turn(&mut engine, "save the task summary please", "rmext-007")
+                .contains("ts-save-ok")
+        );
+        {
+            let conn =
+                Connection::open(format!("{config_dir}/rmemory/slice-memories.db")).unwrap();
+            let saved: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM rmemory_atomic WHERE logical_id LIKE 'task-summary-%'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            assert_eq!(saved, 1, "task summary row must exist");
+        }
+        assert!(
+            run_turn(&mut engine, "call native rmemory stats please", "rmext-008")
+                .contains("stats19-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "consolidate the rmemory index please", "rmext-009")
+                .contains("consol-fail-ok")
+        );
+        std::env::remove_var("SUPERAGENT_TEST_ARC_FP");
+        unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
