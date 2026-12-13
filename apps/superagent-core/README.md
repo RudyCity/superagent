@@ -378,3 +378,7 @@ weights-missing offer + vision_to_code failure.
 Slice 66 (studio/motion + screenshot) evidence: fixture test covers
 19 turns over a seeded project/job/mp4; live run drove the full
 rev 3→6 lifecycle with real ffmpeg upscales and a desktop screenshot.
+
+Slice 67 (cli_bridge core) evidence: fixture test covers 16 turns
+over a bun-stub child; live run detected real claude+agy installs
+and round-tripped delegate/job/session flows with tagged logs.
