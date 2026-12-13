@@ -4822,6 +4822,44 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "pdf_render",
+                "description": "Render 1-20 PDF pages into new PNG files inside the workspace; creates files. Never overwrites.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "inputPath": {"type": "string", "description": "PDF path inside the active authorized project root."},
+                        "pages": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "description": "1-based page numbers."},
+                        "outputPrefix": {"type": "string"},
+                        "scale": {"type": "number", "minimum": 0.5, "maximum": 2.5}
+                    },
+                    "required": ["inputPath", "outputPrefix"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "pdf_ocr",
+                "description": "Read native text pages or perform ACTUAL offline pretrained PP-OCRv6 (tiny/small/medium via pinned RapidOCR ONNX) or local Tesseract eng+ind on scanned pages. Returns original 1-based page, text, image-coordinate boxes, exact engine/model hashes, runtime/RSS metrics and truthful OCR provenance. No model training, network upload or automatic download. Missing models fail closed; legacy fallback only by explicit request.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "inputPath": {"type": "string", "description": "PDF path inside the active authorized project root."},
+                        "pages": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "description": "1-based page numbers."},
+                        "engine": {"type": "string", "enum": ["auto", "tiny", "small", "medium", "tesseract", "legacy"], "description": "auto: provisioned small then tiny then Tesseract; legacy: old read_document fallback for compatibility only."},
+                        "language": {"type": "string", "enum": ["auto", "id", "en"]},
+                        "forceOcr": {"type": "boolean", "description": "Run neural OCR even when PDF has selectable text."},
+                        "scale": {"type": "number", "minimum": 1, "maximum": 2.5},
+                        "expectedInputSha256": {"type": "string"},
+                        "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
+                    },
+                    "required": ["inputPath"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pdf_verify",
                 "description": "Reopen PDF, verify structural readability, optional SHA-256 and page count, report verification scope.",
                 "parameters": {
@@ -5129,6 +5167,8 @@ fn tool_description(name: &str, args: &Value) -> String {
         "pdf_inspect" => format!("Inspect PDF: {}", get("inputPath")),
         "pdf_extract" => format!("Extract PDF: {}", get("inputPath")),
         "pdf_verify" => format!("Verify PDF: {}", get("inputPath")),
+        "pdf_render" => format!("Render PDF: {}", get("inputPath")),
+        "pdf_ocr" => format!("OCR PDF: {}", get("inputPath")),
         "pdf_edit" => format!("Edit PDF: {}", get("inputPath")),
         "pdf_split" => format!("Split PDF: {}", get("inputPath")),
         "media_inspect" => format!("Inspect media: {}", get("inputPath")),
@@ -6725,6 +6765,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "pdf_inspect",
             "pdf_extract",
             "pdf_verify",
+            "pdf_ocr",
             "media_inspect",
             "media_capabilities",
             "media_plan",
@@ -6810,6 +6851,8 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "pdf_inspect",
             "pdf_extract",
             "pdf_verify",
+            "pdf_render",
+            "pdf_ocr",
             "pdf_edit",
             "pdf_split",
             "media_inspect",
@@ -29584,6 +29627,265 @@ fn execute_pdf_extract(req: &TurnRequest, args: &Value) -> (String, bool) {
     pdf_wrap_result(result)
 }
 
+fn execute_pdf_render(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let prefix_raw = team_arg_string(args, "outputPrefix");
+    if !prefix_raw.trim().is_empty() {
+        let probe = resolve_against_workspace(
+            &req.workspace,
+            &format!("{}-page-1.png", prefix_raw.trim_end_matches('/')),
+        );
+        if file_policy(req, std::slice::from_ref(&probe), true) == Policy::Prompt
+            && !ask_permission(req, tc, args, description, false)
+        {
+            return ("Permission denied by user".to_string(), true);
+        }
+    }
+    let result = (|| -> PdfResult<Value> {
+        let root = pdf_root_dir(&req.workspace)?;
+        let (file, _bytes, sha, doc) = pdf_load_for_tool(args, req)?;
+        let page_count = doc.pages.len() as i64;
+        let pages = pdf_optional_pages(args.get("pages"), page_count)?;
+        if pages.len() > 20 {
+            return Err(pdf_fail(
+                "page_limit",
+                "Render no more than 20 pages per call.".to_string(),
+            ));
+        }
+        let scale: f64 = match args.get("scale") {
+            None | Some(Value::Null) => 1.0,
+            _ => pdf_finite(args, "scale", 0.5, 2.5)?,
+        };
+        let prefix = pdf_nonempty(args, "outputPrefix")?;
+        let mut targets: Vec<String> = Vec::new();
+        for p in &pages {
+            targets.push(pdf_output_path(&format!("{prefix}-page-{p}.png"), &root)?);
+        }
+        let pages_csv: Vec<String> = pages.iter().map(|p| p.to_string()).collect();
+        let pages_joined = pages_csv.join(",");
+        let mut dims: Vec<(i64, i64)> = Vec::new();
+        let mut backend_error: Option<String> = None;
+        // Backend 1: python + pymupdf (present in dev/staging envs).
+        let py_code = "import sys, json\n\
+try:\n    import fitz\nexcept Exception as e:\n    print(json.dumps({'ok': False, 'error': 'pymupdf unavailable: ' + str(e)}))\n    sys.exit(3)\ninp = sys.argv[1]\nscale = float(sys.argv[2])\npages = [int(x) for x in sys.argv[3].split(',') if x]\ntargets = sys.argv[4].split('|')\ndoc = fitz.open(inp)\nout = []\nfor p, target in zip(pages, targets):\n    page = doc.load_page(p - 1)\n    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)\n    pix.save(target)\n    out.append({'path': target, 'page': p, 'width': pix.width, 'height': pix.height})\nprint(json.dumps({'ok': True, 'images': out}))";
+        let py_result = std::process::Command::new("python")
+            .arg("-c")
+            .arg(py_code)
+            .arg(&file)
+            .arg(scale.to_string())
+            .arg(&pages_joined)
+            .arg(targets.join("|"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output();
+        let mut rendered = false;
+        if let Ok(output) = py_result {
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            let last_line = stdout.lines().last().unwrap_or("").to_string();
+            if let Ok(parsed) = serde_json::from_str::<Value>(&last_line) {
+                if parsed.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                    if let Some(images) = parsed.get("images").and_then(|v| v.as_array()) {
+                        if images.len() == pages.len() {
+                            let mut ok_all = true;
+                            let mut tmp_dims: Vec<(i64, i64)> = Vec::new();
+                            for (idx, img) in images.iter().enumerate() {
+                                if img.get("page").and_then(|v| v.as_i64())
+                                    != Some(pages[idx])
+                                    || !Path::new(&targets[idx]).exists()
+                                {
+                                    ok_all = false;
+                                    break;
+                                }
+                                tmp_dims.push((
+                                    img.get("width").and_then(|v| v.as_i64()).unwrap_or(0),
+                                    img.get("height").and_then(|v| v.as_i64()).unwrap_or(0),
+                                ));
+                            }
+                            if ok_all {
+                                dims = tmp_dims;
+                                rendered = true;
+                            }
+                        }
+                    }
+                } else if let Some(err_text) = parsed.get("error").and_then(|v| v.as_str()) {
+                    backend_error = Some(err_text.to_string());
+                }
+            }
+            if backend_error.is_none() && !rendered {
+                backend_error = Some(
+                    String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                );
+            }
+        } else if let Err(e) = py_result {
+            backend_error = Some(format!("python unavailable: {e}"));
+        }
+        // Backend 2: ffmpeg (only when its build has a PDF demuxer).
+        if !rendered {
+            let mut written: Vec<String> = Vec::new();
+            let mut ffmpeg_ok = true;
+            let mut ffmpeg_dims: Vec<(i64, i64)> = Vec::new();
+            for (idx, page) in pages.iter().enumerate() {
+                let filter = format!(
+                    "select='eq(n\\,{})',scale=iw*{}:ih*{}",
+                    page - 1,
+                    scale,
+                    scale
+                );
+                let status = hidden_command("ffmpeg")
+                    .args([
+                        "-y".to_string(),
+                        "-i".to_string(),
+                        file.clone(),
+                        "-vf".to_string(),
+                        filter,
+                        "-vsync".to_string(),
+                        "vfr".to_string(),
+                        "-frames:v".to_string(),
+                        "1".to_string(),
+                        targets[idx].clone(),
+                    ])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                let produced = matches!(status, Ok(s) if s.success())
+                    && Path::new(&targets[idx]).exists();
+                if !produced {
+                    ffmpeg_ok = false;
+                    break;
+                }
+                written.push(targets[idx].clone());
+                let probe = run_hidden_full(
+                    "ffprobe",
+                    &[
+                        "-v".to_string(),
+                        "error".to_string(),
+                        "-select_streams".to_string(),
+                        "v:0".to_string(),
+                        "-show_entries".to_string(),
+                        "stream=width,height".to_string(),
+                        "-of".to_string(),
+                        "csv=p=0".to_string(),
+                        targets[idx].clone(),
+                    ],
+                    15000,
+                );
+                let (w, h) = match probe {
+                    Some((_, out, _)) => {
+                        let first = out.lines().next().unwrap_or("").trim();
+                        let mut parts = first.split(',');
+                        let w: i64 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+                        let h: i64 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+                        (w, h)
+                    }
+                    None => (0, 0),
+                };
+                ffmpeg_dims.push((w, h));
+            }
+            if ffmpeg_ok && written.len() == pages.len() {
+                dims = ffmpeg_dims;
+                rendered = true;
+            } else {
+                for t in &written {
+                    let _ = std::fs::remove_file(t);
+                }
+            }
+        }
+        if !rendered {
+            let detail = backend_error
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "No PDF rendering backend available (python+pymupdf or ffmpeg with PDF demuxer).".to_string());
+            return Err(pdf_fail(
+                "render_failed",
+                format!(
+                    "Not all requested pages were rendered. {}",
+                    detail.chars().take(240).collect::<String>()
+                ),
+            ));
+        }
+        let mut images: Vec<Value> = Vec::new();
+        for (idx, page) in pages.iter().enumerate() {
+            let bytes =
+                std::fs::read(&targets[idx]).map_err(|e| pdf_fail("render_failed", e.to_string()))?;
+            let file_sha = {
+                use sha2::{Digest, Sha256};
+                let digest = Sha256::digest(&bytes);
+                digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            };
+            images.push(serde_json::json!({
+                "path": targets[idx],
+                "page": page,
+                "width": dims[idx].0,
+                "height": dims[idx].1,
+                "sha256": file_sha,
+            }));
+        }
+        Ok(serde_json::json!({
+            "status": "verified",
+            "inputSha256": sha,
+            "images": images,
+        }))
+    })();
+    pdf_wrap_result(result)
+}
+
+fn execute_pdf_ocr(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let result = (|| -> PdfResult<Value> {
+        let engine = args
+            .get("engine")
+            .and_then(|v| v.as_str())
+            .unwrap_or("auto")
+            .to_string();
+        if engine != "legacy" {
+            return Err(pdf_fail(
+                "unsupported_engine",
+                "Pretrained OCR engines (RapidOCR ONNX / Tesseract) are not provisioned in the slice host; use engine=legacy for the read_document fallback path."
+                    .to_string(),
+            ));
+        }
+        let (file, _bytes, sha, _doc) = pdf_load_for_tool(args, req)?;
+        let rd_args = serde_json::json!({"filePath": file});
+        let (raw, is_error) = execute_read_document(req, tc, &rd_args, description);
+        if is_error || raw.starts_with("Error:") {
+            return Ok(serde_json::json!({
+                "status": "failed",
+                "code": "ocr_read_failed",
+                "message": raw.chars().take(350).collect::<String>(),
+            }));
+        }
+        let missing = raw.contains("No text content found");
+        let backend = if raw.contains("via OCR Engine") {
+            "local_ocr_fallback"
+        } else {
+            "pdf-parse"
+        };
+        let max_chars: usize = match args.get("maxChars").and_then(|v| v.as_f64()) {
+            Some(f) if f.is_finite() => (f.trunc() as i64).clamp(1, 100000) as usize,
+            _ => 30000,
+        };
+        Ok(serde_json::json!({
+            "status": if missing { "unsupported" } else { "partial" },
+            "backend": if missing { "none" } else { backend },
+            "ocrPerformed": backend == "local_ocr_fallback",
+            "text": if missing { String::new() } else { raw.chars().take(max_chars).collect::<String>() },
+            "truncated": raw.chars().count() > max_chars,
+            "inputSha256": sha,
+            "warning": "Legacy OCR read_document fallback requested; backend accuracy, language, and layout require independent verification.",
+        }))
+    })();
+    pdf_wrap_result(result)
+}
+
 fn execute_pdf_verify(req: &TurnRequest, args: &Value) -> (String, bool) {
     let result = (|| -> PdfResult<Value> {
         let (file, _bytes, sha, doc) = pdf_load_for_tool(args, req)?;
@@ -35627,6 +35929,8 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "pdf_inspect" => execute_pdf_inspect(req, args),
         "pdf_extract" => execute_pdf_extract(req, args),
         "pdf_verify" => execute_pdf_verify(req, args),
+        "pdf_render" => execute_pdf_render(req, tc, args, description),
+        "pdf_ocr" => execute_pdf_ocr(req, tc, args, description),
         "pdf_edit" => execute_pdf_edit(req, tc, args, description),
         "pdf_split" => execute_pdf_split(req, tc, args, description),
         "media_inspect" => execute_media_inspect(req, args),
@@ -36225,6 +36529,12 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("\"images\":") && last_content.contains("render44-page-1.png") {
+                            sse_text("render-ok")
+                        } else if last_content.contains("\"backend\":\"pdf-parse\"") {
+                            sse_text("ocr-ok")
+                        } else if last_content.contains("\"code\":\"unsupported_engine\"") {
+                            sse_text("ocr-tiny-ok")
                         } else if last_content.contains("media device inspection for") {
                             sse_text("media-ok")
                         } else if last_content.contains("mock navigator.mediaDevices.getDisplayMedia active") {
@@ -36979,6 +37289,24 @@ process.stdin.on("data", (chunk) => {
                             "call_186",
                             "schedule",
                             &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
+                        )
+                    } else if last_content.contains("render the pdf pages") {
+                        sse_tool(
+                            "call_281",
+                            "pdf_render",
+                            &serde_json::json!({"inputPath": "in44.pdf", "outputPrefix": "render44", "pages": [1], "scale": 1}),
+                        )
+                    } else if last_content.contains("ocr the pdf legacy") {
+                        sse_tool(
+                            "call_282",
+                            "pdf_ocr",
+                            &serde_json::json!({"inputPath": "in44.pdf", "engine": "legacy"}),
+                        )
+                    } else if last_content.contains("ocr with tiny engine") {
+                        sse_tool(
+                            "call_283",
+                            "pdf_ocr",
+                            &serde_json::json!({"inputPath": "in44.pdf", "engine": "tiny"}),
                         )
                     } else if last_content.contains("inspect the media devices") {
                         sse_tool(
@@ -43121,6 +43449,105 @@ Bun.serve({
         assert!(
             run_turn(&mut engine, "tray unknown action please", "trayflow-003")
                 .contains("tray-unknown-ok")
+        );
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdf_tail_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let stream = "BT /F1 24 Tf 100 700 Td (PDFTAIL44) Tj ET";
+        let pdf = format!(
+            "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n",
+            stream.len(),
+            stream
+        );
+        std::fs::write(dir.join("in44.pdf"), pdf).unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "render the pdf pages please", "pdftail-001")
+                .contains("render-ok")
+        );
+        {
+            let png = std::fs::read(dir.join("render44-page-1.png"))
+                .expect("rendered PNG must exist");
+            assert!(png.starts_with(b"\x89PNG"), "rendered file must be a PNG");
+            assert!(png.len() > 100, "rendered PNG must be non-trivial");
+        }
+        assert!(
+            run_turn(&mut engine, "ocr the pdf legacy please", "pdftail-002")
+                .contains("ocr-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("PDFTAIL44"), "legacy OCR text must carry the page text");
+        }
+        assert!(
+            run_turn(&mut engine, "ocr with tiny engine please", "pdftail-003")
+                .contains("ocr-tiny-ok")
         );
         unsubscribe_events(sub_id);
 

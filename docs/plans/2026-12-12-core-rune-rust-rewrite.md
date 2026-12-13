@@ -494,6 +494,12 @@ contracts below, captured from source and live responses:
   confirmation), `handle_file_chooser` (arm + native UIAutomation dialog
   path). Sources: `chromeCdpMedia.ts`, `chromeCdpFileUpload.ts`,
   `chromeCdpNativeFileDialog.ts`.
+- **C55 PDF tail** (slice 44): `pdf_render` (1–20 pages → PNGs via
+  python+pymupdf with ffmpeg fallback; TS create-only publishing,
+  rollback-on-failure, wrapped JSON results) and `pdf_ocr` engine=legacy
+  (read_document fallback with TS provenance fields); pretrained engines
+  fail closed with `unsupported_engine`. Sources: `pdfTools.ts:57,107`,
+  `pdf/pdfEngine.ts:215`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -570,14 +576,19 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 44+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43
-  cover the tool round-trip, permission policy, ninety-three tools (incl.
+  graph/memory engines) — slice 45+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44
+  cover the tool round-trip, permission policy, ninety-five tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
-  browser CDP subset+interactive+tail1+cursor+batch2, documents, PDF
-  subset, media, selfdev, pinned-knowledge search/load, installed skills,
-  switch_mode, web_search, git_worktree, schedule, process inspection,
-  manage_background_process, read_tool_archive, search_journal,
-  manage_mcp, control_superagent_tray) and typed subagents.
+  browser CDP subset+interactive+tail1+cursor+batch2+media/upload,
+  documents, PDF subset+tail, media, selfdev, pinned-knowledge
+  search/load, installed skills, switch_mode, web_search, git_worktree,
+  schedule, process inspection, manage_background_process,
+  read_tool_archive, search_journal, manage_mcp, control_superagent_tray)
+  and typed subagents.
+- **U160** `pdf_render` backend is python+pymupdf (ffmpeg fallback) vs
+  TS pdfjs+@napi-rs/canvas; pixel output may differ. Non-legacy
+  `pdf_ocr` engines (RapidOCR/Tesseract pretrained) fail closed with
+  `unsupported_engine` (models not provisioned in slice host).
 - **U157** Tray status/start JSON keys are serde-sorted (TS insertion
   order); package root derives from compile-time `CARGO_MANIFEST_DIR`
   (dev builds; installed candidates remain existence-filtered).
@@ -1371,6 +1382,14 @@ Slice 43 (measured 2026-12-13):
 | Live media/upload (real provider) | — | mock getDisplayMedia installed (`function`), media inspection empty-result parity, real CDP upload selected the seeded file (`Files:1:up43.txt`) | ✓ |
 | Regression: slices 1–42 tests | — | still green (37/37 suite) | ✓ |
 
+Slice 44 (measured 2026-12-13):
+
+| Target | Baseline | Slice 44 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `pdf_tail_flow` | — | 1/1 pass (render produces real PNG w/ sha256; legacy OCR partial/pdf-parse + text; tiny engine unsupported_engine) | PARITY ✓ (slice scope) |
+| Live render/OCR (real provider) | — | 612×792 `verified` render + `partial` legacy OCR relayed; PNG magic verified on disk | ✓ |
+| Regression: slices 1–43 tests | — | still green (38/38 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1410,7 +1429,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–43 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–44 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

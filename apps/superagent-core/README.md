@@ -280,3 +280,7 @@ list/upload/verify/arm file flows against the bun stub; live run
 installed the display-media mock and landed a real file on the input in
 headless Chrome (media inspection reproduces the upstream empty-result
 quirk verbatim).
+
+Slice 44 (PDF tail) evidence: fixture test renders a real PNG (magic
+verified) and proves legacy OCR provenance + unsupported-engine failure;
+live run rendered 612×792 verified and relayed partial OCR text.
