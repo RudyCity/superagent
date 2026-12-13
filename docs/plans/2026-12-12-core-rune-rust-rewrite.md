@@ -514,6 +514,11 @@ contracts below, captured from source and live responses:
   scrubbed metadata, single-xref/EOF + producer-label checks, input
   re-hash before atomic publish. Sources: `pdfEngine.ts:560-870`,
   `pdfTools.ts:127`.
+- **C58 `playwright_screenshot`** (slice 47): `bun x playwright screenshot`
+  subprocess with TS argument construction (viewport/full-page/wait/
+  selector/browser/color-scheme/https-errors), output-path resolution,
+  missing-browser auto-install retry, verbatim success/failure strings.
+  Source: `otherTools.ts:244`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -590,15 +595,17 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 47+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46
-  cover the tool round-trip, permission policy, ninety-six tools (incl.
+  graph/memory engines) — slice 48+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47
+  cover the tool round-trip, permission policy, ninety-seven tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs,
   documents, PDF subset+tail+raster-redact, media, selfdev,
   pinned-knowledge search/load, installed skills, switch_mode, web_search,
   git_worktree, schedule, process inspection, manage_background_process,
-  read_tool_archive, search_journal, manage_mcp, control_superagent_tray)
-  and typed subagents.
+  read_tool_archive, search_journal, manage_mcp, control_superagent_tray,
+  playwright_screenshot) and typed subagents.
+- **U162** Playwright failure text is the subprocess combined output
+  (TS wraps execa's formatted error message).
 - **U161** Raster-redaction forensic verification is approximated by
   construction (fresh image-only document) plus xref/EOF/producer/image-
   XObject marker counts; TS walks the pdf-lib object graph (catalog keys,
@@ -1424,6 +1431,14 @@ Slice 46 (measured 2026-12-13):
 | Live redaction (real provider) | — | 6,400 opaque-black pixels + 478,304 untouched parity-verified; extract of redacted output has no text layer | ✓ |
 | Regression: slices 1–45 tests | — | still green (39/39 suite) | ✓ |
 
+Slice 47 (measured 2026-12-13):
+
+| Target | Baseline | Slice 47 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `playwright_flow` | — | 1/1 pass (real bunx playwright screenshot of fixture page; PNG magic + size verified) | PARITY ✓ (slice scope) |
+| Live screenshot (real provider) | — | example.com captured at 800×600; success string + PNG verified on disk | ✓ |
+| Regression: slices 1–46 tests | — | still green (40/40 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1463,7 +1478,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–46 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–47 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

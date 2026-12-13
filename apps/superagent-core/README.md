@@ -294,3 +294,7 @@ Slice 46 (pdf_redact_raster) evidence: fixture test binds redaction to
 render preview hashes (source text absent from output bytes, scrubbed
 producer label present, confirmation gate verbatim); live run verified
 6,400 blackened pixels with full untouched-pixel parity.
+
+Slice 47 (playwright_screenshot) evidence: fixture test captured a real
+PNG through bunx playwright (auto-install path exercised on first run);
+live run captured example.com at 800×600 with verbatim success relay.

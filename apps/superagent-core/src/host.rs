@@ -3990,6 +3990,29 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "playwright_screenshot",
+                "description": "Capture a web page screenshot using Playwright CLI (bun x playwright screenshot). Supports custom viewports, full page scroll, browser engine, wait timeout, color scheme, and element selectors.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "The web page URL to capture (e.g., 'https://example.com' or 'http://localhost:3000')."},
+                        "outputPath": {"type": "string", "description": "Optional output file path or filename for the screenshot PNG/JPEG. Defaults to 'screenshots/playwright_screenshot_<timestamp>.png' in current workspace."},
+                        "fullPage": {"type": "boolean", "description": "Whether to capture full scrollable page. Defaults to false."},
+                        "viewportWidth": {"type": "number", "description": "Viewport width in pixels (e.g. 1280 or 1920). Defaults to 1280."},
+                        "viewportHeight": {"type": "number", "description": "Viewport height in pixels (e.g. 720 or 1080). Defaults to 720."},
+                        "waitMs": {"type": "number", "description": "Wait time in milliseconds before taking screenshot (e.g. 2000). Defaults to 0."},
+                        "waitForSelector": {"type": "string", "description": "Wait for a specific CSS selector to appear before taking screenshot."},
+                        "browser": {"type": "string", "enum": ["chromium", "firefox", "webkit"], "description": "Browser engine to use. Defaults to 'chromium'."},
+                        "colorScheme": {"type": "string", "enum": ["light", "dark"], "description": "Emulate color scheme. Defaults to 'light'."},
+                        "ignoreHttpsErrors": {"type": "boolean", "description": "Ignore HTTPS/SSL certificate errors. Defaults to false."}
+                    },
+                    "required": ["url"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "control_superagent_tray",
                 "description": "Inspect or start the SuperAgent Tray companion app (Windows only). 'status' reports the resolved executable, installed release count, live tray owner and whether autostart is gated. 'start' launches the tray now as an explicit request, which ignores the saved autostart preference. The tray is a GUI companion: it owns no agent, Core, or MCP runtime, and a successful call only proves the launch was requested, not that the OS kept the process alive.",
                 "parameters": {
@@ -5214,6 +5237,7 @@ fn tool_description(name: &str, args: &Value) -> String {
         "search_journal" => format!("Search journals: {}", get("query")),
         "manage_mcp" => format!("Manage MCP ({})", get("action")),
         "control_superagent_tray" => format!("Tray ({})", get("action")),
+        "playwright_screenshot" => format!("Playwright screenshot: {}", get("url")),
         "kill_process" => format!("Kill process: {}", get("pid")),
         "inspect_port" => format!("Inspect port: {}", get("port")),
         "free_port" => format!("Free port: {}", get("port")),
@@ -6792,6 +6816,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "pdf_extract",
             "pdf_verify",
             "pdf_ocr",
+            "playwright_screenshot",
             "media_inspect",
             "media_capabilities",
             "media_plan",
@@ -6879,6 +6904,7 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "pdf_verify",
             "pdf_render",
             "pdf_ocr",
+            "playwright_screenshot",
             "pdf_redact_raster",
             "pdf_edit",
             "pdf_split",
@@ -12336,6 +12362,212 @@ fn tray_runtime_status(config_dir: &str) -> Value {
             "blockedBy": blocked_by,
         },
     })
+}
+
+fn execute_playwright_screenshot(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let raw_url = args
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if raw_url.is_empty() {
+        return ("Error: URL parameter is required.".to_string(), true);
+    }
+    let lower = raw_url.to_lowercase();
+    let target_url = if lower.starts_with("http://") || lower.starts_with("https://") {
+        raw_url.clone()
+    } else {
+        format!("http://{raw_url}")
+    };
+    let output_arg = args
+        .get("outputPath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let target_output = if output_arg.is_empty() {
+        format!(
+            "{}/screenshots/playwright_screenshot_{}.png",
+            req.workspace.trim_end_matches('/'),
+            now_ms_i64()
+        )
+    } else {
+        resolve_against_workspace(&req.workspace, &output_arg)
+    };
+    let mode = yolo_mode();
+    let allowed = session_granted(&req.session_id) || mode == "full" || mode == "scoped";
+    if !allowed
+        && file_policy(req, std::slice::from_ref(&target_output), true) == Policy::Prompt
+        && !ask_permission(req, tc, args, description, false)
+    {
+        return ("Permission denied by user".to_string(), true);
+    }
+    let mut cmd_args: Vec<String> = vec!["x".to_string(), "playwright".to_string(), "screenshot".to_string()];
+    if args.get("fullPage") == Some(&Value::Bool(true)) {
+        cmd_args.push("--full-page".to_string());
+    }
+    let width: i64 = args
+        .get("viewportWidth")
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite())
+        .map(|f| f.trunc() as i64)
+        .unwrap_or(1280);
+    let height: i64 = args
+        .get("viewportHeight")
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite())
+        .map(|f| f.trunc() as i64)
+        .unwrap_or(720);
+    cmd_args.push("--viewport-size".to_string());
+    cmd_args.push(format!("{width}, {height}"));
+    if let Some(wait_ms) = args
+        .get("waitMs")
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite() && *f > 0.0)
+    {
+        cmd_args.push("--wait-for-timeout".to_string());
+        cmd_args.push(cdp_num_fmt(wait_ms));
+    }
+    let wait_selector = args
+        .get("waitForSelector")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !wait_selector.is_empty() {
+        cmd_args.push("--wait-for-selector".to_string());
+        cmd_args.push(wait_selector);
+    }
+    let browser = args
+        .get("browser")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !browser.is_empty() {
+        cmd_args.push("-b".to_string());
+        cmd_args.push(browser.clone());
+    }
+    let color_scheme = args
+        .get("colorScheme")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !color_scheme.is_empty() {
+        cmd_args.push("--color-scheme".to_string());
+        cmd_args.push(color_scheme);
+    }
+    if args.get("ignoreHttpsErrors") == Some(&Value::Bool(true)) {
+        cmd_args.push("--ignore-https-errors".to_string());
+    }
+    cmd_args.push(target_url.clone());
+    cmd_args.push(target_output.clone());
+    if let Some(parent) = Path::new(&target_output).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let run_pw = |cmd_args: &[String]| -> Option<(bool, String)> {
+        let mut cmd = hidden_command("bun");
+        cmd.args(cmd_args)
+            .current_dir(&req.workspace)
+            .stdin(std::process::Stdio::null());
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            let output = child.wait_with_output().ok()?;
+                            let mut text =
+                                String::from_utf8_lossy(&output.stdout).into_owned();
+                            let err_text = String::from_utf8_lossy(&output.stderr).into_owned();
+                            if !err_text.is_empty() {
+                                if !text.is_empty() && !text.ends_with('\n') {
+                                    text.push('\n');
+                                }
+                                text.push_str(&err_text);
+                            }
+                            return Some((status.success(), text.trim().to_string()));
+                        }
+                        Ok(None) => {
+                            if std::time::Instant::now() >= deadline {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                return Some((false, "playwright screenshot timed out".to_string()));
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(25));
+                        }
+                        Err(e) => return Some((false, e.to_string())),
+                    }
+                }
+            }
+            Err(e) => Some((false, e.to_string())),
+        }
+    };
+    let success_text =
+        format!("Playwright screenshot successfully captured and saved to: {target_output}");
+    match run_pw(&cmd_args) {
+        Some((true, _)) => (success_text, false),
+        Some((false, message)) => {
+            let needs_install = message.contains("playwright install")
+                || message.contains("Executable doesn't exist")
+                || message.contains("Looks like Playwright was just installed")
+                || message.contains("browser has not been downloaded");
+            if needs_install {
+                let browser_type = if browser.is_empty() {
+                    "chromium".to_string()
+                } else {
+                    browser.clone()
+                };
+                let install_args = vec![
+                    "x".to_string(),
+                    "playwright".to_string(),
+                    "install".to_string(),
+                    browser_type,
+                ];
+                match run_pw(&install_args) {
+                    Some((true, _)) => match run_pw(&cmd_args) {
+                        Some((true, _)) => (success_text, false),
+                        Some((false, retry_msg)) => (
+                            format!(
+                                "Failed to capture Playwright screenshot (auto-install failed): {}",
+                                retry_msg
+                            ),
+                            true,
+                        ),
+                        None => (
+                            "Failed to capture Playwright screenshot (auto-install failed): spawn failed"
+                                .to_string(),
+                            true,
+                        ),
+                    },
+                    Some((false, install_msg)) => (
+                        format!(
+                            "Failed to capture Playwright screenshot (auto-install failed): {}",
+                            install_msg
+                        ),
+                        true,
+                    ),
+                    None => (
+                        "Failed to capture Playwright screenshot (auto-install failed): spawn failed"
+                            .to_string(),
+                        true,
+                    ),
+                }
+            } else {
+                (
+                    format!("Failed to capture Playwright screenshot: {message}"),
+                    true,
+                )
+            }
+        }
+        None => ("Failed to capture Playwright screenshot: spawn failed".to_string(), true),
+    }
 }
 
 fn execute_control_superagent_tray(args: &Value) -> (String, bool) {
@@ -36537,6 +36769,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "search_journal" => execute_search_journal(args),
         "manage_mcp" => execute_manage_mcp(req, args),
         "control_superagent_tray" => execute_control_superagent_tray(args),
+        "playwright_screenshot" => execute_playwright_screenshot(req, tc, args, description),
         "fetch_url" => execute_fetch_url(args),
         "run_background_process" => execute_run_background(req, tc, args, description),
         "inspect_background_log" => execute_inspect_background_log(req, args),
@@ -37189,6 +37422,8 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("Playwright screenshot successfully captured and saved to:") {
+                            sse_text("pw-ok")
                         } else if last_content.contains("\"status\":\"verified\"") && last_content.contains("redacted44.pdf") {
                             sse_text("redact-ok")
                         } else if last_content.contains("\"code\":\"confirmation_required\"") {
@@ -37959,6 +38194,14 @@ process.stdin.on("data", (chunk) => {
                             "call_186",
                             "schedule",
                             &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
+                        )
+                    } else if last_content.contains("capture a playwright screenshot") {
+                        let pw_url =
+                            std::env::var("SUPERAGENT_TEST_PW_URL").unwrap_or_default();
+                        sse_tool(
+                            "call_301",
+                            "playwright_screenshot",
+                            &serde_json::json!({"url": pw_url, "outputPath": "shots47.png", "viewportWidth": 800, "viewportHeight": 600}),
                         )
                     } else if last_content.contains("redact the pdf raster") {
                         let input_sha =
@@ -44385,6 +44628,94 @@ Bun.serve({
         );
         std::env::remove_var("SUPERAGENT_TEST_PDF_SHA");
         std::env::remove_var("SUPERAGENT_TEST_PREVIEW_SHA");
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn playwright_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            dir.join("page47.html"),
+            "<title>PW47</title><h1 style=\"color:#c00\">Playwright47</h1>",
+        )
+        .unwrap();
+        std::env::set_var(
+            "SUPERAGENT_TEST_PW_URL",
+            format!("http://127.0.0.1:{stub_port}/page"),
+        );
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        let out_pw = run_turn(&mut engine, "capture a playwright screenshot please", "pwflow-001");
+        assert!(out_pw.contains("pw-ok"), "assembled: {out_pw}");
+        {
+            let png = std::fs::read(dir.join("shots47.png"))
+                .expect("playwright PNG must exist");
+            assert!(png.starts_with(b"\x89PNG"), "screenshot must be a PNG");
+            assert!(png.len() > 1000, "screenshot must be non-trivial");
+        }
+        std::env::remove_var("SUPERAGENT_TEST_PW_URL");
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);
