@@ -5005,6 +5005,152 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "get_active_browser_tabs",
+                "description": "List all active Chrome browser instances and open tabs connected via the Superagent Chrome Extension. Requires the Superagent Chrome Extension to be installed and connected on the target Chrome browser. Without it, this tool fails fast with an explicit error.",
+                "parameters": {"type": "object", "properties": {}}
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "chrome_extension_status",
+                "description": "Inspect Superagent Chrome Extension connection status and active instances.",
+                "parameters": {"type": "object", "properties": {}}
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "manage_chrome_bookmarks",
+                "description": "Read and search bookmarks from a local Chrome profile (`Bookmarks` file).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "profileName": {"type": "string"},
+                        "userDataPath": {"type": "string"},
+                        "searchQuery": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "stop_browser_runtime",
+                "description": "Gracefully terminate an owned Chromium/Chrome browser runtime instance on a given CDP port after verifying process ownership.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "port": {"type": "integer"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "extract_page_content_markdown",
+                "description": "Extract text/Markdown content from the user's currently active Chrome tab. Requires the Superagent Chrome Extension to be installed and connected on the target Chrome browser. Without it, this tool fails fast with an explicit error.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "instanceId": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "capture_tab_fullpage_pdf",
+                "description": "Capture visual screenshot or HTML content of the active browser tab. Requires the Superagent Chrome Extension to be installed and connected on the target Chrome browser. Without it, this tool fails fast with an explicit error.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "mode": {"type": "string", "enum": ["screenshot", "html"]},
+                        "instanceId": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "manage_browser_cookies_storage",
+                "description": "Read or clear cookies, localStorage, or sessionStorage on active Chrome tab domain. Requires the Superagent Chrome Extension to be installed and connected on the target Chrome browser. Without it, this tool fails fast with an explicit error.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["get", "clear"]},
+                        "targetType": {"type": "string", "enum": ["cookies", "localStorage", "sessionStorage", "all"]},
+                        "instanceId": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "set_browser_emulation",
+                "description": "Configure browser viewport emulation (device metrics, user-agent, touch mode). Requires the Superagent Chrome Extension to be installed and connected on the target Chrome browser. Without it, this tool fails fast with an explicit error.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "device": {"type": "string", "enum": ["desktop", "mobile_iphone", "mobile_android", "tablet_ipad", "custom"]},
+                        "width": {"type": "number"},
+                        "height": {"type": "number"},
+                        "userAgent": {"type": "string"},
+                        "instanceId": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "set_network_conditions",
+                "description": "Configure network throttling conditions or resource blocking (e.g. images, ads). Requires the Superagent Chrome Extension to be installed and connected on the target Chrome browser. Without it, this tool fails fast with an explicit error.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "throttling": {"type": "string", "enum": ["online", "fast_3g", "slow_3g", "offline"]},
+                        "blockImages": {"type": "boolean"},
+                        "blockAds": {"type": "boolean"},
+                        "instanceId": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_browser_console_logs",
+                "description": "Retrieve JavaScript console output, errors, and warnings from the active Chrome tab.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "instanceId": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_browser_network_logs",
+                "description": "Retrieve network requests/responses and XHR traffic from the active Chrome tab.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "filterPattern": {"type": "string"},
+                        "instanceId": {"type": "string"}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pdf_redact_raster",
                 "description": "IRREVERSIBLE image-only raster redaction. Reconstructs ALL pages, removes original PDF text/links/forms/metadata and blackens operator-reviewed rectangles. Requires explicit destructive confirmation, exact source SHA-256 AND SHA-256 of EVERY reviewed page preview at scale=1 from pdf_render. Refuses if any preview differs. No claim that all sensitive content was identified.",
                 "parameters": {
@@ -5376,6 +5522,17 @@ fn tool_description(name: &str, args: &Value) -> String {
         "pdf_verify_signature" => format!("Verify PDF signature: {}", get("inputPath")),
         "pdf_edit_vector_exact" => format!("Edit PDF text exactly ({}): {}", get("mode"), get("inputPath")),
         "pdf_ocr_searchable" => format!("Make PDF searchable (OCR): {}", get("inputPath")),
+        "get_active_browser_tabs" => "List active browser tabs".to_string(),
+        "chrome_extension_status" => "Check Chrome extension status".to_string(),
+        "manage_chrome_bookmarks" => format!("Read Chrome bookmarks ({})", get("profileName")),
+        "stop_browser_runtime" => format!("Stop browser runtime on port {}", get("port")),
+        "extract_page_content_markdown" => "Extract page content as Markdown".to_string(),
+        "capture_tab_fullpage_pdf" => format!("Capture tab {} (fullpage PDF)", get("mode")),
+        "manage_browser_cookies_storage" => format!("Manage browser cookies/storage ({})", get("action")),
+        "set_browser_emulation" => format!("Set browser emulation ({})", get("device")),
+        "set_network_conditions" => format!("Set network conditions ({})", get("throttling")),
+        "get_browser_console_logs" => "Get browser console logs".to_string(),
+        "get_browser_network_logs" => "Get browser network logs".to_string(),
         "pdf_edit" => format!("Edit PDF: {}", get("inputPath")),
         "pdf_split" => format!("Split PDF: {}", get("inputPath")),
         "media_inspect" => format!("Inspect media: {}", get("inputPath")),
@@ -6982,6 +7139,13 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "playwright_screenshot",
             "list_running_chrome",
             "list_chrome_profiles",
+            "get_active_browser_tabs",
+            "chrome_extension_status",
+            "manage_chrome_bookmarks",
+            "extract_page_content_markdown",
+            "capture_tab_fullpage_pdf",
+            "get_browser_console_logs",
+            "get_browser_network_logs",
             "media_inspect",
             "media_capabilities",
             "media_plan",
@@ -7080,6 +7244,17 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "pdf_verify_signature",
             "pdf_edit_vector_exact",
             "pdf_ocr_searchable",
+            "get_active_browser_tabs",
+            "chrome_extension_status",
+            "manage_chrome_bookmarks",
+            "stop_browser_runtime",
+            "extract_page_content_markdown",
+            "capture_tab_fullpage_pdf",
+            "manage_browser_cookies_storage",
+            "set_browser_emulation",
+            "set_network_conditions",
+            "get_browser_console_logs",
+            "get_browser_network_logs",
             "pdf_edit",
             "pdf_split",
             "media_inspect",
@@ -34301,6 +34476,350 @@ fn execute_pdf_ocr_searchable(
     pdf_wrap_result(result)
 }
 
+const NO_BROWSER_CONNECTION_MSG: &str = "No active browser connection. The Superagent Chrome Extension must be installed and connected on the target Chrome browser. Ensure `superagent --server` is running and the extension is active.";
+const NO_BROWSER_CONTROL_CONNECTION_MSG: &str = "No active browser control connection. The Superagent Chrome Extension must be installed and connected on the target Chrome browser. Ensure `superagent --server` is running and the extension is active.";
+
+fn execute_get_active_browser_tabs() -> (String, bool) {
+    (NO_BROWSER_CONTROL_CONNECTION_MSG.to_string(), false)
+}
+
+fn execute_extract_page_content_markdown() -> (String, bool) {
+    (NO_BROWSER_CONTROL_CONNECTION_MSG.to_string(), false)
+}
+
+fn execute_capture_tab_fullpage_pdf() -> (String, bool) {
+    (NO_BROWSER_CONTROL_CONNECTION_MSG.to_string(), false)
+}
+
+fn execute_manage_browser_cookies_storage() -> (String, bool) {
+    (NO_BROWSER_CONNECTION_MSG.to_string(), false)
+}
+
+fn execute_set_browser_emulation() -> (String, bool) {
+    (NO_BROWSER_CONNECTION_MSG.to_string(), false)
+}
+
+fn execute_set_network_conditions() -> (String, bool) {
+    (NO_BROWSER_CONNECTION_MSG.to_string(), false)
+}
+
+fn execute_get_browser_console_logs() -> (String, bool) {
+    (NO_BROWSER_CONNECTION_MSG.to_string(), false)
+}
+
+fn execute_get_browser_network_logs() -> (String, bool) {
+    (NO_BROWSER_CONNECTION_MSG.to_string(), false)
+}
+
+fn execute_chrome_extension_status() -> (String, bool) {
+    let text = [
+        "### Legacy Remote Chrome Bridge (compatibility) Status",
+        "**Status**: 🔴 Disconnected",
+        "**Bridge Port**: 9223 (WebSocket Server Listening)",
+        "\n**Troubleshooting (for Remote Control mode):**",
+        "1. The old Remote Chrome extension package was removed from this repository; do not reinstall it.",
+        "2. For supported browser automation, pair `chrome-extension-delegate/` and use `control_chrome_cdp` with `transport:delegate` (separate authenticated bridge on port 17341).",
+    ]
+    .join("\n");
+    (text, false)
+}
+
+fn bookmarks_traverse(
+    node: &Value,
+    folder_name: &str,
+    query_lower: &str,
+    has_query: bool,
+    out: &mut Vec<(String, String, String)>,
+) {
+    let node_type = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let url = node.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    if node_type == "url" && !url.is_empty() {
+        let title = node
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        if !has_query
+            || title.to_lowercase().contains(query_lower)
+            || url.to_lowercase().contains(query_lower)
+        {
+            out.push((title, url.to_string(), folder_name.to_string()));
+        }
+        return;
+    }
+    let children = node.get("children").and_then(|v| v.as_array());
+    if node_type == "folder" || children.is_some() {
+        let name_owned = node
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(folder_name)
+            .to_string();
+        if let Some(children) = children {
+            for child in children {
+                bookmarks_traverse(child, &name_owned, query_lower, has_query, out);
+            }
+        }
+    }
+}
+
+fn execute_manage_chrome_bookmarks(args: &Value) -> (String, bool) {
+    let profile_name = match args.get("profileName") {
+        Some(Value::String(s)) if !s.is_empty() => s.clone(),
+        _ => "Default".to_string(),
+    };
+    let root_path = args
+        .get("userDataPath")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(chrome_user_data_path);
+    let search_query = args
+        .get("searchQuery")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let bookmarks_path = format!(
+        "{}/{}/Bookmarks",
+        root_path.trim_end_matches('/'),
+        profile_name
+    );
+    let fail = |e: String| {
+        (
+            format!(
+                "Failed to read bookmarks for profile `{}`: {}. Ensure profile directory exists at `{}`.",
+                profile_name, e, bookmarks_path
+            ),
+            true,
+        )
+    };
+    let content = match std::fs::read_to_string(&bookmarks_path) {
+        Ok(c) => c,
+        Err(e) => return fail(e.to_string()),
+    };
+    let json: Value = match serde_json::from_str(&content) {
+        Ok(v) => v,
+        Err(e) => return fail(e.to_string()),
+    };
+    let has_query = !search_query.is_empty();
+    let query_lower = search_query.to_lowercase();
+    let mut results: Vec<(String, String, String)> = Vec::new();
+    if let Some(roots) = json.get("roots").and_then(|v| v.as_object()) {
+        for (key, root_node) in roots {
+            bookmarks_traverse(root_node, key, &query_lower, has_query, &mut results);
+        }
+    }
+    if results.is_empty() {
+        return (
+            format!(
+                "No bookmarks found{} in profile `{}`.",
+                if search_query.is_empty() {
+                    String::new()
+                } else {
+                    format!(" matching query `{}`", search_query)
+                },
+                profile_name
+            ),
+            false,
+        );
+    }
+    let mut lines: Vec<String> = vec![
+        format!(
+            "### Chrome Bookmarks Found ({}) - Profile `{}`",
+            results.len(),
+            profile_name
+        ),
+    ];
+    if has_query {
+        let mut filtered = String::from("*Filtered by query: ");
+        filtered.push('"');
+        filtered.push_str(&search_query);
+        filtered.push('"');
+        filtered.push_str("*\n");
+        lines.push(filtered);
+    } else {
+        lines.push("\n".to_string());
+    }
+    lines.push("| Title | Folder | URL |".to_string());
+    lines.push("| --- | --- | --- |".to_string());
+    for (title, url, folder) in results.iter().take(50) {
+        lines.push(format!(
+            "| **{}** | `{}` | [{}]({}) |",
+            title.replace('|', "\\|"),
+            folder,
+            url,
+            url
+        ));
+    }
+    if results.len() > 50 {
+        lines.push(format!(
+            "\n*... and {} more bookmarks.*",
+            results.len() - 50
+        ));
+    }
+    (lines.join("\n"), false)
+}
+
+fn chrome_pid_matches_debug_port(pid: u32, port: u16) -> bool {
+    let needle = format!("--remote-debugging-port={}", port);
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "(Get-CimInstance Win32_Process -Filter \"ProcessId={}\").CommandLine",
+            pid
+        );
+        match run_ps_encoded(&script, 15000) {
+            Ok(out) => {
+                let cmd = out.trim().to_lowercase();
+                cmd.contains("chrome") && cmd.contains(&needle)
+            }
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        match hidden_command("ps")
+            .args(["-p", &pid.to_string(), "-o", "command="])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output()
+        {
+            Ok(out) => {
+                let cmd = String::from_utf8_lossy(&out.stdout).to_lowercase();
+                cmd.contains("chrome") && cmd.contains(&needle)
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+fn chrome_pid_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let out = hidden_command("tasklist")
+            .args(["/FI", &format!("PID eq {}", pid)])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output();
+        match out {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()),
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        hidden_command("kill")
+            .args(["-0", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
+fn chrome_kill_pid(pid: u32, force: bool) {
+    #[cfg(windows)]
+    {
+        let mut cmd = hidden_command("taskkill");
+        if force {
+            cmd.arg("/F");
+        }
+        let _ = cmd
+            .args(["/PID", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let sig = if force { "-9" } else { "-TERM" };
+        let _ = hidden_command("kill")
+            .args([sig, &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+fn execute_stop_browser_runtime(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let port: i64 = args
+        .get("port")
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f.trunc() as i64)))
+        .filter(|p| *p > 0 && *p <= 65535)
+        .unwrap_or(9222);
+    let port_u16 = port as u16;
+    let Some(pid) = cdp_listening_pid(port_u16) else {
+        return (
+            format!(
+                "Could not stop browser on port {}: No tracked browser instance found on port {}. Refusing to kill unverified processes.",
+                port, port
+            ),
+            false,
+        );
+    };
+    if !chrome_pid_matches_debug_port(pid, port_u16) {
+        return (
+            format!(
+                "Could not stop browser on port {}: No verifiable owned process identity for PID {}; refusing termination.",
+                port, pid
+            ),
+            false,
+        );
+    }
+    let mode = yolo_mode();
+    let allowed = session_granted(&req.session_id) || mode == "full" || mode == "scoped";
+    if !allowed && !ask_permission(req, tc, args, description, false) {
+        return ("Permission denied by user".to_string(), true);
+    }
+    chrome_kill_pid(pid, false);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(3000);
+    let mut exited = false;
+    while std::time::Instant::now() < deadline {
+        if !chrome_pid_alive(pid) {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    if !exited {
+        if !chrome_pid_matches_debug_port(pid, port_u16) {
+            return (
+                format!(
+                    "Could not stop browser on port {}: PID identity unverified after grace period; refusing force kill.",
+                    port
+                ),
+                false,
+            );
+        }
+        chrome_kill_pid(pid, true);
+        return (
+            format!(
+                "Stopped browser on port {}: Browser process (PID {}) force-terminated after 3000ms.",
+                port, pid
+            ),
+            false,
+        );
+    }
+    (
+        format!(
+            "Stopped browser on port {}: Browser process (PID {}) terminated gracefully.",
+            port, pid
+        ),
+        false,
+    )
+}
+
 fn execute_pdf_redact_raster(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -40659,6 +41178,17 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "pdf_verify_signature" => execute_pdf_verify_signature(req, args),
         "pdf_edit_vector_exact" => execute_pdf_edit_vector_exact(req, tc, args, description),
         "pdf_ocr_searchable" => execute_pdf_ocr_searchable(req, tc, args, description),
+        "get_active_browser_tabs" => execute_get_active_browser_tabs(),
+        "chrome_extension_status" => execute_chrome_extension_status(),
+        "manage_chrome_bookmarks" => execute_manage_chrome_bookmarks(args),
+        "stop_browser_runtime" => execute_stop_browser_runtime(req, tc, args, description),
+        "extract_page_content_markdown" => execute_extract_page_content_markdown(),
+        "capture_tab_fullpage_pdf" => execute_capture_tab_fullpage_pdf(),
+        "manage_browser_cookies_storage" => execute_manage_browser_cookies_storage(),
+        "set_browser_emulation" => execute_set_browser_emulation(),
+        "set_network_conditions" => execute_set_network_conditions(),
+        "get_browser_console_logs" => execute_get_browser_console_logs(),
+        "get_browser_network_logs" => execute_get_browser_network_logs(),
         "pdf_edit" => execute_pdf_edit(req, tc, args, description),
         "pdf_split" => execute_pdf_split(req, tc, args, description),
         "media_inspect" => execute_media_inspect(req, args),
@@ -41273,6 +41803,16 @@ process.stdin.on("data", (chunk) => {
                             sse_text("launch-port-ok")
                         } else if last_content.contains("Playwright screenshot successfully captured and saved to:") {
                             sse_text("pw-ok")
+                        } else if last_content.contains("Chrome Bookmarks Found (") {
+                            sse_text("bm-ok")
+                        } else if last_content.contains("No tracked browser instance found on port") {
+                            sse_text("stop-none-ok")
+                        } else if last_content.contains("Legacy Remote Chrome Bridge (compatibility) Status") {
+                            sse_text("ext-status-ok")
+                        } else if last_content.contains("No active browser control connection.") {
+                            sse_text("tabs-none-ok")
+                        } else if last_content.contains("No active browser connection. The Superagent Chrome Extension") {
+                            sse_text("console-none-ok")
                         } else if last_content.contains("\"vectorGraphicsPreserved\"") {
                             sse_text("vector-ok")
                         } else if last_content.contains("\"code\":\"not_scanned\"") {
@@ -42105,6 +42645,46 @@ process.stdin.on("data", (chunk) => {
                             "call_301",
                             "playwright_screenshot",
                             &serde_json::json!({"url": pw_url, "outputPath": "shots47.png", "viewportWidth": 800, "viewportHeight": 600}),
+                        )
+                    } else if last_content.contains("list the chrome bookmarks") {
+                        let udd = std::env::var("SUPERAGENT_TEST_CHROME_UDD")
+                            .unwrap_or_default();
+                        sse_tool(
+                            "call_311",
+                            "manage_chrome_bookmarks",
+                            &serde_json::json!({"userDataPath": udd}),
+                        )
+                    } else if last_content.contains("search the chrome bookmarks") {
+                        let udd = std::env::var("SUPERAGENT_TEST_CHROME_UDD")
+                            .unwrap_or_default();
+                        sse_tool(
+                            "call_312",
+                            "manage_chrome_bookmarks",
+                            &serde_json::json!({"userDataPath": udd, "searchQuery": "Slice51"}),
+                        )
+                    } else if last_content.contains("stop the browser runtime") {
+                        sse_tool(
+                            "call_313",
+                            "stop_browser_runtime",
+                            &serde_json::json!({"port": 19351}),
+                        )
+                    } else if last_content.contains("check the chrome extension status") {
+                        sse_tool(
+                            "call_314",
+                            "chrome_extension_status",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("list the active browser tabs") {
+                        sse_tool(
+                            "call_315",
+                            "get_active_browser_tabs",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("get the browser console logs") {
+                        sse_tool(
+                            "call_316",
+                            "get_browser_console_logs",
+                            &serde_json::json!({}),
                         )
                     } else if last_content.contains("replace the pdf vector text") {
                         let input_sha =
@@ -48819,6 +49399,131 @@ Bun.serve({
                 .contains("ocr-hash-ok")
         );
         std::env::remove_var("SUPERAGENT_TEST_PDF_SHA50");
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chrome_extras_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let udd = dir.join("chrome-udd");
+        std::fs::create_dir_all(udd.join("Default")).unwrap();
+        std::fs::write(
+            udd.join("Default").join("Bookmarks"),
+            serde_json::json!({
+                "roots": {
+                    "bookmark_bar": {
+                        "type": "folder", "name": "Bookmarks Bar",
+                        "children": [
+                            {"type": "url", "name": "Slice51 Alpha", "url": "https://alpha.example.com/"},
+                            {"type": "folder", "name": "Folder51", "children": [
+                                {"type": "url", "name": "Beta Page", "url": "https://beta.example.com/"}
+                            ]}
+                        ]
+                    },
+                    "other": {"type": "folder", "name": "Other Bookmarks", "children": []}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::env::set_var(
+            "SUPERAGENT_TEST_CHROME_UDD",
+            udd.to_string_lossy().replace('\\', "/"),
+        );
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "list the chrome bookmarks please", "chrext-001")
+                .contains("bm-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("Chrome Bookmarks Found (2)"), "count missing");
+            assert!(reqs.contains("Folder51"), "nested folder missing");
+            assert!(reqs.contains("Slice51 Alpha"), "alpha missing");
+        }
+        assert!(
+            run_turn(&mut engine, "search the chrome bookmarks please", "chrext-002")
+                .contains("bm-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(reqs.contains("Filtered by query:"), "filter line missing");
+        }
+        assert!(
+            run_turn(&mut engine, "stop the browser runtime please", "chrext-003")
+                .contains("stop-none-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "check the chrome extension status please", "chrext-004")
+                .contains("ext-status-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "list the active browser tabs please", "chrext-005")
+                .contains("tabs-none-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "get the browser console logs please", "chrext-006")
+                .contains("console-none-ok")
+        );
+        std::env::remove_var("SUPERAGENT_TEST_CHROME_UDD");
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

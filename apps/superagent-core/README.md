@@ -311,3 +311,8 @@ confirmSign; live run signed and verified with verbatim relays.
 Slice 50 (pdf vector/searchable) evidence: fixture test proves pikepdf
 replace + extraction, redact confirmation gate, and searchable gates;
 live run replaced exact text and ran real RapidOCR on an image-only page.
+
+Slice 51 (chrome extras) evidence: fixture test proves seeded bookmarks
+listing/filtering, stop refusal, and verbatim fail-fast messages; live
+run launched an isolated headless Chrome and stopped it via cmdline-verified
+ownership (port closed afterwards).
