@@ -333,3 +333,7 @@ run repeated all five tools against the staging profile stores.
 Slice 55 (bg aliases + remote status) evidence: fixture test seeds a live
 ping process and proves list/detail/kill lifecycle plus remote-status
 formatter; live run repeated the lifecycle via run_background_process.
+
+Slice 56 (plugin authoring) evidence: fixture test proves scaffold files +
+HMAC provenance, validate/test/diff, enable promotion; live run executed
+the full lifecycle with node subprocess test in a temp workspace.
