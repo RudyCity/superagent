@@ -3984,6 +3984,20 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "control_superagent_tray",
+                "description": "Inspect or start the SuperAgent Tray companion app (Windows only). 'status' reports the resolved executable, installed release count, live tray owner and whether autostart is gated. 'start' launches the tray now as an explicit request, which ignores the saved autostart preference. The tray is a GUI companion: it owns no agent, Core, or MCP runtime, and a successful call only proves the launch was requested, not that the OS kept the process alive.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["status", "start"], "description": "status: read-only report. start: request an immediate tray launch."}
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "manage_mcp",
                 "description": "Manage MCP (Model Context Protocol) servers. Use this to list, add, remove, or reload MCP servers so they can expose new tools to you.",
                 "parameters": {
@@ -5133,6 +5147,7 @@ fn tool_description(name: &str, args: &Value) -> String {
         "web_search" => format!("Web search: {}", get("query")),
         "search_journal" => format!("Search journals: {}", get("query")),
         "manage_mcp" => format!("Manage MCP ({})", get("action")),
+        "control_superagent_tray" => format!("Tray ({})", get("action")),
         "kill_process" => format!("Kill process: {}", get("pid")),
         "inspect_port" => format!("Inspect port: {}", get("port")),
         "free_port" => format!("Free port: {}", get("port")),
@@ -11896,6 +11911,452 @@ fn mcp_ensure_session(
     let arc = Arc::new(Mutex::new(session));
     state().lock().unwrap().mcp_sessions.push(arc.clone());
     Ok(arc)
+}
+
+fn tray_file_sha256(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+        return Err("TRAY_RELEASE_UNTRUSTED_BINARY".to_string());
+    }
+    if meta.len() < 1024 || meta.len() > 200 * 1024 * 1024 {
+        return Err("TRAY_RELEASE_UNTRUSTED_BINARY".to_string());
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let digest = Sha256::digest(&bytes);
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn tray_active_release_binary(config_dir: &str) -> Result<Option<String>, String> {
+    let root = Path::new(config_dir);
+    let manifest = root.join("tray-release-state.json");
+    let meta = match std::fs::symlink_metadata(&manifest) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() || meta.len() < 1 || meta.len() > 2048 {
+        return Err("TRAY_RELEASE_MANIFEST_UNSAFE".to_string());
+    }
+    let text = std::fs::read_to_string(&manifest).map_err(|e| e.to_string())?;
+    let parsed: Value = serde_json::from_str(&text).map_err(|_| "TRAY_RELEASE_MANIFEST_INVALID".to_string())?;
+    let is_digest = |s: &str| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
+    let revision_ok = parsed
+        .get("revision")
+        .and_then(|v| v.as_str())
+        .map(|r| r.len() == 24 && r.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()))
+        .unwrap_or(false);
+    let digest_ok = |key: &str| -> bool {
+        match parsed.get(key) {
+            Some(Value::Null) => true,
+            Some(Value::String(s)) => is_digest(s),
+            _ => false,
+        }
+    };
+    let updated_ok = parsed
+        .get("updatedAt")
+        .and_then(|v| v.as_i64())
+        .map(|n| n >= 1)
+        .unwrap_or(false);
+    if parsed.get("version").and_then(|v| v.as_i64()) != Some(1)
+        || !revision_ok
+        || !digest_ok("activeDigest")
+        || !digest_ok("previousDigest")
+        || !updated_ok
+    {
+        return Err("TRAY_RELEASE_MANIFEST_INVALID".to_string());
+    }
+    for key in ["activeDigest", "previousDigest"] {
+        if let Some(digest) = parsed.get(key).and_then(|v| v.as_str()) {
+            let slot = root
+                .join("bin/tray-releases")
+                .join(format!("superagent-tray-{digest}.exe"));
+            if tray_file_sha256(&slot)? != digest {
+                return Err("TRAY_RELEASE_HASH_MISMATCH".to_string());
+            }
+        }
+    }
+    Ok(parsed
+        .get("activeDigest")
+        .and_then(|v| v.as_str())
+        .map(|d| {
+            root.join("bin/tray-releases")
+                .join(format!("superagent-tray-{d}.exe"))
+                .to_string_lossy()
+                .replace('\\', "/")
+        }))
+}
+
+fn tray_project_root() -> String {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default()
+}
+
+fn tray_executable_candidates(config_dir: &str) -> Vec<String> {
+    let active_release = match tray_active_release_binary(config_dir) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let project_root = tray_project_root();
+    let mut candidates: Vec<Option<String>> = vec![active_release];
+    if let Ok(explicit) = std::env::var("SUPERAGENT_TRAY_EXECUTABLE") {
+        if !explicit.is_empty() {
+            candidates.push(Some(explicit));
+        }
+    }
+    candidates.push(Some(format!("{config_dir}/bin/superagent-tray.exe")));
+    #[cfg(windows)]
+    {
+        let local_app_data = std::env::var("LOCALAPPDATA").ok();
+        let program_files =
+            std::env::var("PROGRAMFILES").unwrap_or_else(|_| "C:\\Program Files".to_string());
+        let pf = program_files.replace('\\', "/");
+        let mut std_paths: Vec<String> = Vec::new();
+        if let Some(lad) = &local_app_data {
+            let lad = lad.replace('\\', "/");
+            std_paths.push(format!("{lad}/SuperAgent/superagent-tray.exe"));
+            std_paths.push(format!("{lad}/Programs/SuperAgent/superagent-tray.exe"));
+            std_paths.push(format!("{lad}/Programs/superagent/superagent-tray.exe"));
+        }
+        std_paths.push(format!("{pf}/SuperAgent/superagent-tray.exe"));
+        std_paths.push(format!("{pf}/superagent/superagent-tray.exe"));
+        let pr = project_root.trim_end_matches('/');
+        let parent = pr.rsplitn(2, '/').nth(1).unwrap_or(pr);
+        std_paths.push(format!("{parent}/superagent-tray.exe"));
+        for p in std_paths {
+            if Path::new(&p).exists() {
+                candidates.push(Some(p));
+            }
+        }
+    }
+    candidates.push(Some(format!(
+        "{project_root}/apps/superagent-tray/src-tauri/target/release/superagent-tray.exe"
+    )));
+    candidates.push(Some(format!(
+        "{project_root}/apps/superagent-tray/src-tauri/target/debug/superagent-tray.exe"
+    )));
+    let mut out: Vec<String> = Vec::new();
+    for cand in candidates.into_iter().flatten() {
+        if Path::new(&cand).is_absolute() && !out.contains(&cand) {
+            out.push(cand);
+        }
+    }
+    out
+}
+
+fn tray_has_safe_executable(candidate: &str) -> bool {
+    match std::fs::symlink_metadata(candidate) {
+        Ok(meta) => meta.file_type().is_file() && !meta.file_type().is_symlink(),
+        Err(_) => false,
+    }
+}
+
+fn tray_resolve_executable(config_dir: &str) -> Option<String> {
+    tray_executable_candidates(config_dir)
+        .into_iter()
+        .find(|c| tray_has_safe_executable(c))
+}
+
+fn tray_preferences_allow_auto_launch(config_dir: &str) -> bool {
+    match std::env::var("SUPERAGENT_TRAY_AUTOSTART").as_deref() {
+        Ok("0") => return false,
+        Ok("1") => return true,
+        _ => {}
+    }
+    let file = Path::new(config_dir).join("tray-settings.json");
+    let meta = match std::fs::symlink_metadata(&file) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() || meta.len() > 4096 {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    let expected_keys = [
+        "version",
+        "autoLaunchWithSuperagent",
+        "notificationsEnabled",
+        "closeToTray",
+        "runtimeScanSeconds",
+        "jobsRefreshSeconds",
+        "notificationPollSeconds",
+        "startupPage",
+    ];
+    let mut actual_keys: Vec<&str> = obj.keys().map(|s| s.as_str()).collect();
+    actual_keys.sort();
+    let mut expected_sorted: Vec<&str> = expected_keys.to_vec();
+    expected_sorted.sort();
+    if actual_keys != expected_sorted {
+        return false;
+    }
+    if value.get("version").and_then(|v| v.as_i64()) != Some(1) {
+        return false;
+    }
+    for key in ["autoLaunchWithSuperagent", "notificationsEnabled", "closeToTray"] {
+        if !value.get(key).map(|v| v.is_boolean()).unwrap_or(false) {
+            return false;
+        }
+    }
+    let num_in = |key: &str, allowed: &[i64]| -> bool {
+        value
+            .get(key)
+            .and_then(|v| v.as_i64())
+            .map(|n| allowed.contains(&n))
+            .unwrap_or(false)
+    };
+    if !num_in("runtimeScanSeconds", &[10, 20, 30, 60, 120]) {
+        return false;
+    }
+    if !num_in("jobsRefreshSeconds", &[15, 30, 60, 120]) {
+        return false;
+    }
+    if !num_in("notificationPollSeconds", &[15, 30, 60, 120]) {
+        return false;
+    }
+    let startup_page = value.get("startupPage").and_then(|v| v.as_str()).unwrap_or("");
+    if !matches!(startup_page, "jobs" | "runtime" | "history") {
+        return false;
+    }
+    value
+        .get("autoLaunchWithSuperagent")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+fn tray_autostart_blocked_by(config_dir: &str) -> Option<String> {
+    if !cfg!(windows) {
+        return Some("platform".to_string());
+    }
+    if std::env::var("SUPERAGENT_TRAY_AUTOSTART").as_deref() == Ok("0") {
+        return Some("SUPERAGENT_TRAY_AUTOSTART=0".to_string());
+    }
+    if std::env::var("SUPERAGENT_TRAY_CHILD").as_deref() == Ok("1") {
+        return Some("running inside the Tray".to_string());
+    }
+    if std::env::var("SUPERAGENT_CORE_WORKER").as_deref() == Ok("1") {
+        return Some("headless Core worker".to_string());
+    }
+    let env_nonempty = |key: &str| {
+        std::env::var(key)
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
+    };
+    if std::env::var("NODE_ENV").as_deref() == Ok("test")
+        || env_nonempty("VITEST")
+        || env_nonempty("BUN_TEST")
+    {
+        return Some("test environment".to_string());
+    }
+    if env_nonempty("GITHUB_ACTIONS") || env_nonempty("TF_BUILD") {
+        return Some("CI runner".to_string());
+    }
+    if !tray_preferences_allow_auto_launch(config_dir) {
+        return Some("tray-settings.json preference".to_string());
+    }
+    None
+}
+
+fn tray_read_json_object(file: &Path) -> Option<Value> {
+    let meta = std::fs::symlink_metadata(file).ok()?;
+    if !meta.file_type().is_file() || meta.len() > 64 * 1024 {
+        return None;
+    }
+    let text = std::fs::read_to_string(file).ok()?;
+    serde_json::from_str::<Value>(&text).ok()
+}
+
+fn tray_is_process_alive(pid: i64) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        match run_hidden(
+            "tasklist",
+            &[
+                "/FI".to_string(),
+                format!("PID eq {pid}"),
+                "/FO".to_string(),
+                "CSV".to_string(),
+                "/NH".to_string(),
+            ],
+            2000,
+        ) {
+            Some((_, stdout)) => {
+                !stdout.to_lowercase().contains("no tasks")
+                    && stdout
+                        .lines()
+                        .next()
+                        .map(|l| !l.trim().is_empty())
+                        .unwrap_or(false)
+            }
+            None => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
+fn tray_platform_name() -> &'static str {
+    if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    }
+}
+
+fn tray_runtime_status(config_dir: &str) -> Value {
+    let owner_obj = tray_read_json_object(&Path::new(config_dir).join("tray-lifecycle-owner.json"));
+    let release_state = tray_read_json_object(&Path::new(config_dir).join("tray-release-state.json"));
+    let installed_releases: usize = std::fs::read_dir(Path::new(config_dir).join("bin/tray-releases"))
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .ends_with(".exe")
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let blocked_by = tray_autostart_blocked_by(config_dir);
+    let owner = owner_obj.and_then(|o| {
+        o.get("pid").and_then(|v| v.as_i64()).map(|pid| {
+            serde_json::json!({
+                "pid": pid,
+                "alive": tray_is_process_alive(pid),
+                "executablePath": o.get("executablePath").and_then(|v| v.as_str()).unwrap_or(""),
+            })
+        })
+    });
+    serde_json::json!({
+        "platform": tray_platform_name(),
+        "supported": cfg!(windows),
+        "executable": tray_resolve_executable(config_dir),
+        "installedReleases": installed_releases,
+        "activeDigest": release_state.as_ref().and_then(|s| s.get("activeDigest")).and_then(|v| v.as_str()).map(|s| s.to_string()),
+        "owner": owner,
+        "autostart": {
+            "allowed": blocked_by.is_none(),
+            "blockedBy": blocked_by,
+        },
+    })
+}
+
+fn execute_control_superagent_tray(args: &Value) -> (String, bool) {
+    let action_owned: String = match args.get("action") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => "status".to_string(),
+        Some(other) => other.to_string(),
+    };
+    let action = action_owned.to_lowercase();
+    let config_dir = current_config().config_dir.trim_end_matches('/').to_string();
+    if action == "start" || action == "launch" || action == "open" {
+        let result: Value = if !cfg!(windows) {
+            serde_json::json!({
+                "action": "start",
+                "launched": false,
+                "manual": true,
+                "reason": "unsupported_platform",
+                "detail": "SuperAgent Tray is a Windows companion app.",
+            })
+        } else {
+            match tray_resolve_executable(&config_dir) {
+                None => serde_json::json!({
+                    "action": "start",
+                    "launched": false,
+                    "manual": true,
+                    "reason": "executable_missing",
+                    "detail": "No tray executable is installed; run bun scripts/install-superagent-tray.ts.",
+                }),
+                Some(executable) => {
+                    let exe_dir = Path::new(&executable)
+                        .parent()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let spawn_result = {
+                        let mut cmd = hidden_command(&executable);
+                        cmd.arg("--background")
+                            .current_dir(&exe_dir)
+                            .env("SUPERAGENT_TRAY_CHILD", "1");
+                        cmd.spawn()
+                    };
+                    match spawn_result {
+                        Ok(child) => {
+                            let pid = child.id();
+                            drop(child);
+                            serde_json::json!({
+                                "action": "start",
+                                "launched": true,
+                                "manual": true,
+                                "executable": executable,
+                                "pid": pid,
+                                "detail": "Tray launch requested by an explicit operator or agent action.",
+                            })
+                        }
+                        Err(e) => serde_json::json!({
+                            "action": "start",
+                            "launched": false,
+                            "manual": true,
+                            "reason": "spawn_failed",
+                            "detail": format!("Tray launch failed: {e}"),
+                        }),
+                    }
+                }
+            }
+        };
+        return (
+            serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string()),
+            false,
+        );
+    }
+    if action == "status" {
+        let mut report = serde_json::json!({"action": "status"});
+        if let Value::Object(map) = tray_runtime_status(&config_dir) {
+            if let Value::Object(out) = &mut report {
+                for (k, v) in map {
+                    out.insert(k, v);
+                }
+            }
+        }
+        return (
+            serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string()),
+            false,
+        );
+    }
+    let report = serde_json::json!({
+        "error": "Unsupported action. Use 'status' or 'start'.",
+        "action": action,
+    });
+    (
+        serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string()),
+        false,
+    )
 }
 
 fn execute_manage_mcp(req: &TurnRequest, args: &Value) -> (String, bool) {
@@ -33939,6 +34400,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "web_search" => execute_web_search(args),
         "search_journal" => execute_search_journal(args),
         "manage_mcp" => execute_manage_mcp(req, args),
+        "control_superagent_tray" => execute_control_superagent_tray(args),
         "fetch_url" => execute_fetch_url(args),
         "run_background_process" => execute_run_background(req, tc, args, description),
         "inspect_background_log" => execute_inspect_background_log(req, args),
@@ -34625,6 +35087,12 @@ process.stdin.on("data", (chunk) => {
                             sse_text("cdp-reset-ok")
                         } else if last_content.contains("dragged successfully from selector '#card' to selector '#column'") {
                             sse_text("cdp-drag-ok")
+                        } else if last_content.contains("\"installedReleases\": 2") {
+                            sse_text("tray-status-ok")
+                        } else if last_content.contains("\"launched\": true") {
+                            sse_text("tray-start-ok")
+                        } else if last_content.contains("Unsupported action. Use 'status' or 'start'.") {
+                            sse_text("tray-unknown-ok")
                         } else if last_content.contains("Configured MCP Servers (") {
                             sse_text("mcp-list-ok")
                         } else if last_content.contains("Successfully added and connected MCP server") {
@@ -35437,6 +35905,24 @@ process.stdin.on("data", (chunk) => {
                             "call_234",
                             "control_chrome_cdp",
                             &serde_json::json!({"command": "drag_and_drop", "source": "#card", "target": "#column"}),
+                        )
+                    } else if last_content.contains("check the tray status") {
+                        sse_tool(
+                            "call_271",
+                            "control_superagent_tray",
+                            &serde_json::json!({"action": "status"}),
+                        )
+                    } else if last_content.contains("start the tray companion") {
+                        sse_tool(
+                            "call_272",
+                            "control_superagent_tray",
+                            &serde_json::json!({"action": "start"}),
+                        )
+                    } else if last_content.contains("tray unknown action") {
+                        sse_tool(
+                            "call_273",
+                            "control_superagent_tray",
+                            &serde_json::json!({"action": "bogus"}),
                         )
                     } else if last_content.contains("list the mcp servers") {
                         sse_tool(
@@ -41259,6 +41745,118 @@ Bun.serve({
                 .contains("mcp-reload-ok")
         );
         std::env::remove_var("SUPERAGENT_TEST_MCP_STUB_PATH");
+        unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tray_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::env::remove_var("SUPERAGENT_TRAY_EXECUTABLE");
+        // Seed a resolvable tray executable (real PE so spawn succeeds),
+        // two installed releases, and a live-owner record for our own PID.
+        {
+            let bin_dir = Path::new(&config_dir).join("bin");
+            std::fs::create_dir_all(bin_dir.join("tray-releases")).unwrap();
+            let cmd_exe = format!(
+                "{}/System32/cmd.exe",
+                std::env::var("SystemRoot").unwrap_or_else(|_| "C:/Windows".to_string())
+            );
+            std::fs::copy(&cmd_exe, bin_dir.join("superagent-tray.exe")).unwrap();
+            std::fs::write(bin_dir.join("tray-releases/a.exe"), b"fake-a").unwrap();
+            std::fs::write(bin_dir.join("tray-releases/b.EXE"), b"fake-b").unwrap();
+            std::fs::write(
+                Path::new(&config_dir).join("tray-lifecycle-owner.json"),
+                serde_json::json!({
+                    "pid": std::process::id(),
+                    "executablePath": "C:/fake/superagent-tray.exe",
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        assert!(
+            run_turn(&mut engine, "check the tray status please", "trayflow-001")
+                .contains("tray-status-ok")
+        );
+        {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            assert!(
+                reqs.contains("bin/superagent-tray.exe"),
+                "resolved executable must be the seeded config bin"
+            );
+            assert!(
+                reqs.contains(&format!("pid\\\": {}", std::process::id())),
+                "live owner pid must be reported"
+            );
+            assert!(reqs.contains("supported\\\": true"), "supported flag missing");
+        }
+        assert!(
+            run_turn(&mut engine, "start the tray companion please", "trayflow-002")
+                .contains("tray-start-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "tray unknown action please", "trayflow-003")
+                .contains("tray-unknown-ok")
+        );
         unsubscribe_events(sub_id);
 
         let _ = std::fs::remove_dir_all(&dir);

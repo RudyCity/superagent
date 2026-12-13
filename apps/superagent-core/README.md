@@ -268,3 +268,8 @@ Slice 41 (CDP batch 2) evidence: extended cdp_tools_flow (33 turns)
 proves verify transitions, highlight lifecycle, AX/DOM-snapshot/frames
 reads, and audit reports against the bun stub; live run detected a real
 modal transition in headless Chrome.
+
+Slice 42 (control_superagent_tray) evidence: fixture test seeds a config
+tray executable + releases + owner record and proves status resolution,
+spawn start, and unknown-action shape; live run relayed the fail-closed
+status (no tray installed in staging profile).
