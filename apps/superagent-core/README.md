@@ -369,3 +369,8 @@ and real android_cli sdk list; live run relayed all gate texts.
 Slice 64 (manage_services) evidence: fixture test covers 19 read/gate
 turns; live inventory detected the real TS core listener on 7888 as
 unverified and relayed doctor/watchdog/plan gate codes.
+
+Slice 65 (vision family) evidence: fixture test covers status/setup/
+DOM-actions over a stub CDP; live run perceived/clicked/verified/
+audited a real data-URL page in headless Chrome and relayed the
+weights-missing offer + vision_to_code failure.

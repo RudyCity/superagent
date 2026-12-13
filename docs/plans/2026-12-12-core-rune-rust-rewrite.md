@@ -547,6 +547,15 @@ contracts below, captured from source and live responses:
   `runtime/serviceManager.ts`, `serviceReadPolicy.ts`,
   `lifecycleProfiles.ts`, `lifecycleTimeline.ts`,
   `serviceOwnerAttestation.ts`.
+- **C76 Vision family** (slice 65): `control_chrome_vision`
+  (status/setup verbatim readiness + download offer, DOM-engine
+  Set-of-Mark perceive/click_id/type_id/click_label/type_label/
+  verify/audit_layout over slice CDP, UI-DETR path gated on cached
+  weights + daemon wake via bundled `vision_server.py`),
+  `vision_to_code` (workspace/format validation + TS prerequisite
+  failure text). Sources: `chromeVisionTools.ts`,
+  `chromeVisionDom.ts`, `visionToCodeTool.ts`,
+  `runtime/visionPythonRuntime.ts`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -623,8 +632,8 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 65+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63/64
-  cover the tool round-trip, permission policy, one hundred forty-nine tools
+  graph/memory engines) — slice 66+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63/64/65
+  cover the tool round-trip, permission policy, one hundred fifty-one tools
   (incl. MCP list/call, present_plan, shared memory, file locks, teams,
   rmemory, browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs+debug-capture+qualified-frames,
   documents, PDF subset+tail+raster-redact+sign/verify+vector/searchable, media, selfdev,
@@ -632,6 +641,7 @@ contracts below, captured from source and live responses:
   git_worktree, schedule, process inspection, manage_background_process,
   read_tool_archive, search_journal, manage_mcp, control_superagent_tray,
   playwright_screenshot, chrome profiles/process, chrome extras) and typed subagents.
+- **U180** Vision: DOM perception/click/type/verify/audit are real over slice CDP (annotate badges are not rendered onto screenshots — TS draws SoM overlays with canvas); UI-DETR path wakes the bundled vision daemon only when weights are cached (HF_HOME/SUPERAGENT_VISION_CACHE_DIR/.hf-cache) and otherwise returns the verbatim download offer; `setup download=true` refuses the in-tool ~510 MB download (operator runs the consent-gated setup script); /diff falls back to a byte-diff approximation when the daemon is down; smooth/human mouse paths use plain clicks; delegate transport is rejected; `vision_to_code` validates input then fails closed with the TS prerequisite text (analyzer pipeline not ported; on machines without weights this matches TS failure); fixture `extract_after` hardened to prefer real `"key": "value"` pairs over schema prose (new vision schemas shadowed token extraction in coord/record/archive tests).
 - **U179** manage_services: read-only inspection is real (listener-owner scan, supervisor probe, HTTP probes, MCP state file in ~/.superagent-r, guardian lease + transport owner files, lifecycle profiles/audit files); channel hosts/tunnels report inactive (slice hosts none); daemon scheduler probe is unverified-only; tray owner is unverified when a record exists; core verified branch requires kernel listener == supervisorPid; doctor coreRecycleReadiness always blockers on build freshness; dashboard safeLifecycle/trayRelease are fail-closed approximations; watchdog never starts services (execute reports observed_only/blocked); mutations beyond core restart/rollback/drain (via slice supervisor client) and gate errors fail closed SERVICE_UNSUPPORTED_MUTATION after TS plan gates; core cold start is never spawned.
 - **U178** LAN pairing/sessions are fail-closed stubs (discover/list and arg validation are real; pair/open/exec/terminal/fleet actions never reach a peer — no paired-device store, TLS pinned request, or terminal sessions); `request_parent_approval` always denies `par_unavailable` (no parent channel in slice); `transfer_ssh_file` always returns the SSH-workspace gate; `manage_core` mutations require a real supervised core (discovery file + control HTTP) and were proven only on gate/error paths; `android_cli` skips TS auto-install (runs existing android.exe or PATH binary, shell-word split without a shell).
 - **U177** Extension-mediated tools return the verbatim absent-bridge/handler messages (U166 family): history falls back to the TS guidance text, headless/cursor/isolated/tab tools fail fast, macro live-run stops at the handler check (save/list/dry-run are fully local and functional).
@@ -1621,6 +1631,14 @@ Slice 64 (measured 2026-12-14):
 | Live manage_services (real provider) | — | inventory found real TS listener on 7888 unverified, embedded supervisor, doctor blockers, gate codes verbatim | ✓ |
 | Regression: slices 1–63 tests | — | still green (57/57 suite) | ✓ |
 
+Slice 65 (measured 2026-12-14):
+
+| Target | Baseline | Slice 65 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `vis_flow` | — | 1/1 pass (status/setup offer, DOM perceive/click/type/audit/verify/label over stub CDP, payload/unknown gates, vision_to_code validation+prerequisite failure) | PARITY ✓ (slice scope) |
+| Live vision (real Chrome+provider) | — | DOM perceived 3 authored elements, click_id hit, verify diff, audit clean, offer/failure texts relayed | ✓ |
+| Regression: slices 1–64 tests | — | still green (58/58 suite; extract_after hardened for schema-prose shadowing) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1660,7 +1678,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–64 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–65 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

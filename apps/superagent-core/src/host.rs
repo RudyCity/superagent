@@ -5683,6 +5683,48 @@ fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "control_chrome_vision",
+                "description": "Vision-Based Chrome CDP Perception & Automation via local UI-DETR-1 AI (no manual DOM selectors needed). Provides Set-of-Mark (SoM) visual perception, ID-based coordinate clicking, typing, before/after visual state verification, and automated layout defect auditing. PRIMARY COMMANDS: 1. 'perceive_page': Takes screenshot, overlays Set-of-Mark [1, 2, 3...] tags, and embeds the visual image for direct LLM multimodal inspection. 2. 'click_id': Clicks perceived element by ID (e.g. payload: {\"id\": 1, \"verify\": true}). 3. 'type_id': Clicks element by ID and types text (e.g. payload: {\"id\": 2, \"text\": \"my-email\"}). 4. 'verify_visual_state': Takes post-action screenshot and calculates visual diff ratio to confirm UI transition. 5. 'audit_layout': Visually audits overlapping elements, tiny touch targets (<24px), and missing labels. 6. 'click_label' / 'type_label': Fuzzy matching by label text. 7. 'status' / 'setup': Daemon health check and weight verification. 'setup' reports readiness and offers the one-time ~510 MB weight download; pass download=true only after the user approves. ENGINES: 'dom' (default) reads the live DOM/Accessibility tree - instant, no model, real selectors and labels; 'ui-detr' uses the local visual model for canvas/WebGL pages; 'auto' prefers DOM and falls back to UI-DETR when the DOM yields fewer than 2 targets or canvas covers most of the viewport.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "enum": ["perceive_page", "click_id", "type_id", "verify_visual_state", "audit_layout", "parse_screenshot", "click_label", "type_label", "status", "setup"], "description": "Vision command to execute."},
+                        "transport": {"type": "string", "enum": ["managed", "delegate", "auto"], "description": "Vision browser transport. Omitted remains managed."},
+                        "engine": {"type": "string", "enum": ["auto", "dom", "ui-detr"], "description": "Perception engine. 'auto' (default) prefers the live DOM/AX pass and falls back to UI-DETR for canvas-heavy or DOM-empty pages; 'dom' forces the dependency-free DOM engine; 'ui-detr' forces the local vision model."},
+                        "delegateClientId": {"type": "string", "description": "Connected Delegate Chrome profile ID."},
+                        "download": {"type": "boolean", "description": "For command='setup' only. true approves the one-time ~510 MB UI-DETR-1 weight download; omit it to receive a readiness report plus a user-facing download offer."},
+                        "delegateTabId": {"type": "number", "description": "Explicit Delegate Chrome tab ID."},
+                        "connectionId": {"type": "string", "description": "Optional backend connection ID; Delegate uses clientId."},
+                        "targetId": {"type": "string", "description": "Managed or backend-qualified Delegate target ID."},
+                        "agentId": {"type": "string", "description": "Stable browser session owner ID."},
+                        "sessionToken": {"type": "string", "description": "Capability returned by claim_target when the tab is claimed."},
+                        "payload": {"type": "string", "description": "JSON string. perceive_page: {\"threshold\": 0.35, \"targetId\": \"...\" (optional)}. click_id: {\"id\": 1, \"verify\": true, \"targetId\": \"...\" (optional)}. type_id: {\"id\": 2, \"text\": \"hello\", \"targetId\": \"...\" (optional)}. verify_visual_state: {\"targetId\": \"...\" (optional)}. audit_layout: {\"targetId\": \"...\" (optional)}. click_label: {\"label\": \"Submit\", \"targetId\": \"...\" (optional)}. type_label: {\"label\": \"Username\", \"text\": \"admin\"}. status / setup: none."}
+                    },
+                    "required": ["command"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "vision_to_code",
+                "description": "Turn one rendered-UI screenshot into text a non-vision model can code from: a measured UI brief, named design tokens, an accessibility audit and a React+Tailwind scaffold. Local and offline (UI-DETR-1 boxes + pinned PP-OCRv6 text). Use when the user attaches a screenshot, mockup, wireframe or design image and asks for a component, page or CSS. Do not use it for photos of screens (ask for an export), for image compression/conversion (use media tools), or when the user already has HTML/Figma source. Read-only by default; pass outputPath (inside the workspace) to also write GeneratedScreen.tsx, ui-spec.md, theme.css and assets/. Reply is evidence, not truth: token classes need theme.css, audit errors must be fixed, and copy/radii/spacing are pixel estimates. Render and compare before claiming fidelity; never call it twice for the same image set and never claim pixel-perfect output.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "imagePath": {"type": "string", "description": "Rendered-UI screenshot (png, jpg/jpeg, webp, bmp). Relative paths resolve against the workspace; symlinks are rejected."},
+                        "outputPath": {"type": "string", "description": "Optional .tsx path inside the workspace. Writes the scaffold plus ui-spec.md (brief+audit), theme.css and assets/ next to it. Omit for a read-only text reply."},
+                        "threshold": {"type": "number", "minimum": 0.1, "maximum": 0.9, "description": "UI-DETR-1 confidence threshold, default 0.3. Raise it to drop noisy detections; lower it when controls are missed."},
+                        "skipOcr": {"type": "boolean", "description": "Skip text recognition when only colour, layout and geometry matter (faster, no copy)."},
+                        "imagePaths": {"type": "array", "items": {"type": "string"}, "description": "Up to 3 extra screenshots of the same UI (light/dark, desktop/mobile). The first image stays the layout source; extras only add [data-theme] token variants."}
+                    },
+                    "required": ["imagePath"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pdf_redact_raster",
                 "description": "IRREVERSIBLE image-only raster redaction. Reconstructs ALL pages, removes original PDF text/links/forms/metadata and blackens operator-reviewed rectangles. Requires explicit destructive confirmation, exact source SHA-256 AND SHA-256 of EVERY reviewed page preview at scale=1 from pdf_render. Refuses if any preview differs. No claim that all sensitive content was identified.",
                 "parameters": {
@@ -6097,6 +6139,8 @@ fn tool_description(name: &str, args: &Value) -> String {
         "manage_core" => format!("Manage core ({})", get("action")),
         "android_cli" => "Run android CLI".to_string(),
         "manage_services" => format!("Manage services ({}/{})", get("action"), get("service")),
+        "control_chrome_vision" => format!("Chrome vision ({})", get("command")),
+        "vision_to_code" => "Screenshot to code".to_string(),
         "pdf_edit" => format!("Edit PDF: {}", get("inputPath")),
         "pdf_split" => format!("Split PDF: {}", get("inputPath")),
         "media_inspect" => format!("Inspect media: {}", get("inputPath")),
@@ -7826,6 +7870,8 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
             "manage_core",
             "android_cli",
             "manage_services",
+            "control_chrome_vision",
+            "vision_to_code",
             "browser_runtime_status",
             "control_chrome_cdp",
             "read_document",
@@ -31214,6 +31260,1375 @@ fn execute_manage_services(args: &Value) -> (String, bool) {
         ),
         Err(e) => (format!("Error: {}", e), false),
     }
+}
+
+const VIS_NOT_RUNNING_MSG: &str = "UI-DETR-1 Vision service could not be started automatically. Start it manually with: python scripts/vision_server.py 8095 (from the superagent repo root).";
+
+fn vis_download_offer(reason: Option<&str>) -> String {
+    let mut s = "VISION_MODEL_OFFER: the UI-DETR-1 visual fallback is not ready".to_string();
+    if let Some(r) = reason {
+        if !r.is_empty() {
+            s.push_str(&format!(" ({})", r));
+        }
+    }
+    s.push_str(
+        ".\n- Needs: operator venv (Python 3.10-3.13) + wheels + racineai/UI-DETR-1 weights (~510 MB, one-time download).\n- The DOM/AX engine (engine 'dom', default) keeps working with no download.\n- Ask the user before downloading. Only after explicit approval run:\n  control_chrome_vision command='setup' download=true   (weights; requires the venv)\n  shell: bun scripts/setup-vision-venv.ts --download-model   (venv + wheels + weights)\n- Never download silently, never retry in a loop, and report 'not available' if the user declines.",
+    );
+    s
+}
+
+fn vis_home_dir() -> String {
+    std::env::var("USERPROFILE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("HOME").ok())
+        .unwrap_or_default()
+}
+
+fn vis_cache_dir() -> String {
+    if let Ok(v) = std::env::var("HF_HOME") {
+        if !v.trim().is_empty() {
+            return v;
+        }
+    }
+    if let Ok(v) = std::env::var("SUPERAGENT_VISION_CACHE_DIR") {
+        if !v.trim().is_empty() {
+            return v;
+        }
+    }
+    // TS default is repo-local .hf-cache; the slice anchors at the cwd.
+    let cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    if cwd.is_empty() {
+        ".hf-cache".to_string()
+    } else {
+        format!("{}/.hf-cache", cwd.trim_end_matches('/'))
+    }
+}
+
+fn vis_weights_path() -> Option<String> {
+    let repo_dir = Path::new(&vis_cache_dir())
+        .join("hub")
+        .join("models--racineai--UI-DETR-1")
+        .join("snapshots");
+    let entries = std::fs::read_dir(&repo_dir).ok()?;
+    for entry in entries.flatten() {
+        let candidate = entry.path().join("model.pth");
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    None
+}
+
+fn vis_python() -> Option<(String, String, String)> {
+    // (executable, version, source)
+    let probe_version = |exe: &str| -> Option<String> {
+        let (_, out) = run_hidden(exe, &["--version".to_string()], 5000)?;
+        let text = out.trim().to_string();
+        let version = text
+            .strip_prefix("Python ")
+            .map(|s| s.trim().to_string())
+            .unwrap_or(text);
+        if version.is_empty() {
+            None
+        } else {
+            Some(version)
+        }
+    };
+    if let Ok(configured) = std::env::var("SUPERAGENT_VISION_PYTHON") {
+        let exe = configured.trim().to_string();
+        if !exe.is_empty() && Path::new(&exe).is_file() {
+            if let Some(version) = probe_version(&exe) {
+                return Some((exe, version, "configured".to_string()));
+            }
+        }
+    }
+    if let Some(version) = probe_version("python") {
+        return Some(("python".to_string(), version, "path".to_string()));
+    }
+    None
+}
+
+fn vis_port() -> u16 {
+    std::env::var("SUPERAGENT_VISION_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|p| *p > 0)
+        .unwrap_or(8095)
+}
+
+fn vis_health() -> Option<Value> {
+    svc_http_get(vis_port() as i64, "/health").and_then(|(_, b)| b)
+}
+
+fn vis_ensure_daemon() -> Result<(), String> {
+    if vis_health().is_some() {
+        return Ok(());
+    }
+    if vis_weights_path().is_none() {
+        return Err(VIS_NOT_RUNNING_MSG.to_string());
+    }
+    let Some((python, _, _)) = vis_python() else {
+        return Err(VIS_NOT_RUNNING_MSG.to_string());
+    };
+    let Some(script) = resolve_bundled_script("vision_server.py") else {
+        return Err(VIS_NOT_RUNNING_MSG.to_string());
+    };
+    let mut cmd = hidden_command(&python);
+    cmd.arg(&script)
+        .arg(vis_port().to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if cmd.spawn().is_err() {
+        return Err(VIS_NOT_RUNNING_MSG.to_string());
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        if vis_health().is_some() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err(VIS_NOT_RUNNING_MSG.to_string())
+}
+
+fn vis_post_json(port: u16, path: &str, body: &Value, timeout_ms: u64) -> Option<Value> {
+    use std::io::Write as _;
+    let addr: std::net::SocketAddr = match format!("127.0.0.1:{}", port).parse() {
+        Ok(a) => a,
+        Err(_) => return None,
+    };
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(1400)).ok()?;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(5000)));
+    let payload = body.to_string();
+    let request = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        path,
+        port,
+        payload.len(),
+        payload
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return None;
+    }
+    let (_status, text) = core_http_read_response(&mut stream, timeout_ms as i64).ok()?;
+    serde_json::from_str::<Value>(&text).ok()
+}
+
+fn vis_cache_store() -> &'static Mutex<std::collections::HashMap<String, Value>> {
+    static STORE: OnceLock<Mutex<std::collections::HashMap<String, Value>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn vis_cache_get(target_id: &str) -> Option<Value> {
+    vis_cache_store()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(target_id).cloned())
+}
+
+fn vis_cache_set(target_id: &str, value: Value) {
+    if let Ok(mut g) = vis_cache_store().lock() {
+        g.insert(target_id.to_string(), value);
+    }
+}
+
+fn vis_pick_client(
+    payload: &Value,
+) -> Result<(CdpClient, String), String> {
+    let port = cdp_port(&Value::Null);
+    let targets = cdp_list_targets(port)?;
+    let pages: Vec<Value> = targets
+        .into_iter()
+        .filter(|t| {
+            t.get("type").and_then(|v| v.as_str()) == Some("page")
+                && t.get("webSocketDebuggerUrl")
+                    .and_then(|v| v.as_str())
+                    .map(|u| !u.is_empty())
+                    .unwrap_or(false)
+        })
+        .collect();
+    if pages.is_empty() {
+        return Err("No open Chrome tabs found.".to_string());
+    }
+    let want = payload
+        .get("targetId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let chosen: Value = if !want.is_empty() {
+        let found = pages.iter().find(|t| {
+            t.get("id").and_then(|v| v.as_str()).map(|id| id == want || id.starts_with(want)).unwrap_or(false)
+        });
+        match found {
+            Some(t) => t.clone(),
+            None => return Err(format!("No tab matches targetId '{}'.", want)),
+        }
+    } else {
+        if payload.get("agentId").and_then(|v| v.as_str()).is_some() && pages.len() > 1 {
+            return Err(
+                "Multiple CDP tabs: specify targetId for agent-scoped vision operations."
+                    .to_string(),
+            );
+        }
+        pages[0].clone()
+    };
+    let tid = chosen
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let (mut client, _, _) = cdp_page_client(port, Some(&tid))?;
+    let _ = &mut client;
+    Ok((client, tid))
+}
+
+fn vis_eval(client: &mut CdpClient, expression: &str) -> Result<Value, String> {
+    let res = client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": expression, "returnByValue": true, "awaitPromise": false}),
+    )?;
+    if res.get("exceptionDetails").is_some() {
+        let msg = res
+            .pointer("/exceptionDetails/text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Runtime.evaluate exception");
+        return Err(msg.to_string());
+    }
+    Ok(res
+        .pointer("/result/value")
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
+fn vis_screenshot(client: &mut CdpClient) -> Result<String, String> {
+    let res = client.call(
+        "Page.captureScreenshot",
+        serde_json::json!({"format": "png"}),
+    )?;
+    res.get("data")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "Page.captureScreenshot returned no data.".to_string())
+}
+
+fn vis_click_at(client: &mut CdpClient, x: f64, y: f64) -> Result<(), String> {
+    for ty in ["mousePressed", "mouseReleased"] {
+        client.call(
+            "Input.dispatchMouseEvent",
+            serde_json::json!({"type": ty, "x": x, "y": y, "button": "left", "clickCount": 1}),
+        )?;
+    }
+    Ok(())
+}
+
+const VIS_DOM_EXPR: &str = r##"(() => {
+    const INTERACTIVE = 'a[href],button,input,select,textarea,summary,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"],[role="option"],[contenteditable="true"]';
+    const MAX_ELEMENTS = 200;
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const visibleBox = (el) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 4 || rect.height < 4) return null;
+      const style = getComputedStyle(el);
+      if (style.visibility === "hidden" || style.display === "none" || Number(style.opacity) === 0) return null;
+      if (rect.bottom < 0 || rect.right < 0 || rect.top > viewport.height || rect.left > viewport.width) return null;
+      if (el.closest('[aria-hidden="true"]')) return null;
+      return rect;
+    };
+    const labelOf = (el) => {
+      const part = (value) => (value == null ? "" : String(value)).trim().replace(/\s+/g, " ");
+      const labelled = el.labels && el.labels[0] ? part(el.labels[0].textContent) : "";
+      const text = part(el.getAttribute("aria-label")) || part(el.getAttribute("alt")) || part(el.getAttribute("title")) || labelled || part(el.textContent) || part(el.getAttribute("placeholder")) || part(el.getAttribute("name")) || part(el.getAttribute("value"));
+      return text.slice(0, 80);
+    };
+    const selectorOf = (el) => {
+      if (el.id) return "#" + CSS.escape(el.id);
+      if (el.getAttribute("name")) return el.tagName.toLowerCase() + '[name="' + CSS.escape(el.getAttribute("name")) + '"]';
+      const parts = [];
+      let node = el;
+      for (let depth = 0; node && node.nodeType === 1 && depth < 4; depth += 1) {
+        let part = node.tagName.toLowerCase();
+        if (node.id) { parts.unshift("#" + CSS.escape(node.id)); break; }
+        if (node.classList && node.classList.length) part += "." + CSS.escape(node.classList[0]);
+        else {
+          const parent = node.parentElement;
+          if (parent) {
+            const sameTag = [...parent.children].filter((child) => child.tagName === node.tagName);
+            if (sameTag.length > 1) part += ":nth-of-type(" + (sameTag.indexOf(node) + 1) + ")";
+          }
+        }
+        parts.unshift(part);
+        node = node.parentElement;
+      }
+      return parts.join(" > ");
+    };
+    const elements = [];
+    const seen = new Set();
+    for (const el of document.querySelectorAll(INTERACTIVE)) {
+      const rect = visibleBox(el);
+      if (!rect) continue;
+      const selector = selectorOf(el);
+      const key = selector + "|" + Math.round(rect.x) + "," + Math.round(rect.y);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      elements.push({
+        id: elements.length + 1,
+        label: labelOf(el) || el.tagName.toLowerCase(),
+        selector: selector,
+        role: el.getAttribute("role") || el.tagName.toLowerCase(),
+        box: [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
+        center: [rect.x + rect.width / 2, rect.y + rect.height / 2]
+      });
+      if (elements.length >= MAX_ELEMENTS) break;
+    }
+    let canvasArea = 0;
+    for (const canvas of document.querySelectorAll("canvas")) {
+      const rect = visibleBox(canvas);
+      if (!rect) continue;
+      const width = Math.max(0, Math.min(rect.right, viewport.width) - Math.max(rect.left, 0));
+      const height = Math.max(0, Math.min(rect.bottom, viewport.height) - Math.max(rect.top, 0));
+      canvasArea += width * height;
+    }
+    const viewportArea = Math.max(1, viewport.width * viewport.height);
+    return { elements: elements, viewport: viewport, canvasRatio: canvasArea / viewportArea };
+  })()"##;
+
+fn vis_dom_perceive(
+    client: &mut CdpClient,
+) -> Result<(Vec<Value>, f64), String> {
+    let value = vis_eval(client, VIS_DOM_EXPR)?;
+    let raw_elements = value
+        .get("elements")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .ok_or_else(|| {
+            "DOM perception returned no element payload (page may be sandboxed or detached)."
+                .to_string()
+        })?;
+    let canvas_ratio = value
+        .get("canvasRatio")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let mut elements: Vec<Value> = Vec::new();
+    for (index, raw) in raw_elements.iter().enumerate() {
+        let box_arr = raw.get("box").and_then(|v| v.as_array());
+        let center_arr = raw.get("center").and_then(|v| v.as_array());
+        let (Some(box4), Some(center2)) = (box_arr, center_arr) else {
+            continue;
+        };
+        if box4.len() != 4 || center2.len() != 2 {
+            continue;
+        }
+        let nums_ok = box4
+            .iter()
+            .chain(center2.iter())
+            .all(|v| v.as_f64().map(|n| n.is_finite()).unwrap_or(false));
+        if !nums_ok {
+            continue;
+        }
+        let label = raw
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or("element")
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let selector = raw.get("selector").and_then(|v| v.as_str()).unwrap_or("");
+        let id = raw
+            .get("id")
+            .and_then(|v| v.as_f64())
+            .map(|n| n as i64)
+            .unwrap_or(index as i64 + 1);
+        elements.push(serde_json::json!({
+            "id": id,
+            "label": label,
+            "score": 1.0,
+            "box": box4,
+            "center": center2,
+            "text": label,
+            "domSelector": if selector.is_empty() { Value::Null } else { Value::String(selector.to_string()) },
+        }));
+    }
+    for (i, el) in elements.iter_mut().enumerate() {
+        el["id"] = Value::from(i as i64 + 1);
+    }
+    Ok((elements, canvas_ratio))
+}
+
+fn vis_inspect_at_point(
+    client: &mut CdpClient,
+    x: f64,
+    y: f64,
+) -> (String, Option<String>) {
+    let expr = format!(
+        "(() => {{ const el = document.elementFromPoint({x}, {y}); if (!el) return null; const text = (el.innerText || el.value || el.getAttribute('aria-label') || el.title || el.placeholder || '').trim().slice(0, 50); let sel = el.id ? '#' + el.id : el.tagName.toLowerCase(); if (el.className && typeof el.className === 'string') {{ const cls = el.className.trim().split(/\\s+/)[0]; if (cls) sel += '.' + cls; }} return {{ text, selector: sel }}; }})()"
+    );
+    match vis_eval(client, &expr) {
+        Ok(v) if v.is_object() => {
+            let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            let sel = v
+                .get("selector")
+                .and_then(|t| t.as_str())
+                .map(|s| s.to_string());
+            (text, sel)
+        }
+        _ => (String::new(), None),
+    }
+}
+
+fn vis_format_elements(elements: &[Value]) -> String {
+    if elements.is_empty() {
+        return "No UI elements detected by UI-DETR-1.".to_string();
+    }
+    elements
+        .iter()
+        .map(|e| {
+            let id = e.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+            let label = e.get("label").and_then(|v| v.as_str()).unwrap_or("");
+            let text = e.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let text_hint = if text.is_empty() {
+                String::new()
+            } else {
+                format!(" \"{}\"", text)
+            };
+            let sel = e.get("domSelector").and_then(|v| v.as_str()).unwrap_or("");
+            let sel_hint = if sel.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", sel)
+            };
+            let box4: Vec<f64> = e
+                .get("box")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+                .unwrap_or_default();
+            let center2: Vec<f64> = e
+                .get("center")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+                .unwrap_or_default();
+            let (w, h) = if box4.len() == 4 {
+                (box4[2] - box4[0], box4[3] - box4[1])
+            } else {
+                (0.0, 0.0)
+            };
+            let (cx, cy) = if center2.len() == 2 {
+                (center2[0], center2[1])
+            } else {
+                (0.0, 0.0)
+            };
+            let score = e.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            format!(
+                "[{}] {}{} @ center:({}, {}){} [{}x{}] score:{}%",
+                id,
+                label,
+                text_hint,
+                vis_fmt_num(cx),
+                vis_fmt_num(cy),
+                sel_hint,
+                vis_fmt_num(w),
+                vis_fmt_num(h),
+                (score * 100.0).round() as i64
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn vis_fmt_num(n: f64) -> String {
+    if n.fract() == 0.0 && n.is_finite() {
+        format!("{}", n as i64)
+    } else {
+        let s = format!("{}", n);
+        s
+    }
+}
+
+fn vis_perceive(
+    client: &mut CdpClient,
+    target_id: &str,
+    threshold: f64,
+    annotate: bool,
+    engine: &str,
+) -> Result<(Vec<Value>, String, String), String> {
+    // Returns (elements, engine_used, screenshot_b64)
+    if engine == "dom" || engine == "auto" {
+        match vis_dom_perceive(client) {
+            Ok((elements, canvas_ratio)) => {
+                let needs_fallback = engine == "auto"
+                    && (elements.is_empty()
+                        || elements.len() < 2
+                        || canvas_ratio >= 0.6);
+                if !needs_fallback {
+                    let shot = vis_screenshot(client)?;
+                    let cache_val = serde_json::json!({"elements": elements, "screenshot": shot});
+                    vis_cache_set(target_id, cache_val);
+                    return Ok((elements, "dom".to_string(), shot));
+                }
+            }
+            Err(e) => {
+                if engine == "dom" {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    if vis_weights_path().is_none() {
+        return Err(vis_download_offer(Some("weights missing")));
+    }
+    vis_ensure_daemon()?;
+    let shot = vis_screenshot(client)?;
+    let path = if annotate { "/perceive" } else { "/detect" };
+    let body = serde_json::json!({"image_base64": shot, "threshold": threshold, "annotate": annotate});
+    let res = vis_post_json(vis_port(), path, &body, 60000)
+        .ok_or_else(|| VIS_NOT_RUNNING_MSG.to_string())?;
+    let raw_elements: Vec<Value> = res
+        .get("elements")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut elements: Vec<Value> = Vec::new();
+    for (i, raw) in raw_elements.iter().enumerate() {
+        let center: Vec<f64> = raw
+            .get("center")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+            .unwrap_or_default();
+        let (text, selector) = if center.len() == 2 {
+            vis_inspect_at_point(client, center[0], center[1])
+        } else {
+            (String::new(), None)
+        };
+        let id = raw
+            .get("id")
+            .and_then(|v| v.as_f64())
+            .map(|n| n as i64)
+            .unwrap_or(i as i64 + 1);
+        elements.push(serde_json::json!({
+            "id": id,
+            "label": raw.get("label").cloned().unwrap_or(Value::String("element".to_string())),
+            "score": raw.get("score").cloned().unwrap_or(Value::Null),
+            "box": raw.get("box").cloned().unwrap_or(Value::Null),
+            "center": raw.get("center").cloned().unwrap_or(Value::Null),
+            "text": text,
+            "domSelector": selector,
+        }));
+    }
+    let cache_val = serde_json::json!({"elements": elements, "screenshot": shot});
+    vis_cache_set(target_id, cache_val);
+    Ok((elements, "ui-detr".to_string(), shot))
+}
+
+fn vis_fresh_point(
+    client: &mut CdpClient,
+    el: &Value,
+    cached_screenshot: &str,
+) -> Result<(f64, f64), String> {
+    let center: Vec<f64> = el
+        .get("center")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+        .unwrap_or_default();
+    let (cx, cy) = if center.len() == 2 {
+        (center[0], center[1])
+    } else {
+        (0.0, 0.0)
+    };
+    let current = vis_screenshot(client)?;
+    if cdp_coord_sha_hex(&current) == cdp_coord_sha_hex(cached_screenshot) {
+        return Ok((cx, cy));
+    }
+    let selector = el
+        .get("domSelector")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if selector.is_empty() {
+        return Err(
+            "Visual state changed; target lacks a stable selector. Run perceive_page again."
+                .to_string(),
+        );
+    }
+    let sel_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string());
+    let expr = format!(
+        "(() => {{ const selector = {sel_json}; const matched = document.querySelectorAll(selector); if (matched.length !== 1) return null; const node = matched[0], rect = node.getBoundingClientRect(); if (!rect.width || !rect.height) return null; const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2; const onTop = document.elementFromPoint(x, y); if (onTop !== node && !node.contains(onTop)) return null; return {{ x, y }}; }})()"
+    );
+    let point = vis_eval(client, &expr).unwrap_or(Value::Null);
+    let (px, py) = (
+        point.get("x").and_then(|v| v.as_f64()),
+        point.get("y").and_then(|v| v.as_f64()),
+    );
+    let (Some(px), Some(py)) = (px, py) else {
+        return Err(
+            "Visual element moved or no longer matches its unique DOM selector. Re-run perceive_page."
+                .to_string(),
+        );
+    };
+    if (px - cx).hypot(py - cy) > 24.0 {
+        return Err(
+            "Visual element moved or no longer matches its unique DOM selector. Re-run perceive_page."
+                .to_string(),
+        );
+    }
+    Ok((px, py))
+}
+
+fn vis_diff(before_b64: &str, after_b64: &str) -> (bool, f64) {
+    let body = serde_json::json!({"image_before": before_b64, "image_after": after_b64});
+    if let Some(res) = vis_post_json(vis_port(), "/diff", &body, 30000) {
+        let changed = res.get("changed") == Some(&Value::Bool(true));
+        let ratio = res.get("diff_ratio").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        return (changed, ratio);
+    }
+    // Fallback byte-diff approximation (slice has no PIL diff endpoint when
+    // the daemon is down).
+    let decode = |s: &str| -> Vec<u8> {
+        let cleaned: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+        let mut out = Vec::new();
+        let bytes = cleaned.as_bytes();
+        let mut i = 0;
+        let val = |b: u8| -> Option<u8> {
+            match b {
+                b'A'..=b'Z' => Some(b - b'A'),
+                b'a'..=b'z' => Some(b - b'a' + 26),
+                b'0'..=b'9' => Some(b - b'0' + 52),
+                b'+' => Some(62),
+                b'/' => Some(63),
+                b'=' => Some(0),
+                _ => None,
+            }
+        };
+        while i + 4 <= bytes.len() {
+            let (Some(a), Some(b), Some(c), Some(d)) = (
+                val(bytes[i]),
+                val(bytes[i + 1]),
+                val(bytes[i + 2]),
+                val(bytes[i + 3]),
+            ) else {
+                break;
+            };
+            out.push((a << 2) | (b >> 4));
+            if bytes[i + 2] != b'=' {
+                out.push(((b & 0xf) << 4) | (c >> 2));
+            }
+            if bytes[i + 3] != b'=' {
+                out.push(((c & 0x3) << 6) | d);
+            }
+            i += 4;
+        }
+        out
+    };
+    let a = decode(before_b64);
+    let b = decode(after_b64);
+    if a == b {
+        return (false, 0.0);
+    }
+    let maxlen = a.len().max(b.len()).max(1);
+    let differing = a
+        .iter()
+        .zip(b.iter())
+        .filter(|(x, y)| x != y)
+        .count()
+        + a.len().abs_diff(b.len());
+    let ratio = differing as f64 / maxlen as f64;
+    (ratio > 0.001, ratio)
+}
+
+fn vis_match_label(candidate: &str, query: &str) -> bool {
+    let l = candidate.to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|w| l.contains(w))
+}
+
+fn vis_status() -> String {
+    let cdp_port_num = cdp_port(&Value::Null);
+    let cdp_ok = svc_http_get(cdp_port_num as i64, "/json/version").is_some();
+    let chrome_line = format!(
+        "- Chrome CDP (port {}): {}",
+        cdp_port_num,
+        if cdp_ok { "connected" } else { "not reachable" }
+    );
+    let health = vis_health();
+    let service_up = health.is_some();
+    let asleep = health
+        .as_ref()
+        .and_then(|h| h.get("asleep"))
+        .map(|v| v == &Value::Bool(true))
+        .unwrap_or(false);
+    let managed = health
+        .as_ref()
+        .and_then(|h| h.get("managed"))
+        .map(|v| v == &Value::Bool(true))
+        .unwrap_or(false);
+    let service_line = if !service_up {
+        "stopped (wakes on demand)".to_string()
+    } else if asleep {
+        "running, asleep (model unloaded; the next request reloads it)".to_string()
+    } else {
+        "running".to_string()
+    };
+    let idle_line = if service_up {
+        let unload = health
+            .as_ref()
+            .and_then(|h| h.get("idle_unload_seconds"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(300);
+        if managed {
+            format!(
+                "- Idle sleep: model unloaded after {}s idle; managed daemon never exits on its own",
+                unload
+            )
+        } else {
+            let exit_s = health
+                .as_ref()
+                .and_then(|h| h.get("idle_exit_seconds"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1800);
+            format!(
+                "- Idle sleep: model unloaded after {}s idle; daemon exits after {}s idle and the next request restarts it",
+                unload, exit_s
+            )
+        }
+    } else {
+        "- Idle sleep: default unload 300s / exit 1800s after the last request (never when managed)"
+            .to_string()
+    };
+    let weights_ready = vis_weights_path().is_some();
+    let sessions = vis_cache_store().lock().map(|g| g.len()).unwrap_or(0);
+    let python_line = match vis_python() {
+        Some((exe, version, source)) => {
+            format!("- Python runtime: Python {} ({})", version, source)
+                .replace(&exe, &exe)
+        }
+        None => "- Python runtime: not available to MCP (set SUPERAGENT_VISION_PYTHON)".to_string(),
+    };
+    let vp = vis_port();
+    [
+        "UI-DETR-1 Set-of-Mark (SoM) Vision Status:".to_string(),
+        chrome_line,
+        format!(
+            "- Perception engines: dom (live DOM/AX, always available) + UI-DETR-1 ({})",
+            if service_up { "running" } else { "stopped (auto-starts on demand)" }
+        ),
+        format!(
+            "- UI-DETR-1 weights: {}",
+            if weights_ready {
+                "cached".to_string()
+            } else {
+                "missing (~510 MB; command='setup' offers the download)".to_string()
+            }
+        ),
+        format!("- Vision daemon (port {}): {}", vp, service_line),
+        idle_line,
+        "- Model: racineai/UI-DETR-1 (~535MB RF-DETR Medium)".to_string(),
+        "- Endpoints: /detect, /perceive (SoM tags), /diff (visual state verification)".to_string(),
+        format!("- Cached Perception Sessions: {}", sessions),
+        python_line,
+    ]
+    .join("\n")
+}
+
+fn vis_setup(download: bool) -> (String, bool) {
+    let python = vis_python();
+    let weights = vis_weights_path();
+    let cache_dir = vis_cache_dir();
+    let mut lines: Vec<String> = vec![
+        "UI-DETR-1 visual model setup:".to_string(),
+        format!(
+            "- Python interpreter: {}",
+            match &python {
+                Some((exe, _, _)) => exe.clone(),
+                None => "not found (install Python 3.10-3.13 or set SUPERAGENT_VISION_PYTHON)"
+                    .to_string(),
+            }
+        ),
+        format!(
+            "- Weights: {}",
+            match &weights {
+                Some(p) => format!("ready at {}", p),
+                None => "not downloaded (~510 MB, one-time)".to_string(),
+            }
+        ),
+        format!("- Cache: {}", cache_dir),
+    ];
+    if weights.is_some() {
+        lines.push("- Nothing to download; the daemon loads the model on the first ui-detr request.".to_string());
+        return (lines.join("\n"), false);
+    }
+    if !download {
+        lines.push(String::new());
+        lines.push(vis_download_offer(Some("weights missing")));
+        return (lines.join("\n"), false);
+    }
+    if python.is_none() {
+        return (
+            "No Python interpreter found for the vision daemon. Install Python 3.10-3.13 or run bun scripts/setup-vision-venv.ts, then retry."
+                .to_string(),
+            false,
+        );
+    }
+    // Slice safety deviation: never silently download ~510 MB of weights from
+    // inside the tool; direct the operator to the consent-gated setup script.
+    lines.push(String::new());
+    lines.push(vis_download_offer(Some("weights missing")));
+    lines.push("- Slice host refuses in-tool weights download; run: bun scripts/setup-vision-venv.ts --download-model (shell) after user approval, then retry.".to_string());
+    (lines.join("\n"), false)
+}
+
+fn execute_control_chrome_vision(args: &Value) -> (String, bool) {
+    let command = args
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut payload = serde_json::json!({});
+    if let Some(p) = args.get("payload") {
+        if p.is_string() {
+            match serde_json::from_str::<Value>(p.as_str().unwrap_or("")) {
+                Ok(v) => payload = v,
+                Err(_) => return ("'payload' must be a valid JSON string.".to_string(), false),
+            }
+        } else if p.is_object() {
+            payload = p.clone();
+        }
+    }
+    for key in ["agentId", "targetId", "transport", "delegateClientId", "delegateTabId", "connectionId"] {
+        if payload.get(key).is_none() {
+            if let Some(v) = args.get(key) {
+                payload[key] = v.clone();
+            }
+        }
+    }
+    let engine_raw = payload
+        .get("engine")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto")
+        .to_lowercase();
+    let engine: &str = if engine_raw == "dom" || engine_raw == "ui-detr" {
+        match engine_raw.as_str() {
+            "dom" => "dom",
+            _ => "ui-detr",
+        }
+    } else {
+        "auto"
+    };
+    let work = (|| -> Result<String, String> {
+        match command.as_str() {
+            "status" => Ok(vis_status()),
+            "setup" => {
+                let download = payload.get("download") == Some(&Value::Bool(true))
+                    || args.get("download") == Some(&Value::Bool(true));
+                Ok(vis_setup(download).0)
+            }
+            "perceive_page" | "parse_screenshot" => {
+                if payload.get("transport").and_then(|v| v.as_str()) == Some("delegate") {
+                    return Err("Delegate Chrome transport is not available in the slice host; use managed CDP.".to_string());
+                }
+                let threshold = payload
+                    .get("threshold")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.35);
+                let (mut client, tid) = vis_pick_client(&payload)?;
+                let (elements, used_engine, _shot) =
+                    vis_perceive(&mut client, &tid, threshold, true, engine)?;
+                let _ = &mut client;
+                let engine_line = if used_engine == "dom" {
+                    "engine: dom (live DOM/AX — real selectors, no model)"
+                } else {
+                    "engine: ui-detr (visual model fallback — canvas/visual-only page)"
+                };
+                Ok(format!(
+                    "[Visual Page Perception - Set-of-Mark (SoM)] ({}):\nDetected {} Interactive UI Elements:\nTo interact with any element, use command='click_id' payload='{{\"id\": N}}' or command='type_id' payload='{{\"id\": N, \"text\": \"...\"}}'.\n\n{}",
+                    engine_line,
+                    elements.len(),
+                    vis_format_elements(&elements)
+                ))
+            }
+            "click_id" | "type_id" => {
+                let id_opt = payload.get("id").and_then(|v| v.as_f64()).map(|n| n as i64);
+                let text_opt = payload.get("text").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let (Some(id), is_type) = (id_opt, command == "type_id") else {
+                    return Err(if command == "type_id" {
+                        "type_id requires payload {\"id\": <number>, \"text\": \"...\"}. Run perceive_page first to get element IDs.".to_string()
+                    } else {
+                        "click_id requires payload {\"id\": <number>}. Run perceive_page first to get element IDs.".to_string()
+                    });
+                };
+                if is_type && text_opt.is_none() {
+                    return Err("type_id requires payload {\"id\": <number>, \"text\": \"...\"}. Run perceive_page first to get element IDs.".to_string());
+                }
+                let (mut client, tid) = vis_pick_client(&payload)?;
+                if vis_cache_get(&tid).is_none() {
+                    vis_perceive(&mut client, &tid, 0.35, true, "auto")?;
+                }
+                let cache = vis_cache_get(&tid).unwrap_or(Value::Null);
+                let elements: Vec<Value> = cache
+                    .get("elements")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let cached_shot = cache
+                    .get("screenshot")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let Some(el) = elements
+                    .iter()
+                    .find(|e| e.get("id").and_then(|v| v.as_i64()) == Some(id))
+                    .cloned()
+                else {
+                    let available = elements
+                        .iter()
+                        .take(15)
+                        .map(|e| {
+                            format!(
+                                "[{}] {}",
+                                e.get("id").and_then(|v| v.as_i64()).unwrap_or(0),
+                                e.get("label").and_then(|v| v.as_str()).unwrap_or("")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(format!(
+                        "Element ID [{}] not found in perceived page. Available: {}. Run perceive_page to refresh.",
+                        id,
+                        if available.is_empty() { "(none)".to_string() } else { available }
+                    ));
+                };
+                let (cx, cy) = vis_fresh_point(&mut client, &el, &cached_shot)?;
+                vis_click_at(&mut client, cx, cy)?;
+                let label = el.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let text = el.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let text_hint = if text.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (\"{}\")", text)
+                };
+                if is_type {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    let text_value = text_opt.unwrap_or_default();
+                    client.call(
+                        "Input.insertText",
+                        serde_json::json!({"text": text_value}),
+                    )?;
+                    return Ok(format!(
+                        "Clicked visual element [{}] {}{} at center ({}, {}) and typed {} char(s).",
+                        id,
+                        label,
+                        text_hint,
+                        vis_fmt_num(cx),
+                        vis_fmt_num(cy),
+                        text_value.chars().count()
+                    ));
+                }
+                let mut diff_feedback = String::new();
+                if payload.get("verify") == Some(&Value::Bool(true)) {
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    if let Ok(new_shot) = vis_screenshot(&mut client) {
+                        let (changed, ratio) = vis_diff(&cached_shot, &new_shot);
+                        diff_feedback = format!(
+                            " | Visual State Verification: {}",
+                            if changed {
+                                format!("CHANGED (UI responded, diff ratio {})", ratio)
+                            } else {
+                                "NO VISUAL CHANGE DETECTED".to_string()
+                            }
+                        );
+                    }
+                }
+                Ok(format!(
+                    "Clicked visual element [{}] {}{} at center ({}, {}){}.",
+                    id,
+                    label,
+                    text_hint,
+                    vis_fmt_num(cx),
+                    vis_fmt_num(cy),
+                    diff_feedback
+                ))
+            }
+            "click_label" | "type_label" => {
+                let label_q = payload
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if label_q.is_empty() {
+                    return Err(format!(
+                        "{}/type_label need payload {{\"label\": \"...\"}}.",
+                        command
+                    ));
+                }
+                if command == "type_label"
+                    && payload.get("text").and_then(|v| v.as_str()).is_none()
+                {
+                    return Err(
+                        "type_label need payload {\"label\": \"...\", \"text\": \"...\"}."
+                            .to_string(),
+                    );
+                }
+                let (mut client, tid) = vis_pick_client(&payload)?;
+                let (elements, _used, _shot) =
+                    vis_perceive(&mut client, &tid, 0.25, false, "auto")?;
+                let mut matches: Vec<Value> = elements
+                    .into_iter()
+                    .filter(|e| {
+                        let label = e.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                        let text = e.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                        vis_match_label(label, &label_q) || vis_match_label(text, &label_q)
+                    })
+                    .collect();
+                if matches.is_empty() {
+                    let available = vis_cache_get(&tid)
+                        .and_then(|c| c.get("elements").and_then(|v| v.as_array()).cloned())
+                        .unwrap_or_default()
+                        .iter()
+                        .take(20)
+                        .map(|e| {
+                            let label = e.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                            let text = e.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                            if text.is_empty() {
+                                label.to_string()
+                            } else {
+                                format!("{}(\"{}\")", label, text)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(format!(
+                        "No UI-DETR-1 element matches label/text \"{}\". Available: {}",
+                        label_q,
+                        if available.is_empty() { "(none)".to_string() } else { available }
+                    ));
+                }
+                matches.sort_by(|a, b| {
+                    let sa = a.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let sb = b.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let el = matches[0].clone();
+                let center: Vec<f64> = el
+                    .get("center")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+                    .unwrap_or_default();
+                let (cx, cy) = if center.len() == 2 {
+                    (center[0], center[1])
+                } else {
+                    (0.0, 0.0)
+                };
+                let label = el.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let text = el.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                vis_click_at(&mut client, cx, cy)?;
+                if command == "click_label" {
+                    let text_hint = if text.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (\"{}\")", text)
+                    };
+                    return Ok(format!(
+                        "Clicked UI-DETR element {}{} at center ({}, {}).",
+                        label,
+                        text_hint,
+                        vis_fmt_num(cx),
+                        vis_fmt_num(cy)
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let typed = payload
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                client.call(
+                    "Input.insertText",
+                    serde_json::json!({"text": typed}),
+                )?;
+                let label_hint = if text.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (\"{}\")", text)
+                };
+                Ok(format!(
+                    "Clicked UI-DETR element {}{} at center ({}, {}) and typed {} char(s).",
+                    label,
+                    label_hint,
+                    vis_fmt_num(cx),
+                    vis_fmt_num(cy),
+                    typed.chars().count()
+                ))
+            }
+            "verify_visual_state" => {
+                let (mut client, tid) = vis_pick_client(&payload)?;
+                let Some(cache) = vis_cache_get(&tid) else {
+                    return Err(
+                        "No fresh agent-scoped perception for this tab. Run perceive_page with the same targetId/agentId."
+                            .to_string(),
+                    );
+                };
+                let cached_shot = cache
+                    .get("screenshot")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let fresh = vis_screenshot(&mut client)?;
+                let (changed, ratio) = vis_diff(&cached_shot, &fresh);
+                let (elements, _used, _shot) =
+                    vis_perceive(&mut client, &tid, 0.35, true, "auto")?;
+                Ok(format!(
+                    "[Visual State Verification Result]:\n- Page Changed: {}\n- Diff Pixel Ratio: {}\n- Current Active Elements: {}\n\n{}",
+                    if changed { "YES" } else { "NO" },
+                    ratio,
+                    elements.len(),
+                    vis_format_elements(&elements)
+                ))
+            }
+            "audit_layout" => {
+                let (mut client, tid) = vis_pick_client(&payload)?;
+                let (elements, _used, _shot) =
+                    vis_perceive(&mut client, &tid, 0.3, true, "auto")?;
+                let box_of = |e: &Value| -> [f64; 4] {
+                    let b: Vec<f64> = e
+                        .get("box")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+                        .unwrap_or_default();
+                    if b.len() == 4 {
+                        [b[0], b[1], b[2], b[3]]
+                    } else {
+                        [0.0, 0.0, 0.0, 0.0]
+                    }
+                };
+                let id_of = |e: &Value| e.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                let label_of = |e: &Value| {
+                    e.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                };
+                let mut defects: Vec<String> = Vec::new();
+                for i in 0..elements.len() {
+                    for j in (i + 1)..elements.len() {
+                        let a = &elements[i];
+                        let b = &elements[j];
+                        let (ba, bb) = (box_of(a), box_of(b));
+                        let x_overlap =
+                            (ba[2].min(bb[2]) - ba[0].max(bb[0])).max(0.0);
+                        let y_overlap =
+                            (ba[3].min(bb[3]) - ba[1].max(bb[1])).max(0.0);
+                        let overlap_area = x_overlap * y_overlap;
+                        let area_a = (ba[2] - ba[0]) * (ba[3] - ba[1]);
+                        let area_b = (bb[2] - bb[0]) * (bb[3] - bb[1]);
+                        let min_area = area_a.min(area_b);
+                        if min_area > 0.0 && overlap_area / min_area > 0.4 {
+                            defects.push(format!(
+                                "- OVERLAP: [{}] {} overlaps with [{}] {} (overlap area: {}px, {}%). Potential click interception hazard.",
+                                id_of(a),
+                                label_of(a),
+                                id_of(b),
+                                label_of(b),
+                                vis_fmt_num(overlap_area),
+                                (overlap_area / min_area * 100.0).round() as i64
+                            ));
+                        }
+                    }
+                }
+                for el in &elements {
+                    let label = label_of(el);
+                    let bb = box_of(el);
+                    let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
+                    if ["button", "field", "link"].contains(&label.as_str()) && (w < 24.0 || h < 24.0) {
+                        let text = el.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                        defects.push(format!(
+                            "- SMALL TOUCH TARGET: [{}] {} \"{}\" is only {}x{}px (minimum recommended is 24x24px).",
+                            id_of(el),
+                            label,
+                            text,
+                            vis_fmt_num(w),
+                            vis_fmt_num(h)
+                        ));
+                    }
+                }
+                for el in &elements {
+                    let label = label_of(el);
+                    let text = el.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    if ["button", "link"].contains(&label.as_str()) && text.is_empty() {
+                        let center: Vec<f64> = el
+                            .get("center")
+                            .and_then(|v| v.as_array())
+                            .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+                            .unwrap_or_default();
+                        let (cx, cy) = if center.len() == 2 {
+                            (center[0], center[1])
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        defects.push(format!(
+                            "- UNLABELED ELEMENT: [{}] {} at ({}, {}) has no visible text or aria-label.",
+                            id_of(el),
+                            label,
+                            vis_fmt_num(cx),
+                            vis_fmt_num(cy)
+                        ));
+                    }
+                }
+                let summary = if defects.is_empty() {
+                    "Zero layout anomalies detected (no overlaps, all click targets meet minimum dimensions).".to_string()
+                } else {
+                    format!(
+                        "Detected {} Layout/Accessibility Anomalies:\n{}",
+                        defects.len(),
+                        defects.join("\n")
+                    )
+                };
+                Ok(format!(
+                    "[Visual Layout & Accessibility Audit]:\nTotal UI Elements Checked: {}\n\n{}",
+                    elements.len(),
+                    summary
+                ))
+            }
+            _ => Err(format!(
+                "Unknown vision command '{}'. Use perceive_page, click_id, type_id, verify_visual_state, audit_layout, click_label, type_label, status, or setup.",
+                command
+            )),
+        }
+    })();
+    match work {
+        Ok(s) => (s, false),
+        Err(e) => (e, false),
+    }
+}
+
+fn vis_code_failure(code: &str, message: &str) -> String {
+    format!(
+        "VISION_TO_CODE_FAILED [{}]: {}\n\nLocal prerequisites:\n- UI detection: `bun scripts/setup-vision-venv.ts --download-model` (one-time ~510 MB) or `python scripts/vision_server.py 8095`.\n- Text recognition: pinned PP-OCRv6 under `~/.superagent-r/models/pdf-ocr-v6` with the `pdf-ocr-rapid` venv.\n- Never retry in a loop; if a prerequisite is missing, report it to the user instead of downloading silently.",
+        code,
+        message.chars().take(600).collect::<String>()
+    )
+}
+
+fn execute_vision_to_code(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let image_path_raw = args
+        .get("imagePath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if image_path_raw.is_empty() {
+        return (
+            vis_code_failure("invalid_input", "imagePath is required."),
+            false,
+        );
+    }
+    let ws = Path::new(&req.workspace);
+    let resolve_inside = |raw: &str| -> Option<PathBuf> {
+        let candidate = if Path::new(raw).is_absolute() {
+            PathBuf::from(raw)
+        } else {
+            ws.join(raw)
+        };
+        let canon_ws = std::fs::canonicalize(ws).ok()?;
+        let canon = std::fs::canonicalize(&candidate).ok()?;
+        if canon.starts_with(&canon_ws) {
+            Some(canon)
+        } else {
+            None
+        }
+    };
+    // outputPath validation mirrors TS (inside workspace, non-empty relative).
+    if let Some(out) = args.get("outputPath").and_then(|v| v.as_str()) {
+        let trimmed = out.trim();
+        if !trimmed.is_empty() {
+            let target = if Path::new(trimmed).is_absolute() {
+                PathBuf::from(trimmed)
+            } else {
+                ws.join(trimmed)
+            };
+            let inside = target.starts_with(ws)
+                && target.components().count() > ws.components().count();
+            if !inside {
+                return (
+                    vis_code_failure(
+                        "invalid_output_path",
+                        "outputPath must stay inside the workspace directory.",
+                    ),
+                    false,
+                );
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(&target) {
+                if meta.file_type().is_symlink() {
+                    return (
+                        vis_code_failure(
+                            "invalid_output_path",
+                            "outputPath must not be a symbolic link.",
+                        ),
+                        false,
+                    );
+                }
+            }
+        }
+    }
+    let ext_ok = {
+        let lower = image_path_raw.to_lowercase();
+        lower.ends_with(".png")
+            || lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".webp")
+            || lower.ends_with(".bmp")
+    };
+    if !ext_ok {
+        return (
+            vis_code_failure(
+                "invalid_input",
+                "imagePath must be a png, jpg/jpeg, webp or bmp screenshot.",
+            ),
+            false,
+        );
+    }
+    match resolve_inside(&image_path_raw) {
+        None => {
+            // Distinguish missing-inside vs outside for codes.
+            let candidate = if Path::new(&image_path_raw).is_absolute() {
+                PathBuf::from(&image_path_raw)
+            } else {
+                ws.join(&image_path_raw)
+            };
+            if candidate.exists() {
+                return (
+                    vis_code_failure(
+                        "invalid_input",
+                        "imagePath must stay inside the workspace directory.",
+                    ),
+                    false,
+                );
+            }
+            return (
+                vis_code_failure(
+                    "invalid_input",
+                    &format!("imagePath not found inside workspace: {}", image_path_raw),
+                ),
+                false,
+            );
+        }
+        Some(_resolved) => {}
+    }
+    if vis_weights_path().is_none() {
+        return (
+            vis_code_failure(
+                "vision_to_code_failed",
+                "UI-DETR-1 weights are not downloaded (~510 MB one-time); run control_chrome_vision setup or bun scripts/setup-vision-venv.ts --download-model with user approval.",
+            ),
+            false,
+        );
+    }
+    (
+        vis_code_failure(
+            "vision_to_code_failed",
+            "Slice vision_to_code pipeline (UI-DETR + PP-OCR analysis) is not available in this host; detection weights are present but the analyzer is not ported.",
+        ),
+        false,
+    )
 }
 
 fn execute_rmemory_stats() -> (String, bool) {
@@ -56474,6 +57889,8 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         "manage_core" => execute_manage_core(args),
         "android_cli" => execute_android_cli(req, args),
         "manage_services" => execute_manage_services(args),
+        "control_chrome_vision" => execute_control_chrome_vision(args),
+        "vision_to_code" => execute_vision_to_code(req, args),
         "browser_runtime_status" => execute_browser_runtime_status(args),
         "control_chrome_cdp" => execute_control_chrome_cdp(req, tc, args, description),
         "read_document" => execute_read_document(req, tc, args, description),
@@ -57437,6 +58854,32 @@ process.stdin.on("data", (chunk) => {
                             sse_text("svc-configgate-ok")
                         } else if last_content.contains("Error: SERVICE_INVALID_PORT") {
                             sse_text("svc-port-ok")
+                        } else if last_content.contains("Set-of-Mark (SoM) Vision Status") {
+                            sse_text("vis-status-ok")
+                        } else if last_content.contains("VISION_MODEL_OFFER") {
+                            sse_text("vis-setup-ok")
+                        } else if last_content.contains("engine: dom (live DOM/AX") {
+                            sse_text("vis-perceive-ok")
+                        } else if last_content.contains("Clicked visual element [1]") {
+                            sse_text("vis-click-ok")
+                        } else if last_content.contains("and typed 3 char(s)") {
+                            sse_text("vis-type-ok")
+                        } else if last_content.contains("Zero layout anomalies detected") {
+                            sse_text("vis-audit-ok")
+                        } else if last_content.contains("[Visual State Verification Result]") {
+                            sse_text("vis-verify-ok")
+                        } else if last_content.contains("Clicked UI-DETR element") {
+                            sse_text("vis-label-ok")
+                        } else if last_content.contains("Unknown vision command") {
+                            sse_text("vis-unknown-ok")
+                        } else if last_content.contains("'payload' must be a valid JSON string") {
+                            sse_text("vis-payload-ok")
+                        } else if last_content.contains("imagePath not found inside workspace") {
+                            sse_text("vis-tocode-missing-ok")
+                        } else if last_content.contains("imagePath is required") {
+                            sse_text("vis-tocode-empty-ok")
+                        } else if last_content.contains("VISION_TO_CODE_FAILED") {
+                            sse_text("vis-tocode-ok")
                         } else if last_content.contains("Installed Chrome Extensions (") || last_content.contains("No extensions found in Chrome profile") {
                             sse_text("ext-list-ok")
                         } else if last_content.contains("Recent Downloads (") || last_content.contains("Downloads directory `") {
@@ -58211,6 +59654,84 @@ process.stdin.on("data", (chunk) => {
                             "call_339",
                             "manage_services",
                             &serde_json::json!({"action": "status", "port": 80}),
+                        )
+                    } else if last_content.contains("vis status please") {
+                        sse_tool(
+                            "call_341",
+                            "control_chrome_vision",
+                            &serde_json::json!({"command": "status"}),
+                        )
+                    } else if last_content.contains("vis setup please") {
+                        sse_tool(
+                            "call_342",
+                            "control_chrome_vision",
+                            &serde_json::json!({"command": "setup"}),
+                        )
+                    } else if last_content.contains("vis perceive dom please") {
+                        sse_tool(
+                            "call_343",
+                            "control_chrome_vision",
+                            &serde_json::json!({"command": "perceive_page", "payload": "{\"engine\": \"dom\"}"}),
+                        )
+                    } else if last_content.contains("vis click id please") {
+                        sse_tool(
+                            "call_344",
+                            "control_chrome_vision",
+                            &serde_json::json!({"command": "click_id", "payload": "{\"id\": 1}"}),
+                        )
+                    } else if last_content.contains("vis type id please") {
+                        sse_tool(
+                            "call_345",
+                            "control_chrome_vision",
+                            &serde_json::json!({"command": "type_id", "payload": "{\"id\": 2, \"text\": \"Ada\"}"}),
+                        )
+                    } else if last_content.contains("vis audit please") {
+                        sse_tool(
+                            "call_346",
+                            "control_chrome_vision",
+                            &serde_json::json!({"command": "audit_layout"}),
+                        )
+                    } else if last_content.contains("vis verify please") {
+                        sse_tool(
+                            "call_347",
+                            "control_chrome_vision",
+                            &serde_json::json!({"command": "verify_visual_state"}),
+                        )
+                    } else if last_content.contains("vis click label please") {
+                        sse_tool(
+                            "call_348",
+                            "control_chrome_vision",
+                            &serde_json::json!({"command": "click_label", "payload": "{\"label\": \"Push\"}"}),
+                        )
+                    } else if last_content.contains("vis unknown command please") {
+                        sse_tool(
+                            "call_349",
+                            "control_chrome_vision",
+                            &serde_json::json!({"command": "bogus"}),
+                        )
+                    } else if last_content.contains("vis bad payload please") {
+                        sse_tool(
+                            "call_350",
+                            "control_chrome_vision",
+                            &serde_json::json!({"command": "status", "payload": "not-json{"}),
+                        )
+                    } else if last_content.contains("vision to code file please") {
+                        sse_tool(
+                            "call_351",
+                            "vision_to_code",
+                            &serde_json::json!({"imagePath": "shot65.png"}),
+                        )
+                    } else if last_content.contains("vision to code missing please") {
+                        sse_tool(
+                            "call_352",
+                            "vision_to_code",
+                            &serde_json::json!({"imagePath": "nope65.png"}),
+                        )
+                    } else if last_content.contains("vision to code empty please") {
+                        sse_tool(
+                            "call_353",
+                            "vision_to_code",
+                            &serde_json::json!({"imagePath": ""}),
                         )
                     } else if last_content.contains("list the chrome extensions") {
                         sse_tool(
@@ -66743,6 +68264,30 @@ Bun.serve({
         };
         let extract_after = |key: &str| -> String {
             let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            // Prefer a real `"key": "value"` pair (tool-result payloads) over
+            // schema prose that merely mentions the key (parameter docs of
+            // unrelated tools added later in the tools array).
+            let mut end = reqs.len();
+            while end > 0 {
+                let Some(pos) = reqs[..end].rfind(key) else { break };
+                let rest = &reqs[pos + key.len()..];
+                let after_key = rest.trim_start_matches(|c| c == '"' || c == '\\');
+                if let Some(after_colon) = after_key.strip_prefix(':') {
+                    let quoted =
+                        after_colon.starts_with(|c| c == ' ' || c == '"' || c == '\\');
+                    let v = after_colon
+                        .trim_start_matches(|c| c == ' ' || c == '"' || c == '\\');
+                    let tok: String = v
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                        .collect();
+                    if quoted && tok.len() >= 20 {
+                        return tok;
+                    }
+                }
+                end = pos;
+            }
+            // Fallback: first long token run after the last mention.
             let Some(pos) = reqs.rfind(key) else {
                 return String::new();
             };
@@ -66987,6 +68532,30 @@ Bun.serve({
         };
         let extract_after = |key: &str| -> String {
             let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            // Prefer a real `"key": "value"` pair (tool-result payloads) over
+            // schema prose that merely mentions the key (parameter docs of
+            // unrelated tools added later in the tools array).
+            let mut end = reqs.len();
+            while end > 0 {
+                let Some(pos) = reqs[..end].rfind(key) else { break };
+                let rest = &reqs[pos + key.len()..];
+                let after_key = rest.trim_start_matches(|c| c == '"' || c == '\\');
+                if let Some(after_colon) = after_key.strip_prefix(':') {
+                    let quoted =
+                        after_colon.starts_with(|c| c == ' ' || c == '"' || c == '\\');
+                    let v = after_colon
+                        .trim_start_matches(|c| c == ' ' || c == '"' || c == '\\');
+                    let tok: String = v
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                        .collect();
+                    if quoted && tok.len() >= 20 {
+                        return tok;
+                    }
+                }
+                end = pos;
+            }
+            // Fallback: first long token run after the last mention.
             let Some(pos) = reqs.rfind(key) else {
                 return String::new();
             };
@@ -67387,6 +68956,30 @@ Bun.serve({
         };
         let extract_after = |key: &str| -> String {
             let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            // Prefer a real `"key": "value"` pair (tool-result payloads) over
+            // schema prose that merely mentions the key (parameter docs of
+            // unrelated tools added later in the tools array).
+            let mut end = reqs.len();
+            while end > 0 {
+                let Some(pos) = reqs[..end].rfind(key) else { break };
+                let rest = &reqs[pos + key.len()..];
+                let after_key = rest.trim_start_matches(|c| c == '"' || c == '\\');
+                if let Some(after_colon) = after_key.strip_prefix(':') {
+                    let quoted =
+                        after_colon.starts_with(|c| c == ' ' || c == '"' || c == '\\');
+                    let v = after_colon
+                        .trim_start_matches(|c| c == ' ' || c == '"' || c == '\\');
+                    let tok: String = v
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                        .collect();
+                    if quoted && tok.len() >= 20 {
+                        return tok;
+                    }
+                }
+                end = pos;
+            }
+            // Fallback: first long token run after the last mention.
             let Some(pos) = reqs.rfind(key) else {
                 return String::new();
             };
@@ -67978,6 +69571,173 @@ Bun.serve({
             assert!(out.contains(marker), "{message} assembled: {out}");
         }
         unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vis_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            dir.join("shot65.png"),
+            b"\x89PNG\r\n\x1a\nstub65",
+        )
+        .unwrap();
+        let cdp_port: u16 = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let stub_source = r##"const port = Number(process.env.CDP_PORT || 19222);
+const png1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+const targets = [{ id: "t1", type: "page", title: "Stub Title", url: "http://stub/", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t1` }];
+Bun.serve({
+  port,
+  fetch(req, server) {
+    const url = new URL(req.url);
+    if (url.pathname === "/json/list") return Response.json(targets);
+    if (url.pathname === "/json/version") return Response.json({ Browser: "StubChrome/1.0", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stub` });
+    if (server.upgrade(req)) return undefined;
+    return new Response("no", { status: 404 });
+  },
+  websocket: {
+    message(ws, msg) {
+      let m;
+      try { m = JSON.parse(String(msg)); } catch { return; }
+      const p = m.params || {};
+      const reply = (result) => ws.send(JSON.stringify({ id: m.id, result }));
+      switch (m.method) {
+        case "Page.enable":
+        case "Runtime.enable":
+        case "Network.enable":
+        case "Log.enable": reply({}); break;
+        case "Page.captureScreenshot": reply({ data: png1x1 }); break;
+        case "Input.dispatchMouseEvent":
+        case "Input.insertText": reply({}); break;
+        case "Runtime.evaluate": {
+          const e = String(p.expression || "");
+          if (e.includes("INTERACTIVE")) {
+            reply({ result: { type: "object", value: { elements: [
+              { id: 1, label: "Push Me", selector: "#push", role: "button", box: [10, 50, 130, 90], center: [70, 70] },
+              { id: 2, label: "Your name", selector: "#name", role: "textbox", box: [10, 110, 210, 140], center: [110, 125] },
+              { id: 3, label: "Docs link", selector: "#docs", role: "link", box: [10, 160, 110, 184], center: [60, 172] },
+            ], viewport: { width: 1280, height: 720 }, canvasRatio: 0 } } });
+          } else if (e.includes("elementFromPoint")) {
+            reply({ result: { type: "object", value: { text: "Push Me", selector: "#push" } } });
+          } else {
+            reply({ result: { type: "string", value: "Stub" } });
+          }
+          break;
+        }
+        default: reply({});
+      }
+    },
+  },
+});
+"##;
+        let stub_path = dir.join("vis-cdp-stub.mjs");
+        std::fs::write(&stub_path, stub_source).unwrap();
+        let mut cdp_child = std::process::Command::new("bun")
+            .arg(&stub_path)
+            .env("CDP_PORT", cdp_port.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn bun vis cdp stub");
+        let mut ready = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", cdp_port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(ready, "vis cdp stub did not start on port {cdp_port}");
+        std::env::set_var("SUPERAGENT_CDP_PORT", cdp_port.to_string());
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        let cases: &[(&str, &str, &str)] = &[
+            ("vis status please", "visflow-001", "vis-status-ok"),
+            ("vis setup please", "visflow-002", "vis-setup-ok"),
+            ("vis perceive dom please", "visflow-003", "vis-perceive-ok"),
+            ("vis click id please", "visflow-004", "vis-click-ok"),
+            ("vis type id please", "visflow-005", "vis-type-ok"),
+            ("vis audit please", "visflow-006", "vis-audit-ok"),
+            ("vis verify please", "visflow-007", "vis-verify-ok"),
+            ("vis click label please", "visflow-008", "vis-label-ok"),
+            ("vis unknown command please", "visflow-009", "vis-unknown-ok"),
+            ("vis bad payload please", "visflow-010", "vis-payload-ok"),
+            ("vision to code file please", "visflow-011", "vis-tocode-ok"),
+            ("vision to code missing please", "visflow-012", "vis-tocode-missing-ok"),
+            ("vision to code empty please", "visflow-013", "vis-tocode-empty-ok"),
+        ];
+        for (message, cmid, marker) in cases {
+            let out = run_turn(&mut engine, message, cmid);
+            assert!(out.contains(marker), "{message} assembled: {out}");
+        }
+        unsubscribe_events(sub_id);
+        let _ = cdp_child.kill();
+        std::env::remove_var("SUPERAGENT_CDP_PORT");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
