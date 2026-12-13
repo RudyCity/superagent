@@ -583,6 +583,16 @@ contracts below, captured from source and live responses:
   Sources: `cliBridgeTool.ts`, `cliBridgeSession.ts`,
   `cliBridgeProfiles.ts`, `cliBridgeSkills.ts`,
   `cliBridgeObservability.ts`, `cliBridgeWorkspaceScope.ts`.
+- **C79 desktop_ui** (slice 68): discovery (EnumWindows
+  list/find/active/monitors), probe/stats, two-step approval
+  requests (inspect/open pending→consumed), view sessions with
+  PrintWindow capture + UIA element schemas, revision/hash-fenced
+  actions (click/type/key/scroll via UIA patterns), installed-apps
+  inventory + consent-gated focus/close/launch/restart, package
+  plan (digest) + fail-closed apply, security-prompts report.
+  Sources: `desktopUiTools.ts`, `desktopUi/{discovery,session,
+  types,desktopUiSessionAccessRequests}.ts`,
+  `desktopApp/{service,types}.ts`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -659,8 +669,8 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 68+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67
-  cover the tool round-trip, permission policy, one hundred sixty-six tools
+  graph/memory engines) — slice 69+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68
+  cover the tool round-trip, permission policy, one hundred sixty-seven tools
   (incl. MCP list/call, present_plan, shared memory, file locks, teams,
   rmemory, browser CDP subset+interactive+tail1+cursor+batch2+media/upload+dialogs+debug-capture+qualified-frames,
   documents, PDF subset+tail+raster-redact+sign/verify+vector/searchable, media, selfdev,
@@ -668,6 +678,7 @@ contracts below, captured from source and live responses:
   git_worktree, schedule, process inspection, manage_background_process,
   read_tool_archive, search_journal, manage_mcp, control_superagent_tray,
   playwright_screenshot, chrome profiles/process, chrome extras) and typed subagents.
+- **U183** desktop_ui: Tray Request Center approval, trusted-input/permanent-access registries, executable identity verification, native HWND capture worker, vision-detector elements, carrier prewarming, metrics fidelity, and desktopApp package lifecycle execution are not ported. Slice approval is an in-process pending→consumed round-trip bound to exact pid/nativeId/mode (view consumes freely; input additionally requires the slice Full-YOLO/scoped/session-granted consent gate instead of Tray proof); sessions are in-memory with TTL pruning; snapshots use PrintWindow + PowerShell UIA (element ids assigned by enumeration order); action fencing compares stored revision/hash (no TS pixel-equivalence re-verification); focus uses AttachThreadInput (best effort — locked/secure desktops correctly yield TARGET_NOT_ACTIVE); package plan returns digest without a real host approval, apply always fails closed INPUT_DISABLED; security-prompts report is empty. Windows-only; other platforms probe unavailable.
 - **U182** cli_bridge: jobs/sessions are in-memory only (no cross-restart persistence, no process-supervisor registration, no capacity scheduler/queues, no artifact-claim mutexes, no worktree isolation, no acceptance-contract verification beyond existence checks, no AGY NDJSON progress parsing, no TUI prompt detection for session.respond, no idle-TTL auto-kill scanner, no detached auto-kill immunity beyond marking); delegate.agents/recovery/slots/health formats are approximations; dag/speculative/consensus/recover-slot/retry and role.list return slice-unavailable/empty results; roles system prompt lookup is skipped. Core flows (list/delegate/start/get/tail/jobs/cancel/session lifecycle/profile.list) are real subprocesses with TS argv/log formats.
 - **U181** Studio/motion: project/job stores are read/written with TS paths and ownership checks, edit ops cover all TS operation types with history snapshots + lock + idempotency, but deep schema validation (`validateMotionProject`/`validateMotionEdits`), asset/audio resolution on update, effect-stack source rebasing/recompilation, and the quality inspector are not ported (status quality is an approximation); verified-copy storage cutover states collapse to the conflict error; both-dirs-present always fails closed. `motion_generate`/`studio_generate`/`motion_revise`/`studio_revise` run TS argument validation then fail closed (Director planner/renderer not ported; nothing is created). `studio_desktop_focus` returns the TS queued shape but no desktop receiver exists in the slice host.
 - **U180** Vision: DOM perception/click/type/verify/audit are real over slice CDP (annotate badges are not rendered onto screenshots — TS draws SoM overlays with canvas); UI-DETR path wakes the bundled vision daemon only when weights are cached (HF_HOME/SUPERAGENT_VISION_CACHE_DIR/.hf-cache) and otherwise returns the verbatim download offer; `setup download=true` refuses the in-tool ~510 MB download (operator runs the consent-gated setup script); /diff falls back to a byte-diff approximation when the daemon is down; smooth/human mouse paths use plain clicks; delegate transport is rejected; `vision_to_code` validates input then fails closed with the TS prerequisite text (analyzer pipeline not ported; on machines without weights this matches TS failure); fixture `extract_after` hardened to prefer real `"key": "value"` pairs over schema prose (new vision schemas shadowed token extraction in coord/record/archive tests).
@@ -1684,6 +1695,14 @@ Slice 67 (measured 2026-12-14):
 | Live cli_bridge (real provider) | — | detected real claude+agy, delegate/job/session round-trips against bun stub, logs on disk | ✓ |
 | Regression: slices 1–66 tests | — | still green (60/60 suite) | ✓ |
 
+Slice 68 (measured 2026-12-14):
+
+| Target | Baseline | Slice 68 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `desk_flow` | — | 1/1 pass (15 turns on a real desktop window: probe/list/inspect approval/snapshot/input-gate/stale/close/monitors/apps/coords/bad-token) | PARITY ✓ (slice scope) |
+| Live desktop_ui (real provider) | — | inspected the actual OpenCode window (102 UIA elements, PrintWindow hash), view session + INPUT_DISABLED/STALE gates relayed | ✓ |
+| Regression: slices 1–67 tests | — | still green (61/61 suite; desktop sessionToken branch guarded against coordinator claim/join results) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1723,7 +1742,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–67 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–68 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

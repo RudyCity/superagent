@@ -382,3 +382,7 @@ rev 3→6 lifecycle with real ffmpeg upscales and a desktop screenshot.
 Slice 67 (cli_bridge core) evidence: fixture test covers 16 turns
 over a bun-stub child; live run detected real claude+agy installs
 and round-tripped delegate/job/session flows with tagged logs.
+
+Slice 68 (desktop_ui) evidence: fixture test drove real UIA/PrintWindow
+capture against a live desktop window; live run inspected the actual
+OpenCode window (102 elements) through the approval/view-session flow.
