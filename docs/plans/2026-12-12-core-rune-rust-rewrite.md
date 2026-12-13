@@ -469,6 +469,15 @@ contracts below, captured from source and live responses:
   recorded in `call_mcp_tool` (TS `McpToolMetrics` semantics: LRU 256,
   64 samples, p50/p95). Dead-session respawn added to
   `mcp_ensure_session`. Sources: `mcpTools.ts`, `mcpToolMetrics.ts`.
+- **C52 CDP batch 2** (slice 41): `verify_action` (DOM-state capture +
+  transition diff + snapshot refresh), `highlight_target`/
+  `clear_highlight` (occlusion-checked marker), `read_accessibility_tree`
+  (AX names paged), `capture_dom_snapshot`, `inspect_frames`, and the
+  five audit reports (page/accessibility/seo/responsive/performance,
+  verbatim in-page expressions, exceptionDetails handling, max_chars
+  truncation). Sources: `chromeCdpTransition.ts`,
+  `chromeCdpTargetHighlight.ts`, `chromeCdpAudits.ts`,
+  `chromeCdpTools.ts:1491,1511`, `googleWorkspaceReader.ts:2068`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -545,7 +554,7 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 41+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40
+  graph/memory engines) — slice 42+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41
   cover the tool round-trip, permission policy, ninety-two tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
   browser CDP subset+interactive+tail1+cursor, documents, PDF subset,
@@ -564,6 +573,9 @@ contracts below, captured from source and live responses:
   from `cursorName` payload or "SuperAgent"); per-agent cursor ids/
   colors and multi-actor overlays are not ported. Screenshot attachment
   on cursor results is skipped (U133 family).
+- **U156** Native-dialog interception is not merged into verify_action
+  transitions (dialog store deferred, U134); highlight success JSON
+  rect keys are serde-sorted (TS insertion order x/y/w/h).
 - **U152** `search_journal` missing-API-key interactive prompts (and
   config mutation) are skipped — keyless Semantic Scholar/CORE run with
   TS auto-mode semantics; per-request 8s abort timeouts are not enforced
@@ -1308,6 +1320,14 @@ Slice 40 (measured 2026-12-13):
 | Live manage (real provider) | — | list + stats relayed verbatim empty states against staging profile | ✓ |
 | Regression: slices 1–39 tests | — | still green (36/36 suite) | ✓ |
 
+Slice 41 (measured 2026-12-13):
+
+| Target | Baseline | Slice 41 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `cdp_tools_flow` (extended) | — | 1/1 pass, 33 turns (verify MODAL_DIALOG transition, highlight/clear, AX tree paging, DOM snapshot, frames, page+seo audits) | PARITY ✓ (slice scope) |
+| Live verify/audit (real provider) | — | real modal transition detected (`ModalTitle41`), highlight succeeded pre-modal (`TARGET_OCCLUDED` correctly refused post-modal), AX + page_audit reports relayed | ✓ |
+| Regression: slices 1–40 tests | — | still green (36/36 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1347,7 +1367,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–40 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–41 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

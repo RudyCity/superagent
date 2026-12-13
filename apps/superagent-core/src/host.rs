@@ -4725,11 +4725,11 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "click", "type", "wait_for", "extract_links", "select_option", "check_form", "pdf", "emulate_device", "drag_and_drop", "move_cursor", "hover_cursor", "click_cursor", "show_cursor", "hide_cursor", "get_cursor", "scroll_cursor", "screenshot", "get_cookies"]},
+                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "click", "type", "wait_for", "extract_links", "select_option", "check_form", "pdf", "emulate_device", "drag_and_drop", "move_cursor", "hover_cursor", "click_cursor", "show_cursor", "hide_cursor", "get_cursor", "scroll_cursor", "read_accessibility_tree", "capture_dom_snapshot", "inspect_frames", "verify_action", "highlight_target", "clear_highlight", "page_audit", "accessibility_audit", "seo_audit", "responsive_audit", "performance_metrics", "screenshot", "get_cookies"]},
                         "payload": {"type": ["object", "string"]},
                         "url": {"type": "string"},
                         "debug_port": {"type": "number"},
@@ -23669,6 +23669,326 @@ fn cdp_execute_cursor_command(
     }
 }
 
+const CDP_CAPTURE_DOM_STATE_JS: &str = r##"/*cdp-capture-dom-state*/(() => {
+  const url = window.location.href;
+  const pathname = window.location.pathname;
+  const search = window.location.search;
+  const title = document.title;
+
+  function isVisible(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const r = el.getBoundingClientRect();
+    if (!r || r.width === 0 || r.height === 0) return false;
+    try {
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || cs.display === 'none') return false;
+      if (el.getAttribute('aria-hidden') === 'true') return false;
+    } catch (e) {}
+    return true;
+  }
+
+  // 1. Modal / Dialog detection (Radix, Tailwind overlay, HTML5 dialog, ARIA dialog)
+  let hasModal = false;
+  let modalTitle = "";
+  const modalCandidates = Array.from(document.querySelectorAll(
+    '[role="dialog"], dialog[open], [class*="modal" i]:not(body), div.fixed.inset-0:not(#__next):not(#root), [data-state="open"][role="dialog"]'
+  ));
+  for (const el of modalCandidates) {
+    if (isVisible(el)) {
+      hasModal = true;
+      const heading = el.querySelector('h1, h2, h3, h4, [role="heading"], [class*="title" i]');
+      modalTitle = (heading ? heading.innerText : el.innerText || "").slice(0, 80).replace(/\s+/g, " ").trim();
+      break;
+    }
+  }
+
+  // 2. Drawer / Slide-over sheet detection
+  let hasDrawer = false;
+  const drawerCandidates = Array.from(document.querySelectorAll(
+    '[role="region"][class*="drawer" i], [class*="slide-over" i], aside.fixed, div.fixed.right-0:not(.inset-0), div.fixed.left-0:not(.inset-0)'
+  ));
+  for (const el of drawerCandidates) {
+    if (isVisible(el)) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 120 && r.height > 150) {
+        hasDrawer = true;
+        break;
+      }
+    }
+  }
+
+  // 3. Form fields and Full-Page Form detection
+  const allInputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="search"]), select, textarea'));
+  const visibleInputs = allInputs.filter(isVisible);
+  const formInputsCount = visibleInputs.length;
+  const formFields = visibleInputs.slice(0, 10).map(el => {
+    const labelEl = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+    const labelText = labelEl ? labelEl.innerText : "";
+    const name = el.getAttribute('name') || el.id || el.getAttribute('placeholder') || el.getAttribute('aria-label') || labelText || "";
+    const tag = el.tagName.toLowerCase();
+    const cleanName = name.slice(0, 40).replace(/\s+/g, " ").trim();
+    return cleanName ? (tag + ':' + cleanName) : tag;
+  });
+
+  const formTag = document.querySelector('form, [data-form], #form');
+  const hasForm = (formInputsCount >= 2 && !hasModal) || Boolean(formTag && isVisible(formTag));
+
+  // 4. Table detection
+  const tables = Array.from(document.querySelectorAll('table, [role="table"], [role="grid"], tbody'));
+  let hasTable = false;
+  let tableRowsCount = 0;
+  for (const t of tables) {
+    if (isVisible(t)) {
+      const rows = t.querySelectorAll('tr, [role="row"]');
+      if (rows.length > 0) {
+        hasTable = true;
+        tableRowsCount = rows.length;
+        break;
+      }
+    }
+  }
+
+  // 5. Headings and alerts
+  const headings = Array.from(document.querySelectorAll('h1, h2, [role="heading"]'))
+    .map(h => (h.innerText || '').replace(/\s+/g, ' ').trim())
+    .filter(t => t.length > 0 && t.length < 100)
+    .slice(0, 5);
+
+  const alerts = Array.from(document.querySelectorAll('[role="alert"], [role="status"], [role="alertdialog"], [aria-live="assertive"], [aria-live="polite"], [data-sonner-toast], [data-radix-toast-viewport] > *, .toast, .alert, .error, .notification, .banner, [class*="toast" i], [class*="snackbar" i]'))
+    .map(a => (a.innerText || '').replace(/\s+/g, ' ').trim())
+    .filter(t => t.length > 0 && t.length < 150)
+    .slice(0, 5);
+
+  // 6. View Mode classification
+  let viewMode = 'general_view';
+  if (hasModal) viewMode = 'modal_view';
+  else if (hasDrawer) viewMode = 'drawer_view';
+  else if (hasForm && (!hasTable || formInputsCount >= 3)) viewMode = 'form_view';
+  else if (hasTable) viewMode = 'table_list_view';
+
+  return {
+    url,
+    pathname,
+    search,
+    title,
+    viewMode,
+    hasModal,
+    modalTitle: modalTitle || undefined,
+    hasDrawer,
+    hasForm,
+    formInputsCount,
+    formFields,
+    hasTable,
+    tableRowsCount,
+    headings,
+    alerts
+  };
+})()"##;
+
+const CDP_INSPECT_FRAMES_JS: &str = r##"/*cdp-inspect-frames*/(() => {
+  return Array.from(document.querySelectorAll("iframe")).map((frame, index) => {
+    const out = {
+      index,
+      src: String(frame.src || ""),
+      title: String(frame.title || ""),
+      name: String(frame.name || ""),
+      sameOrigin: false,
+      bodyTextLength: 0,
+      tables: 0,
+      rows: 0,
+      cells: 0,
+    };
+    try {
+      const doc = frame.contentDocument;
+      if (doc) {
+        out.sameOrigin = true;
+        out.bodyTextLength = String(doc.body && doc.body.innerText || "").length;
+        out.tables = doc.querySelectorAll("table").length;
+        out.rows = doc.querySelectorAll("tr").length;
+        out.cells = doc.querySelectorAll("td,th").length;
+      }
+    } catch {}
+    return out;
+  });
+})()"##;
+
+fn cdp_capture_dom_state(client: &mut CdpClient, tid: &str, target_title: &str) -> Value {
+    let default_state = serde_json::json!({
+        "url": "", "pathname": "", "search": "", "title": target_title,
+        "viewMode": "general_view", "hasModal": false, "hasDrawer": false,
+        "hasForm": false, "formInputsCount": 0, "formFields": [],
+        "hasTable": false, "tableRowsCount": 0, "headings": [], "alerts": []
+    });
+    let _ = tid;
+    match client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": CDP_CAPTURE_DOM_STATE_JS, "returnByValue": true}),
+    ) {
+        Ok(res) => match res.pointer("/result/value").cloned() {
+            Some(v @ Value::Object(_)) => v,
+            _ => default_state,
+        },
+        Err(_) => default_state,
+    }
+}
+
+fn cdp_dom_state_str(state: &Value, key: &str) -> String {
+    state.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+fn cdp_dom_state_bool(state: &Value, key: &str) -> bool {
+    state.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+fn cdp_dom_state_count(state: &Value, key: &str) -> i64 {
+    state.get(key).and_then(|v| v.as_i64()).unwrap_or(0)
+}
+
+fn cdp_dom_state_list(state: &Value, key: &str) -> Vec<String> {
+    state
+        .get(key)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn cdp_format_transition_summary(
+    diff_type: &str,
+    description: &str,
+    url_changed: bool,
+    before_url: &str,
+    after_url: &str,
+    view_before: &str,
+    view_after: &str,
+    form_opened: bool,
+    form_fields: &[String],
+    alerts: &[String],
+) -> String {
+    let mut parts: Vec<String> = vec![format!(
+        "Transition: [{}] {}",
+        diff_type.to_uppercase(),
+        description
+    )];
+    if url_changed {
+        parts.push(format!("URL: {before_url} -> {after_url}"));
+    }
+    if view_before != view_after {
+        parts.push(format!("View Mode: {view_before} -> {view_after}"));
+    }
+    if form_opened && !form_fields.is_empty() {
+        parts.push(format!("Form Fields: {}", form_fields.join(", ")));
+    }
+    if !alerts.is_empty() {
+        parts.push(format!("Alerts: {}", alerts.join(" | ")));
+    }
+    parts.join("\n")
+}
+
+fn cdp_build_highlight_js(selector: &str, ttl_ms: i64) -> String {
+    let sel_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string());
+    let ttl = ttl_ms.clamp(250, 5000);
+    let marker_id = "__superagent_target_highlight__legacy";
+    let marker_json = serde_json::to_string(marker_id).unwrap();
+    format!(
+        r##"(() => {{
+    let target;
+    const selector = {sel_json};
+    try {{
+      const locate = (root, depth) => {{
+        const direct = root.querySelector(selector);
+        if (direct) return direct;
+        if (depth >= 3) return null;
+        let visited = 0;
+        for (const element of root.querySelectorAll('*')) {{
+          if (++visited > 3000) break;
+          if (!element.shadowRoot) continue;
+          const nested = locate(element.shadowRoot, depth + 1);
+          if (nested) return nested;
+        }}
+        return null;
+      }};
+      target = locate(document, 0);
+    }} catch {{ return {{ ok: false, code: 'INVALID_SELECTOR' }}; }}
+    if (!target) return {{ ok: false, code: 'TARGET_NOT_FOUND' }};
+    if (target.matches(':disabled') || target.getAttribute('aria-disabled') === 'true')
+      return {{ ok: false, code: 'TARGET_DISABLED' }};
+    const rect = target.getBoundingClientRect();
+    const style = getComputedStyle(target);
+    if (!rect || rect.width < 1 || rect.height < 1 || style.display === 'none' ||
+        style.visibility === 'hidden' || style.visibility === 'collapse')
+      return {{ ok: false, code: 'TARGET_NOT_VISIBLE' }};
+    const left = Math.max(0, rect.left);
+    const top = Math.max(0, rect.top);
+    const right = Math.min(window.innerWidth, rect.right);
+    const bottom = Math.min(window.innerHeight, rect.bottom);
+    if (left >= right || top >= bottom) return {{ ok: false, code: 'TARGET_OUTSIDE_VIEWPORT' }};
+    const cx = Math.floor((left + right) / 2);
+    const cy = Math.floor((top + bottom) / 2);
+    const hit = document.elementFromPoint(cx, cy);
+    let visibleHit = !!hit && (target.contains(hit) || hit.contains(target));
+    let root = target.getRootNode();
+    while (!visibleHit && root && root.host) {{
+      visibleHit = hit === root.host || Boolean(hit && hit.contains(root.host));
+      root = root.host.getRootNode();
+    }}
+    if (!visibleHit) return {{ ok: false, code: 'TARGET_OCCLUDED' }};
+    const id = {marker_json};
+    let marker = document.getElementById(id);
+    if (!marker) {{
+      marker = document.createElement('div');
+      marker.id = id;
+      marker.setAttribute('data-superagent-target-highlight', 'true');
+      marker.setAttribute('aria-hidden', 'true');
+      marker.style.position = 'fixed';
+      marker.style.pointerEvents = 'none';
+      marker.style.zIndex = '2147483646';
+      marker.style.boxSizing = 'border-box';
+      marker.style.borderRadius = '4px';
+      marker.style.border = '2px solid {CDP_CURSOR_COLOR}';
+      marker.style.boxShadow = '0 0 0 3px rgba(255,255,255,.7)';
+      (document.body || document.documentElement).appendChild(marker);
+    }}
+    marker.style.top = rect.top + 'px';
+    marker.style.left = rect.left + 'px';
+    marker.style.width = rect.width + 'px';
+    marker.style.height = rect.height + 'px';
+    const nonce = String(Date.now()) + String(Math.random());
+    marker.setAttribute('data-highlight-nonce', nonce);
+    setTimeout(() => {{
+      const current = document.getElementById(id);
+      if (current && current.getAttribute('data-highlight-nonce') === nonce) current.remove();
+    }}, {ttl});
+    return {{
+      ok: true, code: 'TARGET_HIGHLIGHTED',
+      rect: {{ x: rect.left, y: rect.top, width: rect.width, height: rect.height }},
+      tag: String(target.tagName || '').toLowerCase()
+    }};
+  }})()"##
+    )
+}
+
+fn cdp_clear_highlight_js() -> String {
+    let marker_json =
+        serde_json::to_string("__superagent_target_highlight__legacy").unwrap();
+    format!(
+        r##"(() => {{
+    const marker = document.getElementById({marker_json});
+    if (marker) marker.remove();
+    return {{ ok: true, code: 'TARGET_HIGHLIGHT_CLEARED' }};
+  }})()"##
+    )
+}
+
+const CDP_AUDIT_PAGE: &str = r##"(() => { const images=[...document.images],links=[...document.querySelectorAll('a[href]')],forms=[...document.forms],inputs=[...document.querySelectorAll('input,textarea,select')]; return {url:location.href,title:document.title,lang:document.documentElement.lang,viewport:{width:innerWidth,height:innerHeight},counts:{images:images.length,links:links.length,forms:forms.length,inputs:inputs.length},imagesWithoutAlt:images.filter(i=>!i.hasAttribute('alt')).slice(0,50).map(i=>i.currentSrc||i.src),emptyLinks:links.filter(a=>!(a.innerText||a.getAttribute('aria-label')||a.querySelector('img[alt]'))).slice(0,50).map(a=>a.href),unlabeledInputs:inputs.filter(i=>!i.labels?.length&&!i.getAttribute('aria-label')&&!i.getAttribute('aria-labelledby')&&i.type!=='hidden').slice(0,50).map(i=>({tag:i.tagName.toLowerCase(),type:i.type||'',name:i.name||'',id:i.id||''})),formsWithoutAction:forms.filter(f=>!f.getAttribute('action')).length}; })()"##;
+const CDP_AUDIT_ACCESSIBILITY: &str = r##"(() => { const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'}; const controls=[...document.querySelectorAll('button,a[href],input:not([type=hidden]),select,textarea,[role=button],[role=link],[tabindex]:not([tabindex="-1"])')].filter(visible); const name=e=>e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.innerText?.trim()||e.value||e.getAttribute('title')||e.querySelector('img[alt]')?.getAttribute('alt')||''; return {url:location.href,controls:controls.length,unnamedControls:controls.filter(e=>!name(e)).slice(0,60).map(e=>({tag:e.tagName.toLowerCase(),role:e.getAttribute('role'),type:e.type||'',html:e.outerHTML.slice(0,180)})),imagesMissingAlt:[...document.images].filter(i=>!i.hasAttribute('alt')).slice(0,40).map(i=>i.src),headingOrder:[...document.querySelectorAll('h1,h2,h3,h4,h5,h6')].map(h=>({level:Number(h.tagName.slice(1)),text:(h.innerText||'').trim().slice(0,100)})),multipleH1:document.querySelectorAll('h1').length>1,documentLanguage:!!document.documentElement.lang,autofocusElements:document.querySelectorAll('[autofocus]').length,positiveTabIndex:[...document.querySelectorAll('[tabindex]')].filter(e=>Number(e.tabIndex)>0).length,landmarks:{main:document.querySelectorAll('main,[role=main]').length,nav:document.querySelectorAll('nav,[role=navigation]').length,banner:document.querySelectorAll('header,[role=banner]').length,contentinfo:document.querySelectorAll('footer,[role=contentinfo]').length},note:'Automated DOM checks only; color contrast and keyboard behavior require manual or dedicated browser testing.'}; })()"##;
+const CDP_AUDIT_SEO: &str = r##"(() => { const meta=n=>document.querySelector('meta[name="'+n+'" i]')?.content||'',og=n=>document.querySelector('meta[property="og:'+n+'"]')?.content||'',links=[...document.querySelectorAll('a[href]')]; const headings=[...document.querySelectorAll('h1,h2,h3,h4,h5,h6')].map(h=>({level:Number(h.tagName.slice(1)),text:(h.innerText||'').trim().slice(0,120)})); return {url:location.href,title:document.title,titleLength:document.title.length,description:meta('description'),descriptionLength:meta('description').length,robots:meta('robots'),canonical:document.querySelector('link[rel="canonical"]')?.href||'',language:document.documentElement.lang,h1:[...document.querySelectorAll('h1')].map(h=>(h.innerText||'').trim()),headingCount:headings.length,headings:headings.slice(0,40),openGraph:{title:og('title'),description:og('description'),image:og('image'),type:og('type')},twitterCard:meta('twitter:card'),jsonLdScripts:document.querySelectorAll('script[type="application/ld+json"]').length,imagesMissingAlt:[...document.images].filter(i=>!i.hasAttribute('alt')).length,linksWithoutText:links.filter(a=>!(a.innerText||a.getAttribute('aria-label')||a.querySelector('img[alt]'))).length}; })()"##;
+const CDP_AUDIT_RESPONSIVE: &str = r##"(() => { const vw=innerWidth,offenders=[]; for(const e of [...document.body.querySelectorAll('*')].slice(0,3000)){const r=e.getBoundingClientRect();if(r.width>0&&r.height>0&&(r.left < -2 || r.right > vw+2)){offenders.push({tag:e.tagName.toLowerCase(),id:e.id||'',className:typeof e.className==='string'?e.className.slice(0,100):'',left:Math.round(r.left),right:Math.round(r.right),width:Math.round(r.width)});if(offenders.length>=30)break;}} return {url:location.href,viewport:{width:vw,height:innerHeight,devicePixelRatio},document:{scrollWidth:document.documentElement.scrollWidth,clientWidth:document.documentElement.clientWidth,scrollHeight:document.documentElement.scrollHeight},horizontalOverflow:document.documentElement.scrollWidth>document.documentElement.clientWidth+1,offscreenOrOverflowingElements:offenders,touchTargets:[...document.querySelectorAll('button,a[href],input,select,textarea,[role=button]')].map(e=>{const r=e.getBoundingClientRect();return {tag:e.tagName.toLowerCase(),name:(e.innerText||e.getAttribute('aria-label')||'').trim().slice(0,60),width:Math.round(r.width),height:Math.round(r.height)}}).filter(e=>e.width>0&&e.height>0&&(e.width<24||e.height<24)).slice(0,40)}; })()"##;
+const CDP_AUDIT_PERFORMANCE: &str = r##"(() => { const nav=performance.getEntriesByType('navigation')[0],paints=performance.getEntriesByType('paint'),resources=performance.getEntriesByType('resource'),round=n=>Number.isFinite(n)?Math.round(n*100)/100:null; return {url:location.href,readyState:document.readyState,visibilityState:document.visibilityState,now:round(performance.now()),navigation:nav?{type:nav.type,dns:round(nav.domainLookupEnd-nav.domainLookupStart),connect:round(nav.connectEnd-nav.connectStart),ttfb:round(nav.responseStart-nav.requestStart),download:round(nav.responseEnd-nav.responseStart),domInteractive:round(nav.domInteractive),domContentLoaded:round(nav.domContentLoadedEventEnd),load:round(nav.loadEventEnd),transferSize:nav.transferSize,encodedBodySize:nav.encodedBodySize}:null,paint:Object.fromEntries(paints.map(p=>[p.name,round(p.startTime)])),resources:{count:resources.length,transferBytes:resources.reduce((s,r)=>s+(r.transferSize||0),0),byType:resources.reduce((o,r)=>{const t=r.initiatorType||'other';o[t]=(o[t]||0)+1;return o;},{})},memory:performance.memory?{usedJSHeapSize:performance.memory.usedJSHeapSize,totalJSHeapSize:performance.memory.totalJSHeapSize,jsHeapSizeLimit:performance.memory.jsHeapSizeLimit}:null,note:'Point-in-time timing snapshot; Core Web Vitals require observation over time.'}; })()"##;
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -23737,6 +24057,17 @@ fn execute_control_chrome_cdp(
         "hide_cursor",
         "get_cursor",
         "scroll_cursor",
+        "read_accessibility_tree",
+        "capture_dom_snapshot",
+        "inspect_frames",
+        "verify_action",
+        "highlight_target",
+        "clear_highlight",
+        "page_audit",
+        "accessibility_audit",
+        "seo_audit",
+        "responsive_audit",
+        "performance_metrics",
     ];
     if command_raw.is_empty() {
         return (
@@ -24852,6 +25183,482 @@ fn execute_control_chrome_cdp(
                     &field,
                     &cursor_name,
                 )?)
+            }
+            "read_accessibility_tree" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                client.call("Accessibility.enable", serde_json::json!({}))?;
+                let tree = client.call("Accessibility.getFullAXTree", serde_json::json!({}))?;
+                let nodes: Vec<Value> = tree
+                    .get("nodes")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let node_count = nodes.len();
+                let mut names: Vec<String> = Vec::new();
+                let mut seen: Vec<String> = Vec::new();
+                for node in &nodes {
+                    let role = node
+                        .pointer("/role/value")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !matches!(
+                        role,
+                        "StaticText" | "InlineTextBox" | "heading" | "paragraph" | "link" | "cell"
+                    ) {
+                        continue;
+                    }
+                    let raw_name = node
+                        .pointer("/name/value")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let name: String =
+                        raw_name.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if name.is_empty() || seen.contains(&name) {
+                        continue;
+                    }
+                    seen.push(name.clone());
+                    names.push(name);
+                }
+                let cursor_raw = field("cursor")
+                    .as_f64()
+                    .filter(|f| f.is_finite())
+                    .unwrap_or(0.0);
+                let cursor = (cursor_raw.trunc() as i64).max(0) as usize;
+                let requested = field("max_items")
+                    .as_f64()
+                    .filter(|f| f.is_finite())
+                    .or_else(|| field("maxItems").as_f64().filter(|f| f.is_finite()))
+                    .unwrap_or(100.0);
+                let max_items = (requested.trunc() as i64).clamp(1, 500) as usize;
+                let page: Vec<Value> = names
+                    .iter()
+                    .skip(cursor)
+                    .take(max_items)
+                    .cloned()
+                    .map(Value::String)
+                    .collect();
+                let next_cursor = if cursor + page.len() < names.len() {
+                    Some(cursor + page.len())
+                } else {
+                    None
+                };
+                let report = serde_json::json!({
+                    "status": if next_cursor.is_none() { "verified" } else { "partial" },
+                    "nodeCount": node_count,
+                    "namedTextCount": names.len(),
+                    "cursor": cursor,
+                    "nextCursor": next_cursor,
+                    "hasMore": next_cursor.is_some(),
+                    "names": page,
+                });
+                Ok(serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string()))
+            }
+            "capture_dom_snapshot" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let snap = client.call(
+                    "DOMSnapshot.captureSnapshot",
+                    serde_json::json!({
+                        "computedStyles": [],
+                        "includePaintOrder": false,
+                        "includeDOMRects": false,
+                        "includeBlendedBackgroundColors": false,
+                        "includeTextColorOpacities": false,
+                    }),
+                )?;
+                let docs: Vec<Value> = snap
+                    .get("documents")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let strings: Vec<Value> = snap
+                    .get("strings")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let node_counts: Vec<usize> = docs
+                    .iter()
+                    .map(|d| {
+                        d.pointer("/nodes/nodeType")
+                            .and_then(|v| v.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(0)
+                    })
+                    .collect();
+                let layout_counts: Vec<usize> = docs
+                    .iter()
+                    .map(|d| {
+                        d.pointer("/layout/nodeIndex")
+                            .and_then(|v| v.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(0)
+                    })
+                    .collect();
+                let sample_strings: Vec<Value> = strings
+                    .iter()
+                    .filter(|s| s.as_str().map(|t| !t.trim().is_empty()).unwrap_or(false))
+                    .take(100)
+                    .cloned()
+                    .collect();
+                let report = serde_json::json!({
+                    "status": "verified",
+                    "documents": docs.len(),
+                    "nodeCounts": node_counts,
+                    "layoutCounts": layout_counts,
+                    "stringTableSize": strings.len(),
+                    "sampleStrings": sample_strings,
+                });
+                Ok(serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string()))
+            }
+            "inspect_frames" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let res = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": CDP_INSPECT_FRAMES_JS, "returnByValue": true, "awaitPromise": true}),
+                )?;
+                let frames = res
+                    .pointer("/result/value")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Array(Vec::new()));
+                let report = serde_json::json!({"frames": frames});
+                Ok(serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string()))
+            }
+            "verify_action" => {
+                let (mut client, tid, target_title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let resolved = match cdp_resolve_action_selector(&field, &tid) {
+                    Ok(s) => s,
+                    Err(e) => return Ok(e),
+                };
+                let wait_ms = {
+                    let v = field("timeout_ms");
+                    if v.is_null() {
+                        10000
+                    } else {
+                        cdp_parse_timeout(Some(&v), 10000)
+                    }
+                };
+                if wait_ms > 0 {
+                    let w = cdp_wait_for_in_page(&mut client, Some(&resolved), None, wait_ms);
+                    if !w.ok {
+                        return Ok(format!(
+                            "control_chrome_cdp: verify_action timed out after {}ms waiting for '{}' to appear and become visible. Run 'snapshot' to refresh the element list, or 'wait_for' with a longer timeout.",
+                            wait_ms, resolved
+                        ));
+                    }
+                }
+                let before = cdp_capture_dom_state(&mut client, &tid, &target_title);
+                let click_res = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": cdp_build_click_js(&resolved), "returnByValue": true}),
+                )?;
+                let raw = match click_res.pointer("/result/value") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(other) => other.to_string(),
+                    None => String::new(),
+                };
+                let parsed = cdp_parse_action_result(&raw);
+                if !parsed.ok {
+                    let reason = if parsed.reason.is_empty() {
+                        "unknown reason".to_string()
+                    } else {
+                        parsed.reason.clone()
+                    };
+                    return Ok(format!(
+                        "control_chrome_cdp: verify_action click failed - {}.",
+                        reason
+                    ));
+                }
+                let debounce_ms = {
+                    let v = field("debounce_ms");
+                    if v.is_null() {
+                        250
+                    } else {
+                        cdp_parse_timeout(Some(&v), 250)
+                    }
+                };
+                if debounce_ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(debounce_ms as u64));
+                }
+                let after = cdp_capture_dom_state(&mut client, &tid, &target_title);
+                // Transition diff (dialog interception merge skipped, U156).
+                let before_url = cdp_dom_state_str(&before, "url");
+                let after_url = cdp_dom_state_str(&after, "url");
+                let before_path = cdp_dom_state_str(&before, "pathname");
+                let after_path = cdp_dom_state_str(&after, "pathname");
+                let before_search = cdp_dom_state_str(&before, "search");
+                let after_search = cdp_dom_state_str(&after, "search");
+                let before_mode = cdp_dom_state_str(&before, "viewMode");
+                let after_mode = cdp_dom_state_str(&after, "viewMode");
+                let modal_opened = !cdp_dom_state_bool(&before, "hasModal")
+                    && cdp_dom_state_bool(&after, "hasModal");
+                let drawer_opened = !cdp_dom_state_bool(&before, "hasDrawer")
+                    && cdp_dom_state_bool(&after, "hasDrawer");
+                let form_opened = (!cdp_dom_state_bool(&before, "hasForm")
+                    && cdp_dom_state_bool(&after, "hasForm"))
+                    || (before_mode == "table_list_view" && after_mode == "form_view")
+                    || (!cdp_dom_state_bool(&before, "hasModal")
+                        && cdp_dom_state_count(&after, "formInputsCount")
+                            > cdp_dom_state_count(&before, "formInputsCount") + 1);
+                let before_alerts = cdp_dom_state_list(&before, "alerts");
+                let after_alerts = cdp_dom_state_list(&after, "alerts");
+                let new_alerts: Vec<String> = after_alerts
+                    .iter()
+                    .filter(|a| !before_alerts.contains(a))
+                    .cloned()
+                    .collect();
+                let native_alert = new_alerts
+                    .iter()
+                    .find(|a| a.starts_with("[NATIVE "))
+                    .cloned();
+                let path_changed = before_path != after_path;
+                let search_changed = before_search != after_search;
+                let url_changed = before_url != after_url;
+                let (diff_type, description): (&str, String) = if modal_opened {
+                    let title = cdp_dom_state_str(&after, "modalTitle");
+                    (
+                        "modal_dialog",
+                        format!(
+                            "modal dialog opened{}",
+                            if title.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" (\"{title}\")")
+                            }
+                        ),
+                    )
+                } else if form_opened {
+                    let fields = cdp_dom_state_list(&after, "formFields");
+                    let field_summary = if fields.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", fields.iter().take(4).cloned().collect::<Vec<_>>().join(", "))
+                    };
+                    (
+                        "full_page_form",
+                        format!(
+                            "full-page form view rendered with {} editable field(s){}",
+                            cdp_dom_state_count(&after, "formInputsCount"),
+                            field_summary
+                        ),
+                    )
+                } else if drawer_opened {
+                    ("drawer_panel", "slide-over drawer panel opened".to_string())
+                } else if path_changed {
+                    (
+                        "navigation",
+                        format!("route navigated from '{before_path}' to '{after_path}'"),
+                    )
+                } else if search_changed {
+                    (
+                        "query_change",
+                        format!(
+                            "URL search query changed to '{}'",
+                            if after_search.is_empty() { "(empty)" } else { &after_search }
+                        ),
+                    )
+                } else if let Some(alert) = &native_alert {
+                    (
+                        "native_dialog",
+                        format!("native browser dialog intercepted: {alert}"),
+                    )
+                } else if after_alerts.len() > before_alerts.len() || !new_alerts.is_empty() {
+                    let shown = new_alerts
+                        .first()
+                        .cloned()
+                        .or_else(|| after_alerts.first().cloned())
+                        .unwrap_or_default();
+                    (
+                        "toast_notification",
+                        format!("notification/toast displayed: \"{shown}\""),
+                    )
+                } else if cdp_dom_state_bool(&before, "hasTable")
+                    && cdp_dom_state_bool(&after, "hasTable")
+                    && cdp_dom_state_count(&before, "tableRowsCount")
+                        != cdp_dom_state_count(&after, "tableRowsCount")
+                {
+                    (
+                        "table_update",
+                        format!(
+                            "table updated (rows changed from {} to {})",
+                            cdp_dom_state_count(&before, "tableRowsCount"),
+                            cdp_dom_state_count(&after, "tableRowsCount")
+                        ),
+                    )
+                } else if url_changed {
+                    ("query_change", format!("URL updated to '{after_url}'"))
+                } else {
+                    ("none", "no visible view transition detected".to_string())
+                };
+                let after_fields = cdp_dom_state_list(&after, "formFields");
+                let summary = cdp_format_transition_summary(
+                    diff_type,
+                    &description,
+                    url_changed,
+                    &before_url,
+                    &after_url,
+                    &before_mode,
+                    &after_mode,
+                    form_opened,
+                    &after_fields,
+                    &after_alerts,
+                );
+                // Refresh snapshot store (TS: only when fresh non-empty).
+                if let Ok(s_res) = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": CDP_SNAPSHOT_JS, "returnByValue": true}),
+                ) {
+                    let fresh: Vec<Value> = match s_res.pointer("/result/value") {
+                        Some(Value::Array(items)) => items.clone(),
+                        Some(v) => v
+                            .get("elements")
+                            .and_then(|e| e.as_array())
+                            .cloned()
+                            .unwrap_or_default(),
+                        None => Vec::new(),
+                    };
+                    if !fresh.is_empty() {
+                        cdp_snapshot_store_set(&tid, fresh);
+                    }
+                }
+                let available = cdp_snapshot_get(&tid).map(|v| v.len()).unwrap_or(0);
+                let text_str = if parsed.text.is_empty() {
+                    String::new()
+                } else {
+                    format!(" \"{}\"", parsed.text)
+                };
+                Ok(format!(
+                    "control_chrome_cdp: verified action on <{}>{} with selector '{}'.\n\n{}\n\nInteractive elements updated ({} available).",
+                    parsed.tag, text_str, resolved, summary, available
+                ))
+            }
+            "highlight_target" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let selector = field_str("selector");
+                if selector.trim().is_empty() || selector.chars().count() > 1000 {
+                    return Ok(
+                        "control_chrome_cdp failed: highlight_target requires a CSS selector (1-1000 characters)."
+                            .to_string(),
+                    );
+                }
+                let ttl_raw = field("ttlMs");
+                let ttl_num: f64 = match &ttl_raw {
+                    Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+                    Value::String(s) => s.trim().parse::<f64>().unwrap_or(f64::NAN),
+                    _ => f64::NAN,
+                };
+                let ttl_ms = if ttl_num.is_finite() && ttl_num != 0.0 {
+                    ttl_num.trunc() as i64
+                } else {
+                    1500
+                };
+                let res = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": cdp_build_highlight_js(&selector, ttl_ms), "returnByValue": true}),
+                )?;
+                let value = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
+                if value.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                    let code = value
+                        .get("code")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("HIGHLIGHT_UNAVAILABLE");
+                    return Ok(format!("control_chrome_cdp failed: {code}"));
+                }
+                let tag_json = value
+                    .get("tag")
+                    .cloned()
+                    .unwrap_or(Value::Null)
+                    .to_string();
+                let rect_json = value
+                    .get("rect")
+                    .cloned()
+                    .unwrap_or(Value::Null)
+                    .to_string();
+                Ok(format!(
+                    "{{\"status\":\"highlighted\",\"tag\":{tag_json},\"rect\":{rect_json}}}"
+                ))
+            }
+            "clear_highlight" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let _ = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": cdp_clear_highlight_js(), "returnByValue": true}),
+                );
+                Ok("control_chrome_cdp: target highlight cleared.".to_string())
+            }
+            "page_audit"
+            | "accessibility_audit"
+            | "seo_audit"
+            | "responsive_audit"
+            | "performance_metrics" => {
+                let (mut client, tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let expression = match command.as_str() {
+                    "accessibility_audit" => CDP_AUDIT_ACCESSIBILITY,
+                    "seo_audit" => CDP_AUDIT_SEO,
+                    "responsive_audit" => CDP_AUDIT_RESPONSIVE,
+                    "performance_metrics" => CDP_AUDIT_PERFORMANCE,
+                    _ => CDP_AUDIT_PAGE,
+                };
+                let res = client.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": expression, "returnByValue": true, "awaitPromise": true}),
+                )?;
+                if let Some(exc) = res.get("exceptionDetails") {
+                    let error_text = exc
+                        .pointer("/exception/description")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| exc.get("text").and_then(|v| v.as_str()))
+                        .unwrap_or("Audit evaluation failed");
+                    return Ok(format!(
+                        "control_chrome_cdp: {} failed: {}",
+                        command,
+                        error_text.chars().take(1000).collect::<String>()
+                    ));
+                }
+                let result = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
+                if !result.is_object() {
+                    return Ok(format!(
+                        "control_chrome_cdp: {} returned no structured result.",
+                        command
+                    ));
+                }
+                let requested = field("max_chars")
+                    .as_f64()
+                    .filter(|f| f.is_finite())
+                    .or_else(|| field("maxChars").as_f64().filter(|f| f.is_finite()))
+                    .unwrap_or(12000.0);
+                let max_chars = (requested.trunc() as i64).clamp(500, 30000) as usize;
+                let formatted =
+                    serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string());
+                let target_url = cdp_list_targets(port)
+                    .ok()
+                    .and_then(|targets| {
+                        targets
+                            .iter()
+                            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(tid.as_str()))
+                            .and_then(|t| t.get("url").and_then(|v| v.as_str()))
+                            .map(|s| s.to_string())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "current page".to_string());
+                let body = if formatted.chars().count() > max_chars {
+                    format!(
+                        "{}\n… [truncated at {} characters]",
+                        formatted.chars().take(max_chars).collect::<String>(),
+                        max_chars
+                    )
+                } else {
+                    formatted
+                };
+                Ok(format!(
+                    "control_chrome_cdp: {} report for {}\n{}",
+                    command, target_url, body
+                ))
             }
             "pdf" => {
                 let (mut client, _tid, _title) =
@@ -33780,6 +34587,22 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("Transition: [MODAL_DIALOG]") {
+                            sse_text("verify-ok")
+                        } else if last_content.contains("\"status\":\"highlighted\"") {
+                            sse_text("highlight-ok")
+                        } else if last_content.contains("target highlight cleared") {
+                            sse_text("highlight-clear-ok")
+                        } else if last_content.contains("\"namedTextCount\": 2") {
+                            sse_text("ax-ok")
+                        } else if last_content.contains("\"stringTableSize\": 2") {
+                            sse_text("domsnap-ok")
+                        } else if last_content.contains("\"frames\": [") {
+                            sse_text("frames-ok")
+                        } else if last_content.contains("page_audit report for") {
+                            sse_text("audit-ok")
+                        } else if last_content.contains("seo_audit report for") {
+                            sse_text("seo-ok")
                         } else if last_content.contains("visual cursor overlay enabled on page") {
                             sse_text("cur-show-ok")
                         } else if last_content.contains("cursor moved naturally to (150, 120)") {
@@ -34500,6 +35323,54 @@ process.stdin.on("data", (chunk) => {
                             "call_186",
                             "schedule",
                             &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
+                        )
+                    } else if last_content.contains("verify the button action") {
+                        sse_tool(
+                            "call_261",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "verify_action", "index": 0}),
+                        )
+                    } else if last_content.contains("highlight the button") {
+                        sse_tool(
+                            "call_262",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "highlight_target", "selector": "#push"}),
+                        )
+                    } else if last_content.contains("clear the highlight") {
+                        sse_tool(
+                            "call_263",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "clear_highlight"}),
+                        )
+                    } else if last_content.contains("read the accessibility tree") {
+                        sse_tool(
+                            "call_264",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "read_accessibility_tree"}),
+                        )
+                    } else if last_content.contains("capture a dom snapshot") {
+                        sse_tool(
+                            "call_265",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "capture_dom_snapshot"}),
+                        )
+                    } else if last_content.contains("inspect the frames") {
+                        sse_tool(
+                            "call_266",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "inspect_frames"}),
+                        )
+                    } else if last_content.contains("run the page audit") {
+                        sse_tool(
+                            "call_267",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "page_audit"}),
+                        )
+                    } else if last_content.contains("run the seo audit") {
+                        sse_tool(
+                            "call_268",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "seo_audit"}),
                         )
                     } else if last_content.contains("show the cursor") {
                         sse_tool(
@@ -37849,6 +38720,7 @@ process.stdin.on("data", (chunk) => {
             .port();
         let stub_source = r##"const port = Number(process.env.CDP_PORT || 19222);
 const png1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+let domStateCalls = 0;
 const targets = [{ id: "t1", type: "page", title: "Stub Title", url: "about:blank", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t1` }];
 Bun.serve({
   port,
@@ -37876,6 +38748,12 @@ Bun.serve({
         case "Page.captureScreenshot": reply({ data: png1x1 }); break;
         case "Page.printToPDF": reply({ data: "JVBERi0xLjQgc3R1YiBkb2M=" }); break;
         case "Network.getCookies": reply({ cookies: [] }); break;
+        case "Accessibility.getFullAXTree": reply({ nodes: [
+          { role: { value: "heading" }, name: { value: "Stub Heading" } },
+          { role: { value: "StaticText" }, name: { value: "Stub Text" } },
+          { role: { value: "button" }, name: { value: "Push" } },
+        ] }); break;
+        case "DOMSnapshot.captureSnapshot": reply({ documents: [{ nodes: { nodeType: [1, 3] }, layout: { nodeIndex: [0] } }], strings: ["html", "Stub Title"] }); break;
         case "Runtime.evaluate": {
           const e = String(p.expression || "");
           if (e.includes("cdp-snapshot-walk")) {
@@ -37897,12 +38775,33 @@ Bun.serve({
             reply({ result: { type: "string", value: JSON.stringify({ ok: true, type: "native", selected: "Basic", selectedIndex: 1, availableCount: 2 }) } });
           } else if (e.includes("fieldElements")) {
             reply({ result: { type: "string", value: JSON.stringify({ ok: true, readyToSubmit: false, status: "INCOMPLETE", fieldCount: 1, filledCount: 0, missingRequired: [{ tag: "input", type: "text", label: "Name", validationMessage: "" }], visibleErrors: [], submitButtons: [{ text: "Submit", disabled: false, type: "submit" }] }) } });
+          } else if (e.includes("imagesWithoutAlt") && e.includes("emptyLinks")) {
+            reply({ result: { type: "object", value: { url: "http://stub/", title: "Stub Title", counts: { images: 1, links: 2, forms: 0, inputs: 1 }, imagesWithoutAlt: [], emptyLinks: [], unlabeledInputs: [], formsWithoutAction: 0 } } });
+          } else if (e.includes("unnamedControls")) {
+            reply({ result: { type: "object", value: { url: "http://stub/", controls: 3, unnamedControls: [], multipleH1: false } } });
+          } else if (e.includes("openGraph")) {
+            reply({ result: { type: "object", value: { url: "http://stub/", title: "Stub Title", openGraph: { title: "", description: "", image: "", type: "" } } } });
+          } else if (e.includes("offscreenOrOverflowingElements")) {
+            reply({ result: { type: "object", value: { url: "http://stub/", horizontalOverflow: false, offscreenOrOverflowingElements: [] } } });
+          } else if (e.includes("getEntriesByType")) {
+            reply({ result: { type: "object", value: { url: "http://stub/", navigation: null, paint: {}, resources: { count: 0, transferBytes: 0, byType: {} } } } });
+          } else if (e.includes("TARGET_HIGHLIGHTED")) {
+            reply({ result: { type: "object", value: { ok: true, code: "TARGET_HIGHLIGHTED", rect: { x: 10, y: 10, width: 100, height: 40 }, tag: "button" } } });
+          } else if (e.includes("TARGET_HIGHLIGHT_CLEARED")) {
+            reply({ result: { type: "object", value: { ok: true, code: "TARGET_HIGHLIGHT_CLEARED" } } });
+          } else if (e.includes("cdp-capture-dom-state")) {
+            domStateCalls++;
+            const base = { url: "http://stub/", pathname: "/", search: "", title: "Stub Title", viewMode: "general_view", hasModal: false, hasDrawer: false, hasForm: false, formInputsCount: 0, formFields: [], hasTable: false, tableRowsCount: 0, headings: ["Stub Heading"], alerts: [] };
+            const val = domStateCalls === 1 ? base : { ...base, viewMode: "modal_view", hasModal: true, modalTitle: "Stub Modal" };
+            reply({ result: { type: "object", value: val } });
           } else if (e.includes("elementFromPoint")) {
             reply({ result: { type: "boolean", value: true } });
           } else if (e.includes("innerWidth")) {
             reply({ result: { type: "string", value: e.includes("navigator.userAgent") ? JSON.stringify({ innerWidth: 390, innerHeight: 844, dpr: 3, mobile: true }) : JSON.stringify({ innerWidth: 1280, innerHeight: 720, dpr: 1 }) } });
           } else if (e.includes("getBoundingClientRect")) {
             reply({ result: { type: "object", value: { x: 100, y: 50 } } });
+          } else if (e.includes("cdp-inspect-frames")) {
+            reply({ result: { type: "object", value: [{ index: 0, src: "", title: "", name: "", sameOrigin: true, bodyTextLength: 12, tables: 0, rows: 0, cells: 0 }] } });
           } else if (e.includes("innerText")) {
             reply({ result: { type: "string", value: JSON.stringify({ title: "Stub Title", url: "http://stub/", text: "STUB PAGE TEXT" }) } });
           } else if (e.includes("readyState")) {
@@ -38117,6 +39016,36 @@ Bun.serve({
         assert!(
             run_turn(&mut engine, "hide the cursor please", "cdpflow-025", true)
                 .contains("cur-hide-ok")
+        );
+        let out_verify = run_turn(&mut engine, "verify the button action please", "cdpflow-026", true);
+        assert!(out_verify.contains("verify-ok"), "assembled: {out_verify}");
+        assert!(
+            run_turn(&mut engine, "highlight the button please", "cdpflow-027", true)
+                .contains("highlight-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "clear the highlight please", "cdpflow-028", true)
+                .contains("highlight-clear-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "read the accessibility tree please", "cdpflow-029", true)
+                .contains("ax-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "capture a dom snapshot please", "cdpflow-030", true)
+                .contains("domsnap-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "inspect the frames please", "cdpflow-031", true)
+                .contains("frames-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "run the page audit please", "cdpflow-032", true)
+                .contains("audit-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "run the seo audit please", "cdpflow-033", true)
+                .contains("seo-ok")
         );
         let shot_meta = std::fs::metadata(dir.join("shot.png")).expect("screenshot file written");
         assert!(shot_meta.len() > 0, "screenshot must be non-empty");

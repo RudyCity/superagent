@@ -263,3 +263,8 @@ Slice 40 (manage_mcp) evidence: fixture test drives list/add (config
 persistence verified on disk)/call (metrics recorded)/stats/refresh/
 remove/reload against the bun MCP stub; live run relayed verbatim empty
 list+stats states from the staging profile.
+
+Slice 41 (CDP batch 2) evidence: extended cdp_tools_flow (33 turns)
+proves verify transitions, highlight lifecycle, AX/DOM-snapshot/frames
+reads, and audit reports against the bun stub; live run detected a real
+modal transition in headless Chrome.
