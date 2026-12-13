@@ -4840,7 +4840,7 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, inspect_qualified_frames, frame_read, frame_highlight, frame_click, frame_snapshot, frame_type, frame_scroll, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, inspect_qualified_frames, frame_read, frame_highlight, frame_click, frame_snapshot, frame_type, frame_scroll, claim_target, release_target, recover_session, recover_target, list_sessions, coordinator_status, transport_status, heartbeat_session, pause_target, resume_target, share_target, stop_sharing, invite_agent, join_target, leave_target, revoke_agent, handover_target, session_participants, shared_snapshot, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -32230,6 +32230,982 @@ fn cdp_build_frame_click_js(selector: &str) -> String {
     )
 }
 
+fn cdp_coord_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("SUPERAGENT_CDP_SESSION_DIR") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    home_dir().join(".superagent-r/cdp-sessions")
+}
+
+fn cdp_coord_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn cdp_coord_key(port: u16, target_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(format!("{}:{}", port, target_id).as_bytes());
+    d.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn cdp_coord_file(key: &str) -> PathBuf {
+    cdp_coord_dir().join("owners").join(format!("{}.json", key))
+}
+
+fn cdp_coord_audit(event: &str, key: &str, actor: Option<&str>) {
+    let dir = cdp_coord_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let line = serde_json::json!({
+        "time": ms_to_iso8601(now_ms_i64()),
+        "event": event,
+        "key": key.chars().take(16).collect::<String>(),
+        "actor": actor.unwrap_or("legacy"),
+    });
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("events.jsonl"))
+    {
+        use std::io::Write as _;
+        let _ = writeln!(f, "{}", line.to_string());
+    }
+}
+
+fn cdp_coord_validate(port: u16, target_id: &str) -> Result<(), String> {
+    if port < 1024 {
+        return Err("Invalid CDP port.".to_string());
+    }
+    let ok = !target_id.is_empty()
+        && target_id.len() <= 128
+        && target_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !ok {
+        return Err("CDP targetId must be explicit and valid.".to_string());
+    }
+    Ok(())
+}
+
+fn cdp_coord_valid_agent(agent: &str) -> Result<(), String> {
+    let bad = ["__proto__", "constructor", "prototype"].contains(&agent);
+    let ok = !bad
+        && !agent.is_empty()
+        && agent.len() <= 96
+        && agent
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| {
+                if i == 0 {
+                    b.is_ascii_alphanumeric()
+                } else {
+                    b.is_ascii_alphanumeric() || b"_.:@-".contains(&b)
+                }
+            });
+    if !ok {
+        return Err("Invalid CDP agentId.".to_string());
+    }
+    Ok(())
+}
+
+fn cdp_coord_sha_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(text.as_bytes());
+    d.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn cdp_coord_valid_capability(supplied: Option<&str>, hash_hex: &str) -> bool {
+    let Some(supplied) = supplied else {
+        return false;
+    };
+    if supplied.is_empty()
+        || hash_hex.len() != 64
+        || !hash_hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return false;
+    }
+    let expected = cdp_coord_sha_hex(supplied);
+    let a = expected.to_lowercase();
+    let b = hash_hex.to_lowercase();
+    let mut diff: u8 = 0;
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn cdp_coord_issue_token() -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let bytes = rand_bytes(32);
+    STANDARD
+        .encode(&bytes)
+        .replace('+', "-")
+        .replace('/', "_")
+        .trim_end_matches('=')
+        .to_string()
+}
+
+fn cdp_coord_load(key: &str) -> Result<Option<Value>, String> {
+    let path = cdp_coord_file(key);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| "Corrupt CDP owner state: access denied until repaired.".to_string())?;
+    let data: Value = serde_json::from_str(&text)
+        .map_err(|_| "Corrupt CDP owner state: access denied until repaired.".to_string())?;
+    let valid = data.get("key").and_then(|v| v.as_str()) == Some(key)
+        && data.get("expiresAt").and_then(|v| v.as_f64()).map(|f| f.is_finite()).unwrap_or(false)
+        && data.get("agentId").map(|v| v.is_string()).unwrap_or(false)
+        && data.get("tokenHash").map(|v| v.is_string()).unwrap_or(false);
+    if !valid {
+        return Err("Corrupt CDP owner state: access denied until repaired.".to_string());
+    }
+    Ok(Some(data))
+}
+
+fn cdp_coord_save(session: &Value) -> Result<(), String> {
+    let key = session
+        .get("key")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Invalid CDP lease metadata.".to_string())?;
+    let owners = cdp_coord_dir().join("owners");
+    std::fs::create_dir_all(&owners).map_err(|e| e.to_string())?;
+    let tmp = owners.join(format!("{}.{}.tmp", key, now_ms_i64()));
+    std::fs::write(&tmp, session.to_string()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, cdp_coord_file(key)).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(
+            cdp_coord_file(key),
+            std::fs::Permissions::from_mode(0o600),
+        );
+    }
+    Ok(())
+}
+
+fn cdp_coord_auth(
+    session: &Value,
+    agent_id: Option<&str>,
+    token: Option<&str>,
+    owner_only: bool,
+) -> Result<String, String> {
+    let now = now_ms_i64();
+    if session.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) <= now {
+        return Err("CDP session expired.".to_string());
+    }
+    let Some(agent) = agent_id.filter(|s| !s.is_empty()) else {
+        return Err("CDP target claimed: valid agentId AND sessionToken required.".to_string());
+    };
+    let owner_agent = session.get("agentId").and_then(|v| v.as_str()).unwrap_or("");
+    let token_hash = session.get("tokenHash").and_then(|v| v.as_str()).unwrap_or("");
+    if owner_agent == agent && cdp_coord_valid_capability(token, token_hash) {
+        return Ok("owner".to_string());
+    }
+    let is_shared = session.get("mode").and_then(|v| v.as_str()) == Some("shared");
+    if !owner_only && is_shared {
+        if let Some(member) = session.pointer(&format!("/members/{}", agent)) {
+            let member_exp = member
+                .get("expiresAt")
+                .and_then(|v| v.as_i64())
+                .unwrap_or_else(|| session.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0));
+            let member_hash = member.get("tokenHash").and_then(|v| v.as_str()).unwrap_or("");
+            if member_exp > now && cdp_coord_valid_capability(token, member_hash) {
+                return Ok(member
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("observer")
+                    .to_string());
+            }
+        }
+    }
+    Err("CDP target claimed: valid agentId AND sessionToken required.".to_string())
+}
+
+fn cdp_coord_public(session: &Value) -> Value {
+    let now = now_ms_i64();
+    let shared = session.get("mode").and_then(|v| v.as_str()) == Some("shared");
+    let mut participants: Vec<Value> = vec![serde_json::json!({
+        "agentId": session.get("agentId").cloned().unwrap_or(Value::Null),
+        "role": "owner",
+        "joinedAt": session.get("claimedAt").cloned().unwrap_or(Value::Null),
+    })];
+    if shared {
+        if let Some(members) = session.get("members").and_then(|v| v.as_object()) {
+            let session_exp = session.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0);
+            for (agent_id, member) in members {
+                let exp = member
+                    .get("expiresAt")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(session_exp);
+                if exp > now {
+                    participants.push(serde_json::json!({
+                        "agentId": agent_id,
+                        "role": member.get("role").cloned().unwrap_or(Value::String("observer".to_string())),
+                        "joinedAt": member.get("joinedAt").cloned().unwrap_or(Value::Null),
+                    }));
+                }
+            }
+        }
+    }
+    let mut out = serde_json::json!({
+        "key": session.get("key").cloned().unwrap_or(Value::Null),
+        "port": session.get("port").cloned().unwrap_or(Value::Null),
+        "targetId": session.get("targetId").cloned().unwrap_or(Value::Null),
+        "agentId": session.get("agentId").cloned().unwrap_or(Value::Null),
+        "claimedAt": session.get("claimedAt").cloned().unwrap_or(Value::Null),
+        "expiresAt": session.get("expiresAt").cloned().unwrap_or(Value::Null),
+        "generation": session.get("generation").cloned().unwrap_or(Value::Null),
+        "mode": if shared { "shared" } else { "isolated" },
+        "revision": session.get("revision").and_then(|v| v.as_i64()).unwrap_or(0),
+        "paused": session.get("paused") == Some(&Value::Bool(true)),
+        "participants": participants,
+    });
+    if session.get("paused") == Some(&Value::Bool(true)) {
+        if let Some(pa) = session.get("pausedAt") {
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("pausedAt".to_string(), pa.clone());
+            }
+        }
+    }
+    out
+}
+
+const CDP_COORD_TTL_MS: i64 = 300_000;
+const CDP_COORD_MEMBER_TTL_MS: i64 = 120_000;
+
+fn cdp_coord_claim(
+    port: u16,
+    target_id: &str,
+    agent_id: &str,
+    session_token: Option<&str>,
+) -> Result<Value, String> {
+    cdp_coord_valid_agent(agent_id)?;
+    cdp_coord_validate(port, target_id)?;
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    let now = now_ms_i64();
+    if let Some(previous) = cdp_coord_load(&key)? {
+        let prev_exp = previous.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0);
+        if prev_exp > now {
+            cdp_coord_auth(&previous, Some(agent_id), session_token, true)?;
+            let mut next = previous.clone();
+            next["expiresAt"] = Value::Number((now + CDP_COORD_TTL_MS).into());
+            cdp_coord_save(&next)?;
+            cdp_coord_audit("renew", &key, Some(agent_id));
+            let mut out = cdp_coord_public(&next).as_object().cloned().unwrap_or_default();
+            out.insert(
+                "sessionToken".to_string(),
+                Value::String(session_token.unwrap_or("").to_string()),
+            );
+            return Ok(Value::Object(out));
+        }
+    }
+    let token = cdp_coord_issue_token();
+    let session = serde_json::json!({
+        "key": key,
+        "port": port,
+        "targetId": target_id,
+        "agentId": agent_id,
+        "claimedAt": now,
+        "expiresAt": now + CDP_COORD_TTL_MS,
+        "tokenHash": cdp_coord_sha_hex(&token),
+        "generation": sa_uuid(),
+        "revision": 0,
+    });
+    cdp_coord_save(&session)?;
+    cdp_coord_audit(
+        if cdp_coord_load(&key).ok().flatten().is_some() {
+            "reclaim_expired"
+        } else {
+            "claim"
+        },
+        &key,
+        Some(agent_id),
+    );
+    let mut out = cdp_coord_public(&session).as_object().cloned().unwrap_or_default();
+    out.insert("sessionToken".to_string(), Value::String(token));
+    Ok(Value::Object(out))
+}
+
+fn cdp_coord_release(
+    port: u16,
+    target_id: &str,
+    agent_id: &str,
+    session_token: Option<&str>,
+) -> Result<(), String> {
+    cdp_coord_valid_agent(agent_id)?;
+    cdp_coord_validate(port, target_id)?;
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    if let Some(session) = cdp_coord_load(&key)? {
+        let exp = session.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0);
+        if exp > now_ms_i64() {
+            cdp_coord_auth(&session, Some(agent_id), session_token, true)?;
+        }
+    }
+    let _ = std::fs::remove_file(cdp_coord_file(&key));
+    cdp_coord_audit("release", &key, Some(agent_id));
+    Ok(())
+}
+
+fn cdp_coord_rebind(
+    port: u16,
+    previous_target_id: &str,
+    next_target_id: &str,
+    agent_id: &str,
+    session_token: &str,
+) -> Result<Value, String> {
+    cdp_coord_validate(port, previous_target_id)?;
+    cdp_coord_validate(port, next_target_id)?;
+    cdp_coord_valid_agent(agent_id)?;
+    if previous_target_id == next_target_id {
+        return Err("New target must differ from the previous target.".to_string());
+    }
+    let old_key = cdp_coord_key(port, previous_target_id);
+    let previous = {
+        let _guard = cdp_coord_lock().lock().unwrap();
+        let prev = cdp_coord_load(&old_key)?;
+        let Some(prev) = prev else {
+            return Err("Old CDP lease has expired. Claim the new target explicitly.".to_string());
+        };
+        if prev.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) <= now_ms_i64() {
+            return Err("Old CDP lease has expired. Claim the new target explicitly.".to_string());
+        }
+        cdp_coord_auth(&prev, Some(agent_id), Some(session_token), true)?;
+        prev
+    };
+    let _ = &previous;
+    let next = cdp_coord_claim(port, next_target_id, agent_id, None)?;
+    let _ = std::fs::remove_file(cdp_coord_file(&old_key));
+    cdp_coord_audit("rebind", &old_key, Some(agent_id));
+    Ok(next)
+}
+
+fn cdp_coord_load_required(port: u16, target_id: &str) -> Result<Value, String> {
+    let key = cdp_coord_key(port, target_id);
+    cdp_coord_load(&key)?.ok_or_else(|| "CDP tab not claimed.".to_string())
+}
+
+fn cdp_coord_set_sharing(
+    port: u16,
+    target_id: &str,
+    agent_id: &str,
+    session_token: &str,
+    enabled: bool,
+) -> Result<Value, String> {
+    cdp_coord_valid_agent(agent_id)?;
+    cdp_coord_validate(port, target_id)?;
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    let Some(s) = cdp_coord_load(&key)? else {
+        return Err("Claim the CDP target before sharing.".to_string());
+    };
+    cdp_coord_auth(&s, Some(agent_id), Some(session_token), true)?;
+    let mut next = s.clone();
+    if let Some(obj) = next.as_object_mut() {
+        if enabled {
+            obj.insert("mode".to_string(), Value::String("shared".to_string()));
+            obj.entry("members".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            obj.entry("invitations".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+        } else {
+            obj.remove("mode");
+            obj.remove("members");
+            obj.remove("invitations");
+        }
+    }
+    cdp_coord_save(&next)?;
+    cdp_coord_audit(
+        if enabled { "share_enabled" } else { "share_disabled" },
+        &key,
+        Some(agent_id),
+    );
+    Ok(cdp_coord_public(&next))
+}
+
+fn cdp_coord_invite(
+    port: u16,
+    target_id: &str,
+    owner_id: &str,
+    owner_token: &str,
+    member_id: &str,
+    role: &str,
+) -> Result<Value, String> {
+    cdp_coord_valid_agent(owner_id)?;
+    cdp_coord_valid_agent(member_id)?;
+    if role != "observer" && role != "contributor" {
+        return Err("Invalid shared tab role.".to_string());
+    }
+    cdp_coord_validate(port, target_id)?;
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    let mut s = cdp_coord_load_required(port, target_id)?;
+    cdp_coord_auth(&s, Some(owner_id), Some(owner_token), true)?;
+    if s.get("mode").and_then(|v| v.as_str()) != Some("shared") {
+        return Err("Enable shared mode first.".to_string());
+    }
+    let owner_agent = s.get("agentId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let members_empty = s.get("members").map(|v| !v.is_object()).unwrap_or(true);
+    let already = member_id == owner_agent
+        || s.pointer(&format!("/members/{}", member_id)).is_some();
+    if already {
+        return Err("Agent already owns or joined the tab.".to_string());
+    }
+    let _ = members_empty;
+    let now = now_ms_i64();
+    // Prune expired invitations.
+    if let Some(invs) = s.get("invitations").and_then(|v| v.as_object()).cloned() {
+        let mut kept = Map::new();
+        for (k2, v2) in invs {
+            if v2.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) > now {
+                kept.insert(k2, v2);
+            }
+        }
+        s["invitations"] = Value::Object(kept);
+    }
+    let member_count = s.get("members").and_then(|v| v.as_object()).map(|o| o.len()).unwrap_or(0);
+    let invite_count = s
+        .get("invitations")
+        .and_then(|v| v.as_object())
+        .map(|o| o.len())
+        .unwrap_or(0);
+    if member_count >= 12 || invite_count >= 12 {
+        return Err("Shared tab participant/invitation limit reached.".to_string());
+    }
+    let invitation_token = cdp_coord_issue_token();
+    let invite_id = sa_uuid();
+    let session_exp = s.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0);
+    let expires_at = session_exp.min(now + 120_000);
+    if let Some(obj) = s.as_object_mut() {
+        let invs = obj
+            .entry("invitations".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(imap) = invs.as_object_mut() {
+            imap.insert(
+                invite_id.clone(),
+                serde_json::json!({
+                    "agentId": member_id,
+                    "role": role,
+                    "tokenHash": cdp_coord_sha_hex(&invitation_token),
+                    "expiresAt": expires_at,
+                }),
+            );
+        }
+    }
+    cdp_coord_save(&s)?;
+    cdp_coord_audit(&format!("invite_{}", role), &key, Some(owner_id));
+    Ok(serde_json::json!({
+        "inviteId": invite_id,
+        "invitationToken": invitation_token,
+        "expiresAt": expires_at,
+        "agentId": member_id,
+        "role": role,
+    }))
+}
+
+fn cdp_coord_join(
+    port: u16,
+    target_id: &str,
+    agent_id: &str,
+    invite_id: &str,
+    invitation_token: &str,
+) -> Result<Value, String> {
+    cdp_coord_valid_agent(agent_id)?;
+    cdp_coord_validate(port, target_id)?;
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    let mut s = cdp_coord_load(&key)?.ok_or_else(|| "No active shared CDP session.".to_string())?;
+    let now = now_ms_i64();
+    if s.get("mode").and_then(|v| v.as_str()) != Some("shared")
+        || s.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) <= now
+    {
+        return Err("No active shared CDP session.".to_string());
+    }
+    let invitation = s
+        .pointer(&format!("/invitations/{}", invite_id))
+        .cloned()
+        .ok_or_else(|| "Invalid or expired shared tab invitation.".to_string())?;
+    let inv_agent = invitation.get("agentId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let inv_role = invitation.get("role").and_then(|v| v.as_str()).unwrap_or("observer").to_string();
+    let inv_hash = invitation.get("tokenHash").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let inv_exp = invitation.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0);
+    if inv_agent != agent_id || inv_exp <= now || !cdp_coord_valid_capability(Some(invitation_token), &inv_hash) {
+        return Err("Invalid or expired shared tab invitation.".to_string());
+    }
+    if s.pointer(&format!("/members/{}", agent_id)).is_some() {
+        return Err("Agent already joined this tab.".to_string());
+    }
+    let member_token = cdp_coord_issue_token();
+    let session_exp = s.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0);
+    if let Some(obj) = s.as_object_mut() {
+        let members = obj
+            .entry("members".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(mmap) = members.as_object_mut() {
+            mmap.insert(
+                agent_id.to_string(),
+                serde_json::json!({
+                    "role": inv_role,
+                    "tokenHash": cdp_coord_sha_hex(&member_token),
+                    "joinedAt": now,
+                    "expiresAt": session_exp.min(now + CDP_COORD_MEMBER_TTL_MS),
+                }),
+            );
+        }
+        if let Some(invs) = obj.get_mut("invitations").and_then(|v| v.as_object_mut()) {
+            invs.remove(invite_id);
+        }
+    }
+    cdp_coord_save(&s)?;
+    cdp_coord_audit(&format!("join_{}", inv_role), &key, Some(agent_id));
+    let mut out = cdp_coord_public(&s).as_object().cloned().unwrap_or_default();
+    out.insert("sessionToken".to_string(), Value::String(member_token));
+    out.insert("role".to_string(), Value::String(inv_role));
+    Ok(Value::Object(out))
+}
+
+fn cdp_coord_leave(
+    port: u16,
+    target_id: &str,
+    agent_id: &str,
+    session_token: &str,
+) -> Result<(), String> {
+    cdp_coord_valid_agent(agent_id)?;
+    cdp_coord_validate(port, target_id)?;
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    let mut s = cdp_coord_load(&key)?.ok_or_else(|| "Agent is not a shared tab participant.".to_string())?;
+    if s.get("mode").and_then(|v| v.as_str()) != Some("shared")
+        || s.pointer(&format!("/members/{}", agent_id)).is_none()
+    {
+        return Err("Agent is not a shared tab participant.".to_string());
+    }
+    cdp_coord_auth(&s, Some(agent_id), Some(session_token), false)?;
+    if let Some(obj) = s.as_object_mut() {
+        if let Some(mmap) = obj.get_mut("members").and_then(|v| v.as_object_mut()) {
+            mmap.remove(agent_id);
+        }
+    }
+    cdp_coord_save(&s)?;
+    cdp_coord_audit("leave", &key, Some(agent_id));
+    Ok(())
+}
+
+fn cdp_coord_revoke(
+    port: u16,
+    target_id: &str,
+    owner_id: &str,
+    owner_token: &str,
+    member_id: &str,
+) -> Result<Value, String> {
+    cdp_coord_valid_agent(member_id)?;
+    cdp_coord_validate(port, target_id)?;
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    let mut s = cdp_coord_load(&key)?.ok_or_else(|| "No active shared CDP session.".to_string())?;
+    if s.get("mode").and_then(|v| v.as_str()) != Some("shared") {
+        return Err("No active shared CDP session.".to_string());
+    }
+    cdp_coord_auth(&s, Some(owner_id), Some(owner_token), true)?;
+    if s.pointer(&format!("/members/{}", member_id)).is_none() {
+        return Err("Agent is not joined.".to_string());
+    }
+    if let Some(obj) = s.as_object_mut() {
+        if let Some(mmap) = obj.get_mut("members").and_then(|v| v.as_object_mut()) {
+            mmap.remove(member_id);
+        }
+    }
+    cdp_coord_save(&s)?;
+    cdp_coord_audit("revoke", &key, Some(owner_id));
+    Ok(cdp_coord_public(&s))
+}
+
+fn cdp_coord_handover(
+    port: u16,
+    target_id: &str,
+    owner_id: &str,
+    owner_token: &str,
+    member_id: &str,
+) -> Result<Value, String> {
+    cdp_coord_valid_agent(member_id)?;
+    cdp_coord_validate(port, target_id)?;
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    let mut s = cdp_coord_load(&key)?.ok_or_else(|| "No active shared CDP session.".to_string())?;
+    if s.get("mode").and_then(|v| v.as_str()) != Some("shared") {
+        return Err("No active shared CDP session.".to_string());
+    }
+    cdp_coord_auth(&s, Some(owner_id), Some(owner_token), true)?;
+    let target_member = s
+        .pointer(&format!("/members/{}", member_id))
+        .cloned()
+        .ok_or_else(|| "Handover requires a joined contributor.".to_string())?;
+    if target_member.get("role").and_then(|v| v.as_str()) != Some("contributor") {
+        return Err("Handover requires a joined contributor.".to_string());
+    }
+    let member_hash = target_member
+        .get("tokenHash")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if let Some(obj) = s.as_object_mut() {
+        if let Some(mmap) = obj.get_mut("members").and_then(|v| v.as_object_mut()) {
+            mmap.remove(member_id);
+        }
+        obj.insert("agentId".to_string(), Value::String(member_id.to_string()));
+        obj.insert("tokenHash".to_string(), Value::String(member_hash));
+        obj.insert("invitations".to_string(), serde_json::json!({}));
+        obj.insert(
+            "claimedAt".to_string(),
+            Value::Number(now_ms_i64().into()),
+        );
+        obj.insert(
+            "generation".to_string(),
+            Value::String(sa_uuid()),
+        );
+    }
+    cdp_coord_save(&s)?;
+    cdp_coord_audit("handover", &key, Some(owner_id));
+    Ok(cdp_coord_public(&s))
+}
+
+fn cdp_coord_heartbeat(
+    port: u16,
+    target_id: &str,
+    agent_id: &str,
+    session_token: &str,
+) -> Result<Value, String> {
+    cdp_coord_valid_agent(agent_id)?;
+    cdp_coord_validate(port, target_id)?;
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    let mut s = cdp_coord_load(&key)?.ok_or_else(|| "CDP claim required.".to_string())?;
+    let role = cdp_coord_auth(&s, Some(agent_id), Some(session_token), false)?;
+    let now = now_ms_i64();
+    let expires_at = if role == "owner" {
+        let v = now + CDP_COORD_TTL_MS;
+        s["expiresAt"] = Value::Number(v.into());
+        v
+    } else {
+        let session_exp = s.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0);
+        let v = session_exp.min(now + CDP_COORD_MEMBER_TTL_MS);
+        if let Some(obj) = s.as_object_mut() {
+            if let Some(mmap) = obj.get_mut("members").and_then(|x| x.as_object_mut()) {
+                if let Some(member) = mmap.get_mut(agent_id) {
+                    member["expiresAt"] = Value::Number(v.into());
+                }
+            }
+        }
+        v
+    };
+    cdp_coord_save(&s)?;
+    cdp_coord_audit(&format!("heartbeat_{}", role), &key, Some(agent_id));
+    Ok(serde_json::json!({
+        "agentId": agent_id,
+        "role": role,
+        "expiresAt": expires_at,
+    }))
+}
+
+fn cdp_coord_pause(
+    port: u16,
+    target_id: &str,
+    agent_id: &str,
+    session_token: &str,
+) -> Result<Value, String> {
+    cdp_coord_valid_agent(agent_id)?;
+    cdp_coord_validate(port, target_id)?;
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    let s = cdp_coord_load(&key)?.ok_or_else(|| "Pause requires an active CDP claim.".to_string())?;
+    if s.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) <= now_ms_i64() {
+        return Err("Pause requires an active CDP claim.".to_string());
+    }
+    cdp_coord_auth(&s, Some(agent_id), Some(session_token), true)?;
+    if s.get("paused") == Some(&Value::Bool(true)) {
+        return Ok(cdp_coord_public(&s));
+    }
+    let mut next = s.clone();
+    let rev = next.get("revision").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+    if let Some(obj) = next.as_object_mut() {
+        obj.insert("paused".to_string(), Value::Bool(true));
+        obj.insert(
+            "pausedAt".to_string(),
+            Value::Number(now_ms_i64().into()),
+        );
+        obj.insert("revision".to_string(), Value::Number(rev.into()));
+    }
+    cdp_coord_save(&next)?;
+    cdp_coord_audit("paused_by_owner", &key, Some(agent_id));
+    Ok(cdp_coord_public(&next))
+}
+
+fn cdp_coord_resume(
+    port: u16,
+    target_id: &str,
+    agent_id: &str,
+    session_token: &str,
+    expected_revision: Option<i64>,
+    verify_fresh: &dyn Fn() -> Result<bool, String>,
+) -> Result<Value, String> {
+    cdp_coord_valid_agent(agent_id)?;
+    let Some(expected_revision) = expected_revision else {
+        return Err("Resume requires a fresh target snapshot and expectedRevision.".to_string());
+    };
+    if expected_revision < 0 {
+        return Err("Resume requires a fresh target snapshot and expectedRevision.".to_string());
+    }
+    cdp_coord_validate(port, target_id)?;
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    let s = cdp_coord_load(&key)?.ok_or_else(|| "Resume requires an active CDP claim.".to_string())?;
+    if s.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) <= now_ms_i64() {
+        return Err("Resume requires an active CDP claim.".to_string());
+    }
+    cdp_coord_auth(&s, Some(agent_id), Some(session_token), true)?;
+    if s.get("paused") != Some(&Value::Bool(true)) {
+        return Err("Target is not paused.".to_string());
+    }
+    if s.get("revision").and_then(|v| v.as_i64()).unwrap_or(0) != expected_revision {
+        return Err("CDP stale revision: refresh snapshot before resuming.".to_string());
+    }
+    if !verify_fresh()? {
+        return Err("Resume target document cannot be verified; leave agent paused.".to_string());
+    }
+    let mut next = s.clone();
+    let rev = next.get("revision").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+    if let Some(obj) = next.as_object_mut() {
+        obj.insert("paused".to_string(), Value::Bool(false));
+        obj.remove("pausedAt");
+        obj.insert("generation".to_string(), Value::String(sa_uuid()));
+        obj.insert("revision".to_string(), Value::Number(rev.into()));
+    }
+    cdp_coord_save(&next)?;
+    cdp_coord_audit("resumed_by_owner", &key, Some(agent_id));
+    Ok(cdp_coord_public(&next))
+}
+
+fn cdp_coord_participation(
+    port: u16,
+    target_id: &str,
+    agent_id: &str,
+    session_token: &str,
+) -> Result<Value, String> {
+    cdp_coord_valid_agent(agent_id)?;
+    cdp_coord_validate(port, target_id)?;
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    let s = cdp_coord_load(&key)?.ok_or_else(|| "CDP session not active.".to_string())?;
+    if s.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) <= now_ms_i64() {
+        return Err("CDP session not active.".to_string());
+    }
+    cdp_coord_auth(&s, Some(agent_id), Some(session_token), false)?;
+    Ok(cdp_coord_public(&s))
+}
+
+fn cdp_coord_list() -> Result<Vec<Value>, String> {
+    let owners = cdp_coord_dir().join("owners");
+    let rd = match std::fs::read_dir(&owners) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let now = now_ms_i64();
+    let mut out: Vec<Value> = Vec::new();
+    for entry in rd.filter_map(|e| e.ok()) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let valid_name = name.len() == 69
+            && name.ends_with(".json")
+            && name[..64].bytes().all(|b| b.is_ascii_hexdigit() && !(b >= b'A' && b <= b'F'));
+        if !valid_name {
+            continue;
+        }
+        let key = &name[..64];
+        if let Some(session) = cdp_coord_load(key)? {
+            if session.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) > now {
+                out.push(cdp_coord_public(&session));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn cdp_coord_activity(sessions: &[Value]) -> Vec<Value> {
+    const ALLOWED: &[&str] = &[
+        "claim", "renew", "release", "rebind", "share_enabled", "share_disabled", "join",
+        "leave", "revoke", "handover", "write_success", "write_failed",
+        "write_denied_observer", "write_denied_paused", "paused_by_owner", "resumed_by_owner",
+    ];
+    if sessions.is_empty() {
+        return Vec::new();
+    }
+    let mut by_key16: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    for s in sessions {
+        if let Some(k) = s.get("key").and_then(|v| v.as_str()) {
+            by_key16.insert(k.chars().take(16).collect(), s.clone());
+        }
+    }
+    let path = cdp_coord_dir().join("events.jsonl");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let now = now_ms_i64();
+    let mut recent: Vec<Value> = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = lines.len();
+    while i > 0 && recent.len() < 32 {
+        i -= 1;
+        let Ok(raw) = serde_json::from_str::<Value>(lines[i]) else {
+            continue;
+        };
+        let Some(key16) = raw.get("key").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(event) = raw.get("event").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if !ALLOWED.contains(&event) {
+            continue;
+        }
+        let Some(session) = by_key16.get(key16) else {
+            continue;
+        };
+        let Some(actor) = raw.get("actor").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let is_participant = session
+            .get("participants")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .any(|p| p.get("agentId").and_then(|v| v.as_str()) == Some(actor))
+            })
+            .unwrap_or(false);
+        if !is_participant {
+            continue;
+        }
+        let time_text = raw.get("time").and_then(|v| v.as_str()).unwrap_or("");
+        let at = iso_to_ms(time_text).unwrap_or(0);
+        let claimed_at = session.get("claimedAt").and_then(|v| v.as_i64()).unwrap_or(0);
+        if at == 0 || at > now + 10_000 || at < now - 3_600_000 || at < claimed_at - 1000 {
+            continue;
+        }
+        recent.push(serde_json::json!({
+            "port": session.get("port").cloned().unwrap_or(Value::Null),
+            "targetId": session.get("targetId").cloned().unwrap_or(Value::Null),
+            "actor": actor,
+            "event": event,
+            "at": at,
+        }));
+    }
+    recent
+}
+
+fn iso_to_ms(text: &str) -> Option<i64> {
+    // Handles the ms_to_iso8601 output shape (and TS Date.toISOString()).
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 {
+        return None;
+    }
+    let num = |a: usize, b: usize| -> Option<i64> { text.get(a..b)?.parse::<i64>().ok() };
+    let year = num(0, 4)?;
+    let month = num(5, 7)?;
+    let day = num(8, 10)?;
+    let hh = num(11, 13)?;
+    let mm = num(14, 16)?;
+    let ss = num(17, 19)?;
+    let milli: i64 = if bytes.len() > 20 && bytes.get(19) == Some(&b'.') {
+        let frac: String = text[20..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        let mut padded = frac.clone();
+        while padded.len() < 3 {
+            padded.push('0');
+        }
+        padded[..3].parse::<i64>().unwrap_or(0)
+    } else {
+        0
+    };
+    // days from civil (Howard Hinnant inverse)
+    let y_adj = if month <= 2 { year - 1 } else { year };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = y_adj - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some((((days * 24 + hh) * 60 + mm) * 60 + ss) * 1000 + milli)
+}
+
+fn cdp_coord_status(port_filter: Option<u16>) -> Result<Value, String> {
+    let all = cdp_coord_list()?;
+    let sessions: Vec<Value> = all
+        .iter()
+        .filter(|s| port_filter.map(|p| s.get("port").and_then(|v| v.as_i64()) == Some(p as i64)).unwrap_or(true))
+        .cloned()
+        .collect();
+    let queue: Vec<Value> = Vec::new();
+    let activity = cdp_coord_activity(&sessions);
+    let agents: std::collections::HashSet<String> = sessions
+        .iter()
+        .flat_map(|s| {
+            s.get("participants")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|p| p.get("agentId").and_then(|v| v.as_str()).map(|a| a.to_string()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "sessions": sessions,
+        "queue": queue,
+        "activity": activity,
+        "cursors": [],
+        "summary": {
+            "activeAgents": agents.len(),
+            "activeTabs": sessions.len(),
+            "queued": 0,
+            "busyTargets": 0,
+            "extensionBlocked": !sessions.is_empty(),
+        },
+    }))
+}
+
+fn cdp_coord_shared_precheck(
+    port: u16,
+    target_id: &str,
+    agent_id: Option<&str>,
+    session_token: Option<&str>,
+) -> Result<(), String> {
+    let _guard = cdp_coord_lock().lock().unwrap();
+    let key = cdp_coord_key(port, target_id);
+    let session = cdp_coord_load(&key)?;
+    match session {
+        Some(s)
+            if s.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) > now_ms_i64() =>
+        {
+            let role = cdp_coord_auth(&s, agent_id, session_token, false)?;
+            if s.get("mode").and_then(|v| v.as_str()) != Some("shared") {
+                return Err("Shared snapshot requires shared mode.".to_string());
+            }
+            if role == "owner" {
+                let mut next = s.clone();
+                next["expiresAt"] = Value::Number((now_ms_i64() + CDP_COORD_TTL_MS).into());
+                let _ = cdp_coord_save(&next);
+            }
+            Ok(())
+        }
+        _ => Err("CDP read denied: expired or unclaimed tab; claim target explicitly.".to_string()),
+    }
+}
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -32332,6 +33308,25 @@ fn execute_control_chrome_cdp(
         "frame_snapshot",
         "frame_type",
         "frame_scroll",
+        "claim_target",
+        "release_target",
+        "recover_session",
+        "recover_target",
+        "list_sessions",
+        "coordinator_status",
+        "transport_status",
+        "heartbeat_session",
+        "pause_target",
+        "resume_target",
+        "share_target",
+        "stop_sharing",
+        "invite_agent",
+        "join_target",
+        "leave_target",
+        "revoke_agent",
+        "handover_target",
+        "session_participants",
+        "shared_snapshot",
     ];
     if command_raw.is_empty() {
         return (
@@ -32359,7 +33354,29 @@ fn execute_control_chrome_cdp(
             true,
         );
     }
-    if command != "list_targets"
+    let open_read_coord = matches!(
+        command.as_str(),
+        "list_targets"
+            | "claim_target"
+            | "recover_session"
+            | "recover_target"
+            | "release_target"
+            | "list_sessions"
+            | "coordinator_status"
+            | "transport_status"
+            | "share_target"
+            | "stop_sharing"
+            | "invite_agent"
+            | "join_target"
+            | "leave_target"
+            | "revoke_agent"
+            | "handover_target"
+            | "session_participants"
+            | "heartbeat_session"
+            | "pause_target"
+            | "resume_target"
+    );
+    if !open_read_coord
         && !session_granted(&req.session_id)
         && yolo_mode() == "off"
         && !ask_permission(req, tc, args, description, false)
@@ -32396,8 +33413,314 @@ fn execute_control_chrome_cdp(
             Some(t)
         }
     };
+    // Coordinator opts (TS: agentId/sessionToken args-first, expectedRevision payload-first).
+    let agent_id_opt: Option<String> = {
+        let a = field_str("agentId");
+        if a.is_empty() { None } else { Some(a) }
+    };
+    let session_token_opt: Option<String> = match field("sessionToken") {
+        Value::Null => None,
+        Value::String(s) => Some(s),
+        other => Some(other.to_string()),
+    };
+    let expected_revision_opt: Option<i64> = {
+        let raw = payload
+            .get("expectedRevision")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .or_else(|| args.get("expectedRevision").filter(|v| !v.is_null()).cloned());
+        match raw {
+            None => None,
+            Some(Value::Number(n)) => match n.as_i64().filter(|i| *i >= 0) {
+                Some(i) if n.as_f64().map(|f| f.fract() == 0.0).unwrap_or(false) => Some(i),
+                _ => {
+                    return (
+                        "control_chrome_cdp failed: expectedRevision must be a nonnegative integer."
+                            .to_string(),
+                        false,
+                    )
+                }
+            },
+            Some(Value::String(s)) => match s.trim().parse::<i64>() {
+                Ok(i) if i >= 0 => Some(i),
+                _ => {
+                    return (
+                        "control_chrome_cdp failed: expectedRevision must be a nonnegative integer."
+                            .to_string(),
+                        false,
+                    )
+                }
+            },
+            Some(_) => {
+                return (
+                    "control_chrome_cdp failed: expectedRevision must be a nonnegative integer."
+                        .to_string(),
+                    false,
+                )
+            }
+        }
+    };
     let run = (|| -> Result<String, String> {
+        let command: String = if command == "shared_snapshot" {
+            let picked = cdp_pick_page_target(port, target_id_opt.as_deref())?;
+            let picked_id = picked
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            cdp_coord_shared_precheck(
+                port,
+                &picked_id,
+                agent_id_opt.as_deref(),
+                session_token_opt.as_deref(),
+            )?;
+            "snapshot".to_string()
+        } else {
+            command.clone()
+        };
         match command.as_str() {
+            "transport_status" => {
+                let sessions = cdp_coord_list()?;
+                Ok(serde_json::json!({
+                    "transport": "managed",
+                    "host": std::env::var("SUPERAGENT_CDP_HOST")
+                        .unwrap_or_else(|_| "127.0.0.1".to_string()),
+                    "port": port,
+                    "sessions": sessions,
+                })
+                .to_string())
+            }
+            "list_sessions" => {
+                Ok(serde_json::json!({"sessions": cdp_coord_list()?}).to_string())
+            }
+            "coordinator_status" => Ok(cdp_coord_status(Some(port))?.to_string()),
+            "claim_target" | "recover_session" | "release_target" => {
+                let (Some(tid), Some(agent)) = (target_id_opt.clone(), agent_id_opt.clone())
+                else {
+                    return Ok(
+                        "control_chrome_cdp failed: targetId and agentId are required."
+                            .to_string(),
+                    );
+                };
+                let picked = cdp_pick_page_target(port, Some(&tid))?;
+                let picked_id = picked
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if command == "release_target" {
+                    cdp_coord_release(port, &picked_id, &agent, session_token_opt.as_deref())?;
+                    Ok(format!(
+                        "control_chrome_cdp: released target {} for agent {}",
+                        picked_id, agent
+                    ))
+                } else {
+                    let claim = cdp_coord_claim(
+                        port,
+                        &picked_id,
+                        &agent,
+                        session_token_opt.as_deref(),
+                    )?;
+                    let mut out = claim.as_object().cloned().unwrap_or_default();
+                    out.insert(
+                        "status".to_string(),
+                        Value::String(
+                            if command == "recover_session" {
+                                "recovered"
+                            } else {
+                                "claimed"
+                            }
+                            .to_string(),
+                        ),
+                    );
+                    Ok(Value::Object(out).to_string())
+                }
+            }
+            "recover_target" => {
+                let previous = field_str("previousTargetId");
+                let expected_url = field_str("expectedUrl");
+                let recover_by_url = field("recoverByUrl") == Value::Bool(true);
+                if previous.is_empty()
+                    || agent_id_opt.is_none()
+                    || session_token_opt.is_none()
+                    || (target_id_opt.is_none() && !recover_by_url)
+                {
+                    return Ok("control_chrome_cdp failed: recover_target requires previousTargetId, agentId, sessionToken and explicit targetId or recoverByUrl with exact expectedUrl.".to_string());
+                }
+                let agent = agent_id_opt.clone().unwrap();
+                let token = session_token_opt.clone().unwrap();
+                let (picked_id, verification): (String, &str) =
+                    if target_id_opt.is_none() && recover_by_url {
+                        if expected_url.is_empty() {
+                            return Err(
+                                "recoverByUrl requires exact expectedUrl.".to_string()
+                            );
+                        }
+                        let targets = cdp_list_targets(port)?;
+                        let matching: Vec<&Value> = targets
+                            .iter()
+                            .filter(|t| {
+                                t.get("url").and_then(|v| v.as_str())
+                                    == Some(expected_url.as_str())
+                            })
+                            .collect();
+                        if matching.len() != 1 {
+                            return Err("Recovery target ambiguous or missing: expected one exact URL match.".to_string());
+                        }
+                        (
+                            matching[0]
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            "unique_exact_url",
+                        )
+                    } else {
+                        let picked = cdp_pick_page_target(port, target_id_opt.as_deref())?;
+                        let picked_url = picked
+                            .get("url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if !expected_url.is_empty() && picked_url != expected_url {
+                            return Err(
+                                "Recovery target URL mismatch; refusing unsafe rebind."
+                                    .to_string(),
+                            );
+                        }
+                        (
+                            picked
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            "explicit_target",
+                        )
+                    };
+                let next = cdp_coord_rebind(port, &previous, &picked_id, &agent, &token)?;
+                let mut out = next.as_object().cloned().unwrap_or_default();
+                out.insert("status".to_string(), Value::String("rebound".to_string()));
+                out.insert(
+                    "verification".to_string(),
+                    Value::String(verification.to_string()),
+                );
+                out.insert(
+                    "participantsReinviteRequired".to_string(),
+                    Value::Bool(true),
+                );
+                Ok(Value::Object(out).to_string())
+            }
+            "heartbeat_session" | "share_target" | "stop_sharing" | "invite_agent"
+            | "join_target" | "leave_target" | "revoke_agent" | "handover_target"
+            | "session_participants" | "pause_target" | "resume_target" => {
+                let (Some(tid), Some(agent)) = (target_id_opt.clone(), agent_id_opt.clone())
+                else {
+                    return Err(
+                        "Shared tab command requires targetId and agentId.".to_string()
+                    );
+                };
+                let token = session_token_opt.clone().unwrap_or_default();
+                let member_id = field_str("memberId");
+                match command.as_str() {
+                    "heartbeat_session" => {
+                        Ok(cdp_coord_heartbeat(port, &tid, &agent, &token)?.to_string())
+                    }
+                    "share_target" => Ok(serde_json::json!({
+                        "status": "shared",
+                        "session": cdp_coord_set_sharing(port, &tid, &agent, &token, true)?,
+                    })
+                    .to_string()),
+                    "stop_sharing" => Ok(serde_json::json!({
+                        "status": "isolated",
+                        "session": cdp_coord_set_sharing(port, &tid, &agent, &token, false)?,
+                    })
+                    .to_string()),
+                    "invite_agent" => {
+                        let role = field_str("role");
+                        Ok(cdp_coord_invite(port, &tid, &agent, &token, &member_id, &role)?
+                            .to_string())
+                    }
+                    "join_target" => {
+                        let invite_id = field_str("inviteId");
+                        let invitation_token = field_str("invitationToken");
+                        let joined =
+                            cdp_coord_join(port, &tid, &agent, &invite_id, &invitation_token)?;
+                        let mut out = joined.as_object().cloned().unwrap_or_default();
+                        out.insert(
+                            "status".to_string(),
+                            Value::String("joined".to_string()),
+                        );
+                        Ok(Value::Object(out).to_string())
+                    }
+                    "leave_target" => {
+                        cdp_coord_leave(port, &tid, &agent, &token)?;
+                        Ok(serde_json::json!({
+                            "status": "left",
+                            "agentId": agent,
+                            "targetId": tid,
+                        })
+                        .to_string())
+                    }
+                    "revoke_agent" => Ok(serde_json::json!({
+                        "status": "revoked",
+                        "session": cdp_coord_revoke(port, &tid, &agent, &token, &member_id)?,
+                    })
+                    .to_string()),
+                    "handover_target" => Ok(serde_json::json!({
+                        "status": "handed_over",
+                        "session": cdp_coord_handover(port, &tid, &agent, &token, &member_id)?,
+                    })
+                    .to_string()),
+                    "session_participants" => Ok(serde_json::json!({
+                        "session": cdp_coord_participation(port, &tid, &agent, &token)?,
+                    })
+                    .to_string()),
+                    "pause_target" => Ok(serde_json::json!({
+                        "status": "paused",
+                        "session": cdp_coord_pause(port, &tid, &agent, &token)?,
+                    })
+                    .to_string()),
+                    "resume_target" => {
+                        let Some(expected_revision) = expected_revision_opt else {
+                            return Err(
+                                "resume_target requires an explicit expectedRevision."
+                                    .to_string(),
+                            );
+                        };
+                        let expected_url = field_str("expectedUrl");
+                        if expected_url.is_empty() || expected_url.chars().count() > 4096 {
+                            return Err("resume_target requires exact expectedUrl from a fresh target snapshot.".to_string());
+                        }
+                        let tid_c = tid.clone();
+                        let expected_url_c = expected_url.clone();
+                        let verify = move || -> Result<bool, String> {
+                            let picked = cdp_pick_page_target(port, Some(&tid_c))?;
+                            let url = picked
+                                .get("url")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if url != expected_url_c.as_str() {
+                                return Err("Resume target URL changed; refresh snapshot and expectedUrl.".to_string());
+                            }
+                            let (mut client, _, _) = cdp_page_client(port, Some(&tid_c))?;
+                            let res = client.call(
+                                "Runtime.evaluate",
+                                serde_json::json!({"expression": "Boolean(document.documentElement && document.documentElement.isConnected)", "returnByValue": true}),
+                            )?;
+                            Ok(res.pointer("/result/value") == Some(&Value::Bool(true)))
+                        };
+                        Ok(serde_json::json!({
+                            "status": "resumed",
+                            "session": cdp_coord_resume(
+                                port, &tid, &agent, &token,
+                                Some(expected_revision), &verify,
+                            )?,
+                        })
+                        .to_string())
+                    }
+                    _ => Err(command.clone()),
+                }
+            }
             "list_targets" => {
                 let targets = cdp_list_targets(port)?;
                 if targets.is_empty() {
@@ -47400,6 +48723,36 @@ process.stdin.on("data", (chunk) => {
                             sse_text("shot-ok")
                         } else if last_content.contains("Stub Title") {
                             sse_text("eval-ok")
+                        } else if last_content.contains("\"status\":\"claimed\"") {
+                            sse_text("coord-claim-ok")
+                        } else if last_content.contains("Shared snapshot requires shared mode") {
+                            sse_text("coord-shared-deny-ok")
+                        } else if last_content.contains("\"status\":\"shared\"") {
+                            sse_text("coord-share-ok")
+                        } else if last_content.contains("\"invitationToken\"") {
+                            sse_text("coord-invite-ok")
+                        } else if last_content.contains("\"status\":\"joined\"") && last_content.contains("\"role\":\"contributor\"") {
+                            sse_text("coord-join-ok")
+                        } else if last_content.contains("\"status\":\"paused\"") {
+                            sse_text("coord-pause-ok")
+                        } else if last_content.contains("\"status\":\"resumed\"") {
+                            sse_text("coord-resume-ok")
+                        } else if last_content.contains("\"status\":\"handed_over\"") {
+                            sse_text("coord-handover-ok")
+                        } else if last_content.contains("\"participants\"") && last_content.contains("guest57") {
+                            sse_text("coord-parts-ok")
+                        } else if last_content.contains("\"role\":\"contributor\"") {
+                            sse_text("coord-hb-ok")
+                        } else if last_content.contains("released target t1 for agent guest57") {
+                            sse_text("coord-release-ok")
+                        } else if last_content.contains("\"sessions\":[]") {
+                            sse_text("coord-empty-ok")
+                        } else if last_content.contains("\"extensionBlocked\":true") {
+                            sse_text("coord-status-ok")
+                        } else if last_content.contains("\"transport\":\"managed\"") {
+                            sse_text("coord-transport-ok")
+                        } else if last_content.contains("\"agentId\":\"agent57\"") {
+                            sse_text("coord-list-ok")
                         } else if last_content.contains("\"staged\": false") {
                             sse_text("pl-validate2-ok")
                         } else if last_content.contains(".provenance.json") {
@@ -47880,6 +49233,103 @@ process.stdin.on("data", (chunk) => {
                             "call_99",
                             "rmemory_conversation_add",
                             &serde_json::json!({"session_id": "sess-live-1", "role": "user", "content": "remember the launch code phrase falcon"}),
+                        )
+                    } else if last_content.contains("claim the stub tab") {
+                        sse_tool(
+                            "call_311",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "claim_target", "targetId": "t1", "agentId": "agent57"}),
+                        )
+                    } else if last_content.contains("list the coordinator sessions") {
+                        sse_tool(
+                            "call_312",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "list_sessions"}),
+                        )
+                    } else if last_content.contains("coordinator transport status") {
+                        sse_tool(
+                            "call_313",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "transport_status"}),
+                        )
+                    } else if last_content.contains("coordinator status check") {
+                        sse_tool(
+                            "call_314",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "coordinator_status"}),
+                        )
+                    } else if last_content.contains("shared snapshot denied") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_315",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "shared_snapshot", "targetId": "t1", "agentId": "agent57", "sessionToken": tok}),
+                        )
+                    } else if last_content.contains("share the stub tab") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_316",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "share_target", "targetId": "t1", "agentId": "agent57", "sessionToken": tok}),
+                        )
+                    } else if last_content.contains("invite a guest agent") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_317",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "invite_agent", "targetId": "t1", "agentId": "agent57", "sessionToken": tok, "memberId": "guest57", "role": "contributor"}),
+                        )
+                    } else if last_content.contains("join the shared tab") {
+                        let pair = std::env::var("SUPERAGENT_TEST_COORD_INVITE").unwrap_or_default();
+                        let mut parts = pair.split('|');
+                        let invite_id = parts.next().unwrap_or("").to_string();
+                        let invitation_token = parts.next().unwrap_or("").to_string();
+                        sse_tool(
+                            "call_318",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "join_target", "targetId": "t1", "agentId": "guest57", "inviteId": invite_id, "invitationToken": invitation_token}),
+                        )
+                    } else if last_content.contains("list the session participants") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_319",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "session_participants", "targetId": "t1", "agentId": "agent57", "sessionToken": tok}),
+                        )
+                    } else if last_content.contains("heartbeat the guest session") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_GUEST_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_320",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "heartbeat_session", "targetId": "t1", "agentId": "guest57", "sessionToken": tok}),
+                        )
+                    } else if last_content.contains("pause the stub tab") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_321",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "pause_target", "targetId": "t1", "agentId": "agent57", "sessionToken": tok}),
+                        )
+                    } else if last_content.contains("resume the stub tab") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_322",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "resume_target", "targetId": "t1", "agentId": "agent57", "sessionToken": tok, "expectedRevision": 1, "expectedUrl": "http://stub-r57/"}),
+                        )
+                    } else if last_content.contains("handover the stub tab") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_323",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "handover_target", "targetId": "t1", "agentId": "agent57", "sessionToken": tok, "memberId": "guest57"}),
+                        )
+                    } else if last_content.contains("release the stub tab") {
+                        let tok = std::env::var("SUPERAGENT_TEST_COORD_GUEST_TOKEN").unwrap_or_default();
+                        sse_tool(
+                            "call_324",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "release_target", "targetId": "t1", "agentId": "guest57", "sessionToken": tok}),
                         )
                     } else if last_content.contains("scaffold the wp plugin") {
                         sse_tool(
@@ -55973,6 +57423,240 @@ Bun.serve({
                 .contains("pl-dup-ok")
         );
         unsubscribe_events(sub_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cdp_coord_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let cdp_port: u16 = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let stub_source = r##"const port = Number(process.env.CDP_PORT || 19222);
+const targets = [{ id: "t1", type: "page", title: "Stub57", url: "http://stub-r57/", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t1` }];
+Bun.serve({
+  port,
+  fetch(req, server) {
+    const url = new URL(req.url);
+    if (url.pathname === "/json/list") return Response.json(targets);
+    if (url.pathname === "/json/version") return Response.json({ Browser: "StubChrome/1.0", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stub` });
+    if (server.upgrade(req)) return undefined;
+    return new Response("no", { status: 404 });
+  },
+  websocket: {
+    message(ws, msg) {
+      let m;
+      try { m = JSON.parse(String(msg)); } catch { return; }
+      const p = m.params || {};
+      if (m.method === "Runtime.evaluate") {
+        ws.send(JSON.stringify({ id: m.id, result: { result: { type: "boolean", value: true } } }));
+        return;
+      }
+      ws.send(JSON.stringify({ id: m.id, result: {} }));
+    },
+  },
+});
+"##;
+        let stub_path = dir.join("cdp-coord-stub.mjs");
+        std::fs::write(&stub_path, stub_source).unwrap();
+        let mut cdp_child = std::process::Command::new("bun")
+            .arg(&stub_path)
+            .env("CDP_PORT", cdp_port.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn bun cdp stub");
+        let mut ready = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", cdp_port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(ready, "cdp stub did not start on port {cdp_port}");
+        std::env::set_var("SUPERAGENT_CDP_PORT", cdp_port.to_string());
+        std::env::set_var(
+            "SUPERAGENT_CDP_SESSION_DIR",
+            dir.join("cdp-sessions").to_string_lossy().replace('\\', "/"),
+        );
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+        let extract_after = |key: &str| -> String {
+            let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+            let Some(pos) = reqs.rfind(key) else {
+                return String::new();
+            };
+            let rest = &reqs[pos + key.len()..];
+            let mut best = String::new();
+            let mut cur = String::new();
+            for ch in rest.chars() {
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                    cur.push(ch);
+                    if cur.len() > best.len() {
+                        best = cur.clone();
+                    }
+                    if cur.len() >= 100 {
+                        break;
+                    }
+                } else if cur.len() >= 20 {
+                    break;
+                } else {
+                    cur.clear();
+                }
+            }
+            if best.len() >= 20 {
+                best
+            } else {
+                String::new()
+            }
+        };
+
+        assert!(
+            run_turn(&mut engine, "claim the stub tab please", "coordflow-001")
+                .contains("coord-claim-ok")
+        );
+        {
+            let tok = extract_after("sessionToken");
+            assert!(!tok.is_empty(), "owner sessionToken must be issued");
+            std::env::set_var("SUPERAGENT_TEST_COORD_TOKEN", &tok);
+        }
+        assert!(
+            run_turn(&mut engine, "list the coordinator sessions please", "coordflow-002")
+                .contains("coord-list-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "coordinator transport status please", "coordflow-003")
+                .contains("coord-transport-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "coordinator status check please", "coordflow-004")
+                .contains("coord-status-ok")
+        );
+        let out_shared = run_turn(&mut engine, "shared snapshot denied please", "coordflow-005");
+        assert!(out_shared.contains("coord-shared-deny-ok"), "assembled: {out_shared}");
+        assert!(
+            run_turn(&mut engine, "share the stub tab please", "coordflow-006")
+                .contains("coord-share-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "invite a guest agent please", "coordflow-007")
+                .contains("coord-invite-ok")
+        );
+        {
+            let invite_id = extract_after("inviteId");
+            let invitation_token = extract_after("invitationToken");
+            assert!(!invite_id.is_empty() && !invitation_token.is_empty(), "invite credentials missing");
+            std::env::set_var(
+                "SUPERAGENT_TEST_COORD_INVITE",
+                format!("{}|{}", invite_id, invitation_token),
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "join the shared tab please", "coordflow-008")
+                .contains("coord-join-ok")
+        );
+        {
+            let gtok = extract_after("sessionToken");
+            assert!(!gtok.is_empty(), "guest sessionToken must be issued");
+            std::env::set_var("SUPERAGENT_TEST_COORD_GUEST_TOKEN", &gtok);
+        }
+        assert!(
+            run_turn(&mut engine, "list the session participants please", "coordflow-009")
+                .contains("coord-parts-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "heartbeat the guest session please", "coordflow-010")
+                .contains("coord-hb-ok")
+        );
+        let out_pause = run_turn(&mut engine, "pause the stub tab please", "coordflow-011");
+        assert!(out_pause.contains("coord-pause-ok"), "assembled: {out_pause}");
+        assert!(
+            run_turn(&mut engine, "resume the stub tab please", "coordflow-012")
+                .contains("coord-resume-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "handover the stub tab please", "coordflow-013")
+                .contains("coord-handover-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "release the stub tab please", "coordflow-014")
+                .contains("coord-release-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "list the coordinator sessions again please", "coordflow-015")
+                .contains("coord-empty-ok")
+        );
+        std::env::remove_var("SUPERAGENT_CDP_PORT");
+        std::env::remove_var("SUPERAGENT_CDP_SESSION_DIR");
+        std::env::remove_var("SUPERAGENT_TEST_COORD_TOKEN");
+        std::env::remove_var("SUPERAGENT_TEST_COORD_GUEST_TOKEN");
+        std::env::remove_var("SUPERAGENT_TEST_COORD_INVITE");
+        unsubscribe_events(sub_id);
+        let _ = cdp_child.kill();
+        let _ = cdp_child.wait();
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -337,3 +337,7 @@ formatter; live run repeated the lifecycle via run_background_process.
 Slice 56 (plugin authoring) evidence: fixture test proves scaffold files +
 HMAC provenance, validate/test/diff, enable promotion; live run executed
 the full lifecycle with node subprocess test in a temp workspace.
+
+Slice 57 (CDP coordinator) evidence: fixture test with bun CDP stub runs
+the full 15-step lease lifecycle; live run repeated it against real
+headless Chrome (pause revision 1 → resume revision 2 → handover).
