@@ -4559,17 +4559,29 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "click", "type", "wait_for", "extract_links", "select_option", "check_form", "screenshot", "get_cookies"]},
+                        "command": {"type": "string", "enum": ["list_targets", "new_tab", "close_tab", "activate", "navigate", "evaluate", "snapshot", "read_page", "click", "type", "wait_for", "extract_links", "select_option", "check_form", "pdf", "emulate_device", "drag_and_drop", "screenshot", "get_cookies"]},
                         "payload": {"type": ["object", "string"]},
                         "url": {"type": "string"},
                         "debug_port": {"type": "number"},
                         "targetId": {"type": "string"},
                         "outputPath": {"type": "string"},
-                        "fullPage": {"type": "boolean"}
+                        "fullPage": {"type": "boolean"},
+                        "preset": {"type": "string", "description": "Optional device preset for emulate_device ('mobile', 'tablet', 'desktop', 'android', 'laptop', 'reset')."},
+                        "device": {"type": "string", "description": "Alias for preset in emulate_device."},
+                        "orientation": {"type": "string", "enum": ["portrait", "landscape"], "description": "Optional screen orientation for emulate_device."},
+                        "width": {"type": "number"},
+                        "height": {"type": "number"},
+                        "scale": {"type": "number"},
+                        "touch": {"type": "boolean"},
+                        "userAgent": {"type": "string"},
+                        "source": {"description": "Optional source selector, {x,y}, or index for drag_and_drop."},
+                        "target": {"description": "Optional target selector, {x,y}, or index for drag_and_drop."},
+                        "mode": {"type": "string", "enum": ["mouse", "html5", "both"]},
+                        "includeBase64": {"type": "boolean"}
                     },
                     "required": ["command"]
                 }
@@ -21727,6 +21739,770 @@ fn cdp_parse_action_result(raw: &str) -> CdpActionParsed {
     }
 }
 
+fn cdp_num_fmt(f: f64) -> String {
+    if f.fract() == 0.0 && f.is_finite() && f.abs() < 9.0e15 {
+        format!("{}", f as i64)
+    } else {
+        format!("{f}")
+    }
+}
+
+fn cdp_num_value(f: f64) -> Value {
+    if f.fract() == 0.0 && f.is_finite() && f.abs() < 9.0e15 {
+        Value::Number((f as i64).into())
+    } else {
+        serde_json::Number::from_f64(f)
+            .map(Value::Number)
+            .unwrap_or(Value::Null)
+    }
+}
+
+fn cdp_save_pdf_artifact(
+    workspace: &str,
+    base64_data: &str,
+    output_path: Option<&str>,
+) -> Result<(String, usize), String> {
+    if base64_data.is_empty() {
+        return Err("CDP PDF data is empty.".to_string());
+    }
+    let estimated = base64_data.len() * 3 / 4;
+    if estimated > 25 * 1024 * 1024 {
+        return Err(
+            "PDF exceeds the 25 MiB output limit; reduce page size or split the document."
+                .to_string(),
+        );
+    }
+    let saved_path = match output_path {
+        Some(p) if !p.is_empty() => resolve_against_workspace(workspace, p),
+        _ => format!(
+            "{}/cdp_document_{}.pdf",
+            workspace.trim_end_matches('/'),
+            now_ms_i64()
+        ),
+    };
+    let allow_external =
+        std::env::var("SUPERAGENT_CDP_ALLOW_EXTERNAL_OUTPUT").map(|v| v == "true").unwrap_or(false);
+    if !allow_external {
+        let root_norm = normalize_cmp_path(workspace);
+        let saved_norm = normalize_cmp_path(&saved_path);
+        if !saved_norm.starts_with(&format!("{root_norm}/")) && saved_norm != root_norm {
+            return Err(
+                "PDF outputPath must remain inside the current workspace. Set SUPERAGENT_CDP_ALLOW_EXTERNAL_OUTPUT=true only when external output paths are intentional."
+                    .to_string(),
+            );
+        }
+    }
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let bytes = STANDARD
+        .decode(base64_data)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > 25 * 1024 * 1024 {
+        return Err("PDF exceeds the 25 MiB output limit.".to_string());
+    }
+    if let Some(parent) = Path::new(&saved_path).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&saved_path, &bytes).map_err(|e| e.to_string())?;
+    Ok((saved_path, bytes.len()))
+}
+
+struct CdpDevicePreset {
+    name: &'static str,
+    width: f64,
+    height: f64,
+    scale: f64,
+    mobile: bool,
+    touch: bool,
+    user_agent: &'static str,
+    platform: &'static str,
+    description: &'static str,
+}
+
+const CDP_DEVICE_PRESETS: &[(&str, CdpDevicePreset)] = &[
+    (
+        "mobile",
+        CdpDevicePreset {
+            name: "mobile",
+            width: 390.0,
+            height: 844.0,
+            scale: 3.0,
+            mobile: true,
+            touch: true,
+            user_agent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+            platform: "iPhone",
+            description: "Modern Smartphone (iPhone 14/15/16, 390x844 @3x, touch)",
+        },
+    ),
+    (
+        "iphone",
+        CdpDevicePreset {
+            name: "iphone",
+            width: 390.0,
+            height: 844.0,
+            scale: 3.0,
+            mobile: true,
+            touch: true,
+            user_agent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+            platform: "iPhone",
+            description: "Apple iPhone (390x844 @3x, touch)",
+        },
+    ),
+    (
+        "android",
+        CdpDevicePreset {
+            name: "android",
+            width: 412.0,
+            height: 915.0,
+            scale: 2.625,
+            mobile: true,
+            touch: true,
+            user_agent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+            platform: "Linux armv8l",
+            description: "Android Device (Google Pixel 8 / Galaxy, 412x915 @2.6x, touch)",
+        },
+    ),
+    (
+        "pixel",
+        CdpDevicePreset {
+            name: "pixel",
+            width: 412.0,
+            height: 915.0,
+            scale: 2.625,
+            mobile: true,
+            touch: true,
+            user_agent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+            platform: "Linux armv8l",
+            description: "Google Pixel (412x915 @2.6x, touch)",
+        },
+    ),
+    (
+        "tablet",
+        CdpDevicePreset {
+            name: "tablet",
+            width: 820.0,
+            height: 1180.0,
+            scale: 2.0,
+            mobile: true,
+            touch: true,
+            user_agent: "Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+            platform: "iPad",
+            description: "Tablet (iPad Air / Pro 11, 820x1180 @2x, touch)",
+        },
+    ),
+    (
+        "ipad",
+        CdpDevicePreset {
+            name: "ipad",
+            width: 820.0,
+            height: 1180.0,
+            scale: 2.0,
+            mobile: true,
+            touch: true,
+            user_agent: "Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+            platform: "iPad",
+            description: "Apple iPad (820x1180 @2x, touch)",
+        },
+    ),
+    (
+        "desktop",
+        CdpDevicePreset {
+            name: "desktop",
+            width: 1920.0,
+            height: 1080.0,
+            scale: 1.0,
+            mobile: false,
+            touch: false,
+            user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            platform: "Win32",
+            description: "Desktop 1080p (1920x1080 @1x, mouse/keyboard)",
+        },
+    ),
+    (
+        "laptop",
+        CdpDevicePreset {
+            name: "laptop",
+            width: 1366.0,
+            height: 768.0,
+            scale: 1.0,
+            mobile: false,
+            touch: false,
+            user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            platform: "Win32",
+            description: "Compact Laptop / 720p (1366x768 @1x)",
+        },
+    ),
+];
+
+fn cdp_format_presets_help() -> String {
+    let mut lines: Vec<String> = CDP_DEVICE_PRESETS
+        .iter()
+        .map(|(key, p)| format!("  - {:<10}: {}", key, p.description))
+        .collect();
+    lines.push("  - reset     : Restore native desktop viewport and clear overrides".to_string());
+    format!("Available device presets:\n{}", lines.join("\n"))
+}
+
+fn cdp_execute_emulation(
+    client: &mut CdpClient,
+    field: &dyn Fn(&str) -> Value,
+) -> Result<String, String> {
+    let field_str = |key: &str| -> String {
+        match field(key) {
+            Value::String(s) => s,
+            _ => String::new(),
+        }
+    };
+    let mut raw_preset = field_str("preset");
+    if raw_preset.is_empty() {
+        raw_preset = field_str("device");
+    }
+    if raw_preset.is_empty() {
+        raw_preset = field_str("mode");
+    }
+    let raw_preset = raw_preset.trim().to_lowercase();
+    let list_flag = |key: &str| !field(key).is_null();
+    if list_flag("list_presets")
+        || list_flag("listPresets")
+        || raw_preset == "list"
+        || raw_preset == "help"
+    {
+        return Ok(cdp_format_presets_help());
+    }
+    if matches!(
+        raw_preset.as_str(),
+        "reset" | "default" | "clear" | "desktop_reset"
+    ) {
+        client.call("Emulation.clearDeviceMetricsOverride", serde_json::json!({}))?;
+        client.call(
+            "Emulation.setTouchEmulationEnabled",
+            serde_json::json!({"enabled": false}),
+        )?;
+        client.call(
+            "Emulation.setUserAgentOverride",
+            serde_json::json!({"userAgent": ""}),
+        )?;
+        let mut dom_report = String::new();
+        if let Ok(chk) = client.call(
+            "Runtime.evaluate",
+            serde_json::json!({"expression": "JSON.stringify({ innerWidth: window.innerWidth, innerHeight: window.innerHeight, dpr: window.devicePixelRatio })", "returnByValue": true}),
+        ) {
+            if let Some(Value::String(s)) = chk.pointer("/result/value").cloned() {
+                if let Ok(val) = serde_json::from_str::<Value>(&s) {
+                    let iw = val.get("innerWidth").cloned().unwrap_or(Value::Null);
+                    let ih = val.get("innerHeight").cloned().unwrap_or(Value::Null);
+                    let dpr = val.get("dpr").cloned().unwrap_or(Value::Null);
+                    let fmt_v = |v: &Value| match v {
+                        Value::Number(n) => cdp_num_fmt(n.as_f64().unwrap_or(0.0)),
+                        other => other.to_string(),
+                    };
+                    dom_report = format!(
+                        " (DOM reported viewport: {}x{} @{}x)",
+                        fmt_v(&iw),
+                        fmt_v(&ih),
+                        fmt_v(&dpr)
+                    );
+                }
+            }
+        }
+        return Ok(format!(
+            "control_chrome_cdp: device emulation cleared. Restored host desktop viewport and native user-agent{dom_report}."
+        ));
+    }
+    let preset = CDP_DEVICE_PRESETS
+        .iter()
+        .find(|(key, _)| *key == raw_preset)
+        .map(|(_, p)| p);
+    let pick_num = |key: &str, fallback: f64| -> f64 {
+        match field(key).as_f64() {
+            Some(f) if f != 0.0 && f.is_finite() => f,
+            _ => fallback,
+        }
+    };
+    let width = pick_num("width", preset.map(|p| p.width).unwrap_or(1920.0));
+    let height = pick_num("height", preset.map(|p| p.height).unwrap_or(1080.0));
+    let scale = {
+        let s1 = field("scale").as_f64().filter(|f| *f != 0.0 && f.is_finite());
+        let s2 = field("deviceScaleFactor").as_f64().filter(|f| *f != 0.0 && f.is_finite());
+        s1.or(s2).unwrap_or_else(|| preset.map(|p| p.scale).unwrap_or(1.0))
+    };
+    let mobile = if !field("mobile").is_null() {
+        cdp_loose_bool(&field("mobile"))
+    } else {
+        preset.map(|p| p.mobile).unwrap_or(false)
+    };
+    let touch = if !field("touch").is_null() {
+        cdp_loose_bool(&field("touch"))
+    } else {
+        preset.map(|p| p.touch).unwrap_or(false)
+    };
+    let user_agent = if !field("userAgent").is_null() {
+        match field("userAgent") {
+            Value::String(s) => s,
+            other => other.to_string(),
+        }
+    } else {
+        preset.map(|p| p.user_agent.to_string()).unwrap_or_default()
+    };
+    let platform = if !field("platform").is_null() {
+        match field("platform") {
+            Value::String(s) => s,
+            other => other.to_string(),
+        }
+    } else {
+        preset.map(|p| p.platform.to_string()).unwrap_or_default()
+    };
+    let mut orientation = field_str("orientation");
+    if orientation.is_empty() {
+        orientation = field_str("screenOrientation");
+    }
+    let orientation = if orientation.is_empty() {
+        "portrait".to_string()
+    } else {
+        orientation.to_lowercase()
+    };
+    let (mut m_width, mut m_height) = (width, height);
+    let mut screen_orientation: Option<Value> = None;
+    if orientation == "landscape" {
+        if m_width < m_height {
+            std::mem::swap(&mut m_width, &mut m_height);
+        }
+        screen_orientation =
+            Some(serde_json::json!({"angle": 90, "type": "landscapePrimary"}));
+    } else if orientation == "portrait" {
+        if m_width > m_height && mobile {
+            std::mem::swap(&mut m_width, &mut m_height);
+        }
+        screen_orientation =
+            Some(serde_json::json!({"angle": 0, "type": "portraitPrimary"}));
+    }
+    let mut metrics = serde_json::json!({
+        "width": cdp_num_value(m_width),
+        "height": cdp_num_value(m_height),
+        "deviceScaleFactor": cdp_num_value(scale),
+        "mobile": mobile,
+    });
+    if let Some(so) = screen_orientation {
+        metrics["screenOrientation"] = so;
+    }
+    client.call("Emulation.setDeviceMetricsOverride", metrics)?;
+    client.call(
+        "Emulation.setTouchEmulationEnabled",
+        serde_json::json!({"enabled": touch, "maxTouchPoints": if touch { 5 } else { 0 }}),
+    )?;
+    if !user_agent.is_empty() {
+        client.call(
+            "Emulation.setUserAgentOverride",
+            serde_json::json!({"userAgent": user_agent, "platform": platform}),
+        )?;
+    }
+    let mut dom_verified = String::new();
+    if let Ok(chk) = client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": "JSON.stringify({ innerWidth: window.innerWidth, innerHeight: window.innerHeight, dpr: window.devicePixelRatio, mobile: /iPhone|iPad|Android|Mobile/i.test(navigator.userAgent) })", "returnByValue": true}),
+    ) {
+        if let Some(Value::String(s)) = chk.pointer("/result/value").cloned() {
+            if let Ok(val) = serde_json::from_str::<Value>(&s) {
+                let fmt_v = |v: &Value| match v {
+                    Value::Number(n) => cdp_num_fmt(n.as_f64().unwrap_or(0.0)),
+                    other => other.to_string(),
+                };
+                let iw = fmt_v(val.get("innerWidth").unwrap_or(&Value::Null));
+                let ih = fmt_v(val.get("innerHeight").unwrap_or(&Value::Null));
+                let dpr = fmt_v(val.get("dpr").unwrap_or(&Value::Null));
+                let mob = val.get("mobile").and_then(|v| v.as_bool()).unwrap_or(false);
+                dom_verified = format!(
+                    "\nDOM In-Page Viewport: {iw}x{ih} @{dpr}x (mobile: {mob})"
+                );
+            }
+        }
+    }
+    let device_label = preset
+        .map(|p| p.name.to_string())
+        .unwrap_or_else(|| if raw_preset.is_empty() { "custom".to_string() } else { raw_preset.clone() });
+    Ok(format!(
+        "control_chrome_cdp: device emulation set to '{device_label}' ({}x{} @{}x, mobile: {}, touch: {}, orientation: {}).{}",
+        cdp_num_fmt(m_width),
+        cdp_num_fmt(m_height),
+        cdp_num_fmt(scale),
+        mobile,
+        touch,
+        orientation,
+        dom_verified
+    ))
+}
+
+fn cdp_generate_bezier(
+    start: (f64, f64),
+    target: (f64, f64),
+    steps_opt: Option<i64>,
+) -> Vec<(f64, f64)> {
+    let dx = target.0 - start.0;
+    let dy = target.1 - start.1;
+    let dist = (dx * dx + dy * dy).sqrt();
+    if dist < 1.0 {
+        return vec![start];
+    }
+    let default_steps = (dist / 22.0).round().clamp(12.0, 36.0) as i64;
+    let steps = steps_opt
+        .map(|s| s.max(2))
+        .unwrap_or(default_steps)
+        .max(1) as usize;
+    let intensity = 0.22f64;
+    let nx = -dy / dist;
+    let ny = dx / dist;
+    let curve_sign = if (start.0 * 31.0 + start.1 * 17.0).abs() % 2.0 == 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let deflection1 = dist * intensity * curve_sign;
+    let deflection2 = dist * (intensity * 0.65) * -curve_sign;
+    let p1 = (start.0 + dx * 0.28 + nx * deflection1, start.1 + dy * 0.28 + ny * deflection1);
+    let p2 = (start.0 + dx * 0.72 + nx * deflection2, start.1 + dy * 0.72 + ny * deflection2);
+    let ease = |t: f64| -> f64 {
+        if t < 0.5 {
+            4.0 * t * t * t
+        } else {
+            1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+        }
+    };
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    for i in 0..=steps {
+        let s = i as f64 / steps as f64;
+        let t = ease(s);
+        let u = 1.0 - t;
+        let mut x = u * u * u * start.0 + 3.0 * u * u * t * p1.0 + 3.0 * u * t * t * p2.0 + t * t * t * target.0;
+        let mut y = u * u * u * start.1 + 3.0 * u * u * t * p1.1 + 3.0 * u * t * t * p2.1 + t * t * t * target.1;
+        if i > 0 && i < steps {
+            let damp = (std::f64::consts::PI * s).sin();
+            let i_f = i as f64;
+            x += ((i_f * 1.7).sin() * 0.8 + (i_f * 2.3).cos() * 0.4) * damp;
+            y += ((i_f * 1.9).cos() * 0.8 + (i_f * 2.1).sin() * 0.4) * damp;
+        }
+        points.push((((x * 10.0).round()) / 10.0, ((y * 10.0).round()) / 10.0));
+    }
+    if let Some(first) = points.first_mut() {
+        *first = start;
+    }
+    if let Some(last) = points.last_mut() {
+        *last = target;
+    }
+    points
+}
+
+fn cdp_dispatch_mouse_move(
+    client: &mut CdpClient,
+    from: (f64, f64),
+    to: (f64, f64),
+    steps_opt: Option<i64>,
+    step_delay_ms: i64,
+) -> Result<usize, String> {
+    let trajectory = cdp_generate_bezier(from, to, steps_opt);
+    let total = trajectory.len();
+    for (i, pt) in trajectory.iter().enumerate() {
+        client.call(
+            "Input.dispatchMouseEvent",
+            serde_json::json!({"type": "mouseMoved", "x": cdp_num_value(pt.0), "y": cdp_num_value(pt.1), "buttons": 0}),
+        )?;
+        if step_delay_ms > 0 && i + 1 < total {
+            std::thread::sleep(std::time::Duration::from_millis(step_delay_ms as u64));
+        }
+    }
+    Ok(total)
+}
+
+fn cdp_resolve_element_center(
+    client: &mut CdpClient,
+    selector: &str,
+) -> Option<(f64, f64)> {
+    let sel_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string());
+    let expr = format!(
+        "(() => {{\n    const el = document.querySelector({sel_json});\n    if (!el) return null;\n    try {{ el.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}\n    const r = el.getBoundingClientRect();\n    if (!r || (r.width === 0 && r.height === 0)) return null;\n    return {{\n      x: Math.round(r.left + r.width / 2),\n      y: Math.round(r.top + r.height / 2)\n    }};\n  }})()"
+    );
+    let res = client
+        .call(
+            "Runtime.evaluate",
+            serde_json::json!({"expression": expr, "returnByValue": true}),
+        )
+        .ok()?;
+    let value = res.pointer("/result/value")?;
+    let x = value.get("x").and_then(|v| v.as_f64())?;
+    let y = value.get("y").and_then(|v| v.as_f64())?;
+    Some((x, y))
+}
+
+fn cdp_resolve_drag_location(
+    field: &dyn Fn(&str) -> Value,
+    client: &mut CdpClient,
+    tid: &str,
+    role: &str,
+    reference: Option<(f64, f64)>,
+) -> Result<((f64, f64), String, Option<String>), String> {
+    let num_field = |key: &str| -> Option<f64> {
+        field(key).as_f64().filter(|f| f.is_finite())
+    };
+    let (x_keys, y_keys): (&[&str], &[&str]) = if role == "source" {
+        (
+            &["sourceX", "fromX", "startX"],
+            &["sourceY", "fromY", "startY"],
+        )
+    } else {
+        (&["targetX", "toX", "endX"], &["targetY", "toY", "endY"])
+    };
+    let mut x: Option<f64> = x_keys.iter().find_map(|k| num_field(k));
+    let mut y: Option<f64> = y_keys.iter().find_map(|k| num_field(k));
+    let obj_key = if role == "source" { "source" } else { "target" };
+    let obj = field(obj_key);
+    if obj.is_object() {
+        if let Some(v) = obj.get("x").and_then(|v| v.as_f64()) {
+            x = Some(v);
+        }
+        if let Some(v) = obj.get("y").and_then(|v| v.as_f64()) {
+            y = Some(v);
+        }
+    }
+    if let (Some(xv), Some(yv)) = (x, y) {
+        return Ok((
+            (xv, yv),
+            format!("coordinates ({}, {})", cdp_num_fmt(xv), cdp_num_fmt(yv)),
+            None,
+        ));
+    }
+    if role == "target" {
+        let dx = ["dx", "deltaX", "delta_x"].iter().find_map(|k| num_field(k));
+        let dy = ["dy", "deltaY", "delta_y"].iter().find_map(|k| num_field(k));
+        if dx.is_some() || dy.is_some() {
+            let base = reference.unwrap_or((0.0, 0.0));
+            let dxv = dx.unwrap_or(0.0);
+            let dyv = dy.unwrap_or(0.0);
+            let sign_x = if dxv >= 0.0 { "+" } else { "" };
+            let sign_y = if dyv >= 0.0 { "+" } else { "" };
+            let tp = (base.0 + dxv, base.1 + dyv);
+            return Ok((
+                tp,
+                format!(
+                    "offset ({}{}, {}{}) to ({}, {})",
+                    sign_x,
+                    cdp_num_fmt(dxv),
+                    sign_y,
+                    cdp_num_fmt(dyv),
+                    cdp_num_fmt(tp.0),
+                    cdp_num_fmt(tp.1)
+                ),
+                None,
+            ));
+        }
+    }
+    let idx_keys: &[&str] = if role == "source" {
+        &["sourceIndex", "source_index", "fromIndex"]
+    } else {
+        &["targetIndex", "target_index", "toIndex"]
+    };
+    let mut raw_idx: Option<i64> = idx_keys.iter().find_map(|k| {
+        field(k)
+            .as_f64()
+            .filter(|f| f.is_finite() && f.fract() == 0.0)
+            .map(|f| f as i64)
+    });
+    if raw_idx.is_none() {
+        if let Some(n) = obj.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0) {
+            raw_idx = Some(n as i64);
+        }
+    }
+    if let Some(idx) = raw_idx {
+        let Some(entries) = cdp_snapshot_get(tid) else {
+            return Err(format!(
+                "control_chrome_cdp failed: no snapshot for tab '{tid}'. Run 'snapshot' first before referencing index {idx}."
+            ));
+        };
+        if idx < 0 || idx as usize >= entries.len() {
+            return Err(format!(
+                "control_chrome_cdp failed: index {idx} out of range — snapshot has {} elements (0..{}).",
+                entries.len(),
+                entries.len().saturating_sub(1)
+            ));
+        }
+        let entry = &entries[idx as usize];
+        let selector = entry
+            .get("selector")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let Some(center) = cdp_resolve_element_center(client, &selector) else {
+            return Err(format!(
+                "control_chrome_cdp failed: element at index {idx} ({selector}) could not be resolved in the DOM."
+            ));
+        };
+        let tag = entry.get("tag").and_then(|v| v.as_str()).unwrap_or("element");
+        let label_raw = entry
+            .get("text")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| entry.get("ariaLabel").and_then(|v| v.as_str()))
+            .or_else(|| entry.get("name").and_then(|v| v.as_str()))
+            .unwrap_or(&selector);
+        let label: String = label_raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let label40: String = label.chars().take(40).collect();
+        return Ok((
+            center,
+            format!("index {idx} (<{tag}> \"{label40}\")"),
+            Some(selector),
+        ));
+    }
+    let sel_keys: &[&str] = if role == "source" {
+        &["sourceSelector", "source_selector", "fromSelector"]
+    } else {
+        &["targetSelector", "target_selector", "toSelector"]
+    };
+    let mut raw_sel: Option<String> =
+        sel_keys.iter().find_map(|k| match field(k) {
+            Value::String(s) if !s.trim().is_empty() => Some(s),
+            _ => None,
+        });
+    if raw_sel.is_none() {
+        if let Value::String(s) = &obj {
+            if !s.trim().is_empty() {
+                raw_sel = Some(s.clone());
+            }
+        }
+    }
+    if let Some(sel_raw) = raw_sel {
+        let sel = sel_raw.trim().to_string();
+        let Some(center) = cdp_resolve_element_center(client, &sel) else {
+            return Err(format!(
+                "control_chrome_cdp failed: could not locate element with selector '{sel}'."
+            ));
+        };
+        return Ok((center, format!("selector '{sel}'"), Some(sel)));
+    }
+    if role == "source" {
+        return Ok((
+            (0.0, 0.0),
+            "current cursor position (0, 0)".to_string(),
+            None,
+        ));
+    }
+    Err(
+        "control_chrome_cdp failed: drag_and_drop requires a target (targetSelector, targetIndex, target {x,y}, or dx/dy offsets)."
+            .to_string(),
+    )
+}
+
+fn cdp_build_html5_drag_js(source_selector: &str, target_selector: &str) -> String {
+    let src_json = serde_json::to_string(source_selector).unwrap_or_else(|_| "\"\"".to_string());
+    let tgt_json = serde_json::to_string(target_selector).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r##"(() => {{
+    function findEl(sel) {{
+      try {{ const el = document.querySelector(sel); if (el) return el; }} catch (e) {{}}
+      function walk(root) {{
+        const all = root.querySelectorAll('*');
+        for (let i = 0; i < all.length; i++) {{
+          if (all[i].shadowRoot) {{
+            try {{
+              const found = all[i].shadowRoot.querySelector(sel) || walk(all[i].shadowRoot);
+              if (found) return found;
+            }} catch (e) {{}}
+          }}
+        }}
+        return null;
+      }}
+      return walk(document);
+    }}
+    const src = findEl({src_json});
+    const dst = findEl({tgt_json});
+    if (!src) return {{ ok: false, error: "source element not found: " + {src_json} }};
+    if (!dst) return {{ ok: false, error: "target element not found: " + {tgt_json} }};
+    try {{ src.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
+    try {{ dst.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (e) {{}}
+    let dt;
+    try {{
+      dt = new DataTransfer();
+    }} catch (e) {{
+      dt = {{ data: {{}}, setData: function(k, v) {{ this.data[k] = v; }}, getData: function(k) {{ return this.data[k]; }} }};
+    }}
+    src.dispatchEvent(new DragEvent('dragstart', {{ dataTransfer: dt, bubbles: true, cancelable: true }}));
+    dst.dispatchEvent(new DragEvent('dragenter', {{ dataTransfer: dt, bubbles: true, cancelable: true }}));
+    dst.dispatchEvent(new DragEvent('dragover', {{ dataTransfer: dt, bubbles: true, cancelable: true }}));
+    dst.dispatchEvent(new DragEvent('drop', {{ dataTransfer: dt, bubbles: true, cancelable: true }}));
+    src.dispatchEvent(new DragEvent('dragend', {{ dataTransfer: dt, bubbles: true, cancelable: true }}));
+    return {{ ok: true, sourceTag: src.tagName.toLowerCase(), targetTag: dst.tagName.toLowerCase() }};
+  }})()"##
+    )
+}
+
+fn cdp_dispatch_drag(
+    client: &mut CdpClient,
+    start: (f64, f64),
+    target: (f64, f64),
+    mode: &str,
+    steps_opt: Option<i64>,
+    step_delay_ms: i64,
+    hold_ms: i64,
+    drop_dwell_ms: i64,
+    source_selector: Option<&str>,
+    target_selector: Option<&str>,
+) -> Result<usize, String> {
+    let mut total_steps: usize = 0;
+    if mode == "mouse" || mode == "both" {
+        let pre = cdp_dispatch_mouse_move(client, (0.0, 0.0), start, Some(8), 8)?;
+        total_steps += pre;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        client.call(
+            "Input.dispatchMouseEvent",
+            serde_json::json!({"type": "mousePressed", "x": cdp_num_value(start.0), "y": cdp_num_value(start.1), "button": "left", "buttons": 1, "clickCount": 1}),
+        )?;
+        if hold_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(hold_ms as u64));
+        }
+        let dx = target.0 - start.0;
+        let dy = target.1 - start.1;
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist > 8.0 {
+            let tx = ((start.0 + (dx / dist) * 5.0) * 10.0).round() / 10.0;
+            let ty = ((start.1 + (dy / dist) * 5.0) * 10.0).round() / 10.0;
+            client.call(
+                "Input.dispatchMouseEvent",
+                serde_json::json!({"type": "mouseMoved", "x": cdp_num_value(tx), "y": cdp_num_value(ty), "button": "left", "buttons": 1}),
+            )?;
+        }
+        let trajectory = cdp_generate_bezier(start, target, steps_opt);
+        let tlen = trajectory.len();
+        for (i, pt) in trajectory.iter().enumerate() {
+            client.call(
+                "Input.dispatchMouseEvent",
+                serde_json::json!({"type": "mouseMoved", "x": cdp_num_value(pt.0), "y": cdp_num_value(pt.1), "button": "left", "buttons": 1}),
+            )?;
+            if step_delay_ms > 0 && i + 1 < tlen {
+                std::thread::sleep(std::time::Duration::from_millis(step_delay_ms as u64));
+            }
+        }
+        total_steps += tlen;
+        if drop_dwell_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(drop_dwell_ms as u64));
+        }
+        client.call(
+            "Input.dispatchMouseEvent",
+            serde_json::json!({"type": "mouseReleased", "x": cdp_num_value(target.0), "y": cdp_num_value(target.1), "button": "left", "buttons": 0, "clickCount": 1}),
+        )?;
+    }
+    if mode == "html5" || mode == "both" {
+        if let (Some(ss), Some(ts)) = (source_selector, target_selector) {
+            let _ = client.call(
+                "Runtime.evaluate",
+                serde_json::json!({"expression": cdp_build_html5_drag_js(ss, ts), "returnByValue": true}),
+            );
+        }
+        for drag_type in ["dragEnter", "dragOver", "drop"] {
+            let _ = client.call(
+                "Input.dispatchDragEvent",
+                serde_json::json!({"type": drag_type, "x": cdp_num_value(target.0), "y": cdp_num_value(target.1), "data": {"dragOperationsMask": 1, "items": []}}),
+            );
+        }
+    }
+    Ok(total_steps)
+}
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -21737,6 +22513,8 @@ fn execute_control_chrome_cdp(
     let command = match command_raw.as_str() {
         "select_dropdown" | "pick_option" => "select_option".to_string(),
         "check_form_readiness" | "audit_form" => "check_form".to_string(),
+        "drag" | "drag_drop" => "drag_and_drop".to_string(),
+        "set_device" | "set_viewport" | "emulate_viewport" => "emulate_device".to_string(),
         _ => command_raw.clone(),
     };
     const TS_ENUM: &[&str] = &[
@@ -21782,6 +22560,9 @@ fn execute_control_chrome_cdp(
         "extract_links",
         "select_option",
         "check_form",
+        "pdf",
+        "emulate_device",
+        "drag_and_drop",
     ];
     if command_raw.is_empty() {
         return (
@@ -22876,6 +23657,105 @@ fn execute_control_chrome_cdp(
                 Ok(format!(
                     "Screenshot saved: {}",
                     out_path.replace('\\', "/")
+                ))
+            }
+            "pdf" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let res = client.call("Page.printToPDF", serde_json::json!({}))?;
+                let data = res
+                    .get("data")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if data.is_empty() {
+                    return Ok(
+                        "control_chrome_cdp: printToPDF returned no data.".to_string()
+                    );
+                }
+                let out_path = {
+                    let p1 = field_str("outputPath");
+                    if p1.is_empty() {
+                        field_str("output_path")
+                    } else {
+                        p1
+                    }
+                };
+                let (saved_path, byte_size) = cdp_save_pdf_artifact(
+                    &req.workspace,
+                    &data,
+                    if out_path.is_empty() {
+                        None
+                    } else {
+                        Some(out_path.as_str())
+                    },
+                )?;
+                let include_b64 = field("includeBase64") == Value::Bool(true)
+                    || field("include_base64") == Value::Bool(true);
+                let suffix = if include_b64 {
+                    format!(
+                        "Base64 (limited to 1,000,000 chars):\n{}",
+                        data.chars().take(1_000_000).collect::<String>()
+                    )
+                } else {
+                    "Binary payload omitted by default.".to_string()
+                };
+                Ok(format!(
+                    "control_chrome_cdp: PDF saved to {saved_path} ({byte_size} bytes). {suffix}"
+                ))
+            }
+            "emulate_device" => {
+                let (mut client, _tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                Ok(cdp_execute_emulation(&mut client, &field)?)
+            }
+            "drag_and_drop" => {
+                let (mut client, tid, _title) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let (src_pt, src_desc, src_sel) =
+                    match cdp_resolve_drag_location(&field, &mut client, &tid, "source", None) {
+                        Ok(v) => v,
+                        Err(e) => return Ok(e),
+                    };
+                let (tgt_pt, tgt_desc, tgt_sel) = match cdp_resolve_drag_location(
+                    &field,
+                    &mut client,
+                    &tid,
+                    "target",
+                    Some(src_pt),
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return Ok(e),
+                };
+                let mode_raw = field_str("mode");
+                let mode = if mode_raw == "html5" || mode_raw == "both" {
+                    mode_raw.as_str()
+                } else {
+                    "mouse"
+                };
+                let num_opt = |keys: &[&str]| -> Option<i64> {
+                    keys.iter()
+                        .find_map(|k| field(k).as_f64().filter(|f| f.is_finite()))
+                        .map(|f| f.trunc() as i64)
+                };
+                let steps_opt = num_opt(&["steps"]);
+                let step_delay = num_opt(&["step_delay_ms", "stepDelayMs"]).unwrap_or(8);
+                let hold_ms = num_opt(&["hold_duration_ms", "holdDurationMs"]).unwrap_or(60);
+                let drop_dwell = num_opt(&["drop_dwell_ms", "dropDwellMs"]).unwrap_or(60);
+                let total_steps = cdp_dispatch_drag(
+                    &mut client,
+                    src_pt,
+                    tgt_pt,
+                    mode,
+                    steps_opt,
+                    step_delay,
+                    hold_ms,
+                    drop_dwell,
+                    src_sel.as_deref(),
+                    tgt_sel.as_deref(),
+                )?;
+                Ok(format!(
+                    "control_chrome_cdp: dragged successfully from {src_desc} to {tgt_desc} in {total_steps} trajectory steps [mode: {mode}]."
                 ))
             }
             "get_cookies" => {
@@ -31692,6 +32572,14 @@ process.stdin.on("data", (chunk) => {
                             sse_text("pinned-dbload-ok")
                         } else if last_content.contains("Error: query parameter is required.") {
                             sse_text("pinned-empty-ok")
+                        } else if last_content.contains("PDF saved to") {
+                            sse_text("cdp-pdf-ok")
+                        } else if last_content.contains("device emulation set to 'mobile'") {
+                            sse_text("cdp-emu-ok")
+                        } else if last_content.contains("device emulation cleared") {
+                            sse_text("cdp-reset-ok")
+                        } else if last_content.contains("dragged successfully from selector '#card' to selector '#column'") {
+                            sse_text("cdp-drag-ok")
                         } else if last_content.contains("--- OpenAlex Results ---") {
                             sse_text("journal-ok")
                         } else if last_content.contains("arxiv.org/abs/1234.5678") {
@@ -32378,6 +33266,30 @@ process.stdin.on("data", (chunk) => {
                             "call_186",
                             "schedule",
                             &serde_json::json!({"prompt": "x33", "durationSeconds": 301, "wait": true}),
+                        )
+                    } else if last_content.contains("print the page to pdf") {
+                        sse_tool(
+                            "call_231",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "pdf", "outputPath": "cdp-out38.pdf"}),
+                        )
+                    } else if last_content.contains("emulate a mobile device") {
+                        sse_tool(
+                            "call_232",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "emulate_device", "preset": "mobile"}),
+                        )
+                    } else if last_content.contains("reset the device emulation") {
+                        sse_tool(
+                            "call_233",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "emulate_device", "preset": "reset"}),
+                        )
+                    } else if last_content.contains("drag the card to the column") {
+                        sse_tool(
+                            "call_234",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "drag_and_drop", "source": "#card", "target": "#column"}),
                         )
                     } else if last_content.contains("search academic journals") {
                         sse_tool(
@@ -35648,6 +36560,7 @@ Bun.serve({
         case "Runtime.enable":
         case "Network.enable": reply({}); break;
         case "Page.captureScreenshot": reply({ data: png1x1 }); break;
+        case "Page.printToPDF": reply({ data: "JVBERi0xLjQgc3R1YiBkb2M=" }); break;
         case "Network.getCookies": reply({ cookies: [] }); break;
         case "Runtime.evaluate": {
           const e = String(p.expression || "");
@@ -35670,6 +36583,10 @@ Bun.serve({
             reply({ result: { type: "string", value: JSON.stringify({ ok: true, type: "native", selected: "Basic", selectedIndex: 1, availableCount: 2 }) } });
           } else if (e.includes("fieldElements")) {
             reply({ result: { type: "string", value: JSON.stringify({ ok: true, readyToSubmit: false, status: "INCOMPLETE", fieldCount: 1, filledCount: 0, missingRequired: [{ tag: "input", type: "text", label: "Name", validationMessage: "" }], visibleErrors: [], submitButtons: [{ text: "Submit", disabled: false, type: "submit" }] }) } });
+          } else if (e.includes("innerWidth")) {
+            reply({ result: { type: "string", value: e.includes("navigator.userAgent") ? JSON.stringify({ innerWidth: 390, innerHeight: 844, dpr: 3, mobile: true }) : JSON.stringify({ innerWidth: 1280, innerHeight: 720, dpr: 1 }) } });
+          } else if (e.includes("getBoundingClientRect")) {
+            reply({ result: { type: "object", value: { x: 100, y: 50 } } });
           } else if (e.includes("innerText")) {
             reply({ result: { type: "string", value: JSON.stringify({ title: "Stub Title", url: "http://stub/", text: "STUB PAGE TEXT" }) } });
           } else if (e.includes("readyState")) {
@@ -35832,6 +36749,30 @@ Bun.serve({
         assert!(
             run_turn(&mut engine, "check the form please", "cdpflow-014", true)
                 .contains("formcheck-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "print the page to pdf please", "cdpflow-015", true)
+                .contains("cdp-pdf-ok")
+        );
+        {
+            let pdf_path = dir.join("cdp-out38.pdf");
+            let pdf_bytes = std::fs::read(&pdf_path).expect("pdf artifact written");
+            assert!(
+                pdf_bytes.starts_with(b"%PDF"),
+                "pdf artifact must start with %PDF header"
+            );
+        }
+        assert!(
+            run_turn(&mut engine, "emulate a mobile device please", "cdpflow-016", true)
+                .contains("cdp-emu-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "reset the device emulation please", "cdpflow-017", true)
+                .contains("cdp-reset-ok")
+        );
+        assert!(
+            run_turn(&mut engine, "drag the card to the column please", "cdpflow-018", true)
+                .contains("cdp-drag-ok")
         );
         let shot_meta = std::fs::metadata(dir.join("shot.png")).expect("screenshot file written");
         assert!(shot_meta.len() > 0, "screenshot must be non-empty");

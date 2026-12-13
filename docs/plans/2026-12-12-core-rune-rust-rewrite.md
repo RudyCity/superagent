@@ -447,6 +447,15 @@ contracts below, captured from source and live responses:
   per-provider endpoint env overrides for fixture isolation. API keys
   read from top-level model-config fields. Source:
   `academicSearchTools.ts`.
+- **C49 CDP tail batch 1** (slice 38): `pdf` (Page.printToPDF →
+  workspace-bounded artifact writer, 25 MiB cap, optional base64),
+  `emulate_device` (9-preset table, reset/list, orientation swap, touch/
+  UA overrides, DOM verify readback; aliases set_device/set_viewport/
+  emulate_viewport), `drag_and_drop` (coords/offset/index/selector
+  resolution, Bézier trajectory, threshold nudge, mouse + HTML5 modes;
+  aliases drag/drag_drop). Sources: `chromeCdpTools.ts:1995,2281`,
+  `chromeCdpArtifacts.ts`, `chromeCdpEmulation.ts`,
+  `chromeCdpCursor.ts:479,664,709,881`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -523,13 +532,18 @@ contracts below, captured from source and live responses:
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
 - **U28** Full agent loop semantics (browser CDP/vision tools, context
-  graph/memory engines) — slice 38+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37
-  cover the tool round-trip, permission policy, ninety tools (incl.
+  graph/memory engines) — slice 39+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38
+  cover the tool round-trip, permission policy, ninety-one tools (incl.
   MCP list/call, present_plan, shared memory, file locks, teams, rmemory,
-  browser CDP subset+interactive, documents, PDF subset, media, selfdev,
-  pinned-knowledge search/load, installed skills, switch_mode, web_search,
-  git_worktree, schedule, process inspection, manage_background_process,
-  read_tool_archive, search_journal) and typed subagents.
+  browser CDP subset+interactive+tail1, documents, PDF subset, media,
+  selfdev, pinned-knowledge search/load, installed skills, switch_mode,
+  web_search, git_worktree, schedule, process inspection,
+  manage_background_process, read_tool_archive, search_journal) and
+  typed subagents.
+- **U153** Visual cursor overlay/persistence and the cursor-position
+  store are not ported: drag pre-move starts at (0,0), source fallback is
+  `current cursor position (0, 0)`, and screenshot attachment on
+  drag/emulate results is skipped (U133 family).
 - **U152** `search_journal` missing-API-key interactive prompts (and
   config mutation) are skipped — keyless Semantic Scholar/CORE run with
   TS auto-mode semantics; per-request 8s abort timeouts are not enforced
@@ -1250,6 +1264,14 @@ Slice 37 (measured 2026-12-13):
 | Live academic APIs (real provider) | — | real OpenAlex + Crossref grouped results relayed for transformer query | ✓ |
 | Regression: slices 1–36 tests | — | still green (35/35 suite) | ✓ |
 
+Slice 38 (measured 2026-12-13):
+
+| Target | Baseline | Slice 38 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `cdp_tools_flow` (extended) | — | 1/1 pass, 18 turns (pdf artifact bytes = `%PDF…`, emulate mobile + reset strings, drag both-mode result) | PARITY ✓ (slice scope) |
+| Live Chrome 159 tail (real provider) | — | drag fired the page's HTML5 drop handler (title `Dropped38`), pdf saved 19,520 bytes to workspace, emulate set 390x844 | ✓ |
+| Regression: slices 1–37 tests | — | still green (35/35 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1289,7 +1311,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–37 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–38 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

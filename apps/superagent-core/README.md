@@ -248,3 +248,8 @@ Slice 37 (search_journal) evidence: fixture test against a local
 multi-provider stub proves auto grouping order, single-provider mode, and
 the 503→warnings→DDG-fallback path; live run returned real OpenAlex and
 Crossref results for a transformer query.
+
+Slice 38 (CDP tail batch 1) evidence: extended cdp_tools_flow (18 turns)
+proves pdf artifact bytes, emulate/reset strings, and drag result against
+the bun stub; live run drove headless Chrome through a real HTML5 drop
+(title side effect), mobile emulation, and a 19.5 KB PDF artifact.
