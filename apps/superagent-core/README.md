@@ -595,3 +595,10 @@ slice-local RMemory store and all rmemory_* executors moved to
 ISO/selfdev/path helpers. Focused rmemory tests, the full suite (78/78,
 desk_flow excluded) and a live run (save, lexical search, stats, status
 over HTTP) prove no behavior change.
+
+Slice 101 (modularization stage 3, cli_bridge family) evidence: CLI
+detection/profiles/delegate jobs and interactive sessions moved to
+`cli_bridge_tools.rs` (~2,800 lines) on host pub(crate) process helpers.
+Focused `cli_flow`, the full suite (78/78, desk_flow excluded) and a
+live read-only run (list, profile.list, unknown action) prove no
+behavior change.

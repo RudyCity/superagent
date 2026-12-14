@@ -898,6 +898,13 @@ contracts below, captured from source and live responses:
   `rm_arg_string` and `RMEMORY_SCHEMA` are re-exported from the host for
   existing consumers. `CDP_PORT_CLOSED_MSG` (browser family) stayed in
   the host at its original site.
+- **C111 Modularization stage 3 (cli_bridge family)** (slice 101): the
+  CLI Bridge executors and helpers move to `cli_bridge_tools.rs`
+  (~2,800 lines): ANSI stripping/redaction, CLI detection, profiles,
+  delegate argv building, background jobs and interactive sessions
+  (in-memory stores). The host exposes `pub(crate)` `run_hidden_full`
+  and `vis_home_dir`; `cli_jobs_store`/`cli_sessions_store` are imported
+  back for the host tests/reset paths. `host.rs` dropped ~2,800 lines.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1074,6 +1081,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U213** Modularization (slice 101): the cli_bridge module takes
+  `stu_normalize_path` from studio_tools and `svc_now_ms` from
+  service_tools directly; jobs/sessions remain in-memory (unchanged
+  slice semantics). Remaining families: files/shell, browser, PDF
+  authoring; then the Cargo workspace split.
 - **U212** Modularization (slice 100): `MEMORY_SCHEMA` (shared/pinned
   history tables) stays defined in the host while `RMEMORY_SCHEMA`
   moved with the family — both are imported by tests across modules.
@@ -2495,6 +2507,14 @@ Slice 100 (measured 2026-12-14):
 | Live rmemory family (release-fast binary + local stub) | — | save fact, lexical search finds it, stats and status over real HTTP | ✓ |
 | Regression: slices 1–99 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 101 (measured 2026-12-14):
+
+| Target | Baseline | Slice 101 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `cli_flow` | — | 1/1 pass after extraction (delegate/jobs/sessions unchanged) | PARITY ✓ (refactor scope) |
+| Live cli_bridge family (release-fast binary + local stub) | — | list known CLIs, profile list and unknown-action rejection over real HTTP (read-only; no real external CLI invoked) | ✓ |
+| Regression: slices 1–100 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2534,7 +2554,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–100 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–101 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

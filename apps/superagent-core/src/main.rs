@@ -11,6 +11,7 @@
 mod chrome_surface_prompt;
 mod action_errors;
 mod background_logs;
+mod cli_bridge_tools;
 mod desktop_tools;
 mod document_tools;
 mod git_tools;
