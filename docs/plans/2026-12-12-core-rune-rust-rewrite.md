@@ -1119,6 +1119,14 @@ contracts below, captured from source and live responses:
   engine wiring (`build_engine`/`handle_request`), config/state,
   schema consts, `TurnRequest`, `is_readonly_command` and the
   `execute_tool` dispatch hub (~1,300 lines remain).
+- **C138 Modularization stage 3 (dispatch hub)** (slice 128):
+  `execute_tool` (~355 lines: short-name aliases, tool routing to
+  family executors, studio/ask gates and the unknown-tool error)
+  moves to `dispatch.rs` with its own executor import block. The
+  host re-exports it for the provider loop. `host.rs` is now ~870
+  lines: imports/re-exports, core types, state/config accessors,
+  engine wiring, schema consts, `TurnRequest` and
+  `is_readonly_command`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1295,6 +1303,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U240** Modularization (slice 128): dispatch routing, alias
+  delegation and unknown-tool wording are unchanged. Stage 3
+  extraction is complete — every tool family, provider, compaction,
+  policy, journal, natives and dispatch live in their own modules.
+  Next: stage 4b assessment (per-family crates vs. the current
+  single lib crate with module boundaries) and the gated
+  production flip (R0–R7 + operator approval).
 - **U239** Modularization (slice 127): native names/signatures are
   unchanged (Rune script contract identical); `module()` now lives
   with the `#[rune::function(keep)]` metas it registers. Remaining
@@ -3084,6 +3099,14 @@ Slice 127 (measured 2026-12-15):
 | Live natives family (release-fast binary + local stub) | — | plain and tool turns complete through the full native surface over real HTTP | ✓ |
 | Regression: slices 1–126 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 128 (measured 2026-12-15):
+
+| Target | Baseline | Slice 128 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `misc_flow` / `chat_turn_streams_provider_reply` | — | 2/2 pass after extraction | PARITY ✓ (refactor scope) |
+| Live dispatch hub (release-fast binary + local stub) | — | unknown-tool error and grep alias delegation over real HTTP | ✓ |
+| Regression: slices 1–127 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` load flake passed focused/rerun) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3123,7 +3146,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–127 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–128 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

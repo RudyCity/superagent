@@ -793,3 +793,10 @@ is now ~1,300 lines (config/state, schemas, engine, dispatch hub).
 Focused chat/permission tests, the full suite (78/78, desk_flow
 excluded) and a live run (plain + tool turns through the native
 surface over HTTP) prove no behavior change.
+
+Slice 128 (modularization stage 3, dispatch hub) evidence:
+`execute_tool` moved to `dispatch.rs` (~355 lines) with its own
+executor imports, re-exported from the host. Focused misc/chat
+tests, the full suite (78/78, desk_flow excluded; load flake passed
+on rerun) and a live run (unknown-tool error + grep alias over
+HTTP) prove no behavior change. host.rs is now ~870 lines.
