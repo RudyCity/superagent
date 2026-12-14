@@ -581,3 +581,10 @@ pub(crate) supervisor helpers and an mcp session-count accessor.
 Focused `svc_flow`, the full suite (78/78, desk_flow excluded) and a
 live read-only run (inventory/profile/doctor/unknown-target) prove no
 behavior change.
+
+Slice 99 (modularization stage 3, team family) evidence: the teams.db
+store and team_* executors moved to `team_tools.rs` (~2,980 lines) with
+host pub(crate) accessors for session-team binding and path/config
+helpers. Focused `team_coordination_flow`, the full suite (78/78,
+desk_flow excluded) and a live lifecycle run (create/add/status/message/
+close over HTTP) prove no behavior change.

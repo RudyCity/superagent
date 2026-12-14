@@ -872,6 +872,20 @@ contracts below, captured from source and live responses:
   `core_supervisor_request`, `core_control_lifecycle`,
   `core_prepare_lifecycle`, `cdp_coord_sha_hex` and an
   `mcp_session_count` accessor replacing the one direct `state()` read.
+- **C109 Modularization stage 3 (team family)** (slice 99): the team
+  coordination store and executors move to `team_tools.rs` (~2,980
+  lines): TEAM_SCHEMA migrations, goal/task/member/event rows, swept
+  reads, snapshot building and the create/goal/task/status/message/
+  inbox/leave/close/pause/resume executors. The host exposes
+  `pub(crate)` `glob_match`, `session_team_binding`,
+  `load_model_config_json`, `now_ms_i64`, `rand_hex`,
+  `slash_norm_path`, `resolve_path`, `TEAM_SCHEMA` and a
+  `bind_session_team` accessor; `open_team_db`, `team_get_swept` and
+  `team_build_snapshot` are imported back for subagent prompts, and
+  `team_arg_string`/`team_arg_i64`/`team_arg_string_array`/
+  `team_loose_value`/`team_coordination_enabled` are re-exported from
+  the host. `TurnRequest.subagent` and `SubContext` are now
+  `pub(crate)` for the actor resolution.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1048,6 +1062,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U211** Modularization (slice 99): the team module still reads the
+  session-team binding through host accessors, and `TEAM_SCHEMA` stays
+  defined in the host (shared constant). Remaining families:
+  files/shell, browser, PDF authoring, cli_bridge, rmemory; then the
+  Cargo workspace split.
 - **U210** Modularization (slice 98): `manage_core` and its supervisor
   helpers stay in the host (they share transport code with the service
   lifecycle paths); the module imports them via the accessor layer.
@@ -2443,6 +2462,14 @@ Slice 98 (measured 2026-12-14):
 | Live services family (release-fast binary + local stub) | — | inventory/profile/doctor read-only actions and the unknown-target rejection over real HTTP | ✓ |
 | Regression: slices 1–97 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 99 (measured 2026-12-14):
+
+| Target | Baseline | Slice 99 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `team_coordination_flow` | — | 1/1 pass after extraction (team lifecycle unchanged) | PARITY ✓ (refactor scope) |
+| Live team family (release-fast binary + local stub) | — | create team, add task, status, message and close over real HTTP on one session | ✓ |
+| Regression: slices 1–98 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2482,7 +2509,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–98 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–99 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

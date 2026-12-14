@@ -19,6 +19,7 @@ mod media_tools;
 mod process_tools;
 mod prompt_capability;
 mod service_tools;
+mod team_tools;
 mod prompt_domain;
 mod studio_surface_prompt;
 mod studio_tools;
