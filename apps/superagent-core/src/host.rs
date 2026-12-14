@@ -4856,7 +4856,7 @@ fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "control_chrome_cdp",
-                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, inspect_qualified_frames, frame_read, frame_highlight, frame_click, frame_snapshot, frame_type, frame_scroll, claim_target, release_target, recover_session, recover_target, list_sessions, coordinator_status, transport_status, heartbeat_session, pause_target, resume_target, share_target, stop_sharing, invite_agent, join_target, leave_target, revoke_agent, handover_target, session_participants, shared_snapshot, record_start, record_stop, record_status, record_export, replay_preview, replay_cursor, replay_prepare_click, replay_execute_click, workflow_start, workflow_status, workflow_skip, read_terminal, read_terminal_delta, write_terminal, send_terminal_key, list_terminal_sessions, clear_terminal_sessions, monitor_terminal_agents, watch_terminal, execute_terminal, recover_terminal, record_session_start, record_session_stop, record_session_status, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
+                "description": "Control the user's real Chrome via CDP (--remote-debugging-port, default 9222 or $SUPERAGENT_CDP_PORT); no extension required. Slice subset: list_targets, new_tab, close_tab, activate, navigate, evaluate, snapshot, read_page, read_workspace, click, type, wait_for, extract_links, select_option, check_form, pdf, emulate_device, drag_and_drop, move_cursor, hover_cursor, click_cursor, show_cursor, hide_cursor, get_cursor, scroll_cursor, read_accessibility_tree, capture_dom_snapshot, inspect_frames, verify_action, highlight_target, clear_highlight, page_audit, accessibility_audit, seo_audit, responsive_audit, performance_metrics, inspect_media_devices, mock_display_media, handle_screen_share, list_file_inputs, upload_file, verify_upload, handle_file_chooser, get_dialogs, handle_dialog, start_debug_capture, read_debug_capture, stop_debug_capture, clear_debug_capture, inspect_qualified_frames, frame_read, frame_highlight, frame_click, frame_snapshot, frame_type, frame_scroll, claim_target, release_target, recover_session, recover_target, list_sessions, coordinator_status, transport_status, heartbeat_session, pause_target, resume_target, share_target, stop_sharing, invite_agent, join_target, leave_target, revoke_agent, handover_target, session_participants, shared_snapshot, record_start, record_stop, record_status, record_export, replay_preview, replay_cursor, replay_prepare_click, replay_execute_click, workflow_start, workflow_status, workflow_skip, read_terminal, read_terminal_delta, write_terminal, send_terminal_key, list_terminal_sessions, clear_terminal_sessions, monitor_terminal_agents, watch_terminal, execute_terminal, recover_terminal, record_session_start, record_session_stop, record_session_status, screenshot, get_cookies. Arguments can be passed at top level or inside payload.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -49356,6 +49356,708 @@ fn execute_return_to_agent(args: &Value) -> (String, bool) {
     )
 }
 
+fn ws_detect_app(url: &str) -> &'static str {
+    fn host_of(u: &str) -> (String, String) {
+        // crude parse: scheme://host/path?query#hash
+        let rest = u.split("://").nth(1).unwrap_or(u);
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("").to_lowercase();
+        let path = rest[host.len()..].split(['?', '#']).next().unwrap_or("").to_string();
+        (host, path)
+    }
+    fn query_param(u: &str, key: &str) -> String {
+        let Some(q) = u.split('?').nth(1) else {
+            return String::new();
+        };
+        let q = q.split('#').next().unwrap_or("");
+        for pair in q.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == key {
+                    // minimal percent-decode
+                    let mut out = String::new();
+                    let bytes = v.as_bytes();
+                    let mut i = 0;
+                    while i < bytes.len() {
+                        if bytes[i] == b'%' && i + 2 < bytes.len() {
+                            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                            if let Ok(n) = u8::from_str_radix(hex, 16) {
+                                out.push(n as char);
+                                i += 3;
+                                continue;
+                            }
+                        }
+                        out.push(if bytes[i] == b'+' { ' ' } else { bytes[i] as char });
+                        i += 1;
+                    }
+                    return out;
+                }
+            }
+        }
+        String::new()
+    }
+    let (host, path) = host_of(url);
+    if host == "docs.google.com" {
+        if path.contains("/document/") {
+            return "docs";
+        }
+        if path.contains("/spreadsheets/") {
+            return "sheets";
+        }
+        if path.contains("/presentation/") {
+            return "slides";
+        }
+        if path.contains("/forms/") {
+            return "forms";
+        }
+    }
+    if host == "drive.google.com" {
+        return "drive";
+    }
+    if host == "accounts.google.com" {
+        let cont = query_param(url, "continue");
+        if !cont.is_empty() {
+            return ws_detect_app(&cont);
+        }
+    }
+    "unknown"
+}
+
+fn ws_id_from_path(url: &str, marker: &str) -> Option<String> {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let host_len = rest.find('/').unwrap_or(rest.len());
+    let path = &rest[host_len..];
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let i = parts.iter().position(|p| *p == marker)?;
+    parts.get(i + 1).map(|s| s.to_string())
+}
+
+fn ws_account_prefix(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let host_len = rest.find('/').unwrap_or(rest.len());
+    let path = rest[host_len..].split(['?', '#']).next().unwrap_or("");
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if let Some(i) = parts.iter().position(|p| *p == "u") {
+        if let Some(next) = parts.get(i + 1) {
+            if !next.is_empty() && next.bytes().all(|b| b.is_ascii_digit()) {
+                return format!("/u/{}", next);
+            }
+        }
+    }
+    if let Some(q) = url.split('?').nth(1) {
+        for pair in q.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == "authuser" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+                    return format!("/u/{}", v);
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn ws_route(url: &str, gid_override: Option<&str>) -> Option<(String, String, String)> {
+    // (app, source, route_url)
+    let app = ws_detect_app(url);
+    let prefix = ws_account_prefix(url);
+    let enc = |s: &str| {
+        s.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{:02X}", b),
+            })
+            .collect::<String>()
+    };
+    match app {
+        "docs" => {
+            let id = ws_id_from_path(url, "d")?;
+            Some((
+                app.to_string(),
+                "preview".to_string(),
+                format!("https://docs.google.com/document{}/d/{}/preview", prefix, enc(&id)),
+            ))
+        }
+        "sheets" => {
+            let id = ws_id_from_path(url, "d")?;
+            let override_val = gid_override.unwrap_or("").trim().to_string();
+            let gid = if !override_val.is_empty()
+                && override_val.bytes().all(|b| b.is_ascii_digit())
+            {
+                override_val
+            } else {
+                let from_query = url
+                    .split('?')
+                    .nth(1)
+                    .unwrap_or("")
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .split('&')
+                    .find_map(|pair| {
+                        pair.split_once('=')
+                            .filter(|(k, _)| *k == "gid")
+                            .map(|(_, v)| v.to_string())
+                    })
+                    .unwrap_or_default();
+                if !from_query.is_empty() {
+                    from_query
+                } else if let Some(hash) = url.split('#').nth(1) {
+                    let mut found = String::new();
+                    for part in hash.split(['&', '#']) {
+                        if let Some(v) = part.strip_prefix("gid=") {
+                            if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+                                found = v.to_string();
+                            }
+                        }
+                    }
+                    if found.is_empty() {
+                        "0".to_string()
+                    } else {
+                        found
+                    }
+                } else {
+                    "0".to_string()
+                }
+            };
+            Some((
+                app.to_string(),
+                "htmlview".to_string(),
+                format!(
+                    "https://docs.google.com/spreadsheets{}/d/{}/htmlview?gid={}",
+                    prefix,
+                    enc(&id),
+                    enc(&gid)
+                ),
+            ))
+        }
+        "slides" => {
+            let id = ws_id_from_path(url, "d")?;
+            Some((
+                app.to_string(),
+                "htmlpresent".to_string(),
+                format!(
+                    "https://docs.google.com/presentation{}/d/{}/htmlpresent",
+                    prefix,
+                    enc(&id)
+                ),
+            ))
+        }
+        "drive" | "forms" => Some((app.to_string(), "current".to_string(), url.to_string())),
+        _ => None,
+    }
+}
+
+fn ws_detect_failure(
+    url: &str,
+    title: &str,
+    body_text: &str,
+    headings_joined: &str,
+) -> Option<(String, String)> {
+    let title_l = title.to_lowercase();
+    let headings_l = headings_joined.to_lowercase();
+    let combined = format!(
+        "{} {} {}",
+        title_l,
+        headings_l,
+        body_text.chars().take(3000).collect::<String>().to_lowercase()
+    );
+    let any_re = |patterns: &[&str], text: &str| -> bool {
+        patterns.iter().any(|p| {
+            regex::Regex::new(p)
+                .map(|re| re.is_match(text))
+                .unwrap_or(false)
+        })
+    };
+    if any_re(&[r"accounts\.google\.com/(?:servicelogin|signin|v3/signin|accountchooser)"], url)
+        || any_re(
+            &[r"sign in - google accounts|masuk - akun google|choose an account|pilih akun"],
+            &title_l,
+        )
+        || any_re(
+            &[r"sign in to continue to google|sign in with your google account|gunakan akun google anda"],
+            &combined,
+        )
+    {
+        return Some((
+            "login_required".to_string(),
+            "Google Workspace authentication required. Current session is signed out or redirected to Google Sign-In.".to_string(),
+        ));
+    }
+    let is_permission_request = any_re(
+        &[r"request access|minta akses|ask for access|request edit access|minta akses edit", r"you need permission|anda memerlukan izin"],
+        &combined,
+    );
+    let is_access_denied = any_re(
+        &[r"access denied|permission denied|akses ditolak|authfailure|error=access_denied"],
+        &combined,
+    ) || any_re(&[r"you need access|anda memerlukan akses"], &title_l);
+    if is_permission_request || is_access_denied {
+        return Some((
+            if is_permission_request {
+                "permission_request".to_string()
+            } else {
+                "access_denied".to_string()
+            },
+            if is_permission_request {
+                "Google Workspace document access requires owner permission or approval.".to_string()
+            } else {
+                "Google Workspace access denied: current user does not have permission to view this document.".to_string()
+            },
+        ));
+    }
+    if any_re(
+        &[r"file not found|page not found|document look-up failed|halaman tidak ditemukan|berkas tidak ditemukan"],
+        &title_l,
+    ) || any_re(
+        &[r"file not found|page not found|document look-up failed"],
+        &headings_l,
+    ) || any_re(
+        &[r"we're sorry, this document is not found|we're sorry, this file does not exist|it may have been deleted|sorry, the file you have requested does not exist|404\. that’s an error|404\. that's an error|the requested url was not found on this server"],
+        &combined,
+    ) {
+        return Some((
+            "file_not_found".to_string(),
+            "Google Workspace file not found or deleted (404).".to_string(),
+        ));
+    }
+    if any_re(
+        &[r"google docs has encountered an error|google sheets has encountered an error|google slides has encountered an error|temporary error \(500\)|server error", r"something went wrong\. please reload this page|terjadi kesalahan\. silakan muat ulang"],
+        &combined,
+    ) {
+        return Some((
+            "google_error".to_string(),
+            "Google Workspace service error encountered (500 / server error).".to_string(),
+        ));
+    }
+    None
+}
+
+fn ws_failure_json(
+    kind: &str,
+    reason: &str,
+    message: &str,
+    url: &str,
+    title: &str,
+) -> String {
+    serde_json::to_string_pretty(&serde_json::json!({
+        "kind": kind,
+        "status": "failed",
+        "complete": false,
+        "failed": true,
+        "reason": reason,
+        "error": message,
+        "url": url,
+        "title": title,
+        "warnings": [message],
+    }))
+    .unwrap_or_default()
+}
+
+fn ws_paginate(
+    value: &Value,
+    cursor_raw: Option<&Value>,
+    max_items_raw: Option<&Value>,
+    max_chars_raw: Option<&Value>,
+) -> Value {
+    let cursor = cursor_raw
+        .and_then(|v| v.as_f64())
+        .map(|n| if n.is_finite() && n > 0.0 { n.floor() as usize } else { 0 })
+        .unwrap_or(0);
+    let max_items = max_items_raw
+        .and_then(|v| v.as_f64())
+        .map(|n| {
+            if n.is_finite() && n >= 1.0 {
+                (n.floor() as usize).min(500)
+            } else {
+                100
+            }
+        })
+        .unwrap_or(100);
+    let max_chars = max_chars_raw
+        .and_then(|v| v.as_f64())
+        .map(|n| {
+            if n.is_finite() && n >= 500.0 {
+                (n.floor() as usize).min(100_000)
+            } else if n.is_finite() {
+                500
+            } else {
+                20_000
+            }
+        })
+        .unwrap_or(20_000);
+    if !value.is_object() {
+        return value.clone();
+    }
+    let mut out = value.clone();
+    if value.get("failed") == Some(&Value::Bool(true))
+        || value.get("status").and_then(|v| v.as_str()) == Some("failed")
+    {
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("status".to_string(), Value::String("failed".to_string()));
+            obj.insert("complete".to_string(), Value::Bool(false));
+            obj.insert("truncated".to_string(), Value::Bool(false));
+            obj.insert("hasMore".to_string(), Value::Bool(false));
+            obj.remove("completeCandidate");
+        }
+        return out;
+    }
+    let detected = ws_detect_failure(
+        value
+            .get("url")
+            .and_then(|v| v.as_str())
+            .or_else(|| value.get("readUrl").and_then(|v| v.as_str()))
+            .or_else(|| value.get("originalUrl").and_then(|v| v.as_str()))
+            .unwrap_or(""),
+        value.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+        value.get("bodyText").and_then(|v| v.as_str()).unwrap_or(""),
+        "",
+    );
+    if let Some((reason, message)) = detected {
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("failed".to_string(), Value::Bool(true));
+            obj.insert("status".to_string(), Value::String("failed".to_string()));
+            obj.insert("complete".to_string(), Value::Bool(false));
+            obj.insert("reason".to_string(), Value::String(reason));
+            obj.insert("error".to_string(), Value::String(message.clone()));
+            obj.insert("truncated".to_string(), Value::Bool(false));
+            obj.insert("hasMore".to_string(), Value::Bool(false));
+            let mut warnings: Vec<Value> = obj
+                .get("warnings")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            warnings.push(Value::String(message));
+            obj.insert("warnings".to_string(), Value::Array(warnings));
+            obj.remove("completeCandidate");
+        }
+        return out;
+    }
+    let mut total = 0usize;
+    let mut next_cursor: Option<usize> = None;
+    if let Some(blocks) = value.get("blocks").and_then(|v| v.as_array()) {
+        total = blocks.len();
+        let page: Vec<Value> = blocks.iter().skip(cursor).take(max_items).cloned().collect();
+        let consumed = page.len();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("blocks".to_string(), Value::Array(page));
+            obj.insert("totalBlocks".to_string(), Value::from(total));
+        }
+        if cursor + consumed < total {
+            next_cursor = Some(cursor + consumed);
+        }
+    } else if let Some(sheets) = value.get("sheets").and_then(|v| v.as_array()) {
+        total = sheets.len();
+        let max_rows = if max_chars > 10_000 { 500 } else { 100 };
+        let sliced: Vec<Value> = sheets
+            .iter()
+            .skip(cursor)
+            .take(max_items)
+            .map(|s| {
+                if let Some(rows) = s.get("rows").and_then(|v| v.as_array()) {
+                    if rows.len() > max_rows {
+                        let mut s2 = s.clone();
+                        if let Some(obj) = s2.as_object_mut() {
+                            obj.insert(
+                                "rows".to_string(),
+                                Value::Array(rows.iter().take(max_rows).cloned().collect()),
+                            );
+                            obj.insert("truncated".to_string(), Value::Bool(true));
+                            obj.insert("totalRows".to_string(), Value::from(rows.len()));
+                        }
+                        return s2;
+                    }
+                }
+                s.clone()
+            })
+            .collect();
+        let consumed = sliced.len();
+        let any_incomplete = sliced.iter().any(|s| {
+            s.get("status").and_then(|v| v.as_str()) != Some("verified")
+                || s.get("truncated") == Some(&Value::Bool(true))
+        });
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("sheets".to_string(), Value::Array(sliced));
+            if any_incomplete {
+                obj.insert("completeCandidate".to_string(), Value::Bool(false));
+            }
+        }
+        if cursor + consumed < total {
+            next_cursor = Some(cursor + consumed);
+        }
+    } else if let Some(rows) = value.get("rows").and_then(|v| v.as_array()) {
+        total = rows.len();
+        let page: Vec<Value> = rows.iter().skip(cursor).take(max_items).cloned().collect();
+        let consumed = page.len();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("rows".to_string(), Value::Array(page));
+        }
+        if cursor + consumed < total {
+            next_cursor = Some(cursor + consumed);
+        }
+    } else if let Some(slides) = value.get("slides").and_then(|v| v.as_array()) {
+        total = slides.len();
+        let page: Vec<Value> = slides.iter().skip(cursor).take(max_items).cloned().collect();
+        let consumed = page.len();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("slides".to_string(), Value::Array(page));
+        }
+        if cursor + consumed < total {
+            next_cursor = Some(cursor + consumed);
+        }
+    } else if let Some(items) = value.get("items").and_then(|v| v.as_array()) {
+        total = items.len();
+        let page: Vec<Value> = items.iter().skip(cursor).take(max_items).cloned().collect();
+        let consumed = page.len();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("items".to_string(), Value::Array(page));
+        }
+        if cursor + consumed < total {
+            next_cursor = Some(cursor + consumed);
+        }
+    } else if let Some(questions) = value.get("questions").and_then(|v| v.as_array()) {
+        total = questions.len();
+        let page: Vec<Value> = questions.iter().skip(cursor).take(max_items).cloned().collect();
+        let consumed = page.len();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("questions".to_string(), Value::Array(page));
+        }
+        if cursor + consumed < total {
+            next_cursor = Some(cursor + consumed);
+        }
+    } else if let Some(body_text) = value.get("bodyText").and_then(|v| v.as_str()) {
+        total = body_text.chars().count();
+        let sliced: String = body_text.chars().skip(cursor).take(max_chars).collect();
+        let consumed = sliced.chars().count();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("bodyText".to_string(), Value::String(sliced));
+        }
+        if cursor + consumed < total {
+            next_cursor = Some(cursor + consumed);
+        }
+    }
+    let candidate = value.get("completeCandidate") == Some(&Value::Bool(true));
+    let complete = candidate && next_cursor.is_none();
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("cursor".to_string(), Value::from(cursor));
+        obj.insert(
+            "nextCursor".to_string(),
+            next_cursor.map(Value::from).unwrap_or(Value::Null),
+        );
+        obj.insert("hasMore".to_string(), Value::Bool(next_cursor.is_some()));
+        obj.insert("truncated".to_string(), Value::Bool(next_cursor.is_some()));
+        if total > 0 {
+            obj.insert("totalAvailable".to_string(), Value::from(total));
+        }
+        obj.insert("complete".to_string(), Value::Bool(complete));
+        obj.insert(
+            "status".to_string(),
+            Value::String(if complete { "verified" } else { "partial" }.to_string()),
+        );
+        obj.remove("completeCandidate");
+    }
+    out
+}
+
+const WS_PROBE_JS: &str = r##"/*SUPERAGENT_WS_PROBE*/(() => {
+  const url = location.href;
+  const title = document.title || "";
+  const bodyText = (document.body ? document.body.innerText : "").slice(0, 3000);
+  const headings = Array.from(document.querySelectorAll('h1,h2,h3,[role="heading"]'))
+    .map(h => (h.innerText || h.getAttribute("aria-label") || ""))
+    .join(" ");
+  return { url, title, bodyText, headings };
+})()"##;
+
+const WS_DOCS_JS: &str = r##"/*SUPERAGENT_WS_DOCS*/(() => {
+  const clean = (v) => String(v || "").replace(/\r\n/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  const editor = document.querySelector('.kix-appview-editor, [contenteditable="true"]') || document.body;
+  const blocks = [];
+  if (editor) {
+    for (const el of editor.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li')) {
+      const text = clean(el.innerText || el.textContent || "");
+      if (!text) continue;
+      const tag = (el.tagName || "p").toLowerCase();
+      blocks.push({ type: tag === "li" ? "list_item" : (tag.startsWith("h") ? "heading" : "paragraph"), text });
+      if (blocks.length >= 500) break;
+    }
+  }
+  const bodyText = clean(editor ? (editor.innerText || "") : "");
+  return {
+    kind: "google_docs",
+    title: document.title,
+    bodyText,
+    blocks,
+    completeCandidate: false,
+    verificationScope: "dom_text",
+    verificationScopes: {
+      text_content: "unverified",
+      block_order: "unavailable",
+      image_order: "unavailable",
+      image_anchor: "unavailable",
+      image_binary: "unavailable",
+      tables: "not_read",
+      headings: "not_read",
+      lists: "not_read",
+      captions: "unavailable",
+      comments: "not_read",
+      suggestions: "not_read",
+      drawings: "not_read",
+      footnotes: "not_read",
+      document_tabs: "not_read",
+      images: "not_read",
+    },
+    warnings: [],
+  };
+})()"##;
+
+const WS_SHEETS_JS: &str = r##"/*SUPERAGENT_WS_SHEETS*/(() => {
+  const clean = (v) => String(v || "").replace(/\s+/g, " ").trim();
+  const sheets = [];
+  const collect = (doc) => {
+    const tables = Array.from(doc.querySelectorAll('table'));
+    for (const table of tables) {
+      const rows = Array.from(table.querySelectorAll('tr')).map(tr =>
+        Array.from(tr.querySelectorAll('td,th')).map(td => clean(td.innerText || td.textContent || ""))
+      ).filter(r => r.some(c => c.length > 0));
+      if (rows.length > 0) sheets.push({ name: document.title, rows, status: "verified" });
+      if (sheets.length >= 20) return;
+    }
+  };
+  try { collect(document); } catch (e) {}
+  for (const frame of Array.from(document.querySelectorAll('iframe'))) {
+    try { if (frame.contentDocument) collect(frame.contentDocument); } catch (e) {}
+    if (sheets.length >= 20) break;
+  }
+  return {
+    kind: "google_sheets",
+    title: document.title,
+    sheets,
+    completeCandidate: sheets.length > 0,
+    warnings: [],
+  };
+})()"##;
+
+const WS_SLIDES_JS: &str = r##"/*SUPERAGENT_WS_SLIDES*/(() => {
+  const clean = (v) => String(v || "").replace(/\s+/g, " ").trim();
+  const containers = Array.from(document.querySelectorAll('[data-slide-id], .slide, section')).filter(e => e.innerText && e.innerText.trim());
+  const slides = [];
+  if (containers.length > 0) {
+    for (const c of containers.slice(0, 100)) {
+      const texts = Array.from(c.querySelectorAll('h1,h2,h3,p,li,div,span'))
+        .map(e => clean(e.innerText || "")).filter(t => t.length > 0);
+      const uniq = Array.from(new Set(texts));
+      if (uniq.length > 0) slides.push({ texts: uniq });
+    }
+  }
+  if (slides.length === 0) {
+    const body = clean(document.body ? document.body.innerText : "");
+    if (body) slides.push({ texts: [body] });
+  }
+  return { kind: "google_slides", title: document.title, slides, completeCandidate: slides.length > 0, warnings: [] };
+})()"##;
+
+const WS_DRIVE_JS: &str = r##"/*SUPERAGENT_WS_GENERIC*/(() => {
+  const clean = (v) => String(v || "").replace(/\s+/g, " ").trim();
+  const items = [];
+  const seen = new Set();
+  for (const a of Array.from(document.querySelectorAll('a[href]'))) {
+    const name = clean(a.innerText || a.getAttribute('aria-label') || "");
+    const href = a.getAttribute('href') || "";
+    if (!name || seen.has(name + "|" + href)) continue;
+    seen.add(name + "|" + href);
+    items.push({ name, url: href });
+    if (items.length >= 200) break;
+  }
+  return { kind: "google_drive", title: document.title, items, completeCandidate: false, warnings: [] };
+})()"##;
+
+const WS_FORMS_JS: &str = r##"/*SUPERAGENT_WS_GENERIC*/(() => {
+  const clean = (v) => String(v || "").replace(/\s+/g, " ").trim();
+  const questions = [];
+  const nodes = Array.from(document.querySelectorAll('[role="listitem"], .freebirdFormviewerComponentsQuestionBaseRoot'));
+  for (const n of nodes.slice(0, 200)) {
+    const titleEl = n.querySelector('[role="heading"], .freebirdFormviewerComponentsQuestionBaseTitle, .m7w28c');
+    const title = clean(titleEl ? (titleEl.innerText || "") : (n.innerText || "").split("\n")[0] || "");
+    if (title) questions.push({ title });
+  }
+  if (questions.length === 0) {
+    const body = clean(document.body ? document.body.innerText : "");
+    if (body) questions.push({ title: body });
+  }
+  return { kind: "google_forms", title: document.title, questions, completeCandidate: false, warnings: [] };
+})()"##;
+
+fn ws_fetch_docs_export(
+    client: &mut CdpClient,
+    original_url: &str,
+) -> Option<String> {
+    let rest = original_url.split("://").nth(1).unwrap_or(original_url);
+    let host_len = rest.find('/').unwrap_or(rest.len());
+    let path = rest[host_len..].split(['?', '#']).next().unwrap_or("");
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let d_index = parts.iter().position(|p| *p == "d")?;
+    let document_id = parts.get(d_index + 1)?;
+    if document_id.is_empty() {
+        return None;
+    }
+    let account_prefix = ws_account_prefix(original_url);
+    let cookie_resp = client
+        .call(
+            "Network.getCookies",
+            serde_json::json!({"urls": ["https://docs.google.com/", "https://accounts.google.com/"]}),
+        )
+        .ok()?;
+    let cookies = cookie_resp
+        .get("cookies")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let cookie_header = cookies
+        .iter()
+        .filter_map(|c| {
+            let name = c.get("name").and_then(|v| v.as_str())?;
+            let value = c.get("value").and_then(|v| v.as_str())?;
+            if name.is_empty() || value.is_empty() {
+                None
+            } else {
+                Some(format!("{}={}", name, value))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    if cookie_header.is_empty() {
+        return None;
+    }
+    let mut enc_id = String::new();
+    for b in document_id.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => enc_id.push(b as char),
+            _ => enc_id.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    let export_url = format!(
+        "https://docs.google.com/document{}/d/{}/export?format=txt",
+        account_prefix, enc_id
+    );
+    let (status, body, content_type, _headers) = http_get_full(
+        &export_url,
+        &[("Cookie", cookie_header.as_str())],
+        "Mozilla/5.0",
+    )
+    .ok()?;
+    if status != 200 {
+        return None;
+    }
+    if !content_type.to_lowercase().contains("text/plain") {
+        return None;
+    }
+    if body.trim().is_empty() {
+        return None;
+    }
+    Some(body)
+}
+
 fn execute_control_chrome_cdp(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -49409,6 +50111,7 @@ fn execute_control_chrome_cdp(
         "evaluate",
         "snapshot",
         "read_page",
+        "read_workspace",
         "screenshot",
         "get_cookies",
         "click",
@@ -51154,6 +51857,370 @@ fn execute_control_chrome_cdp(
                     s
                 };
                 Ok(format!("control_chrome_cdp: wait_for matched {}.", what))
+            }
+            "read_workspace" => {
+                let (mut client, tid, _title0) =
+                    cdp_page_client(port, target_id_opt.as_deref())?;
+                let targets0 = cdp_list_targets(port)?;
+                let orig = targets0
+                    .iter()
+                    .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(tid.as_str()))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let orig_url = orig
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let orig_title = orig
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if let Some((reason, message)) =
+                    ws_detect_failure(&orig_url, &orig_title, "", "")
+                {
+                    return Ok(ws_failure_json(
+                        "google_workspace",
+                        &reason,
+                        &message,
+                        &orig_url,
+                        &orig_title,
+                    ));
+                }
+                let app = ws_detect_app(&orig_url);
+                if app == "unknown" {
+                    return Ok("control_chrome_cdp: read_workspace supports Google Docs, Sheets, Slides, Drive, and Forms URLs. Use read_page for generic websites.".to_string());
+                }
+                let all_sheets = payload.get("all_sheets") == Some(&Value::Bool(true))
+                    || payload.get("allSheets") == Some(&Value::Bool(true))
+                    || args.get("all_sheets") == Some(&Value::Bool(true))
+                    || args.get("allSheets") == Some(&Value::Bool(true));
+                let _ = all_sheets;
+                let gid_override: Option<String> = match field("gid") {
+                    Value::String(s) => Some(s),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                };
+                let route = ws_route(&orig_url, gid_override.as_deref());
+                let rich = payload.get("rich_blocks") == Some(&Value::Bool(true))
+                    || payload.get("richBlocks") == Some(&Value::Bool(true))
+                    || args.get("rich_blocks") == Some(&Value::Bool(true))
+                    || args.get("richBlocks") == Some(&Value::Bool(true));
+                let export_scopes = serde_json::json!({
+                    "text_content": "verified",
+                    "block_order": "unavailable",
+                    "image_order": "unavailable",
+                    "image_anchor": "unavailable",
+                    "image_binary": "unavailable",
+                    "tables": "not_read",
+                    "headings": "not_read",
+                    "lists": "not_read",
+                    "captions": "unavailable",
+                    "comments": "not_read",
+                    "suggestions": "not_read",
+                    "drawings": "not_read",
+                    "footnotes": "not_read",
+                    "document_tabs": "not_read",
+                    "images": "not_read",
+                });
+                let export_warning = "Text content verified through authenticated Google Docs export; rich formatting, tables, images, drawings, comments, suggestions, and footnotes are outside this verification scope and marked not_read.";
+                if app == "docs" && !rich {
+                    if let Some(text) = ws_fetch_docs_export(&mut client, &orig_url) {
+                        let value = serde_json::json!({
+                            "kind": "google_docs",
+                            "source": "authenticated_export_txt",
+                            "verificationScope": "text_content",
+                            "verificationScopes": export_scopes.clone(),
+                            "title": orig_title,
+                            "originalUrl": orig_url,
+                            "readUrl": orig_url,
+                            "routeSource": "authenticated_export_txt",
+                            "bodyText": text,
+                            "completeCandidate": true,
+                            "warnings": [export_warning],
+                        });
+                        let max_items_owned = {
+                            let a = field("max_items");
+                            if a.is_null() {
+                                field("maxItems")
+                            } else {
+                                a
+                            }
+                        };
+                        let max_chars_owned = {
+                            let a = field("max_chars");
+                            if a.is_null() {
+                                field("maxChars")
+                            } else {
+                                a
+                            }
+                        };
+                        let paged = ws_paginate(
+                            &value,
+                            Some(&field("cursor")),
+                            Some(&max_items_owned),
+                            Some(&max_chars_owned),
+                        );
+                        return Ok(serde_json::to_string_pretty(&paged).unwrap_or_default());
+                    }
+                }
+                let mut working_tid = tid.clone();
+                let mut temp_tid: Option<String> = None;
+                let mut working_url = orig_url.clone();
+                let mut working_title = orig_title.clone();
+                if let Some((_app, source, route_url)) = &route {
+                    if source != "current" && route_url != &orig_url {
+                        let mut browser = cdp_browser_client(port)?;
+                        let created = browser.call(
+                            "Target.createTarget",
+                            serde_json::json!({"url": route_url}),
+                        )?;
+                        let new_id = created
+                            .get("targetId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if !new_id.is_empty() {
+                            working_tid = new_id.clone();
+                            temp_tid = Some(new_id);
+                            working_url = route_url.clone();
+                            std::thread::sleep(std::time::Duration::from_millis(800));
+                        }
+                    }
+                }
+                let cursor_raw = field("cursor");
+                let max_items_raw = {
+                    let a = field("max_items");
+                    if a.is_null() {
+                        field("maxItems")
+                    } else {
+                        a
+                    }
+                };
+                let max_chars_raw = {
+                    let a = field("max_chars");
+                    if a.is_null() {
+                        field("maxChars")
+                    } else {
+                        a
+                    }
+                };
+                let work_result: Result<String, String> = (|| {
+                    let (mut wclient, _wtid, _wt) =
+                        cdp_page_client(port, Some(&working_tid))?;
+                    if let Ok(targets_w) = cdp_list_targets(port) {
+                        if let Some(wt) = targets_w.iter().find(|t| {
+                            t.get("id").and_then(|v| v.as_str()) == Some(working_tid.as_str())
+                        }) {
+                            if let Some(u) = wt.get("url").and_then(|v| v.as_str()) {
+                                working_url = u.to_string();
+                            }
+                            if let Some(t) = wt.get("title").and_then(|v| v.as_str()) {
+                                working_title = t.to_string();
+                            }
+                        }
+                    }
+                    // Failure probe over collected page fields.
+                    if let Ok(probe_res) = wclient.call(
+                        "Runtime.evaluate",
+                        serde_json::json!({"expression": WS_PROBE_JS, "returnByValue": true}),
+                    ) {
+                        if let Some(pv) = probe_res.pointer("/result/value").cloned() {
+                            if let Some((reason, message)) = ws_detect_failure(
+                                pv.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                                pv.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                                pv.get("bodyText").and_then(|v| v.as_str()).unwrap_or(""),
+                                pv.get("headings").and_then(|v| v.as_str()).unwrap_or(""),
+                            ) {
+                                return Ok(ws_failure_json(
+                                    &format!("google_{}", app),
+                                    &reason,
+                                    &message,
+                                    &working_url,
+                                    &working_title,
+                                ));
+                            }
+                        }
+                    }
+                    if app == "sheets" {
+                        let deadline = std::time::Instant::now()
+                            + std::time::Duration::from_secs(8);
+                        let mut ready = false;
+                        while std::time::Instant::now() < deadline {
+                            let probe_expr = "(() => Array.from(document.querySelectorAll('iframe')).some(f => { try { return !!(f.contentDocument && f.contentDocument.querySelectorAll('tr').length > 1); } catch { return false; } }))()";
+                            if vis_eval(&mut wclient, probe_expr)
+                                .map(|v| v == Value::Bool(true))
+                                .unwrap_or(false)
+                            {
+                                ready = true;
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(150));
+                        }
+                        if !ready {
+                            if let Some((reason, message)) =
+                                ws_detect_failure(&working_url, &working_title, "", "")
+                            {
+                                return Ok(ws_failure_json(
+                                    "google_sheets",
+                                    &reason,
+                                    &message,
+                                    &working_url,
+                                    &working_title,
+                                ));
+                            }
+                        }
+                    }
+                    if app == "docs" {
+                        let support_expr = "(() => Array.from(document.querySelectorAll('a,[role=button]')).some(e => /turn on screen reader support|aktifkan dukungan pembaca layar/i.test(String(e.innerText || e.getAttribute('aria-label') || ''))))()";
+                        if vis_eval(&mut wclient, support_expr)
+                            .map(|v| v == Value::Bool(true))
+                            .unwrap_or(false)
+                        {
+                            let _ = wclient.call(
+                                "Input.dispatchKeyEvent",
+                                serde_json::json!({"type": "rawKeyDown", "key": "z", "code": "KeyZ", "modifiers": 3}),
+                            );
+                            let _ = wclient.call(
+                                "Input.dispatchKeyEvent",
+                                serde_json::json!({"type": "keyUp", "key": "z", "code": "KeyZ", "modifiers": 3}),
+                            );
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                        }
+                    }
+                    let expr = match app {
+                        "docs" => WS_DOCS_JS,
+                        "sheets" => WS_SHEETS_JS,
+                        "slides" => WS_SLIDES_JS,
+                        "forms" => WS_FORMS_JS,
+                        _ => WS_DRIVE_JS,
+                    };
+                    let eval_res = wclient.call(
+                        "Runtime.evaluate",
+                        serde_json::json!({"expression": expr, "returnByValue": true, "awaitPromise": true}),
+                    )?;
+                    let mut value =
+                        eval_res.pointer("/result/value").cloned().unwrap_or(Value::Null);
+                    if !value.is_object() {
+                        return Err(
+                            "Workspace extractor returned no structured value.".to_string()
+                        );
+                    }
+                    if value.get("failed") == Some(&Value::Bool(true))
+                        || value.get("status").and_then(|v| v.as_str()) == Some("failed")
+                    {
+                        return Ok(serde_json::to_string_pretty(&value).unwrap_or_default());
+                    }
+                    if app == "docs" {
+                        if let Some(text) = ws_fetch_docs_export(&mut wclient, &orig_url) {
+                            let blocks_empty = value
+                                .get("blocks")
+                                .and_then(|v| v.as_array())
+                                .map(|a| a.is_empty())
+                                .unwrap_or(true);
+                            if blocks_empty {
+                                if let Some(obj) = value.as_object_mut() {
+                                    obj.insert("bodyText".to_string(), Value::String(text));
+                                    obj.insert(
+                                        "source".to_string(),
+                                        Value::String("authenticated_export_txt".to_string()),
+                                    );
+                                    obj.insert(
+                                        "verificationScope".to_string(),
+                                        Value::String("text_content".to_string()),
+                                    );
+                                    obj.insert(
+                                        "verificationScopes".to_string(),
+                                        export_scopes.clone(),
+                                    );
+                                    obj.insert(
+                                        "completeCandidate".to_string(),
+                                        Value::Bool(true),
+                                    );
+                                    obj.insert(
+                                        "warnings".to_string(),
+                                        Value::Array(vec![Value::String(
+                                            export_warning.to_string(),
+                                        )]),
+                                    );
+                                }
+                            } else if let Some(scopes) =
+                                value.get_mut("verificationScopes").and_then(|v| v.as_object_mut())
+                            {
+                                scopes.insert(
+                                    "text_content".to_string(),
+                                    Value::String("verified".to_string()),
+                                );
+                            }
+                        }
+                        let blocks_nonempty = value
+                            .get("blocks")
+                            .and_then(|v| v.as_array())
+                            .map(|a| !a.is_empty())
+                            .unwrap_or(false);
+                        if rich && blocks_nonempty {
+                            if let Some(obj) = value.as_object_mut() {
+                                obj.insert(
+                                    "verificationScope".to_string(),
+                                    Value::String("rich_blocks".to_string()),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.insert("originalUrl".to_string(), Value::String(orig_url.clone()));
+                        obj.insert("readUrl".to_string(), Value::String(working_url.clone()));
+                        obj.insert(
+                            "routeSource".to_string(),
+                            Value::String(
+                                route
+                                    .as_ref()
+                                    .map(|r| r.1.clone())
+                                    .unwrap_or_else(|| "current".to_string()),
+                            ),
+                        );
+                    }
+                    let paged = ws_paginate(
+                        &value,
+                        Some(&cursor_raw),
+                        Some(&max_items_raw),
+                        Some(&max_chars_raw),
+                    );
+                    Ok(serde_json::to_string_pretty(&paged).unwrap_or_default())
+                })();
+                if let Some(temp) = &temp_tid {
+                    if let Ok(mut browser) = cdp_browser_client(port) {
+                        let _ = browser.call(
+                            "Target.closeTarget",
+                            serde_json::json!({"targetId": temp}),
+                        );
+                    }
+                }
+                match work_result {
+                    Ok(s) => Ok(s),
+                    Err(e) => {
+                        let lower = e.to_lowercase();
+                        let reason = if lower.contains("target closed")
+                            || lower.contains("session closed")
+                            || lower.contains("websocket")
+                            || lower.contains("connection")
+                        {
+                            "target_closed"
+                        } else if lower.contains("timeout") {
+                            "timeout"
+                        } else {
+                            "google_error"
+                        };
+                        Ok(ws_failure_json(
+                            &format!("google_{}", app),
+                            reason,
+                            &e,
+                            &working_url,
+                            &working_title,
+                        ))
+                    }
+                }
             }
             "extract_links" => {
                 let (mut client, _tid, target_title) =
@@ -66288,6 +67355,16 @@ process.stdin.on("data", (chunk) => {
                             sse_text("mode-read-ok")
                         } else if last_content.contains("Wrote mode69out.txt") {
                             sse_text("mode-write-ok")
+                        } else if last_content.contains("read_workspace supports Google Docs, Sheets, Slides, Drive, and Forms URLs") {
+                            sse_text("ws-unknown-ok")
+                        } else if last_content.contains("\"reason\": \"login_required\"") {
+                            sse_text("ws-login-ok")
+                        } else if last_content.contains("Hello docs world") && last_content.contains("google_docs") {
+                            sse_text("ws-docs-ok")
+                        } else if last_content.contains("google_sheets") && last_content.contains("\"A1\"") {
+                            sse_text("ws-sheets-ok")
+                        } else if last_content.contains("\"totalAvailable\": 1") {
+                            sse_text("ws-page-ok")
                         } else if last_content.contains("Installed Chrome Extensions (") || last_content.contains("No extensions found in Chrome profile") {
                             sse_text("ext-list-ok")
                         } else if last_content.contains("Recent Downloads (") || last_content.contains("Downloads directory `") {
@@ -67534,6 +68611,36 @@ process.stdin.on("data", (chunk) => {
                             "call_435",
                             "write_file",
                             &serde_json::json!({"files": [{"path": "mode69out.txt", "content": "yes69"}]}),
+                        )
+                    } else if last_content.contains("wsx unknown please") {
+                        sse_tool(
+                            "call_441",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "read_workspace", "targetId": "t1"}),
+                        )
+                    } else if last_content.contains("wsx login please") {
+                        sse_tool(
+                            "call_442",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "read_workspace", "targetId": "t2"}),
+                        )
+                    } else if last_content.contains("wsx docs please") {
+                        sse_tool(
+                            "call_443",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "read_workspace", "targetId": "t3"}),
+                        )
+                    } else if last_content.contains("wsx sheets please") {
+                        sse_tool(
+                            "call_444",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "read_workspace", "targetId": "t4"}),
+                        )
+                    } else if last_content.contains("wsx sheets page please") {
+                        sse_tool(
+                            "call_445",
+                            "control_chrome_cdp",
+                            &serde_json::json!({"command": "read_workspace", "targetId": "t4", "cursor": 1}),
                         )
                     } else if last_content.contains("list the chrome extensions") {
                         sse_tool(
@@ -78265,6 +79372,172 @@ Bun.serve({
             reqs.contains("Do not edit or execute mutating commands"),
             "ask guidance text missing from captured prompt"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ws_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, _captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        let cdp_port: u16 = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let stub_source = r##"const port = Number(process.env.CDP_PORT || 19222);
+let seq = 0;
+let targets = [
+  { id: "t1", type: "page", title: "Example Domain", url: "https://example.com/", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t1` },
+  { id: "t2", type: "page", title: "Sign in - Google Accounts", url: "https://accounts.google.com/servicelogin", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t2` },
+  { id: "t3", type: "page", title: "Stub Doc", url: "https://docs.google.com/document/d/abc123XYZ/edit", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t3` },
+  { id: "t4", type: "page", title: "Stub Sheet", url: "https://docs.google.com/spreadsheets/d/sheet123XYZ/edit?gid=0", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/t4` },
+];
+Bun.serve({
+  port,
+  fetch(req, server) {
+    const url = new URL(req.url);
+    if (url.pathname === "/json/list") return Response.json(targets);
+    if (url.pathname === "/json/version") return Response.json({ Browser: "StubChrome/1.0", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stub` });
+    if (server.upgrade(req, { data: { tid: url.pathname.split("/").pop() } })) return undefined;
+    return new Response("no", { status: 404 });
+  },
+  websocket: {
+    message(ws, msg) {
+      let m;
+      try { m = JSON.parse(String(msg)); } catch { return; }
+      const p = m.params || {};
+      const reply = (result) => ws.send(JSON.stringify({ id: m.id, result }));
+      const tid = (ws.data && ws.data.tid) || "t1";
+      const target = targets.find(t => t.id === tid) || targets[0];
+      switch (m.method) {
+        case "Target.createTarget": {
+          const id = "t-new" + (++seq);
+          targets.push({ id, type: "page", title: "Temp", url: p.url || "about:blank", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/${id}` });
+          reply({ targetId: id });
+          break;
+        }
+        case "Target.closeTarget": targets = targets.filter(t => t.id !== p.targetId); reply({ success: true }); break;
+        case "Page.enable":
+        case "Runtime.enable":
+        case "Network.enable":
+        case "Log.enable": reply({}); break;
+        case "Network.getCookies": reply({ cookies: [] }); break;
+        case "Runtime.evaluate": {
+          const e = String(p.expression || "");
+          if (e.includes("SUPERAGENT_WS_PROBE")) {
+            reply({ result: { value: { url: target.url, title: target.title, bodyText: "stub body text", headings: "" } } });
+          } else if (e.includes("SUPERAGENT_WS_DOCS")) {
+            reply({ result: { value: { kind: "google_docs", title: "Stub Doc", bodyText: "Hello docs world\nSecond line", blocks: [{ type: "paragraph", text: "Hello docs world" }], completeCandidate: false, verificationScope: "dom_text", verificationScopes: { text_content: "unverified" }, warnings: [] } } });
+          } else if (e.includes("SUPERAGENT_WS_SHEETS")) {
+            reply({ result: { value: { kind: "google_sheets", title: "Stub Sheet", sheets: [{ name: "Sheet1", rows: [["A1", "B1"], ["A2", "B2"]], status: "verified" }], completeCandidate: true, warnings: [] } } });
+          } else if (e.includes("querySelectorAll('iframe')")) {
+            reply({ result: { value: true } });
+          } else {
+            reply({ result: { value: "Stub" } });
+          }
+          break;
+        }
+        default: reply({});
+      }
+    },
+  },
+});
+"##;
+        let stub_path = dir.join("ws-cdp-stub.mjs");
+        std::fs::write(&stub_path, stub_source).unwrap();
+        let mut cdp_child = std::process::Command::new("bun")
+            .arg(&stub_path)
+            .env("CDP_PORT", cdp_port.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn bun ws cdp stub");
+        let mut ready = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", cdp_port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(ready, "ws cdp stub did not start on port {cdp_port}");
+        std::env::set_var("SUPERAGENT_CDP_PORT", cdp_port.to_string());
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        let cases: &[(&str, &str, &str)] = &[
+            ("wsx unknown please", "wsflow-001", "ws-unknown-ok"),
+            ("wsx login please", "wsflow-002", "ws-login-ok"),
+            ("wsx docs please", "wsflow-003", "ws-docs-ok"),
+            ("wsx sheets please", "wsflow-004", "ws-sheets-ok"),
+            ("wsx sheets page please", "wsflow-005", "ws-page-ok"),
+        ];
+        for (message, cmid, marker) in cases {
+            let out = run_turn(&mut engine, message, cmid);
+            assert!(out.contains(marker), "{message} assembled: {out}");
+        }
+        unsubscribe_events(sub_id);
+        let _ = cdp_child.kill();
+        std::env::remove_var("SUPERAGENT_CDP_PORT");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

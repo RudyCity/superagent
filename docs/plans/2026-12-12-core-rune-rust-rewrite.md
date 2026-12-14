@@ -606,6 +606,16 @@ contracts below, captured from source and live responses:
   ACTIVE MODE prompt guidance (SystemPromptPolicy descriptions) via
   new `sa_session_mode` Rune native. Sources:
   `permissions.ts` enforceModeToolPolicy, `agent/SystemPromptPolicy.ts`.
+- **C82 read_workspace subset** (slice 72): Google Workspace app
+  detection, failure detection (login/permission/not-found/error
+  with TS messages), read routes (docs preview / sheets htmlview
+  gid / slides htmlpresent / drive+forms current), docs
+  authenticated text-export fetch (cookie header via
+  Network.getCookies + HTTPS export), DOM extraction fallbacks
+  per app, temp-target route reads with cleanup, TS pagination
+  semantics. Sources: `tools/googleWorkspaceReader.ts`
+  (detect/route/failure/paginate), `tools/chromeCdpTools.ts`
+  read_workspace case + fetchDocsTextExport.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -777,6 +787,7 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U186** read_workspace: detection/route/failure/pagination semantics are ported, and Docs text export is real (cookie-authenticated HTTPS fetch); per-app DOM extractors are simplified (docs editor paragraphs/headings, sheets iframe tables, slides text containers, drive link listing, forms question titles) instead of TS's full structured extractors (rich blocks with image anchors, sheet tab enumeration for all_sheets, slide notes/layouts, drive metadata, form options/validation). Coordinator-session export suppression (TS listCdpSessions check) is not replicated. Live-proven paths: unknown-app notice and login_required failure on a real signed-out Chrome.
 - **U185** Ask-mode gate (slice 71): `ask` now enforces TS
   `enforceModeToolPolicy` (READ_ONLY_MODE_TOOLS + read_file/git_action
   read-only equivalences) at execute_tool, with verbatim block text;
@@ -1759,6 +1770,14 @@ Slice 71 (measured 2026-12-14):
 | Live mode gate (real provider) | — | ask write refused + file absent, read ok, implement write ok, FS-verified | ✓ |
 | Regression: slices 1–70 tests | — | still green (64/64 suite) | ✓ |
 
+Slice 72 (measured 2026-12-14):
+
+| Target | Baseline | Slice 72 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `ws_flow` | — | 1/1 pass (unknown notice, login failure, docs DOM read, sheets temp-route read, pagination over stub CDP) | PARITY ✓ (slice scope) |
+| Live read_workspace (real Chrome) | — | example.com unknown notice verbatim; signin redirect detected as login_required with TS fields | ✓ |
+| Regression: slices 1–71 tests | — | still green (65/65 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1798,7 +1817,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–71 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–72 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

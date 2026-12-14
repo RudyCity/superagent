@@ -399,3 +399,7 @@ reads, file:line citations, and the structured completion conclusion.
 Slice 71 (ask-mode gate) evidence: fixture tests prove the verbatim
 block + ACTIVE MODE prompt guidance; live run showed ask-mode write
 refusal (file absent) and implement-mode recovery (file written).
+
+Slice 72 (read_workspace) evidence: fixture test covers unknown/
+login/docs/sheets/pagination over a stub CDP; live run relayed the
+verbatim unknown-app notice and login_required failure from real Chrome.
