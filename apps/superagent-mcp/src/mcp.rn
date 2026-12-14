@@ -1,0 +1,76 @@
+// SuperAgent MCP server (stdio) — protocol script in Rune.
+//
+// Mirrors the TypeScript superagentMcpServer surface for the stdio
+// transport: initialize negotiation, tools/list from the extracted
+// catalog (auth-filtered for the local stdio identity), tools/call
+// dispatched to host natives, resources/prompts registries. The Rust
+// host owns stdin/stdout framing and tool execution; this script owns
+// JSON-RPC routing and response shaping only.
+
+fn rpc_result(id_raw, result_json) {
+    "{\"jsonrpc\":\"2.0\",\"id\":" + id_raw + ",\"result\":" + result_json + "}"
+}
+
+fn rpc_error(id_raw, code, message) {
+    "{\"jsonrpc\":\"2.0\",\"id\":" + id_raw + ",\"error\":{\"code\":" + format!("{}", code) + ",\"message\":" + jstr(message) + "}}"
+}
+
+pub fn handle_line(line) {
+    let method = js(jget(line, "method"));
+    let id_raw = jget(line, "id");
+    let has_id = id_raw != "null" && id_raw != "";
+    let params = jget(line, "params");
+
+    if method == "initialize" {
+        let client_version = js(jget(params, "protocolVersion"));
+        let version = if client_version != "" { client_version } else { "2024-11-05" };
+        let result = "{\"protocolVersion\":" + jstr(version)
+            + ",\"capabilities\":" + sa_mcp_capabilities()
+            + ",\"serverInfo\":{\"name\":\"superagent-mcp-server\",\"version\":" + jstr(sa_version()) + "}"
+            + ",\"instructions\":" + jstr(sa_mcp_instructions()) + "}";
+        return rpc_result(id_raw, result);
+    }
+    if s_starts_with(method, "notifications/") {
+        return "";
+    }
+    if !has_id {
+        return "";
+    }
+    if method == "ping" {
+        return rpc_result(id_raw, "{}");
+    }
+    if method == "tools/list" {
+        return rpc_result(id_raw, "{\"tools\":" + sa_mcp_tools_list() + "}");
+    }
+    if method == "tools/call" {
+        let name = js(jget(params, "name"));
+        let args = jget(params, "arguments");
+        let args_json = if jtype(args) == "object" { args } else { "{}" };
+        return rpc_result(id_raw, sa_mcp_execute(name, args_json));
+    }
+    if method == "resources/list" {
+        return rpc_result(id_raw, "{\"resources\":" + sa_mcp_resources_list() + "}");
+    }
+    if method == "resources/read" {
+        let uri = js(jget(params, "uri"));
+        let body = sa_mcp_resource_read(uri);
+        if jtype(body) == "object" && js(jget(body, "error_code")) != "" {
+            return rpc_error(id_raw, ji(jget(body, "error_code")), js(jget(body, "error_message")));
+        }
+        return rpc_result(id_raw, body);
+    }
+    if method == "prompts/list" {
+        return rpc_result(id_raw, "{\"prompts\":" + sa_mcp_prompts_list() + "}");
+    }
+    if method == "prompts/get" {
+        let name = js(jget(params, "name"));
+        let args = jget(params, "arguments");
+        let args_json = if jtype(args) == "object" { args } else { "{}" };
+        let body = sa_mcp_prompt_get(name, args_json);
+        if jtype(body) == "object" && js(jget(body, "error_code")) != "" {
+            return rpc_error(id_raw, ji(jget(body, "error_code")), js(jget(body, "error_message")));
+        }
+        return rpc_result(id_raw, body);
+    }
+    rpc_error(id_raw, -32601, "Method not found: " + method)
+}

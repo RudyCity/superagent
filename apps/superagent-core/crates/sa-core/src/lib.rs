@@ -21,6 +21,8 @@ pub mod host;
 pub mod lan_tools;
 pub mod lifecycle_tools;
 pub mod media_tools;
+pub mod mcp_catalog;
+pub mod mcp_server;
 pub mod mcp_tools;
 pub mod misc_tools;
 pub mod pdf_tools;

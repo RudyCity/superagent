@@ -842,3 +842,11 @@ Slice 135 (TS serving deletion) evidence: src/server.ts and
 src/serverRoutes.ts deleted (+21 route test files); bun run build
 green; flipped tray + staged native Core promoted into
 ~/.superagent-r/bin by postbuild auto-install.
+
+Slice 142 (native MCP stdio server) evidence: new superagent-mcp
+binary (Rune mcp.rn protocol + sa-core mcp_server host executing via
+the shared dispatch). Catalog generated from the TS surface (257
+definitions); tools/list parity 250 visible tools name-exact incl.
+disabled filtering and annotation/_meta replication. Live stdio
+proof: initialize, tools/list, read/write/exec/list_active calls,
+gateway search/describe/execute, resources/prompts, ping, -32601.

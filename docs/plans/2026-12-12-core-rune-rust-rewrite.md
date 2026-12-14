@@ -1213,6 +1213,23 @@ contracts below, captured from source and live responses:
   files that imported them. `bun run build` green after every batch.
   src/ went 1138 -> 1048 files; the remaining TS is the interactive
   CLI/TUI client layer and ancillary servers (see U249).
+- **C148 Native MCP stdio server** (slice 142): new `superagent-mcp`
+  binary (sa-bin second target + sa-core `mcp_server` host + Rune
+  `apps/superagent-mcp/src/mcp.rn` protocol script). Catalog generated
+  from the TS surface by bun import (257 definitions, classification,
+  disabled/privileged sets, workspace-scoped set, session instructions
+  and conversation capabilities embedded in `mcp_catalog.rs`).
+  tools/list parity verified name-for-name (250 visible = 257 −
+  7 disabled, incl. singular read/write hidden exactly like TS);
+  annotations + _meta (securitySchemes/mcpApproval/filePolicy)
+  replicated. tools/call executes through the same sa-core dispatch
+  as the Core agent (57 direct mappings + adapted file/exec/search/
+  patch/memory/team mappings + host specials for list_active, logs,
+  workspace, config, health, token usage, history, gateway
+  search/describe/execute/status/preflight/doctor); unported tools
+  return honest isError results. Resources (6) and prompts (4)
+  implemented. Live proof: initialize/tools-list parity, read/write/
+  exec/list_active/gateway calls, resources/prompts, ping, -32601.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1389,6 +1406,15 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U250** Native MCP scope (slice 142): HTTP MCP transport with
+  OAuth (mcpHttpTransport) is not ported — stdio local identity only,
+  mirroring the TS stdio auto-grant. ~170 catalog tools (lan/device
+  fleets, muse/telegram, browser gateway variants, motion/studio
+  management ops, delegate chats, project registry, brain) return
+  structured not-yet-ported errors until their mapping slices land;
+  exec_command saved-output paging (commandId/offsetBytes) and
+  per-action project-capability metadata are approximated. Named
+  tunnel launchers (anchor/owner) follow in slice 143.
 - **U249** Remaining TS after the flip (inventory at slice 141):
   interactive TUI/CLI client (src/cli.tsx, cliMain.tsx, app.tsx Ink
   app, src/core/commands/*, in-process agent/tool implementations
@@ -3317,6 +3343,15 @@ Slice 138–141 (measured 2026-12-15):
 | bun run build per batch | — | green after batches 1, 2, 1-redo, rest | ✓ |
 | CLI smoke on main dist | — | `--version` prints 1.30.0, `--help` ok | ✓ |
 
+Slice 142 (measured 2026-12-15):
+
+| Target | Baseline | Slice 142 after | Verdict |
+|:---|---:|:---|:---|
+| MCP initialize (stdio) | TS SDK server | protocolVersion echoed, capabilities incl. conversation caps, serverInfo superagent-mcp-server 1.30.0 | ✓ |
+| tools/list parity | 257 catalog − 7 disabled | 250 visible, names exact, annotations/_meta replicated | ✓ |
+| tools/call tranche | TS in-process handlers | read/write file, exec, list_active, gateway search/describe/execute live over stdio; unported = honest isError | ✓ |
+| resources/prompts | 6 resources, 4 prompts | list+read/get live | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3356,7 +3391,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–141 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–142 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

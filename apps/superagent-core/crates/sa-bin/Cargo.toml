@@ -8,6 +8,10 @@ description = "SuperAgent Core binary: HTTP host for the Rune Core script"
 name = "superagent-core"
 path = "src/main.rs"
 
+[[bin]]
+name = "superagent-mcp"
+path = "src/bin/superagent-mcp.rs"
+
 [dependencies]
 sa-core = { path = "../sa-core" }
 serde_json = "1"
