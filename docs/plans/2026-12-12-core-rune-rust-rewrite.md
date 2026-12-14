@@ -862,6 +862,16 @@ contracts below, captured from source and live responses:
   `svc_int_of`, `sa_uuid`, `yolo_mode` and `session_granted`.
   `desk_sessions`/`desk_requests`/`desk_list_windows_raw`/
   `desk_role_of`/`desk_uia_elements` are re-imported for the host tests.
+- **C108 Modularization stage 3 (services family)** (slice 98): the
+  `svc_*` inspection/validation/watchdog helpers and the
+  `manage_services` executor move to `service_tools.rs` (~2,200 lines).
+  `svc_now_ms`/`svc_int_of` are re-exported from the host so studio and
+  desktop modules keep their imports; `svc_http_get` is re-imported for
+  the vision family. The host exposes `pub(crate)`
+  `core_validate_operation_id`, `core_http_read_response`,
+  `core_supervisor_request`, `core_control_lifecycle`,
+  `core_prepare_lifecycle`, `cdp_coord_sha_hex` and an
+  `mcp_session_count` accessor replacing the one direct `state()` read.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1038,6 +1048,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U210** Modularization (slice 98): `manage_core` and its supervisor
+  helpers stay in the host (they share transport code with the service
+  lifecycle paths); the module imports them via the accessor layer.
+  Remaining families: files/shell, browser, PDF authoring, cli_bridge,
+  team, rmemory; then the Cargo workspace split.
 - **U209** Modularization (slice 97): the desktop module still depends
   on host PowerShell/process helpers, and the flaky live-desktop
   `desk_flow` fixture remains environment-dependent (skipped in suite
@@ -2420,6 +2435,14 @@ Slice 97 (measured 2026-12-14):
 | Live desktop family (release-fast binary + local stub) | — | probe/list_windows/list_monitors over real HTTP; unknown command and raw-coordinate guards return INVALID_ACTION | ✓ |
 | Regression: slices 1–96 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 98 (measured 2026-12-14):
+
+| Target | Baseline | Slice 98 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `svc_flow` | — | 1/1 pass after extraction (service inspection/validation unchanged) | PARITY ✓ (refactor scope) |
+| Live services family (release-fast binary + local stub) | — | inventory/profile/doctor read-only actions and the unknown-target rejection over real HTTP | ✓ |
+| Regression: slices 1–97 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2459,7 +2482,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–97 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–98 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

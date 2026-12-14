@@ -573,3 +573,11 @@ moved to `desktop_tools.rs` (~1,750 lines) with pub(crate) session
 stores for the host tests. The full suite (78/78, desk_flow excluded)
 and a live read-only run (probe, list_windows, list_monitors, unknown
 command and raw-coordinate guards) prove no behavior change.
+
+Slice 98 (modularization stage 3, services family) evidence: `svc_*`
+inspection/validation/watchdog helpers and the `manage_services`
+executor moved to `service_tools.rs` (~2,200 lines), with host
+pub(crate) supervisor helpers and an mcp session-count accessor.
+Focused `svc_flow`, the full suite (78/78, desk_flow excluded) and a
+live read-only run (inventory/profile/doctor/unknown-target) prove no
+behavior change.
