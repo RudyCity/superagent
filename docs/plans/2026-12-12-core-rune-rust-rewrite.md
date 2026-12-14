@@ -835,6 +835,14 @@ contracts below, captured from source and live responses:
   `zip_read_entries`, `xlsx_to_sheets` and the xlsx helpers for later
   host consumers (media/PDF paths). `host.rs` dropped ~950 lines
   (79,292 -> 78,339).
+- **C105 Modularization stage 3 (studio family)** (slice 95): the
+  studio/motion project store and executors move to `studio_tools.rs`
+  (~1,700 lines): storage roots, project shape/read/write, tracked-clip
+  helpers, edit/clip operations, upscale/status and the fail-closed
+  Director generate/revise paths. The host exposes `pub(crate)`
+  `hidden_command`, `now_ms_i64`, `ms_to_iso8601`, `svc_now_ms`,
+  `svc_int_of` and `sa_uuid`; `stu_normalize_path` is re-imported for
+  the screenshot path. The extracted block is ~1,700 lines.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1011,6 +1019,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U207** Modularization (slice 95): the studio module still depends
+  on host service helpers (`svc_*`, ISO time), and `execute_screenshot`
+  stays in the host while importing `stu_normalize_path` back. The
+  Director/render pipeline remains fail-closed inside the module
+  (unchanged). Remaining families: files/shell, browser, PDF authoring,
+  media, services, desktop, cli_bridge, team, rmemory; then the Cargo
+  workspace split.
 - **U206** Modularization (slice 94): the PDF authoring/inspection
   executors and the shared PDF parser core stay in the host module;
   only the document-reading path moved. `find_subsequence` now lives in
@@ -2351,6 +2366,14 @@ Slice 94 (measured 2026-12-14):
 | Live document family (release-fast binary + local stub) | — | text document read, minimal docx read via ZIP fallback, officecli-missing message over real HTTP | ✓ |
 | Regression: slices 1–93 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 95 (measured 2026-12-14):
+
+| Target | Baseline | Slice 95 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `studio_flow` | — | 1/1 pass after extraction (project store behavior unchanged) | PARITY ✓ (refactor scope) |
+| Live studio family (release-fast binary + local stub) | — | seeded project listed/inspected, desktop focus select_clip, generate validation error over real HTTP | ✓ |
+| Regression: slices 1–94 tests | — | 78/78 green excluding `desk_flow` (one `shared_memory_injection` load flake passed focused and on rerun) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2390,7 +2413,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–94 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–95 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

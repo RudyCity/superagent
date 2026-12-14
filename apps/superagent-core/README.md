@@ -552,3 +552,10 @@ and `office_cli` executors plus ZIP/XML docx/xlsx extraction moved to
 helpers. Focused document/PDF tests, the full suite (78/78, desk_flow
 excluded) and a live run (text read, minimal docx read, officecli-missing
 message) prove no behavior change.
+
+Slice 95 (modularization stage 3, studio family) evidence: the
+studio/motion project store and executors moved to `studio_tools.rs`;
+host service/time helpers are pub(crate). Focused `studio_flow`, the
+full suite (78/78, desk_flow excluded; one shared-memory load flake
+passed focused and on rerun) and a live run (seeded project list/inspect,
+desktop focus, generate validation) prove no behavior change.

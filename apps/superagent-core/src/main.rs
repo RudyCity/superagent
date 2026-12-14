@@ -18,6 +18,7 @@ mod process_tools;
 mod prompt_capability;
 mod prompt_domain;
 mod studio_surface_prompt;
+mod studio_tools;
 mod subagent_prompts;
 mod time_context;
 mod web_tools;
