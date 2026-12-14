@@ -538,3 +538,10 @@ exposes the pub(crate) permission/path helpers. Focused
 `git_worktree_flow`, the full suite (78/78, desk_flow excluded) and a
 live run (status/log/worktree lifecycle + unknown-action suggestion over
 HTTP) prove no behavior change.
+
+Slice 93 (modularization stage 3, web family) evidence: `fetch_url`,
+`web_search` and `search_journal` executors plus their HTML/DDG parsers
+moved to `web_tools.rs`; transport helpers are now pub(crate) in the
+host. Focused `web_search_flow`, the full suite (78/78, desk_flow
+excluded) and a live run (local page fetch with script stripping and a
+DDG-fixture search) prove no behavior change.

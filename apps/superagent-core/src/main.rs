@@ -19,6 +19,7 @@ mod prompt_domain;
 mod studio_surface_prompt;
 mod subagent_prompts;
 mod time_context;
+mod web_tools;
 
 use host::{build_engine, configure, handle_request, CoreConfig, Engine};
 use serde_json::{Map, Value};

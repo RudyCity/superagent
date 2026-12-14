@@ -817,6 +817,13 @@ contracts below, captured from source and live responses:
   `ask_permission`, `ToolCallAccum` and the `TurnRequest`
   session/workspace fields. `host.rs` dropped ~380 lines
   (80,492 -> 80,112).
+- **C103 Modularization stage 3 (web family)** (slice 93): `fetch_url`,
+  `web_search` and `search_journal` executors move to `web_tools.rs`
+  (826 lines) together with `html_to_text` and the DDG/journal HTML
+  parsers. Transport stays in the host: `http_get_text` and
+  `http_get_full` are now `pub(crate)`, and `load_model_config_json` is
+  exposed for the journal configuration lookup. `host.rs` dropped ~820
+  lines (80,112 -> 79,292).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -993,6 +1000,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U205** Modularization (slice 93): the web family still depends on
+  host transport (`http_get_text`/`http_get_full` with redirect/chunked
+  handling) and the model-config loader; provider streaming uses the
+  same transport helpers and stays in the host. Remaining families:
+  files/shell, browser, PDF/office, media, studio, services, desktop,
+  cli_bridge, team, rmemory; then the Cargo workspace split.
 - **U204** Modularization (slice 92): the same bidirectional accessor
   pattern as U203 (module imports host state/permission helpers; host
   keeps dispatch). `git_worktree_run` stays in the git module; the
@@ -2304,6 +2317,14 @@ Slice 92 (measured 2026-12-14):
 | Live git family (release-fast binary + local stub) | — | status shows dirty file, log shows init commit, worktree list/add/list/remove/prune over real HTTP, unknown action `lst` suggests `list` | ✓ |
 | Regression: slices 1–91 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 93 (measured 2026-12-14):
+
+| Target | Baseline | Slice 93 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `web_search_flow` | — | 1/1 pass after extraction (DDG parsing and failure handling unchanged) | PARITY ✓ (refactor scope) |
+| Live web family (release-fast binary + local stub) | — | fetch_url over a local HTML page (marker/title present, script stripped) and web_search against a local DDG fixture (decoded URL + snippet) over real HTTP | ✓ |
+| Regression: slices 1–92 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2343,7 +2364,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–92 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–93 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
