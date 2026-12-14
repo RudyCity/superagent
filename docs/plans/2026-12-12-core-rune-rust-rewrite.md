@@ -661,6 +661,16 @@ contracts below, captured from source and live responses:
   max_tokens 8192), x-api-key + anthropic-version headers,
   /messages path resolution, Anthropic SSE parsing (text/thinking/
   tool_use deltas, usage incl. cache reads) and non-stream parsing.
+- **C89 Gemini transport + provider acceptance** (slice 79):
+  OpenAI→Gemini generateContent translation (systemInstruction,
+  contents model/user turns, functionCall/functionResponse parts
+  with id→name mapping, functionDeclarations), streamGenerateContent
+  ?alt=sse path resolution, x-goog-api-key header, Gemini SSE/JSON
+  parsing (text parts, thought→reasoning, functionCall merge,
+  usageMetadata); provider-type allowlist expanded to the TS
+  OpenAI-compatible set (deepseek/xai/mistral/groq/zai/kimi/
+  cerebras/together/fireworks/ollama/lmstudio/tokenrouter/
+  commandcode/zenmux/kilo).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -725,11 +735,14 @@ contracts below, captured from source and live responses:
   not Core-serving behavior.
 - **U20** Session `display_name` derivation on first persist is approximate
   (collapsed first user text capped at 50) vs TS `buildDisplayLabel`.
-- **U21** Provider types gemini/chatgpt/antigravity fail the turn
+- **U21** Provider types chatgpt/antigravity/azure fail the turn
   with an explicit unsupported-type error; `anthropic` is supported
   since slice 78 (Messages API translation + SSE parsing, see
-  U190). OpenAI-compatible chat-completions transports
-  (custom/openai/openrouter/opencode) stream as before.
+  U190) and `gemini` since slice 79 (generateContent translation,
+  see U191). OpenAI-compatible chat-completions transports
+  (custom/openai/openrouter/opencode + deepseek/xai/mistral/groq/
+  zai/kimi/cerebras/together/fireworks/ollama/lmstudio/tokenrouter/
+  commandcode/zenmux/kilo since slice 79) stream as before.
 - **U22** Replay cursor parsing approximates JS `Number()` semantics.
 - **U23** Provider stream EOF without `[DONE]` is treated as completion.
 - **U24** FTS rows for newly persisted messages index extracted text; TS
@@ -834,6 +847,15 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U191** Gemini transport (slice 79): tool-call ids are synthesized
+  (`gemini_call_N`) because Gemini functionCall parts carry only
+  names; functionResponse names resolve via an id→name map built
+  from history; consecutive same-name functionCall chunks with
+  disjoint arg keys merge; thought parts forward as reasoning
+  events; `finishReason` on a streamed chunk ends the round;
+  tool schemas pass through unmodified (Gemini-supported subset is
+  the provider's concern); no safety/generation config, no
+  `?key=` fallback (header-only auth), no cached-content support.
 - **U190** Anthropic transport (slice 78): request translation merges
   consecutive same-role turns and synthesizes a leading empty user
   turn when history starts with assistant; max_tokens is fixed 8192
@@ -1914,6 +1936,14 @@ Slice 78 (measured 2026-12-14):
 | Live anthropic (release binary + local stub) | — | real HTTP round-trip: read_file executed, tool_result with marker delivered, ANTHROPIC-LIVE-DONE relayed | ✓ (no live Anthropic key on this host) |
 | Regression: slices 1–77 tests | — | still green (69/69 suite) | ✓ |
 
+Slice 79 (measured 2026-12-14):
+
+| Target | Baseline | Slice 79 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `gemini_flow` | — | 1/1 pass (2-round functionCall→functionResponse over stub SSE; x-goog-api-key/functionDeclarations/systemInstruction asserted) | PARITY ✓ (slice scope) |
+| Live gemini (release binary + local stub) | — | read_file executed, functionResponse with marker delivered, GEMINI-LIVE-DONE relayed | ✓ (no live Gemini key on this host) |
+| Regression: slices 1–78 tests | — | 69/69 green excluding `desk_flow`; `desk_flow` is live-desktop-dependent and failed/passes variably with foreground churn — baseline HEAD (slice 78) reproduces the same failure in the same desktop state, slice-79 code passes it focused when a stable actionable window exists | ✓ (env flake noted) |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1953,7 +1983,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–78 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–79 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

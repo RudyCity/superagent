@@ -3947,7 +3947,27 @@ fn run_provider_turn_inner(
     };
     if !matches!(
         ptype,
-        "custom" | "openai" | "openrouter" | "opencode" | "anthropic"
+        "custom"
+            | "openai"
+            | "openrouter"
+            | "opencode"
+            | "anthropic"
+            | "gemini"
+            | "deepseek"
+            | "xai"
+            | "mistral"
+            | "groq"
+            | "zai"
+            | "kimi"
+            | "cerebras"
+            | "together"
+            | "fireworks"
+            | "ollama"
+            | "lmstudio"
+            | "tokenrouter"
+            | "commandcode"
+            | "zenmux"
+            | "kilo"
     ) {
         return Err(format!(
             "Unsupported provider type '{ptype}' in Rune slice (only OpenAI-compatible chat completions implemented)"
@@ -67126,6 +67146,178 @@ fn anthropic_translate_body(openai_body: &str) -> String {
     body.to_string()
 }
 
+fn gemini_model_id(model: &str) -> String {
+    let m = model.trim();
+    m.strip_prefix("models/").map(|s| s.to_string()).unwrap_or_else(|| m.to_string())
+}
+
+fn gemini_path(prefix: &str, model: &str, stream: bool) -> String {
+    let verb = if stream {
+        ":streamGenerateContent?alt=sse"
+    } else {
+        ":generateContent"
+    };
+    let mut base = prefix.trim_end_matches('/').to_string();
+    if let Some(stripped) = base.strip_suffix("/chat/completions") {
+        base = stripped.to_string();
+    }
+    // Already a generateContent URL: normalize verb + query.
+    for marker in [":streamGenerateContent", ":generateContent"] {
+        if let Some(idx) = base.find(marker) {
+            base = base[..idx].to_string();
+            break;
+        }
+    }
+    format!("{}/models/{}{}", base, gemini_model_id(model), verb)
+}
+
+fn gemini_translate_body(openai_body: &str) -> String {
+    let parsed: Value = serde_json::from_str(openai_body).unwrap_or(Value::Null);
+    // id -> tool name map from assistant tool_calls in history.
+    let mut id_to_name: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if let Some(messages) = parsed.get("messages").and_then(|v| v.as_array()) {
+        for m in messages {
+            if let Some(calls) = m.get("tool_calls").and_then(|v| v.as_array()) {
+                for tc in calls {
+                    let id = tc.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let name = tc
+                        .get("name")
+                        .or_else(|| tc.pointer("/function/name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if !id.is_empty() {
+                        id_to_name.insert(id, name);
+                    }
+                }
+            }
+        }
+    }
+    let mut system_parts: Vec<String> = Vec::new();
+    let mut contents: Vec<Value> = Vec::new();
+    let mut pending_parts: Vec<Value> = Vec::new();
+    let push_content = |contents: &mut Vec<Value>, role: &str, parts: Vec<Value>| {
+        if let Some(last) = contents.last_mut() {
+            if last.get("role").and_then(|v| v.as_str()) == Some(role) {
+                if let Some(arr) = last.get_mut("parts").and_then(|v| v.as_array_mut()) {
+                    arr.extend(parts);
+                    return;
+                }
+            }
+        }
+        contents.push(serde_json::json!({"role": role, "parts": parts}));
+    };
+    if let Some(messages) = parsed.get("messages").and_then(|v| v.as_array()) {
+        for m in messages {
+            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            let text = content_text_of(m);
+            match role {
+                "system" => {
+                    if !text.trim().is_empty() {
+                        system_parts.push(text);
+                    }
+                }
+                "tool" => {
+                    let call_id = m.get("tool_call_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = id_to_name.get(call_id).cloned().unwrap_or_default();
+                    pending_parts.push(serde_json::json!({
+                        "functionResponse": {
+                            "name": name,
+                            "response": {"result": text},
+                        }
+                    }));
+                }
+                "assistant" => {
+                    if !pending_parts.is_empty() {
+                        let parts = std::mem::take(&mut pending_parts);
+                        push_content(&mut contents, "user", parts);
+                    }
+                    let mut parts: Vec<Value> = Vec::new();
+                    if !text.is_empty() {
+                        parts.push(serde_json::json!({"text": text}));
+                    }
+                    if let Some(calls) = m.get("tool_calls").and_then(|v| v.as_array()) {
+                        for tc in calls {
+                            let name = tc
+                                .get("name")
+                                .or_else(|| tc.pointer("/function/name"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let args_raw = tc
+                                .get("arguments")
+                                .cloned()
+                                .or_else(|| tc.pointer("/function/arguments").cloned());
+                            let args_value: Value = match &args_raw {
+                                Some(Value::String(s)) => {
+                                    serde_json::from_str(s).unwrap_or(Value::Object(Default::default()))
+                                }
+                                Some(v) => v.clone(),
+                                None => Value::Object(Default::default()),
+                            };
+                            parts.push(serde_json::json!({
+                                "functionCall": {"name": name, "args": args_value}
+                            }));
+                        }
+                    }
+                    if parts.is_empty() {
+                        parts.push(serde_json::json!({"text": ""}));
+                    }
+                    push_content(&mut contents, "model", parts);
+                }
+                _ => {
+                    let mut parts: Vec<Value> = std::mem::take(&mut pending_parts);
+                    if !text.is_empty() || parts.is_empty() {
+                        parts.push(serde_json::json!({"text": text}));
+                    }
+                    push_content(&mut contents, "user", parts);
+                }
+            }
+        }
+    }
+    if !pending_parts.is_empty() {
+        push_content(&mut contents, "user", pending_parts);
+    }
+    if contents.is_empty()
+        || contents[0].get("role").and_then(|v| v.as_str()) != Some("user")
+    {
+        contents.insert(
+            0,
+            serde_json::json!({"role": "user", "parts": [{"text": ""}]}),
+        );
+    }
+    let mut body = serde_json::json!({"contents": contents});
+    if !system_parts.is_empty() {
+        body["systemInstruction"] = serde_json::json!({
+            "parts": [{"text": system_parts.join("\n")}]
+        });
+    }
+    if let Some(tools) = parsed.get("tools").and_then(|v| v.as_array()) {
+        if !tools.is_empty() {
+            let decls: Vec<Value> = tools
+                .iter()
+                .filter_map(|t| {
+                    let func = t.get("function").cloned().unwrap_or(Value::Null);
+                    let name = func
+                        .get("name")
+                        .or_else(|| t.get("name"))
+                        .and_then(|v| v.as_str())?
+                        .to_string();
+                    Some(serde_json::json!({
+                        "name": name,
+                        "description": func.get("description").cloned().unwrap_or(Value::Null),
+                        "parameters": func.get("parameters").cloned().unwrap_or(Value::Null),
+                    }))
+                })
+                .collect();
+            if !decls.is_empty() {
+                body["tools"] = serde_json::json!({"functionDeclarations": decls});
+            }
+        }
+    }
+    body.to_string()
+}
+
 fn provider_http(
     req: &TurnRequest,
     body: &str,
@@ -67134,15 +67326,29 @@ fn provider_http(
 ) -> Result<RoundOutcome, String> {
     let (https, host, port, prefix) = parse_provider_url(&req.provider_base_url)?;
     let anthropic = req.provider_type.to_lowercase().contains("anthropic");
+    let gemini = req.provider_type.to_lowercase().contains("gemini");
     let body_owned: String;
     let body_ref: &str = if anthropic {
         body_owned = anthropic_translate_body(body);
+        &body_owned
+    } else if gemini {
+        body_owned = gemini_translate_body(body);
         &body_owned
     } else {
         body
     };
     let mut path = if anthropic {
         anthropic_messages_path(&prefix)
+    } else if gemini {
+        let model_for_path = serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| {
+                v.get("model")
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_default();
+        gemini_path(&prefix, &model_for_path, stream)
     } else {
         let mut p = prefix.trim_end_matches('/').to_string();
         if !p.ends_with("/chat/completions") {
@@ -67170,6 +67376,8 @@ fn provider_http(
         if anthropic {
             head.push_str(&format!("x-api-key: {safe_key}\r\n"));
             head.push_str("anthropic-version: 2023-06-01\r\n");
+        } else if gemini {
+            head.push_str(&format!("x-goog-api-key: {safe_key}\r\n"));
         } else {
             head.push_str(&format!("Authorization: Bearer {safe_key}\r\n"));
         }
@@ -67231,6 +67439,51 @@ fn provider_http(
         let _ = body_reader.by_ref().take(1_000_000).read_to_string(&mut full);
         let value: Value = serde_json::from_str(&full)
             .map_err(|e| format!("Provider returned invalid JSON: {e}"))?;
+        if gemini {
+            let mut text_out = String::new();
+            let mut calls: Vec<ToolCallAccum> = Vec::new();
+            if let Some(parts) = value
+                .pointer("/candidates/0/content/parts")
+                .and_then(|v| v.as_array())
+            {
+                for part in parts {
+                    if part.get("thought") == Some(&Value::Bool(true)) {
+                        continue;
+                    }
+                    if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+                        text_out.push_str(t);
+                    }
+                    if let Some(fc) = part.get("functionCall") {
+                        let name = fc
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let args_text = fc
+                            .get("args")
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "{}".to_string());
+                        calls.push(ToolCallAccum {
+                            id: format!("gemini_call_{}", calls.len()),
+                            name,
+                            args_text,
+                        });
+                    }
+                }
+            }
+            let usage = value.get("usageMetadata").map(|u| {
+                (
+                    u.get("promptTokenCount").and_then(|v| v.as_i64()).unwrap_or(0),
+                    u.get("candidatesTokenCount").and_then(|v| v.as_i64()).unwrap_or(0),
+                    u.get("cachedContentTokenCount").and_then(|v| v.as_i64()),
+                )
+            });
+            return Ok(RoundOutcome {
+                text: text_out,
+                tool_calls: calls,
+                usage,
+            });
+        }
         if anthropic {
             let mut text_out = String::new();
             let mut calls: Vec<ToolCallAccum> = Vec::new();
@@ -67309,6 +67562,8 @@ fn provider_http(
     let mut tool_acc: Vec<ToolCallAccum> = Vec::new();
     let mut anthropic_tools: std::collections::HashMap<usize, ToolCallAccum> =
         std::collections::HashMap::new();
+    let mut gemini_calls: Vec<ToolCallAccum> = Vec::new();
+    let mut gemini_usage: Option<(i64, i64, Option<i64>)> = None;
     let mut anthropic_input_tokens: i64 = 0;
     let mut anthropic_output_tokens: i64 = 0;
     let mut anthropic_cached: Option<i64> = None;
@@ -67333,6 +67588,81 @@ fn provider_http(
         let Ok(value) = serde_json::from_str::<Value>(payload) else {
             continue;
         };
+        if gemini {
+            let mut stop_after = false;
+            if let Some(parts) = value
+                .pointer("/candidates/0/content/parts")
+                .and_then(|v| v.as_array())
+            {
+                for part in parts {
+                    if part.get("thought") == Some(&Value::Bool(true)) {
+                        if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+                            if !t.is_empty() {
+                                on_event("reasoning", t);
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+                        if !t.is_empty() {
+                            acc.push_str(t);
+                            on_event("text", t);
+                        }
+                    }
+                    if let Some(fc) = part.get("functionCall") {
+                        let name = fc
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let args_obj: serde_json::Map<String, Value> = fc
+                            .get("args")
+                            .and_then(|v| v.as_object().cloned())
+                            .unwrap_or_default();
+                        let mut merged = false;
+                        if let Some(last) = gemini_calls.last_mut() {
+                            if last.name == name {
+                                if let Ok(Value::Object(existing)) =
+                                    serde_json::from_str::<Value>(&last.args_text)
+                                {
+                                    if args_obj.keys().all(|k| !existing.contains_key(k)) {
+                                        let mut merged_obj = existing;
+                                        for (k2, v2) in args_obj.iter() {
+                                            merged_obj.insert(k2.clone(), v2.clone());
+                                        }
+                                        last.args_text =
+                                            Value::Object(merged_obj).to_string();
+                                        merged = true;
+                                    }
+                                }
+                            }
+                        }
+                        if !merged {
+                            gemini_calls.push(ToolCallAccum {
+                                id: format!("gemini_call_{}", gemini_calls.len()),
+                                name,
+                                args_text: Value::Object(args_obj).to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            if let Some(u) = value.get("usageMetadata") {
+                gemini_usage = Some((
+                    u.get("promptTokenCount").and_then(|v| v.as_i64()).unwrap_or(0),
+                    u.get("candidatesTokenCount").and_then(|v| v.as_i64()).unwrap_or(0),
+                    u.get("cachedContentTokenCount").and_then(|v| v.as_i64()),
+                ));
+            }
+            if value.pointer("/candidates/0/finishReason").is_some() {
+                // Gemini marks the final streamed chunk; still drain loop ends on EOF.
+                stop_after = true;
+            }
+            if stop_after {
+                break;
+            }
+            continue;
+        }
         if anthropic {
             let mut stop_after = false;
             match value.get("type").and_then(|v| v.as_str()).unwrap_or("") {
@@ -67462,6 +67792,16 @@ fn provider_http(
                 }
             }
         }
+    }
+    if gemini {
+        return Ok(RoundOutcome {
+            text: acc,
+            tool_calls: gemini_calls
+                .into_iter()
+                .filter(|tc| !tc.name.is_empty() || !tc.id.is_empty())
+                .collect(),
+            usage: gemini_usage,
+        });
     }
     if anthropic {
         let mut indices: Vec<usize> = anthropic_tools.keys().copied().collect();
@@ -67671,6 +68011,28 @@ process.stdin.on("data", (chunk) => {
                         .lock()
                         .unwrap()
                         .push(format!("{head}\r\n{body_text}"));
+                    if head.contains("streamGenerateContent") || head.contains(":generateContent") {
+                        let nth = captured
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|r| r.contains("streamGenerateContent") || r.contains(":generateContent"))
+                            .count();
+                        let sse_body: String = if nth <= 1 {
+                            let chunk = serde_json::json!({"candidates": [{"content": {"role": "model", "parts": [{"functionCall": {"name": "read_file", "args": {"filePaths": ["AGENTS.md"]}}}]}, "finishReason": "STOP", "index": 0}], "usageMetadata": {"promptTokenCount": 42, "candidatesTokenCount": 5, "totalTokenCount": 47}});
+                            format!("data: {}\n\n", chunk.to_string())
+                        } else {
+                            let chunk = serde_json::json!({"candidates": [{"content": {"role": "model", "parts": [{"text": "GEMINI-DONE"}]}, "finishReason": "STOP", "index": 0}], "usageMetadata": {"promptTokenCount": 30, "candidatesTokenCount": 3, "totalTokenCount": 33}});
+                            format!("data: {}\n\n", chunk.to_string())
+                        };
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                            sse_body.len(),
+                            sse_body
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        continue;
+                    }
                     if head.contains("/v1/messages") || head.contains("POST /messages") {
                         let nth = captured
                             .lock()
@@ -80807,6 +81169,95 @@ Bun.serve({
         assert!(joined.contains("\"tool_result\""), "tool_result block present");
         assert!(joined.contains("toolu_1"), "tool_use id carried");
         assert!(joined.contains("ANTHROPIC-MARKER-78"), "tool result content carried");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gemini_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        // Point the stub provider profile at the Gemini transport.
+        let cfg_path = format!("{config_dir}/model-config.json");
+        let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        if let Some(providers) = cfg.get_mut("providers").and_then(|v| v.as_array_mut()) {
+            for p in providers.iter_mut() {
+                if p.get("id").and_then(|v| v.as_str()) == Some("stub-prov") {
+                    p["provider"] = Value::String("gemini".to_string());
+                }
+            }
+        }
+        std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(dir.join("AGENTS.md"), "GEMINI-MARKER-79\n").unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let chat_resp = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "gemini check please",
+                    "sessionId": sid,
+                    "clientMessageId": "gemini-001",
+                }),
+            ),
+        );
+        assert_eq!(chat_resp["status"], 200, "chat: {chat_resp}");
+        let events = collect_events(&rx, 30, completed);
+        let assembled = assembled_of(&events);
+        unsubscribe_events(sub_id);
+        assert!(assembled.contains("GEMINI-DONE"), "assembled: {assembled}");
+
+        let reqs = captured.lock().unwrap().clone();
+        let gemini_reqs: Vec<&String> = reqs
+            .iter()
+            .filter(|r| r.contains("streamGenerateContent"))
+            .collect();
+        assert_eq!(gemini_reqs.len(), 2, "gemini rounds: {}", gemini_reqs.len());
+        let joined = gemini_reqs.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n---REQ---\n");
+        assert!(joined.contains("x-goog-api-key:"), "x-goog-api-key header present");
+        assert!(joined.contains("\"functionDeclarations\""), "functionDeclarations present");
+        assert!(joined.contains("\"functionResponse\""), "functionResponse block present");
+        assert!(joined.contains("\"functionCall\""), "functionCall carried in history");
+        assert!(joined.contains("\"systemInstruction\""), "systemInstruction present");
+        assert!(joined.contains("GEMINI-MARKER-79"), "tool result content carried");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

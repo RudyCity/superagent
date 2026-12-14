@@ -428,3 +428,11 @@ blocker facts with quality_passed=1 score=100 recorded.
 Slice 78 (Anthropic transport) evidence: fixture test drives a full
 tool_use→tool_result round over Anthropic SSE; live run repeated it
 against the release binary with a local Anthropic-shaped stub.
+
+Slice 79 (Gemini transport) evidence: fixture test drives a full
+functionCall→functionResponse round over Gemini SSE; live run
+repeated it against the release binary with a local Gemini-shaped
+stub. Suite note: `desk_flow` depends on a live actionable desktop
+window and flakes with foreground churn (baseline HEAD reproduces
+the same failure in the same desktop state); all other 69 tests
+green.
