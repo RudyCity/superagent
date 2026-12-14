@@ -1025,6 +1025,12 @@ contracts below, captured from source and live responses:
   spans). Core lifecycle helpers are re-exported from the host
   (`pub(crate) use`) so service_tools keeps its imports. `host.rs`
   dropped ~1,400 lines.
+- **C126 Modularization stage 3 (lan/android family)** (slice 116):
+  LAN discovery/pairing gates, `request_parent_approval`,
+  `transfer_ssh_file` and `android_cli` move to `lan_tools.rs`
+  (~530 lines). Dependencies are only host `yolo_mode`/`hidden_command`/
+  `run_hidden`/`run_ps_encoded` (re-exported), `cdp_coord_sha_hex`,
+  `pl_split_shell_words`, `pl_content_matches` and `rm_arg_string`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1201,6 +1207,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U228** Modularization (slice 116): LAN pairing/terminal operations
+  remain fail-closed gates (unchanged slice 63 semantics); the module
+  extraction does not change them. Remaining in host: provider
+  transport, dispatch hub/gates, permission infra, journal/turn
+  processing, compaction, schedule, subagent management, inspect/
+  history/pinned executors and misc tools.
 - **U227** Modularization (slice 115): tray/core lifecycle HTTP still
   goes through host transport helpers (`core_http_read_response` moved
   with the family; `svc_http_get` stays in service_tools). Remaining
@@ -2826,6 +2838,14 @@ Slice 115 (measured 2026-12-14):
 | Live lifecycle family (release-fast binary + local stub) | — | tray status, core lifecycle status and tray unknown-action over real HTTP (read-only) | ✓ |
 | Regression: slices 1–114 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 116 (measured 2026-12-14):
+
+| Target | Baseline | Slice 116 after | Verdict |
+|:---|---:|:---|:---|:---|
+| T3 Parity: focused `misc_flow` / `plan_and_memory_tools` | — | 2/2 pass after extraction | PARITY ✓ (refactor scope) |
+| Live lan family (release-fast binary + local stub) | — | UDP discover, empty pair list and par_unavailable approval denial over real HTTP | ✓ |
+| Regression: slices 1–115 tests | — | 78/78 green excluding `desk_flow` on rerun (playwright/shared-memory load flakes passed focused/rerun) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2865,7 +2885,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–115 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–116 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

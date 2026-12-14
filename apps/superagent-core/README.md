@@ -705,3 +705,10 @@ to `lifecycle_tools.rs` (~1,400 lines across two spans), re-exported
 from the host for service_tools. Focused tray/svc tests, the full suite
 (78/78, desk_flow excluded) and a live read-only run (tray status, core
 status, unknown action over HTTP) prove no behavior change.
+
+Slice 116 (modularization stage 3, lan/android family) evidence: LAN
+discovery/gates, parent-approval/SSH gates and android_cli moved to
+`lan_tools.rs` (~530 lines). Focused misc/plan tests, the full suite
+(78/78, desk_flow excluded; load flakes passed on rerun) and a live
+read-only run (LAN discover/list, approval denial over HTTP) prove no
+behavior change.
