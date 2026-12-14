@@ -24,7 +24,7 @@ function copyFixture():string{
 describe("Release Named MCP launcher bundle (SHA-256 and version gates)",()=>{
   beforeAll(()=>{fixture=copyFixture();});
   afterAll(()=>{if(fixture)fs.rmSync(fixture,{recursive:true,force:true});});
-  it("requires two independently SHA-256-pinned Bun entrypoints",()=>{
+  it("requires two independently SHA-256-pinned entrypoints (native anchor + Bun owner)",()=>{
     let bundle:ReturnType<typeof verifyMcpNamedLauncherArtifacts>;
     try{
       bundle=verifyMcpNamedLauncherArtifacts(fixture);
@@ -35,9 +35,9 @@ describe("Release Named MCP launcher bundle (SHA-256 and version gates)",()=>{
         "Original error: "+(error as Error).message);
     }
     expect(bundle).toMatchObject({
-      schemaVersion:1,package:"superagent",target:"bun",
+      schemaVersion:2,package:"superagent",target:"native",
       scripts:{
-        "mcp-tunnel-anchor.js":expect.stringMatching(/^[a-f0-9]{64}$/),
+        "mcp-tunnel-anchor.exe":expect.stringMatching(/^[a-f0-9]{64}$/),
         "mcp-named-owner.js":expect.stringMatching(/^[a-f0-9]{64}$/),
       },
     });
@@ -77,7 +77,7 @@ describe("Release Named MCP launcher bundle (SHA-256 and version gates)",()=>{
   it("rejects a missing bundled file",()=>{
     const root=copyFixture();
     try{
-      fs.rmSync(path.join(root,"dist/scripts/mcp-tunnel-anchor.js"));
+      fs.rmSync(path.join(root,"dist/scripts/mcp-tunnel-anchor.exe"));
       expect(()=>verifyMcpNamedLauncherArtifacts(root)).toThrow();
     }finally{fs.rmSync(root,{recursive:true,force:true});}
   });

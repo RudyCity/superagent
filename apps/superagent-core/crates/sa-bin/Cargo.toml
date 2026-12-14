@@ -12,6 +12,10 @@ path = "src/main.rs"
 name = "superagent-mcp"
 path = "src/bin/superagent-mcp.rs"
 
+[[bin]]
+name = "mcp-tunnel-anchor"
+path = "src/bin/mcp-tunnel-anchor.rs"
+
 [dependencies]
 sa-core = { path = "../sa-core" }
 serde_json = "1"

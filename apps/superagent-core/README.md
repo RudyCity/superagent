@@ -850,3 +850,12 @@ definitions); tools/list parity 250 visible tools name-exact incl.
 disabled filtering and annotation/_meta replication. Live stdio
 proof: initialize, tools/list, read/write/exec/list_active calls,
 gateway search/describe/execute, resources/prompts, ping, -32601.
+
+Slice 143 (native tunnel anchor + manifest v2) evidence: new
+mcp-tunnel-anchor binary (lease, probe incl. Windows birth check,
+control routes status/shutdown/detach/plan/activate, ingress proxy,
+quick-tunnel spawn, named/profile verification, observer). Live:
+start-named lease + status (degraded/NAMED_CONNECTOR_UNVERIFIED) +
+plan refusal + authenticated shutdown with lease cleanup. Build
+script emits manifest v2 (native anchor exe + Bun owner js,
+SHA-256 pinned); tray verifier accepts v1/v2; bundle tests 5/5.

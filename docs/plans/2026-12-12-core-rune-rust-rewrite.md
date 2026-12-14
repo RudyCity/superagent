@@ -1230,6 +1230,21 @@ contracts below, captured from source and live responses:
   return honest isError results. Resources (6) and prompts (4)
   implemented. Live proof: initialize/tools-list parity, read/write/
   exec/list_active/gateway calls, resources/prompts, ping, -32601.
+- **C149 Native tunnel anchor + manifest v2** (slice 143): new
+  `mcp-tunnel-anchor` binary (sa-core `mcp_anchor` host) implementing
+  the full anchor control plane — lease files (strict validation,
+  wx-create, matched cleanup), OS-listener + Windows process-birth
+  probe, authenticated /_internal/anchor/{status,shutdown,detach,
+  plan,activate} with plan/activate drain semantics, MCP ingress
+  proxy (path allowlist + header sanitization, chunked/CL streaming),
+  quick-tunnel spawn via cloudflared with rolling URL scan + tunnel
+  state file, named-spec/profile verification, read-only observer
+  levels/codes in `status`. Build script now cargo-builds the anchor
+  and writes manifest v2 {target:"native", scripts:{anchor.exe,
+  owner.js}} with the same SHA-256 discipline; tray verifier accepts
+  v1 (legacy bun) or v2 (native anchor + bun owner), spawn and
+  process attestation branch on anchor_native. Owner remains the Bun
+  bundle until the native HTTP MCP gateway lands (next slice).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1406,6 +1421,14 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U251** Anchor scope (slice 143): quick-tunnel live spawn is
+  implemented (cloudflared stderr URL scan, state file, taskkill
+  stop) but only the named-external path was live-verified offline
+  (start-named → status degraded/NAMED_CONNECTOR_UNVERIFIED → plan
+  refusal → authenticated shutdown + lease cleanup). Owner process
+  (managed HTTP MCP gateway + OAuth) remains TS (slice 144).
+  Windows-only birth attestation via PowerShell matches TS;
+  non-Windows returns unverified as in TS.
 - **U250** Native MCP scope (slice 142): HTTP MCP transport with
   OAuth (mcpHttpTransport) is not ported — stdio local identity only,
   mirroring the TS stdio auto-grant. ~170 catalog tools (lan/device
@@ -3352,6 +3375,17 @@ Slice 142 (measured 2026-12-15):
 | tools/call tranche | TS in-process handlers | read/write file, exec, list_active, gateway search/describe/execute live over stdio; unported = honest isError | ✓ |
 | resources/prompts | 6 resources, 4 prompts | list+read/get live | ✓ |
 
+Slice 143 (measured 2026-12-15):
+
+| Target | Baseline | Slice 143 after | Verdict |
+|:---|---:|:---|:---|
+| Anchor start-named (native) | Bun bundle process | lease written (pid/port/publicUrl/nonce), tunnelMode named-external | ✓ |
+| Anchor status + observer | TS observer | probe 200; observation level=degraded code=NAMED_CONNECTOR_UNVERIFIED | ✓ |
+| Anchor plan refusal (no owner lease) | MCP_ANCHOR_OWNER_LEASE_MISSING | identical refusal, exit 1 | ✓ |
+| Authenticated anchor shutdown | TS control route | 200 {accepted:true,...}, process exits, lease cleaned | ✓ |
+| Manifest generation | v1 bun manifest | v2 native manifest written + self-verified by script; tray verifier (cargo check) accepts v1/v2 | ✓ |
+| Bundle tests (vitest) | 5 tests (v1 expectations) | 5/5 pass with v2 expectations | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3391,7 +3425,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–142 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–143 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

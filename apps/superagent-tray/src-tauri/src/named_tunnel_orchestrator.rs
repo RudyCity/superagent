@@ -115,6 +115,18 @@ fn process_verified(pid: u32, created: u64, marker: &str, port: u16) -> bool {
     if started.abs_diff(created) > 5000 { return false; }
     let Some(exe) = process.exe() else { return false };
     let Some(name) = exe.file_name().and_then(|n| n.to_str()) else { return false };
+    let Ok(launcher) = native_runner() else { return false };
+    // Native anchor: the pinned rebuilt executable itself is the runner;
+    // no Bun involved. Exact canonical path + port attestation applies.
+    if marker == "mcp-tunnel-anchor.ts" && launcher.anchor_native {
+        if fs::canonicalize(exe).ok() != fs::canonicalize(&launcher.anchor).ok() ||
+            fs::canonicalize(&launcher.anchor).is_err() { return false; }
+        let argv: Vec<String> = process.cmd().iter().map(|x| x.to_string()).collect();
+        let has_port = argv.iter().any(|x| x == &port.to_string());
+        let prohibited = argv.iter().any(|x| x == "9227" || x == "--token" ||
+            x == "--credentials-contents" || x == "--allow-dangerous");
+        return has_port && !prohibited;
+    }
     // The owner and Anchor run under Bun. Other executables cannot impersonate
     // the private stack even if they happen to know a stale lease nonce.
     if !matches!(name.to_ascii_lowercase().as_str(), "bun" | "bun.exe") {
@@ -123,7 +135,6 @@ fn process_verified(pid: u32, created: u64, marker: &str, port: u16) -> bool {
     // Exact executable path attestation: matching "bun.exe" alone is not
     // authority to control an unrelated Bun worker. Only the pinned local
     // runner that this source Tray can launch is eligible.
-    let Ok(launcher) = native_runner() else { return false };
     let pinned_bun = &launcher.bun;
     if fs::canonicalize(exe).ok() != fs::canonicalize(pinned_bun).ok() ||
         fs::canonicalize(pinned_bun).is_err() { return false; }
@@ -351,47 +362,61 @@ struct NamedLauncher {
     bun:PathBuf,
     anchor:PathBuf,
     owner:PathBuf,
+    anchor_native:bool,
 }
-fn valid_manifest(root:&Path)->bool{
+fn manifest_native(root:&Path)->Option<bool>{
     use sha2::{Digest,Sha256};
     let manifest_file=root.join("dist/scripts/mcp-named-launchers.json");
     let package_file=root.join("package.json");
     if !regular(&manifest_file)||!regular(&package_file)||
-       !regular(&root.join("dist/cli.js")) {return false;}
-    let Ok(m)=fs::symlink_metadata(&manifest_file) else{return false};
-    if m.len()>8192||m.len()<100{return false;}
+       !regular(&root.join("dist/cli.js")) {return None;}
+    let Ok(m)=fs::symlink_metadata(&manifest_file) else{return None};
+    if m.len()>8192||m.len()<100{return None;}
     let (Ok(raw),Ok(package))=(fs::read(&manifest_file),fs::read(&package_file))
-    else{return false};
+    else{return None};
     let (Ok(meta),Ok(pkg))=(serde_json::from_slice::<Value>(&raw),
-        serde_json::from_slice::<Value>(&package)) else{return false};
-    if meta["schemaVersion"]!=1||meta["target"]!="bun"||
-       meta["package"]!="superagent"||
+        serde_json::from_slice::<Value>(&package)) else{return None};
+    let native = if meta["schemaVersion"]==2 && meta["target"]=="native" {
+        true
+    } else if meta["schemaVersion"]==1 && meta["target"]=="bun" {
+        false
+    } else {
+        return None;
+    };
+    if meta["package"]!="superagent"||
        meta["version"]!=env!("CARGO_PKG_VERSION")||
        pkg["name"]!="superagent"||
-       pkg["version"]!=env!("CARGO_PKG_VERSION"){return false;}
-    let Some(scripts)=meta["scripts"].as_object() else{return false};
-    if scripts.len()!=2{return false;}
-    for name in ["mcp-tunnel-anchor.js","mcp-named-owner.js"]{
+       pkg["version"]!=env!("CARGO_PKG_VERSION"){return None;}
+    let Some(scripts)=meta["scripts"].as_object() else{return None};
+    if scripts.len()!=2{return None;}
+    let names: [&str;2] = if native {
+        ["mcp-tunnel-anchor.exe","mcp-named-owner.js"]
+    } else {
+        ["mcp-tunnel-anchor.js","mcp-named-owner.js"]
+    };
+    for name in names{
         let file=root.join("dist/scripts").join(name);
-        let Some(hash)=scripts.get(name).and_then(Value::as_str) else{return false};
+        let Some(hash)=scripts.get(name).and_then(Value::as_str) else{return None};
         if hash.len()!=64||!hash.bytes().all(|x|x.is_ascii_hexdigit())||
-           !regular(&file){return false;}
-        let Ok(stat)=fs::symlink_metadata(&file) else{return false};
-        if stat.len()>20_000_000||stat.len()<1024{return false;}
-        let Ok(contents)=fs::read(&file) else{return false};
-        if format!("{:x}",Sha256::digest(contents))!=hash{return false;}
+           !regular(&file){return None;}
+        let Ok(stat)=fs::symlink_metadata(&file) else{return None};
+        if stat.len()>20_000_000||stat.len()<1024{return None;}
+        let Ok(contents)=fs::read(&file) else{return None};
+        if format!("{:x}",Sha256::digest(contents))!=hash{return None;}
     }
-    true
+    Some(native)
+}
+fn valid_manifest(root:&Path)->bool{
+    manifest_native(root).is_some()
 }
 fn native_runner()->Result<NamedLauncher,String>{
     if cfg!(debug_assertions){
         let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
             .canonicalize().map_err(|_|"Cannot locate trusted development checkout")?;
-        let anchor=root.join("scripts/mcp-tunnel-anchor.ts");
         let owner=root.join("scripts/mcp-named-owner.ts");
         if !regular(&root.join("package.json"))||
            !regular(&root.join("dist/cli.js"))||
-           !regular(&anchor)||!regular(&owner){
+           !regular(&owner){
             return Err("Version-matched source-mode MCP launchers unavailable".into());
         }
         let home=dirs::home_dir().ok_or("Cannot locate trusted development Bun")?;
@@ -400,7 +425,20 @@ fn native_runner()->Result<NamedLauncher,String>{
         if !regular(&bun){
             return Err("Trusted development Bun binary unavailable".into());
         }
-        return Ok(NamedLauncher{root,bun,anchor,owner});
+        // Prefer the built native anchor binary when present; fall back to
+        // the TS source launcher under Bun (dev only).
+        let exe_name = if cfg!(windows) { "mcp-tunnel-anchor.exe" } else { "mcp-tunnel-anchor" };
+        let native_anchor = [
+            root.join("apps/superagent-core/target/release").join(exe_name),
+            root.join("apps/superagent-core/target/release-fast").join(exe_name),
+        ].into_iter().find(|p| regular(p));
+        return Ok(match native_anchor {
+            Some(anchor) => NamedLauncher{root,bun,anchor,owner,anchor_native:true},
+            None => {
+                let anchor = root.join("scripts/mcp-tunnel-anchor.ts");
+                NamedLauncher{root,bun,anchor,owner,anchor_native:false}
+            }
+        });
     }
     // Installed release: use only the app's own pinned portable Bun sidecar
     // and SHA-256 verified bundled launchers, never PATH/CWD/environment.
@@ -423,10 +461,14 @@ fn native_runner()->Result<NamedLauncher,String>{
         let Ok(stat)=fs::symlink_metadata(&path) else{continue};
         if !stat.file_type().is_dir(){continue;}
         let Ok(root)=path.canonicalize() else{continue};
-        if !valid_manifest(&root){continue;}
-        let anchor=root.join("dist/scripts/mcp-tunnel-anchor.js");
+        let Some(anchor_native)=manifest_native(&root) else{continue;};
+        let anchor=root.join(if anchor_native {
+            "dist/scripts/mcp-tunnel-anchor.exe"
+        } else {
+            "dist/scripts/mcp-tunnel-anchor.js"
+        });
         let owner=root.join("dist/scripts/mcp-named-owner.js");
-        return Ok(NamedLauncher{root,bun,anchor,owner});
+        return Ok(NamedLauncher{root,bun,anchor,owner,anchor_native});
     }
     Err("Installed Named MCP launcher bundle is missing, has a version mismatch, or failed SHA-256 verification".into())
 }
@@ -458,9 +500,16 @@ pub async fn action(dir: &Path, s: &NamedTunnelSettings, action: &str,
             }
             // Use existing verified source protocol, never pass credentials or
             // Cloudflare token bytes through arguments/stdout/stderr.
-            let mut cmd = Command::new(&launcher.bun);
-            cmd.arg(&launcher.anchor)
-                .args(["start-profile", &s.anchor_port.to_string(), "--reviewed"])
+            // Do not pass the Tray's unrelated API, OAuth, tunnel or session
+            // credentials to an independently launched Anchor process.
+            let mut cmd = if launcher.anchor_native {
+                Command::new(&launcher.anchor)
+            } else {
+                let mut c = Command::new(&launcher.bun);
+                c.arg(&launcher.anchor);
+                c
+            };
+            cmd.args(["start-profile", &s.anchor_port.to_string(), "--reviewed"])
                 .current_dir(&launcher.root).stdin(Stdio::null())
                 .stdout(Stdio::null()).stderr(Stdio::null());
             // Do not pass the Tray's unrelated API, OAuth, tunnel or session
