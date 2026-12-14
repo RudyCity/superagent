@@ -1,29 +1,6 @@
-[package]
-name = "superagent-core"
-version = "1.29.53"
-edition = "2021"
-description = "SuperAgent Core rewrite slice: Rust host + Rune application logic"
-
-[[bin]]
-name = "superagent-core"
-path = "src/main.rs"
-
-[dependencies]
-aes-gcm = "0.10"
-base64 = "0.22"
-flate2 = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-chrono-tz = "0.10"
-iana-time-zone = "0.1"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-rune = "0.14"
-regex = "1"
-rusqlite = { version = "0.44", features = ["bundled"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.11"
-tungstenite = "0.26"
-webpki-roots = "1"
+[workspace]
+members = ["crates/sa-core", "crates/sa-bin"]
+resolver = "2"
 
 [profile.release]
 lto = true

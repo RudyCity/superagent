@@ -667,3 +667,10 @@ get_skills/use_skill and switch_mode moved to `skill_tools.rs`, with
 session mode writes through a host accessor. Focused skills/mode tests,
 the full suite (78/78, desk_flow excluded) and a live run (seeded skill
 list/activate, mode switch over HTTP) prove no behavior change.
+
+Slice 111 (workspace split stage 4a) evidence: `apps/superagent-core` is
+now a Cargo workspace — `crates/sa-core` (lib with all current modules)
+and `crates/sa-bin` (thin HTTP binary). Profiles live in the workspace
+root; the binary still lands in the same target dir. Workspace check
+and the full suite (78/78, desk_flow excluded) pass, and the binary
+boots and answers /api/ping.

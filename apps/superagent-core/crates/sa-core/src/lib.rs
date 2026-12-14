@@ -1,0 +1,31 @@
+//! `sa-core`: SuperAgent Core library (Rune script host + tool families).
+
+#![recursion_limit = "1024"]
+
+pub mod action_errors;
+pub mod background_logs;
+pub mod browser_tools;
+pub mod chrome_surface_prompt;
+pub mod cli_bridge_tools;
+pub mod desktop_tools;
+pub mod document_tools;
+pub mod file_tools;
+pub mod git_tools;
+pub mod host;
+pub mod media_tools;
+pub mod pdf_tools;
+pub mod plugin_tools;
+pub mod process_tools;
+pub mod prompt_capability;
+pub mod prompt_domain;
+pub mod rmemory_tools;
+pub mod selfdev_tools;
+pub mod service_tools;
+pub mod skill_tools;
+pub mod studio_surface_prompt;
+pub mod studio_tools;
+pub mod subagent_prompts;
+pub mod team_tools;
+pub mod time_context;
+pub mod tool_schemas;
+pub mod web_tools;

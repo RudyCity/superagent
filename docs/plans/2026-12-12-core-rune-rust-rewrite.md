@@ -982,6 +982,15 @@ contracts below, captured from source and live responses:
   `skill_tools.rs` (~620 lines). `switch_mode` now writes session mode
   through the host `session_mode_set` accessor (previous-mode default
   `ask` preserved); `skill_to_kebab` is imported from selfdev_tools.
+- **C121 Cargo workspace split (stage 4a)** (slice 111):
+  `apps/superagent-core` is now a workspace: `crates/sa-core` (lib with
+  every current module, including `host` and `host_tests`) and
+  `crates/sa-bin` (package `superagent-core`, thin HTTP `main.rs`
+  calling `sa_core::host`). Profiles (`release`, `release-fast`) live
+  in the workspace root manifest; the binary is still produced as
+  `target/release*/superagent-core.exe` at the same workspace target
+  dir. No source behavior changes: `include_str!` for `core.rn` now
+  points into `sa-core/src`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1158,6 +1167,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U223** Workspace split (slice 111): stage 4a only separates lib
+  and bin; tool families are still modules of the single `sa-core`
+  crate (which the bin depends on one-way). Splitting families into
+  their own crates needs the `execute_tool` dispatch hub in the bin
+  crate and a widened public API in sa-core — deferred to later slices.
 - **U222** Modularization (slice 110): remaining host concentration is
   provider transport, the `execute_tool` dispatch hub with its gates,
   permission infrastructure, schedule/tray/core lifecycle, brain/task
@@ -2712,6 +2726,14 @@ Slice 110 (measured 2026-12-14):
 | Live skills family (release-fast binary + local stub) | — | seeded skill listed and activated (marker body), switch_mode to debug over real HTTP | ✓ |
 | Regression: slices 1–109 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 111 (measured 2026-12-14):
+
+| Target | Baseline | Slice 111 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: workspace `cargo check --tests` + full suite | — | compiles clean; 78 tests pass in sa-core, 0 in sa-bin (moved verbatim) | PARITY ✓ (refactor scope) |
+| Live workspace binary (release-fast + release size check) | — | server boots from workspace target dir and answers /api/ping; release binary ≤25 MB | ✓ |
+| Regression: slices 1–110 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2751,7 +2773,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–110 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–111 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

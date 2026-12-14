@@ -1056,6 +1056,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "sa-core"
+version = "1.29.53"
+dependencies = [
+ "aes-gcm",
+ "base64",
+ "chrono",
+ "chrono-tz",
+ "flate2",
+ "iana-time-zone",
+ "regex",
+ "rune",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tungstenite",
+ "webpki-roots",
+]
+
+[[package]]
 name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1191,21 +1212,8 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "superagent-core"
 version = "1.29.53"
 dependencies = [
- "aes-gcm",
- "base64",
- "chrono",
- "chrono-tz",
- "flate2",
- "iana-time-zone",
- "regex",
- "rune",
- "rusqlite",
- "rustls",
- "serde",
+ "sa-core",
  "serde_json",
- "sha2",
- "tungstenite",
- "webpki-roots",
 ]
 
 [[package]]

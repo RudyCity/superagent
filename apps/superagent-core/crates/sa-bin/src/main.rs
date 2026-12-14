@@ -8,35 +8,8 @@
 
 #![recursion_limit = "1024"]
 
-mod chrome_surface_prompt;
-mod action_errors;
-mod background_logs;
-mod browser_tools;
-mod cli_bridge_tools;
-mod desktop_tools;
-mod document_tools;
-mod file_tools;
-mod git_tools;
-mod host;
-mod media_tools;
-mod process_tools;
-mod pdf_tools;
-mod plugin_tools;
-mod prompt_capability;
-mod rmemory_tools;
-mod selfdev_tools;
-mod service_tools;
-mod skill_tools;
-mod team_tools;
-mod tool_schemas;
-mod prompt_domain;
-mod studio_surface_prompt;
-mod studio_tools;
-mod subagent_prompts;
-mod time_context;
-mod web_tools;
 
-use host::{build_engine, configure, handle_request, CoreConfig, Engine};
+use sa_core::host::{build_engine, configure, handle_request, CoreConfig, Engine};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -45,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCRIPT: &str = include_str!("core.rn");
+const SCRIPT: &str = include_str!("../../sa-core/src/core.rn");
 const DEFAULT_PORT: u16 = 7888;
 
 struct Cli {
@@ -116,7 +89,7 @@ fn default_config_dir() -> PathBuf {
             return PathBuf::from(dir);
         }
     }
-    host::home_dir().join(".superagent-r")
+    sa_core::host::home_dir().join(".superagent-r")
 }
 
 fn read_token_file(path: &std::path::Path) -> String {
@@ -356,7 +329,7 @@ fn stream_sse(stream: &mut TcpStream, sse: &Value) {
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(15)));
     let sid = sse.get("sessionId").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let ws = sse.get("workspace").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let (sub_id, rx) = host::subscribe_events(
+    let (sub_id, rx) = sa_core::host::subscribe_events(
         if sid.is_empty() { None } else { Some(sid.clone()) },
         if ws.is_empty() { None } else { Some(ws.clone()) },
     );
@@ -365,26 +338,26 @@ fn stream_sse(stream: &mut TcpStream, sse: &Value) {
     };
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: keep-alive\r\n\r\n";
     if stream.write_all(head.as_bytes()).is_err() || fail(stream) {
-        host::unsubscribe_events(sub_id);
+        sa_core::host::unsubscribe_events(sub_id);
         return;
     }
     let _ = stream.write_all(b": connected\n\n");
     if sse.get("hasLastEventId").and_then(|v| v.as_str()) == Some("true") {
         let cursor = sse.get("lastEventId").and_then(|v| v.as_str()).unwrap_or("");
-        let (frames, gap) = host::replay_frames(&sid, cursor);
+        let (frames, gap) = sa_core::host::replay_frames(&sid, cursor);
         if gap {
             let gap_frame = format!(
                 "data: {}\n\n",
                 serde_json::json!({"type": "chat_replay_gap", "sessionId": sid})
             );
             if stream.write_all(gap_frame.as_bytes()).is_err() {
-                host::unsubscribe_events(sub_id);
+                sa_core::host::unsubscribe_events(sub_id);
                 return;
             }
         }
         for frame in frames {
             if stream.write_all(frame.as_bytes()).is_err() {
-                host::unsubscribe_events(sub_id);
+                sa_core::host::unsubscribe_events(sub_id);
                 return;
             }
         }
@@ -407,7 +380,7 @@ fn stream_sse(stream: &mut TcpStream, sse: &Value) {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    host::unsubscribe_events(sub_id);
+    sa_core::host::unsubscribe_events(sub_id);
 }
 
 fn run() -> i32 {
@@ -441,7 +414,7 @@ fn run() -> i32 {
         },
         argv,
     );
-    host::ensure_runtime_tables();
+    sa_core::host::ensure_runtime_tables();
 
     let mut engine = match build_engine(SCRIPT) {
         Ok(engine) => engine,
