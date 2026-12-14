@@ -809,3 +809,8 @@ inversion, so the single sa-core lib crate with module-per-family
 boundaries is retained. Full --release (LTO) build: 24.34 MB
 (<= 25 MB target); release binary smoke (plain + tool turns over
 HTTP) passes.
+
+Slice 130 (extended soak on the full-release binary) evidence:
+60 alternating plain/tool turns against the --release binary all
+completed (134 s); Working Set sampled every 10 s stayed flat at
+21-25 MB (idle 21.3 MB) vs the ~136 MB TS Core idle baseline.

@@ -1138,6 +1138,13 @@ contracts below, captured from source and live responses:
   benefit. Decision: keep the single `sa-core` lib crate with strict
   module-per-family boundaries (stage 3); revisit only if compile
   latency becomes a real problem.
+- **C140 Extended soak on the full-release binary** (slice 130):
+  60 alternating plain/tool turns against the `--release` binary
+  (2 min, 2 s pacing) all complete; process Working Set sampled
+  every 10 s stays flat at 21–25 MB (first sample 21.3 MB at idle)
+  with no growth trend — vs the ~136 MB idle footprint of the TS
+  Core baseline. Single-session SSE/journal/load paths show no
+  leak or degradation over the run.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1314,6 +1321,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U242** Soak scope (slice 130): single session, stub provider,
+  60 turns / ~2.2 min. A longer multi-session soak remains part of
+  the R-gate evidence for the production flip, which still requires
+  operator approval and is not executed here.
 - **U241** Stage 4b closed by assessment (slice 129): no code change;
   the module graph is the evidence. Remaining gated work is the
   production flip on `main` (R0–R7 evidence: installed-desktop E2E via
@@ -3131,6 +3142,13 @@ Slice 129 (measured 2026-12-15):
 | Full `--release` build (LTO) size | 24.33 MB (slice 111) | 24.34 MB ≤ 25 MB target, 5 min build | ✓ |
 | Release-binary smoke (release exe + local stub) | — | plain + tool turns over real HTTP | ✓ |
 
+Slice 130 (measured 2026-12-15):
+
+| Target | Baseline | Slice 130 after | Verdict |
+|:---|---:|:---|:---|
+| Extended soak: 60 turns on `--release` binary | — | 60/60 completed in 134 s, no failures | ✓ |
+| Memory: Working Set during soak | ~136 MB idle (TS Core) | 21–25 MB flat (idle 21.3 MB), no growth | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3170,7 +3188,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–129 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–130 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
