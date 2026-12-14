@@ -616,6 +616,14 @@ contracts below, captured from source and live responses:
   semantics. Sources: `tools/googleWorkspaceReader.ts`
   (detect/route/failure/paginate), `tools/chromeCdpTools.ts`
   read_workspace case + fetchDocsTextExport.
+- **C83 Compaction fidelity** (slice 73): reserve factor 0.9 after
+  heuristic-fallback (persisted used_fallback on compaction_events,
+  latest-row derivation), anthropic cap-ratio in threshold math,
+  heuristic summary enrichment (Files referenced + SemanticAnalyzer
+  key points + TS closing line, space-joined parts). Sources:
+  `context/compactionThreshold.ts`,
+  `context/strategies/SummarizationStrategy.ts` heuristic summary,
+  `context/SemanticAnalyzer.ts` extractKeyPoints/scoreImportance.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1051,12 +1059,16 @@ contracts below, captured from source and live responses:
   blocks (DECISION RIGHTS/TEAM_CONTRACT/PARENT_APPROVAL/REPORT templates),
   chrome-extension/studio custom prompts.
 - **U37** Compaction rewrites only the provider-bound message list; durable
-  history rows are not rewritten (TS strategies likewise return a new list,
-  but downstream persistence/pinning differs).
-- **U38** Compaction reserve factor is always 1 (TS drops to 0.9 after a
-  heuristic-fallback compaction).
-- **U39** Heuristic summary fallback omits SemanticAnalyzer key points and
-  file-path extraction from the TS version.
+  history rows are not rewritten (TS persists the compacted list via
+  saveHistory + continuity snapshots; slice records compaction_events
+  only). Slice 73 adds used_fallback persistence on those rows.
+- **U38** (resolved slice 73) Compaction reserve factor: 0.9 after a
+  heuristic-fallback compaction (from latest compaction_events
+  used_fallback), 1 otherwise; anthropic cap-ratio also honored.
+- **U39** (resolved slice 73) Heuristic summary fallback now includes
+  Files referenced (TS regex, deduped, cap 10) and Key semantic points
+  (SemanticAnalyzer score>=75 port: decision/requirement/error/
+  conclusion with TS patterns and weights) plus the TS closing line.
 - **U40** Empty project-rule files do not shadow later candidates in the
   slice (read-"" ambiguity), unlike the TS existsSync-first semantics.
 - **U41** Mandatory-skills headers ported for the two fast-path keys from
@@ -1778,6 +1790,14 @@ Slice 72 (measured 2026-12-14):
 | Live read_workspace (real Chrome) | — | example.com unknown notice verbatim; signin redirect detected as login_required with TS fields | ✓ |
 | Regression: slices 1–71 tests | — | still green (65/65 suite) | ✓ |
 
+Slice 73 (measured 2026-12-14):
+
+| Target | Baseline | Slice 73 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `compaction_fidelity_unit` (+`agent_context_and_compaction`) | — | 2/2 pass (threshold reserve/anthropic math, heuristic files+key-points, reserve persistence) | PARITY ✓ (slice scope) |
+| Live compaction (real provider) | — | seeded 401-message history compacted 401→146 via provider summary (used_fallback=0 recorded) | ✓ |
+| Regression: slices 1–72 tests | — | still green (66/66 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1817,7 +1837,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–72 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–73 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

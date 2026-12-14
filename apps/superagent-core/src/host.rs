@@ -2680,6 +2680,15 @@ fn msg_est(m: &Value) -> i64 {
 
 /// Port of computeCompactionThreshold with reserve=1 (anthropic=false in slice).
 fn compute_threshold(model_limit_in: i64, working_override: i64) -> i64 {
+    compute_threshold_full(model_limit_in, working_override, 1.0, false)
+}
+
+fn compute_threshold_full(
+    model_limit_in: i64,
+    working_override: i64,
+    reserve: f64,
+    is_anthropic: bool,
+) -> i64 {
     let model_limit = if model_limit_in <= 0 {
         128_000
     } else {
@@ -2694,7 +2703,7 @@ fn compute_threshold(model_limit_in: i64, working_override: i64) -> i64 {
         tool_buffer = tool_buffer * max_buffer_total / denom;
     }
     let threshold = model_limit - response_buffer - tool_buffer;
-    let cap_pct = if model_limit >= 100_000 { 80 } else { 70 };
+    let cap_pct = if is_anthropic || model_limit >= 100_000 { 80 } else { 70 };
     let safe_min = (model_limit * 50 / 100).max(1000);
     let calculated = safe_min.max((model_limit * cap_pct / 100).min(threshold));
     let working = if working_override > 0 {
@@ -2704,7 +2713,34 @@ fn compute_threshold(model_limit_in: i64, working_override: i64) -> i64 {
     } else {
         model_limit
     };
-    calculated.min(working).max(1000)
+    let reserve = if reserve > 0.0 { reserve } else { 1.0 };
+    (((calculated.min(working)) as f64) * reserve).floor() as i64
+}
+
+fn ensure_compaction_fallback_column(conn: &Connection) {
+    let _ = conn.execute(
+        "ALTER TABLE compaction_events ADD COLUMN used_fallback INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+}
+
+fn compaction_reserve_for(session_id: &str) -> f64 {
+    let Ok(conn) = open_rw() else {
+        return 1.0;
+    };
+    ensure_compaction_fallback_column(&conn);
+    let last: Option<i64> = conn
+        .query_row(
+            "SELECT used_fallback FROM compaction_events WHERE session_id = ?1 ORDER BY timestamp DESC LIMIT 1",
+            rusqlite::params![session_id],
+            |r| r.get(0),
+        )
+        .ok();
+    if last == Some(1) {
+        0.9
+    } else {
+        1.0
+    }
 }
 
 fn is_summary_text_value(m: &Value) -> bool {
@@ -2795,6 +2831,100 @@ fn format_summary_input(msgs: &[Value]) -> String {
     format!("{head}\n[... middle omitted for summary input ...]\n{tail}")
 }
 
+fn heuristic_extract_key_points(msgs: &[Value]) -> Vec<(String, String)> {
+    // SemanticAnalyzer.extractKeyPoints port (score >= 75).
+    let any_re = |patterns: &[&str], text: &str| -> bool {
+        patterns
+            .iter()
+            .any(|p| regex::Regex::new(p).map(|re| re.is_match(text)).unwrap_or(false))
+    };
+    let file_re = regex::Regex::new(r"(?:\/|\\)|[\w.-]+(?:\/|\\)[\w.-]+(?:\.\w+)?").unwrap();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for m in msgs {
+        let text = content_text_of(m);
+        let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("");
+        let decision = any_re(
+            &[
+                r"(?i)we (?:decided|will use|chose|selected)",
+                r"(?i)let's (?:use|go with|implement)",
+                r"(?i)the (?:best|right) (?:approach|solution|way)",
+                r"(?i)conclusion:",
+            ],
+            &text,
+        );
+        let arch = any_re(
+            &[
+                r"(?i)architecture",
+                r"(?i)design pattern",
+                r"(?i)we'll (?:structure|organize)",
+                r"(?i)component (?:structure|hierarchy)",
+            ],
+            &text,
+        );
+        let requirement = role == "user"
+            && any_re(
+                &[r"(?i)i (?:need|want|require)", r"(?i)please (?:add|implement|create)"],
+                &text,
+            );
+        let error = any_re(&[r"(?i)error|failed|exception|warning"], &text);
+        let has_file = file_re.is_match(&text);
+        let routine = m
+            .get("tool_calls")
+            .and_then(|v| v.as_array())
+            .map(|calls| {
+                calls.iter().any(|tc| {
+                    let name = tc
+                        .get("name")
+                        .or_else(|| tc.pointer("/function/name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    ["read_file", "list_directory", "grep"].contains(&name)
+                })
+            })
+            .unwrap_or(false);
+        let verbose = text.chars().count() > 2000 && text.lines().count() > 50;
+        let mut score: i64 = 50;
+        if decision {
+            score += 30;
+        }
+        if arch {
+            score += 25;
+        }
+        if requirement {
+            score += 20;
+        }
+        if error {
+            score += 15;
+        }
+        if has_file {
+            score += 10;
+        }
+        if routine {
+            score -= 20;
+        }
+        if verbose {
+            score -= 15;
+        }
+        score = score.clamp(0, 100);
+        if score >= 75 {
+            let kind = if decision {
+                "decision"
+            } else if requirement {
+                "requirement"
+            } else if error {
+                "error"
+            } else {
+                "conclusion"
+            };
+            out.push((
+                kind.to_string(),
+                text.chars().take(200).collect::<String>(),
+            ));
+        }
+    }
+    out
+}
+
 fn heuristic_summary(msgs: &[Value]) -> String {
     let user_count = msgs
         .iter()
@@ -2839,13 +2969,44 @@ fn heuristic_summary(msgs: &[Value]) -> String {
         let text: String = content_text_of(last).chars().take(600).collect();
         parts.push(format!("Last user request: {text}"));
     }
+    // Files referenced (TS regex, deduped in encounter order, cap 10).
+    let file_re = regex::Regex::new(r"[\w.-]+(?:\/|\\)[\w.-]+(?:\.\w+)?").unwrap();
+    let mut file_matches: Vec<String> = Vec::new();
+    for m in msgs {
+        for found in file_re.find_iter(&content_text_of(m)) {
+            let v = found.as_str().to_string();
+            if !file_matches.contains(&v) {
+                file_matches.push(v);
+            }
+            if file_matches.len() >= 10 {
+                break;
+            }
+        }
+        if file_matches.len() >= 10 {
+            break;
+        }
+    }
+    if !file_matches.is_empty() {
+        parts.push(format!("Files referenced: {}.", file_matches.join(", ")));
+    }
     if error_count > 0 {
         parts.push(format!("{error_count} error-related messages encountered."));
     }
-    parts.join("\n")
+    let key_points = heuristic_extract_key_points(msgs);
+    if !key_points.is_empty() {
+        let kps = key_points
+            .iter()
+            .take(5)
+            .map(|(kind, content)| format!("[{}] {}", kind.to_uppercase(), content))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        parts.push(format!("Key semantic points: {kps}."));
+    }
+    parts.push("Key topics and actions were preserved in task files.".to_string());
+    parts.join(" ")
 }
 
-fn summarize_messages(req: &TurnRequest, to_summarize: &[Value]) -> String {
+fn summarize_messages(req: &TurnRequest, to_summarize: &[Value]) -> (String, bool) {
     let material = format_summary_input(to_summarize);
     let body = serde_json::json!({
         "model": req.provider_model,
@@ -2857,8 +3018,8 @@ fn summarize_messages(req: &TurnRequest, to_summarize: &[Value]) -> String {
     })
     .to_string();
     match provider_http(req, &body, false, &mut |_, _| {}) {
-        Ok(outcome) if !outcome.text.trim().is_empty() => outcome.text,
-        _ => heuristic_summary(to_summarize),
+        Ok(outcome) if !outcome.text.trim().is_empty() => (outcome.text, false),
+        _ => (heuristic_summary(to_summarize), true),
     }
 }
 
@@ -3256,7 +3417,14 @@ fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
     }
     let sys_est = est_tokens_text(&req.system_prompt);
     let total: i64 = sys_est + messages.iter().map(msg_est).sum::<i64>();
-    let threshold = compute_threshold(req.model_limit, req.working_limit);
+    let is_anthropic = req.provider_type.to_lowercase().contains("anthropic");
+    let reserve = compaction_reserve_for(&req.session_id);
+    let threshold = compute_threshold_full(
+        req.model_limit,
+        req.working_limit,
+        reserve,
+        is_anthropic,
+    );
     if total <= threshold {
         return;
     }
@@ -3313,8 +3481,8 @@ fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
             }));
         }
     }
-    let summary = if to_summarize.is_empty() {
-        "No earlier messages needed summarization.".to_string()
+    let (summary, used_fallback) = if to_summarize.is_empty() {
+        ("No earlier messages needed summarization.".to_string(), false)
     } else {
         summarize_messages(req, &to_summarize)
     };
@@ -3326,8 +3494,9 @@ fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
     result.extend(to_keep.iter().cloned());
     let tokens_after: i64 = sys_est + result.iter().map(msg_est).sum::<i64>();
     if let Ok(conn) = open_rw() {
+        ensure_compaction_fallback_column(&conn);
         let _ = conn.execute(
-            "INSERT INTO compaction_events (id,session_id,timestamp,strategy,messages_before,messages_after,tokens_before,tokens_after,summary,summary_tokens,reason) VALUES (?1,?2,?3,'summarization',?4,?5,?6,?7,?8,?9,'token_threshold')",
+            "INSERT INTO compaction_events (id,session_id,timestamp,strategy,messages_before,messages_after,tokens_before,tokens_after,summary,summary_tokens,reason,used_fallback) VALUES (?1,?2,?3,'summarization',?4,?5,?6,?7,?8,?9,'token_threshold',?10)",
             rusqlite::params![
                 new_uuid(),
                 req.session_id,
@@ -3338,6 +3507,7 @@ fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
                 tokens_after,
                 summary,
                 est_tokens_text(&summary),
+                if used_fallback { 1i64 } else { 0i64 },
             ],
         );
     }
@@ -79540,6 +79710,48 @@ Bun.serve({
         std::env::remove_var("SUPERAGENT_CDP_PORT");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compaction_fidelity_unit() {
+        // Threshold math (TS compactionThreshold.ts): reserve + anthropic cap.
+        assert_eq!(compute_threshold_full(128_000, 0, 1.0, false), 102_400);
+        assert_eq!(compute_threshold_full(128_000, 0, 0.9, false), 92_160);
+        assert_eq!(compute_threshold_full(20_000, 0, 1.0, true), 16_000);
+        assert_eq!(compute_threshold_full(20_000, 0, 1.0, false), 14_000);
+        assert_eq!(compute_threshold(128_000, 0), 102_400);
+        assert_eq!(compute_threshold_full(0, 0, 1.0, false), 102_400);
+
+        // Heuristic summary enrichment (files + semantic key points).
+        let msgs = vec![
+            serde_json::json!({"role": "user", "content": "I need to add src/main.rs handling for the new parser"}),
+            serde_json::json!({"role": "assistant", "content": "We decided to use the architecture pattern from src/lib.rs. Error: failed to load config"}),
+            serde_json::json!({"role": "user", "content": "please create docs/guide.md with examples"}),
+        ];
+        let summary = heuristic_summary(&msgs);
+        assert!(summary.contains("Conversation had 3 messages (2 user, 1 assistant)."), "{summary}");
+        assert!(summary.contains("Files referenced:"), "{summary}");
+        assert!(summary.contains("src/main.rs"), "{summary}");
+        assert!(summary.contains("docs/guide.md"), "{summary}");
+        assert!(summary.contains("Key semantic points:"), "{summary}");
+        assert!(summary.contains("[REQUIREMENT]"), "{summary}");
+        assert!(summary.contains("[DECISION]"), "{summary}");
+        assert!(summary.ends_with("Key topics and actions were preserved in task files."), "{summary}");
+
+        // Reserve persistence: latest used_fallback row drives 0.9.
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_dir, config_dir, _captured, _port) = fixture();
+        let sid = "compaction-reserve-session";
+        assert_eq!(compaction_reserve_for(sid), 1.0);
+        let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+        ensure_compaction_fallback_column(&conn);
+        conn.execute(
+            "INSERT INTO compaction_events (id,session_id,timestamp,strategy,messages_before,messages_after,tokens_before,tokens_after,summary,summary_tokens,reason,used_fallback) VALUES ('t1',?1,100,'summarization',10,5,1000,500,'s',10,'token_threshold',1)",
+            rusqlite::params![sid],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(compaction_reserve_for(sid), 0.9);
     }
 
     #[test]

@@ -403,3 +403,7 @@ refusal (file absent) and implement-mode recovery (file written).
 Slice 72 (read_workspace) evidence: fixture test covers unknown/
 login/docs/sheets/pagination over a stub CDP; live run relayed the
 verbatim unknown-app notice and login_required failure from real Chrome.
+
+Slice 73 (compaction fidelity) evidence: unit tests pin threshold
+reserve/anthropic math and heuristic enrichment; live run compacted a
+seeded 401-message history 401→146 through the real provider summary.
