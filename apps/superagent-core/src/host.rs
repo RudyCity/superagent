@@ -1056,6 +1056,7 @@ fn sa_start_turn(req_json: &str) -> String {
         session_id: get("sessionId"),
         workspace: get("workspace"),
         client_mode: get("clientMode"),
+        agent_profile: get("agentProfile"),
         provider_base_url: pget("baseUrl"),
         provider_api_key: pget("apiKey"),
         provider_model: pget("model"),
@@ -1796,6 +1797,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_set_session_time_zone__meta)?;
     m.function_meta(sa_time_context__meta)?;
     m.function_meta(sa_chrome_system_prompt__meta)?;
+    m.function_meta(sa_studio_system_prompt__meta)?;
     m.function_meta(sa_running_processes_notice__meta)?;
     m.function_meta(sa_task_modules__meta)?;
     m.function_meta(sa_session_approved__meta)?;
@@ -2118,6 +2120,7 @@ pub struct TurnRequest {
     session_id: String,
     workspace: String,
     client_mode: String,
+    agent_profile: String,
     provider_base_url: String,
     provider_api_key: String,
     provider_model: String,
@@ -9034,7 +9037,36 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
 }
 
 fn tool_schemas_filtered(req: &TurnRequest) -> Value {
+    const STUDIO_TOOLSET: [&str; 9] = [
+        "studio_generate",
+        "studio_revise",
+        "studio_status",
+        "studio_upscale",
+        "studio_list_projects",
+        "studio_inspect_project",
+        "studio_edit_project",
+        "studio_clip_edit",
+        "studio_desktop_focus",
+    ];
     let all = tool_schemas();
+    if req.agent_profile == "studio" {
+        if let Some(items) = all.as_array() {
+            return Value::Array(
+                items
+                    .iter()
+                    .filter(|item| {
+                        let name = item
+                            .pointer("/function/name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        STUDIO_TOOLSET.contains(&name)
+                    })
+                    .cloned()
+                    .collect(),
+            );
+        }
+        return all;
+    }
     let team_enabled = team_coordination_enabled();
     let gate_team = |items: Vec<Value>| -> Vec<Value> {
         if team_enabled {
@@ -9372,6 +9404,7 @@ fn execute_invoke_subagent(
         session_id: req.session_id.clone(),
         workspace: req.workspace.clone(),
         client_mode: req.client_mode.clone(),
+        agent_profile: String::new(),
         provider_base_url: req.provider_base_url.clone(),
         provider_api_key: req.provider_api_key.clone(),
         provider_model: req.provider_model.clone(),
@@ -17698,6 +17731,12 @@ fn sa_set_session_time_zone(session_id: &str, zone: &str) -> bool {
 fn sa_chrome_system_prompt() -> String {
     crate::chrome_surface_prompt::CHROME_EXTENSION_SYSTEM_PROMPT.to_string()
 }
+
+#[rune::function(keep)]
+fn sa_studio_system_prompt() -> String {
+    crate::studio_surface_prompt::STUDIO_AGENT_SYSTEM_PROMPT.to_string()
+}
+
 
 #[rune::function(keep)]
 fn sa_time_context(session_id: &str) -> String {
@@ -66526,6 +66565,30 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             );
         }
     }
+    if req.agent_profile == "studio" {
+        const STUDIO_TOOLSET: [&str; 9] = [
+            "studio_generate",
+            "studio_revise",
+            "studio_status",
+            "studio_upscale",
+            "studio_list_projects",
+            "studio_inspect_project",
+            "studio_edit_project",
+            "studio_clip_edit",
+            "studio_desktop_focus",
+        ];
+        if !STUDIO_TOOLSET.contains(&effective_name)
+            && !STUDIO_TOOLSET.contains(&tc.name.as_str())
+        {
+            return (
+                format!(
+                    "Error: Tool '{}' is not available to the Studio agent profile",
+                    tc.name
+                ),
+                true,
+            );
+        }
+    }
     // TS enforceModeToolPolicy (permissions.ts): only 'ask' restricts, and
     // only the READ_ONLY_MODE_TOOLS set may run. Slice equivalents:
     // read_file == TS read; git_action read-only subactions; switch_mode
@@ -66541,7 +66604,7 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
             })
             .unwrap_or(None)
             == Some("ask".to_string());
-        if ask_mode {
+        if ask_mode && req.agent_profile != "studio" {
             const READ_ONLY_MODE_TOOLS: &[&str] = &[
                 "read",
                 "ripgrep_search",
@@ -69565,6 +69628,18 @@ process.stdin.on("data", (chunk) => {
                             "call_i83g",
                             "inspect_background_log",
                             &serde_json::json!({"action": "grpe"}),
+                        )
+                    } else if last_content.contains("studio read file") {
+                        sse_tool(
+                            "call_s85a",
+                            "read_file",
+                            &serde_json::json!({"filePaths": ["AGENTS.md"]}),
+                        )
+                    } else if last_content.contains("studio generate check") {
+                        sse_tool(
+                            "call_s85b",
+                            "studio_generate",
+                            &serde_json::json!({}),
                         )
                     } else if last_content.contains("start background") {
                         sse_tool(
@@ -80212,7 +80287,7 @@ Bun.serve({
                 ),
             );
             assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
-            let events = collect_events(&rx, 30, completed);
+            let events = collect_events(&rx, 90, completed);
             assembled_of(&events)
         };
 
@@ -80314,7 +80389,7 @@ Bun.serve({
                 ),
             );
             assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
-            let events = collect_events(&rx, 30, completed);
+            let events = collect_events(&rx, 90, completed);
             assembled_of(&events)
         };
 
@@ -82628,6 +82703,184 @@ Bun.serve({
 
         unsubscribe_events(chrome_sub);
         unsubscribe_events(tline_sub);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio_agent_profile_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            headers["x-client-mode"] = Value::String("tline".to_string());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+
+        // Valid studio session: profile is trimmed/lowercased to "studio".
+        let init = dispatch(
+            &mut engine,
+            post(
+                "/api/init",
+                serde_json::json!({
+                    "workspace": ws,
+                    "sessionId": "studio-alpha-01",
+                    "agentProfile": " STUDIO ",
+                }),
+            ),
+        );
+        assert_eq!(init["status"], 200, "studio init: {init}");
+        let init_body = body_of(&init);
+        assert_eq!(init_body["agentProfile"], "studio", "profile normalized");
+        let sid = init_body["sessionId"].as_str().unwrap().to_string();
+
+        // Studio profile without the required session-id prefix is rejected.
+        let bad = dispatch(
+            &mut engine,
+            post(
+                "/api/init",
+                serde_json::json!({
+                    "workspace": ws,
+                    "sessionId": "sess_plain_0001",
+                    "agentProfile": "studio",
+                }),
+            ),
+        );
+        assert_eq!(bad["status"], 400, "bad studio init: {bad}");
+        let bad_body = body_of(&bad);
+        assert_eq!(bad_body["code"], "STUDIO_SESSION_ID_REQUIRED");
+        assert!(
+            bad_body["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("sessionId starting with 'studio-'"),
+            "studio id error text: {bad_body}"
+        );
+
+        // Unknown profile values resolve to no profile (TS resolveStudioAgentProfile).
+        let bogus = dispatch(
+            &mut engine,
+            post(
+                "/api/init",
+                serde_json::json!({
+                    "workspace": ws,
+                    "sessionId": "studio-beta-01",
+                    "agentProfile": "bogus",
+                }),
+            ),
+        );
+        assert_eq!(bogus["status"], 200, "bogus profile init: {bogus}");
+        assert!(
+            body_of(&bogus)["agentProfile"].is_null(),
+            "bogus profile must not bind: {}",
+            body_of(&bogus)
+        );
+
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat["status"], 200, "chat {cmid}: {chat}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+
+        // Studio surface prompt + Studio-only toolset + forced implement mode.
+        let start = captured.lock().unwrap().len();
+        let out1 = run_turn(&mut engine, "studio surface check", "studio-msg-01");
+        assert!(out1.contains("Hello"), "studio turn assembled: {out1}");
+        let req = captured
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(start)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n---REQ---\n");
+        assert!(
+            req.contains("\"messages\":[{\"content\":\"You are the Studio Editor Agent"),
+            "studio prompt must lead: {req}"
+        );
+        assert!(req.contains("# RULE PRECEDENCE"), "precedence notice");
+        assert!(
+            !req.contains("You are SuperAgent, a terminal-based AI coding assistant."),
+            "CLI identity leaked into the studio surface"
+        );
+        assert!(
+            !req.contains("EXECUTIVE_PROXY_DISCIPLINE"),
+            "CLI critical rules leaked into the studio surface"
+        );
+        assert!(
+            req.contains("# ACTIVE MODE: implement"),
+            "studio profile must force implement mode"
+        );
+        assert!(
+            req.contains("\"name\":\"studio_edit_project\"")
+                && req.contains("\"name\":\"studio_generate\""),
+            "studio toolset missing"
+        );
+        assert!(
+            !req.contains("\"name\":\"read_file\"") && !req.contains("\"name\":\"run_command\""),
+            "non-studio tools must not be exposed"
+        );
+
+        // The ask-mode gate is bypassed for the editor profile, but the studio
+        // toolset guard still rejects foreign tools.
+        {
+            let mut guard = state().lock().unwrap();
+            guard
+                .session_modes
+                .push((sid.clone(), "ask".to_string()));
+        }
+        let out2 = run_turn(&mut engine, "studio read file", "studio-msg-02");
+        assert!(
+            out2.contains("not available to the Studio agent profile"),
+            "studio toolset guard: {out2}"
+        );
+        let out3 = run_turn(&mut engine, "studio generate check", "studio-msg-03");
+        assert!(
+            !out3.contains("'ask' mode (read-only)"),
+            "studio profile must not be blocked by ask mode: {out3}"
+        );
+        assert!(!out3.is_empty(), "studio generate produced no output");
+
+        unsubscribe_events(sub_id);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -10,6 +10,7 @@
 
 mod chrome_surface_prompt;
 mod host;
+mod studio_surface_prompt;
 mod subagent_prompts;
 
 use host::{build_engine, configure, handle_request, CoreConfig, Engine};

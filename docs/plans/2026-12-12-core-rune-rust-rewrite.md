@@ -732,6 +732,18 @@ contracts below, captured from source and live responses:
   time context, brain/scratchpad, background notice, task modules and the
   execution-stop block still apply, matching TS appends. The CLI surface
   is unchanged for `tline` sessions on the same engine.
+- **C95 Studio editor agent profile** (slice 85): `agentProfile` is
+  resolved TS-style (trim + lowercase, only `studio`) and bound on the
+  session; a studio profile requires a `studio-` session id and otherwise
+  gets 400 `STUDIO_SESSION_ID_REQUIRED` with the verbatim message. Studio
+  sessions receive the dedicated `STUDIO_AGENT_SYSTEM_PROMPT` (verbatim
+  snapshot in `src/studio_surface_prompt.rs`) as the leading block plus
+  `RULE PRECEDENCE`, skip the CLI identity/rule blocks, force
+  `# ACTIVE MODE: implement` (TS activeModeOverride), and only the nine
+  Studio tools are exposed to the model and executable (foreign calls
+  return `Error: Tool '<name>' is not available to the Studio agent
+  profile`). The ask-mode read-only gate is bypassed for this profile;
+  tline/chrome surfaces are unchanged.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -908,6 +920,15 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U197** Studio editor profile (slice 85): the surface is chosen
+  directly from profile + client mode instead of porting TS
+  `describeClientSurface`; studio sessions use the shared per-session
+  turn queue (no separate agent instance), the Studio toolset is a
+  hardcoded 9-name list, and `scopeSystemPromptForDomain` /
+  `toolRestrictionNotice` remain unported. The studio prompt is a
+  generated snapshot, and studio-run sessions are not isolated by a
+  dedicated origin/extension gate. `validateStudioAgentSessionRequest`
+  runs at init only, matching the single TS caller.
 - **U196** Chrome surface prompt (slice 84): the surface prompt replaces
   the CLI identity blocks only; the slice keeps its static TOOL USAGE
   GUIDELINES approximation of TS `getToolDiscoveryGuidance`, and appends
@@ -2094,6 +2115,14 @@ Slice 84 (measured 2026-12-14):
 | Live chrome surface (release binary + local stub) | — | chrome-extension and tline sessions over real HTTP: prompt markers match per surface, no cross-surface leakage | ✓ |
 | Regression: slices 1–83 tests | — | 74/74 green excluding `desk_flow`; `svc_flow` failed once under full-suite load and passed focused (81 s) plus in the rerun suite (load flake noted) | ✓ |
 
+Slice 85 (measured 2026-12-14):
+
+| Target | Baseline | Slice 85 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `studio_agent_profile_flow` | — | 1/1 pass (profile normalized; non-`studio-` id rejected with code/text; unknown profile unbound; studio prompt leads with precedence and forced implement mode; only studio tools exposed; foreign tool blocked; ask-mode gate bypassed for studio) | PARITY ✓ (slice scope) |
+| Live studio profile (release binary + local stub) | — | studio and tline sessions over real HTTP: studio prompt/toolset/implement markers present, id gate returns 400, tline keeps the full toolset with no studio prompt | ✓ |
+| Regression: slices 1–84 tests | — | 75/75 green excluding `desk_flow`; `svc_flow`/`misc_flow` event waits raised to 90 s (load-related flakes under the full suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2133,7 +2162,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–84 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–85 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

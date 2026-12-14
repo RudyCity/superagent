@@ -479,3 +479,12 @@ appears once, and the tline prompt keeps the CLI blocks with no chrome
 leak. Live run repeated both surfaces over HTTP. Suite: 74/74 green
 excluding the desk_flow env flake (svc_flow had one load-related flake
 that passed focused and on rerun).
+
+Slice 85 (Studio editor agent profile) evidence: fixture test proves the
+profile normalization, the STUDIO_SESSION_ID_REQUIRED gate (code and
+verbatim text), unknown-profile binding as null, the leading studio
+prompt with RULE PRECEDENCE and forced ASK->implement override, the
+9-tool studio toolset with foreign tools rejected, and the ask-mode gate
+bypass for the editor profile. Live run repeated the studio vs tline
+surface split over HTTP. Suite: 75/75 green excluding the desk_flow env
+flake (svc_flow/misc_flow event waits now 90 s to absorb suite load).
