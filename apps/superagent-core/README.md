@@ -523,3 +523,10 @@ time-context state/formatting, with host accessors for the session zone
 and snapshot maps; chrome/studio surface natives registered from their
 own modules. host.rs drops ~550 lines. Focused 4/4 and the full suite
 (78/78, desk_flow excluded) prove no behavior change.
+
+Slice 91 (modularization stage 3) evidence: the process/port family moved
+to `process_tools.rs` (inspect_port, find_process, free_port impls and
+port helpers), with the permission-gated wrappers still in the host.
+Focused `process_flow`, the full suite (78/78, desk_flow excluded) and a
+live run (occupied-port inspection, bun process search, idle-port free)
+prove no behavior change.

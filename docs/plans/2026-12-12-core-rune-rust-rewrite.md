@@ -797,6 +797,16 @@ contracts below, captured from source and live responses:
   message rows and the `timeContextEnabled` setting. The chrome/studio
   surface natives also moved into their prompt modules with registrars.
   `host.rs` dropped ~550 lines (81,514 -> 80,965).
+- **C101 Modularization stage 3** (slice 91): the process/port tool
+  family moves to `process_tools.rs` (486 lines) — `PortProcInfo`,
+  `inspect_port_impl`, `free_port_impl`, `port_arg`, `execute_inspect_port`,
+  `ProcessSearchHit`, `js_parse_int_prefix` and `execute_find_process`.
+  The permission-gated `free_port`/`kill_process` wrappers stay in the
+  host and call the module impls. The host now exposes `pub(crate)`
+  `run_hidden`, `get_process_details`/`ProcDetails`,
+  `is_protected_process`, `kill_process_tree`, `taskkill_sync`,
+  `remove_background_record` and a `background_task_matches` accessor for
+  the module. `host.rs` dropped ~473 lines (80,965 -> 80,492).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -973,6 +983,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U203** Modularization (slice 91): tool-family extraction is
+  bidirectional for now (the module imports host process/state helpers,
+  and the host keeps the permission-gated wrappers), so moving further
+  families needs the accessor layer to grow first. Remaining families:
+  files/shell, browser, PDF/office, media, studio, services, desktop,
+  cli_bridge, team, rmemory; then the Cargo workspace split.
 - **U202** Modularization (slice 90): the host still owns `HostState`,
   the background resolver, provider transport and every tool executor;
   stage 2 only extracts the pure services plus the small accessor layer.
@@ -2256,6 +2272,14 @@ Slice 90 (measured 2026-12-14):
 | Live services (release-fast binary + local stub) | — | time-context turns and background-log inspection unchanged over HTTP | ✓ |
 | Regression: slices 1–89 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 91 (measured 2026-12-14):
+
+| Target | Baseline | Slice 91 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `process_flow` | — | 1/1 pass after extraction (port/process behavior unchanged) | PARITY ✓ (refactor scope) |
+| Live process family (release-fast binary + local stub) | — | inspect_port on the occupied stub port, find_process for bun, free_port on an idle port — all responses unchanged over HTTP | ✓ |
+| Regression: slices 1–90 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2295,7 +2319,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–90 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–91 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
