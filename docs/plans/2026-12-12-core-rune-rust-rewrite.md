@@ -905,6 +905,16 @@ contracts below, captured from source and live responses:
   (in-memory stores). The host exposes `pub(crate)` `run_hidden_full`
   and `vis_home_dir`; `cli_jobs_store`/`cli_sessions_store` are imported
   back for the host tests/reset paths. `host.rs` dropped ~2,800 lines.
+- **C112 Modularization stage 3 (PDF family)** (slice 102): the PDF
+  parser core and executors move to `pdf_tools.rs` (~5,700 lines):
+  inspect/extract/render/ocr, verify/sign (openssl CMS), vector-exact
+  edits, searchable OCR, raster redaction and split. Interleaved
+  non-PDF items that sat inside the span moved back to the host
+  (`NO_BROWSER_*` consts + `execute_get_active_browser_tabs`,
+  `selfdev_config`/`SelfDevCfg`); `resolve_bundled_script*` stayed in
+  the module as `pub(crate)` for the vision path, and media_tools now
+  imports the PDF helpers from `pdf_tools`. Host exposes `pub(crate)`
+  `normalize_cmp_path`, `cdp_listening_pid` and `home_dir` (already pub).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1081,6 +1091,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U214** Modularization (slice 102): `resolve_bundled_script*` lives
+  in pdf_tools but is shared with the vision family (still in host);
+  `pdf_page_text` is re-imported by host tests. Remaining families:
+  files/shell, browser; then the Cargo workspace split.
 - **U213** Modularization (slice 101): the cli_bridge module takes
   `stu_normalize_path` from studio_tools and `svc_now_ms` from
   service_tools directly; jobs/sessions remain in-memory (unchanged
@@ -2515,6 +2529,14 @@ Slice 101 (measured 2026-12-14):
 | Live cli_bridge family (release-fast binary + local stub) | — | list known CLIs, profile list and unknown-action rejection over real HTTP (read-only; no real external CLI invoked) | ✓ |
 | Regression: slices 1–100 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 102 (measured 2026-12-14):
+
+| Target | Baseline | Slice 102 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `pdf_tools_flow` / `pdf_tail_flow` / `pdf_redact_flow` / `pdf_sign_flow` / `pdf_vector_searchable_flow` | — | 5/5 pass after extraction | PARITY ✓ (refactor scope) |
+| Live PDF family (release-fast binary + local stub) | — | inspect page count, extract marker text, verify over real HTTP on a PyMuPDF-generated PDF | ✓ |
+| Regression: slices 1–101 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2554,7 +2576,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–101 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–102 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

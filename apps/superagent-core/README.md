@@ -602,3 +602,10 @@ detection/profiles/delegate jobs and interactive sessions moved to
 Focused `cli_flow`, the full suite (78/78, desk_flow excluded) and a
 live read-only run (list, profile.list, unknown action) prove no
 behavior change.
+
+Slice 102 (modularization stage 3, PDF family) evidence: the PDF parser
+core and all pdf_* executors moved to `pdf_tools.rs` (~5,700 lines);
+interleaved browser/selfdev items returned to the host. All five PDF
+fixture suites, the full suite (78/78, desk_flow excluded) and a live
+run (inspect/extract/verify on a generated PDF over HTTP) prove no
+behavior change.

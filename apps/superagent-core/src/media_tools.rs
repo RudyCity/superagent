@@ -7,11 +7,13 @@ use serde_json::Value;
 use crate::document_tools::{
     csv_escape, xlsx_shared_strings, xlsx_sheet_rows, xlsx_to_sheets, zip_entry, zip_read_entries,
 };
+use crate::pdf_tools::{
+    pdf_doc_load, pdf_fmt_num, pdf_root_dir, pdf_sha_bytes, pdf_within, strip_extended_prefix, PdfFail,
+};
 use crate::host::{
-    ask_permission, file_policy, path_last_segment, pdf_doc_load, pdf_fmt_num, pdf_root_dir,
-    pdf_sha_bytes, pdf_within, rand_hex, resolve_against_workspace, scope_denied, session_granted,
-    slash_norm_path, strip_extended_prefix, sub_scope_allows, team_arg_string, yolo_mode,
-    PdfFail, Policy, ToolCallAccum, TurnRequest,
+    ask_permission, file_policy, path_last_segment, rand_hex, resolve_against_workspace,
+    scope_denied, session_granted, slash_norm_path, sub_scope_allows, team_arg_string, yolo_mode,
+    Policy, ToolCallAccum, TurnRequest,
 };
 
 struct MediaFail {
