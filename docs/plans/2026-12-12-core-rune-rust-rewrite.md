@@ -774,6 +774,16 @@ contracts below, captured from source and live responses:
   subagents disabled), keeping the shell-disabled notice consistent
   with the same predicate. This matches TS rebuilding the ContextBuilder
   runtime block per agent.
+- **C99 Modularization stage 1** (slice 89): pure prompt helpers leave
+  `host.rs` with no behavior change. `prompt_domain.rs` holds the
+  assistant-domain regex registry + `sa_infer_assistant_domain`
+  (registered via its own `register(&mut Module)`), and
+  `prompt_capability.rs` holds the tool-name capability sets,
+  `profile_toolset`/`profile_has_tool`, `sa_prompt_capabilities`,
+  `capability_line_for_tools` and `replace_capability_line` (also
+  self-registered). `host.rs` now imports the `pub(crate)` items and
+  calls both module registrars from `module()`. Both new files are
+  declared in `main.rs`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -950,6 +960,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U201** Modularization (slice 89): stage 1 only moves pure prompt
+  helpers/constants (host.rs reduced by ~170 lines); the bulk of
+  executors, stores and provider transport still lives in `host.rs`
+  (81.5k lines). Remaining stages: background-log/subagent/time-context
+  modules, then tool-family modules, then a Cargo workspace split to cut
+  build time. `release-fast` (thin LTO, 16 CGUs) exists for local proofs;
+  production size still uses `--release`.
 - **U200** Subagent capability line (slice 88): the per-role tool
   lists are the slice's static `role_allowed_tools` sets rather than a
   per-toolset authorization catalog; custom subagent types keep the
@@ -2203,6 +2220,14 @@ Slice 88 (measured 2026-12-14):
 | Live per-role runtime (release binary + local stub) | — | researcher and coder subagent prompts over real HTTP show the recomputed lines and notices | ✓ |
 | Regression: slices 1–87 tests | — | 78/78 green excluding `desk_flow`; `team_coordination_flow` event wait raised to 90 s (load flake) | ✓ |
 
+Slice 89 (measured 2026-12-14):
+
+| Target | Baseline | Slice 89 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `domain_scope_prompt_flow` / `prompt_capabilities_flow` / `subagent_runtime_flow` | — | 3/3 pass after extraction (no behavior change) | PARITY ✓ (refactor scope) |
+| Live prompt behavior (release-fast binary + local stub) | — | researcher/coder subagent runtime lines and per-surface capabilities unchanged over HTTP | ✓ |
+| Regression: slices 1–88 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2242,7 +2267,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–88 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–89 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

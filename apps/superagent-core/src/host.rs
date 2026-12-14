@@ -6,6 +6,9 @@
 //! host split proven by the Rune attach client (`apps/superagent-attach`).
 
 use rune::{Context, Module, Source, Sources, Vm};
+use crate::prompt_capability::{
+    capability_line_for_tools, replace_capability_line, STUDIO_TOOLSET_NAMES,
+};
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OpenFlags};
 use serde_json::{Map, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -1798,8 +1801,8 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_time_context__meta)?;
     m.function_meta(sa_chrome_system_prompt__meta)?;
     m.function_meta(sa_studio_system_prompt__meta)?;
-    m.function_meta(sa_prompt_capabilities__meta)?;
-    m.function_meta(sa_infer_assistant_domain__meta)?;
+    crate::prompt_capability::register(&mut m)?;
+    crate::prompt_domain::register(&mut m)?;
     m.function_meta(sa_running_processes_notice__meta)?;
     m.function_meta(sa_task_modules__meta)?;
     m.function_meta(sa_session_approved__meta)?;
@@ -9038,144 +9041,6 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
     }
 }
 
-const STUDIO_TOOLSET_NAMES: [&str; 9] = [
-    "studio_generate",
-    "studio_revise",
-    "studio_status",
-    "studio_upscale",
-    "studio_list_projects",
-    "studio_inspect_project",
-    "studio_edit_project",
-    "studio_clip_edit",
-    "studio_desktop_focus",
-];
-
-const SHELL_TOOL_NAMES: [&str; 3] = ["run_command", "bash", "run_background_process"];
-const WRITE_TOOL_NAMES: [&str; 6] = [
-    "write_file",
-    "write_to_file",
-    "edit",
-    "replace_file_content",
-    "multi_replace_file_content",
-    "apply_patch",
-];
-const NETWORK_TOOL_NAMES: [&str; 2] = ["web_search", "fetch_url"];
-const SUBAGENT_TOOL_NAMES: [&str; 1] = ["invoke_subagent"];
-
-fn profile_toolset(profile: &str) -> Option<&'static [&'static str]> {
-    if profile == "studio" {
-        Some(&STUDIO_TOOLSET_NAMES)
-    } else {
-        None
-    }
-}
-
-fn profile_has_tool(profile: &str, names: &[&str]) -> bool {
-    match profile_toolset(profile) {
-        None => true,
-        Some(set) => names.iter().any(|name| set.contains(name)),
-    }
-}
-
-static DOMAIN_NO_EDIT: OnceLock<regex::Regex> = OnceLock::new();
-static DOMAIN_NO_EXECUTE: OnceLock<regex::Regex> = OnceLock::new();
-static DOMAIN_ENGINEERING: OnceLock<regex::Regex> = OnceLock::new();
-static DOMAIN_WRITING: OnceLock<regex::Regex> = OnceLock::new();
-static DOMAIN_CREATIVE: OnceLock<regex::Regex> = OnceLock::new();
-static DOMAIN_PRODUCTIVITY: OnceLock<regex::Regex> = OnceLock::new();
-static DOMAIN_RESEARCH: OnceLock<regex::Regex> = OnceLock::new();
-static DOMAIN_EXPLAIN: OnceLock<regex::Regex> = OnceLock::new();
-static DOMAIN_USER_ACTION: OnceLock<regex::Regex> = OnceLock::new();
-static DOMAIN_CREATIVE_PREFIX: OnceLock<regex::Regex> = OnceLock::new();
-
-fn domain_re(cell: &'static OnceLock<regex::Regex>, pattern: &str) -> &'static regex::Regex {
-    cell.get_or_init(|| regex::Regex::new(pattern).expect("domain regex"))
-}
-
-/// TS parity: inferAssistantDomain in `src/core/assistantRouting.ts`.
-/// Returns "" for the TS `null` route (engineering or ambiguous input).
-/// NFKC normalization is approximated with trim + lowercase; the patterns
-/// only rely on ASCII word boundaries.
-#[rune::function(keep)]
-fn sa_infer_assistant_domain(text: &str) -> String {
-    let t = text.trim().to_lowercase();
-    if t.is_empty() {
-        return "conversation".to_string();
-    }
-    let no_edit = domain_re(
-        &DOMAIN_NO_EDIT,
-        r"\b(?:jangan|tidak|tanpa|without|do not|don't|no|hanya|cuma|only)\b.{0,45}\b(?:edit|ubah|modifikasi|fix|perbaiki|implement(?:asi)?|execute|jalankan|kode|code|menulis kode)\b",
-    );
-    let no_execute = domain_re(
-        &DOMAIN_NO_EXECUTE,
-        r"\b(?:jangan|tidak|tanpa|without|do not|don't|only|hanya|cuma)\b.{0,45}\b(?:run|jalankan|execute|implement|perbaiki|fix|ubah|edit|deploy|commit|push)\b",
-    );
-    if no_edit.is_match(&t) || no_execute.is_match(&t) {
-        return "research".to_string();
-    }
-    let engineering = domain_re(
-        &DOMAIN_ENGINEERING,
-        r"\b(?:source\s*code|codebase|commit|branch|bug|error|stack\s*trace|repo|repository|git|npm|bun\s+(?:run|test|install)|docker|typescript|node\.js|api\s*endpoint|database|schema|migration|refactor|unit\s*test|src\/|\.tsx?\b|\.py\b|\.rdy\b|javascript|implementasi\s+fitur)\b",
-    );
-    if engineering.is_match(&t) {
-        return String::new();
-    }
-    let productivity = domain_re(
-        &DOMAIN_PRODUCTIVITY,
-        r"\b(?:remind|reminder|ingatkan|pengingat|jadwalkan|schedule|agenda|kalender|calendar|meeting|appointment|pengaturan\s+waktu|to-do|todo|tugas\s+besok)\b",
-    );
-    if productivity.is_match(&t) {
-        return "productivity".to_string();
-    }
-    let creative = domain_re(
-        &DOMAIN_CREATIVE,
-        r"\b(?:poster|gambar|image|illustration|ilustrasi|visual|desain\s+(?:logo|banner|poster)|logo|banner|animasi|motion|video|musik|music|render|foto|photograph)\b",
-    );
-    let user_action = domain_re(
-        &DOMAIN_USER_ACTION,
-        r"\b(?:buatkan|buat|bikin|create|generate|make|kirim|send|upload|unggah|posting|publish|daftarkan|booking|pesankan|isi\s+form|set\s+reminder)\b",
-    );
-    let creative_prefix = domain_re(&DOMAIN_CREATIVE_PREFIX, r"^(?:desain|design|render)\b");
-    if creative.is_match(&t) && (user_action.is_match(&t) || creative_prefix.is_match(&t)) {
-        return "creative".to_string();
-    }
-    let writing = domain_re(
-        &DOMAIN_WRITING,
-        r"\b(?:caption|surat|email|pesan|memo|artikel|berita|proposal|copywriting|blog|puisi|cerpen|cerita|narasi|script\s+video|ringkas|rangkuman|summary|summarize|rewrite|parafrase|paraphrase|undangan|presentasi|essay|pidato|draft|menulis|tuliskan|buatkan\s+teks|write\s+(?:a|an|the)|social\s+post)\b",
-    );
-    if writing.is_match(&t) {
-        return "writing".to_string();
-    }
-    let research = domain_re(
-        &DOMAIN_RESEARCH,
-        r"\b(?:riset|research|cari|carikan|temukan|find|search|bandingkan|compare|perbandingan|harga\s+terbaru|terbaru|latest|berita\s+terkini|literatur|sumber|referensi|travel|wisata|perjalanan|restoran|hotel|rekomendasi|recommend)\b",
-    );
-    if research.is_match(&t) {
-        return "research".to_string();
-    }
-    let explain = domain_re(
-        &DOMAIN_EXPLAIN,
-        r"^(?:tolong\s+)?(?:jelaskan|apa\s+itu|apa\s+yang|mengapa|kenapa|bagaimana|gimana|what\s+is|how\s+does|why\s+is|explain|describe)\b",
-    );
-    if explain.is_match(&t) {
-        return "knowledge".to_string();
-    }
-    String::new()
-}
-
-/// TS parity: ContextBuilder derives Shell/Write/Network/Subagents from the
-/// authorized tool definitions (hasShell/hasWrite/hasNetwork/hasSubagents).
-#[rune::function(keep)]
-fn sa_prompt_capabilities(agent_profile: &str) -> String {
-    serde_json::json!({
-        "shell": profile_has_tool(agent_profile, &SHELL_TOOL_NAMES),
-        "write": profile_has_tool(agent_profile, &WRITE_TOOL_NAMES),
-        "network": profile_has_tool(agent_profile, &NETWORK_TOOL_NAMES),
-        "subagents": profile_has_tool(agent_profile, &SUBAGENT_TOOL_NAMES),
-    })
-    .to_string()
-}
-
 fn tool_schemas_filtered(req: &TurnRequest) -> Value {
     let all = tool_schemas();
     if req.agent_profile == "studio" {
@@ -9234,49 +9099,6 @@ fn tool_schemas_filtered(req: &TurnRequest) -> Value {
                 .collect(),
         )),
         None => all,
-    }
-}
-
-fn capability_enabled(flag: bool) -> &'static str {
-    if flag {
-        "enabled"
-    } else {
-        "disabled"
-    }
-}
-
-fn capability_line_for_tools(tools: &[String]) -> String {
-    let has = |names: &[&str]| names.iter().any(|name| tools.iter().any(|tool| tool == name));
-    format!(
-        "- Shell: {} | Write: {} | Network: {} | Subagents: {}",
-        capability_enabled(has(&SHELL_TOOL_NAMES)),
-        capability_enabled(has(&WRITE_TOOL_NAMES)),
-        capability_enabled(has(&NETWORK_TOOL_NAMES)),
-        capability_enabled(has(&SUBAGENT_TOOL_NAMES))
-    )
-}
-
-/// TS rebuilds the ContextBuilder RUNTIME block per agent; nested subagent
-/// prompts inherit the parent system prompt, so the capability line must be
-/// replaced with one derived from the role toolset.
-fn replace_capability_line(text: &str, line: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut replaced = false;
-    for segment in text.split_inclusive('\n') {
-        if !replaced && segment.trim_start().starts_with("- Shell: ") {
-            out.push_str(line);
-            if segment.ends_with('\n') {
-                out.push('\n');
-            }
-            replaced = true;
-        } else {
-            out.push_str(segment);
-        }
-    }
-    if replaced {
-        out
-    } else {
-        text.to_string()
     }
 }
 

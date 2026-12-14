@@ -10,6 +10,8 @@
 
 mod chrome_surface_prompt;
 mod host;
+mod prompt_capability;
+mod prompt_domain;
 mod studio_surface_prompt;
 mod subagent_prompts;
 

@@ -509,3 +509,10 @@ network enabled; coder shell/write/network enabled) plus the matching
 shell-disabled notice, never the parent all-enabled line. Live run
 repeated both roles over HTTP. Suite: 78/78 green excluding the
 desk_flow env flake (team_coordination_flow wait now 90 s).
+
+Slice 89 (modularization stage 1) evidence: assistant-domain routing moved
+to `prompt_domain.rs` and capability derivation/nested-line replacement
+to `prompt_capability.rs`, each self-registering its Rune natives; host.rs
+imports the shared items. Focused tests and the full suite prove no
+behavior change (78/78 green excluding desk_flow), and the live prompt
+proof is unchanged.
