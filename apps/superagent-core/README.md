@@ -488,3 +488,9 @@ prompt with RULE PRECEDENCE and forced ASK->implement override, the
 bypass for the editor profile. Live run repeated the studio vs tline
 surface split over HTTP. Suite: 75/75 green excluding the desk_flow env
 flake (svc_flow/misc_flow event waits now 90 s to absorb suite load).
+
+Slice 86 (capability-derived RUNTIME line) evidence: fixture test renders
+tline, chrome-extension and studio prompts and asserts the capability
+line per surface (studio: all disabled) plus the TS shell-disabled
+notice only on the studio surface. Live run repeated the three surfaces
+over HTTP. Suite: 76/76 green excluding the desk_flow env flake.

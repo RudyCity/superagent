@@ -1798,6 +1798,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_time_context__meta)?;
     m.function_meta(sa_chrome_system_prompt__meta)?;
     m.function_meta(sa_studio_system_prompt__meta)?;
+    m.function_meta(sa_prompt_capabilities__meta)?;
     m.function_meta(sa_running_processes_notice__meta)?;
     m.function_meta(sa_task_modules__meta)?;
     m.function_meta(sa_session_approved__meta)?;
@@ -9036,18 +9037,59 @@ fn role_allowed_tools(role: &str) -> Vec<String> {
     }
 }
 
+const STUDIO_TOOLSET_NAMES: [&str; 9] = [
+    "studio_generate",
+    "studio_revise",
+    "studio_status",
+    "studio_upscale",
+    "studio_list_projects",
+    "studio_inspect_project",
+    "studio_edit_project",
+    "studio_clip_edit",
+    "studio_desktop_focus",
+];
+
+const SHELL_TOOL_NAMES: [&str; 3] = ["run_command", "bash", "run_background_process"];
+const WRITE_TOOL_NAMES: [&str; 6] = [
+    "write_file",
+    "write_to_file",
+    "edit",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "apply_patch",
+];
+const NETWORK_TOOL_NAMES: [&str; 2] = ["web_search", "fetch_url"];
+const SUBAGENT_TOOL_NAMES: [&str; 1] = ["invoke_subagent"];
+
+fn profile_toolset(profile: &str) -> Option<&'static [&'static str]> {
+    if profile == "studio" {
+        Some(&STUDIO_TOOLSET_NAMES)
+    } else {
+        None
+    }
+}
+
+fn profile_has_tool(profile: &str, names: &[&str]) -> bool {
+    match profile_toolset(profile) {
+        None => true,
+        Some(set) => names.iter().any(|name| set.contains(name)),
+    }
+}
+
+/// TS parity: ContextBuilder derives Shell/Write/Network/Subagents from the
+/// authorized tool definitions (hasShell/hasWrite/hasNetwork/hasSubagents).
+#[rune::function(keep)]
+fn sa_prompt_capabilities(agent_profile: &str) -> String {
+    serde_json::json!({
+        "shell": profile_has_tool(agent_profile, &SHELL_TOOL_NAMES),
+        "write": profile_has_tool(agent_profile, &WRITE_TOOL_NAMES),
+        "network": profile_has_tool(agent_profile, &NETWORK_TOOL_NAMES),
+        "subagents": profile_has_tool(agent_profile, &SUBAGENT_TOOL_NAMES),
+    })
+    .to_string()
+}
+
 fn tool_schemas_filtered(req: &TurnRequest) -> Value {
-    const STUDIO_TOOLSET: [&str; 9] = [
-        "studio_generate",
-        "studio_revise",
-        "studio_status",
-        "studio_upscale",
-        "studio_list_projects",
-        "studio_inspect_project",
-        "studio_edit_project",
-        "studio_clip_edit",
-        "studio_desktop_focus",
-    ];
     let all = tool_schemas();
     if req.agent_profile == "studio" {
         if let Some(items) = all.as_array() {
@@ -9059,7 +9101,7 @@ fn tool_schemas_filtered(req: &TurnRequest) -> Value {
                             .pointer("/function/name")
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
-                        STUDIO_TOOLSET.contains(&name)
+                        STUDIO_TOOLSET_NAMES.contains(&name)
                     })
                     .cloned()
                     .collect(),
@@ -66566,19 +66608,8 @@ fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description
         }
     }
     if req.agent_profile == "studio" {
-        const STUDIO_TOOLSET: [&str; 9] = [
-            "studio_generate",
-            "studio_revise",
-            "studio_status",
-            "studio_upscale",
-            "studio_list_projects",
-            "studio_inspect_project",
-            "studio_edit_project",
-            "studio_clip_edit",
-            "studio_desktop_focus",
-        ];
-        if !STUDIO_TOOLSET.contains(&effective_name)
-            && !STUDIO_TOOLSET.contains(&tc.name.as_str())
+        if !STUDIO_TOOLSET_NAMES.contains(&effective_name)
+            && !STUDIO_TOOLSET_NAMES.contains(&tc.name.as_str())
         {
             return (
                 format!(
@@ -82881,6 +82912,136 @@ Bun.serve({
         assert!(!out3.is_empty(), "studio generate produced no output");
 
         unsubscribe_events(sub_id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prompt_capabilities_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post_mode = |path: &str, body: Value, mode: &str| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            headers["x-client-mode"] = Value::String(mode.to_string());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init_surface = |engine: &mut Engine, mode: &str, body: Value| -> String {
+            let init = dispatch(
+                engine,
+                post_mode("/api/init", body, mode),
+            );
+            assert_eq!(init["status"], 200, "init {mode}: {init}");
+            body_of(&init)["sessionId"].as_str().unwrap().to_string()
+        };
+
+        let tline_sid = init_surface(
+            &mut engine,
+            "tline",
+            serde_json::json!({"workspace": ws}),
+        );
+        let chrome_sid = init_surface(
+            &mut engine,
+            "chrome-extension",
+            serde_json::json!({"workspace": ws}),
+        );
+        let studio_sid = init_surface(
+            &mut engine,
+            "tline",
+            serde_json::json!({
+                "workspace": ws,
+                "sessionId": "studio-cap-0001",
+                "agentProfile": "studio",
+            }),
+        );
+
+        let sessions = [
+            (tline_sid.clone(), "tline"),
+            (chrome_sid.clone(), "chrome-extension"),
+            (studio_sid.clone(), "tline"),
+        ];
+        for (sid, mode) in &sessions {
+            let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+            let completed = |e: &Value| {
+                event_type(e) == "chat_turn_status"
+                    && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+            };
+            let chat = dispatch(
+                &mut engine,
+                post_mode(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": "capability check",
+                        "sessionId": sid,
+                        "clientMessageId": format!("caps-{mode}-{}", sid.chars().rev().take(4).collect::<String>()),
+                    }),
+                    mode,
+                ),
+            );
+            assert_eq!(chat["status"], 200, "chat {mode}: {chat}");
+            let _events = collect_events(&rx, 30, completed);
+            unsubscribe_events(sub_id);
+        }
+
+        let all = captured.lock().unwrap().join("\n---REQ---\n");
+        let studio_req = all
+            .split("\n---REQ---\n")
+            .find(|req| req.contains("\"messages\":[{\"content\":\"You are the Studio Editor Agent"))
+            .unwrap_or("")
+            .to_string();
+        assert!(
+            studio_req.contains(
+                "- Shell: disabled | Write: disabled | Network: disabled | Subagents: disabled"
+            ),
+            "studio runtime capabilities: {studio_req}"
+        );
+        assert!(
+            studio_req.contains(
+                "Terminal/shell execution DISABLED for this request. Do NOT use run_command or similar tools."
+            ),
+            "studio shell-disabled notice: {studio_req}"
+        );
+
+        let tline_req = all
+            .split("\n---REQ---\n")
+            .find(|req| req.contains("You are SuperAgent, a terminal-based AI coding assistant."))
+            .unwrap_or("")
+            .to_string();
+        assert!(
+            tline_req.contains(
+                "- Shell: enabled | Write: enabled | Network: enabled | Subagents: enabled"
+            ),
+            "tline runtime capabilities: {tline_req}"
+        );
+        assert!(
+            !tline_req.contains("Terminal/shell execution DISABLED"),
+            "tline must not carry the shell-disabled notice"
+        );
+
+        let chrome_req = all
+            .split("\n---REQ---\n")
+            .find(|req| req.contains("Superagent Chrome Extension Sidepanel Assistant"))
+            .unwrap_or("")
+            .to_string();
+        assert!(
+            chrome_req.contains(
+                "- Shell: enabled | Write: enabled | Network: enabled | Subagents: enabled"
+            ),
+            "chrome runtime capabilities: {chrome_req}"
+        );
+        assert!(
+            !chrome_req.contains("Terminal/shell execution DISABLED"),
+            "chrome toolset has shell so no restriction notice"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

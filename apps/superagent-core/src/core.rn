@@ -1247,7 +1247,17 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
             hint
         }
     };
-    let runtime_block = "# RUNTIME\n- Workspace: " + workspace + "\n- Shell: enabled | Write: enabled | Network: enabled | Subagents: enabled\n- Verification: runtime | Platform: " + runtime_platform + " | Separator: " + runtime_sep;
+    // TS parity: capability line derives from the authorized toolset
+    // (hasShell/hasWrite/hasNetwork/hasSubagents in ContextBuilder).
+    let caps = sa_prompt_capabilities(agent_profile);
+    let shell_state = if jget(caps, "shell") == "true" { "enabled" } else { "disabled" };
+    let write_state = if jget(caps, "write") == "true" { "enabled" } else { "disabled" };
+    let network_state = if jget(caps, "network") == "true" { "enabled" } else { "disabled" };
+    let subagents_state = if jget(caps, "subagents") == "true" { "enabled" } else { "disabled" };
+    let runtime_block = "# RUNTIME\n- Workspace: " + workspace + "\n- Shell: " + shell_state + " | Write: " + write_state + " | Network: " + network_state + " | Subagents: " + subagents_state + "\n- Verification: runtime | Platform: " + runtime_platform + " | Separator: " + runtime_sep;
+    if shell_state == "disabled" {
+        parts.push("⚠️ Terminal/shell execution DISABLED for this request. Do NOT use run_command or similar tools.");
+    }
     if runtime_hint != "" {
         parts.push(runtime_block + "\n- " + runtime_hint);
     } else {

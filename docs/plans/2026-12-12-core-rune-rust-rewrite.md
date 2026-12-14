@@ -744,6 +744,16 @@ contracts below, captured from source and live responses:
   return `Error: Tool '<name>' is not available to the Studio agent
   profile`). The ask-mode read-only gate is bypassed for this profile;
   tline/chrome surfaces are unchanged.
+- **C96 Capability-derived RUNTIME line** (slice 86): the `# RUNTIME`
+  block now reports Shell/Write/Network/Subagents from the session's
+  authorized toolset instead of a hardcoded "enabled" line, matching TS
+  `hasShell/hasWrite/hasNetwork/hasSubagents`. Studio sessions (9-tool
+  surface) render `Shell: disabled | Write: disabled | Network: disabled
+  | Subagents: disabled` and gain the verbatim TS
+  `Terminal/shell execution DISABLED for this request...` notice; tline
+  and chrome-extension surfaces keep all-enabled capabilities with no
+  notice. The studio tool list is now one module-level constant shared by
+  schema filtering, execution guard and capability derivation.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -920,6 +930,15 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U198** Capability line (slice 86): capabilities derive from the
+  profile-level tool lists (full vs Studio) rather than a per-turn
+  authorized catalog, so a custom future toolset needs a new profile
+  entry. Subagent nested prompts still inherit the parent RUNTIME line
+  even when the role's toolset lacks shell/write (the slice already
+  appends the shell-disabled warning separately); TS rebuilds the block
+  per agent. `scopeSystemPromptForDomain` stays unported because the
+  slice has no request-classifier domain, so the engineering-only rule
+  stripping is a no-op there.
 - **U197** Studio editor profile (slice 85): the surface is chosen
   directly from profile + client mode instead of porting TS
   `describeClientSurface`; studio sessions use the shared per-session
@@ -2123,6 +2142,14 @@ Slice 85 (measured 2026-12-14):
 | Live studio profile (release binary + local stub) | — | studio and tline sessions over real HTTP: studio prompt/toolset/implement markers present, id gate returns 400, tline keeps the full toolset with no studio prompt | ✓ |
 | Regression: slices 1–84 tests | — | 75/75 green excluding `desk_flow`; `svc_flow`/`misc_flow` event waits raised to 90 s (load-related flakes under the full suite) | ✓ |
 
+Slice 86 (measured 2026-12-14):
+
+| Target | Baseline | Slice 86 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `prompt_capabilities_flow` | — | 1/1 pass (studio prompt renders the disabled capability line plus the shell-disabled notice; tline and chrome-extension render all-enabled lines without the notice) | PARITY ✓ (slice scope) |
+| Live capability split (release binary + local stub) | — | three surfaces over real HTTP (tline, chrome-extension, studio): capability lines and notice match the surface | ✓ |
+| Regression: slices 1–85 tests | — | 76/76 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2162,7 +2189,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–85 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–86 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
