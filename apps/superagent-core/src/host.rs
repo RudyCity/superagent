@@ -79374,6 +79374,18 @@ Bun.serve({
         )
         .unwrap();
         let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            dir.join("package.json"),
+            serde_json::json!({
+                "name": "prompt-fixture",
+                "version": "1.2.3",
+                "packageManager": "bun@1.1.0",
+                "scripts": {"test": "bun test"},
+                "dependencies": {"alpha": "1.0.0", "beta": "2.0.0"}
+            })
+            .to_string(),
+        )
+        .unwrap();
 
         let mut engine = build_engine(include_str!("core.rn")).expect("engine");
         let post = |path: &str, body: Value| {
@@ -79434,6 +79446,15 @@ Bun.serve({
             "CREATIVE PROBLEM SOLVING",
             "CONTEXT HYGIENE",
             "ZERO_DEFECT",
+            "# RUNTIME",
+            "Shell: enabled | Write: enabled | Network: enabled | Subagents: enabled",
+            "Verification: runtime | Platform: ",
+            "Project runtime: bun",
+            "package manager: bun",
+            "tests: `bun run test`",
+            "# SKILL DISCOVERY",
+            "ON-DEMAND: These are never preloaded",
+            "- Dependencies: alpha, beta",
         ] {
             assert!(reqs.contains(needle), "captured prompt missing: {needle}");
         }

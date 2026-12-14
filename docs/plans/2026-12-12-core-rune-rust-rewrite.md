@@ -624,6 +624,14 @@ contracts below, captured from source and live responses:
   `context/compactionThreshold.ts`,
   `context/strategies/SummarizationStrategy.ts` heuristic summary,
   `context/SemanticAnalyzer.ts` extractKeyPoints/scoreImportance.
+- **C84 ContextBuilder injections** (slice 74): RUNTIME block
+  (workspace, capabilities, verification/platform/separator +
+  project-runtime hint from packageManager/lockfiles/engines/
+  scripts.test), SKILL DISCOVERY static block (loadAgentSkills),
+  package.json Dependencies line in PROJECT METADATA. Sources:
+  `agent/ContextBuilder.ts` runtimeCapabilitiesText,
+  `config/skills.ts` loadAgentSkills, `agent/projectRuntime.ts`,
+  `workspaceDiscovery.ts` injectWorkspaceOverview deps line.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -795,6 +803,16 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U187** ContextBuilder injections (slice 74): RUNTIME block,
+  SKILL DISCOVERY block, and PROJECT METADATA dependencies are in;
+  remaining ContextBuilder gaps: scoped-identity domain scoping,
+  surface-precedence/custom-prompt notices, subagent tool-restriction
+  notices, brain workspace/resume notices, shared-memory notice
+  visibility rules (slice has its own shared-memory notice),
+  workspace-chain notices + strip rules, dev-hook notice, plugin
+  prompt slots, task-scoped prompt modules, rmemory-inactive prompt
+  stripping. Shell platform is powershell on Windows (slice
+  run_command uses PowerShell; TS Git-Bash detection not replicated).
 - **U186** read_workspace: detection/route/failure/pagination semantics are ported, and Docs text export is real (cookie-authenticated HTTPS fetch); per-app DOM extractors are simplified (docs editor paragraphs/headings, sheets iframe tables, slides text containers, drive link listing, forms question titles) instead of TS's full structured extractors (rich blocks with image anchors, sheet tab enumeration for all_sheets, slide notes/layouts, drive metadata, form options/validation). Coordinator-session export suppression (TS listCdpSessions check) is not replicated. Live-proven paths: unknown-app notice and login_required failure on a real signed-out Chrome.
 - **U185** Ask-mode gate (slice 71): `ask` now enforces TS
   `enforceModeToolPolicy` (READ_ONLY_MODE_TOOLS + read_file/git_action
@@ -1798,6 +1816,14 @@ Slice 73 (measured 2026-12-14):
 | Live compaction (real provider) | — | seeded 401-message history compacted 401→146 via provider summary (used_fallback=0 recorded) | ✓ |
 | Regression: slices 1–72 tests | — | still green (66/66 suite) | ✓ |
 
+Slice 74 (measured 2026-12-14):
+
+| Target | Baseline | Slice 74 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `prompt_flow` (extended) | — | 1/1 pass (# RUNTIME + capabilities line, bun runtime hint, SKILL DISCOVERY, Dependencies line in captured prompt) | PARITY ✓ (prompt scope) |
+| Live context (real provider) | — | answered runtime/pm/deps/test from file + prompt context (even flagged hint vs script-body difference) | ✓ |
+| Regression: slices 1–73 tests | — | still green (66/66 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1837,7 +1863,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–73 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–74 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

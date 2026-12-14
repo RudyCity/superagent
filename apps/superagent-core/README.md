@@ -407,3 +407,8 @@ verbatim unknown-app notice and login_required failure from real Chrome.
 Slice 73 (compaction fidelity) evidence: unit tests pin threshold
 reserve/anthropic math and heuristic enrichment; live run compacted a
 seeded 401-message history 401→146 through the real provider summary.
+
+Slice 74 (ContextBuilder injections) evidence: prompt_flow asserts
+RUNTIME/SKILL DISCOVERY/dependencies/hint blocks in the captured
+request; live run answered runtime/package-manager/deps/test from
+file + prompt context.
