@@ -5,7 +5,13 @@
  */
 
 import type { AgentTimelineEvent } from "../tlineAgentTimeline.js";
-import type { ApprovalRecord, ApprovalState } from "../tlineApprovalRegistry.js";
+// Approval record types inlined from the deleted tlineApprovalRegistry
+// (serving-only module; ACP mapper keeps the same shapes).
+export type ApprovalState = 'pending' | 'approved' | 'approved_session' | 'denied' | 'expired' | 'cancelled';
+export type ApprovalRecord = {
+  permissionId: string; sessionId: string; workspace: string;
+  state: ApprovalState; requestedAt: number; updatedAt: number; expiresAt: number;
+};
 import {
   type AcpApprovalDecision,
   type AcpPermissionAction,
