@@ -272,6 +272,8 @@ struct HostState {
     dialog_store: Vec<(String, Vec<CdpDialogEntry>)>,
     dialog_policies: Vec<(String, (bool, Option<String>))>,
     cdp_snapshots: Vec<(String, Vec<Value>, Vec<Value>)>,
+    session_time_zones: Vec<(String, String)>,
+    time_snapshots: Vec<(String, TimeSnapshot)>,
 }
 
 static STATE: OnceLock<Mutex<HostState>> = OnceLock::new();
@@ -302,6 +304,8 @@ fn state() -> &'static Mutex<HostState> {
             dialog_store: Vec::new(),
             dialog_policies: Vec::new(),
             cdp_snapshots: Vec::new(),
+            session_time_zones: Vec::new(),
+            time_snapshots: Vec::new(),
         })
     })
 }
@@ -326,6 +330,8 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.stale_cleaned = 0;
     guard.session_teams.clear();
     guard.cdp_snapshots.clear();
+    guard.session_time_zones.clear();
+    guard.time_snapshots.clear();
     guard.cursor_positions.clear();
     guard.cursor_scripts.clear();
     guard.dialog_store.clear();
@@ -1787,6 +1793,8 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_shared_memory_notice__meta)?;
     m.function_meta(sa_prompt_context_sections__meta)?;
     m.function_meta(sa_brain_context__meta)?;
+    m.function_meta(sa_set_session_time_zone__meta)?;
+    m.function_meta(sa_time_context__meta)?;
     m.function_meta(sa_running_processes_notice__meta)?;
     m.function_meta(sa_task_modules__meta)?;
     m.function_meta(sa_session_approved__meta)?;
@@ -17596,6 +17604,252 @@ fn bg_cwd_in_workspace(task_cwd: &str, workspace: &str) -> bool {
     let p = workspace.replace('\\', "/").trim_end_matches('/').to_lowercase();
     let c = task_cwd.replace('\\', "/").trim_end_matches('/').to_lowercase();
     c == p || c.starts_with(&format!("{}/", p))
+}
+
+#[derive(Clone)]
+struct TimeSnapshot {
+    at_ms: i64,
+    turn: i64,
+    step: i64,
+}
+
+const TIME_CONTEXT_SYNTHETIC_PREFIXES: [&str; 2] = [
+    "[RMemory Agent Memory Context]:",
+    "[System Conversation Summary]:",
+];
+const MAX_CLIENT_TIME_ZONE_LENGTH: usize = 64;
+
+/// TS parity: normalizeClientTimeZone (timeContext.ts) — untrusted client value,
+/// dropped unless it is a real IANA zone of bounded length.
+fn normalize_client_time_zone(value: &str) -> Option<String> {
+    let candidate = value.trim();
+    if candidate.is_empty() || candidate.chars().count() > MAX_CLIENT_TIME_ZONE_LENGTH {
+        return None;
+    }
+    if jiff::tz::TimeZone::get(candidate).is_ok() {
+        Some(candidate.to_string())
+    } else {
+        None
+    }
+}
+
+/// TS parity: isTimeContextEnabled — only an explicit boolean false disables.
+fn time_context_enabled() -> bool {
+    load_model_config_json()
+        .get("settings")
+        .and_then(|s| s.get("timeContextEnabled"))
+        .map(|v| v != &Value::Bool(false))
+        .unwrap_or(true)
+}
+
+fn host_time_zone_name() -> String {
+    jiff::tz::TimeZone::system()
+        .iana_name()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "UTC".to_string())
+}
+
+fn format_time_offset(offset_seconds: i64) -> String {
+    let minutes = offset_seconds / 60;
+    let sign = if minutes < 0 { "-" } else { "+" };
+    let absolute = minutes.abs();
+    format!("{}{:02}:{:02}", sign, absolute / 60, absolute % 60)
+}
+
+/// TS parity: formatElapsed — under 1s / 45s / 11m 1s / 2h 5m / 3d 4h.
+fn format_time_context_elapsed(elapsed_ms: i64) -> String {
+    if elapsed_ms < 0 {
+        return "unavailable".to_string();
+    }
+    if elapsed_ms < 1_000 {
+        return "under 1s".to_string();
+    }
+    let total_seconds = ((elapsed_ms as f64) / 1_000.0).round() as i64;
+    let days = total_seconds / 86_400;
+    let hours = (total_seconds % 86_400) / 3_600;
+    let minutes = (total_seconds % 3_600) / 60;
+    let seconds = total_seconds % 60;
+    if days > 0 {
+        return format!("{days}d {hours}h");
+    }
+    if hours > 0 {
+        return if minutes > 0 {
+            format!("{hours}h {minutes}m")
+        } else {
+            format!("{hours}h")
+        };
+    }
+    if minutes > 0 {
+        return if seconds > 0 {
+            format!("{minutes}m {seconds}s")
+        } else {
+            format!("{minutes}m")
+        };
+    }
+    format!("{seconds}s")
+}
+
+/// TS parity: formatZonedTimestamp — `2026-12-08T17:39:30+07:00[Asia/Jakarta]`.
+fn format_zoned_time(now: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> String {
+    let zoned = now.to_zoned(tz.clone());
+    let offset = format_time_offset(zoned.offset().seconds() as i64);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}[{}]",
+        zoned.year(),
+        zoned.month(),
+        zoned.day(),
+        zoned.hour(),
+        zoned.minute(),
+        zoned.second(),
+        offset,
+        tz.iana_name().unwrap_or("UTC")
+    )
+}
+
+/// TS parity: countUserTurns — runtime bookkeeping user rows are not requests.
+/// The current turn's user row is persisted by the host turn thread only after
+/// the prompt is built, so it is counted explicitly.
+fn count_user_turns(session_id: &str) -> i64 {
+    let Ok(conn) = open_rw() else {
+        return 1;
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT content FROM messages WHERE session_id = ?1 AND role = 'user' ORDER BY sequence_order ASC",
+    ) else {
+        return 1;
+    };
+    let rows = stmt.query_map([session_id], |row| row.get::<_, String>(0));
+    let mut turns = 0i64;
+    if let Ok(rows) = rows {
+        for content in rows.flatten() {
+            if TIME_CONTEXT_SYNTHETIC_PREFIXES
+                .iter()
+                .any(|prefix| content.starts_with(prefix))
+            {
+                continue;
+            }
+            turns += 1;
+        }
+    }
+    turns + 1
+}
+
+#[rune::function(keep)]
+fn sa_set_session_time_zone(session_id: &str, zone: &str) -> bool {
+    let Some(normalized) = normalize_client_time_zone(zone) else {
+        return false;
+    };
+    let mut guard = state().lock().unwrap();
+    if let Some(entry) = guard
+        .session_time_zones
+        .iter_mut()
+        .find(|(sid, _)| sid == session_id)
+    {
+        entry.1 = normalized;
+    } else {
+        guard
+            .session_time_zones
+            .push((session_id.to_string(), normalized));
+    }
+    true
+}
+
+/// TS parity: buildTimeContextForStep — fresh clock per prompt build with the
+/// elapsed clock kept per session. Slice prompts are rebuilt once per turn, so
+/// the step position is always 0 (omitted) and a same-turn rebuild reports
+/// "unavailable", matching TS same-step rebuild semantics.
+#[rune::function(keep)]
+fn sa_time_context(session_id: &str) -> String {
+    if !time_context_enabled() {
+        return String::new();
+    }
+    let turn = count_user_turns(session_id);
+    let step = 0i64;
+    let now = jiff::Timestamp::now();
+    let now_ms = now.as_millisecond();
+    let (zone_name, browser_zone) = {
+        let guard = state().lock().unwrap();
+        match guard
+            .session_time_zones
+            .iter()
+            .find(|(sid, _)| sid == session_id)
+        {
+            Some((_, zone)) => (zone.clone(), true),
+            None => (String::new(), false),
+        }
+    };
+    let zone_name = if zone_name.is_empty() {
+        host_time_zone_name()
+    } else {
+        zone_name
+    };
+    let tz = jiff::tz::TimeZone::get(&zone_name).unwrap_or(jiff::tz::TimeZone::UTC);
+    let zone_label = tz
+        .iana_name()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| zone_name.clone());
+    let previous = {
+        let guard = state().lock().unwrap();
+        guard
+            .time_snapshots
+            .iter()
+            .find(|(sid, _)| sid == session_id)
+            .map(|(_, snap)| snap.clone())
+    };
+    let same_step = previous
+        .as_ref()
+        .map(|p| p.turn == turn && p.step == step)
+        .unwrap_or(false);
+    let elapsed = if same_step {
+        "unavailable".to_string()
+    } else {
+        previous
+            .as_ref()
+            .map(|p| format_time_context_elapsed(now_ms - p.at_ms))
+            .unwrap_or_else(|| "unavailable".to_string())
+    };
+    let position = if turn > 0 && step > 0 {
+        format!("turn {turn}, step {step}")
+    } else if turn > 0 {
+        format!("turn {turn}")
+    } else if step > 0 {
+        format!("step {step}")
+    } else {
+        "this step".to_string()
+    };
+    let zone_line = if browser_zone {
+        format!("Browser time zone for this request: {zone_label}. Interpret otherwise-unqualified dates and times in this zone.")
+    } else {
+        format!("Time zone in use: {zone_label}. Interpret otherwise-unqualified dates and times in this zone.")
+    };
+    let body = format!(
+        "time-context\nSupersedes earlier snapshots\n\ntime-context\nTime sampled while preparing {position}: {}\n{zone_line}\nElapsed since the preceding step context: {elapsed}.",
+        format_zoned_time(now, &tz)
+    );
+    let advance = previous
+        .as_ref()
+        .map(|p| turn > p.turn || step > p.step)
+        .unwrap_or(true);
+    if advance {
+        let mut guard = state().lock().unwrap();
+        let snapshot = TimeSnapshot {
+            at_ms: now_ms,
+            turn,
+            step,
+        };
+        if let Some(entry) = guard
+            .time_snapshots
+            .iter_mut()
+            .find(|(sid, _)| sid == session_id)
+        {
+            entry.1 = snapshot;
+        } else {
+            guard
+                .time_snapshots
+                .push((session_id.to_string(), snapshot));
+        }
+    }
+    body
 }
 
 /// TS parity: RUNNING PROCESSES notice from live background tasks in workspace.
@@ -81715,6 +81969,161 @@ Bun.serve({
             let mut guard = state().lock().unwrap();
             guard.background.retain(|b| b.id != "bg-ctx80");
         }
+        unsubscribe_events(sub_id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn time_context_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str, tz: Option<&str>| -> String {
+            let mut body = serde_json::json!({
+                "message": message,
+                "sessionId": sid,
+                "clientMessageId": cmid,
+            });
+            if let Some(tz) = tz {
+                body["browserTimeZone"] = Value::String(tz.to_string());
+            }
+            let chat_resp = dispatch(engine, post("/api/chat", body));
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+        let latest_request = |from: usize| -> String {
+            captured
+                .lock()
+                .unwrap()
+                .iter()
+                .skip(from)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n---REQ---\n")
+        };
+
+        // Turn 1: default config (timeContextEnabled absent) => block present
+        // with the host zone and turn 1 position, elapsed unavailable.
+        let out1 = run_turn(&mut engine, "time81 turn one", "tc81-001", None);
+        assert!(out1.contains("Hello"), "turn1 assembled: {out1}");
+        let after1 = captured.lock().unwrap().len();
+        let req1 = latest_request(0);
+        assert!(req1.contains("time-context"), "time block: {req1}");
+        assert!(
+            req1.contains("Time sampled while preparing turn 1:"),
+            "turn 1 position"
+        );
+        assert!(req1.contains("Time zone in use: "), "host zone line");
+        assert!(
+            req1.contains("Elapsed since the preceding step context: unavailable."),
+            "first turn elapsed"
+        );
+        assert!(
+            req1.contains("Supersedes earlier snapshots"),
+            "supersedes line"
+        );
+
+        // Turn 2: position advances and the elapsed clock is measured.
+        let out2 = run_turn(&mut engine, "time81 turn two", "tc81-002", None);
+        assert!(out2.contains("Hello"), "turn2 assembled: {out2}");
+        let after2 = captured.lock().unwrap().len();
+        let req2 = latest_request(after1);
+        assert!(
+            req2.contains("Time sampled while preparing turn 2:"),
+            "turn 2 position"
+        );
+        assert!(
+            req2.contains("Elapsed since the preceding step context:")
+                && !req2.contains("Elapsed since the preceding step context: unavailable."),
+            "turn 2 elapsed measured"
+        );
+
+        // Turn 3: client zone from the request body is authoritative.
+        let out3 = run_turn(
+            &mut engine,
+            "time81 turn three",
+            "tc81-003",
+            Some("Asia/Jakarta"),
+        );
+        assert!(out3.contains("Hello"), "turn3 assembled: {out3}");
+        let after3 = captured.lock().unwrap().len();
+        let req3 = latest_request(after2);
+        assert!(req3.contains("[Asia/Jakarta]"), "zoned timestamp: {req3}");
+        assert!(
+            req3.contains("Browser time zone for this request: Asia/Jakarta."),
+            "browser zone line"
+        );
+
+        // Turn 4: an invalid zone is dropped (normalizeClientTimeZone) and the
+        // host zone is used; the garbage never reaches the prompt.
+        let out4 = run_turn(
+            &mut engine,
+            "time81 turn four",
+            "tc81-004",
+            Some("Not/AZone"),
+        );
+        assert!(out4.contains("Hello"), "turn4 assembled: {out4}");
+        let after4 = captured.lock().unwrap().len();
+        let req4 = latest_request(after3);
+        assert!(!req4.contains("Not/AZone"), "invalid zone dropped: {req4}");
+        assert!(
+            req4.contains("Time sampled while preparing turn 4:"),
+            "turn 4 position"
+        );
+
+        // Turn 5: explicit settings.timeContextEnabled=false removes the block.
+        let cfg_path = Path::new(&config_dir).join("model-config.json");
+        let mut cfg: Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        cfg["settings"]["timeContextEnabled"] = Value::Bool(false);
+        std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+        let out5 = run_turn(&mut engine, "time81 turn five", "tc81-005", None);
+        assert!(out5.contains("Hello"), "turn5 assembled: {out5}");
+        let req5 = latest_request(after4);
+        assert!(
+            !req5.contains("Time sampled while preparing turn 5:"),
+            "disabled block absent: {req5}"
+        );
+
         unsubscribe_events(sub_id);
         let _ = std::fs::remove_dir_all(&dir);
     }

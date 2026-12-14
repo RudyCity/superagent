@@ -1311,6 +1311,11 @@ fn build_system_prompt(workspace, session_id, msg_json) {
     // task-scoped modules, execution guidance. TS places resume/scratchpad/
     // running-processes in a trailing dynamic-context user message; the slice
     // appends them to the system prompt instead (placement deviation).
+    // Slice 81 adds the per-turn time-context block first, matching TS order.
+    let time_ctx = sa_time_context(session_id);
+    if s_trim(time_ctx) != "" {
+        parts.push(s_trim(time_ctx));
+    }
     let brain_ctx = sa_brain_context(session_id);
     let brain_ws_notice = js(jget(brain_ctx, "workspaceNotice"));
     if brain_ws_notice != "" {
@@ -1428,6 +1433,12 @@ fn init_route(req) {
     }
     let allow_move = jget(body, "allowWorkspaceMove") == "true";
     let profile = js(jget(body, "agentProfile"));
+    // Slice 81: init already carries the client zone on the desktop/T-Line
+    // bootstrap; validated and stored for the time-context block.
+    let init_tz = jget(body, "browserTimeZone");
+    if jtype(init_tz) == "string" {
+        sa_set_session_time_zone(sid, js(init_tz));
+    }
 
     let existing = session_obj_from(sa_session_lookup(sid, client_mode, ""), sid);
     if existing.found && existing.agent_profile != profile {
@@ -1553,6 +1564,13 @@ fn chat_route(req) {
         return resp(400, "{\"error\":\"Session not initialized\"}");
     }
     let sid = session.session_id;
+
+    // Slice 81: authoritative client zone for this request (TS chat route
+    // normalizes body.browserTimeZone and stores it on the agent).
+    let chat_tz = jget(body, "browserTimeZone");
+    if jtype(chat_tz) == "string" {
+        sa_set_session_time_zone(sid, js(chat_tz));
+    }
 
     let msg_raw = jget(body, "message");
     let mt = jtype(msg_raw);

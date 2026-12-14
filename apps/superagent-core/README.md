@@ -446,3 +446,12 @@ BRAIN_WORKSPACE + # PDF DOCUMENT WORKFLOW + EXECUTION AND STOP, turn 2
 spawned a real background command, and turn 3 prompt carried
 SCRATCHPAD-LIVE-80, RESUME-LIVE-80 and # RUNNING PROCESSES with that
 live command. Suite: 70/70 green excluding the desk_flow env flake.
+
+Slice 81 (time context) evidence: fixture test proves the turn position
+advance, the measured elapsed clock, a request-body client zone
+(Asia/Jakarta), invalid-zone dropping, and settings.timeContextEnabled=
+false removing the block. Live run (4 real turns against a capturing
+stub): init-supplied zone rendered, turn positions 1 -> 2, elapsed
+measured, a per-request America/New_York zone applied, and the settings
+flip removed the block. Suite: 71/71 green excluding the desk_flow env
+flake.

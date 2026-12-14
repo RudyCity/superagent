@@ -686,6 +686,17 @@ contracts below, captured from source and live responses:
   scratch/ and artifacts/ on first turn. Sources:
   src/core/agent/ContextBuilder.ts, TaskPromptModules.ts,
   src/core/brain/brainWorkspace.ts.
+- **C91 Time context** (slice 81): every prompt now carries the
+  	ime-context block with a fresh clock, IANA zone and elapsed clock
+  (uildTimeContextForStep semantics: same-turn rebuild reports
+  unavailable, otherwise elapsed since the previous prompt build).
+  Zone is the request's normalized rowserTimeZone (len ≤ 64, real IANA
+  zone via tzdb) or the host system zone; settings.timeContextEnabled:
+  false removes the block (default ON). Turn position counts user rows
+  excluding [RMemory Agent Memory Context]:/[System Conversation
+  Summary]: plus the current turn. Sources:
+  src/core/context/timeContext.ts, plus serverRoutes.ts init/chat
+  zone normalization.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -862,6 +873,17 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U193** Time context (slice 81): the block is appended to the system
+  prompt instead of TS's trailing <system_context_do_not_echo_or_repeat>
+  dynamic-context message (same placement deviation as U192). Prompts are
+  rebuilt once per turn, so the block reports only 	urn N (no per-step
+  position or intra-step refresh) and a retry inside one turn reads
+  unavailable; TS rebuilds per model step. Host zone resolution goes
+  through the Windows→IANA primary mapping (jiff/CLDR), which on this
+  machine names Asia/Bangkok where ICU/Intl names Asia/Jakarta — same
+  instant and +07:00 offset, different label; a client-sent zone is used
+  verbatim and has full parity. FastPath (no-tool answer) time injection
+  and /setting-time-context command are not ported.
 - **U192** ContextBuilder remainder (slice 80): TS appends brain/running-
   process/task guidance as a trailing dynamic-context user message; the
   slice appends them to the system prompt instead (single prompt string,
@@ -1980,6 +2002,14 @@ Slice 80 (measured 2026-12-14):
 | Live contextbuilder (release binary + local stub) | — | 3 real turns: turn1 prompt carries BRAIN_WORKSPACE + PDF module + EXECUTION AND STOP; turn2 spawns a real background command; turn3 prompt carries SCRATCHPAD-LIVE-80, RESUME-LIVE-80, and \# RUNNING PROCESSES\ with the live command | ✓ |
 | Regression: slices 1–79 tests | — | 70/70 green excluding \desk_flow\ (env flake unchanged) | ✓ |
 
+Slice 81 (measured 2026-12-14):
+
+| Target | Baseline | Slice 81 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: 	ime_context_flow | — | 1/1 pass (turn 1 unavailable; turn 2 position + measured elapsed; client Asia/Jakarta renders [Asia/Jakarta] + browser-zone line; invalid zone dropped; 	imeContextEnabled:false removes the block) | PARITY ✓ (slice scope) |
+| Live time context (release binary + local stub) | — | 4 real turns: init zone rendered, positions turn 1→2, elapsed measured, per-request America/New_York zone applied, settings flip removed the block | ✓ |
+| Regression: slices 1–80 tests | — | 71/71 green excluding desk_flow (env flake unchanged) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2019,7 +2049,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–80 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–81 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
