@@ -1101,12 +1101,12 @@ fn extract_skill_header(content) {
     ""
 }
 
-fn build_system_prompt(workspace, session_id) {
+fn build_system_prompt(workspace, session_id, msg_json) {
     // Bounded port of GuidelineLoader project-context assembly: workspace
     // grounding, scoped rules (.agents/AGENTS.md full), mandatory skill
     // headers, project overview (first 60 lines), package metadata.
     let parts = [];
-    parts.push("# ACTIVE WORKSPACE: \"" + workspace + "\"");
+    parts.push("# ACTIVE WORKSPACE: \"" + workspace + "\"\n- ALL file operations MUST target paths inside this directory. NEVER write outside workspace root.");
     parts.push("- WORKSPACE_GROUNDING: The active workspace directory is \"" + workspace + "\". NEVER invent, guess, or hallucinate other workspace paths (such as default user home directories) or claim there is no active project when project files exist in this workspace.");
     let env_section = "ENVIRONMENT:\n- Platform: " + sa_platform() + "\n- Current UTC date/time: " + iso_from_ms(sa_now_ms());
     let head_trimmed = s_trim(sa_read_file(workspace + "/.git/HEAD"));
@@ -1307,17 +1307,47 @@ fn build_system_prompt(workspace, session_id) {
     if ledger_notice != "" {
         parts.push(ledger_notice);
     }
+    // ContextBuilder remainder (slice 80): brain notices, running processes,
+    // task-scoped modules, execution guidance. TS places resume/scratchpad/
+    // running-processes in a trailing dynamic-context user message; the slice
+    // appends them to the system prompt instead (placement deviation).
+    let brain_ctx = sa_brain_context(session_id);
+    let brain_ws_notice = js(jget(brain_ctx, "workspaceNotice"));
+    if brain_ws_notice != "" {
+        parts.push(brain_ws_notice);
+    }
+    let brain_resume_notice = js(jget(brain_ctx, "resumeNotice"));
+    if brain_resume_notice != "" {
+        parts.push(brain_resume_notice);
+    }
+    let scratchpad_text = js(jget(brain_ctx, "scratchpad"));
+    if scratchpad_text != "" {
+        parts.push("SCRATCHPAD:\n" + scratchpad_text);
+    }
+    let running_notice = sa_running_processes_notice(workspace);
+    if s_trim(running_notice) != "" {
+        parts.push(s_trim(running_notice));
+    }
+    let task_modules_text = sa_task_modules(session_id, msg_json);
+    if task_modules_text != "" {
+        parts.push(task_modules_text);
+    }
+    let exec_config = load_config();
+    let exec_settings = jget(exec_config, "settings");
+    let max_iter_raw = ji(jget(exec_settings, "maxIterations"));
+    let max_iter_str = if max_iter_raw > 0 { format!("{}", max_iter_raw) } else { "unlimited" };
+    parts.push("# EXECUTION AND STOP\n- Iteration limit: " + max_iter_str + ". Stop when the request is answered or the result verified; a synthetic task marker alone is not an unfinished objective.\n- Do not repeat unchanged tool calls or answers. If blocked or the loop guard stops execution, report incomplete with evidence.\n- CIRCUIT BREAKER (anti-loop): if the same approach fails twice with the same cause, STOP retrying it - state a new root-cause hypothesis, then pivot (delegate an independent reviewer/researcher subagent or change strategy). Never loop patch-test-patch on the same hypothesis. A runtime nudge may be injected mid-turn on repeated same-cause failures; obey it (pivot or delegate) rather than arguing with it.\n- Never claim edits, tests, external actions, or builds succeeded without observed results.\n- Delegate independent substantial work when useful; verify subagent results before completion.");
     s_join(parts, "\n\n")
 }
 
-fn begin_turn_execution(session_id, workspace, client_mode, turn_id, state) {
+fn begin_turn_execution(session_id, workspace, client_mode, turn_id, state, msg_json) {
     if state == "queued" {
         sa_broadcast("{\"type\":\"chat_turn_status\",\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"turnId\":" + jstr(turn_id) + ",\"state\":\"queued\"}");
     }
     let config = load_config();
     let prov = resolve_provider(config);
     let s = jget(config, "settings");
-    let system_prompt = build_system_prompt(workspace, session_id);
+    let system_prompt = build_system_prompt(workspace, session_id, msg_json);
     let req = "{\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"clientMode\":" + jstr(client_mode) + ",\"systemPrompt\":" + jstr(system_prompt) + ",\"modelLimit\":" + format!("{}", ji(jget(s, "contextWindowLimit"))) + ",\"workingLimit\":" + format!("{}", ji(jget(s, "contextWorkingLimit"))) + ",\"provider\":{\"baseUrl\":" + jstr(prov.base_url) + ",\"apiKey\":" + jstr(prov.api_key) + ",\"model\":" + jstr(prov.model) + ",\"type\":" + jstr(prov.ptype) + ",\"error\":" + jstr(prov.error) + "}}";
     sa_start_turn(req);
 }
@@ -1328,7 +1358,7 @@ fn dispatch_turn(session_id, workspace, client_mode, turn_id, msg_json) {
         return acc;
     }
     if !acc.duplicate {
-        begin_turn_execution(session_id, workspace, client_mode, turn_id, acc.state);
+        begin_turn_execution(session_id, workspace, client_mode, turn_id, acc.state, msg_json);
     }
     acc
 }
@@ -1619,7 +1649,7 @@ fn chat_route(req) {
                 return resp(503, "{\"error\":\"Durable session turn checkpoint failed; execution not started\",\"sessionId\":" + jstr(sid) + ",\"turnId\":" + jstr(turn_id) + "}");
             }
         }
-        begin_turn_execution(sid, session.workspace, session.client_mode, turn_id, acc.state);
+        begin_turn_execution(sid, session.workspace, session.client_mode, turn_id, acc.state, msg_json);
     }
     let dup_text = if acc.duplicate { "true" } else { "false" };
     resp(200, "{\"success\":true,\"duplicate\":" + dup_text + ",\"sessionId\":" + jstr(sid) + ",\"turnId\":" + jstr(turn_id) + ",\"state\":" + jstr(acc.state) + "}")

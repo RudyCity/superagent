@@ -671,6 +671,21 @@ contracts below, captured from source and live responses:
   OpenAI-compatible set (deepseek/xai/mistral/groq/zai/kimi/
   cerebras/together/fireworks/ollama/lmstudio/tokenrouter/
   commandcode/zenmux/kilo).
+- **C90 ContextBuilder remainder** (slice 80): prompt assembly now also
+  carries the trailing dynamic context TS appends after the system prompt:
+  brain workspace notice (BRAIN_WORKSPACE + scratchpad path + rules),
+  brain resume notice from rtifact-index.json (last 5 records,
+  BRAIN_PREVIOUS_ARTIFACTS), scratchpad body (capped 230 tokens),
+  RUNNING PROCESSES notice from live slice background tasks whose cwd is
+  inside the workspace (300-token cap), task-scoped guidance modules
+  (PDF/BROWSER/MEDIA/VISION/PLUGIN selected by keyword regexes, VISION/
+  PLUGIN suppressed for subagent tier, continuation messages reuse the
+  previous user text), and the EXECUTION AND STOP block with the
+  configured iteration limit. Brain session bootstrap creates
+  <config>/brain/<sha256(owner)[:24]>/<sessionId>/manifest.json with
+  scratch/ and artifacts/ on first turn. Sources:
+  src/core/agent/ContextBuilder.ts, TaskPromptModules.ts,
+  src/core/brain/brainWorkspace.ts.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -847,6 +862,19 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U192** ContextBuilder remainder (slice 80): TS appends brain/running-
+  process/task guidance as a trailing dynamic-context user message; the
+  slice appends them to the system prompt instead (single prompt string,
+  same content and caps). Brain support is bootstrap + scratchpad +
+  artifact-index last-5 only: no provenance chain writes, no artifact
+  history scan, no resume-command execution (summary commands in the
+  scratchpad are printed, never followed). Continuation detection maps
+  explicit continuation words to the previous user row from SQLite;
+  TS ModeRouter/attachment heuristics are not reproduced. Plugin prompt
+  slots stay empty (no plugin prompt registry yet), and workspace-chain/
+  dev-hook/rmemory-inactive stripping has no slice store to strip from;
+  time-context, scoped identity, and surface-precedence blocks remain
+  unported.
 - **U191** Gemini transport (slice 79): tool-call ids are synthesized
   (`gemini_call_N`) because Gemini functionCall parts carry only
   names; functionResponse names resolve via an id→name map built
@@ -1944,6 +1972,14 @@ Slice 79 (measured 2026-12-14):
 | Live gemini (release binary + local stub) | — | read_file executed, functionResponse with marker delivered, GEMINI-LIVE-DONE relayed | ✓ (no live Gemini key on this host) |
 | Regression: slices 1–78 tests | — | 69/69 green excluding `desk_flow`; `desk_flow` is live-desktop-dependent and failed/passes variably with foreground churn — baseline HEAD (slice 78) reproduces the same failure in the same desktop state, slice-79 code passes it focused when a stable actionable window exists | ✓ (env flake noted) |
 
+Slice 80 (measured 2026-12-14):
+
+| Target | Baseline | Slice 80 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: contextbuilder_notices_flow | — | 1/1 pass (brain manifest created; pdf module on keyword turn; scratchpad + resume artifacts + running-processes notice on continuation turn; plain turn drops the pdf module, keeps brain/process notices) | PARITY ✓ (slice scope) |
+| Live contextbuilder (release binary + local stub) | — | 3 real turns: turn1 prompt carries BRAIN_WORKSPACE + PDF module + EXECUTION AND STOP; turn2 spawns a real background command; turn3 prompt carries SCRATCHPAD-LIVE-80, RESUME-LIVE-80, and \# RUNNING PROCESSES\ with the live command | ✓ |
+| Regression: slices 1–79 tests | — | 70/70 green excluding \desk_flow\ (env flake unchanged) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1983,7 +2019,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–79 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–80 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

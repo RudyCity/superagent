@@ -436,3 +436,13 @@ stub. Suite note: `desk_flow` depends on a live actionable desktop
 window and flakes with foreground churn (baseline HEAD reproduces
 the same failure in the same desktop state); all other 69 tests
 green.
+
+Slice 80 (ContextBuilder remainder) evidence: fixture test creates the
+brain manifest, injects the pdf task module on a keyword turn, then
+proves scratchpad/resume-artifact/RUNNING PROCESSES notices on a
+continuation turn and their persistence on a plain turn. Live run
+(3 real turns against a capturing stub): turn 1 prompt carried
+BRAIN_WORKSPACE + # PDF DOCUMENT WORKFLOW + EXECUTION AND STOP, turn 2
+spawned a real background command, and turn 3 prompt carried
+SCRATCHPAD-LIVE-80, RESUME-LIVE-80 and # RUNNING PROCESSES with that
+live command. Suite: 70/70 green excluding the desk_flow env flake.
