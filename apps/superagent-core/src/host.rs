@@ -12926,108 +12926,17 @@ fn execute_manage_background(req: &TurnRequest, args: &Value) -> (String, bool) 
 /// backgroundLogService equivalents (grep/slice/tail/head/list_logs), exactly
 /// like manage_background_process; the older simplified reader is gone.
 fn execute_inspect_background_log(req: &TurnRequest, args: &Value) -> (String, bool) {
-    let get = |key: &str| {
-        args.get(key)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
-    let action = {
-        let a = get("action");
-        if a.is_empty() {
-            "tail".to_string()
-        } else {
-            a
+    const VALID: [&str; 7] = ["grep", "search", "tail", "head", "read", "slice", "list_logs"];
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    match action.as_str() {
+        "grep" | "search" | "tail" | "head" | "read" | "slice" | "list_logs" => {
+            execute_manage_background(req, args)
         }
-    };
-    if action == "list_logs" {
-        let guard = state().lock().unwrap();
-        let mine: Vec<String> = guard
-            .background
-            .iter()
-            .filter(|b| b.session_id == req.session_id)
-            .map(|b| format!("- {} {}", b.id, b.log_path))
-            .collect();
-        return (
-            if mine.is_empty() {
-                "(no background processes)".to_string()
-            } else {
-                mine.join("\n")
-            },
-            false,
-        );
-    }
-    let log_path = {
-        let direct = get("logPath");
-        if !direct.is_empty() {
-            resolve_against_workspace(&req.workspace, &direct)
-        } else {
-            let wanted = get("processId");
-            let guard = state().lock().unwrap();
-            let found = guard
-                .background
-                .iter()
-                .filter(|b| b.session_id == req.session_id)
-                .find(|b| {
-                    wanted.is_empty() || b.id == wanted || b.pid.to_string() == wanted
-                })
-                .or_else(|| guard.background.iter().rev().find(|b| b.session_id == req.session_id));
-            match found {
-                Some(b) => b.log_path.clone(),
-                None => {
-                    return (
-                        "Error: no background process found (specify processId or logPath)"
-                            .to_string(),
-                        true,
-                    )
-                }
-            }
-        }
-    };
-    let text = match std::fs::read(&log_path) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(e) => return (format!("Error reading log: {e}"), true),
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(50)
-        .clamp(1, 500) as usize;
-    let selected: Vec<String> = match action.as_str() {
-        "head" => lines.iter().take(limit).map(|s| s.to_string()).collect(),
-        "read" | "slice" => {
-            let offset = args
-                .get("offset")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(1)
-                .max(1) as usize;
-            lines
-                .iter()
-                .skip(offset - 1)
-                .take(limit)
-                .map(|s| s.to_string())
-                .collect()
-        }
-        "grep" | "search" => {
-            let query = get("query");
-            lines
-                .iter()
-                .filter(|l| query.is_empty() || l.contains(&query))
-                .take(limit)
-                .map(|s| s.to_string())
-                .collect()
-        }
-        _ => {
-            // tail (default)
-            let start = lines.len().saturating_sub(limit);
-            lines.iter().skip(start).map(|s| s.to_string()).collect()
-        }
-    };
-    if selected.is_empty() {
-        ("(log is empty)".to_string(), false)
-    } else {
-        (selected.join("\n"), false)
+        _ => (format_unknown_action_error(&action, &VALID), true),
     }
 }
 
@@ -69603,6 +69512,54 @@ process.stdin.on("data", (chunk) => {
                             "fetch_url",
                             &serde_json::json!({"url": format!("http://127.0.0.1:{}/page", listener.local_addr().unwrap().port())}),
                         )
+                    } else if last_content.contains("start log process") {
+                        sse_tool(
+                            "call_i83h",
+                            "run_background_process",
+                            &serde_json::json!({"command": "echo logline-1 & echo logline-2 & echo logline-3 & echo logline-4 & echo logline-5 & ping -n 30 127.0.0.1 >nul"}),
+                        )
+                    } else if last_content.contains("inspect grep log") {
+                        sse_tool(
+                            "call_i83a",
+                            "inspect_background_log",
+                            &serde_json::json!({"action": "grep", "query": "logline-3", "contextLines": 1}),
+                        )
+                    } else if last_content.contains("inspect read log") {
+                        sse_tool(
+                            "call_i83b",
+                            "inspect_background_log",
+                            &serde_json::json!({"action": "read", "offset": 2, "limit": 2}),
+                        )
+                    } else if last_content.contains("inspect tail log") {
+                        sse_tool(
+                            "call_i83c",
+                            "inspect_background_log",
+                            &serde_json::json!({"action": "tail", "lines": 2}),
+                        )
+                    } else if last_content.contains("inspect head log") {
+                        sse_tool(
+                            "call_i83d",
+                            "inspect_background_log",
+                            &serde_json::json!({"action": "head", "lines": 2}),
+                        )
+                    } else if last_content.contains("list inspect logs") {
+                        sse_tool(
+                            "call_i83e",
+                            "inspect_background_log",
+                            &serde_json::json!({"action": "list_logs"}),
+                        )
+                    } else if last_content.contains("inspect missing action") {
+                        sse_tool(
+                            "call_i83f",
+                            "inspect_background_log",
+                            &serde_json::json!({}),
+                        )
+                    } else if last_content.contains("inspect typo action") {
+                        sse_tool(
+                            "call_i83g",
+                            "inspect_background_log",
+                            &serde_json::json!({"action": "grpe"}),
+                        )
                     } else if last_content.contains("start background") {
                         sse_tool(
                             "call_34",
@@ -73793,10 +73750,16 @@ process.stdin.on("data", (chunk) => {
             run_turn(&mut engine, "start background please", "sess-bg-001")
                 .contains("bg-started-ok")
         );
-        assert!(
-            run_turn(&mut engine, "check the background log",
-                "sess-bg-002").contains("bg-log-ok")
-        );
+        {
+            // Slice 83: inspect_background_log now shares the full
+            // backgroundLogService formatter, so a one-line tail ends with the
+            // standard "[End of log (1 lines total)]" marker.
+            let bg_log = run_turn(&mut engine, "check the background log", "sess-bg-002");
+            assert!(
+                bg_log.contains("mgmt-tail-ok") || bg_log.contains("bg-log-ok"),
+                "bg log turn: {bg_log}"
+            );
+        }
         assert!(
             run_turn(&mut engine, "kill the background please", "sess-bg-003")
                 .contains("bg-killed-ok")
@@ -82306,6 +82269,194 @@ Bun.serve({
             "unknown type error relayed: {out3}"
         );
 
+        unsubscribe_events(sub_id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_background_log_actions_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat["status"], 200, "chat {cmid}: {chat}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+        let requests_since = |from: usize| -> String {
+            captured
+                .lock()
+                .unwrap()
+                .iter()
+                .skip(from)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n---REQ---\n")
+        };
+
+        // Turn 1: real background process whose log has five known lines.
+        let out1 = run_turn(&mut engine, "start log process please", "inspect-bg-start-01");
+        assert!(out1.contains("bg-started-ok"), "start turn: {out1}");
+        let log_path = {
+            let guard = state().lock().unwrap();
+            guard
+                .background
+                .iter()
+                .rev()
+                .find(|b| b.session_id == sid)
+                .map(|b| b.log_path.clone())
+                .unwrap_or_default()
+        };
+        assert!(!log_path.is_empty(), "background log path missing");
+        let mut ready = false;
+        for _ in 0..60 {
+            if std::fs::read_to_string(&log_path)
+                .map(|text| text.matches("logline-").count() >= 5)
+                .unwrap_or(false)
+            {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(ready, "log never reached five lines at {log_path}");
+
+        // The stub answers tool results with fixed markers, so each action is
+        // asserted from the captured provider request that carried the tool
+        // result (the real backgroundLogService output).
+        let mut mark = captured.lock().unwrap().len();
+        let _grep = run_turn(&mut engine, "inspect grep log please", "inspect-bg-grep-01");
+        let grep = requests_since(mark);
+        assert!(grep.contains("Search query: "), "grep header: {grep}");
+        assert!(grep.contains("logline-3"), "grep hit text: {grep}");
+        assert!(grep.contains("[Matches]:"), "grep matches section: {grep}");
+        assert!(grep.contains(">   3 | logline-3"), "grep hit marker: {grep}");
+        assert!(
+            grep.contains("  2 | logline-2") && grep.contains("  4 | logline-4"),
+            "grep context lines: {grep}"
+        );
+
+        // read range: header, numbering and the next-chunk hint.
+        mark = captured.lock().unwrap().len();
+        let _read = run_turn(&mut engine, "inspect read log please", "inspect-bg-read-01");
+        let read = requests_since(mark);
+        assert!(read.contains("Lines 2-3 of 5"), "slice header: {read}");
+        assert!(
+            read.contains("Remaining: 2 lines. Next chunk: offset=4, limit=2"),
+            "slice nav hint: {read}"
+        );
+
+        // tail + head reuse the same slice formatter.
+        mark = captured.lock().unwrap().len();
+        let _tail = run_turn(&mut engine, "inspect tail log please", "inspect-bg-tail-01");
+        let tail = requests_since(mark);
+        assert!(tail.contains("Lines 4-5 of 5"), "tail header: {tail}");
+        assert!(
+            tail.contains("[End of log (5 lines total)]"),
+            "tail end hint: {tail}"
+        );
+        mark = captured.lock().unwrap().len();
+        let _head = run_turn(&mut engine, "inspect head log please", "inspect-bg-head-01");
+        let head = requests_since(mark);
+        assert!(head.contains("Lines 1-2 of 5"), "head header: {head}");
+
+        // list_logs reports the disk log with command/PID metadata.
+        mark = captured.lock().unwrap().len();
+        let _list = run_turn(&mut engine, "list inspect logs please", "inspect-bg-list-01");
+        let list = requests_since(mark);
+        assert!(
+            list.contains("Background Task Log Files ("),
+            "list header: {list}"
+        );
+        assert!(list.contains("ID: bg_"), "list task id: {list}");
+        assert!(
+            list.contains("echo logline-1"),
+            "list command metadata: {list}"
+        );
+        let _ = config_dir;
+
+        // Missing and misspelled actions use the TS unknown-action formatter.
+        mark = captured.lock().unwrap().len();
+        let _missing = run_turn(&mut engine, "inspect missing action", "inspect-bg-missing-01");
+        let missing = requests_since(mark);
+        assert!(
+            missing.contains("Error: Action parameter is required."),
+            "missing action error: {missing}"
+        );
+        assert!(
+            missing.contains("Fix: Use one of: grep, search, tail, head, read, slice, list_logs."),
+            "missing action fix list: {missing}"
+        );
+        mark = captured.lock().unwrap().len();
+        let _typo = run_turn(&mut engine, "inspect typo action", "inspect-bg-typo-01");
+        let typo = requests_since(mark);
+        assert!(
+            typo.contains("Unknown action") && typo.contains("grpe"),
+            "typo action error: {typo}"
+        );
+        assert!(
+            typo.contains("Valid actions: grep, search, tail, head, read, slice, list_logs"),
+            "typo action suggestion: {typo}"
+        );
+
+        {
+            let mut guard = state().lock().unwrap();
+            for b in guard.background.iter_mut() {
+                if let Some(child) = &mut b.child {
+                    let _ = child.kill();
+                }
+            }
+            guard.background.clear();
+        }
         unsubscribe_events(sub_id);
         let _ = std::fs::remove_dir_all(&dir);
     }

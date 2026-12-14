@@ -463,3 +463,10 @@ nested provider request, exactly one DECISION RIGHTS/SUBAGENT REPORT
 injection, no cross-role leakage, and the unchanged unknown-type error.
 Live run (3 real turns) reproduced it over HTTP, including the ghost
 rejection. Suite: 72/72 green excluding the desk_flow env flake.
+
+Slice 83 (full background log service) evidence: fixture test drives
+`inspect_background_log` over a real background process and asserts the
+grep context block with `>` markers, the read-range header with the
+next-chunk hint, tail/head windows, `list_logs` metadata, and the TS
+missing/typo action errors. Live run reproduced the markers over HTTP.
+Suite: 73/73 green excluding the desk_flow env flake.

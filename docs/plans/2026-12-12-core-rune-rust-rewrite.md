@@ -708,6 +708,18 @@ contracts below, captured from source and live responses:
   built-in bodies already carrying DECISION RIGHTS + SUBAGENT REPORT are
   not injected twice (only the team contract and PARENT APPROVAL are
   appended). Unknown names still return the TS error text.
+- **C93 `inspect_background_log` full log service** (slice 83): the tool
+  no longer runs its own simplified reader; every action
+  (grep/search/tail/head/read/slice/list_logs) delegates to the same
+  backgroundLogService port used by `manage_background_process`. That
+  yields TS formatting: `Search query:` header with process/file id,
+  Status/Command, merged context blocks with `>` hit markers and
+  padded line numbers, capped-match note, slice header
+  `Lines A-B of N (size) from ...` with remaining/next-chunk hints,
+  negative offset support, tail/head as slice windows, and `list_logs`
+  sorted by mtime with status/pid/command/line-count/size/age. Missing
+  and misspelled actions use the TS `formatUnknownActionError` text with
+  closest-action suggestion.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -884,6 +896,14 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U195** `inspect_background_log` (slice 83): shares the slice
+  resolver, so a bare call auto-picks the only live task and errors with
+  the active list when several exist (TS fallback included). `list_logs`
+  metadata for processes no longer live comes from live records only
+  (TS also consults workspace task DB rows), and its log directory is
+  the slice `<config>/logs` rather than the TS workspace-task log dir;
+  status strings fall back to `Completed`/`Unknown command` where TS has
+  DB rows. ANSI stripping and byte-size formatting match TS.
 - **U194** Built-in subagent prompts (slice 82): the role bodies are a
   generated verbatim snapshot of the rendered TS map at this commit
   (\src/subagent_prompts.rs\); they must be regenerated when
@@ -2037,6 +2057,14 @@ Slice 82 (measured 2026-12-14):
 | Live builtin roles (release binary + local stub) | — | 3 real turns: researcher and coder nested requests captured with their distinct bodies and single injections, unknown \ghost\ rejected with the TS error text | ✓ |
 | Regression: slices 1–81 tests | — | 72/72 green excluding \desk_flow\ (env flake unchanged) | ✓ |
 
+Slice 83 (measured 2026-12-14):
+
+| Target | Baseline | Slice 83 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `inspect_background_log_actions_flow` | — | 1/1 pass over a real background process: grep context block with `>` marker, read range with next-chunk hint, tail/head headers, `list_logs` metadata, missing-action and typo-action error text | PARITY ✓ (slice scope) |
+| Live inspect log (release binary + local stub) | — | real background process log inspected over HTTP: grep/read/tail/list markers captured in provider requests | ✓ |
+| Regression: slices 1–82 tests | — | 73/73 green excluding `desk_flow` (env flake unchanged); `session_and_background_tools` updated for the shared tail formatter marker | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2076,7 +2104,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–82 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–83 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
