@@ -741,3 +741,11 @@ tool-output archival and history loading moved to `compaction.rs`
 the full suite (78/78, desk_flow excluded; load flake passed on
 rerun) and a live run (seeded oversized history -> provider summary +
 compaction_events row over HTTP) prove no behavior change.
+
+Slice 121 (modularization stage 3, policy/permission family) evidence:
+yolo mode, file/shell policy, protected-path checks, permission
+prompts, globbing and tool-schema filtering moved to `policy.rs`
+(~530 lines), re-exported from the host. Focused policy/permission
+tests, the full suite (78/78, desk_flow excluded) and a live run
+(no-yolo profile: silent read allow, write prompt -> approve -> file
+written over HTTP) prove no behavior change.

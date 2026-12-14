@@ -1062,6 +1062,15 @@ contracts below, captured from source and live responses:
   family (`pub(crate) use`) so provider.rs and the fixture tests
   keep their imports; compaction internals are `pub(crate)` in the
   module for test reach.
+- **C131 Modularization stage 3 (policy/permission family)** (slice 121):
+  `Policy`, `yolo_mode`, protected/sensitive path checks,
+  destructive-command detection, `file_policy`/`shell_policy`,
+  `ask_permission`, glob matching/workspace glob, per-session
+  tool-schema filtering and subagent scope checks move to
+  `policy.rs` (~530 lines). The host re-exports the family
+  (`pub(crate) use crate::policy::*`); `grant_session`,
+  `request_permission` and `is_readonly_command` become
+  `pub(crate)` host accessors.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1238,6 +1247,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U233** Modularization (slice 121): yolo fail-closed semantics,
+  protected-config prompting and scoped-mode parent-root allowance
+  are unchanged. Remaining in host: dispatch hub/gates, journal/turn
+  processing, schedule, Rune natives and misc executors. Next stage
+  is the Cargo workspace split per family crate.
 - **U232** Modularization (slice 120): compaction watermark and
   `compaction_events` recording are unchanged (DB history untouched,
   slice 73 semantics). Remaining in host: dispatch hub/gates,
@@ -2933,6 +2947,14 @@ Slice 120 (measured 2026-12-15):
 | Live compaction (release-fast binary + local stub) | — | seeded oversized history triggers provider summary, `compaction_events` row with fallback=0 over real HTTP | ✓ |
 | Regression: slices 1–119 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` load flake passed focused/rerun) | ✓ |
 
+Slice 121 (measured 2026-12-15):
+
+| Target | Baseline | Slice 121 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `yolo_and_sensitive_and_batch_policies` / `tool_permission_and_question_flows` / `discover_glob_tools` | — | 3/3 pass after extraction | PARITY ✓ (refactor scope) |
+| Live policy family (release-fast binary + local stub) | — | no-yolo profile: workspace read allowed silently, write prompts and completes after approval over real HTTP | ✓ |
+| Regression: slices 1–120 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2972,7 +2994,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–120 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–121 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
