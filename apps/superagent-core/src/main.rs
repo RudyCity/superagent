@@ -9,6 +9,7 @@
 #![recursion_limit = "1024"]
 
 mod host;
+mod subagent_prompts;
 
 use host::{build_engine, configure, handle_request, CoreConfig, Engine};
 use serde_json::{Map, Value};

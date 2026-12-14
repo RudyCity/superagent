@@ -455,3 +455,11 @@ stub): init-supplied zone rendered, turn positions 1 -> 2, elapsed
 measured, a per-request America/New_York zone applied, and the settings
 flip removed the block. Suite: 71/71 green excluding the desk_flow env
 flake.
+
+Slice 82 (built-in subagent role prompts) evidence: fixture test invokes
+the built-in researcher and coder without define_subagent and asserts
+the verbatim rendered role body (EXECUTION CONTRACT + role rules) in the
+nested provider request, exactly one DECISION RIGHTS/SUBAGENT REPORT
+injection, no cross-role leakage, and the unchanged unknown-type error.
+Live run (3 real turns) reproduced it over HTTP, including the ghost
+rejection. Suite: 72/72 green excluding the desk_flow env flake.

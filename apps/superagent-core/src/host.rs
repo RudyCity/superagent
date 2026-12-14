@@ -9218,40 +9218,46 @@ fn execute_invoke_subagent(
             true,
         );
     }
+    // TS getSubagentSystemPrompt: the built-in map wins for a known type name,
+    // even if define_subagent registered a custom prompt under that name.
+    let builtin_prompt = crate::subagent_prompts::prompt_for(&type_name);
+    let is_builtin = builtin_prompt.is_some();
     let def: SubTypeDef = {
         let guard = state().lock().unwrap();
         match guard.sub_types.iter().find(|d| d.name == type_name).cloned() {
             Some(d) => d,
             None => {
-                let known = [
-                    "researcher",
-                    "reviewer",
-                    "software-tester",
-                    "security-engineer",
-                    "chrome-agent",
-                    "docs-writer",
-                    "data-analyst",
-                    "coder",
-                    "general",
-                    "full",
-                ];
-                if known.contains(&type_name.as_str()) {
+                if let Some(prompt) = builtin_prompt {
                     SubTypeDef {
                         name: type_name.clone(),
                         description: String::new(),
-                        system_prompt: String::new(),
+                        system_prompt: prompt.to_string(),
                         role: normalize_sub_role(&type_name),
                     }
                 } else {
-                    return (
-                        format!(
-                            "Unknown subagent type '{type_name}'. Define it first with define_subagent."
-                        ),
-                        true,
-                    );
+                    let known = ["full"];
+                    if known.contains(&type_name.as_str()) {
+                        SubTypeDef {
+                            name: type_name.clone(),
+                            description: String::new(),
+                            system_prompt: String::new(),
+                            role: normalize_sub_role(&type_name),
+                        }
+                    } else {
+                        return (
+                            format!(
+                                "Unknown subagent type '{type_name}'. Define it first with define_subagent."
+                            ),
+                            true,
+                        );
+                    }
                 }
             }
         }
+    };
+    let role_prompt: String = match builtin_prompt {
+        Some(prompt) => prompt.to_string(),
+        None => def.system_prompt.clone(),
     };
     let role = def.role.clone();
     let allowed = role_allowed_tools(&role);
@@ -9294,8 +9300,8 @@ fn execute_invoke_subagent(
 
     let mut nested_system = req.system_prompt.clone();
     nested_system.push_str(&format!("\n\n# SUBAGENT ROLE: {role} ({type_name})"));
-    if !def.system_prompt.is_empty() {
-        nested_system.push_str(&format!("\n\n{}", def.system_prompt));
+    if !role_prompt.is_empty() {
+        nested_system.push_str(&format!("\n\n{}", role_prompt));
     }
     let has_shell_tools = allowed
         .iter()
@@ -9330,17 +9336,29 @@ fn execute_invoke_subagent(
     }
 
     let parent_team = session_team_binding(&req.session_id);
-    if parent_team.is_some() {
+    if is_builtin {
+        // Built-in bodies already carry DECISION RIGHTS and the SUBAGENT
+        // REPORT template; only the team contract and approval rule are added,
+        // matching TS assembly.
+        if parent_team.is_some() {
+            nested_system.push_str("\n\n");
+            nested_system.push_str(TEAM_CONTRACT_RULE);
+        }
         nested_system.push_str("\n\n");
-        nested_system.push_str(TEAM_CONTRACT_RULE);
+        nested_system.push_str(PARENT_APPROVAL_RULE);
     } else {
+        if parent_team.is_some() {
+            nested_system.push_str("\n\n");
+            nested_system.push_str(TEAM_CONTRACT_RULE);
+        } else {
+            nested_system.push_str("\n\n");
+            nested_system.push_str(SUBAGENT_DECISION_RIGHTS_RULE);
+        }
         nested_system.push_str("\n\n");
-        nested_system.push_str(SUBAGENT_DECISION_RIGHTS_RULE);
+        nested_system.push_str(PARENT_APPROVAL_RULE);
+        nested_system.push_str("\n\n");
+        nested_system.push_str(SUBAGENT_REPORT_BASE);
     }
-    nested_system.push_str("\n\n");
-    nested_system.push_str(PARENT_APPROVAL_RULE);
-    nested_system.push_str("\n\n");
-    nested_system.push_str(SUBAGENT_REPORT_BASE);
     if let Some(tid) = &parent_team {
         if let Ok(conn) = open_team_db() {
             if let Some(state) = team_get_swept(&conn, tid, now_ms_i64()) {
@@ -12904,6 +12922,9 @@ fn execute_manage_background(req: &TurnRequest, args: &Value) -> (String, bool) 
     }
 }
 
+/// TS parity: inspect_background_log routes every log action to the shared
+/// backgroundLogService equivalents (grep/slice/tail/head/list_logs), exactly
+/// like manage_background_process; the older simplified reader is gone.
 fn execute_inspect_background_log(req: &TurnRequest, args: &Value) -> (String, bool) {
     let get = |key: &str| {
         args.get(key)
@@ -17626,7 +17647,7 @@ fn normalize_client_time_zone(value: &str) -> Option<String> {
     if candidate.is_empty() || candidate.chars().count() > MAX_CLIENT_TIME_ZONE_LENGTH {
         return None;
     }
-    if jiff::tz::TimeZone::get(candidate).is_ok() {
+    if candidate.parse::<chrono_tz::Tz>().is_ok() {
         Some(candidate.to_string())
     } else {
         None
@@ -17643,9 +17664,9 @@ fn time_context_enabled() -> bool {
 }
 
 fn host_time_zone_name() -> String {
-    jiff::tz::TimeZone::system()
-        .iana_name()
-        .map(|n| n.to_string())
+    iana_time_zone::get_timezone()
+        .ok()
+        .filter(|zone| zone.parse::<chrono_tz::Tz>().is_ok())
         .unwrap_or_else(|| "UTC".to_string())
 }
 
@@ -17690,19 +17711,24 @@ fn format_time_context_elapsed(elapsed_ms: i64) -> String {
 }
 
 /// TS parity: formatZonedTimestamp — `2026-12-08T17:39:30+07:00[Asia/Jakarta]`.
-fn format_zoned_time(now: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> String {
-    let zoned = now.to_zoned(tz.clone());
-    let offset = format_time_offset(zoned.offset().seconds() as i64);
+fn format_zoned_time(
+    now: chrono::DateTime<chrono::Utc>,
+    tz: &chrono_tz::Tz,
+    label: &str,
+) -> String {
+    use chrono::{Datelike as _, Offset as _, Timelike as _};
+    let local = now.with_timezone(tz);
+    let offset = format_time_offset(local.offset().fix().local_minus_utc() as i64);
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}[{}]",
-        zoned.year(),
-        zoned.month(),
-        zoned.day(),
-        zoned.hour(),
-        zoned.minute(),
-        zoned.second(),
+        local.year(),
+        local.month(),
+        local.day(),
+        local.hour(),
+        local.minute(),
+        local.second(),
         offset,
-        tz.iana_name().unwrap_or("UTC")
+        label
     )
 }
 
@@ -17765,8 +17791,8 @@ fn sa_time_context(session_id: &str) -> String {
     }
     let turn = count_user_turns(session_id);
     let step = 0i64;
-    let now = jiff::Timestamp::now();
-    let now_ms = now.as_millisecond();
+    let now = chrono::Utc::now();
+    let now_ms = now.timestamp_millis();
     let (zone_name, browser_zone) = {
         let guard = state().lock().unwrap();
         match guard
@@ -17783,11 +17809,13 @@ fn sa_time_context(session_id: &str) -> String {
     } else {
         zone_name
     };
-    let tz = jiff::tz::TimeZone::get(&zone_name).unwrap_or(jiff::tz::TimeZone::UTC);
-    let zone_label = tz
-        .iana_name()
-        .map(|n| n.to_string())
-        .unwrap_or_else(|| zone_name.clone());
+    let parsed_zone = zone_name.parse::<chrono_tz::Tz>().ok();
+    let zone_label = if parsed_zone.is_some() {
+        zone_name.clone()
+    } else {
+        "UTC".to_string()
+    };
+    let tz = parsed_zone.unwrap_or(chrono_tz::Tz::UTC);
     let previous = {
         let guard = state().lock().unwrap();
         guard
@@ -17824,7 +17852,7 @@ fn sa_time_context(session_id: &str) -> String {
     };
     let body = format!(
         "time-context\nSupersedes earlier snapshots\n\ntime-context\nTime sampled while preparing {position}: {}\n{zone_line}\nElapsed since the preceding step context: {elapsed}.",
-        format_zoned_time(now, &tz)
+        format_zoned_time(now, &tz, &zone_label)
     );
     let advance = previous
         .as_ref()
@@ -69473,6 +69501,24 @@ process.stdin.on("data", (chunk) => {
                             "invoke_subagent",
                             &serde_json::json!({"typeName": "scoped", "prompt": "find MARKER-XYZZY in workspace", "wait": true, "fileScope": ["nope/**"]}),
                         )
+                    } else if last_content.contains("ask the builtin researcher") {
+                        sse_tool(
+                            "call_r82a",
+                            "invoke_subagent",
+                            &serde_json::json!({"typeName": "researcher", "prompt": "collect notes about the workspace", "wait": true}),
+                        )
+                    } else if last_content.contains("ask the builtin coder") {
+                        sse_tool(
+                            "call_r82b",
+                            "invoke_subagent",
+                            &serde_json::json!({"typeName": "coder", "prompt": "implement the assigned fix", "wait": true}),
+                        )
+                    } else if last_content.contains("ask an unknown subagent") {
+                        sse_tool(
+                            "call_r82c",
+                            "invoke_subagent",
+                            &serde_json::json!({"typeName": "ghost", "prompt": "do something", "wait": true}),
+                        )
                     } else if last_content.contains("delegate search") {
                         sse_tool(
                             "call_24",
@@ -73748,8 +73794,8 @@ process.stdin.on("data", (chunk) => {
                 .contains("bg-started-ok")
         );
         assert!(
-            run_turn(&mut engine, "check the background log", "sess-bg-002")
-                .contains("bg-log-ok")
+            run_turn(&mut engine, "check the background log",
+                "sess-bg-002").contains("bg-log-ok")
         );
         assert!(
             run_turn(&mut engine, "kill the background please", "sess-bg-003")
@@ -82122,6 +82168,142 @@ Bun.serve({
         assert!(
             !req5.contains("Time sampled while preparing turn 5:"),
             "disabled block absent: {req5}"
+        );
+
+        unsubscribe_events(sub_id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_subagent_roles_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat_resp = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
+            let events = collect_events(&rx, 30, completed);
+            assembled_of(&events)
+        };
+        let count_of = |haystack: &str, needle: &str| haystack.matches(needle).count();
+
+        // Turn 1: built-in researcher needs no define_subagent call and must
+        // carry the verbatim role body (execution contract included).
+        let out1 = run_turn(&mut engine, "ask the builtin researcher", "r82-msg-001");
+        assert!(!out1.is_empty(), "researcher turn produced no text");
+        let nested1: Vec<String> = captured
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|req| req.contains("Research Subagent. Gather info, report findings."))
+            .cloned()
+            .collect();
+        assert_eq!(nested1.len(), 1, "expected one nested researcher request");
+        let researcher = nested1[0].clone();
+        assert!(
+            researcher.contains("# EXECUTION CONTRACT"),
+            "execution contract missing"
+        );
+        assert!(
+            researcher.contains("RESTRICTION: Read-only. File mods BLOCKED."),
+            "read-only restriction missing"
+        );
+        assert!(researcher.contains("# SUBAGENT ROLE: researcher"), "role header");
+        assert_eq!(
+            count_of(&researcher, "# DECISION RIGHTS"),
+            1,
+            "decision rights must appear once (builtin body only)"
+        );
+        assert_eq!(
+            count_of(&researcher, "SUBAGENT REPORT"),
+            1,
+            "report template must appear once (builtin body only)"
+        );
+        assert!(
+            !researcher.contains("# CHECKLIST"),
+            "reviewer checklist leaked into researcher prompt"
+        );
+
+        // Turn 2: coder prompt differs from researcher; same single-injection
+        // rules apply.
+        let out2 = run_turn(&mut engine, "ask the builtin coder", "r82-msg-002");
+        assert!(!out2.is_empty(), "coder turn produced no text");
+        let nested2: Vec<String> = captured
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|req| req.contains("Coder Subagent — Autonomous Code Executor"))
+            .cloned()
+            .collect();
+        assert_eq!(nested2.len(), 1, "expected one nested coder request");
+        let coder = nested2[0].clone();
+        assert!(
+            coder.contains("# SELF-VERIFY (MANDATORY)"),
+            "coder self-verify missing"
+        );
+        assert_eq!(
+            count_of(&coder, "# DECISION RIGHTS"),
+            1,
+            "coder decision rights once"
+        );
+        assert!(
+            !coder.contains("Research Subagent. Gather info"),
+            "researcher body leaked into coder prompt"
+        );
+
+        // Turn 3: unknown type is still rejected with the TS error text.
+        let out3 = run_turn(&mut engine, "ask an unknown subagent", "r82-msg-003");
+        assert!(
+            out3.contains("Unknown subagent type 'ghost'"),
+            "unknown type error relayed: {out3}"
         );
 
         unsubscribe_events(sub_id);

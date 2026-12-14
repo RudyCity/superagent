@@ -697,6 +697,17 @@ contracts below, captured from source and live responses:
   Summary]: plus the current turn. Sources:
   src/core/context/timeContext.ts, plus serverRoutes.ts init/chat
   zone normalization.
+- **C92 Built-in subagent role prompts** (slice 82): the 13 default roles
+  (researcher, coder, reviewer, software-tester, security-engineer,
+  general, writer, chrome-agent, architect, docs-writer,
+  devops-engineer, performance-engineer, data-analyst) now ship with
+  their rendered \SUBAGENT_SYSTEM_PROMPTS\ bodies (execution contract +
+  role rules, verbatim Bun snapshot in \src/subagent_prompts.rs\).
+  \invoke_subagent\ resolves built-ins on demand, the built-in map wins
+  over a same-named custom definition (TS getSubagentSystemPrompt), and
+  built-in bodies already carrying DECISION RIGHTS + SUBAGENT REPORT are
+  not injected twice (only the team contract and PARENT APPROVAL are
+  appended). Unknown names still return the TS error text.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -873,17 +884,25 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U194** Built-in subagent prompts (slice 82): the role bodies are a
+  generated verbatim snapshot of the rendered TS map at this commit
+  (\src/subagent_prompts.rs\); they must be regenerated when
+  \src/core/prompts.ts\ changes (no runtime link to the TS sources).
+  TS-only assembly around the body is not ported: prompt-optimizer
+  rewrites, the \writeMandate\/custom \SUBAGENT TASK REPORT  instruction, team-context placement, subagent transcript/progress
+  files, and the built-in description registry (slice keeps names, not
+  descriptions, and resolves them at invoke time instead of bootstrap).
 - **U193** Time context (slice 81): the block is appended to the system
   prompt instead of TS's trailing <system_context_do_not_echo_or_repeat>
   dynamic-context message (same placement deviation as U192). Prompts are
   rebuilt once per turn, so the block reports only 	urn N (no per-step
   position or intra-step refresh) and a retry inside one turn reads
-  unavailable; TS rebuilds per model step. Host zone resolution goes
-  through the Windows→IANA primary mapping (jiff/CLDR), which on this
-  machine names Asia/Bangkok where ICU/Intl names Asia/Jakarta — same
-  instant and +07:00 offset, different label; a client-sent zone is used
-  verbatim and has full parity. FastPath (no-tool answer) time injection
-  and /setting-time-context command are not ported.
+  unavailable; TS rebuilds per model step. Host zone resolution uses
+  iana-time-zone + chrono-tz and on this machine reports
+  Asia/Jakarta, matching ICU/Intl; a client-sent zone is used verbatim
+  and wins, one that fails tzdb validation is dropped. FastPath
+  (no-tool answer) time injection and /setting-time-context command are
+  not ported.
 - **U192** ContextBuilder remainder (slice 80): TS appends brain/running-
   process/task guidance as a trailing dynamic-context user message; the
   slice appends them to the system prompt instead (single prompt string,
@@ -2010,6 +2029,14 @@ Slice 81 (measured 2026-12-14):
 | Live time context (release binary + local stub) | — | 4 real turns: init zone rendered, positions turn 1→2, elapsed measured, per-request America/New_York zone applied, settings flip removed the block | ✓ |
 | Regression: slices 1–80 tests | — | 71/71 green excluding desk_flow (env flake unchanged) | ✓ |
 
+Slice 82 (measured 2026-12-14):
+
+| Target | Baseline | Slice 82 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: \uiltin_subagent_roles_flow\ | — | 1/1 pass (researcher/coder nested prompts carry the verbatim role body with EXECUTION CONTRACT; DECISION RIGHTS and SUBAGENT REPORT injected exactly once; role bodies do not leak across types; unknown type still errors) | PARITY ✓ (slice scope) |
+| Live builtin roles (release binary + local stub) | — | 3 real turns: researcher and coder nested requests captured with their distinct bodies and single injections, unknown \ghost\ rejected with the TS error text | ✓ |
+| Regression: slices 1–81 tests | — | 72/72 green excluding \desk_flow\ (env flake unchanged) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2049,7 +2076,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–81 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–82 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
