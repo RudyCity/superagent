@@ -674,3 +674,11 @@ and `crates/sa-bin` (thin HTTP binary). Profiles live in the workspace
 root; the binary still lands in the same target dir. Workspace check
 and the full suite (78/78, desk_flow excluded) pass, and the binary
 boots and answers /api/ping.
+
+Slice 112 (modularization stage 3, shared/locks/brain family) evidence:
+the shared-memory store, lock store/executors, brain/context prompt
+sections and present_plan moved to `shared_tools.rs` (~2,070 lines)
+with their own Rune registrar. Focused lock/pinned/context/prompt
+tests, the full suite (78/78, desk_flow excluded; one shared-memory
+load flake passed on rerun) and a live run (save/read shared memory,
+lock stats over HTTP) prove no behavior change.

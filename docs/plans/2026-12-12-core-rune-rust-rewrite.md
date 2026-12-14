@@ -991,6 +991,16 @@ contracts below, captured from source and live responses:
   `target/release*/superagent-core.exe` at the same workspace target
   dir. No source behavior changes: `include_str!` for `core.rn` now
   points into `sa-core/src`.
+- **C122 Modularization stage 3 (shared/locks/brain family)** (slice 112):
+  the shared-memory store, redaction helpers, file-lock store/executors,
+  brain workspace/context sections, running-process notice, task modules
+  and `present_plan` move to `shared_tools.rs` (~2,070 lines) with their
+  own Rune registrar for the five prompt natives. The host exposes
+  `pub(crate)` `bg_poll_all`, `content_text_of`, `path_parent_segment`,
+  `request_plan`, `team_actor_session_team`, `BgSnapshot` and
+  stale-cleaned/background-snapshot accessors; shared helpers
+  (`acquire_write_lock`, `slash_norm_path`, redaction) are re-exported
+  from the host for existing consumers.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1167,6 +1177,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U224** Modularization (slice 112): `MEMORY_SCHEMA`/`LOCK_SCHEMA`
+  stay defined in the host as `pub(crate)` constants imported by the
+  module. Remaining in host: provider transport, dispatch hub and
+  gates, permission infrastructure, schedule/tray/core lifecycle, MCP
+  client, background-process management and misc executors. Next stage
+  is the Cargo workspace crate split per family.
 - **U223** Workspace split (slice 111): stage 4a only separates lib
   and bin; tool families are still modules of the single `sa-core`
   crate (which the bin depends on one-way). Splitting families into
@@ -2734,6 +2750,14 @@ Slice 111 (measured 2026-12-14):
 | Live workspace binary (release-fast + release size check) | — | server boots from workspace target dir and answers /api/ping; release binary ≤25 MB | ✓ |
 | Regression: slices 1–110 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 112 (measured 2026-12-14):
+
+| Target | Baseline | Slice 112 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `lock_tools_flow` / `pinned_knowledge_tools` / `contextbuilder_notices_flow` / `prompt_context_injection` | — | 4/4 pass after extraction | PARITY ✓ (refactor scope) |
+| Live shared family (release-fast binary + local stub) | — | shared save/read round-trip and lock stats over real HTTP | ✓ |
+| Regression: slices 1–111 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` intermittent load flake) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2773,7 +2797,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–111 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–112 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
