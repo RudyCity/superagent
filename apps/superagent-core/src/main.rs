@@ -21,6 +21,7 @@ mod host;
 mod media_tools;
 mod process_tools;
 mod pdf_tools;
+mod plugin_tools;
 mod prompt_capability;
 mod rmemory_tools;
 mod selfdev_tools;

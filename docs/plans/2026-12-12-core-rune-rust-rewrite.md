@@ -968,6 +968,14 @@ contracts below, captured from source and live responses:
   keeps resolving to the host module unchanged. Production `host.rs`
   drops from 31,661 to 16,594 lines. Test-only refactor; production
   code is byte-identical aside from the module declaration.
+- **C119 Modularization stage 3 (plugin family)** (slice 109): the
+  plugin authoring family moves to `plugin_tools.rs` (~2,300 lines):
+  manifest structs and v1/v2/legacy parsing, trust/provenance (HMAC),
+  validation findings, and the scaffold/validate/test/diff/enable
+  executors. The `PLUGIN_*` constants stay in the host as `pub(crate)`;
+  one orphaned `#[derive]` line and the `PlRun` derive were repaired
+  during the move. `pl_as_string`/`pl_content_matches`/
+  `pl_split_shell_words` are re-exported from the host.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1144,6 +1152,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U221** Modularization (slice 109): plugin enable still records
+  `.active.json` without hot-loading tools (unchanged slice 56
+  semantics). Remaining in host: provider transport, dispatch gates,
+  permission infrastructure, schedule/tray/core lifecycle, brain/task
+  modules and misc executors. Next stage is the Cargo workspace split.
 - **U220** Modularization (slice 108): tests were ~48% of `host.rs`;
   they now live in their own file but still compile in the same crate.
   Remaining host concentration is provider transport, dispatch
@@ -2672,6 +2685,14 @@ Slice 108 (measured 2026-12-14):
 | Live smoke (release-fast binary) | — | server boots and answers /api/ping (production code unchanged) | ✓ |
 | Regression: slices 1–107 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 109 (measured 2026-12-14):
+
+| Target | Baseline | Slice 109 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `plugin_flow` | — | 1/1 pass after extraction (scaffold/validate/test/diff/enable unchanged) | PARITY ✓ (refactor scope) |
+| Live plugin family (release-fast binary + local stub) | — | scaffold creates staging plugin.json, validate ok and missing-id error over real HTTP | ✓ |
+| Regression: slices 1–108 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` intermittent load flake, passes in suite rerun) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2711,7 +2732,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–108 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–109 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

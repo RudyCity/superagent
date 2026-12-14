@@ -654,3 +654,10 @@ Slice 108 (test module extraction) evidence: the 15,067-line
 (31,661 -> 16,594 lines). `cargo check --tests` is clean and the full
 suite stays 78/78 green (desk_flow excluded); production code is
 unchanged aside from the module declaration.
+
+Slice 109 (modularization stage 3, plugin family) evidence: manifest
+parse/trust/provenance and the scaffold/validate/test/diff/enable
+executors moved to `plugin_tools.rs` (~2,300 lines). Focused
+`plugin_flow`, the full suite (78/78, desk_flow excluded; one
+shared-memory load flake passed on rerun) and a live run (scaffold +
+validate over HTTP) prove no behavior change.
