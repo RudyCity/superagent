@@ -800,3 +800,12 @@ executor imports, re-exported from the host. Focused misc/chat
 tests, the full suite (78/78, desk_flow excluded; load flake passed
 on rerun) and a live run (unknown-tool error + grep alias over
 HTTP) prove no behavior change. host.rs is now ~870 lines.
+
+Slice 129 (stage 4b assessment + full release verification) evidence:
+the measured module graph (44 modules; provider<->dispatch<->families
+cycle via run_provider_turn_inner/execute_tool, heavy host-kernel
+coupling) makes per-family crates infeasible without dependency
+inversion, so the single sa-core lib crate with module-per-family
+boundaries is retained. Full --release (LTO) build: 24.34 MB
+(<= 25 MB target); release binary smoke (plain + tool turns over
+HTTP) passes.

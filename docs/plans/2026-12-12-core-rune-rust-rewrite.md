@@ -1127,6 +1127,17 @@ contracts below, captured from source and live responses:
   lines: imports/re-exports, core types, state/config accessors,
   engine wiring, schema consts, `TurnRequest` and
   `is_readonly_command`.
+- **C139 Stage 4b assessment: per-family crates REJECTED (deferred)**
+  (slice 129): measured module graph (44 modules in `sa-core`) shows
+  an inherent cycle — provider → dispatch (`execute_tool`) → families
+  → `run_provider_turn_inner` (subagent_tools) — plus heavy kernel
+  coupling (`host` is the most-imported module: state/config/types/
+  policy primitives). Splitting families into crates would require
+  dependency inversion (trait-injected tool execution + a kernel
+  crate) — a redesign with regression risk and only compile-time
+  benefit. Decision: keep the single `sa-core` lib crate with strict
+  module-per-family boundaries (stage 3); revisit only if compile
+  latency becomes a real problem.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1303,6 +1314,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U241** Stage 4b closed by assessment (slice 129): no code change;
+  the module graph is the evidence. Remaining gated work is the
+  production flip on `main` (R0–R7 evidence: installed-desktop E2E via
+  tray flip, extended soak, rollback rehearsal) plus operator
+  approval — explicitly NOT executed unilaterally.
 - **U240** Modularization (slice 128): dispatch routing, alias
   delegation and unknown-tool wording are unchanged. Stage 3
   extraction is complete — every tool family, provider, compaction,
@@ -3107,6 +3123,14 @@ Slice 128 (measured 2026-12-15):
 | Live dispatch hub (release-fast binary + local stub) | — | unknown-tool error and grep alias delegation over real HTTP | ✓ |
 | Regression: slices 1–127 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` load flake passed focused/rerun) | ✓ |
 
+Slice 129 (measured 2026-12-15):
+
+| Target | Baseline | Slice 129 after | Verdict |
+|:---|---:|:---|:---|
+| Stage 4b: per-family crates vs single lib | — | module-graph evidence (44 modules; provider↔dispatch↔families cycle) → keep single `sa-core` lib, module boundaries retained | DECIDED |
+| Full `--release` build (LTO) size | 24.33 MB (slice 111) | 24.34 MB ≤ 25 MB target, 5 min build | ✓ |
+| Release-binary smoke (release exe + local stub) | — | plain + tool turns over real HTTP | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3146,7 +3170,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–128 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–129 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
