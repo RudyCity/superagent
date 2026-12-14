@@ -494,3 +494,10 @@ tline, chrome-extension and studio prompts and asserts the capability
 line per surface (studio: all disabled) plus the TS shell-disabled
 notice only on the studio surface. Live run repeated the three surfaces
 over HTTP. Suite: 76/76 green excluding the desk_flow env flake.
+
+Slice 87 (domain-scoped prompt) evidence: fixture test drives writing,
+engineering, research, casual and explicit no-execution turns and
+asserts that only the engineering-only mandate lines are stripped for
+the non-programming domains (identity, safety and batch rules stay).
+Live run repeated writing/engineering/casual turns over HTTP. Suite:
+77/77 green excluding the desk_flow env flake.

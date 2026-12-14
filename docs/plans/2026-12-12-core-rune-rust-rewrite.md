@@ -754,6 +754,18 @@ contracts below, captured from source and live responses:
   and chrome-extension surfaces keep all-enabled capabilities with no
   notice. The studio tool list is now one module-level constant shared by
   schema filtering, execution guard and capability derivation.
+- **C97 Domain-scoped prompt** (slice 87): the assistant-domain heuristic
+  overlay (`inferAssistantDomain` from `assistantRouting.ts`) is ported
+  host-side with the ten verbatim TS regexes and precedence (no-edit/
+  no-execute -> research, engineering -> null, productivity, creative,
+  writing, research, knowledge). `scopeSystemPromptForDomain` semantics
+  are applied to the two slice blocks carrying engineering-only
+  mandates: for writing/creative/productivity/knowledge/research/
+  conversation domains the `- KARPATHY_GUIDELINES:`/`- POST_CHANGE_
+  INTEGRITY:`/`- ZERO_DEFECT:`/`- WORKTREE:`/`- PRE_MERGE:`/`- POST_
+  MERGE:`/`- WORKTREE_PROTECTED:` lines are removed while identity,
+  permission, safety, batch and workspace rules stay. Engineering or
+  ambiguous (TS null route) prompts keep the full rules.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -930,6 +942,16 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U199** Domain scoping (slice 87): the slice has no Senopati/LLM
+  request classifier, so the heuristic overlay is the only domain source
+  (TS applies it on top of the neural prediction); NFKC normalization is
+  approximated by trim + lowercase (patterns are ASCII). Scoping is
+  applied to the slice's CRITICAL RULES and LIFECYCLE blocks rather than
+  the whole base prompt, which is equivalent here because those are the
+  only blocks carrying the seven engineering-only prefixes. Domain is
+  recomputed per prompt build and not persisted in durable state;
+  `isEngineeringIntent`/`hasExplicitDestructiveIntent` are not ported
+  because no slice prompt or permission path consumes them yet.
 - **U198** Capability line (slice 86): capabilities derive from the
   profile-level tool lists (full vs Studio) rather than a per-turn
   authorized catalog, so a custom future toolset needs a new profile
@@ -2150,6 +2172,14 @@ Slice 86 (measured 2026-12-14):
 | Live capability split (release binary + local stub) | — | three surfaces over real HTTP (tline, chrome-extension, studio): capability lines and notice match the surface | ✓ |
 | Regression: slices 1–85 tests | — | 76/76 green excluding `desk_flow` | ✓ |
 
+Slice 87 (measured 2026-12-14):
+
+| Target | Baseline | Slice 87 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `domain_scope_prompt_flow` | — | 1/1 pass (writing/research/no-execution prompts lose only the engineering mandates, safety/batch rules stay; engineering and ambiguous prompts keep them) | PARITY ✓ (slice scope) |
+| Live domain scope (release binary + local stub) | — | writing, engineering and casual turns over real HTTP: mandate lines stripped/retained exactly as classified | ✓ |
+| Regression: slices 1–86 tests | — | 77/77 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2189,7 +2219,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–86 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–87 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
