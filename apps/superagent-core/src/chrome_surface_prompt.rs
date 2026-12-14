@@ -4,6 +4,8 @@
 // `src/core/chromeExtensionPrompt.ts` (rule constants expanded by Bun).
 // Generated, do not hand-edit: regenerate when the TypeScript prompt changes.
 
+use rune::Module;
+
 pub const CHROME_EXTENSION_SYSTEM_PROMPT: &str = r##"# EXECUTION CONTRACT (INSTRUCTION FIDELITY - BINDING BEFORE ALL RULES BELOW)
 - INTENT_CONFIRM: Restate the user's goal, scope and constraints; never assume intent or silently expand scope.
 - ACTION_GATE: Stop and ask before acting when intent is materially ambiguous OR the action is destructive, external, irreversible, costly, or touches shared owners/credentials. Explicit low-risk requests proceed directly.
@@ -127,3 +129,13 @@ Pick the tool from this map before inventing an action. Tools whose description 
 1. UNDERSTAND: Parse user request from sidepanel.
 2. ACT (NARRATE ONLY WHEN USEFUL): For actionable requests go straight to the necessary tools; add at most one sentence of intent when it genuinely helps the user follow the work. For any browser work choose the transport and verification path from BROWSER_TOOL_HANDLING first.
 3. REPORT: Clear, concise responses directly in sidepanel UI with a structured completion conclusion summarizing outcome, actions taken, verification, and next steps."##;
+
+#[rune::function(keep)]
+pub(crate) fn sa_chrome_system_prompt() -> String {
+    CHROME_EXTENSION_SYSTEM_PROMPT.to_string()
+}
+
+pub(crate) fn register(m: &mut Module) -> Result<(), rune::ContextError> {
+    m.function_meta(sa_chrome_system_prompt__meta)?;
+    Ok(())
+}

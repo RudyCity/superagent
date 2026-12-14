@@ -784,6 +784,19 @@ contracts below, captured from source and live responses:
   self-registered). `host.rs` now imports the `pub(crate)` items and
   calls both module registrars from `module()`. Both new files are
   declared in `main.rs`.
+- **C100 Modularization stage 2** (slice 90): background log service and
+  time context leave `host.rs` with no behavior change.
+  `background_logs.rs` owns `ResolvedLog` (task metadata flattened to
+  id/pid/command), ANSI stripping, byte/age formatting, grep context
+  blocks, slice pagination and the on-disk `list_logs` listing; the
+  state-dependent resolver stays in the host and feeds it, and the host
+  passes live log metadata for listing. `time_context.rs` owns the
+  snapshot struct, zone normalization, elapsed/zoned formatting, turn
+  counting, both Rune natives and its own registrar; the host exposes
+  `pub(crate)` accessors for the session zone map, snapshot map, user
+  message rows and the `timeContextEnabled` setting. The chrome/studio
+  surface natives also moved into their prompt modules with registrars.
+  `host.rs` dropped ~550 lines (81,514 -> 80,965).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -960,6 +973,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U202** Modularization (slice 90): the host still owns `HostState`,
+  the background resolver, provider transport and every tool executor;
+  stage 2 only extracts the pure services plus the small accessor layer.
+  Module registration is now split across `prompt_domain`,
+  `prompt_capability`, `time_context`, `chrome_surface_prompt` and
+  `studio_surface_prompt`; the remaining stages are tool-family modules
+  and the Cargo workspace split.
 - **U201** Modularization (slice 89): stage 1 only moves pure prompt
   helpers/constants (host.rs reduced by ~170 lines); the bulk of
   executors, stores and provider transport still lives in `host.rs`
@@ -2228,6 +2248,14 @@ Slice 89 (measured 2026-12-14):
 | Live prompt behavior (release-fast binary + local stub) | — | researcher/coder subagent runtime lines and per-surface capabilities unchanged over HTTP | ✓ |
 | Regression: slices 1–88 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 90 (measured 2026-12-14):
+
+| Target | Baseline | Slice 90 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `time_context_flow` / `inspect_background_log_actions_flow` / `chrome_surface_prompt_flow` / `studio_agent_profile_flow` | — | 4/4 pass after extraction (no behavior change) | PARITY ✓ (refactor scope) |
+| Live services (release-fast binary + local stub) | — | time-context turns and background-log inspection unchanged over HTTP | ✓ |
+| Regression: slices 1–89 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2267,7 +2295,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–89 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–90 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

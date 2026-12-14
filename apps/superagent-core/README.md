@@ -516,3 +516,10 @@ to `prompt_capability.rs`, each self-registering its Rune natives; host.rs
 imports the shared items. Focused tests and the full suite prove no
 behavior change (78/78 green excluding desk_flow), and the live prompt
 proof is unchanged.
+
+Slice 90 (modularization stage 2) evidence: `background_logs.rs` (398
+lines) and `time_context.rs` (197 lines) now own the log service and the
+time-context state/formatting, with host accessors for the session zone
+and snapshot maps; chrome/studio surface natives registered from their
+own modules. host.rs drops ~550 lines. Focused 4/4 and the full suite
+(78/78, desk_flow excluded) prove no behavior change.

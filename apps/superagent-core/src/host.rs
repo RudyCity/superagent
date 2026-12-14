@@ -6,6 +6,8 @@
 //! host split proven by the Rune attach client (`apps/superagent-attach`).
 
 use rune::{Context, Module, Source, Sources, Vm};
+use crate::background_logs::{perform_list_logs, perform_log_grep, perform_log_slice, ResolvedLog};
+use crate::time_context::TimeSnapshot;
 use crate::prompt_capability::{
     capability_line_for_tools, replace_capability_line, STUDIO_TOOLSET_NAMES,
 };
@@ -280,6 +282,76 @@ struct HostState {
 }
 
 static STATE: OnceLock<Mutex<HostState>> = OnceLock::new();
+
+pub(crate) fn time_zone_for_session(session_id: &str) -> Option<String> {
+    let guard = state().lock().unwrap();
+    guard
+        .session_time_zones
+        .iter()
+        .find(|(sid, _)| sid == session_id)
+        .map(|(_, zone)| zone.clone())
+}
+
+pub(crate) fn set_session_time_zone_value(session_id: &str, zone: String) {
+    let mut guard = state().lock().unwrap();
+    if let Some(entry) = guard
+        .session_time_zones
+        .iter_mut()
+        .find(|(sid, _)| sid == session_id)
+    {
+        entry.1 = zone;
+    } else {
+        guard
+            .session_time_zones
+            .push((session_id.to_string(), zone));
+    }
+}
+
+pub(crate) fn time_snapshot_for_session(session_id: &str) -> Option<TimeSnapshot> {
+    let guard = state().lock().unwrap();
+    guard
+        .time_snapshots
+        .iter()
+        .find(|(sid, _)| sid == session_id)
+        .map(|(_, snap)| snap.clone())
+}
+
+pub(crate) fn store_time_snapshot(session_id: &str, snapshot: TimeSnapshot) {
+    let mut guard = state().lock().unwrap();
+    if let Some(entry) = guard
+        .time_snapshots
+        .iter_mut()
+        .find(|(sid, _)| sid == session_id)
+    {
+        entry.1 = snapshot;
+    } else {
+        guard
+            .time_snapshots
+            .push((session_id.to_string(), snapshot));
+    }
+}
+
+pub(crate) fn session_user_messages(session_id: &str) -> Vec<String> {
+    let Ok(conn) = open_rw() else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT content FROM messages WHERE session_id = ?1 AND role = 'user' ORDER BY sequence_order ASC",
+    ) else {
+        return Vec::new();
+    };
+    let rows = stmt.query_map([session_id], |row| row.get::<_, String>(0));
+    rows.map(|r| r.filter_map(|x| x.ok()).collect())
+        .unwrap_or_default()
+}
+
+pub(crate) fn time_context_enabled_setting() -> bool {
+    load_model_config_json()
+        .get("settings")
+        .and_then(|s| s.get("timeContextEnabled"))
+        .map(|v| v != &Value::Bool(false))
+        .unwrap_or(true)
+}
 
 fn state() -> &'static Mutex<HostState> {
     STATE.get_or_init(|| {
@@ -1797,10 +1869,9 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_shared_memory_notice__meta)?;
     m.function_meta(sa_prompt_context_sections__meta)?;
     m.function_meta(sa_brain_context__meta)?;
-    m.function_meta(sa_set_session_time_zone__meta)?;
-    m.function_meta(sa_time_context__meta)?;
-    m.function_meta(sa_chrome_system_prompt__meta)?;
-    m.function_meta(sa_studio_system_prompt__meta)?;
+    crate::time_context::register(&mut m)?;
+    crate::chrome_surface_prompt::register(&mut m)?;
+    crate::studio_surface_prompt::register(&mut m)?;
     crate::prompt_capability::register(&mut m)?;
     crate::prompt_domain::register(&mut m)?;
     m.function_meta(sa_running_processes_notice__meta)?;
@@ -12001,72 +12072,6 @@ fn execute_run_background(
     }
 }
 
-fn strip_ansi(s: &str) -> String {
-    if !s.contains('\u{1b}') {
-        return s.to_string();
-    }
-    let mut out = String::with_capacity(s.len());
-    let chars: Vec<char> = s.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] == '\u{1b}' && i + 1 < chars.len() && chars[i + 1] == '[' {
-            let mut j = i + 2;
-            while j < chars.len() && !(chars[j].is_ascii_alphabetic()) {
-                j += 1;
-            }
-            i = (j + 1).min(chars.len());
-            continue;
-        }
-        if chars[i] == '\u{1b}' && i + 1 < chars.len() && chars[i + 1] == ']' {
-            let mut j = i + 2;
-            while j < chars.len() && chars[j] != '\u{07}' && chars[j] != '\u{1b}' {
-                j += 1;
-            }
-            if j < chars.len() && chars[j] == '\u{07}' {
-                i = j + 1;
-            } else if j + 1 < chars.len() && chars[j + 1] == '\\' {
-                i = j + 2;
-            } else {
-                i = j;
-            }
-            continue;
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out
-}
-
-fn bg_format_bytes(bytes: u64) -> String {
-    if bytes <= 0 {
-        return "0 B".to_string();
-    }
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    if bytes < 1024 * 1024 {
-        return format!("{:.1} KB", bytes as f64 / 1024.0);
-    }
-    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-}
-
-fn bg_format_time_ago(timestamp_ms: i64) -> String {
-    let now_ms = now_ms_i64();
-    let diff_sec = ((now_ms - timestamp_ms) / 1000).max(0);
-    if diff_sec < 60 {
-        return format!("{diff_sec}s ago");
-    }
-    let diff_min = diff_sec / 60;
-    if diff_min < 60 {
-        return format!("{diff_min}m ago");
-    }
-    let diff_hour = diff_min / 60;
-    if diff_hour < 24 {
-        return format!("{diff_hour}h ago");
-    }
-    format!("{}d ago", diff_hour / 24)
-}
-
 fn bg_poll_record(b: &mut BgProc) {
     if b.has_exited {
         return;
@@ -12120,6 +12125,26 @@ fn bg_logs_dir() -> std::path::PathBuf {
     Path::new(&current_config().config_dir).join("logs")
 }
 
+fn bg_log_metas() -> Vec<crate::background_logs::LogMeta> {
+    bg_poll_all();
+    let guard = state().lock().unwrap();
+    guard
+        .background
+        .iter()
+        .map(|b| crate::background_logs::LogMeta {
+            id: b.id.clone(),
+            command: b.command.clone(),
+            pid: Some(b.pid),
+            status: if b.has_exited {
+                format!("Exited ({})", b.exit_code.unwrap_or(0))
+            } else {
+                "Running".to_string()
+            },
+            log_path: b.log_path.clone(),
+        })
+        .collect()
+}
+
 fn bg_read_log_text(log_path: &str) -> String {
     match std::fs::read(log_path) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
@@ -12137,15 +12162,6 @@ fn format_and_truncate_output(output: &str, max_lines: usize, log_path: &str) ->
         );
     }
     trimmed.to_string()
-}
-
-struct ResolvedLog {
-    task: Option<BgSnapshot>,
-    log_path: Option<String>,
-    lines: Vec<String>,
-    total_lines: usize,
-    file_size_bytes: usize,
-    status_text: String,
 }
 
 fn resolve_task_log_info(
@@ -12232,341 +12248,20 @@ fn resolve_task_log_info(
         }
     }
     let total_lines = lines.len();
+    let (task_id, task_pid, task_command) = match &task {
+        Some(t) => (Some(t.id.clone()), Some(t.pid), t.command.clone()),
+        None => (None, None, String::new()),
+    };
     Ok(ResolvedLog {
-        task,
+        task_id,
+        pid: task_pid,
+        command: task_command,
         log_path: log_path_final,
         lines,
         total_lines,
         file_size_bytes,
         status_text,
     })
-}
-
-fn resolved_id_str(resolved: &ResolvedLog) -> String {
-    if let Some(t) = &resolved.task {
-        format!("process \"{}\"", t.id)
-    } else if let Some(lp) = &resolved.log_path {
-        let base = lp.rsplit('/').next().unwrap_or(lp.as_str());
-        format!("file \"{base}\"")
-    } else {
-        "log".to_string()
-    }
-}
-
-fn resolved_pid_str(resolved: &ResolvedLog) -> String {
-    match &resolved.task {
-        Some(t) if t.pid > 0 => format!("PID: {} | ", t.pid),
-        _ => String::new(),
-    }
-}
-
-fn resolved_cmd_str(resolved: &ResolvedLog) -> String {
-    match &resolved.task {
-        Some(t) if !t.command.is_empty() => format!(" | Command: {}", t.command),
-        _ => String::new(),
-    }
-}
-
-fn perform_log_grep(
-    resolved: &ResolvedLog,
-    query: &str,
-    is_regex: bool,
-    case_sensitive: bool,
-    context_lines: Option<f64>,
-    limit: Option<f64>,
-    offset: Option<f64>,
-) -> String {
-    let lines = &resolved.lines;
-    let total_lines = resolved.total_lines;
-    let log_path_disp = resolved.log_path.clone().unwrap_or_else(|| "in-memory".to_string());
-    if query.is_empty() {
-        return "Error: query or pattern parameter is required for grep/search action."
-            .to_string();
-    }
-    let regex_obj: Option<regex::Regex> = if is_regex {
-        match regex::RegexBuilder::new(query)
-            .case_insensitive(!case_sensitive)
-            .build()
-        {
-            Ok(r) => Some(r),
-            Err(e) => return format!("Error invalid regular expression query \"{query}\": {e}"),
-        }
-    } else {
-        None
-    };
-    let query_lower = query.to_lowercase();
-    let is_match = |line: &str| -> bool {
-        let clean = strip_ansi(line);
-        if let Some(r) = &regex_obj {
-            r.is_match(&clean)
-        } else if case_sensitive {
-            clean.contains(query)
-        } else {
-            clean.to_lowercase().contains(&query_lower)
-        }
-    };
-    let context = context_lines.unwrap_or(2.0).max(0.0) as usize;
-    let max_matches = (limit.unwrap_or(50.0) as i64).max(1) as usize;
-    let start_from = (((offset.unwrap_or(1.0)) as i64) - 1).max(0) as usize;
-    let mut matched: Vec<usize> = Vec::new();
-    let mut i = start_from;
-    while i < lines.len() {
-        if is_match(&lines[i]) {
-            matched.push(i);
-            if matched.len() >= max_matches {
-                break;
-            }
-        }
-        i += 1;
-    }
-    let pid_str = resolved_pid_str(resolved);
-    let cmd_str = resolved_cmd_str(resolved);
-    let id_str = resolved_id_str(resolved);
-    if matched.is_empty() {
-        return format!(
-            "Search query: \"{query}\" in {id_str} ({pid_str}Status: {}{cmd_str})\nLog File: {log_path_disp}\nTotal lines searched: {total_lines}\n\nNo matching lines found.",
-            resolved.status_text
-        );
-    }
-    let mut blocks: Vec<(usize, usize)> = Vec::new();
-    for &idx in &matched {
-        let block_start = idx.saturating_sub(context);
-        let block_end = (idx + context).min(lines.len() - 1);
-        if let Some(last) = blocks.last_mut() {
-            if block_start <= last.1 + 1 {
-                if block_end > last.1 {
-                    last.1 = block_end;
-                }
-                continue;
-            }
-        }
-        blocks.push((block_start, block_end));
-    }
-    let match_set: std::collections::HashSet<usize> = matched.iter().copied().collect();
-    let max_line_num = blocks.last().map(|b| b.1 + 1).unwrap_or(0);
-    let pad_width = max_line_num.to_string().len().max(3);
-    let mut sections: Vec<String> = Vec::new();
-    for (start, end) in &blocks {
-        let mut block_lines: Vec<String> = Vec::new();
-        let mut li = *start;
-        while li <= *end {
-            let marker = if match_set.contains(&li) { ">" } else { " " };
-            block_lines.push(format!(
-                "{} {:>pad_width$} | {}",
-                marker,
-                li + 1,
-                strip_ansi(&lines[li]),
-                pad_width = pad_width
-            ));
-            li += 1;
-        }
-        sections.push(block_lines.join("\n"));
-    }
-    let capped_note = if matched.len() >= max_matches {
-        format!(" (capped at {max_matches} matches)")
-    } else {
-        String::new()
-    };
-    format!(
-        "Search query: \"{query}\" in {id_str} ({} matches found{}, total lines: {total_lines})\n{}Status: {}{}\nLog File: {log_path_disp}\n\n[Matches]:\n{}",
-        matched.len(),
-        capped_note,
-        pid_str,
-        resolved.status_text,
-        cmd_str,
-        sections.join("\n  ---\n")
-    )
-}
-
-fn perform_log_slice(
-    resolved: &ResolvedLog,
-    offset: Option<f64>,
-    limit: Option<f64>,
-) -> String {
-    let lines = &resolved.lines;
-    let total_lines = resolved.total_lines;
-    let log_path_disp = resolved.log_path.clone().unwrap_or_else(|| "in-memory".to_string());
-    let pid_str = resolved_pid_str(resolved);
-    let cmd_str = resolved_cmd_str(resolved);
-    let id_str = resolved_id_str(resolved);
-    if total_lines == 0 {
-        return format!(
-            "{id_str} ({pid_str}Status: {}{cmd_str})\nLog File: {log_path_disp}\nTotal lines: 0 (empty log).",
-            resolved.status_text
-        );
-    }
-    let offset_i: i64 = offset.map(|f| f.trunc() as i64).unwrap_or(1);
-    let start_line: usize = if offset.is_some() && offset_i < 0 {
-        ((total_lines as i64) + offset_i + 1).max(1) as usize
-    } else {
-        offset_i.max(1) as usize
-    };
-    let limit_num = (limit.unwrap_or(100.0) as i64).clamp(1, 1000) as usize;
-    let end_line = total_lines.min(start_line + limit_num - 1);
-    if start_line > total_lines {
-        return format!(
-            "Notice: Requested offset ({start_line}) is beyond total lines ({total_lines}).\nLog File: {log_path_disp}\nUse action: 'tail' to view recent lines."
-        );
-    }
-    let pad_width = end_line.to_string().len().max(3);
-    let mut formatted: Vec<String> = Vec::new();
-    let mut li = start_line - 1;
-    while li < end_line {
-        formatted.push(format!(
-            "  {:>pad_width$} | {}",
-            li + 1,
-            strip_ansi(&lines[li]),
-            pad_width = pad_width
-        ));
-        li += 1;
-    }
-    let size_str = if resolved.file_size_bytes > 0 {
-        format!(" ({})", bg_format_bytes(resolved.file_size_bytes as u64))
-    } else {
-        String::new()
-    };
-    let remaining = total_lines - end_line;
-    let nav_hint = if remaining > 0 {
-        format!(
-            "\n\n[Showing {} lines. Remaining: {} lines. Next chunk: offset={}, limit={}]",
-            end_line - start_line + 1,
-            remaining,
-            end_line + 1,
-            limit_num
-        )
-    } else {
-        format!("\n\n[End of log ({total_lines} lines total)]")
-    };
-    format!(
-        "Lines {start_line}-{end_line} of {total_lines}{size_str} from {id_str}\n{pid_str}Status: {}{cmd_str}\nLog File: {log_path_disp}\n\n{}{}",
-        resolved.status_text,
-        formatted.join("\n"),
-        nav_hint
-    )
-}
-
-fn perform_list_logs(limit: Option<f64>) -> String {
-    let log_dir = bg_logs_dir();
-    if !log_dir.exists() {
-        return "No background task logs directory found.".to_string();
-    }
-    let log_dir_disp = log_dir.to_string_lossy().replace('\\', "/");
-    let Ok(rd) = std::fs::read_dir(&log_dir) else {
-        return "No background task logs directory found.".to_string();
-    };
-    let mut entries: Vec<std::path::PathBuf> = rd
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().map(|x| x == "log").unwrap_or(false))
-        .collect();
-    if entries.is_empty() {
-        return format!("No background process log files found in {log_dir_disp}.");
-    }
-    bg_poll_all();
-    let snapshots: Vec<BgSnapshot> = {
-        let guard = state().lock().unwrap();
-        guard.background.iter().map(|b| bg_snapshot_of(b)).collect()
-    };
-    struct LogInfo {
-        status: String,
-        task_id: String,
-        command: String,
-        pid: Option<u32>,
-        full_path: String,
-        line_count: usize,
-        size: u64,
-        mtime_ms: i64,
-    }
-    let mut infos: Vec<LogInfo> = Vec::new();
-    for path in entries.drain(..) {
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let task_id = file_name.strip_suffix(".log").unwrap_or(&file_name).to_string();
-        let full_path = path.to_string_lossy().replace('\\', "/");
-        let snap = snapshots.iter().find(|s| s.id == task_id || s.log_path == full_path);
-        let (command, pid, status) = match snap {
-            Some(s) => {
-                let st = if s.has_exited {
-                    format!("Exited ({})", s.exit_code.unwrap_or(0))
-                } else {
-                    "Running".to_string()
-                };
-                (s.command.clone(), Some(s.pid), st)
-            }
-            None => ("Unknown command".to_string(), None, "Completed".to_string()),
-        };
-        let mut line_count = 0usize;
-        if let Ok(content) = std::fs::read(&path) {
-            let text = String::from_utf8_lossy(&content);
-            let split: Vec<&str> = text.lines().collect();
-            line_count = split.len();
-        }
-        let mtime_ms = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        infos.push(LogInfo {
-            status,
-            task_id,
-            command,
-            pid,
-            full_path,
-            line_count,
-            size: meta.len(),
-            mtime_ms,
-        });
-    }
-    infos.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms));
-    let total = infos.len();
-    let max_items = (limit.unwrap_or(20.0) as i64).max(1) as usize;
-    let format_int = |n: usize| -> String {
-        let s = n.to_string();
-        let mut out = String::new();
-        for (i, c) in s.chars().enumerate() {
-            if i > 0 && (s.len() - i) % 3 == 0 {
-                out.push(',');
-            }
-            out.push(c);
-        }
-        out
-    };
-    let items: Vec<String> = infos
-        .iter()
-        .take(max_items)
-        .map(|info| {
-            let pid_str = match info.pid {
-                Some(p) if p > 0 => format!(" | PID: {p}"),
-                _ => String::new(),
-            };
-            format!(
-                "- [{}] ID: {}{} | Command: \"{}\"\n  Log File: {} ({} lines, {}, updated {})",
-                info.status,
-                info.task_id,
-                pid_str,
-                info.command,
-                info.full_path,
-                format_int(info.line_count),
-                bg_format_bytes(info.size),
-                bg_format_time_ago(info.mtime_ms)
-            )
-        })
-        .collect();
-    let more_notice = if total > max_items {
-        format!("\n... and {} older log files.", total - max_items)
-    } else {
-        String::new()
-    };
-    format!(
-        "Background Task Log Files ({total} total in {log_dir_disp}):\n{}{more_notice}\n\nTip: Use manage_background_process(action: 'grep', processId: '<id>', query: '<term>') to search, or (action: 'tail', processId: '<id>') to view recent output.",
-        items.join("\n")
-    )
 }
 
 fn execute_read_tool_archive(req: &TurnRequest, args: &Value) -> (String, bool) {
@@ -12673,7 +12368,10 @@ fn execute_manage_background(req: &TurnRequest, args: &Value) -> (String, bool) 
                 .collect();
             (lines.join("\n"), false)
         }
-        "list_logs" => (perform_list_logs(get_f64("limit")), false),
+        "list_logs" => (
+            perform_list_logs(get_f64("limit"), &bg_logs_dir(), &bg_log_metas(), now_ms_i64()),
+            false,
+        ),
         "grep" | "search" => match resolve_task_log_info(req, &process_id, &log_path_arg) {
             Ok(resolved) => (
                 perform_log_grep(
@@ -17567,270 +17265,6 @@ fn bg_cwd_in_workspace(task_cwd: &str, workspace: &str) -> bool {
     let p = workspace.replace('\\', "/").trim_end_matches('/').to_lowercase();
     let c = task_cwd.replace('\\', "/").trim_end_matches('/').to_lowercase();
     c == p || c.starts_with(&format!("{}/", p))
-}
-
-#[derive(Clone)]
-struct TimeSnapshot {
-    at_ms: i64,
-    turn: i64,
-    step: i64,
-}
-
-const TIME_CONTEXT_SYNTHETIC_PREFIXES: [&str; 2] = [
-    "[RMemory Agent Memory Context]:",
-    "[System Conversation Summary]:",
-];
-const MAX_CLIENT_TIME_ZONE_LENGTH: usize = 64;
-
-/// TS parity: normalizeClientTimeZone (timeContext.ts) — untrusted client value,
-/// dropped unless it is a real IANA zone of bounded length.
-fn normalize_client_time_zone(value: &str) -> Option<String> {
-    let candidate = value.trim();
-    if candidate.is_empty() || candidate.chars().count() > MAX_CLIENT_TIME_ZONE_LENGTH {
-        return None;
-    }
-    if candidate.parse::<chrono_tz::Tz>().is_ok() {
-        Some(candidate.to_string())
-    } else {
-        None
-    }
-}
-
-/// TS parity: isTimeContextEnabled — only an explicit boolean false disables.
-fn time_context_enabled() -> bool {
-    load_model_config_json()
-        .get("settings")
-        .and_then(|s| s.get("timeContextEnabled"))
-        .map(|v| v != &Value::Bool(false))
-        .unwrap_or(true)
-}
-
-fn host_time_zone_name() -> String {
-    iana_time_zone::get_timezone()
-        .ok()
-        .filter(|zone| zone.parse::<chrono_tz::Tz>().is_ok())
-        .unwrap_or_else(|| "UTC".to_string())
-}
-
-fn format_time_offset(offset_seconds: i64) -> String {
-    let minutes = offset_seconds / 60;
-    let sign = if minutes < 0 { "-" } else { "+" };
-    let absolute = minutes.abs();
-    format!("{}{:02}:{:02}", sign, absolute / 60, absolute % 60)
-}
-
-/// TS parity: formatElapsed — under 1s / 45s / 11m 1s / 2h 5m / 3d 4h.
-fn format_time_context_elapsed(elapsed_ms: i64) -> String {
-    if elapsed_ms < 0 {
-        return "unavailable".to_string();
-    }
-    if elapsed_ms < 1_000 {
-        return "under 1s".to_string();
-    }
-    let total_seconds = ((elapsed_ms as f64) / 1_000.0).round() as i64;
-    let days = total_seconds / 86_400;
-    let hours = (total_seconds % 86_400) / 3_600;
-    let minutes = (total_seconds % 3_600) / 60;
-    let seconds = total_seconds % 60;
-    if days > 0 {
-        return format!("{days}d {hours}h");
-    }
-    if hours > 0 {
-        return if minutes > 0 {
-            format!("{hours}h {minutes}m")
-        } else {
-            format!("{hours}h")
-        };
-    }
-    if minutes > 0 {
-        return if seconds > 0 {
-            format!("{minutes}m {seconds}s")
-        } else {
-            format!("{minutes}m")
-        };
-    }
-    format!("{seconds}s")
-}
-
-/// TS parity: formatZonedTimestamp — `2026-12-08T17:39:30+07:00[Asia/Jakarta]`.
-fn format_zoned_time(
-    now: chrono::DateTime<chrono::Utc>,
-    tz: &chrono_tz::Tz,
-    label: &str,
-) -> String {
-    use chrono::{Datelike as _, Offset as _, Timelike as _};
-    let local = now.with_timezone(tz);
-    let offset = format_time_offset(local.offset().fix().local_minus_utc() as i64);
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}[{}]",
-        local.year(),
-        local.month(),
-        local.day(),
-        local.hour(),
-        local.minute(),
-        local.second(),
-        offset,
-        label
-    )
-}
-
-/// TS parity: countUserTurns — runtime bookkeeping user rows are not requests.
-/// The current turn's user row is persisted by the host turn thread only after
-/// the prompt is built, so it is counted explicitly.
-fn count_user_turns(session_id: &str) -> i64 {
-    let Ok(conn) = open_rw() else {
-        return 1;
-    };
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT content FROM messages WHERE session_id = ?1 AND role = 'user' ORDER BY sequence_order ASC",
-    ) else {
-        return 1;
-    };
-    let rows = stmt.query_map([session_id], |row| row.get::<_, String>(0));
-    let mut turns = 0i64;
-    if let Ok(rows) = rows {
-        for content in rows.flatten() {
-            if TIME_CONTEXT_SYNTHETIC_PREFIXES
-                .iter()
-                .any(|prefix| content.starts_with(prefix))
-            {
-                continue;
-            }
-            turns += 1;
-        }
-    }
-    turns + 1
-}
-
-#[rune::function(keep)]
-fn sa_set_session_time_zone(session_id: &str, zone: &str) -> bool {
-    let Some(normalized) = normalize_client_time_zone(zone) else {
-        return false;
-    };
-    let mut guard = state().lock().unwrap();
-    if let Some(entry) = guard
-        .session_time_zones
-        .iter_mut()
-        .find(|(sid, _)| sid == session_id)
-    {
-        entry.1 = normalized;
-    } else {
-        guard
-            .session_time_zones
-            .push((session_id.to_string(), normalized));
-    }
-    true
-}
-
-/// TS parity: buildTimeContextForStep — fresh clock per prompt build with the
-/// elapsed clock kept per session. Slice prompts are rebuilt once per turn, so
-/// the step position is always 0 (omitted) and a same-turn rebuild reports
-/// "unavailable", matching TS same-step rebuild semantics.
-#[rune::function(keep)]
-fn sa_chrome_system_prompt() -> String {
-    crate::chrome_surface_prompt::CHROME_EXTENSION_SYSTEM_PROMPT.to_string()
-}
-
-#[rune::function(keep)]
-fn sa_studio_system_prompt() -> String {
-    crate::studio_surface_prompt::STUDIO_AGENT_SYSTEM_PROMPT.to_string()
-}
-
-
-#[rune::function(keep)]
-fn sa_time_context(session_id: &str) -> String {
-    if !time_context_enabled() {
-        return String::new();
-    }
-    let turn = count_user_turns(session_id);
-    let step = 0i64;
-    let now = chrono::Utc::now();
-    let now_ms = now.timestamp_millis();
-    let (zone_name, browser_zone) = {
-        let guard = state().lock().unwrap();
-        match guard
-            .session_time_zones
-            .iter()
-            .find(|(sid, _)| sid == session_id)
-        {
-            Some((_, zone)) => (zone.clone(), true),
-            None => (String::new(), false),
-        }
-    };
-    let zone_name = if zone_name.is_empty() {
-        host_time_zone_name()
-    } else {
-        zone_name
-    };
-    let parsed_zone = zone_name.parse::<chrono_tz::Tz>().ok();
-    let zone_label = if parsed_zone.is_some() {
-        zone_name.clone()
-    } else {
-        "UTC".to_string()
-    };
-    let tz = parsed_zone.unwrap_or(chrono_tz::Tz::UTC);
-    let previous = {
-        let guard = state().lock().unwrap();
-        guard
-            .time_snapshots
-            .iter()
-            .find(|(sid, _)| sid == session_id)
-            .map(|(_, snap)| snap.clone())
-    };
-    let same_step = previous
-        .as_ref()
-        .map(|p| p.turn == turn && p.step == step)
-        .unwrap_or(false);
-    let elapsed = if same_step {
-        "unavailable".to_string()
-    } else {
-        previous
-            .as_ref()
-            .map(|p| format_time_context_elapsed(now_ms - p.at_ms))
-            .unwrap_or_else(|| "unavailable".to_string())
-    };
-    let position = if turn > 0 && step > 0 {
-        format!("turn {turn}, step {step}")
-    } else if turn > 0 {
-        format!("turn {turn}")
-    } else if step > 0 {
-        format!("step {step}")
-    } else {
-        "this step".to_string()
-    };
-    let zone_line = if browser_zone {
-        format!("Browser time zone for this request: {zone_label}. Interpret otherwise-unqualified dates and times in this zone.")
-    } else {
-        format!("Time zone in use: {zone_label}. Interpret otherwise-unqualified dates and times in this zone.")
-    };
-    let body = format!(
-        "time-context\nSupersedes earlier snapshots\n\ntime-context\nTime sampled while preparing {position}: {}\n{zone_line}\nElapsed since the preceding step context: {elapsed}.",
-        format_zoned_time(now, &tz, &zone_label)
-    );
-    let advance = previous
-        .as_ref()
-        .map(|p| turn > p.turn || step > p.step)
-        .unwrap_or(true);
-    if advance {
-        let mut guard = state().lock().unwrap();
-        let snapshot = TimeSnapshot {
-            at_ms: now_ms,
-            turn,
-            step,
-        };
-        if let Some(entry) = guard
-            .time_snapshots
-            .iter_mut()
-            .find(|(sid, _)| sid == session_id)
-        {
-            entry.1 = snapshot;
-        } else {
-            guard
-                .time_snapshots
-                .push((session_id.to_string(), snapshot));
-        }
-    }
-    body
 }
 
 /// TS parity: RUNNING PROCESSES notice from live background tasks in workspace.
