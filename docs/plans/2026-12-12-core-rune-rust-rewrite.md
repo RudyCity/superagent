@@ -1001,6 +1001,14 @@ contracts below, captured from source and live responses:
   stale-cleaned/background-snapshot accessors; shared helpers
   (`acquire_write_lock`, `slash_norm_path`, redaction) are re-exported
   from the host for existing consumers.
+- **C123 Modularization stage 3 (background family)** (slice 113): the
+  background-process record (`BgProc`, now `pub(crate)` in the module),
+  spawn/poll/snapshot helpers, log resolution, tool-archive reads,
+  `manage_background_process`, `inspect_background_log`, kill/view
+  executors and the shared `hidden_command`/`run_hidden` helpers move
+  to `bg_tools.rs` (~1,500 lines). The host re-exports
+  `hidden_command`/`run_hidden`/`bg_poll_all`/`PROTECTED_PROCESS_NAMES`
+  for existing consumers, and `HostState.background` is `pub(crate)`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1177,6 +1185,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U225** Modularization (slice 113): process-kill helpers
+  (`kill_specific_process`, `proc_parent_pid`, taskkill) stay in the
+  host; the module imports them. Remaining host concentration:
+  provider transport, dispatch hub/gates, permission infra, journal/
+  turn processing, compaction, schedule/tray/core lifecycle, MCP
+  client and misc executors. Next stage is the Cargo workspace split
+  per family crate.
 - **U224** Modularization (slice 112): `MEMORY_SCHEMA`/`LOCK_SCHEMA`
   stay defined in the host as `pub(crate)` constants imported by the
   module. Remaining in host: provider transport, dispatch hub and
@@ -2758,6 +2773,14 @@ Slice 112 (measured 2026-12-14):
 | Live shared family (release-fast binary + local stub) | — | shared save/read round-trip and lock stats over real HTTP | ✓ |
 | Regression: slices 1–111 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` intermittent load flake) | ✓ |
 
+Slice 113 (measured 2026-12-14):
+
+| Target | Baseline | Slice 113 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `session_and_background_tools` / `inspect_background_log_actions_flow` | — | 2/2 pass after extraction | PARITY ✓ (refactor scope) |
+| Live background family (release-fast binary + local stub) | — | real background echo process: start, tail log marker, process list over HTTP | ✓ |
+| Regression: slices 1–112 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2797,7 +2820,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–112 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–113 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

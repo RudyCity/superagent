@@ -682,3 +682,11 @@ with their own Rune registrar. Focused lock/pinned/context/prompt
 tests, the full suite (78/78, desk_flow excluded; one shared-memory
 load flake passed on rerun) and a live run (save/read shared memory,
 lock stats over HTTP) prove no behavior change.
+
+Slice 113 (modularization stage 3, background family) evidence: BgProc,
+spawn/poll/log resolution, tool-archive reads and the background
+management/kill/view executors moved to `bg_tools.rs` (~1,500 lines);
+shared hidden-process helpers are re-exported from the host. Focused
+background tests, the full suite (78/78, desk_flow excluded) and a live
+run (real background echo process start/tail/list over HTTP) prove no
+behavior change.

@@ -4,6 +4,7 @@
 
 pub mod action_errors;
 pub mod background_logs;
+pub mod bg_tools;
 pub mod browser_tools;
 pub mod chrome_surface_prompt;
 pub mod cli_bridge_tools;
