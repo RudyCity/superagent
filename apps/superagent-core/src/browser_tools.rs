@@ -7,12 +7,17 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::{Map, Value};
 
 use crate::host::{
-    ask_permission, current_config, hidden_command, home_dir, http_get_full, http_get_text,
+    ask_permission, current_config, file_policy, hidden_command, home_dir, http_get_full,
+    http_get_text,
     iso_from_ms, normalize_cmp_path, now_ms_i64, pl_as_string, pl_content_matches, rand_bytes,
-    resolve_against_workspace, resolve_path, sa_uuid, session_granted, state, vis_eval, yolo_mode,
+    pl_split_shell_words, resolve_against_workspace, resolve_path, run_hidden, sa_uuid,
+    session_granted, state, yolo_mode, Policy, core_http_read_response,
     ToolCallAccum, TurnRequest,
 };
-use crate::pdf_tools::resolve_bundled_script_dir;
+use crate::pdf_tools::{resolve_bundled_script, resolve_bundled_script_dir};
+use crate::rmemory_tools::rm_arg_string;
+use crate::service_tools::{svc_http_get, svc_now_ms};
+use crate::studio_tools::stu_normalize_path;
 use crate::team_tools::team_arg_string;
 
 const CDP_PORT_CLOSED_MSG: &str = "Chrome is not running with --remote-debugging-port=9222. Launch Chrome via launch_chrome_profile(remoteDebuggingPort: 9222) or run scripts/chrome-debug.bat, then retry. launch_chrome_profile uses an isolated debug profile, so it starts without closing or killing the user's running Chrome instances. FORBIDDEN: Do NOT attempt to kill the user's running Chrome processes with taskkill or shell commands.";
@@ -14489,5 +14494,3542 @@ pub(crate) fn execute_control_chrome_cdp(
             (failed_text, true)
         }
     }
+}
+
+// ---- Browser remainder (profiles/vision/stubs/stop) ----
+
+fn chrome_user_data_path() -> String {
+    let home = home_dir().to_string_lossy().replace('\\', "/");
+    if cfg!(windows) {
+        let local = std::env::var("LOCALAPPDATA")
+            .map(|v| v.replace('\\', "/"))
+            .unwrap_or_else(|_| format!("{home}/AppData/Local"));
+        format!("{local}/Google/Chrome/User Data")
+    } else if cfg!(target_os = "macos") {
+        format!("{home}/Library/Application Support/Google/Chrome")
+    } else {
+        format!("{home}/.config/google-chrome")
+    }
+}
+
+#[derive(Clone)]
+struct ChromeProfileInfo {
+    directory_name: String,
+    name: String,
+    email: Option<String>,
+    is_g_suite: bool,
+    avatar_icon: Option<String>,
+}
+
+fn detect_chrome_profiles(
+    custom_user_data_path: Option<&str>,
+    allow_directory_fallback: bool,
+) -> Vec<ChromeProfileInfo> {
+    let user_data_path = custom_user_data_path
+        .map(|s| s.to_string())
+        .unwrap_or_else(chrome_user_data_path);
+    let mut profiles: Vec<ChromeProfileInfo> = Vec::new();
+    let local_state_path = format!("{user_data_path}/Local State");
+    let read_result: Result<Value, String> = (|| {
+        let text = std::fs::read_to_string(&local_state_path)
+            .map_err(|e| e.to_string())?;
+        serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())
+    })();
+    match read_result {
+        Ok(local_state) => {
+            if let Some(info_cache) = local_state
+                .pointer("/profile/info_cache")
+                .and_then(|v| v.as_object())
+            {
+                for (dir_name, profile_data) in info_cache {
+                    let name = profile_data
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(dir_name.as_str())
+                        .to_string();
+                    let email = profile_data
+                        .get("user_name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            profile_data
+                                .get("user_email")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                        })
+                        .map(|s| s.to_string());
+                    let is_g_suite = profile_data
+                        .get("is_using_default_name")
+                        .and_then(|v| v.as_bool())
+                        .map(|b| !b)
+                        .unwrap_or(false)
+                        && profile_data
+                            .get("hosted_domain")
+                            .and_then(|v| v.as_str())
+                            .map(|s| !s.is_empty())
+                            .unwrap_or(false);
+                    profiles.push(ChromeProfileInfo {
+                        directory_name: dir_name.clone(),
+                        name,
+                        email,
+                        is_g_suite,
+                        avatar_icon: profile_data
+                            .get("avatar_icon")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string()),
+                    });
+                }
+            }
+        }
+        Err(_) => {
+            if allow_directory_fallback {
+                if let Ok(rd) = std::fs::read_dir(&user_data_path) {
+                    let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+                    entries.sort_by_key(|e| e.file_name());
+                    for entry in entries {
+                        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                        let entry_name = entry.file_name().to_string_lossy().to_string();
+                        if is_dir
+                            && (entry_name == "Default"
+                                || entry_name.starts_with("Profile "))
+                        {
+                            profiles.push(ChromeProfileInfo {
+                                directory_name: entry_name.clone(),
+                                name: entry_name,
+                                email: None,
+                                is_g_suite: false,
+                                avatar_icon: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    profiles
+}
+
+fn extract_chrome_profile_dir(command_line: &str) -> Option<String> {
+    let marker = "--profile-directory=";
+    let start = command_line.find(marker)? + marker.len();
+    let rest = &command_line[start..];
+    if let Some(stripped) = rest.strip_prefix('"') {
+        let end = stripped.find('"')?;
+        Some(stripped[..end].to_string())
+    } else {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let value = &rest[..end];
+        if value.is_empty() {
+            None
+        } else {
+            Some(value.to_string())
+        }
+    }
+}
+
+fn is_chrome_browser_main(command_line: &str) -> bool {
+    command_line.contains("--profile-directory=") && !command_line.contains("--type=")
+}
+
+#[derive(Clone)]
+struct ChromeWindowInfo {
+    hwnd: i64,
+    title: String,
+    tabs: Vec<String>,
+    tabs_available: bool,
+}
+
+#[derive(Clone)]
+struct ChromeBrowserInfo {
+    pid: i64,
+    profile_dir: String,
+    profile_name: String,
+    start_time: String,
+    windows: Vec<ChromeWindowInfo>,
+}
+
+fn parse_windows_scan_result(raw: &Value) -> Vec<ChromeBrowserInfo> {
+    let items: Vec<Value> = match raw {
+        Value::Array(arr) => arr.clone(),
+        other => vec![other.clone()],
+    };
+    let mut out: Vec<ChromeBrowserInfo> = Vec::new();
+    for item in &items {
+        if !item.is_object() {
+            continue;
+        }
+        let cmd = item
+            .get("commandLine")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !is_chrome_browser_main(cmd) {
+            continue;
+        }
+        let Some(dir) = extract_chrome_profile_dir(cmd) else {
+            continue;
+        };
+        let mut windows: Vec<ChromeWindowInfo> = Vec::new();
+        if let Some(raw_windows) = item.get("windows").and_then(|v| v.as_array()) {
+            for w in raw_windows {
+                if !w.is_object() {
+                    continue;
+                }
+                let tabs: Vec<String> = w
+                    .get("tabs")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|t| t.as_str().unwrap_or("").to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                windows.push(ChromeWindowInfo {
+                    hwnd: w.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0),
+                    title: w.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    tabs,
+                    tabs_available: w
+                        .get("tabsAvailable")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                });
+            }
+        }
+        out.push(ChromeBrowserInfo {
+            pid: item.get("pid").and_then(|v| v.as_i64()).unwrap_or(0),
+            profile_dir: dir.clone(),
+            profile_name: dir,
+            start_time: item
+                .get("startTime")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            windows,
+        });
+    }
+    out
+}
+
+const CHROME_SCAN_PS: &str = r##"Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class W32 {
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  public delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
+}
+"@
+$winMap = @{}
+$cb = {
+  param($h,$l)
+  if ([W32]::IsWindowVisible($h)) {
+    $sb = New-Object Text.StringBuilder 512
+    [W32]::GetWindowText($h,$sb,512) | Out-Null
+    $t = $sb.ToString()
+    if ($t -ne "") {
+      $procId = 0
+      [W32]::GetWindowThreadProcessId($h,[ref]$procId) | Out-Null
+      $k = "$procId"
+      if (-not $winMap.ContainsKey($k)) { $winMap[$k] = @() }
+      $winMap[$k] += @{ hwnd = [int64]$h; title = $t }
+    }
+  }
+  return $true
+}
+[W32]::EnumWindows($cb, [IntPtr]::Zero) | Out-Null
+$result = @()
+$procs = Get-CimInstance Win32_Process -Filter "Name='chrome.exe'"
+foreach ($p in $procs) {
+  $cl = "$($p.CommandLine)"
+  if ($cl -like '*--profile-directory=*' -and $cl -notlike '*--type=*') {
+    $wins = @()
+    foreach ($w in $winMap["$([int]$p.ProcessId)"]) {
+      $wins += @{ hwnd = $w.hwnd; title = $w.title; tabs = @(); tabsAvailable = $false }
+    }
+    $result += @{ pid = [int]$p.ProcessId; commandLine = $cl; startTime = $p.CreationDate.ToString('yyyy-MM-dd HH:mm:ss'); windows = @($wins) }
+  }
+}
+$result | ConvertTo-Json -Depth 5 -Compress"##;
+
+fn chrome_scan_browsers() -> Result<Vec<ChromeBrowserInfo>, String> {
+    #[cfg(windows)]
+    {
+        let stdout = run_ps_encoded(CHROME_SCAN_PS, 30000)?;
+        let raw = stdout.trim();
+        if raw.is_empty() {
+            return Ok(Vec::new());
+        }
+        let parsed: Value = match serde_json::from_str(raw) {
+            Ok(v) => v,
+            Err(_) => return Ok(Vec::new()),
+        };
+        Ok(parse_windows_scan_result(&parsed))
+    }
+    #[cfg(not(windows))]
+    {
+        let out = run_hidden_full(
+            "ps",
+            &["-ax".to_string(), "-o".to_string(), "pid,lstart,command".to_string()],
+            30000,
+        )
+        .ok_or_else(|| "ps scan failed".to_string())?;
+        let stdout = out.1;
+        let mut browsers: Vec<ChromeBrowserInfo> = Vec::new();
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            let mut parts = trimmed.splitn(7, char::is_whitespace);
+            let pid_str: String = parts.next().unwrap_or("").to_string();
+            let Ok(pid) = pid_str.parse::<i64>() else {
+                continue;
+            };
+            let day = parts.next().unwrap_or("");
+            let mon = parts.next().unwrap_or("");
+            let date = parts.next().unwrap_or("");
+            let time = parts.next().unwrap_or("");
+            let year = parts.next().unwrap_or("");
+            let cmd = parts.next().unwrap_or("");
+            if day.is_empty() || mon.is_empty() || date.is_empty() || time.is_empty() || year.is_empty() {
+                continue;
+            }
+            let exe = cmd
+                .trim()
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_lowercase();
+            if !exe.contains("chrome") {
+                continue;
+            }
+            if !is_chrome_browser_main(cmd) {
+                continue;
+            }
+            let Some(dir) = extract_chrome_profile_dir(cmd) else {
+                continue;
+            };
+            browsers.push(ChromeBrowserInfo {
+                pid,
+                profile_dir: dir.clone(),
+                profile_name: dir,
+                start_time: format!("{day} {mon} {date} {time} {year}"),
+                windows: Vec::new(),
+            });
+        }
+        Ok(browsers)
+    }
+}
+
+fn chrome_safe_scan(what: &str) -> Result<Vec<ChromeBrowserInfo>, String> {
+    chrome_scan_browsers()
+        .map_err(|e| format!("Failed to scan Chrome {}: {}", what, e))
+}
+
+fn chrome_apply_display_names(browsers: &mut [ChromeBrowserInfo]) {
+    for p in detect_chrome_profiles(None, true) {
+        for b in browsers.iter_mut() {
+            if b.profile_dir == p.directory_name && !p.name.is_empty() {
+                b.profile_name = p.name.clone();
+            }
+        }
+    }
+}
+
+fn chrome_enrich_tabs(browsers: &mut [ChromeBrowserInfo]) {
+    #[cfg(windows)]
+    {
+        let mut hwnds: Vec<i64> = Vec::new();
+        for b in browsers.iter() {
+            for w in &b.windows {
+                if w.hwnd != 0 {
+                    hwnds.push(w.hwnd);
+                }
+            }
+        }
+        if hwnds.is_empty() {
+            return;
+        }
+        let hwnd_list: Vec<String> = hwnds.iter().map(|h| h.to_string()).collect();
+        let script = format!(
+            r##"$hwnds = @({list})
+$uiaOk = $false
+try {{ Add-Type -AssemblyName UIAutomationClient; $uiaOk = $true }} catch {{}}
+$out = @()
+foreach ($hwnd in $hwnds) {{
+  $tabs = @(); $ok = $false
+  if ($uiaOk) {{
+    try {{
+      $el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]([int64]$hwnd))
+      if ($null -ne $el) {{
+        $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+        $found = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        foreach ($t in $found) {{
+          try {{ $n = $t.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::NameProperty); if ($n) {{ $tabs += [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$n)) }} }} catch {{}}
+        }}
+        if ($tabs.Count -gt 0) {{ $ok = $true }}
+      }}
+    }} catch {{}}
+  }}
+  $out += @{{ hwnd = [int64]$hwnd; tabs = @($tabs); tabsAvailable = $ok }}
+}}
+$out | ConvertTo-Json -Depth 4 -Compress"##,
+            list = hwnd_list.join(", ")
+        );
+        let Ok(stdout) = run_ps_encoded(&script, 20000) else {
+            return;
+        };
+        let raw = stdout.trim();
+        if raw.is_empty() {
+            return;
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
+            return;
+        };
+        let items: Vec<Value> = match parsed {
+            Value::Array(arr) => arr,
+            other => vec![other],
+        };
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        for item in &items {
+            let Some(hwnd) = item.get("hwnd").and_then(|v| v.as_i64()) else {
+                continue;
+            };
+            let tabs_available = item
+                .get("tabsAvailable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let tabs: Vec<String> = item
+                .get("tabs")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|t| {
+                            let s = t.as_str()?;
+                            if s.is_empty() {
+                                return None;
+                            }
+                            match STANDARD.decode(s) {
+                                Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+                                Err(_) => Some(s.to_string()),
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            for b in browsers.iter_mut() {
+                for w in b.windows.iter_mut() {
+                    if w.hwnd == hwnd {
+                        w.tabs = tabs.clone();
+                        w.tabs_available = tabs_available;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn chrome_format_browser_block(b: &ChromeBrowserInfo) -> String {
+    let profile_label = if !b.profile_name.is_empty() && b.profile_name != b.profile_dir {
+        format!("{} (\"{}\")", b.profile_dir, b.profile_name)
+    } else {
+        b.profile_dir.clone()
+    };
+    let mut lines: Vec<String> = vec![format!(
+        "PID {} | Profile: {} | Started: {}",
+        b.pid, profile_label, b.start_time
+    )];
+    if b.windows.is_empty() {
+        lines.push("  (no visible windows enumerated)".to_string());
+    }
+    for w in &b.windows {
+        lines.push(format!("  Window: \"{}\"", w.title));
+        if w.tabs_available && !w.tabs.is_empty() {
+            lines.push(format!(
+                "    Tabs ({}): {}",
+                w.tabs.len(),
+                w.tabs
+                    .iter()
+                    .map(|t| format!("\"{t}\""))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            ));
+        } else {
+            lines.push("    Tabs: unavailable".to_string());
+        }
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn execute_list_running_chrome() -> (String, bool) {
+    let mut browsers = match chrome_safe_scan("processes") {
+        Ok(b) => b,
+        Err(e) => return (e, true),
+    };
+    if browsers.is_empty() {
+        return ("No running Chrome browser processes found.".to_string(), false);
+    }
+    chrome_apply_display_names(&mut browsers);
+    chrome_enrich_tabs(&mut browsers);
+    let mut lines: Vec<String> = vec![format!(
+        "### Running Chrome browsers ({})",
+        browsers.len()
+    )];
+    for b in &browsers {
+        lines.push(chrome_format_browser_block(b));
+    }
+    lines.push(String::new());
+    lines.push("_Tabs_: titles only (no URLs). Tab data is UI-Automation best-effort and marked unavailable when inaccessible. Scans run under strict timeouts and never hang._".to_string());
+    (lines.join("\n"), false)
+}
+
+pub(crate) fn execute_close_chrome_profile(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let target = args
+        .get("profileName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if target.is_empty() {
+        return ("profileName is required and must not be empty.".to_string(), true);
+    }
+    let browsers = match chrome_safe_scan("processes") {
+        Ok(b) => b,
+        Err(e) => return (e, true),
+    };
+    let victims: Vec<&ChromeBrowserInfo> = browsers
+        .iter()
+        .filter(|b| b.profile_dir == target)
+        .collect();
+    if victims.is_empty() {
+        return (
+            format!(
+                "No running Chrome browser found for profile \"{}\". Nothing was closed.",
+                target
+            ),
+            false,
+        );
+    }
+    let mode = yolo_mode();
+    let allowed = session_granted(&req.session_id) || mode == "full" || mode == "scoped";
+    if !allowed && !ask_permission(req, tc, args, description, false) {
+        return ("Permission denied by user".to_string(), true);
+    }
+    let window_count: usize = victims.iter().map(|b| b.windows.len()).sum();
+    let mut killed: Vec<i64> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for b in &victims {
+        let result = if cfg!(windows) {
+            match hidden_command("taskkill")
+                .args(["/F", "/PID", &b.pid.to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .status()
+            {
+                Ok(s) if s.success() => Ok(()),
+                Ok(_) => Err("taskkill failed".to_string()),
+                Err(e) => Err(e.to_string()),
+            }
+        } else {
+            match hidden_command("kill")
+                .arg(b.pid.to_string())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .status()
+            {
+                Ok(s) if s.success() => Ok(()),
+                Ok(_) => Err("kill failed".to_string()),
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        match result {
+            Ok(()) => killed.push(b.pid),
+            Err(e) => failed.push(format!("PID {}: {}", b.pid, e)),
+        }
+    }
+    let mut parts: Vec<String> = vec![format!(
+        "Closed Chrome profile \"{}\": {} process(es) terminated{}.",
+        target,
+        killed.len(),
+        if killed.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " (PID {})",
+                killed
+                    .iter()
+                    .map(|p| p.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    )];
+    parts.push(format!(
+        "WARNING: Chrome shares one browser process across profiles -- this closed {} visible window(s) across ALL profiles using the terminated process, not just \"{}\".",
+        window_count, target
+    ));
+    if !failed.is_empty() {
+        parts.push(format!("Failed: {}", failed.join("; ")));
+    }
+    (parts.join("\n"), false)
+}
+
+pub(crate) fn execute_close_chrome_window(args: &Value) -> (String, bool) {
+    let hwnd_raw = args.get("hwnd").cloned().unwrap_or(Value::Null);
+    let sub = args
+        .get("titleSubstring")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let hwnd_present = !hwnd_raw.is_null();
+    if !hwnd_present && sub.is_empty() {
+        return (
+            "Provide hwnd (from list_running_chrome) or titleSubstring.".to_string(),
+            true,
+        );
+    }
+    let hwnd_valid: Option<i64> = hwnd_raw
+        .as_f64()
+        .filter(|f| f.is_finite() && f.fract() == 0.0 && *f > 0.0)
+        .map(|f| f as i64);
+    if hwnd_present && hwnd_valid.is_none() {
+        let shown = match &hwnd_raw {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        return (
+            format!(
+                "Invalid hwnd \"{}\": must be a positive integer from list_running_chrome.",
+                shown
+            ),
+            true,
+        );
+    }
+    if !cfg!(windows) {
+        return (
+            "close_chrome_window is only supported on Windows.".to_string(),
+            true,
+        );
+    }
+    let browsers = match chrome_safe_scan("windows") {
+        Ok(b) => b,
+        Err(e) => return (e, true),
+    };
+    let target_hit: (ChromeBrowserInfo, ChromeWindowInfo);
+    if let Some(hwnd) = hwnd_valid {
+        let mut found: Option<(ChromeBrowserInfo, ChromeWindowInfo)> = None;
+        for b in &browsers {
+            for w in &b.windows {
+                if w.hwnd == hwnd {
+                    found = Some((b.clone(), w.clone()));
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        let Some(hit) = found else {
+            return (
+                format!(
+                    "No scanned Chrome window has HWND {}. Nothing was closed. Run list_running_chrome to see current windows.",
+                    hwnd
+                ),
+                false,
+            );
+        };
+        target_hit = hit;
+    } else {
+        let sub_lower = sub.to_lowercase();
+        let mut hits: Vec<(ChromeBrowserInfo, ChromeWindowInfo)> = Vec::new();
+        for b in &browsers {
+            for w in &b.windows {
+                if w.title.to_lowercase().contains(sub_lower.as_str()) {
+                    hits.push((b.clone(), w.clone()));
+                }
+            }
+        }
+        if hits.is_empty() {
+            return (
+                format!(
+                    "No Chrome window title matches \"{}\". Nothing was closed.",
+                    sub
+                ),
+                false,
+            );
+        }
+        if hits.len() > 1 {
+            let list = hits
+                .iter()
+                .map(|(_, w)| format!("HWND {}: \"{}\"", w.hwnd, w.title))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return (
+                format!(
+                    "Title \"{}\" matched {} windows -- refusing to guess. Nothing was closed. Be more specific or use hwnd. Matches: {}",
+                    sub,
+                    hits.len(),
+                    list
+                ),
+                false,
+            );
+        }
+        target_hit = hits.into_iter().next().unwrap();
+    }
+    let (browser, window_info) = target_hit;
+    let ps_script = format!(
+        r##"Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class W32WmClose {{
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+}}
+"@
+[W32WmClose]::SendMessage([IntPtr]{}, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null"##,
+        window_info.hwnd
+    );
+    match run_ps_encoded(&ps_script, 15000) {
+        Ok(_) => (
+            format!(
+                "Sent WM_CLOSE to window \"{}\" (HWND {}, PID {}). The browser process was NOT terminated; other windows are unaffected.",
+                window_info.title, window_info.hwnd, browser.pid
+            ),
+            false,
+        ),
+        Err(e) => (
+            format!(
+                "Failed to close window \"{}\" (HWND {}): {}",
+                window_info.title, window_info.hwnd, e
+            ),
+            true,
+        ),
+    }
+}
+
+pub(crate) fn execute_list_chrome_profiles(args: &Value) -> (String, bool) {
+    let custom = args
+        .get("customUserDataPath")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let user_data_path = custom.clone().unwrap_or_else(chrome_user_data_path);
+    let allow_fallback = args.get("strictLocalState") != Some(&Value::Bool(true));
+    let profiles = detect_chrome_profiles(custom.as_deref(), allow_fallback);
+    if profiles.is_empty() {
+        return (
+            format!(
+                "No Chrome profiles detected in User Data directory: `{}`. Ensure Google Chrome is installed on this system.",
+                user_data_path
+            ),
+            false,
+        );
+    }
+    let mut lines: Vec<String> = vec![
+        format!("### Chrome Profiles Found ({})", profiles.len()),
+        format!("**User Data Path**: `{}`\n", user_data_path),
+        "| Directory | Profile Name | User / Email | Full Path |".to_string(),
+        "| --- | --- | --- | --- |".to_string(),
+    ];
+    for p in &profiles {
+        let email = p
+            .email
+            .as_ref()
+            .map(|e| format!("`{}`", e))
+            .unwrap_or_else(|| "—".to_string());
+        lines.push(format!(
+            "| `{}` | **{}** | {} | `{}/{}` |",
+            p.directory_name, p.name, email, user_data_path, p.directory_name
+        ));
+    }
+    lines.push("\n*To launch Chrome with a specific profile on Windows:*".to_string());
+    lines.push(format!(
+        "```cmd\nstart chrome --profile-directory=\"{}\"\n```",
+        profiles[0].directory_name
+    ));
+    (lines.join("\n"), false)
+}
+
+fn chrome_discover_executable() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let mut candidates: Vec<String> = vec![
+            "C:/Program Files/Google/Chrome/Application/chrome.exe".to_string(),
+            "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe".to_string(),
+        ];
+        if let Ok(lad) = std::env::var("LOCALAPPDATA") {
+            candidates.push(format!(
+                "{}/Google/Chrome/Application/chrome.exe",
+                lad.replace('\\', "/")
+            ));
+        }
+        for env_key in ["PROGRAMFILES", "PROGRAMFILES(X86)"] {
+            if let Ok(v) = std::env::var(env_key) {
+                candidates.push(format!(
+                    "{}/Google/Chrome/Application/chrome.exe",
+                    v.replace('\\', "/")
+                ));
+            }
+        }
+        for cand in candidates {
+            if Path::new(&cand).exists() {
+                return Some(cand);
+            }
+        }
+        Some("chrome.exe".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"] {
+            if hidden_command("which")
+                .arg(name)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                return Some(name.to_string());
+            }
+        }
+        None
+    }
+}
+
+pub(crate) fn execute_launch_chrome_profile(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let get_str = |key: &str| -> String {
+        match args.get(key) {
+            Some(Value::String(s)) => s.clone(),
+            _ => String::new(),
+        }
+    };
+    let profile_name_raw = match args.get("profileName") {
+        Some(Value::String(s)) => s.clone(),
+        _ => "Default".to_string(),
+    };
+    let safe_profile: String = profile_name_raw
+        .chars()
+        .filter(|c| *c != '"' && *c != '\'' && *c != '\\')
+        .collect();
+    let url = get_str("url");
+    let mode = {
+        let m = get_str("mode");
+        if m.is_empty() {
+            "auto".to_string()
+        } else {
+            m
+        }
+    };
+    if mode == "virtual-display" && !cfg!(target_os = "linux") {
+        return (
+            format!(
+                "Failed to launch Chrome: Virtual display mode (Xvfb/minimal WM) is only supported on Linux. On {}, use 'headed' or 'headless' mode.",
+                if cfg!(windows) {
+                    "win32"
+                } else if cfg!(target_os = "macos") {
+                    "darwin"
+                } else {
+                    "linux"
+                }
+            ),
+            true,
+        );
+    }
+    #[cfg(target_os = "linux")]
+    if mode == "headed" {
+        let has_display = std::env::var("DISPLAY").map(|v| !v.is_empty()).unwrap_or(false)
+            || std::env::var("WAYLAND_DISPLAY").map(|v| !v.is_empty()).unwrap_or(false);
+        if !has_display {
+            return (
+                "Failed to launch Chrome: Cannot launch Chrome in 'headed' mode on Linux because neither DISPLAY nor WAYLAND_DISPLAY is set. Use 'headless' mode or provide an active display server."
+                    .to_string(),
+                true,
+            );
+        }
+    }
+    let requested_port: Option<i64> = args
+        .get("remoteDebuggingPort")
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite())
+        .map(|f| f.trunc() as i64);
+    let managed_cdp = args.get("managedCdp") == Some(&Value::Bool(true));
+    let requested_debug_port: Option<i64> =
+        requested_port.or(if managed_cdp { Some(9222) } else { None });
+    let mode_is_virtual = mode == "virtual-display";
+    if requested_debug_port.is_some() || mode_is_virtual {
+        // planManagedChromeLaunch validation (verbatim codes).
+        let port = requested_debug_port.unwrap_or(9222);
+        let fail = |msg: String| -> (String, bool) {
+            (format!("Failed to launch Chrome with profile `{}`: {}", safe_profile, msg), true)
+        };
+        if !(1024..=65535).contains(&port) {
+            return fail(
+                "MANAGED_CDP_INVALID_PORT: select a local TCP port between 1024 and 65535."
+                    .to_string(),
+            );
+        }
+        if args.get("isolated") == Some(&Value::Bool(false)) {
+            return fail(
+                "MANAGED_CDP_ISOLATION_REQUIRED: debug Chrome must use an isolated profile; use Delegate-CDP for an existing login."
+                    .to_string(),
+            );
+        }
+        let plan_profile = profile_name_raw.clone();
+        let is_valid_profile = plan_profile == "Default"
+            || {
+                let rest = plan_profile.strip_prefix("Profile ");
+                match rest {
+                    Some(digits) => {
+                        !digits.is_empty()
+                            && digits.len() <= 3
+                            && digits.chars().all(|c| c.is_ascii_digit())
+                            && digits.chars().next().map(|c| c != '0').unwrap_or(false)
+                    }
+                    None => false,
+                }
+            };
+        if !is_valid_profile {
+            return fail(
+                "MANAGED_CDP_INVALID_PROFILE: use Default or Profile N inside the isolated data directory."
+                    .to_string(),
+            );
+        }
+        let plan_url = {
+            let u = url.trim();
+            if u.is_empty() {
+                "about:blank".to_string()
+            } else {
+                u.to_string()
+            }
+        };
+        if plan_url.chars().count() > 2048 {
+            return fail("MANAGED_CDP_INVALID_URL: URL exceeds 2048 characters.".to_string());
+        }
+        if plan_url != "about:blank" {
+            let valid_url = {
+                let lower = plan_url.to_lowercase();
+                let after = lower
+                    .strip_prefix("https://")
+                    .or_else(|| lower.strip_prefix("http://"));
+                match after {
+                    Some(rest) => {
+                        let hostpart = rest.split(['/', '?', '#']).next().unwrap_or("");
+                        !hostpart.is_empty() && !hostpart.contains('@')
+                    }
+                    None => false,
+                }
+            };
+            if !valid_url {
+                let has_creds = plan_url.contains('@');
+                return fail(if has_creds {
+                    "MANAGED_CDP_INVALID_URL: only HTTP(S) URLs without embedded credentials are permitted."
+                        .to_string()
+                } else {
+                    "MANAGED_CDP_INVALID_URL: use an absolute HTTP(S) URL or about:blank."
+                        .to_string()
+                });
+            }
+        }
+        let explicit_dir = {
+            let d = get_str("userDataDir");
+            if d.is_empty() {
+                None
+            } else {
+                Some(d)
+            }
+        };
+        let home_slashed = home_dir().to_string_lossy().replace('\\', "/");
+        let dir = explicit_dir.clone().unwrap_or_else(|| {
+            if port == 9222 {
+                format!("{home_slashed}/.superagent-r/chrome-debug-profile")
+            } else {
+                format!("{home_slashed}/.superagent-r/chrome-debug-profile-{port}")
+            }
+        });
+        if !Path::new(&dir).is_absolute() || dir.contains('\0') || dir.contains(['\r', '\n']) {
+            return fail(
+                "MANAGED_CDP_INVALID_PROFILE_DIR: supply an absolute user-data directory."
+                    .to_string(),
+            );
+        }
+        {
+            let default_chrome_dir = chrome_user_data_path();
+            if normalize_cmp_path(&dir) == normalize_cmp_path(&default_chrome_dir) {
+                return fail(
+                    "MANAGED_CDP_PROFILE_CONFLICT: default personal Chrome profile cannot be used for debugging; choose an isolated directory."
+                        .to_string(),
+                );
+            }
+        }
+        if mode_is_virtual {
+            return fail(
+                "Virtual display mode is not available in the slice host.".to_string(),
+            );
+        }
+        let resolved_mode = match mode.as_str() {
+            "headless" => "headless",
+            "headed" => "headed",
+            _ => {
+                #[cfg(target_os = "linux")]
+                {
+                    let has_display =
+                        std::env::var("DISPLAY").map(|v| !v.is_empty()).unwrap_or(false)
+                            || std::env::var("WAYLAND_DISPLAY")
+                                .map(|v| !v.is_empty())
+                                .unwrap_or(false);
+                    if has_display { "headed" } else { "headless" }
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    "headed"
+                }
+            }
+        };
+        let _ = (req, tc, description);
+        let Some(exe) = chrome_discover_executable() else {
+            return fail("No Chrome/Chromium executable could be discovered.".to_string());
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let mut cmd_args: Vec<String> = vec![
+            format!("--remote-debugging-port={port}"),
+            "--remote-debugging-address=127.0.0.1".to_string(),
+            format!("--user-data-dir={dir}"),
+            format!("--profile-directory={safe_profile}"),
+            "--no-first-run".to_string(),
+            "--no-default-browser-check".to_string(),
+        ];
+        if resolved_mode == "headless" {
+            cmd_args.push("--headless=new".to_string());
+            cmd_args.push("--disable-gpu".to_string());
+        }
+        let auto_select = get_str("autoSelectDesktopCaptureSource");
+        if !auto_select.is_empty() {
+            cmd_args.push(format!("--auto-select-desktop-capture-source={auto_select}"));
+        }
+        let use_fake = match args.get("useFakeMediaUi") {
+            Some(v) if !v.is_null() => cdp_loose_bool(v),
+            _ => true,
+        };
+        if use_fake {
+            cmd_args.push("--use-fake-ui-for-media-stream".to_string());
+            cmd_args.push("--enable-usermedia-screen-capturing".to_string());
+        }
+        cmd_args.push(plan_url.clone());
+        let spawn_result = hidden_command(&exe)
+            .args(&cmd_args)
+            .current_dir(&req.workspace)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        return match spawn_result {
+            Ok(child) => {
+                let pid = child.id();
+                drop(child);
+                (
+                    format!(
+                        "Launched Chrome in `{}` mode with profile `{}` (isolated debug profile: `{}`) (CDP port {}, PID {}). NEXT_ACTION: Verify with control_chrome_cdp(command: 'list_targets', transport: 'managed', debug_port: {}).",
+                        resolved_mode, safe_profile, dir, port, pid, port
+                    ),
+                    false,
+                )
+            }
+            Err(e) => fail(e.to_string()),
+        };
+    }
+    // Standard launch without remote debugging port.
+    let isolated = args.get("isolated") == Some(&Value::Bool(true));
+    let resolved_data_dir: Option<String> = {
+        let explicit = get_str("userDataDir");
+        if !explicit.is_empty() {
+            Some(explicit)
+        } else if isolated {
+            let home_slashed = home_dir().to_string_lossy().replace('\\', "/");
+            Some(format!("{home_slashed}/.superagent-r/chrome-debug-profile"))
+        } else {
+            None
+        }
+    };
+    if let Some(d) = &resolved_data_dir {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let Some(exe) = chrome_discover_executable() else {
+        return (
+            format!(
+                "Failed to launch Chrome with profile `{}`: No Chrome/Chromium executable could be discovered.",
+                safe_profile
+            ),
+            true,
+        );
+    };
+    let mut cmd_args: Vec<String> = vec![format!("--profile-directory={safe_profile}")];
+    if let Some(d) = &resolved_data_dir {
+        cmd_args.push(format!("--user-data-dir={}", d.replace('\\', "/")));
+        cmd_args.push("--no-first-run".to_string());
+        cmd_args.push("--no-default-browser-check".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    if mode == "headless" {
+        cmd_args.push("--headless=new".to_string());
+        cmd_args.push("--disable-gpu".to_string());
+    }
+    if !url.is_empty() {
+        cmd_args.push(url.clone());
+    }
+    match hidden_command(&exe)
+        .args(&cmd_args)
+        .current_dir(&req.workspace)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(child) => {
+            drop(child);
+            let isolated_note = match &resolved_data_dir {
+                Some(d) => format!(" (isolated debug profile: `{}`)", d),
+                None => String::new(),
+            };
+            (
+                format!(
+                    "Launched Chrome with profile `{}`{}{}.",
+                    safe_profile,
+                    isolated_note,
+                    if url.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" opening `{}`", url)
+                    }
+                ),
+                false,
+            )
+        }
+        Err(e) => (
+            format!(
+                "Failed to launch Chrome with profile `{}`: {}",
+                safe_profile, e
+            ),
+            true,
+        ),
+    }
+}
+
+pub(crate) fn execute_playwright_screenshot(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let raw_url = args
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if raw_url.is_empty() {
+        return ("Error: URL parameter is required.".to_string(), true);
+    }
+    let lower = raw_url.to_lowercase();
+    let target_url = if lower.starts_with("http://") || lower.starts_with("https://") {
+        raw_url.clone()
+    } else {
+        format!("http://{raw_url}")
+    };
+    let output_arg = args
+        .get("outputPath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let target_output = if output_arg.is_empty() {
+        format!(
+            "{}/screenshots/playwright_screenshot_{}.png",
+            req.workspace.trim_end_matches('/'),
+            now_ms_i64()
+        )
+    } else {
+        resolve_against_workspace(&req.workspace, &output_arg)
+    };
+    let mode = yolo_mode();
+    let allowed = session_granted(&req.session_id) || mode == "full" || mode == "scoped";
+    if !allowed
+        && file_policy(req, std::slice::from_ref(&target_output), true) == Policy::Prompt
+        && !ask_permission(req, tc, args, description, false)
+    {
+        return ("Permission denied by user".to_string(), true);
+    }
+    let mut cmd_args: Vec<String> = vec!["x".to_string(), "playwright".to_string(), "screenshot".to_string()];
+    if args.get("fullPage") == Some(&Value::Bool(true)) {
+        cmd_args.push("--full-page".to_string());
+    }
+    let width: i64 = args
+        .get("viewportWidth")
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite())
+        .map(|f| f.trunc() as i64)
+        .unwrap_or(1280);
+    let height: i64 = args
+        .get("viewportHeight")
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite())
+        .map(|f| f.trunc() as i64)
+        .unwrap_or(720);
+    cmd_args.push("--viewport-size".to_string());
+    cmd_args.push(format!("{width}, {height}"));
+    if let Some(wait_ms) = args
+        .get("waitMs")
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite() && *f > 0.0)
+    {
+        cmd_args.push("--wait-for-timeout".to_string());
+        cmd_args.push(cdp_num_fmt(wait_ms));
+    }
+    let wait_selector = args
+        .get("waitForSelector")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !wait_selector.is_empty() {
+        cmd_args.push("--wait-for-selector".to_string());
+        cmd_args.push(wait_selector);
+    }
+    let browser = args
+        .get("browser")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !browser.is_empty() {
+        cmd_args.push("-b".to_string());
+        cmd_args.push(browser.clone());
+    }
+    let color_scheme = args
+        .get("colorScheme")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !color_scheme.is_empty() {
+        cmd_args.push("--color-scheme".to_string());
+        cmd_args.push(color_scheme);
+    }
+    if args.get("ignoreHttpsErrors") == Some(&Value::Bool(true)) {
+        cmd_args.push("--ignore-https-errors".to_string());
+    }
+    cmd_args.push(target_url.clone());
+    cmd_args.push(target_output.clone());
+    if let Some(parent) = Path::new(&target_output).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let run_pw = |cmd_args: &[String]| -> Option<(bool, String)> {
+        let mut cmd = hidden_command("bun");
+        cmd.args(cmd_args)
+            .current_dir(&req.workspace)
+            .stdin(std::process::Stdio::null());
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            let output = child.wait_with_output().ok()?;
+                            let mut text =
+                                String::from_utf8_lossy(&output.stdout).into_owned();
+                            let err_text = String::from_utf8_lossy(&output.stderr).into_owned();
+                            if !err_text.is_empty() {
+                                if !text.is_empty() && !text.ends_with('\n') {
+                                    text.push('\n');
+                                }
+                                text.push_str(&err_text);
+                            }
+                            return Some((status.success(), text.trim().to_string()));
+                        }
+                        Ok(None) => {
+                            if std::time::Instant::now() >= deadline {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                return Some((false, "playwright screenshot timed out".to_string()));
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(25));
+                        }
+                        Err(e) => return Some((false, e.to_string())),
+                    }
+                }
+            }
+            Err(e) => Some((false, e.to_string())),
+        }
+    };
+    let success_text =
+        format!("Playwright screenshot successfully captured and saved to: {target_output}");
+    match run_pw(&cmd_args) {
+        Some((true, _)) => (success_text, false),
+        Some((false, message)) => {
+            let needs_install = message.contains("playwright install")
+                || message.contains("Executable doesn't exist")
+                || message.contains("Looks like Playwright was just installed")
+                || message.contains("browser has not been downloaded");
+            if needs_install {
+                let browser_type = if browser.is_empty() {
+                    "chromium".to_string()
+                } else {
+                    browser.clone()
+                };
+                let install_args = vec![
+                    "x".to_string(),
+                    "playwright".to_string(),
+                    "install".to_string(),
+                    browser_type,
+                ];
+                match run_pw(&install_args) {
+                    Some((true, _)) => match run_pw(&cmd_args) {
+                        Some((true, _)) => (success_text, false),
+                        Some((false, retry_msg)) => (
+                            format!(
+                                "Failed to capture Playwright screenshot (auto-install failed): {}",
+                                retry_msg
+                            ),
+                            true,
+                        ),
+                        None => (
+                            "Failed to capture Playwright screenshot (auto-install failed): spawn failed"
+                                .to_string(),
+                            true,
+                        ),
+                    },
+                    Some((false, install_msg)) => (
+                        format!(
+                            "Failed to capture Playwright screenshot (auto-install failed): {}",
+                            install_msg
+                        ),
+                        true,
+                    ),
+                    None => (
+                        "Failed to capture Playwright screenshot (auto-install failed): spawn failed"
+                            .to_string(),
+                        true,
+                    ),
+                }
+            } else {
+                (
+                    format!("Failed to capture Playwright screenshot: {message}"),
+                    true,
+                )
+            }
+        }
+        None => ("Failed to capture Playwright screenshot: spawn failed".to_string(), true),
+    }
+}
+
+pub(crate) fn execute_control_browser_tab() -> (String, bool) {
+    (
+        "Error: Browser control handler is not active. Connect the SuperAgent sidepanel directly, or use control_chrome_cdp with transport:delegate for a paired Delegate tab. The old standalone remote extension was removed."
+            .to_string(),
+        false,
+    )
+}
+
+pub(crate) fn execute_list_chrome_extensions(args: &Value) -> (String, bool) {
+    let profile_name = match args.get("profileName") {
+        Some(Value::String(s)) if !s.is_empty() => s.clone(),
+        _ => "Default".to_string(),
+    };
+    let user_data_path = chrome_user_data_path();
+    let ext_dir = format!(
+        "{}/{}/Extensions",
+        user_data_path.trim_end_matches('/'),
+        profile_name
+    );
+    let entries: Vec<String> = match std::fs::read_dir(&ext_dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(e) => {
+            return (
+                format!(
+                    "Failed to list installed extensions for profile `{}`: {}",
+                    profile_name, e
+                ),
+                false,
+            )
+        }
+    };
+    if entries.is_empty() {
+        return (
+            format!("No extensions found in Chrome profile `{}`.", profile_name),
+            false,
+        );
+    }
+    let mut lines: Vec<String> = vec![
+        format!(
+            "### Installed Chrome Extensions ({}) - Profile `{}`",
+            entries.len(),
+            profile_name
+        ),
+        format!("**Directory**: `{}`\n", ext_dir),
+        "| Extension ID | Location |".to_string(),
+        "| --- | --- |".to_string(),
+    ];
+    for id in entries.iter().take(30) {
+        lines.push(format!("| `{}` | `{}/{}` |", id, ext_dir, id));
+    }
+    if entries.len() > 30 {
+        lines.push(format!(
+            "\n*... and {} more extensions.*",
+            entries.len() - 30
+        ));
+    }
+    (lines.join("\n"), false)
+}
+
+pub(crate) fn execute_manage_chrome_downloads() -> (String, bool) {
+    let download_dir = home_dir().join("Downloads");
+    let download_str = download_dir.to_string_lossy().replace('\\', "/");
+    let files: Vec<String> = match std::fs::read_dir(&download_dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(e) => {
+            return (
+                format!("Failed to inspect download directory: {}", e),
+                false,
+            )
+        }
+    };
+    if files.is_empty() {
+        return (
+            format!("Downloads directory `{}` is empty.", download_str),
+            false,
+        );
+    }
+    let mut lines: Vec<String> = vec![
+        format!("### Recent Downloads (`{}`)", download_str),
+        "| File Name | Path |".to_string(),
+        "| --- | --- |".to_string(),
+    ];
+    for f in files.iter().take(15) {
+        lines.push(format!("| **{}** | `{}/{}` |", f, download_str, f));
+    }
+    (lines.join("\n"), false)
+}
+
+pub(crate) fn execute_manage_chrome_history(args: &Value) -> (String, bool) {
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    (
+        format!(
+            "Browsing history search query: \"{}\". Ensure Superagent Chrome Extension is connected to query live browsing history via extension APIs.",
+            query
+        ),
+        false,
+    )
+}
+
+fn macro_store_path() -> PathBuf {
+    Path::new(&current_config().config_dir).join("browser-macros.json")
+}
+
+fn macro_load_all() -> Vec<Value> {
+    let text = std::fs::read_to_string(macro_store_path()).unwrap_or_default();
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn macro_save_all(macros: &[Value]) {
+    let path = macro_store_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let text = serde_json::to_string_pretty(&Value::Array(macros.to_vec()))
+        .unwrap_or_else(|_| "[]".to_string());
+    let _ = std::fs::write(&path, text);
+}
+
+fn macro_interpolate(text: &str, args: &Map<String, Value>) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '{' && chars.get(i + 1) == Some(&'{') {
+            let mut j = i + 2;
+            let mut key = String::new();
+            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
+                key.push(chars[j]);
+                j += 1;
+            }
+            if !key.is_empty() && chars.get(j) == Some(&'}') && chars.get(j + 1) == Some(&'}') {
+                match args.get(&key) {
+                    Some(Value::String(s)) => out.push_str(s),
+                    Some(other) => out.push_str(&other.to_string()),
+                    None => {
+                        out.push_str("{{");
+                        out.push_str(&key);
+                        out.push_str("}}");
+                    }
+                }
+                i = j + 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn macro_resolve_steps(steps: &[Value], args: &Map<String, Value>) -> Vec<Value> {
+    steps
+        .iter()
+        .map(|step| {
+            let mut resolved = step.as_object().cloned().unwrap_or_default();
+            if let Some(t) = resolved.get("target").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                resolved.insert(
+                    "target".to_string(),
+                    Value::String(macro_interpolate(&t, args)),
+                );
+            }
+            if let Some(v) = resolved.get("value").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                resolved.insert(
+                    "value".to_string(),
+                    Value::String(macro_interpolate(&v, args)),
+                );
+            }
+            Value::Object(resolved)
+        })
+        .collect()
+}
+
+pub(crate) fn execute_control_browser_macro_save(args: &Value) -> (String, bool) {
+    let name = rm_arg_string(args, "name");
+    if args.get("delete") == Some(&Value::Bool(true)) {
+        let mut macros = macro_load_all();
+        let before = macros.len();
+        macros.retain(|m| {
+            m.get("name")
+                .and_then(|v| v.as_str())
+                .map(|n| !n.eq_ignore_ascii_case(&name))
+                .unwrap_or(true)
+        });
+        if macros.len() == before {
+            return (format!("Error: Macro \"{}\" not found.", name), false);
+        }
+        macro_save_all(&macros);
+        return (format!("Macro \"{}\" deleted.", name), false);
+    }
+    let steps = args.get("steps").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if steps.is_empty() {
+        return (
+            "Error: \"steps\" must be a non-empty array of browser action steps.".to_string(),
+            false,
+        );
+    }
+    let description = rm_arg_string(args, "description");
+    let params = args.get("params").filter(|p| p.is_object()).cloned();
+    let now_iso = ms_to_iso8601(now_ms_i64());
+    let mut macros = macro_load_all();
+    let index = macros.iter().position(|m| {
+        m.get("name")
+            .and_then(|v| v.as_str())
+            .map(|n| n.eq_ignore_ascii_case(&name))
+            .unwrap_or(false)
+    });
+    let saved = if let Some(idx) = index {
+        let existing_version = macros[idx].get("version").and_then(|v| v.as_i64()).unwrap_or(0);
+        let existing_created = macros[idx]
+            .get("createdAt")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&now_iso)
+            .to_string();
+        let mut saved = serde_json::json!({
+            "name": name,
+            "description": description,
+            "steps": steps,
+            "version": existing_version + 1,
+            "createdAt": existing_created,
+            "updatedAt": now_iso,
+        });
+        if let Some(p) = params {
+            saved["params"] = p;
+        }
+        macros[idx] = saved.clone();
+        saved
+    } else {
+        let mut saved = serde_json::json!({
+            "name": name,
+            "description": description,
+            "steps": steps,
+            "version": 1,
+            "createdAt": now_iso,
+            "updatedAt": now_iso,
+        });
+        if let Some(p) = params {
+            saved["params"] = p;
+        }
+        macros.push(saved.clone());
+        saved
+    };
+    macro_save_all(&macros);
+    let version = saved.get("version").and_then(|v| v.as_i64()).unwrap_or(1);
+    let step_count = saved
+        .get("steps")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let updated_at = saved
+        .get("updatedAt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    (
+        format!(
+            "Macro \"{}\" saved (v{}) with {} steps. Updated: {}",
+            name, version, step_count, updated_at
+        ),
+        false,
+    )
+}
+
+pub(crate) fn execute_control_browser_macro_run(args: &Value) -> (String, bool) {
+    let name = rm_arg_string(args, "name");
+    let args_map: Map<String, Value> = args
+        .get("args")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let is_dry_run = args.get("dryRun") == Some(&Value::Bool(true));
+    let macros = macro_load_all();
+    if name == "list" {
+        if macros.is_empty() {
+            return ("No macros saved yet.".to_string(), false);
+        }
+        let blocks: Vec<String> = macros
+            .iter()
+            .map(|m| {
+                let param_list = match m.get("params").and_then(|v| v.as_object()) {
+                    Some(params) if !params.is_empty() => params
+                        .iter()
+                        .map(|(k, v)| {
+                            format!(
+                                "  - {{{{{}}}}}: {}",
+                                k,
+                                v.as_str().unwrap_or("").to_string()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => "  (none)".to_string(),
+                };
+                let version = m.get("version").and_then(|v| v.as_i64()).unwrap_or(1);
+                let created = m
+                    .get("createdAt")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let updated = m
+                    .get("updatedAt")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let step_count = m
+                    .get("steps")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                format!(
+                    "Macro: {} (v{} | created: {} | updated: {})\nDescription: {}\nParams:\n{}\nSteps: {} actions",
+                    m.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                    version,
+                    created,
+                    updated,
+                    m.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+                    param_list,
+                    step_count
+                )
+            })
+            .collect();
+        return (blocks.join("\n\n"), false);
+    }
+    let Some(macro_def) = macros.iter().find(|m| {
+        m.get("name")
+            .and_then(|v| v.as_str())
+            .map(|n| n.eq_ignore_ascii_case(&name))
+            .unwrap_or(false)
+    }) else {
+        return (
+            format!(
+                "Error: Macro \"{}\" not found. Use name 'list' to see available macros.",
+                name
+            ),
+            false,
+        );
+    };
+    let steps = macro_def
+        .get("steps")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let resolved = macro_resolve_steps(&steps, &args_map);
+    if is_dry_run {
+        let version = macro_def.get("version").and_then(|v| v.as_i64()).unwrap_or(1);
+        let mut lines: Vec<String> = vec![
+            format!(
+                "DRY-RUN: Macro \"{}\" (v{}) — {} steps",
+                name,
+                version,
+                resolved.len()
+            ),
+            format!(
+                "Args: {}",
+                Value::Object(args_map.clone()).to_string()
+            ),
+            String::new(),
+        ];
+        for (i, step) in resolved.iter().enumerate() {
+            let action = step.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let label = step
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let label_shown = if label.is_empty() || label == format!("Step {}", i + 1) {
+                String::new()
+            } else {
+                format!(" \"{}\"", label)
+            };
+            let target_part = step
+                .get("target")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|t| format!(" on \"{}\"", t))
+                .unwrap_or_default();
+            let value_part = step
+                .get("value")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|t| format!(" with value \"{}\"", t))
+                .unwrap_or_default();
+            lines.push(format!(
+                "  {}. [{}]{}: [DRY-RUN] Would execute: {}{}{}",
+                i + 1,
+                action,
+                label_shown,
+                action,
+                target_part,
+                value_part
+            ));
+        }
+        return (lines.join("\n"), false);
+    }
+    (
+        "Error: Browser control handler is not active. Connect the SuperAgent sidepanel directly, or use control_chrome_cdp with transport:delegate for a paired Delegate tab. The old standalone remote extension was removed."
+            .to_string(),
+        false,
+    )
+}
+
+const VIS_NOT_RUNNING_MSG: &str = "UI-DETR-1 Vision service could not be started automatically. Start it manually with: python scripts/vision_server.py 8095 (from the superagent repo root).";
+
+fn vis_download_offer(reason: Option<&str>) -> String {
+    let mut s = "VISION_MODEL_OFFER: the UI-DETR-1 visual fallback is not ready".to_string();
+    if let Some(r) = reason {
+        if !r.is_empty() {
+            s.push_str(&format!(" ({})", r));
+        }
+    }
+    s.push_str(
+        ".\n- Needs: operator venv (Python 3.10-3.13) + wheels + racineai/UI-DETR-1 weights (~510 MB, one-time download).\n- The DOM/AX engine (engine 'dom', default) keeps working with no download.\n- Ask the user before downloading. Only after explicit approval run:\n  control_chrome_vision command='setup' download=true   (weights; requires the venv)\n  shell: bun scripts/setup-vision-venv.ts --download-model   (venv + wheels + weights)\n- Never download silently, never retry in a loop, and report 'not available' if the user declines.",
+    );
+    s
+}
+
+pub(crate) fn vis_home_dir() -> String {
+    std::env::var("USERPROFILE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("HOME").ok())
+        .unwrap_or_default()
+}
+
+fn vis_cache_dir() -> String {
+    if let Ok(v) = std::env::var("HF_HOME") {
+        if !v.trim().is_empty() {
+            return v;
+        }
+    }
+    if let Ok(v) = std::env::var("SUPERAGENT_VISION_CACHE_DIR") {
+        if !v.trim().is_empty() {
+            return v;
+        }
+    }
+    // TS default is repo-local .hf-cache; the slice anchors at the cwd.
+    let cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    if cwd.is_empty() {
+        ".hf-cache".to_string()
+    } else {
+        format!("{}/.hf-cache", cwd.trim_end_matches('/'))
+    }
+}
+
+fn vis_weights_path() -> Option<String> {
+    let repo_dir = Path::new(&vis_cache_dir())
+        .join("hub")
+        .join("models--racineai--UI-DETR-1")
+        .join("snapshots");
+    let entries = std::fs::read_dir(&repo_dir).ok()?;
+    for entry in entries.flatten() {
+        let candidate = entry.path().join("model.pth");
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    None
+}
+
+fn vis_python() -> Option<(String, String, String)> {
+    // (executable, version, source)
+    let probe_version = |exe: &str| -> Option<String> {
+        let (_, out) = run_hidden(exe, &["--version".to_string()], 5000)?;
+        let text = out.trim().to_string();
+        let version = text
+            .strip_prefix("Python ")
+            .map(|s| s.trim().to_string())
+            .unwrap_or(text);
+        if version.is_empty() {
+            None
+        } else {
+            Some(version)
+        }
+    };
+    if let Ok(configured) = std::env::var("SUPERAGENT_VISION_PYTHON") {
+        let exe = configured.trim().to_string();
+        if !exe.is_empty() && Path::new(&exe).is_file() {
+            if let Some(version) = probe_version(&exe) {
+                return Some((exe, version, "configured".to_string()));
+            }
+        }
+    }
+    if let Some(version) = probe_version("python") {
+        return Some(("python".to_string(), version, "path".to_string()));
+    }
+    None
+}
+
+fn vis_port() -> u16 {
+    std::env::var("SUPERAGENT_VISION_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|p| *p > 0)
+        .unwrap_or(8095)
+}
+
+fn vis_health() -> Option<Value> {
+    svc_http_get(vis_port() as i64, "/health").and_then(|(_, b)| b)
+}
+
+fn vis_ensure_daemon() -> Result<(), String> {
+    if vis_health().is_some() {
+        return Ok(());
+    }
+    if vis_weights_path().is_none() {
+        return Err(VIS_NOT_RUNNING_MSG.to_string());
+    }
+    let Some((python, _, _)) = vis_python() else {
+        return Err(VIS_NOT_RUNNING_MSG.to_string());
+    };
+    let Some(script) = resolve_bundled_script("vision_server.py") else {
+        return Err(VIS_NOT_RUNNING_MSG.to_string());
+    };
+    let mut cmd = hidden_command(&python);
+    cmd.arg(&script)
+        .arg(vis_port().to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if cmd.spawn().is_err() {
+        return Err(VIS_NOT_RUNNING_MSG.to_string());
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        if vis_health().is_some() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err(VIS_NOT_RUNNING_MSG.to_string())
+}
+
+fn vis_post_json(port: u16, path: &str, body: &Value, timeout_ms: u64) -> Option<Value> {
+    use std::io::Write as _;
+    let addr: std::net::SocketAddr = match format!("127.0.0.1:{}", port).parse() {
+        Ok(a) => a,
+        Err(_) => return None,
+    };
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(1400)).ok()?;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(5000)));
+    let payload = body.to_string();
+    let request = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        path,
+        port,
+        payload.len(),
+        payload
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return None;
+    }
+    let (_status, text) = core_http_read_response(&mut stream, timeout_ms as i64).ok()?;
+    serde_json::from_str::<Value>(&text).ok()
+}
+
+fn vis_cache_store() -> &'static Mutex<std::collections::HashMap<String, Value>> {
+    static STORE: OnceLock<Mutex<std::collections::HashMap<String, Value>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn vis_cache_get(target_id: &str) -> Option<Value> {
+    vis_cache_store()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(target_id).cloned())
+}
+
+fn vis_cache_set(target_id: &str, value: Value) {
+    if let Ok(mut g) = vis_cache_store().lock() {
+        g.insert(target_id.to_string(), value);
+    }
+}
+
+fn vis_pick_client(
+    payload: &Value,
+) -> Result<(CdpClient, String), String> {
+    let port = cdp_port(&Value::Null);
+    let targets = cdp_list_targets(port)?;
+    let pages: Vec<Value> = targets
+        .into_iter()
+        .filter(|t| {
+            t.get("type").and_then(|v| v.as_str()) == Some("page")
+                && t.get("webSocketDebuggerUrl")
+                    .and_then(|v| v.as_str())
+                    .map(|u| !u.is_empty())
+                    .unwrap_or(false)
+        })
+        .collect();
+    if pages.is_empty() {
+        return Err("No open Chrome tabs found.".to_string());
+    }
+    let want = payload
+        .get("targetId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let chosen: Value = if !want.is_empty() {
+        let found = pages.iter().find(|t| {
+            t.get("id").and_then(|v| v.as_str()).map(|id| id == want || id.starts_with(want)).unwrap_or(false)
+        });
+        match found {
+            Some(t) => t.clone(),
+            None => return Err(format!("No tab matches targetId '{}'.", want)),
+        }
+    } else {
+        if payload.get("agentId").and_then(|v| v.as_str()).is_some() && pages.len() > 1 {
+            return Err(
+                "Multiple CDP tabs: specify targetId for agent-scoped vision operations."
+                    .to_string(),
+            );
+        }
+        pages[0].clone()
+    };
+    let tid = chosen
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let (mut client, _, _) = cdp_page_client(port, Some(&tid))?;
+    let _ = &mut client;
+    Ok((client, tid))
+}
+
+pub(crate) fn vis_eval(client: &mut CdpClient, expression: &str) -> Result<Value, String> {
+    let res = client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": expression, "returnByValue": true, "awaitPromise": false}),
+    )?;
+    if res.get("exceptionDetails").is_some() {
+        let msg = res
+            .pointer("/exceptionDetails/text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Runtime.evaluate exception");
+        return Err(msg.to_string());
+    }
+    Ok(res
+        .pointer("/result/value")
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
+fn vis_screenshot(client: &mut CdpClient) -> Result<String, String> {
+    let res = client.call(
+        "Page.captureScreenshot",
+        serde_json::json!({"format": "png"}),
+    )?;
+    res.get("data")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "Page.captureScreenshot returned no data.".to_string())
+}
+
+fn vis_click_at(client: &mut CdpClient, x: f64, y: f64) -> Result<(), String> {
+    for ty in ["mousePressed", "mouseReleased"] {
+        client.call(
+            "Input.dispatchMouseEvent",
+            serde_json::json!({"type": ty, "x": x, "y": y, "button": "left", "clickCount": 1}),
+        )?;
+    }
+    Ok(())
+}
+
+const VIS_DOM_EXPR: &str = r##"(() => {
+    const INTERACTIVE = 'a[href],button,input,select,textarea,summary,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"],[role="option"],[contenteditable="true"]';
+    const MAX_ELEMENTS = 200;
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const visibleBox = (el) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 4 || rect.height < 4) return null;
+      const style = getComputedStyle(el);
+      if (style.visibility === "hidden" || style.display === "none" || Number(style.opacity) === 0) return null;
+      if (rect.bottom < 0 || rect.right < 0 || rect.top > viewport.height || rect.left > viewport.width) return null;
+      if (el.closest('[aria-hidden="true"]')) return null;
+      return rect;
+    };
+    const labelOf = (el) => {
+      const part = (value) => (value == null ? "" : String(value)).trim().replace(/\s+/g, " ");
+      const labelled = el.labels && el.labels[0] ? part(el.labels[0].textContent) : "";
+      const text = part(el.getAttribute("aria-label")) || part(el.getAttribute("alt")) || part(el.getAttribute("title")) || labelled || part(el.textContent) || part(el.getAttribute("placeholder")) || part(el.getAttribute("name")) || part(el.getAttribute("value"));
+      return text.slice(0, 80);
+    };
+    const selectorOf = (el) => {
+      if (el.id) return "#" + CSS.escape(el.id);
+      if (el.getAttribute("name")) return el.tagName.toLowerCase() + '[name="' + CSS.escape(el.getAttribute("name")) + '"]';
+      const parts = [];
+      let node = el;
+      for (let depth = 0; node && node.nodeType === 1 && depth < 4; depth += 1) {
+        let part = node.tagName.toLowerCase();
+        if (node.id) { parts.unshift("#" + CSS.escape(node.id)); break; }
+        if (node.classList && node.classList.length) part += "." + CSS.escape(node.classList[0]);
+        else {
+          const parent = node.parentElement;
+          if (parent) {
+            const sameTag = [...parent.children].filter((child) => child.tagName === node.tagName);
+            if (sameTag.length > 1) part += ":nth-of-type(" + (sameTag.indexOf(node) + 1) + ")";
+          }
+        }
+        parts.unshift(part);
+        node = node.parentElement;
+      }
+      return parts.join(" > ");
+    };
+    const elements = [];
+    const seen = new Set();
+    for (const el of document.querySelectorAll(INTERACTIVE)) {
+      const rect = visibleBox(el);
+      if (!rect) continue;
+      const selector = selectorOf(el);
+      const key = selector + "|" + Math.round(rect.x) + "," + Math.round(rect.y);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      elements.push({
+        id: elements.length + 1,
+        label: labelOf(el) || el.tagName.toLowerCase(),
+        selector: selector,
+        role: el.getAttribute("role") || el.tagName.toLowerCase(),
+        box: [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
+        center: [rect.x + rect.width / 2, rect.y + rect.height / 2]
+      });
+      if (elements.length >= MAX_ELEMENTS) break;
+    }
+    let canvasArea = 0;
+    for (const canvas of document.querySelectorAll("canvas")) {
+      const rect = visibleBox(canvas);
+      if (!rect) continue;
+      const width = Math.max(0, Math.min(rect.right, viewport.width) - Math.max(rect.left, 0));
+      const height = Math.max(0, Math.min(rect.bottom, viewport.height) - Math.max(rect.top, 0));
+      canvasArea += width * height;
+    }
+    const viewportArea = Math.max(1, viewport.width * viewport.height);
+    return { elements: elements, viewport: viewport, canvasRatio: canvasArea / viewportArea };
+  })()"##;
+
+fn vis_dom_perceive(
+    client: &mut CdpClient,
+) -> Result<(Vec<Value>, f64), String> {
+    let value = vis_eval(client, VIS_DOM_EXPR)?;
+    let raw_elements = value
+        .get("elements")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .ok_or_else(|| {
+            "DOM perception returned no element payload (page may be sandboxed or detached)."
+                .to_string()
+        })?;
+    let canvas_ratio = value
+        .get("canvasRatio")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let mut elements: Vec<Value> = Vec::new();
+    for (index, raw) in raw_elements.iter().enumerate() {
+        let box_arr = raw.get("box").and_then(|v| v.as_array());
+        let center_arr = raw.get("center").and_then(|v| v.as_array());
+        let (Some(box4), Some(center2)) = (box_arr, center_arr) else {
+            continue;
+        };
+        if box4.len() != 4 || center2.len() != 2 {
+            continue;
+        }
+        let nums_ok = box4
+            .iter()
+            .chain(center2.iter())
+            .all(|v| v.as_f64().map(|n| n.is_finite()).unwrap_or(false));
+        if !nums_ok {
+            continue;
+        }
+        let label = raw
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or("element")
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let selector = raw.get("selector").and_then(|v| v.as_str()).unwrap_or("");
+        let id = raw
+            .get("id")
+            .and_then(|v| v.as_f64())
+            .map(|n| n as i64)
+            .unwrap_or(index as i64 + 1);
+        elements.push(serde_json::json!({
+            "id": id,
+            "label": label,
+            "score": 1.0,
+            "box": box4,
+            "center": center2,
+            "text": label,
+            "domSelector": if selector.is_empty() { Value::Null } else { Value::String(selector.to_string()) },
+        }));
+    }
+    for (i, el) in elements.iter_mut().enumerate() {
+        el["id"] = Value::from(i as i64 + 1);
+    }
+    Ok((elements, canvas_ratio))
+}
+
+fn vis_inspect_at_point(
+    client: &mut CdpClient,
+    x: f64,
+    y: f64,
+) -> (String, Option<String>) {
+    let expr = format!(
+        "(() => {{ const el = document.elementFromPoint({x}, {y}); if (!el) return null; const text = (el.innerText || el.value || el.getAttribute('aria-label') || el.title || el.placeholder || '').trim().slice(0, 50); let sel = el.id ? '#' + el.id : el.tagName.toLowerCase(); if (el.className && typeof el.className === 'string') {{ const cls = el.className.trim().split(/\\s+/)[0]; if (cls) sel += '.' + cls; }} return {{ text, selector: sel }}; }})()"
+    );
+    match vis_eval(client, &expr) {
+        Ok(v) if v.is_object() => {
+            let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            let sel = v
+                .get("selector")
+                .and_then(|t| t.as_str())
+                .map(|s| s.to_string());
+            (text, sel)
+        }
+        _ => (String::new(), None),
+    }
+}
+
+fn vis_format_elements(elements: &[Value]) -> String {
+    if elements.is_empty() {
+        return "No UI elements detected by UI-DETR-1.".to_string();
+    }
+    elements
+        .iter()
+        .map(|e| {
+            let id = e.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+            let label = e.get("label").and_then(|v| v.as_str()).unwrap_or("");
+            let text = e.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let text_hint = if text.is_empty() {
+                String::new()
+            } else {
+                format!(" \"{}\"", text)
+            };
+            let sel = e.get("domSelector").and_then(|v| v.as_str()).unwrap_or("");
+            let sel_hint = if sel.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", sel)
+            };
+            let box4: Vec<f64> = e
+                .get("box")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+                .unwrap_or_default();
+            let center2: Vec<f64> = e
+                .get("center")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+                .unwrap_or_default();
+            let (w, h) = if box4.len() == 4 {
+                (box4[2] - box4[0], box4[3] - box4[1])
+            } else {
+                (0.0, 0.0)
+            };
+            let (cx, cy) = if center2.len() == 2 {
+                (center2[0], center2[1])
+            } else {
+                (0.0, 0.0)
+            };
+            let score = e.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            format!(
+                "[{}] {}{} @ center:({}, {}){} [{}x{}] score:{}%",
+                id,
+                label,
+                text_hint,
+                vis_fmt_num(cx),
+                vis_fmt_num(cy),
+                sel_hint,
+                vis_fmt_num(w),
+                vis_fmt_num(h),
+                (score * 100.0).round() as i64
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn vis_fmt_num(n: f64) -> String {
+    if n.fract() == 0.0 && n.is_finite() {
+        format!("{}", n as i64)
+    } else {
+        let s = format!("{}", n);
+        s
+    }
+}
+
+fn vis_perceive(
+    client: &mut CdpClient,
+    target_id: &str,
+    threshold: f64,
+    annotate: bool,
+    engine: &str,
+) -> Result<(Vec<Value>, String, String), String> {
+    // Returns (elements, engine_used, screenshot_b64)
+    if engine == "dom" || engine == "auto" {
+        match vis_dom_perceive(client) {
+            Ok((elements, canvas_ratio)) => {
+                let needs_fallback = engine == "auto"
+                    && (elements.is_empty()
+                        || elements.len() < 2
+                        || canvas_ratio >= 0.6);
+                if !needs_fallback {
+                    let shot = vis_screenshot(client)?;
+                    let cache_val = serde_json::json!({"elements": elements, "screenshot": shot});
+                    vis_cache_set(target_id, cache_val);
+                    return Ok((elements, "dom".to_string(), shot));
+                }
+            }
+            Err(e) => {
+                if engine == "dom" {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    if vis_weights_path().is_none() {
+        return Err(vis_download_offer(Some("weights missing")));
+    }
+    vis_ensure_daemon()?;
+    let shot = vis_screenshot(client)?;
+    let path = if annotate { "/perceive" } else { "/detect" };
+    let body = serde_json::json!({"image_base64": shot, "threshold": threshold, "annotate": annotate});
+    let res = vis_post_json(vis_port(), path, &body, 60000)
+        .ok_or_else(|| VIS_NOT_RUNNING_MSG.to_string())?;
+    let raw_elements: Vec<Value> = res
+        .get("elements")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut elements: Vec<Value> = Vec::new();
+    for (i, raw) in raw_elements.iter().enumerate() {
+        let center: Vec<f64> = raw
+            .get("center")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+            .unwrap_or_default();
+        let (text, selector) = if center.len() == 2 {
+            vis_inspect_at_point(client, center[0], center[1])
+        } else {
+            (String::new(), None)
+        };
+        let id = raw
+            .get("id")
+            .and_then(|v| v.as_f64())
+            .map(|n| n as i64)
+            .unwrap_or(i as i64 + 1);
+        elements.push(serde_json::json!({
+            "id": id,
+            "label": raw.get("label").cloned().unwrap_or(Value::String("element".to_string())),
+            "score": raw.get("score").cloned().unwrap_or(Value::Null),
+            "box": raw.get("box").cloned().unwrap_or(Value::Null),
+            "center": raw.get("center").cloned().unwrap_or(Value::Null),
+            "text": text,
+            "domSelector": selector,
+        }));
+    }
+    let cache_val = serde_json::json!({"elements": elements, "screenshot": shot});
+    vis_cache_set(target_id, cache_val);
+    Ok((elements, "ui-detr".to_string(), shot))
+}
+
+fn vis_fresh_point(
+    client: &mut CdpClient,
+    el: &Value,
+    cached_screenshot: &str,
+) -> Result<(f64, f64), String> {
+    let center: Vec<f64> = el
+        .get("center")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+        .unwrap_or_default();
+    let (cx, cy) = if center.len() == 2 {
+        (center[0], center[1])
+    } else {
+        (0.0, 0.0)
+    };
+    let current = vis_screenshot(client)?;
+    if cdp_coord_sha_hex(&current) == cdp_coord_sha_hex(cached_screenshot) {
+        return Ok((cx, cy));
+    }
+    let selector = el
+        .get("domSelector")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if selector.is_empty() {
+        return Err(
+            "Visual state changed; target lacks a stable selector. Run perceive_page again."
+                .to_string(),
+        );
+    }
+    let sel_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string());
+    let expr = format!(
+        "(() => {{ const selector = {sel_json}; const matched = document.querySelectorAll(selector); if (matched.length !== 1) return null; const node = matched[0], rect = node.getBoundingClientRect(); if (!rect.width || !rect.height) return null; const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2; const onTop = document.elementFromPoint(x, y); if (onTop !== node && !node.contains(onTop)) return null; return {{ x, y }}; }})()"
+    );
+    let point = vis_eval(client, &expr).unwrap_or(Value::Null);
+    let (px, py) = (
+        point.get("x").and_then(|v| v.as_f64()),
+        point.get("y").and_then(|v| v.as_f64()),
+    );
+    let (Some(px), Some(py)) = (px, py) else {
+        return Err(
+            "Visual element moved or no longer matches its unique DOM selector. Re-run perceive_page."
+                .to_string(),
+        );
+    };
+    if (px - cx).hypot(py - cy) > 24.0 {
+        return Err(
+            "Visual element moved or no longer matches its unique DOM selector. Re-run perceive_page."
+                .to_string(),
+        );
+    }
+    Ok((px, py))
+}
+
+fn vis_diff(before_b64: &str, after_b64: &str) -> (bool, f64) {
+    let body = serde_json::json!({"image_before": before_b64, "image_after": after_b64});
+    if let Some(res) = vis_post_json(vis_port(), "/diff", &body, 30000) {
+        let changed = res.get("changed") == Some(&Value::Bool(true));
+        let ratio = res.get("diff_ratio").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        return (changed, ratio);
+    }
+    // Fallback byte-diff approximation (slice has no PIL diff endpoint when
+    // the daemon is down).
+    let decode = |s: &str| -> Vec<u8> {
+        let cleaned: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+        let mut out = Vec::new();
+        let bytes = cleaned.as_bytes();
+        let mut i = 0;
+        let val = |b: u8| -> Option<u8> {
+            match b {
+                b'A'..=b'Z' => Some(b - b'A'),
+                b'a'..=b'z' => Some(b - b'a' + 26),
+                b'0'..=b'9' => Some(b - b'0' + 52),
+                b'+' => Some(62),
+                b'/' => Some(63),
+                b'=' => Some(0),
+                _ => None,
+            }
+        };
+        while i + 4 <= bytes.len() {
+            let (Some(a), Some(b), Some(c), Some(d)) = (
+                val(bytes[i]),
+                val(bytes[i + 1]),
+                val(bytes[i + 2]),
+                val(bytes[i + 3]),
+            ) else {
+                break;
+            };
+            out.push((a << 2) | (b >> 4));
+            if bytes[i + 2] != b'=' {
+                out.push(((b & 0xf) << 4) | (c >> 2));
+            }
+            if bytes[i + 3] != b'=' {
+                out.push(((c & 0x3) << 6) | d);
+            }
+            i += 4;
+        }
+        out
+    };
+    let a = decode(before_b64);
+    let b = decode(after_b64);
+    if a == b {
+        return (false, 0.0);
+    }
+    let maxlen = a.len().max(b.len()).max(1);
+    let differing = a
+        .iter()
+        .zip(b.iter())
+        .filter(|(x, y)| x != y)
+        .count()
+        + a.len().abs_diff(b.len());
+    let ratio = differing as f64 / maxlen as f64;
+    (ratio > 0.001, ratio)
+}
+
+fn vis_match_label(candidate: &str, query: &str) -> bool {
+    let l = candidate.to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|w| l.contains(w))
+}
+
+fn vis_status() -> String {
+    let cdp_port_num = cdp_port(&Value::Null);
+    let cdp_ok = svc_http_get(cdp_port_num as i64, "/json/version").is_some();
+    let chrome_line = format!(
+        "- Chrome CDP (port {}): {}",
+        cdp_port_num,
+        if cdp_ok { "connected" } else { "not reachable" }
+    );
+    let health = vis_health();
+    let service_up = health.is_some();
+    let asleep = health
+        .as_ref()
+        .and_then(|h| h.get("asleep"))
+        .map(|v| v == &Value::Bool(true))
+        .unwrap_or(false);
+    let managed = health
+        .as_ref()
+        .and_then(|h| h.get("managed"))
+        .map(|v| v == &Value::Bool(true))
+        .unwrap_or(false);
+    let service_line = if !service_up {
+        "stopped (wakes on demand)".to_string()
+    } else if asleep {
+        "running, asleep (model unloaded; the next request reloads it)".to_string()
+    } else {
+        "running".to_string()
+    };
+    let idle_line = if service_up {
+        let unload = health
+            .as_ref()
+            .and_then(|h| h.get("idle_unload_seconds"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(300);
+        if managed {
+            format!(
+                "- Idle sleep: model unloaded after {}s idle; managed daemon never exits on its own",
+                unload
+            )
+        } else {
+            let exit_s = health
+                .as_ref()
+                .and_then(|h| h.get("idle_exit_seconds"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1800);
+            format!(
+                "- Idle sleep: model unloaded after {}s idle; daemon exits after {}s idle and the next request restarts it",
+                unload, exit_s
+            )
+        }
+    } else {
+        "- Idle sleep: default unload 300s / exit 1800s after the last request (never when managed)"
+            .to_string()
+    };
+    let weights_ready = vis_weights_path().is_some();
+    let sessions = vis_cache_store().lock().map(|g| g.len()).unwrap_or(0);
+    let python_line = match vis_python() {
+        Some((exe, version, source)) => {
+            format!("- Python runtime: Python {} ({})", version, source)
+                .replace(&exe, &exe)
+        }
+        None => "- Python runtime: not available to MCP (set SUPERAGENT_VISION_PYTHON)".to_string(),
+    };
+    let vp = vis_port();
+    [
+        "UI-DETR-1 Set-of-Mark (SoM) Vision Status:".to_string(),
+        chrome_line,
+        format!(
+            "- Perception engines: dom (live DOM/AX, always available) + UI-DETR-1 ({})",
+            if service_up { "running" } else { "stopped (auto-starts on demand)" }
+        ),
+        format!(
+            "- UI-DETR-1 weights: {}",
+            if weights_ready {
+                "cached".to_string()
+            } else {
+                "missing (~510 MB; command='setup' offers the download)".to_string()
+            }
+        ),
+        format!("- Vision daemon (port {}): {}", vp, service_line),
+        idle_line,
+        "- Model: racineai/UI-DETR-1 (~535MB RF-DETR Medium)".to_string(),
+        "- Endpoints: /detect, /perceive (SoM tags), /diff (visual state verification)".to_string(),
+        format!("- Cached Perception Sessions: {}", sessions),
+        python_line,
+    ]
+    .join("\n")
+}
+
+fn vis_setup(download: bool) -> (String, bool) {
+    let python = vis_python();
+    let weights = vis_weights_path();
+    let cache_dir = vis_cache_dir();
+    let mut lines: Vec<String> = vec![
+        "UI-DETR-1 visual model setup:".to_string(),
+        format!(
+            "- Python interpreter: {}",
+            match &python {
+                Some((exe, _, _)) => exe.clone(),
+                None => "not found (install Python 3.10-3.13 or set SUPERAGENT_VISION_PYTHON)"
+                    .to_string(),
+            }
+        ),
+        format!(
+            "- Weights: {}",
+            match &weights {
+                Some(p) => format!("ready at {}", p),
+                None => "not downloaded (~510 MB, one-time)".to_string(),
+            }
+        ),
+        format!("- Cache: {}", cache_dir),
+    ];
+    if weights.is_some() {
+        lines.push("- Nothing to download; the daemon loads the model on the first ui-detr request.".to_string());
+        return (lines.join("\n"), false);
+    }
+    if !download {
+        lines.push(String::new());
+        lines.push(vis_download_offer(Some("weights missing")));
+        return (lines.join("\n"), false);
+    }
+    if python.is_none() {
+        return (
+            "No Python interpreter found for the vision daemon. Install Python 3.10-3.13 or run bun scripts/setup-vision-venv.ts, then retry."
+                .to_string(),
+            false,
+        );
+    }
+    // Slice safety deviation: never silently download ~510 MB of weights from
+    // inside the tool; direct the operator to the consent-gated setup script.
+    lines.push(String::new());
+    lines.push(vis_download_offer(Some("weights missing")));
+    lines.push("- Slice host refuses in-tool weights download; run: bun scripts/setup-vision-venv.ts --download-model (shell) after user approval, then retry.".to_string());
+    (lines.join("\n"), false)
+}
+
+pub(crate) fn execute_control_chrome_vision(args: &Value) -> (String, bool) {
+    let command = args
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut payload = serde_json::json!({});
+    if let Some(p) = args.get("payload") {
+        if p.is_string() {
+            match serde_json::from_str::<Value>(p.as_str().unwrap_or("")) {
+                Ok(v) => payload = v,
+                Err(_) => return ("'payload' must be a valid JSON string.".to_string(), false),
+            }
+        } else if p.is_object() {
+            payload = p.clone();
+        }
+    }
+    for key in ["agentId", "targetId", "transport", "delegateClientId", "delegateTabId", "connectionId"] {
+        if payload.get(key).is_none() {
+            if let Some(v) = args.get(key) {
+                payload[key] = v.clone();
+            }
+        }
+    }
+    let engine_raw = payload
+        .get("engine")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto")
+        .to_lowercase();
+    let engine: &str = if engine_raw == "dom" || engine_raw == "ui-detr" {
+        match engine_raw.as_str() {
+            "dom" => "dom",
+            _ => "ui-detr",
+        }
+    } else {
+        "auto"
+    };
+    let work = (|| -> Result<String, String> {
+        match command.as_str() {
+            "status" => Ok(vis_status()),
+            "setup" => {
+                let download = payload.get("download") == Some(&Value::Bool(true))
+                    || args.get("download") == Some(&Value::Bool(true));
+                Ok(vis_setup(download).0)
+            }
+            "perceive_page" | "parse_screenshot" => {
+                if payload.get("transport").and_then(|v| v.as_str()) == Some("delegate") {
+                    return Err("Delegate Chrome transport is not available in the slice host; use managed CDP.".to_string());
+                }
+                let threshold = payload
+                    .get("threshold")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.35);
+                let (mut client, tid) = vis_pick_client(&payload)?;
+                let (elements, used_engine, _shot) =
+                    vis_perceive(&mut client, &tid, threshold, true, engine)?;
+                let _ = &mut client;
+                let engine_line = if used_engine == "dom" {
+                    "engine: dom (live DOM/AX — real selectors, no model)"
+                } else {
+                    "engine: ui-detr (visual model fallback — canvas/visual-only page)"
+                };
+                Ok(format!(
+                    "[Visual Page Perception - Set-of-Mark (SoM)] ({}):\nDetected {} Interactive UI Elements:\nTo interact with any element, use command='click_id' payload='{{\"id\": N}}' or command='type_id' payload='{{\"id\": N, \"text\": \"...\"}}'.\n\n{}",
+                    engine_line,
+                    elements.len(),
+                    vis_format_elements(&elements)
+                ))
+            }
+            "click_id" | "type_id" => {
+                let id_opt = payload.get("id").and_then(|v| v.as_f64()).map(|n| n as i64);
+                let text_opt = payload.get("text").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let (Some(id), is_type) = (id_opt, command == "type_id") else {
+                    return Err(if command == "type_id" {
+                        "type_id requires payload {\"id\": <number>, \"text\": \"...\"}. Run perceive_page first to get element IDs.".to_string()
+                    } else {
+                        "click_id requires payload {\"id\": <number>}. Run perceive_page first to get element IDs.".to_string()
+                    });
+                };
+                if is_type && text_opt.is_none() {
+                    return Err("type_id requires payload {\"id\": <number>, \"text\": \"...\"}. Run perceive_page first to get element IDs.".to_string());
+                }
+                let (mut client, tid) = vis_pick_client(&payload)?;
+                if vis_cache_get(&tid).is_none() {
+                    vis_perceive(&mut client, &tid, 0.35, true, "auto")?;
+                }
+                let cache = vis_cache_get(&tid).unwrap_or(Value::Null);
+                let elements: Vec<Value> = cache
+                    .get("elements")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let cached_shot = cache
+                    .get("screenshot")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let Some(el) = elements
+                    .iter()
+                    .find(|e| e.get("id").and_then(|v| v.as_i64()) == Some(id))
+                    .cloned()
+                else {
+                    let available = elements
+                        .iter()
+                        .take(15)
+                        .map(|e| {
+                            format!(
+                                "[{}] {}",
+                                e.get("id").and_then(|v| v.as_i64()).unwrap_or(0),
+                                e.get("label").and_then(|v| v.as_str()).unwrap_or("")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(format!(
+                        "Element ID [{}] not found in perceived page. Available: {}. Run perceive_page to refresh.",
+                        id,
+                        if available.is_empty() { "(none)".to_string() } else { available }
+                    ));
+                };
+                let (cx, cy) = vis_fresh_point(&mut client, &el, &cached_shot)?;
+                vis_click_at(&mut client, cx, cy)?;
+                let label = el.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let text = el.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let text_hint = if text.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (\"{}\")", text)
+                };
+                if is_type {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    let text_value = text_opt.unwrap_or_default();
+                    client.call(
+                        "Input.insertText",
+                        serde_json::json!({"text": text_value}),
+                    )?;
+                    return Ok(format!(
+                        "Clicked visual element [{}] {}{} at center ({}, {}) and typed {} char(s).",
+                        id,
+                        label,
+                        text_hint,
+                        vis_fmt_num(cx),
+                        vis_fmt_num(cy),
+                        text_value.chars().count()
+                    ));
+                }
+                let mut diff_feedback = String::new();
+                if payload.get("verify") == Some(&Value::Bool(true)) {
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    if let Ok(new_shot) = vis_screenshot(&mut client) {
+                        let (changed, ratio) = vis_diff(&cached_shot, &new_shot);
+                        diff_feedback = format!(
+                            " | Visual State Verification: {}",
+                            if changed {
+                                format!("CHANGED (UI responded, diff ratio {})", ratio)
+                            } else {
+                                "NO VISUAL CHANGE DETECTED".to_string()
+                            }
+                        );
+                    }
+                }
+                Ok(format!(
+                    "Clicked visual element [{}] {}{} at center ({}, {}){}.",
+                    id,
+                    label,
+                    text_hint,
+                    vis_fmt_num(cx),
+                    vis_fmt_num(cy),
+                    diff_feedback
+                ))
+            }
+            "click_label" | "type_label" => {
+                let label_q = payload
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if label_q.is_empty() {
+                    return Err(format!(
+                        "{}/type_label need payload {{\"label\": \"...\"}}.",
+                        command
+                    ));
+                }
+                if command == "type_label"
+                    && payload.get("text").and_then(|v| v.as_str()).is_none()
+                {
+                    return Err(
+                        "type_label need payload {\"label\": \"...\", \"text\": \"...\"}."
+                            .to_string(),
+                    );
+                }
+                let (mut client, tid) = vis_pick_client(&payload)?;
+                let (elements, _used, _shot) =
+                    vis_perceive(&mut client, &tid, 0.25, false, "auto")?;
+                let mut matches: Vec<Value> = elements
+                    .into_iter()
+                    .filter(|e| {
+                        let label = e.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                        let text = e.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                        vis_match_label(label, &label_q) || vis_match_label(text, &label_q)
+                    })
+                    .collect();
+                if matches.is_empty() {
+                    let available = vis_cache_get(&tid)
+                        .and_then(|c| c.get("elements").and_then(|v| v.as_array()).cloned())
+                        .unwrap_or_default()
+                        .iter()
+                        .take(20)
+                        .map(|e| {
+                            let label = e.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                            let text = e.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                            if text.is_empty() {
+                                label.to_string()
+                            } else {
+                                format!("{}(\"{}\")", label, text)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(format!(
+                        "No UI-DETR-1 element matches label/text \"{}\". Available: {}",
+                        label_q,
+                        if available.is_empty() { "(none)".to_string() } else { available }
+                    ));
+                }
+                matches.sort_by(|a, b| {
+                    let sa = a.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let sb = b.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let el = matches[0].clone();
+                let center: Vec<f64> = el
+                    .get("center")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+                    .unwrap_or_default();
+                let (cx, cy) = if center.len() == 2 {
+                    (center[0], center[1])
+                } else {
+                    (0.0, 0.0)
+                };
+                let label = el.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let text = el.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                vis_click_at(&mut client, cx, cy)?;
+                if command == "click_label" {
+                    let text_hint = if text.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (\"{}\")", text)
+                    };
+                    return Ok(format!(
+                        "Clicked UI-DETR element {}{} at center ({}, {}).",
+                        label,
+                        text_hint,
+                        vis_fmt_num(cx),
+                        vis_fmt_num(cy)
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let typed = payload
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                client.call(
+                    "Input.insertText",
+                    serde_json::json!({"text": typed}),
+                )?;
+                let label_hint = if text.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (\"{}\")", text)
+                };
+                Ok(format!(
+                    "Clicked UI-DETR element {}{} at center ({}, {}) and typed {} char(s).",
+                    label,
+                    label_hint,
+                    vis_fmt_num(cx),
+                    vis_fmt_num(cy),
+                    typed.chars().count()
+                ))
+            }
+            "verify_visual_state" => {
+                let (mut client, tid) = vis_pick_client(&payload)?;
+                let Some(cache) = vis_cache_get(&tid) else {
+                    return Err(
+                        "No fresh agent-scoped perception for this tab. Run perceive_page with the same targetId/agentId."
+                            .to_string(),
+                    );
+                };
+                let cached_shot = cache
+                    .get("screenshot")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let fresh = vis_screenshot(&mut client)?;
+                let (changed, ratio) = vis_diff(&cached_shot, &fresh);
+                let (elements, _used, _shot) =
+                    vis_perceive(&mut client, &tid, 0.35, true, "auto")?;
+                Ok(format!(
+                    "[Visual State Verification Result]:\n- Page Changed: {}\n- Diff Pixel Ratio: {}\n- Current Active Elements: {}\n\n{}",
+                    if changed { "YES" } else { "NO" },
+                    ratio,
+                    elements.len(),
+                    vis_format_elements(&elements)
+                ))
+            }
+            "audit_layout" => {
+                let (mut client, tid) = vis_pick_client(&payload)?;
+                let (elements, _used, _shot) =
+                    vis_perceive(&mut client, &tid, 0.3, true, "auto")?;
+                let box_of = |e: &Value| -> [f64; 4] {
+                    let b: Vec<f64> = e
+                        .get("box")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+                        .unwrap_or_default();
+                    if b.len() == 4 {
+                        [b[0], b[1], b[2], b[3]]
+                    } else {
+                        [0.0, 0.0, 0.0, 0.0]
+                    }
+                };
+                let id_of = |e: &Value| e.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                let label_of = |e: &Value| {
+                    e.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                };
+                let mut defects: Vec<String> = Vec::new();
+                for i in 0..elements.len() {
+                    for j in (i + 1)..elements.len() {
+                        let a = &elements[i];
+                        let b = &elements[j];
+                        let (ba, bb) = (box_of(a), box_of(b));
+                        let x_overlap =
+                            (ba[2].min(bb[2]) - ba[0].max(bb[0])).max(0.0);
+                        let y_overlap =
+                            (ba[3].min(bb[3]) - ba[1].max(bb[1])).max(0.0);
+                        let overlap_area = x_overlap * y_overlap;
+                        let area_a = (ba[2] - ba[0]) * (ba[3] - ba[1]);
+                        let area_b = (bb[2] - bb[0]) * (bb[3] - bb[1]);
+                        let min_area = area_a.min(area_b);
+                        if min_area > 0.0 && overlap_area / min_area > 0.4 {
+                            defects.push(format!(
+                                "- OVERLAP: [{}] {} overlaps with [{}] {} (overlap area: {}px, {}%). Potential click interception hazard.",
+                                id_of(a),
+                                label_of(a),
+                                id_of(b),
+                                label_of(b),
+                                vis_fmt_num(overlap_area),
+                                (overlap_area / min_area * 100.0).round() as i64
+                            ));
+                        }
+                    }
+                }
+                for el in &elements {
+                    let label = label_of(el);
+                    let bb = box_of(el);
+                    let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
+                    if ["button", "field", "link"].contains(&label.as_str()) && (w < 24.0 || h < 24.0) {
+                        let text = el.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                        defects.push(format!(
+                            "- SMALL TOUCH TARGET: [{}] {} \"{}\" is only {}x{}px (minimum recommended is 24x24px).",
+                            id_of(el),
+                            label,
+                            text,
+                            vis_fmt_num(w),
+                            vis_fmt_num(h)
+                        ));
+                    }
+                }
+                for el in &elements {
+                    let label = label_of(el);
+                    let text = el.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    if ["button", "link"].contains(&label.as_str()) && text.is_empty() {
+                        let center: Vec<f64> = el
+                            .get("center")
+                            .and_then(|v| v.as_array())
+                            .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
+                            .unwrap_or_default();
+                        let (cx, cy) = if center.len() == 2 {
+                            (center[0], center[1])
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        defects.push(format!(
+                            "- UNLABELED ELEMENT: [{}] {} at ({}, {}) has no visible text or aria-label.",
+                            id_of(el),
+                            label,
+                            vis_fmt_num(cx),
+                            vis_fmt_num(cy)
+                        ));
+                    }
+                }
+                let summary = if defects.is_empty() {
+                    "Zero layout anomalies detected (no overlaps, all click targets meet minimum dimensions).".to_string()
+                } else {
+                    format!(
+                        "Detected {} Layout/Accessibility Anomalies:\n{}",
+                        defects.len(),
+                        defects.join("\n")
+                    )
+                };
+                Ok(format!(
+                    "[Visual Layout & Accessibility Audit]:\nTotal UI Elements Checked: {}\n\n{}",
+                    elements.len(),
+                    summary
+                ))
+            }
+            _ => Err(format!(
+                "Unknown vision command '{}'. Use perceive_page, click_id, type_id, verify_visual_state, audit_layout, click_label, type_label, status, or setup.",
+                command
+            )),
+        }
+    })();
+    match work {
+        Ok(s) => (s, false),
+        Err(e) => (e, false),
+    }
+}
+
+fn vis_code_failure(code: &str, message: &str) -> String {
+    format!(
+        "VISION_TO_CODE_FAILED [{}]: {}\n\nLocal prerequisites:\n- UI detection: `bun scripts/setup-vision-venv.ts --download-model` (one-time ~510 MB) or `python scripts/vision_server.py 8095`.\n- Text recognition: pinned PP-OCRv6 under `~/.superagent-r/models/pdf-ocr-v6` with the `pdf-ocr-rapid` venv.\n- Never retry in a loop; if a prerequisite is missing, report it to the user instead of downloading silently.",
+        code,
+        message.chars().take(600).collect::<String>()
+    )
+}
+
+pub(crate) fn execute_vision_to_code(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let image_path_raw = args
+        .get("imagePath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if image_path_raw.is_empty() {
+        return (
+            vis_code_failure("invalid_input", "imagePath is required."),
+            false,
+        );
+    }
+    let ws = Path::new(&req.workspace);
+    let resolve_inside = |raw: &str| -> Option<PathBuf> {
+        let candidate = if Path::new(raw).is_absolute() {
+            PathBuf::from(raw)
+        } else {
+            ws.join(raw)
+        };
+        let canon_ws = std::fs::canonicalize(ws).ok()?;
+        let canon = std::fs::canonicalize(&candidate).ok()?;
+        if canon.starts_with(&canon_ws) {
+            Some(canon)
+        } else {
+            None
+        }
+    };
+    // outputPath validation mirrors TS (inside workspace, non-empty relative).
+    if let Some(out) = args.get("outputPath").and_then(|v| v.as_str()) {
+        let trimmed = out.trim();
+        if !trimmed.is_empty() {
+            let target = if Path::new(trimmed).is_absolute() {
+                PathBuf::from(trimmed)
+            } else {
+                ws.join(trimmed)
+            };
+            let inside = target.starts_with(ws)
+                && target.components().count() > ws.components().count();
+            if !inside {
+                return (
+                    vis_code_failure(
+                        "invalid_output_path",
+                        "outputPath must stay inside the workspace directory.",
+                    ),
+                    false,
+                );
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(&target) {
+                if meta.file_type().is_symlink() {
+                    return (
+                        vis_code_failure(
+                            "invalid_output_path",
+                            "outputPath must not be a symbolic link.",
+                        ),
+                        false,
+                    );
+                }
+            }
+        }
+    }
+    let ext_ok = {
+        let lower = image_path_raw.to_lowercase();
+        lower.ends_with(".png")
+            || lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".webp")
+            || lower.ends_with(".bmp")
+    };
+    if !ext_ok {
+        return (
+            vis_code_failure(
+                "invalid_input",
+                "imagePath must be a png, jpg/jpeg, webp or bmp screenshot.",
+            ),
+            false,
+        );
+    }
+    match resolve_inside(&image_path_raw) {
+        None => {
+            // Distinguish missing-inside vs outside for codes.
+            let candidate = if Path::new(&image_path_raw).is_absolute() {
+                PathBuf::from(&image_path_raw)
+            } else {
+                ws.join(&image_path_raw)
+            };
+            if candidate.exists() {
+                return (
+                    vis_code_failure(
+                        "invalid_input",
+                        "imagePath must stay inside the workspace directory.",
+                    ),
+                    false,
+                );
+            }
+            return (
+                vis_code_failure(
+                    "invalid_input",
+                    &format!("imagePath not found inside workspace: {}", image_path_raw),
+                ),
+                false,
+            );
+        }
+        Some(_resolved) => {}
+    }
+    if vis_weights_path().is_none() {
+        return (
+            vis_code_failure(
+                "vision_to_code_failed",
+                "UI-DETR-1 weights are not downloaded (~510 MB one-time); run control_chrome_vision setup or bun scripts/setup-vision-venv.ts --download-model with user approval.",
+            ),
+            false,
+        );
+    }
+    (
+        vis_code_failure(
+            "vision_to_code_failed",
+            "Slice vision_to_code pipeline (UI-DETR + PP-OCR analysis) is not available in this host; detection weights are present but the analyzer is not ported.",
+        ),
+        false,
+    )
+}
+
+pub(crate) fn execute_screenshot(req: &TurnRequest) -> (String, bool) {
+    let ws = stu_normalize_path(&req.workspace);
+    let dir = format!("{}/screenshots", ws.trim_end_matches('/'));
+    let _ = std::fs::create_dir_all(&dir);
+    let output_path = format!("{}/screenshot_{}.png", dir, svc_now_ms());
+    #[cfg(windows)]
+    {
+        let ps = format!(
+            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height; $graphics = [System.Drawing.Graphics]::FromImage($bmp); $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size); $bmp.Save('{}'); $graphics.Dispose(); $bmp.Dispose();",
+            output_path
+        );
+        match run_hidden_full(
+            "powershell.exe",
+            &["-Command".to_string(), ps],
+            30000,
+        ) {
+            Some((true, _, _)) if Path::new(&output_path).is_file() => {
+                (format!("Screenshot successfully captured: {}", output_path), false)
+            }
+            Some(_) => (
+                format!(
+                    "Failed to capture screenshot: powershell screenshot failed for {}",
+                    output_path
+                ),
+                false,
+            ),
+            None => (
+                "Failed to capture screenshot: powershell spawn failed or timed out".to_string(),
+                false,
+            ),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        match run_hidden_full("screencapture", &["-x".to_string(), output_path.clone()], 30000) {
+            Some((status, _, _)) if status && Path::new(&output_path).is_file() => {
+                (format!("Screenshot successfully captured: {}", output_path), false)
+            }
+            _ => ("Failed to capture screenshot: screencapture failed".to_string(), false),
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        if let Some((status, _, _)) =
+            run_hidden_full("scrot", &[output_path.clone()], 30000)
+        {
+            if status && Path::new(&output_path).is_file() {
+                return (format!("Screenshot successfully captured: {}", output_path), false);
+            }
+        }
+        if let Some((status, _, _)) = run_hidden_full(
+            "gnome-screenshot",
+            &["-f".to_string(), output_path.clone()],
+            30000,
+        ) {
+            if status && Path::new(&output_path).is_file() {
+                return (format!("Screenshot successfully captured: {}", output_path), false);
+            }
+        }
+        if cfg!(target_os = "linux") {
+            (
+                "Failed to capture screenshot on Linux: scrot or gnome-screenshot must be installed."
+                    .to_string(),
+                false,
+            )
+        } else {
+            let platform = std::env::consts::OS;
+            (
+                format!("Screenshot tool is not supported on platform: {}", platform),
+                false,
+            )
+        }
+    }
+}
+
+pub(crate) const NO_BROWSER_CONTROL_CONNECTION_MSG: &str = "No active browser control connection. The Superagent Chrome Extension must be installed and connected on the target Chrome browser. Ensure `superagent --server` is running and the extension is active.";
+
+pub(crate) const NO_BROWSER_CONNECTION_MSG: &str = "No active browser connection. The Superagent Chrome Extension must be installed and connected on the target Chrome browser. Ensure `superagent --server` is running and the extension is active.";
+
+pub(crate) fn execute_get_active_browser_tabs() -> (String, bool) {
+    (NO_BROWSER_CONTROL_CONNECTION_MSG.to_string(), false)
+}
+
+pub(crate) fn execute_extract_page_content_markdown() -> (String, bool) {
+    (NO_BROWSER_CONTROL_CONNECTION_MSG.to_string(), false)
+}
+
+pub(crate) fn execute_capture_tab_fullpage_pdf() -> (String, bool) {
+    (NO_BROWSER_CONTROL_CONNECTION_MSG.to_string(), false)
+}
+
+pub(crate) fn execute_manage_browser_cookies_storage() -> (String, bool) {
+    (NO_BROWSER_CONNECTION_MSG.to_string(), false)
+}
+
+pub(crate) fn execute_set_browser_emulation() -> (String, bool) {
+    (NO_BROWSER_CONNECTION_MSG.to_string(), false)
+}
+
+pub(crate) fn execute_set_network_conditions() -> (String, bool) {
+    (NO_BROWSER_CONNECTION_MSG.to_string(), false)
+}
+
+pub(crate) fn execute_get_browser_console_logs() -> (String, bool) {
+    (NO_BROWSER_CONNECTION_MSG.to_string(), false)
+}
+
+pub(crate) fn execute_get_browser_network_logs() -> (String, bool) {
+    (NO_BROWSER_CONNECTION_MSG.to_string(), false)
+}
+
+pub(crate) fn execute_chrome_extension_status() -> (String, bool) {
+    let text = [
+        "### Legacy Remote Chrome Bridge (compatibility) Status",
+        "**Status**: 🔴 Disconnected",
+        "**Bridge Port**: 9223 (WebSocket Server Listening)",
+        "\n**Troubleshooting (for Remote Control mode):**",
+        "1. The old Remote Chrome extension package was removed from this repository; do not reinstall it.",
+        "2. For supported browser automation, pair `chrome-extension-delegate/` and use `control_chrome_cdp` with `transport:delegate` (separate authenticated bridge on port 17341).",
+    ]
+    .join("\n");
+    (text, false)
+}
+
+fn bookmarks_traverse(
+    node: &Value,
+    folder_name: &str,
+    query_lower: &str,
+    has_query: bool,
+    out: &mut Vec<(String, String, String)>,
+) {
+    let node_type = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let url = node.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    if node_type == "url" && !url.is_empty() {
+        let title = node
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        if !has_query
+            || title.to_lowercase().contains(query_lower)
+            || url.to_lowercase().contains(query_lower)
+        {
+            out.push((title, url.to_string(), folder_name.to_string()));
+        }
+        return;
+    }
+    let children = node.get("children").and_then(|v| v.as_array());
+    if node_type == "folder" || children.is_some() {
+        let name_owned = node
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(folder_name)
+            .to_string();
+        if let Some(children) = children {
+            for child in children {
+                bookmarks_traverse(child, &name_owned, query_lower, has_query, out);
+            }
+        }
+    }
+}
+
+pub(crate) fn execute_manage_chrome_bookmarks(args: &Value) -> (String, bool) {
+    let profile_name = match args.get("profileName") {
+        Some(Value::String(s)) if !s.is_empty() => s.clone(),
+        _ => "Default".to_string(),
+    };
+    let root_path = args
+        .get("userDataPath")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(chrome_user_data_path);
+    let search_query = args
+        .get("searchQuery")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let bookmarks_path = format!(
+        "{}/{}/Bookmarks",
+        root_path.trim_end_matches('/'),
+        profile_name
+    );
+    let fail = |e: String| {
+        (
+            format!(
+                "Failed to read bookmarks for profile `{}`: {}. Ensure profile directory exists at `{}`.",
+                profile_name, e, bookmarks_path
+            ),
+            true,
+        )
+    };
+    let content = match std::fs::read_to_string(&bookmarks_path) {
+        Ok(c) => c,
+        Err(e) => return fail(e.to_string()),
+    };
+    let json: Value = match serde_json::from_str(&content) {
+        Ok(v) => v,
+        Err(e) => return fail(e.to_string()),
+    };
+    let has_query = !search_query.is_empty();
+    let query_lower = search_query.to_lowercase();
+    let mut results: Vec<(String, String, String)> = Vec::new();
+    if let Some(roots) = json.get("roots").and_then(|v| v.as_object()) {
+        for (key, root_node) in roots {
+            bookmarks_traverse(root_node, key, &query_lower, has_query, &mut results);
+        }
+    }
+    if results.is_empty() {
+        return (
+            format!(
+                "No bookmarks found{} in profile `{}`.",
+                if search_query.is_empty() {
+                    String::new()
+                } else {
+                    format!(" matching query `{}`", search_query)
+                },
+                profile_name
+            ),
+            false,
+        );
+    }
+    let mut lines: Vec<String> = vec![
+        format!(
+            "### Chrome Bookmarks Found ({}) - Profile `{}`",
+            results.len(),
+            profile_name
+        ),
+    ];
+    if has_query {
+        let mut filtered = String::from("*Filtered by query: ");
+        filtered.push('"');
+        filtered.push_str(&search_query);
+        filtered.push('"');
+        filtered.push_str("*\n");
+        lines.push(filtered);
+    } else {
+        lines.push("\n".to_string());
+    }
+    lines.push("| Title | Folder | URL |".to_string());
+    lines.push("| --- | --- | --- |".to_string());
+    for (title, url, folder) in results.iter().take(50) {
+        lines.push(format!(
+            "| **{}** | `{}` | [{}]({}) |",
+            title.replace('|', "\\|"),
+            folder,
+            url,
+            url
+        ));
+    }
+    if results.len() > 50 {
+        lines.push(format!(
+            "\n*... and {} more bookmarks.*",
+            results.len() - 50
+        ));
+    }
+    (lines.join("\n"), false)
+}
+
+fn chrome_pid_matches_debug_port(pid: u32, port: u16) -> bool {
+    let needle = format!("--remote-debugging-port={}", port);
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "(Get-CimInstance Win32_Process -Filter \"ProcessId={}\").CommandLine",
+            pid
+        );
+        match run_ps_encoded(&script, 15000) {
+            Ok(out) => {
+                let cmd = out.trim().to_lowercase();
+                cmd.contains("chrome") && cmd.contains(&needle)
+            }
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        match hidden_command("ps")
+            .args(["-p", &pid.to_string(), "-o", "command="])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output()
+        {
+            Ok(out) => {
+                let cmd = String::from_utf8_lossy(&out.stdout).to_lowercase();
+                cmd.contains("chrome") && cmd.contains(&needle)
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+fn chrome_pid_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let out = hidden_command("tasklist")
+            .args(["/FI", &format!("PID eq {}", pid)])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output();
+        match out {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()),
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        hidden_command("kill")
+            .args(["-0", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
+fn chrome_kill_pid(pid: u32, force: bool) {
+    #[cfg(windows)]
+    {
+        let mut cmd = hidden_command("taskkill");
+        if force {
+            cmd.arg("/F");
+        }
+        let _ = cmd
+            .args(["/PID", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let sig = if force { "-9" } else { "-TERM" };
+        let _ = hidden_command("kill")
+            .args([sig, &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+pub(crate) fn execute_stop_browser_runtime(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let port: i64 = args
+        .get("port")
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f.trunc() as i64)))
+        .filter(|p| *p > 0 && *p <= 65535)
+        .unwrap_or(9222);
+    let port_u16 = port as u16;
+    let Some(pid) = cdp_listening_pid(port_u16) else {
+        return (
+            format!(
+                "Could not stop browser on port {}: No tracked browser instance found on port {}. Refusing to kill unverified processes.",
+                port, port
+            ),
+            false,
+        );
+    };
+    if !chrome_pid_matches_debug_port(pid, port_u16) {
+        return (
+            format!(
+                "Could not stop browser on port {}: No verifiable owned process identity for PID {}; refusing termination.",
+                port, pid
+            ),
+            false,
+        );
+    }
+    let mode = yolo_mode();
+    let allowed = session_granted(&req.session_id) || mode == "full" || mode == "scoped";
+    if !allowed && !ask_permission(req, tc, args, description, false) {
+        return ("Permission denied by user".to_string(), true);
+    }
+    chrome_kill_pid(pid, false);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(3000);
+    let mut exited = false;
+    while std::time::Instant::now() < deadline {
+        if !chrome_pid_alive(pid) {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    if !exited {
+        if !chrome_pid_matches_debug_port(pid, port_u16) {
+            return (
+                format!(
+                    "Could not stop browser on port {}: PID identity unverified after grace period; refusing force kill.",
+                    port
+                ),
+                false,
+            );
+        }
+        chrome_kill_pid(pid, true);
+        return (
+            format!(
+                "Stopped browser on port {}: Browser process (PID {}) force-terminated after 3000ms.",
+                port, pid
+            ),
+            false,
+        );
+    }
+    (
+        format!(
+            "Stopped browser on port {}: Browser process (PID {}) terminated gracefully.",
+            port, pid
+        ),
+        false,
+    )
 }
 

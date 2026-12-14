@@ -624,3 +624,11 @@ HostState dialog/snapshot/cursor fields are pub(crate). Focused CDP
 suites (tools/coord/archive/extras), the full suite (78/78, desk_flow
 excluded) and a live read-only run (runtime status, absent-bridge tabs,
 closed-port error) prove no behavior change.
+
+Slice 105 (modularization stage 3, browser remainder) evidence: Chrome
+profile/process tools, Playwright screenshot, extension-bridge stubs,
+macros, vision helpers/executor, vision_to_code, screenshot, bookmarks
+and stop-runtime moved into `browser_tools.rs`. Focused chrome/playwright
+tests, the full suite (78/78, desk_flow excluded) and a live read-only
+run (running Chrome, profiles, extension status, vision status) prove
+no behavior change.

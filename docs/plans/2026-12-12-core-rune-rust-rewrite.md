@@ -935,6 +935,15 @@ contracts below, captured from source and live responses:
   the span (`ms_to_iso8601`, `run_hidden_full`, `run_ps_encoded`,
   `cdp_coord_sha_hex`, `cdp_listening_pid`) are re-exported from the
   host for existing consumers. `host.rs` dropped ~14,500 lines.
+- **C115 Modularization stage 3 (browser remainder)** (slice 105): the
+  rest of the browser family moves into `browser_tools.rs` — Chrome
+  profile/process tools, Playwright screenshot, extension-bridge
+  fail-fast stubs, macros, the vision (DOM/UI-DETR) helpers and
+  executor, vision_to_code, screenshot, bookmarks and stop-runtime.
+  Shared helpers that lived inside the spans (`vis_eval`,
+  `vis_home_dir`) are re-exported from the host; the `NO_BROWSER_*`
+  consts are `pub(crate)` in the module. `host.rs` dropped ~3,100 more
+  lines (38,544 -> ~35,400 by PowerShell measure).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1111,6 +1120,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U217** Modularization (slice 105): the browser family is now fully
+  in `browser_tools.rs` except chrome tray/service lifecycle pieces in
+  the host; HostState access from the module still goes through the
+  pub(crate) state fields. Remaining family: files/shell (inline
+  dispatch arms in `execute_tool`); then the Cargo workspace split.
 - **U216** Modularization (slice 104): chrome profile tools, vision,
   playwright/headless and the extension-bridge fail-fast stubs remain
   in the host for the next browser stage; the module reads HostState
@@ -2583,6 +2597,14 @@ Slice 104 (measured 2026-12-14):
 | Live browser family (release-fast binary + local stub) | — | runtime status, absent-bridge tabs message and closed-port CDP error over real HTTP (9222 verified free) | ✓ |
 | Regression: slices 1–103 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 105 (measured 2026-12-14):
+
+| Target | Baseline | Slice 105 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `chrome_profile_flow` / `playwright_flow` / `chrome_extras_flow` | — | 3/3 pass after extraction | PARITY ✓ (refactor scope) |
+| Live browser remainder (release-fast binary + local stub) | — | running Chrome scan, profile list, extension status and vision status over real HTTP (read-only) | ✓ |
+| Regression: slices 1–104 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2622,7 +2644,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–104 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–105 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
