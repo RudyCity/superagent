@@ -1202,6 +1202,17 @@ contracts below, captured from source and live responses:
   cargo check clean, attach release build 6.54 MB, live
   `bun dist/cli.js --attach 18059 --attach-token <t> --list-sessions`
   against a staging native Core exits 0 through the TS wiring.
+- **C147 Serving-orphan cascade deletion complete** (slices 138–141):
+  all 94 serving-only modules from the import-graph severance
+  analysis are deleted (channels/tline, conversation kernel,
+  surfaces, serving utils, desktopUi remote cluster +
+  trayLanBridge, motion routes/code, runtime desktop/tray bridges,
+  delegate listener lifecycle, deviceTunnel, lanRemote, lifecycle/
+  daemon/skill routes, studio profile, project operator, mcp
+  registries, chromeCdp projections, recordingZip), plus 148 test
+  files that imported them. `bun run build` green after every batch.
+  src/ went 1138 -> 1048 files; the remaining TS is the interactive
+  CLI/TUI client layer and ancillary servers (see U249).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1378,6 +1389,17 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U249** Remaining TS after the flip (inventory at slice 141):
+  interactive TUI/CLI client (src/cli.tsx, cliMain.tsx, app.tsx Ink
+  app, src/core/commands/*, in-process agent/tool implementations
+  used by the TUI), standalone MCP server + named launchers
+  (src/core/mcp/superagentMcpServer.ts, scripts/build-mcp-named-
+  launchers.ts), daemon entry (src/core/daemon/daemonRunCli.ts),
+  ACP channel servers (src/core/channels/acp/*), guardian/supervisor
+  runtime helpers. Rewrite order proposed: MCP named launchers ->
+  daemon -> ACP -> TUI-becomes-thin-client (Rune attach expansion).
+  NSIS installer embedding of superagent-core.exe still pending
+  (U245); currently staged via install script into ~/.superagent-r/bin.
 - **U248** Post-flip state (slice 136): production launch (tray,
   launcher, TS CLI core-boot/embedded/tunnel, --attach) all resolve
   the native binaries first; installed ~/.superagent-r/bin holds the
@@ -3287,6 +3309,14 @@ Slice 136 (measured 2026-12-15, on main):
 | TS attach deletion | thinTerminal.ts/thinClientCore.ts | deleted; bun run build green on main | ✓ |
 | Installed bin staging | pre-flip tray | flipped tray + superagent-core.exe 24.34 MB + superagent-attach.exe 6.54 MB in ~/.superagent-r/bin | ✓ |
 
+Slice 138–141 (measured 2026-12-15):
+
+| Target | Baseline | After | Verdict |
+|:---|---:|:---|:---|
+| Serving orphans deleted | 94 modules + 148 tests present | all deleted (batch-verified) | ✓ |
+| bun run build per batch | — | green after batches 1, 2, 1-redo, rest | ✓ |
+| CLI smoke on main dist | — | `--version` prints 1.30.0, `--help` ok | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3326,7 +3356,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–136 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–141 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
