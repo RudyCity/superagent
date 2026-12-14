@@ -1045,6 +1045,14 @@ contracts below, captured from source and live responses:
   `current_config`/`inside_root`/`open_rw`/`text_of_stored`/
   `MEMORY_SCHEMA` and bg/shared accessors
   (`session_working_dir_public`, `import_legacy_pinned`).
+- **C129 Modularization stage 3 (provider transport family)** (slice 119):
+  the per-turn provider loop (`run_provider_turn` / `_inner`),
+  OpenAI-compatible HTTP + SSE streaming, Anthropic Messages and
+  Gemini translation, rustls/TLS connection, chunked decoding and
+  usage parsing move to `provider.rs` (~1,200 lines in two spans).
+  `ToolCallAccum`/`RoundOutcome`/`ProviderIo` are now `pub(crate)`
+  and re-exported from the host for the remaining callers
+  (summary/compaction, dispatch, subagent nested turns).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1221,6 +1229,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U231** Modularization (slice 119): `provider_http`,
+  `parse_provider_url`, `connect_provider_io` and `ChunkedReaderG`
+  are `pub(crate)` in the provider module; host keeps compaction,
+  history loading, tool-schema filtering and the dispatch hub.
+  Remaining in host: dispatch hub/gates, permission infra,
+  journal/turn processing, compaction, schedule and misc executors.
+  Next stage is the Cargo workspace split per family crate.
 - **U230** Modularization (slice 118): `MEMORY_SCHEMA` stays defined
   in the host as `pub(crate)` (shared with the shared-memory store).
   Remaining in host: provider transport, dispatch hub/gates,
@@ -2887,6 +2902,14 @@ Slice 118 (measured 2026-12-14):
 | Live history family (release-fast binary + local stub) | — | inspect current session, history search and pinned search over real HTTP | ✓ |
 | Regression: slices 1–117 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 119 (measured 2026-12-15):
+
+| Target | Baseline | Slice 119 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `anthropic_flow` / `gemini_flow` | — | 2/2 pass after extraction | PARITY ✓ (refactor scope) |
+| Live provider transport (release-fast binary + local Anthropic stub) | — | Anthropic Messages request with x-api-key, max_tokens/cache_control, tool_result relay over real HTTP | ✓ |
+| Regression: slices 1–118 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2926,7 +2949,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–118 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–119 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

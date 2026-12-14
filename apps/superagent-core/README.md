@@ -726,3 +726,10 @@ search/load moved to `history_tools.rs` (~590 lines). Focused
 pinned/session tests, the full suite (78/78, desk_flow excluded) and a
 live run (inspect current session, history search, pinned search over
 HTTP) prove no behavior change.
+
+Slice 119 (modularization stage 3, provider transport family) evidence:
+the provider turn loop, OpenAI/Anthropic/Gemini HTTP+SSE transport,
+TLS/chunked decoding and usage parsing moved to `provider.rs`
+(~1,200 lines across two spans). Focused anthropic/gemini tests, the
+full suite (78/78, desk_flow excluded) and a live run (Anthropic
+Messages stub with tool relay over HTTP) prove no behavior change.

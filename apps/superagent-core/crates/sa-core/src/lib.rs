@@ -22,6 +22,7 @@ pub mod pdf_tools;
 pub mod plugin_tools;
 pub mod process_tools;
 pub mod prompt_capability;
+pub mod provider;
 pub mod prompt_domain;
 pub mod rmemory_tools;
 pub mod selfdev_tools;
