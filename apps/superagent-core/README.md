@@ -412,3 +412,7 @@ Slice 74 (ContextBuilder injections) evidence: prompt_flow asserts
 RUNTIME/SKILL DISCOVERY/dependencies/hint blocks in the captured
 request; live run answered runtime/package-manager/deps/test from
 file + prompt context.
+
+Slice 75 (compaction watermark) evidence: fixture proves one summarize
+call across two turns with stored-summary reuse; live run compacted a
+401-row history once (through_seq=255) and reused it on turn two.

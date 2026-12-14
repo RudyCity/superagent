@@ -2722,6 +2722,10 @@ fn ensure_compaction_fallback_column(conn: &Connection) {
         "ALTER TABLE compaction_events ADD COLUMN used_fallback INTEGER NOT NULL DEFAULT 0",
         [],
     );
+    let _ = conn.execute(
+        "ALTER TABLE compaction_events ADD COLUMN through_seq INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
 }
 
 fn compaction_reserve_for(session_id: &str) -> f64 {
@@ -3411,7 +3415,7 @@ fn strip_old_tool_results(session_path: Option<&str>, messages: &mut Vec<Value>)
     }
 }
 
-fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
+fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>, seqs: &mut Vec<i64>) {
     if messages.len() <= 10 {
         return;
     }
@@ -3433,11 +3437,14 @@ fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
         .filter(|m| is_summary_text_value(m))
         .cloned()
         .collect();
-    let filtered: Vec<Value> = messages
+    let filtered_pairs: Vec<(Value, i64)> = messages
         .iter()
-        .filter(|m| !is_summary_text_value(m))
         .cloned()
+        .zip(seqs.iter().copied().chain(std::iter::repeat(0)))
+        .filter(|(m, _)| !is_summary_text_value(m))
         .collect();
+    let filtered: Vec<Value> = filtered_pairs.iter().map(|(m, _)| m.clone()).collect();
+    let filtered_seqs: Vec<i64> = filtered_pairs.iter().map(|(_, s)| *s).collect();
     let keep_budget = (threshold * 75 / 100) - 4000;
     let ests: Vec<i64> = filtered.iter().map(msg_est).collect();
     let keep_count = if total > threshold {
@@ -3453,19 +3460,29 @@ fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
     }
     let mut to_summarize: Vec<Value> = previous;
     to_summarize.extend(filtered[..keep_index].iter().cloned());
+    let mut moved_from_keep: usize = 0;
     let mut to_keep: Vec<Value> = filtered[keep_index..].to_vec();
     let mut keep_tokens: i64 = to_keep.iter().map(msg_est).sum();
     while keep_tokens > keep_budget && !to_keep.is_empty() {
         let moved = to_keep.remove(0);
         keep_tokens -= msg_est(&moved);
         to_summarize.push(moved);
+        moved_from_keep += 1;
     }
     while !to_keep.is_empty()
         && to_keep[0].get("role").and_then(|r| r.as_str()) == Some("tool")
     {
         let moved = to_keep.remove(0);
         to_summarize.push(moved);
+        moved_from_keep += 1;
     }
+    let final_keep_start = keep_index + moved_from_keep;
+    let through_seq: i64 = filtered_seqs[..final_keep_start.min(filtered_seqs.len())]
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(0);
+    let mut appended_latest_user = false;
     if let Some(latest_user) = messages.iter().rev().find(|m| {
         m.get("role").and_then(|r| r.as_str()) == Some("user") && !is_summary_text_value(m)
     }) {
@@ -3479,6 +3496,7 @@ fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
                 "role": "user",
                 "content": lu_text.chars().take(1200).collect::<String>(),
             }));
+            appended_latest_user = true;
         }
     }
     let (summary, used_fallback) = if to_summarize.is_empty() {
@@ -3496,7 +3514,7 @@ fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
     if let Ok(conn) = open_rw() {
         ensure_compaction_fallback_column(&conn);
         let _ = conn.execute(
-            "INSERT INTO compaction_events (id,session_id,timestamp,strategy,messages_before,messages_after,tokens_before,tokens_after,summary,summary_tokens,reason,used_fallback) VALUES (?1,?2,?3,'summarization',?4,?5,?6,?7,?8,?9,'token_threshold',?10)",
+            "INSERT INTO compaction_events (id,session_id,timestamp,strategy,messages_before,messages_after,tokens_before,tokens_after,summary,summary_tokens,reason,used_fallback,through_seq) VALUES (?1,?2,?3,'summarization',?4,?5,?6,?7,?8,?9,'token_threshold',?10,?11)",
             rusqlite::params![
                 new_uuid(),
                 req.session_id,
@@ -3508,37 +3526,77 @@ fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>) {
                 summary,
                 est_tokens_text(&summary),
                 if used_fallback { 1i64 } else { 0i64 },
+                through_seq,
             ],
         );
+    }
+    {
+        let mut new_seqs: Vec<i64> = vec![0];
+        new_seqs.extend(
+            filtered_seqs[final_keep_start.min(filtered_seqs.len())..].iter().copied(),
+        );
+        if appended_latest_user {
+            new_seqs.push(0);
+        }
+        *seqs = new_seqs;
     }
     *messages = result;
 }
 
-fn load_history_messages(req: &TurnRequest) -> Result<Vec<Value>, String> {
+fn load_history_messages(req: &TurnRequest) -> Result<(Vec<Value>, Vec<i64>), String> {
+    // Watermark reuse (slice 75): if a previous compaction recorded a
+    // through_seq, skip summarized DB rows and prepend its summary
+    // instead of re-summarizing the same prefix every turn.
+    let mut watermark_seq: i64 = 0;
+    let mut watermark_summary = String::new();
+    if let Ok(wconn) = open_rw() {
+        ensure_compaction_fallback_column(&wconn);
+        if let Ok((summary, through)) = wconn.query_row(
+            "SELECT summary, through_seq FROM compaction_events WHERE session_id = ?1 AND through_seq > 0 ORDER BY timestamp DESC LIMIT 1",
+            rusqlite::params![req.session_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        ) {
+            watermark_seq = through;
+            watermark_summary = summary;
+        }
+    }
     let conn = Connection::open_with_flags(
         &current_config().db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .map_err(|e| e.to_string())?;
     let mut stmt = conn
-        .prepare("SELECT role, content FROM messages WHERE session_id = ?1 ORDER BY sequence_order ASC")
+        .prepare("SELECT role, content, sequence_order FROM messages WHERE session_id = ?1 ORDER BY sequence_order ASC")
         .map_err(|e| e.to_string())?;
     let mut rows = stmt
         .query(rusqlite::params![req.session_id])
         .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
+    let mut seqs: Vec<i64> = Vec::new();
+    if watermark_seq > 0 && !watermark_summary.is_empty() {
+        out.push(serde_json::json!({
+            "role": "user",
+            "content": format!("[System Conversation Summary]:\n{}", watermark_summary),
+        }));
+        seqs.push(0);
+    }
     while let Ok(Some(row)) = rows.next() {
         let role: String = row.get(0).unwrap_or_default();
         let content: String = row.get(1).unwrap_or_default();
+        let seq: i64 = row.get(2).unwrap_or(0);
+        if watermark_seq > 0 && seq <= watermark_seq {
+            continue;
+        }
         if matches!(role.as_str(), "user" | "assistant" | "system") {
             out.push(serde_json::json!({"role": role, "content": text_of_stored(&content)}));
+            seqs.push(seq);
         }
     }
-    Ok(out)
+    Ok((out, seqs))
 }
 
 fn run_provider_turn(req: &TurnRequest) -> Result<(String, String, String), String> {
-    let messages = load_history_messages(req)?;
+    let (messages, seqs) = load_history_messages(req)?;
     let mut on_event = |kind: &str, chunk: &str| {
         let ev_type = if kind == "reasoning" { "reasoning" } else { "text" };
         broadcast_event_json(
@@ -3551,12 +3609,13 @@ fn run_provider_turn(req: &TurnRequest) -> Result<(String, String, String), Stri
             .to_string(),
         );
     };
-    run_provider_turn_inner(req, messages, true, &mut on_event)
+    run_provider_turn_inner(req, messages, seqs, true, &mut on_event)
 }
 
 fn run_provider_turn_inner(
     req: &TurnRequest,
     mut messages: Vec<Value>,
+    mut seqs: Vec<i64>,
     compact: bool,
     on_event: &mut dyn FnMut(&str, &str),
 ) -> Result<(String, String, String), String> {
@@ -3581,7 +3640,7 @@ fn run_provider_turn_inner(
     }
 
     if compact {
-        maybe_compact(req, &mut messages);
+        maybe_compact(req, &mut messages, &mut seqs);
     }
     let live = req.subagent.is_none();
 
@@ -8945,7 +9004,7 @@ fn execute_invoke_subagent(
                 }
             };
             let initial = vec![serde_json::json!({"role": "user", "content": prompt})];
-            let res = run_provider_turn_inner(&nested_req, initial, false, &mut on_event);
+            let res = run_provider_turn_inner(&nested_req, initial, Vec::new(), false, &mut on_event);
             let _ = tx.send(res);
         });
     }
@@ -66991,7 +67050,7 @@ process.stdin.on("data", (chunk) => {
                             sse_text("scope-denied")
                         } else if last_content.contains("MARKER-XYZZY") {
                             sse_text("read-ok")
-                        } else if last_content.contains("??") {
+                        } else if last_content.contains("??") && !last_content.contains("\"targetWindow\"") {
                             sse_text("git-ok")
                         } else if last_content.contains("Patched") {
                             sse_text("patched-ok")
@@ -79773,6 +79832,90 @@ Bun.serve({
         .unwrap();
         drop(conn);
         assert_eq!(compaction_reserve_for(sid), 0.9);
+    }
+
+    #[test]
+    fn compact_persist_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        {
+            let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+            for seq in 0..40 {
+                let role = if seq % 2 == 0 { "user" } else { "assistant" };
+                let content = format!("filler-{seq} {}", "x".repeat(2000));
+                conn.execute(
+                    "INSERT INTO messages (session_id, role, content, timestamp, sequence_order) VALUES (?1,?2,?3,?4,?5)",
+                    rusqlite::params![sid, role, content, 1000 + seq, seq],
+                )
+                .unwrap();
+            }
+        }
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        for (message, cmid) in [("hello there", "ctx75-001"), ("second hello", "ctx75-002")] {
+            let chat = dispatch(
+                &mut engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat["status"], 200, "chat {cmid}: {chat}");
+            let _events = collect_events(&rx, 30, completed);
+        }
+        unsubscribe_events(sub_id);
+
+        let requests = captured.lock().unwrap().clone();
+        let summarize_count = requests
+            .iter()
+            .filter(|r| r.contains("summarizes conversation history"))
+            .count();
+        assert_eq!(summarize_count, 1, "summarize calls across two turns: {summarize_count}");
+        let main_req = requests.last().expect("main request captured");
+        assert!(main_req.contains("SUMMARY-TEXT"), "stored summary reused in second turn");
+        assert!(main_req.contains("second hello"), "new turn message present in second turn");
+        assert!(!main_req.contains("filler-39"), "summarized tail absent in second turn");
+        assert!(!main_req.contains("filler-0 "), "summarized prefix absent in second turn");
+
+        let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+        ensure_compaction_fallback_column(&conn);
+        let through: i64 = conn
+            .query_row(
+                "SELECT through_seq FROM compaction_events WHERE session_id = ?1 ORDER BY timestamp DESC LIMIT 1",
+                rusqlite::params![sid],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        assert!(through > 0, "through_seq watermark recorded: {through}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

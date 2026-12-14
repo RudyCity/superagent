@@ -632,6 +632,12 @@ contracts below, captured from source and live responses:
   `agent/ContextBuilder.ts` runtimeCapabilitiesText,
   `config/skills.ts` loadAgentSkills, `agent/projectRuntime.ts`,
   `workspaceDiscovery.ts` injectWorkspaceOverview deps line.
+- **C85 Compaction watermark persistence** (slice 75): per-session
+  through_seq watermark on compaction_events; history load skips
+  summarized rows and prepends the stored summary (seqs tracked
+  through maybe_compact), eliminating per-turn re-summarization.
+  Sources: `agent/HistoryCompactor.ts` replaceMessages+saveHistory
+  (semantics adapted to watermark form, see U37).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1076,10 +1082,14 @@ contracts below, captured from source and live responses:
   agents.md head, dynamic skill-context blocks), subagent-only prompt
   blocks (DECISION RIGHTS/TEAM_CONTRACT/PARENT_APPROVAL/REPORT templates),
   chrome-extension/studio custom prompts.
-- **U37** Compaction rewrites only the provider-bound message list; durable
-  history rows are not rewritten (TS persists the compacted list via
-  saveHistory + continuity snapshots; slice records compaction_events
-  only). Slice 73 adds used_fallback persistence on those rows.
+- **U37** Compaction persistence (slice 75): provider-bound list is
+  compacted as before, but the summarized prefix is now watermarked
+  (`compaction_events.through_seq` + stored summary): history load
+  skips rows with sequence_order <= through_seq and prepends the
+  stored summary, so later turns do not re-summarize the same prefix
+  (TS instead persists the rewritten list via saveHistory +
+  continuity snapshots). Durable rows themselves remain intact in
+  the slice DB (inspect/search still see originals; TS rewrites them).
 - **U38** (resolved slice 73) Compaction reserve factor: 0.9 after a
   heuristic-fallback compaction (from latest compaction_events
   used_fallback), 1 otherwise; anthropic cap-ratio also honored.
@@ -1824,6 +1834,14 @@ Slice 74 (measured 2026-12-14):
 | Live context (real provider) | — | answered runtime/pm/deps/test from file + prompt context (even flagged hint vs script-body difference) | ✓ |
 | Regression: slices 1–73 tests | — | still green (66/66 suite) | ✓ |
 
+Slice 75 (measured 2026-12-14):
+
+| Target | Baseline | Slice 75 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `compact_persist_flow` (+`agent_context_and_compaction`, `compaction_fidelity_unit`) | — | 3/3 pass (one summarize call across two turns; stored summary reused; through_seq > 0) | PARITY ✓ (slice form) |
+| Live watermark (real provider) | — | 401-row history compacted once (through_seq=255); second turn reuses summary with zero new compaction events | ✓ |
+| Regression: slices 1–74 tests | — | still green (67/67 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1863,7 +1881,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–74 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–75 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
