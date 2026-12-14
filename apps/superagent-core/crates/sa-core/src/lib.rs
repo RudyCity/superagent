@@ -12,6 +12,7 @@ pub mod desktop_tools;
 pub mod document_tools;
 pub mod file_tools;
 pub mod git_tools;
+pub mod history_tools;
 pub mod host;
 pub mod lan_tools;
 pub mod lifecycle_tools;

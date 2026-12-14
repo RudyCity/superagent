@@ -1038,6 +1038,13 @@ contracts below, captured from source and live responses:
   `subagent_tools.rs` (~440 lines). `TurnRequest` fields and
   `SubTypeDef`/`SubRecord` are now `pub(crate)`; the nested turn runs
   through host `run_provider_turn_inner`.
+- **C128 Modularization stage 3 (history/pinned family)** (slice 118):
+  session inspection, history FTS search and pinned-knowledge
+  search/load (BM25 ranking, transcript loading) move to
+  `history_tools.rs` (~590 lines). Dependencies are only host
+  `current_config`/`inside_root`/`open_rw`/`text_of_stored`/
+  `MEMORY_SCHEMA` and bg/shared accessors
+  (`session_working_dir_public`, `import_legacy_pinned`).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1214,6 +1221,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U230** Modularization (slice 118): `MEMORY_SCHEMA` stays defined
+  in the host as `pub(crate)` (shared with the shared-memory store).
+  Remaining in host: provider transport, dispatch hub/gates,
+  permission infra, journal/turn processing, compaction, schedule and
+  misc executors. Next stage is the Cargo workspace split per family.
 - **U229** Modularization (slice 117): team snapshot injection in
   invoke_subagent still reads team state through team_tools; the
   capability-line replacement uses prompt_capability helpers. Remaining
@@ -2867,6 +2879,14 @@ Slice 117 (measured 2026-12-14):
 | Live subagent family (release-fast binary + local stub) | — | built-in researcher/coder invocations with per-role runtime lines over real HTTP | ✓ |
 | Regression: slices 1–116 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 118 (measured 2026-12-14):
+
+| Target | Baseline | Slice 118 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `pinned_knowledge_tools` / `session_and_background_tools` | — | 2/2 pass after extraction | PARITY ✓ (refactor scope) |
+| Live history family (release-fast binary + local stub) | — | inspect current session, history search and pinned search over real HTTP | ✓ |
+| Regression: slices 1–117 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2906,7 +2926,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–117 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–118 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

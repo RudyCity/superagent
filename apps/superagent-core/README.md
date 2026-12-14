@@ -719,3 +719,10 @@ moved to `subagent_tools.rs` (~440 lines) on host pub(crate) turn
 runner and state types. Focused subagent/team tests, the full suite
 (78/78, desk_flow excluded) and a live run (built-in researcher/coder
 invocations over HTTP) prove no behavior change.
+
+Slice 118 (modularization stage 3, history/pinned family) evidence:
+session inspection, history FTS search and pinned-knowledge
+search/load moved to `history_tools.rs` (~590 lines). Focused
+pinned/session tests, the full suite (78/78, desk_flow excluded) and a
+live run (inspect current session, history search, pinned search over
+HTTP) prove no behavior change.
