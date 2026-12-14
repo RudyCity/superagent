@@ -824,6 +824,17 @@ contracts below, captured from source and live responses:
   `http_get_full` are now `pub(crate)`, and `load_model_config_json` is
   exposed for the journal configuration lookup. `host.rs` dropped ~820
   lines (80,112 -> 79,292).
+- **C104 Modularization stage 3 (document family)** (slice 94):
+  `read_document` and `office_cli` executors move to
+  `document_tools.rs` (967 lines) together with the self-contained
+  officecli runner, ZIP reader, docx/xlsx text extraction and the
+  lightweight PDF text fallback. The host exposes `pub(crate)`
+  `current_config`, `file_policy`, `shell_policy`, `Policy`,
+  `is_protected_config_path`, `path_last_segment`, `team_arg_string`,
+  `rand_hex` and `find_subsequence`; the module re-exports
+  `zip_read_entries`, `xlsx_to_sheets` and the xlsx helpers for later
+  host consumers (media/PDF paths). `host.rs` dropped ~950 lines
+  (79,292 -> 78,339).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1000,6 +1011,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U206** Modularization (slice 94): the PDF authoring/inspection
+  executors and the shared PDF parser core stay in the host module;
+  only the document-reading path moved. `find_subsequence` now lives in
+  `document_tools` but is imported back by the host PDF core. Remaining
+  families: files/shell, browser, PDF authoring, media, studio,
+  services, desktop, cli_bridge, team, rmemory; then the Cargo
+  workspace split.
 - **U205** Modularization (slice 93): the web family still depends on
   host transport (`http_get_text`/`http_get_full` with redirect/chunked
   handling) and the model-config loader; provider streaming uses the
@@ -2325,6 +2343,14 @@ Slice 93 (measured 2026-12-14):
 | Live web family (release-fast binary + local stub) | — | fetch_url over a local HTML page (marker/title present, script stripped) and web_search against a local DDG fixture (decoded URL + snippet) over real HTTP | ✓ |
 | Regression: slices 1–92 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 94 (measured 2026-12-14):
+
+| Target | Baseline | Slice 94 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `document_tools_flow` / `pdf_tools_flow` | — | 2/2 pass after extraction (document reading unchanged; PDF core still on host helpers) | PARITY ✓ (refactor scope) |
+| Live document family (release-fast binary + local stub) | — | text document read, minimal docx read via ZIP fallback, officecli-missing message over real HTTP | ✓ |
+| Regression: slices 1–93 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2364,7 +2390,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–93 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–94 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

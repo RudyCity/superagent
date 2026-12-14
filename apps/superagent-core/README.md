@@ -545,3 +545,10 @@ moved to `web_tools.rs`; transport helpers are now pub(crate) in the
 host. Focused `web_search_flow`, the full suite (78/78, desk_flow
 excluded) and a live run (local page fetch with script stripping and a
 DDG-fixture search) prove no behavior change.
+
+Slice 94 (modularization stage 3, document family) evidence: `read_document`
+and `office_cli` executors plus ZIP/XML docx/xlsx extraction moved to
+`document_tools.rs`; PDF authoring stays in the host on the shared
+helpers. Focused document/PDF tests, the full suite (78/78, desk_flow
+excluded) and a live run (text read, minimal docx read, officecli-missing
+message) prove no behavior change.
