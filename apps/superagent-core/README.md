@@ -632,3 +632,11 @@ and stop-runtime moved into `browser_tools.rs`. Focused chrome/playwright
 tests, the full suite (78/78, desk_flow excluded) and a live read-only
 run (running Chrome, profiles, extension status, vision status) prove
 no behavior change.
+
+Slice 106 (modularization stage 3, file/shell family) evidence: the
+execute_tool arms for run_command/read/write/replace/multi-replace/
+ripgrep/grep/list/glob became standalone executors in `file_tools.rs`,
+together with apply_patch and its TextEdit helpers; interleaved
+single-line arms stayed in the host dispatch. Focused tests, the full
+suite (78/78, desk_flow excluded) and a live run (read/write/run/search
+over HTTP) prove no behavior change.

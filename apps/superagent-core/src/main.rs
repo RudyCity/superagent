@@ -15,6 +15,7 @@ mod browser_tools;
 mod cli_bridge_tools;
 mod desktop_tools;
 mod document_tools;
+mod file_tools;
 mod git_tools;
 mod host;
 mod media_tools;

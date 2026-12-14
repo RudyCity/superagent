@@ -944,6 +944,16 @@ contracts below, captured from source and live responses:
   `vis_home_dir`) are re-exported from the host; the `NO_BROWSER_*`
   consts are `pub(crate)` in the module. `host.rs` dropped ~3,100 more
   lines (38,544 -> ~35,400 by PowerShell measure).
+- **C116 Modularization stage 3 (file/shell family)** (slice 106): the
+  `execute_tool` dispatch arms for run_command, read_file, write_file,
+  ripgrep_search, grep, list_directory, replace_file_content,
+  multi_replace_file_content and glob become standalone executors in
+  `file_tools.rs`, together with `apply_patch` and its TextEdit helpers.
+  Single-line arms interleaved in the dispatch (git/schedule/list_tools/
+  describe_tool) stay in the host match. The host exposes `pub(crate)`
+  `run_shell_command`, `search_workspace`, `command_refs_protected`,
+  `collect_read_paths`, `collect_writes`, `glob_workspace`,
+  `execute_schedule` and the write-lock helpers.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1120,6 +1130,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U218** Modularization (slice 106): `execute_tool` remains the
+  dispatch hub (aliases, subagent/studio/ask gates, and all remaining
+  arms); only the file/shell arms were lifted. Remaining in host:
+  provider transport, dispatch gates, shared-memory locks, schedule,
+  tray/core lifecycle and misc tools. Next stage is the Cargo workspace
+  split so the extracted modules compile as separate crates.
 - **U217** Modularization (slice 105): the browser family is now fully
   in `browser_tools.rs` except chrome tray/service lifecycle pieces in
   the host; HostState access from the module still goes through the
@@ -2605,6 +2621,14 @@ Slice 105 (measured 2026-12-14):
 | Live browser remainder (release-fast binary + local stub) | — | running Chrome scan, profile list, extension status and vision status over real HTTP (read-only) | ✓ |
 | Regression: slices 1–104 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 106 (measured 2026-12-14):
+
+| Target | Baseline | Slice 106 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `session_and_background_tools` / `tool_permission_and_question_flows` | — | 2/2 pass after arm extraction | PARITY ✓ (refactor scope) |
+| Live file/shell family (release-fast binary + local stub) | — | read marker file, write new file, run echo command, ripgrep finds marker over real HTTP | ✓ |
+| Regression: slices 1–105 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2644,7 +2668,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–105 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–106 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
