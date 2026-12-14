@@ -1071,6 +1071,13 @@ contracts below, captured from source and live responses:
   (`pub(crate) use crate::policy::*`); `grant_session`,
   `request_permission` and `is_readonly_command` become
   `pub(crate)` host accessors.
+- **C132 Modularization stage 3 (http/schedule family)** (slice 122):
+  redirect resolution, the chunked/gzip HTTP GET client
+  (`http_get_text`/`http_get_full` over the provider IO stack) and
+  the `schedule` tool (one-shot waits, background timers, cron-style
+  expressions) move to `http_schedule.rs` (~260 lines). The host
+  re-exports the HTTP helpers and `execute_schedule` for dispatch
+  and file_tools.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1247,6 +1254,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U234** Modularization (slice 122): schedule wait cap (300s),
+  cron-expression validation and background-timer spawning are
+  unchanged. Remaining in host: dispatch hub/gates, journal/turn
+  processing, Rune natives, process helpers and misc executors.
+  Next stage is the Cargo workspace split per family crate.
 - **U233** Modularization (slice 121): yolo fail-closed semantics,
   protected-config prompting and scoped-mode parent-root allowance
   are unchanged. Remaining in host: dispatch hub/gates, journal/turn
@@ -2955,6 +2967,14 @@ Slice 121 (measured 2026-12-15):
 | Live policy family (release-fast binary + local stub) | — | no-yolo profile: workspace read allowed silently, write prompts and completes after approval over real HTTP | ✓ |
 | Regression: slices 1–120 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 122 (measured 2026-12-15):
+
+| Target | Baseline | Slice 122 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `schedule_flow` | — | 1/1 pass after extraction | PARITY ✓ (refactor scope) |
+| Live schedule family (release-fast binary + local stub) | — | waiting timer trigger, missing-duration error and background scheduling over real HTTP | ✓ |
+| Regression: slices 1–121 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` load flake passed focused/rerun) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2994,7 +3014,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–121 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–122 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

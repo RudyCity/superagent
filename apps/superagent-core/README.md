@@ -749,3 +749,10 @@ prompts, globbing and tool-schema filtering moved to `policy.rs`
 tests, the full suite (78/78, desk_flow excluded) and a live run
 (no-yolo profile: silent read allow, write prompt -> approve -> file
 written over HTTP) prove no behavior change.
+
+Slice 122 (modularization stage 3, http/schedule family) evidence:
+redirect resolution, the HTTP GET client and the schedule tool moved
+to `http_schedule.rs` (~260 lines). Focused schedule test, the full
+suite (78/78, desk_flow excluded; load flake passed on rerun) and a
+live run (waiting/background timers and the missing-duration error
+over HTTP) prove no behavior change.
