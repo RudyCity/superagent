@@ -976,6 +976,12 @@ contracts below, captured from source and live responses:
   one orphaned `#[derive]` line and the `PlRun` derive were repaired
   during the move. `pl_as_string`/`pl_content_matches`/
   `pl_split_shell_words` are re-exported from the host.
+- **C120 Modularization stage 3 (skills family)** (slice 110): skill
+  scanning (installed skills, lock-author map, frontmatter processing),
+  `get_skills`/`use_skill` executors and `switch_mode` move to
+  `skill_tools.rs` (~620 lines). `switch_mode` now writes session mode
+  through the host `session_mode_set` accessor (previous-mode default
+  `ask` preserved); `skill_to_kebab` is imported from selfdev_tools.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1152,6 +1158,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U222** Modularization (slice 110): remaining host concentration is
+  provider transport, the `execute_tool` dispatch hub with its gates,
+  permission infrastructure, schedule/tray/core lifecycle, brain/task
+  modules, shared-memory/locks stores and misc executors. Next stage is
+  the Cargo workspace split (core lib + tool crates + thin bin).
 - **U221** Modularization (slice 109): plugin enable still records
   `.active.json` without hot-loading tools (unchanged slice 56
   semantics). Remaining in host: provider transport, dispatch gates,
@@ -2693,6 +2704,14 @@ Slice 109 (measured 2026-12-14):
 | Live plugin family (release-fast binary + local stub) | — | scaffold creates staging plugin.json, validate ok and missing-id error over real HTTP | ✓ |
 | Regression: slices 1–108 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` intermittent load flake, passes in suite rerun) | ✓ |
 
+Slice 110 (measured 2026-12-14):
+
+| Target | Baseline | Slice 110 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `skills_tools_flow` / `mode_flow` | — | 2/2 pass after extraction | PARITY ✓ (refactor scope) |
+| Live skills family (release-fast binary + local stub) | — | seeded skill listed and activated (marker body), switch_mode to debug over real HTTP | ✓ |
+| Regression: slices 1–109 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2732,7 +2751,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–109 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–110 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

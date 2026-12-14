@@ -26,6 +26,7 @@ mod prompt_capability;
 mod rmemory_tools;
 mod selfdev_tools;
 mod service_tools;
+mod skill_tools;
 mod team_tools;
 mod tool_schemas;
 mod prompt_domain;

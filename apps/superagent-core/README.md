@@ -661,3 +661,9 @@ executors moved to `plugin_tools.rs` (~2,300 lines). Focused
 `plugin_flow`, the full suite (78/78, desk_flow excluded; one
 shared-memory load flake passed on rerun) and a live run (scaffold +
 validate over HTTP) prove no behavior change.
+
+Slice 110 (modularization stage 3, skills family) evidence: skill scan,
+get_skills/use_skill and switch_mode moved to `skill_tools.rs`, with
+session mode writes through a host accessor. Focused skills/mode tests,
+the full suite (78/78, desk_flow excluded) and a live run (seeded skill
+list/activate, mode switch over HTTP) prove no behavior change.
