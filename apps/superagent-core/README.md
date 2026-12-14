@@ -616,3 +616,11 @@ moved to `selfdev_tools.rs` (~1,900 lines) on host pub(crate) helpers.
 Focused `selfdev_tools_flow`, the full suite (78/78, desk_flow excluded)
 and a live run (lesson list, skill synthesis over HTTP) prove no
 behavior change.
+
+Slice 104 (modularization stage 3, browser CDP family) evidence: the
+managed-CDP core (client, page actions, frames, coordinator, recorder,
+terminal, archive) moved to `browser_tools.rs` (~14,500 lines);
+HostState dialog/snapshot/cursor fields are pub(crate). Focused CDP
+suites (tools/coord/archive/extras), the full suite (78/78, desk_flow
+excluded) and a live read-only run (runtime status, absent-bridge tabs,
+closed-port error) prove no behavior change.

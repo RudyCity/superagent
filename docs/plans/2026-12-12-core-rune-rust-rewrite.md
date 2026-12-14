@@ -924,6 +924,17 @@ contracts below, captured from source and live responses:
   `selfdev_event_get`, `SelfDevCfg`, `skill_to_kebab` and
   `SELFDEV_EVENTS_SCHEMA` are re-exported from the host for the
   rmemory/skills consumers. `host.rs` dropped ~1,900 lines.
+- **C114 Modularization stage 3 (browser CDP family)** (slice 104): the
+  managed-CDP core moves to `browser_tools.rs` (~14,500 lines): CDP
+  client/transport, page actions, snapshot/diff stores, cursor/virtual
+  input, frame handling, coordinator leases, recorder/workflows,
+  approvals, terminal bridge, archive/discovery and the
+  `control_chrome_cdp` executor plus takeover/browser-runtime status.
+  `HostState` is now `pub(crate)` with the dialog/snapshot/cursor fields
+  public for the module; shared helpers that happened to live inside
+  the span (`ms_to_iso8601`, `run_hidden_full`, `run_ps_encoded`,
+  `cdp_coord_sha_hex`, `cdp_listening_pid`) are re-exported from the
+  host for existing consumers. `host.rs` dropped ~14,500 lines.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1100,6 +1111,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U216** Modularization (slice 104): chrome profile tools, vision,
+  playwright/headless and the extension-bridge fail-fast stubs remain
+  in the host for the next browser stage; the module reads HostState
+  dialog/snapshot/cursor stores directly (accessor cleanup deferred).
+  Remaining families: files/shell (inline dispatch arms), browser
+  remainder; then the Cargo workspace split.
 - **U215** Modularization (slice 103): `selfdev_config` now lives in
   the module but is re-exported through the host so rmemory_tools keeps
   its import. Remaining families: files/shell (inline dispatch arms),
@@ -2558,6 +2575,14 @@ Slice 103 (measured 2026-12-14):
 | Live selfdev family (release-fast binary + local stub) | — | lesson list and skill synthesis over real HTTP | ✓ |
 | Regression: slices 1–102 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 104 (measured 2026-12-14):
+
+| Target | Baseline | Slice 104 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `cdp_tools_flow` / `cdp_coord_flow` / `cdp_archive_flow` / `chrome_extras_flow` | — | 4/4 pass after extraction (real Chrome CDP behavior unchanged) | PARITY ✓ (refactor scope) |
+| Live browser family (release-fast binary + local stub) | — | runtime status, absent-bridge tabs message and closed-port CDP error over real HTTP (9222 verified free) | ✓ |
+| Regression: slices 1–103 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2597,7 +2622,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–103 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–104 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
