@@ -778,3 +778,10 @@ path resolution, argv/shell running and workspace search moved to
 search test, the full suite (78/78, desk_flow excluded; load flake
 passed on rerun) and a live run (grep marker hit; bash echo relayed
 over HTTP) prove no behavior change.
+
+Slice 126 (modularization stage 3, misc tail family) evidence:
+model-config loading, path/iso/sha helpers, plugin consts and the
+remote-service/muse readiness probes moved to `misc_tools.rs`
+(~370 lines), re-exported from the host. Focused plugin/misc tests,
+the full suite (78/78, desk_flow excluded) and a live read-only run
+(status + readiness probes over HTTP) prove no behavior change.

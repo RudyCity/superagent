@@ -1102,6 +1102,13 @@ contracts below, captured from source and live responses:
   (~140 lines) with no host-state dependencies. The host re-exports
   the family for the many tool modules that resolve paths and run
   commands through it.
+- **C136 Modularization stage 3 (misc tail family)** (slice 126):
+  model-config loading, path-segment/project-path helpers, session
+  team binding, ISO-8601 parse/format helpers, `sha256_hex`, the
+  plugin consts block, remote-service status and muse readiness
+  probes, and the no-browser-control stub move to `misc_tools.rs`
+  (~370 lines). The host re-exports the family so plugin_tools,
+  subagent_tools and dispatch keep their imports.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1278,6 +1285,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U238** Modularization (slice 126): readiness/status probe
+  shapes are unchanged (read-only). Remaining in host: Rune natives
+  (sa_* incl. json helpers, pending permission/question/plan and
+  receipts), config/state core, schema consts and the dispatch hub
+  (`execute_tool`). Next stage is the Cargo workspace split per
+  family crate.
 - **U237** Modularization (slice 125): command timeout/truncation
   semantics are unchanged. Remaining in host: Rune natives (sa_*),
   dispatch hub/gates, misc tail executors (remote-service status,
@@ -3039,6 +3052,14 @@ Slice 125 (measured 2026-12-15):
 | Live exec family (release-fast binary + local stub) | — | grep finds the workspace marker with its filename; bash echo output relayed over real HTTP | ✓ |
 | Regression: slices 1–124 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` load flake passed focused/rerun) | ✓ |
 
+Slice 126 (measured 2026-12-15):
+
+| Target | Baseline | Slice 126 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `plugin_flow` / `misc_flow` | — | 2/2 pass after extraction | PARITY ✓ (refactor scope) |
+| Live misc family (release-fast binary + local stub) | — | remote-service status and muse readiness probes relayed over real HTTP (read-only) | ✓ |
+| Regression: slices 1–125 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3078,7 +3099,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–125 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–126 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

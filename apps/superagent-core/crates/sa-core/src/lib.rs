@@ -21,6 +21,7 @@ pub mod lan_tools;
 pub mod lifecycle_tools;
 pub mod media_tools;
 pub mod mcp_tools;
+pub mod misc_tools;
 pub mod pdf_tools;
 pub mod plugin_tools;
 pub mod policy;
