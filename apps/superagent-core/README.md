@@ -814,3 +814,8 @@ Slice 130 (extended soak on the full-release binary) evidence:
 60 alternating plain/tool turns against the --release binary all
 completed (134 s); Working Set sampled every 10 s stayed flat at
 21-25 MB (idle 21.3 MB) vs the ~136 MB TS Core idle baseline.
+
+Slice 131 (multi-session soak) evidence: 6 simultaneous sessions
+ran 5 interleaved plain/tool rounds each on the --release binary:
+30/30 turns completed, Working Set ~22 MB, per-session journal/SSE
+isolation intact.

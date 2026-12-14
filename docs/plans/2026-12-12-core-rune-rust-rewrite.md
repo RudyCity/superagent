@@ -1145,6 +1145,12 @@ contracts below, captured from source and live responses:
   with no growth trend — vs the ~136 MB idle footprint of the TS
   Core baseline. Single-session SSE/journal/load paths show no
   leak or degradation over the run.
+- **C141 Multi-session soak on the full-release binary** (slice 131):
+  6 simultaneous sessions (own SSE streams/journals) run 5
+  interleaved plain/tool rounds each against the `--release`
+  binary: 30/30 turns complete, Working Set ~22 MB throughout.
+  Per-session turn queues and journal isolation hold under
+  concurrent-session load.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1321,6 +1327,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U243** Soak scope (slice 131): turns are interleaved from one
+  driver (stub provider, ~6 s of traffic); true parallel-fire load
+  and multi-hour duration remain R-gate items for the production
+  flip, which still needs operator approval.
 - **U242** Soak scope (slice 130): single session, stub provider,
   60 turns / ~2.2 min. A longer multi-session soak remains part of
   the R-gate evidence for the production flip, which still requires
@@ -3149,6 +3159,12 @@ Slice 130 (measured 2026-12-15):
 | Extended soak: 60 turns on `--release` binary | — | 60/60 completed in 134 s, no failures | ✓ |
 | Memory: Working Set during soak | ~136 MB idle (TS Core) | 21–25 MB flat (idle 21.3 MB), no growth | ✓ |
 
+Slice 131 (measured 2026-12-15):
+
+| Target | Baseline | Slice 131 after | Verdict |
+|:---|---:|:---|:---|
+| Multi-session soak: 6 sessions × 5 rounds on `--release` binary | — | 30/30 completed, WS ~22 MB | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3188,7 +3204,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–130 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–131 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
