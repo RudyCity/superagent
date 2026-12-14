@@ -2025,5 +2025,12 @@ pub fn handle_request(req) {
         }
         return plan_route(req);
     }
+    if method == "POST" && path == "/api/shutdown" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        sa_shutdown();
+        return resp(200, "{\"success\":true,\"message\":\"Server shutting down...\"}");
+    }
     resp(404, "{\"error\":\"not found\"}")
 }

@@ -55,6 +55,20 @@ if (shouldBuild) {
     console.error("[SuperAgent Tray] Cargo build failed with exit code: " + (res.status ?? 1));
     process.exit(res.status ?? 1);
   }
+
+  // Production flip: an explicit --build also builds the native
+  // Rune+Rust Core so the staged sibling binary matches this tray.
+  console.log("[SuperAgent Tray] Building native SuperAgent Core (release) with Cargo...");
+  const coreManifest = path.join(root, "apps", "superagent-core", "Cargo.toml");
+  const coreRes = spawnSync(cargoExe, [
+    "build", "--release",
+    "--manifest-path", coreManifest,
+  ], { stdio: "inherit", env });
+
+  if (coreRes.status !== 0) {
+    console.error("[SuperAgent Tray] Native Core build failed with exit code: " + (coreRes.status ?? 1));
+    process.exit(coreRes.status ?? 1);
+  }
 }
 
 const sourcePaths = [
@@ -107,7 +121,34 @@ try {
   console.warn("[SuperAgent Tray] Active binary is locked by a running process: " + destination);
 }
 
-// 2. Stage into immutable slot and promote activeDigest in tray-release-state.json
+// 2. Stage the native Rune+Rust Core next to the tray (production flip).
+// The tray resolves a sibling superagent-core.exe before every legacy
+// TS path; absence keeps the TS fallback, so a missing core binary is a
+// warning, not an install failure (postbuild --auto must stay cheap).
+try {
+  const coreSource = path.join(root, "apps", "superagent-core", "target", "release", "superagent-core.exe");
+  if (fs.existsSync(coreSource)) {
+    const coreBinary = fs.readFileSync(coreSource);
+    if (coreBinary.subarray(0, 2).toString("ascii") === "MZ" && coreBinary.length > 100_000) {
+      const coreDestination = path.join(binDir, "superagent-core.exe");
+      const coreTemporary = coreDestination + "." + process.pid + ".tmp";
+      try {
+        fs.writeFileSync(coreTemporary, coreBinary, { flag: "w" });
+        fs.renameSync(coreTemporary, coreDestination);
+        console.log("[SuperAgent Tray] Installed native Core to " + coreDestination);
+      } catch (err: any) {
+        try { fs.rmSync(coreTemporary, { force: true }); } catch {}
+        console.warn("[SuperAgent Tray] Native Core binary is locked by a running process: " + coreDestination);
+      }
+    }
+  } else if (!isAuto) {
+    console.warn("[SuperAgent Tray] No native Core build found (apps/superagent-core/target/release/superagent-core.exe); TS fallback remains active. Run with --build to build and stage it.");
+  }
+} catch (err: any) {
+  console.warn("[SuperAgent Tray] Native Core staging notice: " + (err?.message || err));
+}
+
+// 3. Stage into immutable slot and promote activeDigest in tray-release-state.json
 try {
   const { stageTrustedTrayRelease, promoteTrayRelease, readTrayReleaseState } =
     await import("../src/core/runtime/trayReleaseStore.js");

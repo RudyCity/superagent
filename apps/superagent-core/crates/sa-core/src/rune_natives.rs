@@ -692,6 +692,25 @@ pub(crate) fn sa_start_turn(req_json: &str) -> String {
     serde_json::json!({"ok": true, "error": ""}).to_string()
 }
 
+/// Mirror TS POST /api/shutdown: best-effort stop of background task
+/// processes, then exit after a short grace period so the 200 response
+/// reaches the tray's verified-shutdown caller first.
+#[rune::function(keep)]
+pub(crate) fn sa_shutdown() {
+    {
+        let mut guard = state().lock().unwrap();
+        for proc in guard.background.iter_mut() {
+            if let Some(child) = proc.child.as_mut() {
+                let _ = child.kill();
+            }
+        }
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::process::exit(0);
+    });
+}
+
 pub(crate) fn rand_hex(chars: usize) -> String {
     rand_bytes((chars + 1) / 2)
         .iter()
@@ -1402,6 +1421,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_session_running__meta)?;
     m.function_meta(sa_broadcast__meta)?;
     m.function_meta(sa_start_turn__meta)?;
+    m.function_meta(sa_shutdown__meta)?;
     m.function_meta(sa_pending_permission__meta)?;
     m.function_meta(sa_resolve_permission__meta)?;
     m.function_meta(sa_pending_question__meta)?;
