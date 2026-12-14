@@ -1078,6 +1078,16 @@ contracts below, captured from source and live responses:
   expressions) move to `http_schedule.rs` (~260 lines). The host
   re-exports the HTTP helpers and `execute_schedule` for dispatch
   and file_tools.
+- **C133 Modularization stage 3 (journal/turn family)** (slice 123):
+  workspace normalization, sensitive-event filtering, journal
+  insert/broadcast/subscribe/replay (`subscribe_events`,
+  `replay_frames`, gap detection), turn-state transitions,
+  per-session turn queues (`start_turn`, `process_session_turns`)
+  and durable message/session persistence move to
+  `turn_journal.rs` (~550 lines); all its fns are `pub(crate)` and
+  the host re-exports the family (public `pub use` for the four
+  bin-facing SSE entry points). `Subscriber` and the HostState
+  subscriber/running fields become `pub(crate)`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1254,6 +1264,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U235** Modularization (slice 123): journal id cursors, the
+  256-frame replay limit and turn-state persistence are unchanged.
+  Remaining in host: Rune natives (sa_*), dispatch hub/gates,
+  process helpers, misc executors and config/state core. Next stage
+  is the Cargo workspace split per family crate.
 - **U234** Modularization (slice 122): schedule wait cap (300s),
   cron-expression validation and background-timer spawning are
   unchanged. Remaining in host: dispatch hub/gates, journal/turn
@@ -2975,6 +2990,14 @@ Slice 122 (measured 2026-12-15):
 | Live schedule family (release-fast binary + local stub) | — | waiting timer trigger, missing-duration error and background scheduling over real HTTP | ✓ |
 | Regression: slices 1–121 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` load flake passed focused/rerun) | ✓ |
 
+Slice 123 (measured 2026-12-15):
+
+| Target | Baseline | Slice 123 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `journal_flow` / `chat_turn_streams_provider_reply` / `session_and_background_tools` | — | 3/3 pass after extraction | PARITY ✓ (refactor scope) |
+| Live journal family (release-fast binary + local stub) | — | tool turn over SSE, then reconnect with `lastEventId=0` replays journal frames including the completed status over real HTTP | ✓ |
+| Regression: slices 1–122 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3014,7 +3037,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–122 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–123 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

@@ -39,4 +39,5 @@ pub mod subagent_prompts;
 pub mod team_tools;
 pub mod time_context;
 pub mod tool_schemas;
+pub mod turn_journal;
 pub mod web_tools;

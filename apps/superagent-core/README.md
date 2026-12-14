@@ -756,3 +756,11 @@ to `http_schedule.rs` (~260 lines). Focused schedule test, the full
 suite (78/78, desk_flow excluded; load flake passed on rerun) and a
 live run (waiting/background timers and the missing-duration error
 over HTTP) prove no behavior change.
+
+Slice 123 (modularization stage 3, journal/turn family) evidence:
+journal insert/broadcast/subscribe/replay, turn queues and durable
+persistence moved to `turn_journal.rs` (~550 lines), re-exported
+from the host (public re-export for the bin SSE entry points).
+Focused journal/stream/session tests, the full suite (78/78,
+desk_flow excluded) and a live run (SSE turn, then lastEventId=0
+replay of journal frames over HTTP) prove no behavior change.
