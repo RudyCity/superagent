@@ -647,3 +647,10 @@ role tables moved to `tool_schemas.rs` (~4,100 lines across three
 spans); shell-policy helpers stay in the host. Focused tests, the full
 suite (78/78, desk_flow excluded) and a live run (list_tools/describe_tool
 over HTTP) prove no behavior change.
+
+Slice 108 (test module extraction) evidence: the 15,067-line
+`#[cfg(test)]` module moved verbatim to `host_tests.rs` via
+`#[path = "host_tests.rs"] mod tests;`, halving production `host.rs`
+(31,661 -> 16,594 lines). `cargo check --tests` is clean and the full
+suite stays 78/78 green (desk_flow excluded); production code is
+unchanged aside from the module declaration.

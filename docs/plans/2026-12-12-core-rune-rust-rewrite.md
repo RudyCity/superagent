@@ -962,6 +962,12 @@ contracts below, captured from source and live responses:
   `is_system_destructive`, `shell_within_scope`, `parent_of_workspace`,
   `glob_segment_match`) intentionally stay in the host with the
   permission infrastructure. `host.rs` dropped ~4,100 lines.
+- **C118 Test module extraction** (slice 108): the 15,067-line
+  `#[cfg(test)] mod tests` block leaves `host.rs` for `host_tests.rs`,
+  loaded via `#[path = "host_tests.rs"] mod tests;` so `use super::*`
+  keeps resolving to the host module unchanged. Production `host.rs`
+  drops from 31,661 to 16,594 lines. Test-only refactor; production
+  code is byte-identical aside from the module declaration.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1138,6 +1144,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U220** Modularization (slice 108): tests were ~48% of `host.rs`;
+  they now live in their own file but still compile in the same crate.
+  Remaining host concentration is provider transport, dispatch
+  (`execute_tool`), permission infrastructure and misc executors. The
+  Cargo workspace split (lib crate + tool crates + thin bin) is the
+  next stage and needs the dispatch/host cycle broken via a shared
+  core crate.
 - **U219** Modularization (slice 107): a first greedy span pull
   swallowed the policy helpers between the catalog blocks; it was
   rolled back and redone with precise sub-spans (schemas, descriptions,
@@ -2651,6 +2664,14 @@ Slice 107 (measured 2026-12-14):
 | Live catalog (release-fast binary + local stub) | — | list_tools catalog text and describe_tool schema for read_file over real HTTP | ✓ |
 | Regression: slices 1–106 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 108 (measured 2026-12-14):
+
+| Target | Baseline | Slice 108 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `cargo check --tests` + full suite | — | compiles clean; 78/78 green excluding `desk_flow` (test code moved verbatim) | PARITY ✓ (refactor scope) |
+| Live smoke (release-fast binary) | — | server boots and answers /api/ping (production code unchanged) | ✓ |
+| Regression: slices 1–107 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2690,7 +2711,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–107 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–108 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
