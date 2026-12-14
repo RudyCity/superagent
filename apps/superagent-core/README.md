@@ -640,3 +640,10 @@ together with apply_patch and its TextEdit helpers; interleaved
 single-line arms stayed in the host dispatch. Focused tests, the full
 suite (78/78, desk_flow excluded) and a live run (read/write/run/search
 over HTTP) prove no behavior change.
+
+Slice 107 (modularization stage 3, tool catalog) evidence: static tool
+schemas, permission descriptions, catalog/describe text and subagent
+role tables moved to `tool_schemas.rs` (~4,100 lines across three
+spans); shell-policy helpers stay in the host. Focused tests, the full
+suite (78/78, desk_flow excluded) and a live run (list_tools/describe_tool
+over HTTP) prove no behavior change.

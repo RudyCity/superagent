@@ -954,6 +954,14 @@ contracts below, captured from source and live responses:
   `run_shell_command`, `search_workspace`, `command_refs_protected`,
   `collect_read_paths`, `collect_writes`, `glob_workspace`,
   `execute_schedule` and the write-lock helpers.
+- **C117 Modularization stage 3 (tool catalog)** (slice 107): the static
+  tool schema catalog, permission descriptions, catalog/describe text
+  builders and subagent role tables move to `tool_schemas.rs`
+  (~4,100 lines across three spans). The shell-policy helpers between
+  them (`is_readonly_command`, `command_sensitive`,
+  `is_system_destructive`, `shell_within_scope`, `parent_of_workspace`,
+  `glob_segment_match`) intentionally stay in the host with the
+  permission infrastructure. `host.rs` dropped ~4,100 lines.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1130,6 +1138,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U219** Modularization (slice 107): a first greedy span pull
+  swallowed the policy helpers between the catalog blocks; it was
+  rolled back and redone with precise sub-spans (schemas, descriptions,
+  catalog text, role tables). Remaining in host: provider transport,
+  dispatch gates, permission infrastructure, schedule/tray/core
+  lifecycle and misc executors. Next stage is the Cargo workspace split.
 - **U218** Modularization (slice 106): `execute_tool` remains the
   dispatch hub (aliases, subagent/studio/ask gates, and all remaining
   arms); only the file/shell arms were lifted. Remaining in host:
@@ -2629,6 +2643,14 @@ Slice 106 (measured 2026-12-14):
 | Live file/shell family (release-fast binary + local stub) | — | read marker file, write new file, run echo command, ripgrep finds marker over real HTTP | ✓ |
 | Regression: slices 1–105 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 107 (measured 2026-12-14):
+
+| Target | Baseline | Slice 107 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `builtin_subagent_roles_flow` / `tool_permission_and_question_flows` | — | 2/2 pass after extraction | PARITY ✓ (refactor scope) |
+| Live catalog (release-fast binary + local stub) | — | list_tools catalog text and describe_tool schema for read_file over real HTTP | ✓ |
+| Regression: slices 1–106 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2668,7 +2690,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–106 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–107 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

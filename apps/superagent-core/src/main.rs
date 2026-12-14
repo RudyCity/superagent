@@ -26,6 +26,7 @@ mod rmemory_tools;
 mod selfdev_tools;
 mod service_tools;
 mod team_tools;
+mod tool_schemas;
 mod prompt_domain;
 mod studio_surface_prompt;
 mod studio_tools;
