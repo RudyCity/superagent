@@ -720,6 +720,18 @@ contracts below, captured from source and live responses:
   sorted by mtime with status/pid/command/line-count/size/age. Missing
   and misspelled actions use the TS `formatUnknownActionError` text with
   closest-action suggestion.
+- **C94 Chrome extension surface prompt** (slice 84): client mode
+  `chrome-extension` now gets the dedicated sidepanel surface prompt
+  (rendered `CHROME_EXTENSION_SYSTEM_PROMPT`, 20.4 KB verbatim snapshot in
+  `src/chrome_surface_prompt.rs`) as the leading block, followed by the
+  TS `RULE PRECEDENCE` notice, and the CLI/T-Line identity blocks
+  (EXECUTION CONTRACT, ROLE, OPERATING PRINCIPLES, CREATIVE, CONTEXT
+  HYGIENE, SUBAGENTS, CLI BRIDGE, RMEMORY, SESSION INSPECTION, CRITICAL
+  RULES, LOGIC GATES, LIFECYCLE, ADDITIONAL GUIDELINES) are skipped for
+  that mode. Workspace/env rules, ACTIVE MODE, RUNTIME, the tool list,
+  time context, brain/scratchpad, background notice, task modules and the
+  execution-stop block still apply, matching TS appends. The CLI surface
+  is unchanged for `tline` sessions on the same engine.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -896,6 +908,15 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U196** Chrome surface prompt (slice 84): the surface prompt replaces
+  the CLI identity blocks only; the slice keeps its static TOOL USAGE
+  GUIDELINES approximation of TS `getToolDiscoveryGuidance`, and appends
+  workspace/env blocks after the surface prompt (TS injects guidelines
+  later as budgeted context). `scopeSystemPromptForDomain`,
+  `toolRestrictionNotice`, and the Studio editor surface prompt
+  (`STUDIO_AGENT_SYSTEM_PROMPT`) are not ported; the chrome prompt is a
+  generated snapshot that must be regenerated when
+  `src/core/chromeExtensionPrompt.ts` changes.
 - **U195** `inspect_background_log` (slice 83): shares the slice
   resolver, so a bare call auto-picks the only live task and errors with
   the active list when several exist (TS fallback included). `list_logs`
@@ -2065,6 +2086,14 @@ Slice 83 (measured 2026-12-14):
 | Live inspect log (release binary + local stub) | — | real background process log inspected over HTTP: grep/read/tail/list markers captured in provider requests | ✓ |
 | Regression: slices 1–82 tests | — | 73/73 green excluding `desk_flow` (env flake unchanged); `session_and_background_tools` updated for the shared tail formatter marker | ✓ |
 
+Slice 84 (measured 2026-12-14):
+
+| Target | Baseline | Slice 84 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `chrome_surface_prompt_flow` | — | 1/1 pass (chrome prompt leads as the first message with its role/guard/tool-map/precedence markers; CLI identity, CRITICAL RULES and LOGIC GATES absent; EXECUTION CONTRACT exactly once; same engine still serves the tline surface with CLI blocks and no chrome leak) | PARITY ✓ (slice scope) |
+| Live chrome surface (release binary + local stub) | — | chrome-extension and tline sessions over real HTTP: prompt markers match per surface, no cross-surface leakage | ✓ |
+| Regression: slices 1–83 tests | — | 74/74 green excluding `desk_flow`; `svc_flow` failed once under full-suite load and passed focused (81 s) plus in the rerun suite (load flake noted) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2104,7 +2133,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–83 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–84 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

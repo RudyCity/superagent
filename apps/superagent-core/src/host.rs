@@ -1795,6 +1795,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_brain_context__meta)?;
     m.function_meta(sa_set_session_time_zone__meta)?;
     m.function_meta(sa_time_context__meta)?;
+    m.function_meta(sa_chrome_system_prompt__meta)?;
     m.function_meta(sa_running_processes_notice__meta)?;
     m.function_meta(sa_task_modules__meta)?;
     m.function_meta(sa_session_approved__meta)?;
@@ -17693,6 +17694,11 @@ fn sa_set_session_time_zone(session_id: &str, zone: &str) -> bool {
 /// elapsed clock kept per session. Slice prompts are rebuilt once per turn, so
 /// the step position is always 0 (omitted) and a same-turn rebuild reports
 /// "unavailable", matching TS same-step rebuild semantics.
+#[rune::function(keep)]
+fn sa_chrome_system_prompt() -> String {
+    crate::chrome_surface_prompt::CHROME_EXTENSION_SYSTEM_PROMPT.to_string()
+}
+
 #[rune::function(keep)]
 fn sa_time_context(session_id: &str) -> String {
     if !time_context_enabled() {
@@ -82458,6 +82464,170 @@ Bun.serve({
             guard.background.clear();
         }
         unsubscribe_events(sub_id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chrome_surface_prompt_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post_mode = |path: &str, body: Value, mode: &str| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            headers["x-client-mode"] = Value::String(mode.to_string());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init_chrome = dispatch(
+            &mut engine,
+            post_mode(
+                "/api/init",
+                serde_json::json!({"workspace": ws}),
+                "chrome-extension",
+            ),
+        );
+        assert_eq!(init_chrome["status"], 200, "chrome init: {init_chrome}");
+        let chrome_sid = body_of(&init_chrome)["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let init_tline = dispatch(
+            &mut engine,
+            post_mode("/api/init", serde_json::json!({"workspace": ws}), "tline"),
+        );
+        assert_eq!(init_tline["status"], 200, "tline init: {init_tline}");
+        let tline_sid = body_of(&init_tline)["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let (chrome_sub, chrome_rx) =
+            subscribe_events(Some(chrome_sid.clone()), Some(ws.clone()));
+        let (tline_sub, tline_rx) = subscribe_events(Some(tline_sid.clone()), Some(ws.clone()));
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, sid: &str, rx: &mpsc::Receiver<String>, msg: &str, cmid: &str| {
+            let chat = dispatch(
+                engine,
+                post_mode(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": msg,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                    if sid == chrome_sid { "chrome-extension" } else { "tline" },
+                ),
+            );
+            assert_eq!(chat["status"], 200, "chat {cmid}: {chat}");
+            let _events = collect_events(rx, 30, completed);
+        };
+
+        let start = captured.lock().unwrap().len();
+        run_turn(
+            &mut engine,
+            &chrome_sid,
+            &chrome_rx,
+            "chrome surface check",
+            "chrome-surface-01",
+        );
+        let chrome_req = captured
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(start)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n---REQ---\n");
+        assert!(
+            chrome_req.contains("\"messages\":[{\"content\":\"# EXECUTION CONTRACT"),
+            "chrome prompt must lead: {chrome_req}"
+        );
+        assert!(
+            chrome_req.contains("Superagent Chrome Extension Sidepanel Assistant"),
+            "chrome role line missing"
+        );
+        assert!(
+            chrome_req.contains("EXTENSION_ISOLATION_GUARD"),
+            "extension isolation guard missing"
+        );
+        assert!(
+            chrome_req.contains("# BROWSER_TOOL_MAP"),
+            "browser tool map missing"
+        );
+        assert!(
+            chrome_req.contains("# RULE PRECEDENCE"),
+            "surface precedence notice missing"
+        );
+        assert!(
+            chrome_req.contains("# ACTIVE WORKSPACE"),
+            "workspace rules must survive the surface prompt"
+        );
+        assert!(
+            chrome_req.contains("# ACTIVE MODE"),
+            "mode notice missing"
+        );
+        assert!(
+            !chrome_req.contains("You are SuperAgent, a terminal-based AI coding assistant."),
+            "CLI identity leaked into the chrome surface"
+        );
+        assert!(
+            !chrome_req.contains("EXECUTIVE_PROXY_DISCIPLINE"),
+            "CLI critical rules leaked into the chrome surface"
+        );
+        assert!(
+            !chrome_req.contains("if user_requests_browser_workflow:"),
+            "CLI logic gates leaked into the chrome surface"
+        );
+        assert_eq!(
+            chrome_req.matches("# EXECUTION CONTRACT").count(),
+            1,
+            "execution contract must appear exactly once"
+        );
+
+        // The same engine still serves the normal CLI surface.
+        let tline_start = captured.lock().unwrap().len();
+        run_turn(
+            &mut engine,
+            &tline_sid,
+            &tline_rx,
+            "tline surface check",
+            "chrome-surface-02",
+        );
+        let tline_req = captured
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(tline_start)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n---REQ---\n");
+        assert!(
+            tline_req.contains("You are SuperAgent, a terminal-based AI coding assistant."),
+            "CLI identity missing on tline surface"
+        );
+        assert!(
+            tline_req.contains("EXECUTIVE_PROXY_DISCIPLINE")
+                && tline_req.contains("if user_requests_browser_workflow:"),
+            "CLI rule blocks missing on tline surface"
+        );
+        assert!(
+            !tline_req.contains("Superagent Chrome Extension Sidepanel Assistant"),
+            "chrome surface leaked into the tline prompt"
+        );
+
+        unsubscribe_events(chrome_sub);
+        unsubscribe_events(tline_sub);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

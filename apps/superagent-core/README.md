@@ -470,3 +470,12 @@ grep context block with `>` markers, the read-range header with the
 next-chunk hint, tail/head windows, `list_logs` metadata, and the TS
 missing/typo action errors. Live run reproduced the markers over HTTP.
 Suite: 73/73 green excluding the desk_flow env flake.
+
+Slice 84 (chrome extension surface prompt) evidence: fixture test boots a
+chrome-extension session and a tline session on one engine; the chrome
+prompt leads as the first message with role/guard/tool-map/precedence
+markers, CLI identity and CLI rule blocks are absent, EXECUTION CONTRACT
+appears once, and the tline prompt keeps the CLI blocks with no chrome
+leak. Live run repeated both surfaces over HTTP. Suite: 74/74 green
+excluding the desk_flow env flake (svc_flow had one load-related flake
+that passed focused and on rerun).

@@ -8,6 +8,7 @@
 
 #![recursion_limit = "1024"]
 
+mod chrome_surface_prompt;
 mod host;
 mod subagent_prompts;
 
