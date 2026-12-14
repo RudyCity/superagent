@@ -416,3 +416,7 @@ file + prompt context.
 Slice 75 (compaction watermark) evidence: fixture proves one summarize
 call across two turns with stored-summary reuse; live run compacted a
 401-row history once (through_seq=255) and reused it on turn two.
+
+Slice 76 (subagent prompt blocks) evidence: fixture asserts the
+injected blocks in the captured nested request; live seeker subagent
+returned the SUBAGENT REPORT template with file:line evidence.

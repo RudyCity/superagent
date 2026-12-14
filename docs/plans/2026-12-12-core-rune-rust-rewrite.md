@@ -638,6 +638,14 @@ contracts below, captured from source and live responses:
   through maybe_compact), eliminating per-turn re-summarization.
   Sources: `agent/HistoryCompactor.ts` replaceMessages+saveHistory
   (semantics adapted to watermark form, see U37).
+- **C86 Subagent prompt blocks** (slice 76): nested subagent system
+  prompt now appends shell-restriction notice (when the role toolset
+  has no shell), DECISION RIGHTS or TEAM_CONTRACT (team-bound),
+  PARENT_APPROVAL_RULE, and the SUBAGENT REPORT template (incl.
+  MEMORY_CANDIDATES rules). Sources: `prompts.ts`
+  SUBAGENT_DECISION_RIGHTS_RULE / TEAM_CONTRACT_RULE /
+  PARENT_APPROVAL_RULE / SUBAGENT_REPORT_BASE,
+  `agent/ContextBuilder.ts` toolRestrictionNotice.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -809,6 +817,14 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U188** Subagent prompts (slice 76): shared TS blocks (decision
+  rights/team contract, parent approval, report template, shell
+  restriction notice) are injected; per-role TS prompt bodies
+  (researcher/coder/reviewer/tester/security/chrome/writer sections
+  in SUBAGENT_PROMPT_BODIES) are not ported — slice subagents use the
+  parent prompt + role header + definition prompt. Parent-approval
+  rule text is included verbatim although the slice channel always
+  denies (U178), so subagents are told to report blocks on denial.
 - **U187** ContextBuilder injections (slice 74): RUNTIME block,
   SKILL DISCOVERY block, and PROJECT METADATA dependencies are in;
   remaining ContextBuilder gaps: scoped-identity domain scoping,
@@ -1842,6 +1858,14 @@ Slice 75 (measured 2026-12-14):
 | Live watermark (real provider) | — | 401-row history compacted once (through_seq=255); second turn reuses summary with zero new compaction events | ✓ |
 | Regression: slices 1–74 tests | — | still green (67/67 suite) | ✓ |
 
+Slice 76 (measured 2026-12-14):
+
+| Target | Baseline | Slice 76 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `subagent_prompt_flow` (+`subagent_delegation`) | — | 2/2 pass (DECISION RIGHTS/PARENT APPROVAL/REPORT/shell-restriction blocks in captured nested request) | PARITY ✓ (slice scope) |
+| Live subagent (real provider) | — | seeker76 returned SUBAGENT REPORT template with file:line evidence | ✓ |
+| Regression: slices 1–75 tests | — | still green (68/68 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1881,7 +1905,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–75 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–76 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

@@ -8837,6 +8837,14 @@ fn execute_define_subagent(args: &Value) -> (String, bool) {
     (format!("Subagent type \"{name}\" defined successfully."), false)
 }
 
+const SUBAGENT_DECISION_RIGHTS_RULE: &str = "# DECISION RIGHTS\n- SUBAGENT: Execute only the assigned atomic objective and file scope. Return evidence, risks, and proposed follow-up work to the parent.\n- SUBAGENT: Do not redefine the plan, reprioritize work, make cross-worktree decisions, or recursively delegate. Escalate scope gaps instead.";
+
+const TEAM_CONTRACT_RULE: &str = "# TEAM CONTRACT\n- GOAL_AUTHORITY: Team goal is READ-ONLY for workers. Only the lead amends it. If the goal is ambiguous or contradicted by evidence, report a blocker; never reinterpret it.\n- TASK_SCOPE: Work ONLY the task assigned to you or one you explicitly claimed. Files outside that task's fileScope are BLOCKED. Report needed edits outside scope to the lead.\n- CLAIM_DISCIPLINE: claim -> renew lease on every progress update -> release on finish or abandon. An expired lease returns the task to pending; a double claim is a lost race, re-read the board instead of retrying blindly.\n- DEPENDENCY_GATE: Never start a task whose dependsOn entries are not done. If a dependency looks wrong, block and escalate.\n- REPORTING: Progress via team_task(update) with file:line evidence. Blockers via team_message(kind:\"blocker\"). Silent stalling is a violation.\n- HANDOFF: Before exit, write status, evidence, next step, and release claims. Ephemeral workers MUST team_leave.\n- NO_TIER_INFLATION: You cannot create teams, add members, reassign tasks, redefine goals, merge other members' work, or spawn peers.";
+
+const PARENT_APPROVAL_RULE: &str = "# PARENT APPROVAL (request_parent_approval)\n- BLOCKED_BY_SCOPE_OR_TOOLSET:\n  if call denied by delegated fileScope OR needed tool missing from your toolset:\n    CALL request_parent_approval() ONCE per distinct need. Do not retry the blocked call blindly first.\n- ARGS: reason (why; audit) + requestedPaths (exact paths/patterns) + requestedTools (exact names, e.g. \"run_command\") + requestedShellPatterns (exact command prefixes, e.g. \"nvidia-smi --query-gpu\", \"git ls-files\") + riskTier (\"read\"|\"shell\"|\"write\") — declare HONESTLY.\n- NEVER_REQUEST: paths outside workspace | .env/secret files | model-config files | root-recursive \"**\" wildcards | shell metacharacters ($(), backticks, \";\", \"|\", \">\", -enc).\n- LIMIT: MAX 3 requests per subagent. Identical repeats deduped. decision \"denied\"/\"timeout\" = NOT granted: report the block in final report. No spam. No gate workaround.\n- AFTER_APPROVED: grants cover ONLY listed grantedPaths/grantedTools/grantedShellPatterns, this session only. Retry YOUR original call yourself — approval never auto-retries it.";
+
+const SUBAGENT_REPORT_BASE: &str = "# REPORT\nSUBAGENT REPORT\n- Goal: [goal]\n- Team: [team id + task id, or \"none\"]\n- Conclusion: [concise completion summary: goal achieved, key results, next steps]\n- Actions: [actions]\n- Evidence: cite file:line for every finding or claim.\n- Blockers: [open blockers, or \"none\"]\n- Handoff: [what the next agent must know, or \"none\"]\n- Confidence: [High/Medium/Low]\n- Status: [Completed/Blocked/Next]\n- Memory candidates: end the report with exactly one final line: MEMORY_CANDIDATES [{\"content\":\"<durable fact>\",\"scope\":\"project\",\"confidence\":0.0-1.0,\"evidence\":\"<file:line | tool output>\"}] — or MEMORY_CANDIDATES [] when nothing qualifies.\n- MEMORY_CANDIDATES rules: propose ONLY durable facts worth long-term memory (conventions, invariants, decisions, user preferences); never task progress or ephemeral state. evidence is REQUIRED per item (file:line or receipt); confidence must be honest (propose only >=0.7). Scope is one of \"global\" | \"project\" | \"team\". You are read-only for long-term memory: NEVER claim you saved memory — the parent validates evidence and persists accepted candidates.";
+
 fn execute_invoke_subagent(
     req: &TurnRequest,
     args: &Value,
@@ -8937,6 +8945,12 @@ fn execute_invoke_subagent(
     if !def.system_prompt.is_empty() {
         nested_system.push_str(&format!("\n\n{}", def.system_prompt));
     }
+    let has_shell_tools = allowed
+        .iter()
+        .any(|t| t == "run_command" || t == "bash" || t == "run_background_process");
+    if !has_shell_tools {
+        nested_system.push_str("\n\n⚠️ Terminal/shell execution DISABLED for this request. Do NOT use run_command or similar tools.");
+    }
     if args.get("inheritContext").and_then(|v| v.as_bool()).unwrap_or(false) {
         nested_system.push_str(&format!(
             "\n\nPARENT CONTEXT SNAPSHOT:\nParent workspace: {}\nParent session: {}",
@@ -8964,6 +8978,17 @@ fn execute_invoke_subagent(
     }
 
     let parent_team = session_team_binding(&req.session_id);
+    if parent_team.is_some() {
+        nested_system.push_str("\n\n");
+        nested_system.push_str(TEAM_CONTRACT_RULE);
+    } else {
+        nested_system.push_str("\n\n");
+        nested_system.push_str(SUBAGENT_DECISION_RIGHTS_RULE);
+    }
+    nested_system.push_str("\n\n");
+    nested_system.push_str(PARENT_APPROVAL_RULE);
+    nested_system.push_str("\n\n");
+    nested_system.push_str(SUBAGENT_REPORT_BASE);
     if let Some(tid) = &parent_team {
         if let Ok(conn) = open_team_db() {
             if let Some(state) = team_get_swept(&conn, tid, now_ms_i64()) {
@@ -79914,6 +79939,78 @@ Bun.serve({
             )
             .unwrap_or(0);
         assert!(through > 0, "through_seq watermark recorded: {through}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subagent_prompt_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        std::fs::write(
+            format!("{config_dir}/yolo-mode.json"),
+            serde_json::json!({"mode": "full"}).to_string(),
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(dir.join("AGENTS.md"), "MARKER-XYZZY\n").unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        for (message, cmid) in [
+            ("define a seeker subagent please", "subprompt-001"),
+            ("delegate search for marker please", "subprompt-002"),
+        ] {
+            let chat = dispatch(
+                &mut engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat["status"], 200, "chat {cmid}: {chat}");
+            let _events = collect_events(&rx, 30, completed);
+        }
+        unsubscribe_events(sub_id);
+
+        let reqs = captured.lock().unwrap().join("\n---REQ---\n");
+        for needle in [
+            "# DECISION RIGHTS",
+            "SUBAGENT: Execute only the assigned atomic objective and file scope.",
+            "# PARENT APPROVAL (request_parent_approval)",
+            "MAX 3 requests per subagent",
+            "# REPORT",
+            "SUBAGENT REPORT",
+            "MEMORY_CANDIDATES",
+            "Terminal/shell execution DISABLED for this request.",
+        ] {
+            assert!(reqs.contains(needle), "captured subagent prompt missing: {needle}");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
