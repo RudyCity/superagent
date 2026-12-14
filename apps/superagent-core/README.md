@@ -698,3 +698,10 @@ helpers between them stayed in the host). Focused MCP tests, the full
 suite (78/78, desk_flow excluded; one shared-memory load flake passed
 on rerun) and a live run against a bun stub MCP server prove no
 behavior change.
+
+Slice 115 (modularization stage 3, tray/core lifecycle family) evidence:
+tray resolution/status and the supervised-core lifecycle client moved
+to `lifecycle_tools.rs` (~1,400 lines across two spans), re-exported
+from the host for service_tools. Focused tray/svc tests, the full suite
+(78/78, desk_flow excluded) and a live read-only run (tray status, core
+status, unknown action over HTTP) prove no behavior change.

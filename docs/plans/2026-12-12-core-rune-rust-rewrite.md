@@ -1018,6 +1018,13 @@ contracts below, captured from source and live responses:
   the two MCP spans stayed in the host. `HostState.mcp_sessions` and
   `mcp_metrics` fields are `pub(crate)`; `McpSession`/`McpMetricEntry`
   moved with the family.
+- **C125 Modularization stage 3 (tray/core lifecycle family)** (slice 115):
+  tray resolution/status helpers, the `control_superagent_tray`
+  executor, core discovery/supervisor lifecycle helpers and
+  `manage_core` move to `lifecycle_tools.rs` (~1,400 lines across two
+  spans). Core lifecycle helpers are re-exported from the host
+  (`pub(crate) use`) so service_tools keeps its imports. `host.rs`
+  dropped ~1,400 lines.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1194,6 +1201,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U227** Modularization (slice 115): tray/core lifecycle HTTP still
+  goes through host transport helpers (`core_http_read_response` moved
+  with the family; `svc_http_get` stays in service_tools). Remaining
+  in host: provider transport, dispatch hub/gates, permission infra,
+  journal/turn processing, compaction, schedule, lan/android/misc
+  executors and session/subagent management. Next stage is the Cargo
+  workspace split per family crate.
 - **U226** Modularization (slice 114): the module reads HostState
   mcp fields directly (pub(crate)); splitting MCP into its own crate
   still needs the executor-dispatch cycle broken. Remaining in host:
@@ -2804,6 +2818,14 @@ Slice 114 (measured 2026-12-14):
 | Live MCP family (release-fast binary + local stub) | — | manage_mcp list, list_mcp_tools and call_mcp_tool echo over real HTTP against a bun stub server | ✓ |
 | Regression: slices 1–113 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` intermittent load flake) | ✓ |
 
+Slice 115 (measured 2026-12-14):
+
+| Target | Baseline | Slice 115 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `tray_flow` / `svc_flow` | — | 2/2 pass after extraction | PARITY ✓ (refactor scope) |
+| Live lifecycle family (release-fast binary + local stub) | — | tray status, core lifecycle status and tray unknown-action over real HTTP (read-only) | ✓ |
+| Regression: slices 1–114 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2843,7 +2865,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–114 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–115 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
