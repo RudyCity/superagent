@@ -31,6 +31,7 @@ pub mod prompt_capability;
 pub mod provider;
 pub mod prompt_domain;
 pub mod rmemory_tools;
+pub mod rune_natives;
 pub mod selfdev_tools;
 pub mod service_tools;
 pub mod shared_tools;

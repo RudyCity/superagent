@@ -785,3 +785,11 @@ remote-service/muse readiness probes moved to `misc_tools.rs`
 (~370 lines), re-exported from the host. Focused plugin/misc tests,
 the full suite (78/78, desk_flow excluded) and a live read-only run
 (status + readiness probes over HTTP) prove no behavior change.
+
+Slice 127 (modularization stage 3, Rune natives family) evidence:
+all sa_* natives and the Rune module registration moved to
+`rune_natives.rs` (~1,450 lines), re-exported from the host; host.rs
+is now ~1,300 lines (config/state, schemas, engine, dispatch hub).
+Focused chat/permission tests, the full suite (78/78, desk_flow
+excluded) and a live run (plain + tool turns through the native
+surface over HTTP) prove no behavior change.

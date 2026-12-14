@@ -1109,6 +1109,16 @@ contracts below, captured from source and live responses:
   probes, and the no-browser-control stub move to `misc_tools.rs`
   (~370 lines). The host re-exports the family so plugin_tools,
   subagent_tools and dispatch keep their imports.
+- **C137 Modularization stage 3 (Rune natives family)** (slice 127):
+  every `sa_*` native (json/string helpers, db_query/db_exec,
+  decrypt-secret, session bind/lookup/mode, broadcast/start_turn
+  bridges, pending permission/question/plan ledgers, workspace
+  receipts, platform) plus the Rune `module()` registration move
+  to `rune_natives.rs` (~1,450 lines). The host re-exports the
+  family (`pub(crate) use crate::rune_natives::*`) and keeps only
+  engine wiring (`build_engine`/`handle_request`), config/state,
+  schema consts, `TurnRequest`, `is_readonly_command` and the
+  `execute_tool` dispatch hub (~1,300 lines remain).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1285,6 +1295,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U239** Modularization (slice 127): native names/signatures are
+  unchanged (Rune script contract identical); `module()` now lives
+  with the `#[rune::function(keep)]` metas it registers. Remaining
+  in host: config/state core, schema consts, engine wiring and the
+  dispatch hub. Next stage is the Cargo workspace split per family
+  crate (stage 4b), then the gated production flip.
 - **U238** Modularization (slice 126): readiness/status probe
   shapes are unchanged (read-only). Remaining in host: Rune natives
   (sa_* incl. json helpers, pending permission/question/plan and
@@ -3060,6 +3076,14 @@ Slice 126 (measured 2026-12-15):
 | Live misc family (release-fast binary + local stub) | — | remote-service status and muse readiness probes relayed over real HTTP (read-only) | ✓ |
 | Regression: slices 1–125 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 127 (measured 2026-12-15):
+
+| Target | Baseline | Slice 127 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `chat_turn_streams_provider_reply` / `tool_permission_and_question_flows` | — | 2/2 pass after extraction | PARITY ✓ (refactor scope) |
+| Live natives family (release-fast binary + local stub) | — | plain and tool turns complete through the full native surface over real HTTP | ✓ |
+| Regression: slices 1–126 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3099,7 +3123,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–126 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–127 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
