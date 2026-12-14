@@ -420,3 +420,7 @@ call across two turns with stored-summary reuse; live run compacted a
 Slice 76 (subagent prompt blocks) evidence: fixture asserts the
 injected blocks in the captured nested request; live seeker subagent
 returned the SUBAGENT REPORT template with file:line evidence.
+
+Slice 77 (compaction continuity) evidence: unit tests pin checkpoint/
+preserve/validate semantics; live run compacted seeded decision/
+blocker facts with quality_passed=1 score=100 recorded.

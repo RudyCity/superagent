@@ -2726,6 +2726,319 @@ fn ensure_compaction_fallback_column(conn: &Connection) {
         "ALTER TABLE compaction_events ADD COLUMN through_seq INTEGER NOT NULL DEFAULT 0",
         [],
     );
+    let _ = conn.execute(
+        "ALTER TABLE compaction_events ADD COLUMN quality_passed INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE compaction_events ADD COLUMN quality_score INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+}
+
+struct ContextCheckpoint {
+    goal: String,
+    decisions: Vec<String>,
+    completed: Vec<String>,
+    pending: Vec<String>,
+    blockers: Vec<String>,
+    files: Vec<String>,
+    tools: Vec<String>,
+    verification: Vec<String>,
+    session_summary: String,
+}
+
+fn ctx_limit_text(s: &str, max: usize) -> String {
+    s.chars().take(max).collect::<String>().trim().to_string()
+}
+
+fn ctx_active_user_request(msgs: &[Value]) -> String {
+    for m in msgs.iter().rev() {
+        if m.get("role").and_then(|r| r.as_str()) == Some("user") {
+            let text = content_text_of(m).trim().to_string();
+            if !text.is_empty()
+                && !is_summary_text_value(m)
+                && !text.starts_with("[RMemory Agent Memory Context]")
+            {
+                return text;
+            }
+        }
+    }
+    String::new()
+}
+
+fn build_context_checkpoint(msgs: &[Value]) -> ContextCheckpoint {
+    let goal = ctx_limit_text(&ctx_active_user_request(msgs), 1200);
+    let mut decisions: Vec<String> = Vec::new();
+    let mut completed: Vec<String> = Vec::new();
+    let mut pending: Vec<String> = Vec::new();
+    let mut blockers: Vec<String> = Vec::new();
+    let mut verification: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    let mut tools: Vec<String> = Vec::new();
+    let mut session_summary = String::new();
+    let file_re = regex::Regex::new(r"[\w.-]+/[\w.-]+(?:/[\w.-]+)*").unwrap();
+    for m in msgs {
+        let text = content_text_of(m);
+        if is_summary_text_value(m) {
+            session_summary = ctx_limit_text(&text, 2400);
+        }
+        for found in file_re.find_iter(&text.chars().take(4096).collect::<String>()) {
+            let f = found.as_str().trim().to_string();
+            if files.len() < 24
+                && !f.is_empty()
+                && !f.contains("node_modules")
+                && !f.contains(".git")
+                && !files.contains(&f)
+            {
+                files.push(f);
+            }
+        }
+        if let Some(calls) = m.get("tool_calls").and_then(|v| v.as_array()) {
+            for tc in calls {
+                let name = tc
+                    .get("name")
+                    .or_else(|| tc.pointer("/function/name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !name.is_empty() && !tools.contains(&name) {
+                    tools.push(name);
+                }
+                let args_value: Option<Value> = tc
+                    .get("arguments")
+                    .cloned()
+                    .or_else(|| tc.pointer("/function/arguments").cloned());
+                let args_obj: Option<Value> = match &args_value {
+                    Some(Value::String(s)) => serde_json::from_str(s).ok(),
+                    Some(v) => Some(v.clone()),
+                    None => None,
+                };
+                if let Some(obj) = args_obj.and_then(|v| v.as_object().cloned()) {
+                    for (_, value) in obj.iter() {
+                        if let Some(s) = value.as_str() {
+                            if s.contains('/') || s.contains('\\') {
+                                let clean = ctx_limit_text(s, 200);
+                                if !clean.is_empty()
+                                    && !clean.contains("node_modules")
+                                    && !clean.contains(".git")
+                                    && files.len() < 24
+                                    && !files.contains(&clean)
+                                {
+                                    files.push(clean);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if m.get("role").and_then(|r| r.as_str()) == Some("tool") {
+            let is_error = m.get("isError") == Some(&Value::Bool(true))
+                || m.get("is_error") == Some(&Value::Bool(true));
+            if is_error && blockers.len() < 8 {
+                let tname = m
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("tool");
+                blockers.push(ctx_limit_text(&format!("{}: {}", tname, text), 350));
+            }
+        }
+        let head: String = text.chars().take(32_000).collect();
+        for line in head.lines().take(100) {
+            let l = line.trim();
+            if l.is_empty() || l.chars().count() > 1400 {
+                continue;
+            }
+            let lower = l.to_lowercase();
+            if (lower.starts_with("decision:")
+                || lower.starts_with("- decision:")
+                || lower.starts_with("* decision:")
+                || lower.starts_with("keputusan:")
+                || lower.starts_with("- keputusan:")
+                || lower.starts_with("diputuskan:"))
+                && decisions.len() < 12
+            {
+                decisions.push(ctx_limit_text(l, 350));
+            }
+            if (l.starts_with("- [x]")
+                || l.starts_with("- [X]")
+                || l.starts_with("* [x]")
+                || l.starts_with("* [X]"))
+                && completed.len() < 16
+            {
+                completed.push(ctx_limit_text(l, 350));
+            }
+            if (l.starts_with("- [ ]") || l.starts_with("* [ ]")) && pending.len() < 16 {
+                pending.push(ctx_limit_text(l, 350));
+            }
+            if ["blocked", "blocker", "gagal", "failed", "error"]
+                .iter()
+                .any(|w| lower.contains(w))
+                && blockers.len() < 8
+            {
+                blockers.push(ctx_limit_text(l, 350));
+            }
+            if ["passed", "tests passed", "build succeeded", "build berhasil", "lulus"]
+                .iter()
+                .any(|w| lower.contains(w))
+                && m.get("role").and_then(|r| r.as_str()) != Some("user")
+                && verification.len() < 8
+            {
+                verification.push(ctx_limit_text(l, 350));
+            }
+        }
+    }
+    tools.truncate(30);
+    ContextCheckpoint {
+        goal,
+        decisions,
+        completed,
+        pending,
+        blockers,
+        files,
+        tools,
+        verification,
+        session_summary,
+    }
+}
+
+fn ctx_carries_fact(text: &str, fact: &str) -> bool {
+    let normalize = |value: &str| -> String {
+        let mut out = String::with_capacity(value.len());
+        let mut last_space = true;
+        for c in value.to_lowercase().chars() {
+            if c.is_ascii_alphanumeric() {
+                out.push(c);
+                last_space = false;
+            } else if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        }
+        out.trim().to_string()
+    };
+    let needle = normalize(fact);
+    needle.is_empty() || normalize(text).contains(&needle)
+}
+
+fn preserve_context_facts(source: &[Value], target: &mut Vec<Value>) {
+    let checkpoint = build_context_checkpoint(source);
+    let all = target
+        .iter()
+        .map(|m| content_text_of(m))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut facts: Vec<String> = Vec::new();
+    for fact in checkpoint
+        .decisions
+        .iter()
+        .chain(checkpoint.pending.iter())
+        .chain(checkpoint.blockers.iter())
+        .chain(checkpoint.completed.iter())
+        .chain(checkpoint.verification.iter())
+        .chain(checkpoint.files.iter().take(12))
+    {
+        if !ctx_carries_fact(&all, fact) && !facts.contains(fact) {
+            facts.push(fact.clone());
+        }
+        if facts.len() >= 32 {
+            break;
+        }
+    }
+    if facts.is_empty() {
+        return;
+    }
+    let annotation = format!(
+        "\n### Preserved facts from older context (verify against source logs)\n{}",
+        facts
+            .iter()
+            .map(|f| format!("- {}", f))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    if let Some(idx) = target.iter().position(|m| is_summary_text_value(m)) {
+        let new_content = format!("{}{}", content_text_of(&target[idx]), annotation);
+        target[idx]["content"] = Value::String(new_content);
+    } else {
+        target.insert(
+            0,
+            serde_json::json!({
+                "role": "user",
+                "content": format!("[System Conversation Summary]:\n{}", annotation),
+            }),
+        );
+    }
+}
+
+fn validate_compaction_quality(
+    source: &[Value],
+    target: &[Value],
+) -> (bool, i64, Vec<String>, Vec<String>) {
+    let mut missing: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    if target.is_empty() {
+        missing.push("empty-result".to_string());
+    }
+    let current = ctx_active_user_request(source);
+    let after = target
+        .iter()
+        .map(|m| content_text_of(m))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !current.is_empty() {
+        let prefix: String = current.chars().take(180.min(current.chars().count())).collect();
+        if !after.contains(&prefix) {
+            missing.push("active-user-goal".to_string());
+        }
+    }
+    let checkpoint = build_context_checkpoint(source);
+    for (category, facts) in [
+        ("decisions", &checkpoint.decisions),
+        ("pending-tasks", &checkpoint.pending),
+        ("blockers", &checkpoint.blockers),
+    ] {
+        if facts.iter().any(|f| !ctx_carries_fact(&after, f)) {
+            missing.push(category.to_string());
+        }
+    }
+    if checkpoint
+        .verification
+        .iter()
+        .any(|f| !ctx_carries_fact(&after, f))
+    {
+        warnings.push("verification-evidence".to_string());
+    }
+    let summary_before = source.iter().any(|m| is_summary_text_value(m));
+    if summary_before
+        && !after.contains("System Conversation Summary")
+        && !after.contains("Emergency Summary")
+    {
+        warnings.push("prior-summary-not-visible".to_string());
+    }
+    let mut seen_calls: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut orphans = 0usize;
+    for m in target {
+        if let Some(calls) = m.get("tool_calls").and_then(|v| v.as_array()) {
+            for tc in calls {
+                if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                    seen_calls.insert(id.to_string());
+                }
+            }
+        }
+        if m.get("role").and_then(|r| r.as_str()) == Some("tool") {
+            if let Some(id) = m.get("tool_call_id").and_then(|v| v.as_str()) {
+                if !seen_calls.contains(id) {
+                    orphans += 1;
+                }
+            }
+        }
+    }
+    if orphans > 0 {
+        missing.push("orphaned-tool-results".to_string());
+    }
+    let score = (100 - missing.len() as i64 * 35 - warnings.len() as i64 * 10).max(0);
+    (missing.is_empty(), score, missing, warnings)
 }
 
 fn compaction_reserve_for(session_id: &str) -> f64 {
@@ -3510,11 +3823,14 @@ fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>, seqs: &mut Vec<i6
         "content": format!("[System Conversation Summary]:\n{summary}"),
     })];
     result.extend(to_keep.iter().cloned());
+    preserve_context_facts(messages, &mut result);
+    let (quality_passed, quality_score, _q_missing, _q_warnings) =
+        validate_compaction_quality(messages, &result);
     let tokens_after: i64 = sys_est + result.iter().map(msg_est).sum::<i64>();
     if let Ok(conn) = open_rw() {
         ensure_compaction_fallback_column(&conn);
         let _ = conn.execute(
-            "INSERT INTO compaction_events (id,session_id,timestamp,strategy,messages_before,messages_after,tokens_before,tokens_after,summary,summary_tokens,reason,used_fallback,through_seq) VALUES (?1,?2,?3,'summarization',?4,?5,?6,?7,?8,?9,'token_threshold',?10,?11)",
+            "INSERT INTO compaction_events (id,session_id,timestamp,strategy,messages_before,messages_after,tokens_before,tokens_after,summary,summary_tokens,reason,used_fallback,through_seq,quality_passed,quality_score) VALUES (?1,?2,?3,'summarization',?4,?5,?6,?7,?8,?9,'token_threshold',?10,?11,?12,?13)",
             rusqlite::params![
                 new_uuid(),
                 req.session_id,
@@ -3527,6 +3843,8 @@ fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>, seqs: &mut Vec<i6
                 est_tokens_text(&summary),
                 if used_fallback { 1i64 } else { 0i64 },
                 through_seq,
+                if quality_passed { 1i64 } else { 0i64 },
+                quality_score,
             ],
         );
     }
@@ -79842,6 +80160,35 @@ Bun.serve({
         assert!(summary.contains("[REQUIREMENT]"), "{summary}");
         assert!(summary.contains("[DECISION]"), "{summary}");
         assert!(summary.ends_with("Key topics and actions were preserved in task files."), "{summary}");
+
+        // Context checkpoint + preserve + validate (ContextContinuity port).
+        let src = vec![
+            serde_json::json!({"role": "user", "content": "Please implement the parser in src/parser.rs"}),
+            serde_json::json!({"role": "assistant", "content": "Decision: use recursive descent\n- [x] wrote src/parser.rs\n- [ ] add tests for src/parser.rs\nBlocked on external schema approval\nTests passed for src/parser.rs"}),
+        ];
+        let checkpoint = build_context_checkpoint(&src);
+        assert_eq!(checkpoint.goal, "Please implement the parser in src/parser.rs");
+        assert!(checkpoint.decisions.iter().any(|d| d.contains("Decision: use recursive descent")), "{:?}", checkpoint.decisions);
+        assert!(checkpoint.completed.iter().any(|d| d.contains("[x]")), "{:?}", checkpoint.completed);
+        assert!(checkpoint.pending.iter().any(|d| d.contains("[ ]")), "{:?}", checkpoint.pending);
+        assert!(checkpoint.blockers.iter().any(|d| d.contains("Blocked")), "{:?}", checkpoint.blockers);
+        assert!(checkpoint.files.iter().any(|f| f.contains("src/parser.rs")), "{:?}", checkpoint.files);
+        assert!(checkpoint.verification.iter().any(|v| v.contains("Tests passed")), "{:?}", checkpoint.verification);
+
+        let mut target = vec![
+            serde_json::json!({"role": "user", "content": "Please implement the parser in src/parser.rs"}),
+            serde_json::json!({
+                "role": "user",
+                "content": "[System Conversation Summary]:\nshort summary without facts"
+            }),
+        ];
+        preserve_context_facts(&src, &mut target);
+        let preserved_text = content_text_of(&target[1]);
+        assert!(preserved_text.contains("Preserved facts from older context"), "{preserved_text}");
+        assert!(preserved_text.contains("Decision: use recursive descent"), "{preserved_text}");
+        let (passed, score, missing, _warnings) = validate_compaction_quality(&src, &target);
+        assert!(passed, "missing={missing:?} score={score}");
+        assert!(score >= 90, "score={score}");
 
         // Reserve persistence: latest used_fallback row drives 0.9.
         let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());

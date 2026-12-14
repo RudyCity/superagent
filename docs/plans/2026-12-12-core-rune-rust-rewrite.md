@@ -646,6 +646,15 @@ contracts below, captured from source and live responses:
   SUBAGENT_DECISION_RIGHTS_RULE / TEAM_CONTRACT_RULE /
   PARENT_APPROVAL_RULE / SUBAGENT_REPORT_BASE,
   `agent/ContextBuilder.ts` toolRestrictionNotice.
+- **C87 Compaction continuity** (slice 77): ContextCheckpoint
+  extraction (goal/decisions/completed/pending/blockers/files/
+  tools/verification/sessionSummary), preserveContextFacts
+  annotation appended to the summary message for facts the summary
+  missed, validateCompaction quality (missing categories + warnings
+  + score + orphan tool-result detection) recorded on
+  compaction_events (quality_passed/quality_score). Sources:
+  `context/ContextContinuity.ts` buildContextCheckpoint /
+  preserveContextFacts / validateCompaction.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -817,6 +826,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U189** Compaction continuity (slice 77): checkpoint/preserve/
+  validate semantics are ported and quality is recorded per event;
+  TS ContextContinuityStore gzip snapshots (list/restore/undo,
+  committed checkpoints, metrics aggregation) and legacy-path
+  hard-fail on quality are not ported — slice records quality and
+  always keeps the preserved result. Checkpoint file-path regex is
+  simplified for the Rust regex crate (no bounded-repeat blowup).
 - **U188** Subagent prompts (slice 76): shared TS blocks (decision
   rights/team contract, parent approval, report template, shell
   restriction notice) are injected; per-role TS prompt bodies
@@ -1866,6 +1882,14 @@ Slice 76 (measured 2026-12-14):
 | Live subagent (real provider) | — | seeker76 returned SUBAGENT REPORT template with file:line evidence | ✓ |
 | Regression: slices 1–75 tests | — | still green (68/68 suite) | ✓ |
 
+Slice 77 (measured 2026-12-14):
+
+| Target | Baseline | Slice 77 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `compaction_fidelity_unit` (extended) | — | 1/1 pass (checkpoint extraction, preserve annotation, validate score/pass) | PARITY ✓ (slice scope) |
+| Live continuity (real provider) | — | seeded decision/blocker facts compacted with quality_passed=1 score=100 recorded | ✓ |
+| Regression: slices 1–76 tests | — | still green (68/68 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1905,7 +1929,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–76 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–77 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
