@@ -18,6 +18,7 @@ mod host;
 mod media_tools;
 mod process_tools;
 mod prompt_capability;
+mod rmemory_tools;
 mod service_tools;
 mod team_tools;
 mod prompt_domain;

@@ -588,3 +588,10 @@ host pub(crate) accessors for session-team binding and path/config
 helpers. Focused `team_coordination_flow`, the full suite (78/78,
 desk_flow excluded) and a live lifecycle run (create/add/status/message/
 close over HTTP) prove no behavior change.
+
+Slice 100 (modularization stage 3, rmemory family) evidence: the
+slice-local RMemory store and all rmemory_* executors moved to
+`rmemory_tools.rs` (~4,700 lines across two spans) on host pub(crate)
+ISO/selfdev/path helpers. Focused rmemory tests, the full suite (78/78,
+desk_flow excluded) and a live run (save, lexical search, stats, status
+over HTTP) prove no behavior change.

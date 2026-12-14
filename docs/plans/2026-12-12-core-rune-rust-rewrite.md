@@ -886,6 +886,18 @@ contracts below, captured from source and live responses:
   `team_loose_value`/`team_coordination_enabled` are re-exported from
   the host. `TurnRequest.subagent` and `SubContext` are now
   `pub(crate)` for the actor resolution.
+- **C110 Modularization stage 3 (rmemory family)** (slice 100): the
+  slice-local RMemory store and executors move to `rmemory_tools.rs`
+  (~4,700 lines across two spans): perf counters, atomic upsert/search,
+  metadata/freshness, revisions, retention/review, archive scan/recovery,
+  conversation memory, native/consolidate gates, plus the later
+  stats/doctor/read_cos executors. The host exposes `pub(crate)`
+  ISO/time helpers, `normalized_project_path`, `sha256_hex`,
+  `redact_memory_secrets`, `request_question` and the selfdev accessors
+  (`selfdev_config`/`selfdev_event_get`, `SelfDevCfg` fields);
+  `rm_arg_string` and `RMEMORY_SCHEMA` are re-exported from the host for
+  existing consumers. `CDP_PORT_CLOSED_MSG` (browser family) stayed in
+  the host at its original site.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1062,6 +1074,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U212** Modularization (slice 100): `MEMORY_SCHEMA` (shared/pinned
+  history tables) stays defined in the host while `RMEMORY_SCHEMA`
+  moved with the family — both are imported by tests across modules.
+  Remaining families: files/shell, browser, PDF authoring, cli_bridge;
+  then the Cargo workspace split.
 - **U211** Modularization (slice 99): the team module still reads the
   session-team binding through host accessors, and `TEAM_SCHEMA` stays
   defined in the host (shared constant). Remaining families:
@@ -2470,6 +2487,14 @@ Slice 99 (measured 2026-12-14):
 | Live team family (release-fast binary + local stub) | — | create team, add task, status, message and close over real HTTP on one session | ✓ |
 | Regression: slices 1–98 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 100 (measured 2026-12-14):
+
+| Target | Baseline | Slice 100 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `rmemory_tools_flow` / `rmemory_extras_flow` | — | 2/2 pass after extraction (store/search/revision behavior unchanged) | PARITY ✓ (refactor scope) |
+| Live rmemory family (release-fast binary + local stub) | — | save fact, lexical search finds it, stats and status over real HTTP | ✓ |
+| Regression: slices 1–99 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2509,7 +2534,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–99 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–100 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
