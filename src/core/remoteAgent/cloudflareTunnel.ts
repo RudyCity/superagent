@@ -1416,8 +1416,8 @@ export function isServerRunningOnPort(port = 7888): boolean {
 export async function ensureSuperagentServer(port = 7888): Promise<void> {
   if (isServerRunningOnPort(port)) return;
   try {
-    const { runServer } = await import("../../server.js");
-    await runServer(port, true, "tline");
+    const { startNativeCoreServer } = await import("../runtime/nativeCoreSpawn.js");
+    await startNativeCoreServer(port, "tline", { silent: true, detached: true });
   } catch (err: any) {
     logE2E("REMOTE-AGENT", `ensureSuperagentServer error: ${err?.message}`);
   }

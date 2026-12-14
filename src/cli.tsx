@@ -620,8 +620,8 @@ if (serverIndex !== -1) {
       await import("./core/runtime/delegateForwardingLifecycle.js");
     await bootstrapCoreWorkerDelegateForwardingVerifier();
   }
-  const { runServer } = await import("./server.js");
-  const serverInstance = await runServer(port, false, clientMode);
+  const { startNativeCoreServer } = await import("./core/runtime/nativeCoreSpawn.js");
+  const serverInstance = await startNativeCoreServer(port, clientMode);
 
   if (hasTunnel && serverInstance) {
     try {

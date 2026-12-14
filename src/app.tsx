@@ -2793,10 +2793,8 @@ export function App({
         }
       } catch {}
 
-      // Register with extension server
-      import("./server.js").then(({ registerCliAgent }) => {
-        registerCliAgent(agent, process.cwd(), "single");
-      }).catch(() => {});
+      // No extension-server registration: the native Core owns sessions
+      // and remote drivers attach through the native attach client.
 
       const handleSigint = () => {
         if (stopRunningSubagents() > 0) {

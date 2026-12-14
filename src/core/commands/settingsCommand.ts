@@ -155,12 +155,26 @@ export const settingsCommand: SlashCommand = {
     const isServerOnline = await pingPort(7888);
     const isChromeBridgeOnline = await pingPort(9223);
 
-    // Import activeSessions dynamically to avoid circular dependencies
+    // Active sessions now live in the native Core; read them over its
+    // authenticated HTTP surface instead of the deleted in-process map.
     let activeSessionsList: any[] = [];
     try {
-      const serverModule = await import("../../server.js");
-      if (serverModule && serverModule.activeSessions) {
-        activeSessionsList = Array.from(serverModule.activeSessions.values());
+      const { getServerAuthToken } = await import("../utils/serverSecurity.js");
+      const token = getServerAuthToken(7888);
+      if (token) {
+        const res = await fetch("http://127.0.0.1:7888/api/history/sessions?limit=50", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const data: any = await res.json();
+          const rows = Array.isArray(data?.sessions) ? data.sessions : [];
+          activeSessionsList = rows.map((row: any) => ({
+            sessionId: String(row?.sessionId || row?.session_id || row?.id || ""),
+            workspace: row?.workingDirectory || row?.working_directory || row?.workspace || "",
+            clientMode: row?.clientMode || row?.client_mode || "tline",
+            mode: row?.mode || "single",
+          })).filter((row: any) => row.sessionId);
+        }
       }
     } catch {}
 

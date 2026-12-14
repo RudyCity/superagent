@@ -185,12 +185,10 @@ export async function runCli() {
   // Start extension server silently in the background. When another SuperAgent
   // process already owns the REST port, importing the server graph only to have
   // runServer() return null costs ~42 MB RSS for nothing, so probe first.
-  let embeddedServerStarted = false;
   try {
     if (!(await isPortInUse(7888))) {
-      const { runServer } = await import("./server.js");
-      runServer(7888, true).catch(() => {});
-      embeddedServerStarted = true;
+      const { startNativeCoreServer } = await import("./core/runtime/nativeCoreSpawn.js");
+      void startNativeCoreServer(7888, "tline", { silent: true, detached: true }).catch(() => {});
     }
   } catch {}
 
@@ -831,15 +829,9 @@ export async function runCli() {
       }
     }
 
-    // Register with the extension server only when this process owns it. A
-    // session that skipped the embedded server would otherwise load the whole
-    // server graph again for a registration no local server can consume.
-    if (embeddedServerStarted) {
-      try {
-        const { registerCliAgent } = await import("./server.js");
-        registerCliAgent(agent, process.cwd(), "single");
-      } catch {}
-    }
+    // Registration into the embedded server is gone with the TS server
+    // graph: sessions are owned by the native Core, and this TUI agent
+    // stays local-only (remote drivers use the native attach client).
 
     if (initialPrompt) {
       try {
