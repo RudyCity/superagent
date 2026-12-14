@@ -17,8 +17,9 @@ use crate::background_logs::{perform_log_slice, ResolvedLog};
 use crate::dispatch::execute_tool;
 use crate::host::{background_snapshots, state, TurnRequest};
 use crate::mcp_catalog::{
-    MCP_CONVERSATION_CAPABILITIES_JSON, MCP_DIRECT_MAP, MCP_DISABLED_TOOLS, MCP_INSTRUCTIONS,
-    MCP_PRIVILEGED_TOOLS, MCP_TOOL_CATALOG_JSON, MCP_TOOL_CLASSIFICATION, MCP_WORKSPACE_SCOPED_TOOLS,
+    MCP_CONVERSATION_CAPABILITIES_JSON, MCP_DIRECT_MAP, MCP_DISABLED_TOOLS, MCP_GATEWAY_ADVERTISED_TOOLS,
+    MCP_INSTRUCTIONS, MCP_PRIVILEGED_TOOLS, MCP_TOOL_CATALOG_JSON, MCP_TOOL_CLASSIFICATION,
+    MCP_WORKSPACE_SCOPED_TOOLS,
 };
 use crate::misc_tools::load_model_config_json;
 use crate::provider::ToolCallAccum;
@@ -35,7 +36,7 @@ fn active_workspace() -> String {
         .unwrap_or_default()
 }
 
-fn set_active_workspace(ws: &str) {
+pub(crate) fn set_active_workspace(ws: &str) {
     if let Some(m) = ACTIVE_WORKSPACE.get() {
         if let Ok(mut g) = m.lock() {
             *g = ws.to_string();
@@ -43,7 +44,7 @@ fn set_active_workspace(ws: &str) {
     }
 }
 
-fn mcp_session_id() -> &'static str {
+pub(crate) fn mcp_session_id() -> &'static str {
     MCP_SESSION_ID.get_or_init(sa_random_session_id)
 }
 
@@ -259,7 +260,25 @@ fn text_result(text: String, is_error: bool) -> String {
     .to_string()
 }
 
-fn resolve_workspace_from(args: &Value) -> String {
+pub(crate) fn set_gateway_exposure(on: bool) {
+    GATEWAY_MODE.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+static GATEWAY_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn resolve_workspace_from(args: &Value, hint: Option<&str>) -> String {
+    if let Some(h) = hint {
+        if !h.trim().is_empty() {
+            // Explicit per-call overrides still win below; hint is the
+            // session anchor only when args carry no workspace keys.
+            let has_override = ["workspace", "cwd", "worktreePath"]
+                .iter()
+                .any(|k| args.get(*k).and_then(|v| v.as_str()).map(|v| !v.trim().is_empty()).unwrap_or(false));
+            if !has_override {
+                return h.to_string();
+            }
+        }
+    }
     for key in ["workspace", "cwd", "worktreePath"] {
         if let Some(s) = args.get(key).and_then(|v| v.as_str()) {
             if !s.trim().is_empty() {
@@ -499,8 +518,8 @@ fn gateway_describe(args: &Value) -> (String, bool) {
     }
 }
 
-fn mcp_execute_inner(name: &str, args: &Value, depth: u32) -> (String, bool) {
-    let workspace = resolve_workspace_from(args);
+fn mcp_execute_inner(name: &str, args: &Value, depth: u32, workspace_hint: Option<&str>) -> (String, bool) {
+    let workspace = resolve_workspace_from(args, workspace_hint);
 
     // Gateway tools (recursive dispatch stays host-side).
     match name {
@@ -515,7 +534,7 @@ fn mcp_execute_inner(name: &str, args: &Value, depth: u32) -> (String, bool) {
             if target.is_empty() {
                 return ("Error: 'name' is required for superagent_tool_execute.".to_string(), true);
             }
-            let (text, is_err) = mcp_execute_inner(target, &target_args, depth + 1);
+            let (text, is_err) = mcp_execute_inner(target, &target_args, depth + 1, workspace_hint);
             return (text, is_err);
         }
         "superagent_tool_status" => {
@@ -1002,6 +1021,11 @@ pub(crate) fn sa_mcp_tools_list() -> String {
         if MCP_DISABLED_TOOLS.contains(&name) {
             continue;
         }
+        if GATEWAY_MODE.load(std::sync::atomic::Ordering::SeqCst)
+            && !MCP_GATEWAY_ADVERTISED_TOOLS.contains(&name)
+        {
+            continue;
+        }
         let mut entry = tool.clone();
         if let Some(map) = entry.as_object_mut() {
             if let Some(ann) = annotations_for(name) {
@@ -1034,7 +1058,15 @@ pub(crate) fn sa_mcp_tools_list() -> String {
 #[rune::function(keep)]
 pub(crate) fn sa_mcp_execute(name: String, args_json: String) -> String {
     let args: Value = serde_json::from_str(&args_json).unwrap_or(json!({}));
-    let (text, is_error) = mcp_execute_inner(&name, &args, 0);
+    let (text, is_error) = mcp_execute_inner(&name, &args, 0, None);
+    text_result(text, is_error)
+}
+
+#[rune::function(keep)]
+pub(crate) fn sa_mcp_execute_ws(name: String, args_json: String, workspace: String) -> String {
+    let args: Value = serde_json::from_str(&args_json).unwrap_or(json!({}));
+    let hint = if workspace.trim().is_empty() { None } else { Some(workspace.as_str()) };
+    let (text, is_error) = mcp_execute_inner(&name, &args, 0, hint);
     text_result(text, is_error)
 }
 
@@ -1151,6 +1183,7 @@ pub(crate) fn sa_mcp_resource_read(uri: String) -> String {
                 "superagent_memory_search",
                 &json!({ "query": "" }),
                 0,
+                None,
             );
             if is_err {
                 return resource_error(-32002, &text);
@@ -1291,12 +1324,13 @@ pub(crate) fn sa_mcp_prompt_get(name: String, args_json: String) -> String {
     }
 }
 
-fn mcp_natives_module() -> Result<Module, rune::ContextError> {
+pub(crate) fn mcp_natives_module() -> Result<Module, rune::ContextError> {
     let mut m = Module::new();
     m.function_meta(sa_mcp_capabilities__meta)?;
     m.function_meta(sa_mcp_instructions__meta)?;
     m.function_meta(sa_mcp_tools_list__meta)?;
     m.function_meta(sa_mcp_execute__meta)?;
+    m.function_meta(sa_mcp_execute_ws__meta)?;
     m.function_meta(sa_mcp_resources_list__meta)?;
     m.function_meta(sa_mcp_resource_read__meta)?;
     m.function_meta(sa_mcp_prompts_list__meta)?;

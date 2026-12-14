@@ -2,10 +2,10 @@
 /**
  * Build the Named MCP stack launchers and write the release manifest.
  *
- * v2 (native flip): the tunnel anchor is the native Rust binary
- * (mcp-tunnel-anchor, built from apps/superagent-core); the managed
- * owner remains the Bun bundle until the native HTTP MCP gateway
- * lands. No Cloudflare token, OAuth grant, runtime process or user
+ * v3 (native flip): both launchers are native Rust binaries
+ * (mcp-tunnel-anchor + mcp-named-owner, built from
+ * apps/superagent-core). No Cloudflare token, OAuth grant, runtime
+ * process or user
  * profile is accessed. The release carries the manifest alongside
  * its version-matched binaries.
  */
@@ -16,10 +16,12 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {spawnSync} from "node:child_process";
 
-export const BUNDLES=["mcp-tunnel-anchor.exe","mcp-named-owner.js"] as const;
+const EXE_SUFFIX=process.platform==="win32" ? ".exe" : "";
+export const BUNDLES=[`mcp-tunnel-anchor${EXE_SUFFIX}`,`mcp-named-owner${EXE_SUFFIX}`] as const;
 export const LEGACY_BUNDLES=["mcp-tunnel-anchor.js","mcp-named-owner.js"] as const;
+export const V2_BUNDLES=[`mcp-tunnel-anchor${EXE_SUFFIX}`,"mcp-named-owner.js"] as const;
 export type McpNamedLauncherManifest={
-  schemaVersion:1|2;
+  schemaVersion:1|2|3;
   package:"superagent";
   version:string;
   target:"bun"|"native";
@@ -43,14 +45,16 @@ export function verifyMcpNamedLauncherArtifacts(root=ROOT):McpNamedLauncherManif
   const pkg=JSON.parse(fs.readFileSync(path.join(root,"package.json"),"utf8")) as {
     name:string;version:string;
   };
-  const expectedNames = manifest?.schemaVersion===2
+  const expectedNames = manifest?.schemaVersion===3
     ? [...BUNDLES].sort().join(",")
-    : manifest?.schemaVersion===1
-      ? [...LEGACY_BUNDLES].sort().join(",")
-      : "";
-  const targetOk = manifest?.schemaVersion===2
-    ? manifest.target==="native"
-    : manifest?.target==="bun";
+    : manifest?.schemaVersion===2
+      ? [...V2_BUNDLES].sort().join(",")
+      : manifest?.schemaVersion===1
+        ? [...LEGACY_BUNDLES].sort().join(",")
+        : "";
+  const targetOk = manifest?.schemaVersion===1
+    ? manifest.target==="bun"
+    : manifest?.target==="native";
   if(!expectedNames||manifest.package!=="superagent"||!targetOk||
      manifest.version!==pkg.version||pkg.name!=="superagent"||
      !manifest.scripts||Object.keys(manifest.scripts).sort().join(",")!==expectedNames)
@@ -73,38 +77,29 @@ if(import.meta.main){
     if(fs.existsSync(target)&&fs.lstatSync(target).isSymbolicLink())
       throw Error("MCP_NAMED_LAUNCHER_OUTPUT_SYMLINK");
   }
-  // Native anchor binary (cargo, release profile).
+  // Native binaries (cargo, release profile): anchor + owner.
   const cargoBin=path.join(os.homedir(),".cargo","bin");
   const cargoExe=fs.existsSync(path.join(cargoBin,"cargo.exe"))
     ? path.join(cargoBin,"cargo.exe") : "cargo";
   const cargoEnv={...process.env};
   const currentPath=cargoEnv.PATH||"";
   if(!currentPath.includes(cargoBin)) cargoEnv.PATH=`${cargoBin};${currentPath}`;
-  const anchorBuild=spawnSync(cargoExe,[
-    "build","--release","--bin","mcp-tunnel-anchor",
+  const nativeBuild=spawnSync(cargoExe,[
+    "build","--release","--bin","mcp-tunnel-anchor","--bin","mcp-named-owner",
     "--manifest-path",path.join(ROOT,"apps","superagent-core","Cargo.toml"),
   ],{cwd:ROOT,encoding:"utf8",timeout:20*60_000,windowsHide:true,
       maxBuffer:64*1024*1024,env:cargoEnv,stdio:"inherit"});
-  if(anchorBuild.error||anchorBuild.status!==0)
+  if(nativeBuild.error||nativeBuild.status!==0)
     throw Error("MCP_NAMED_LAUNCHER_BUILD_FAILED");
-  const anchorSource=path.join(ROOT,"apps","superagent-core","target","release","mcp-tunnel-anchor.exe");
-  if(!fs.existsSync(anchorSource))
-    throw Error("MCP_NAMED_LAUNCHER_BUILD_FAILED");
-  fs.copyFileSync(anchorSource,path.join(STAGE,"mcp-tunnel-anchor.exe"));
-  // Owner bundle (Bun) — unchanged until the native HTTP gateway lands.
-  const build=spawnSync(process.execPath,[
-    "build","scripts/mcp-named-owner.ts",
-    "--target=bun","--packages=external","--outdir=dist/scripts",
-  ],{cwd:ROOT,encoding:"utf8",timeout:90_000,windowsHide:true,
-      maxBuffer:1024*1024});
-  if(build.error||build.status!==0)
-    throw Error("MCP_NAMED_LAUNCHER_BUILD_FAILED");
-  const scripts={
-    "mcp-tunnel-anchor.exe":digest(path.join(STAGE,"mcp-tunnel-anchor.exe")),
-    "mcp-named-owner.js":digest(path.join(STAGE,"mcp-named-owner.js")),
-  };
+  for(const name of BUNDLES){
+    const source=path.join(ROOT,"apps","superagent-core","target","release",name);
+    if(!fs.existsSync(source))
+      throw Error("MCP_NAMED_LAUNCHER_BUILD_FAILED");
+    fs.copyFileSync(source,path.join(STAGE,name));
+  }
+  const scripts=Object.fromEntries(BUNDLES.map(name=>[name,digest(path.join(STAGE,name))]));
   const result:McpNamedLauncherManifest={
-    schemaVersion:2,package:"superagent",version:pkg.version,
+    schemaVersion:3,package:"superagent",version:pkg.version,
     target:"native",scripts,
   };
   const manifestFile=path.join(STAGE,"mcp-named-launchers.json");
@@ -112,5 +107,5 @@ if(import.meta.main){
     throw Error("MCP_NAMED_LAUNCHER_MANIFEST_SYMLINK");
   fs.writeFileSync(manifestFile,JSON.stringify(result,null,2)+"\n");
   verifyMcpNamedLauncherArtifacts(ROOT);
-  console.log("[Named MCP] native anchor + Bun owner bundled and SHA-256 verified, version "+pkg.version);
+  console.log("[Named MCP] native anchor + native owner bundled and SHA-256 verified, version "+pkg.version);
 }

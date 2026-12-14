@@ -859,3 +859,19 @@ start-named lease + status (degraded/NAMED_CONNECTOR_UNVERIFIED) +
 plan refusal + authenticated shutdown with lease cleanup. Build
 script emits manifest v2 (native anchor exe + Bun owner js,
 SHA-256 pinned); tray verifier accepts v1/v2; bundle tests 5/5.
+
+Slice 144 (native MCP owner gateway) evidence: superagent-core
+--mcp-owner serves /_internal/owner/* control routes and streamable
+/mcp (bearer auth, sessions, safe-only gate, gateway exposure)
+executing via shared dispatch. Live: status/lease/token, 401
+challenge, initialize+session, tools/list 250, read_file call,
+dangerous gate, drain 503, stop+exit+lease cleanup.
+
+Slice 145 (native named-owner launcher) evidence: mcp-named-owner
+binary ports the launcher entry (profile verify, anchor
+probe/plan/activate, TS tunnel-owner child via stdio-line IPC
+fallback, attestation, verified attach JSON) and manifest v3
+(native anchor + native owner exes, SHA-256 pinned). Live full
+lifecycle: anchor start-named -> owner verified attach -> drain ->
+detach -> stop -> anchor shutdown. Bundle tests 5/5, tray check
+clean.

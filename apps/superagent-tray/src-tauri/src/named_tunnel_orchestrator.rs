@@ -363,8 +363,9 @@ struct NamedLauncher {
     anchor:PathBuf,
     owner:PathBuf,
     anchor_native:bool,
+    owner_native:bool,
 }
-fn manifest_native(root:&Path)->Option<bool>{
+fn manifest_native(root:&Path)->Option<(bool,bool)>{
     use sha2::{Digest,Sha256};
     let manifest_file=root.join("dist/scripts/mcp-named-launchers.json");
     let package_file=root.join("package.json");
@@ -376,10 +377,14 @@ fn manifest_native(root:&Path)->Option<bool>{
     else{return None};
     let (Ok(meta),Ok(pkg))=(serde_json::from_slice::<Value>(&raw),
         serde_json::from_slice::<Value>(&package)) else{return None};
-    let native = if meta["schemaVersion"]==2 && meta["target"]=="native" {
-        true
+    // Returns (anchor_native, owner_native): v3 = both native exes,
+    // v2 = native anchor + Bun owner, v1 = legacy Bun pair.
+    let (anchor_native, owner_native) = if meta["schemaVersion"]==3 && meta["target"]=="native" {
+        (true, true)
+    } else if meta["schemaVersion"]==2 && meta["target"]=="native" {
+        (true, false)
     } else if meta["schemaVersion"]==1 && meta["target"]=="bun" {
-        false
+        (false, false)
     } else {
         return None;
     };
@@ -389,7 +394,9 @@ fn manifest_native(root:&Path)->Option<bool>{
        pkg["version"]!=env!("CARGO_PKG_VERSION"){return None;}
     let Some(scripts)=meta["scripts"].as_object() else{return None};
     if scripts.len()!=2{return None;}
-    let names: [&str;2] = if native {
+    let names: [&str;2] = if owner_native {
+        ["mcp-tunnel-anchor.exe","mcp-named-owner.exe"]
+    } else if anchor_native {
         ["mcp-tunnel-anchor.exe","mcp-named-owner.js"]
     } else {
         ["mcp-tunnel-anchor.js","mcp-named-owner.js"]
@@ -404,7 +411,7 @@ fn manifest_native(root:&Path)->Option<bool>{
         let Ok(contents)=fs::read(&file) else{return None};
         if format!("{:x}",Sha256::digest(contents))!=hash{return None;}
     }
-    Some(native)
+    Some((anchor_native, owner_native))
 }
 fn valid_manifest(root:&Path)->bool{
     manifest_native(root).is_some()
@@ -432,11 +439,22 @@ fn native_runner()->Result<NamedLauncher,String>{
             root.join("apps/superagent-core/target/release").join(exe_name),
             root.join("apps/superagent-core/target/release-fast").join(exe_name),
         ].into_iter().find(|p| regular(p));
+        // Prefer built native binaries when present (dev flip path);
+        // owner falls back to the TS source launcher under Bun.
+        let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+        let native_owner = [
+            root.join("apps/superagent-core/target/release").join(format!("mcp-named-owner{exe_suffix}")),
+            root.join("apps/superagent-core/target/release-fast").join(format!("mcp-named-owner{exe_suffix}")),
+        ].into_iter().find(|p| regular(p));
+        let (owner, owner_native) = match native_owner {
+            Some(p) => (p, true),
+            None => (owner, false),
+        };
         return Ok(match native_anchor {
-            Some(anchor) => NamedLauncher{root,bun,anchor,owner,anchor_native:true},
+            Some(anchor) => NamedLauncher{root,bun,anchor,owner,anchor_native:true,owner_native},
             None => {
                 let anchor = root.join("scripts/mcp-tunnel-anchor.ts");
-                NamedLauncher{root,bun,anchor,owner,anchor_native:false}
+                NamedLauncher{root,bun,anchor,owner,anchor_native:false,owner_native}
             }
         });
     }
@@ -461,14 +479,18 @@ fn native_runner()->Result<NamedLauncher,String>{
         let Ok(stat)=fs::symlink_metadata(&path) else{continue};
         if !stat.file_type().is_dir(){continue;}
         let Ok(root)=path.canonicalize() else{continue};
-        let Some(anchor_native)=manifest_native(&root) else{continue;};
+        let Some((anchor_native, owner_native))=manifest_native(&root) else{continue;};
         let anchor=root.join(if anchor_native {
             "dist/scripts/mcp-tunnel-anchor.exe"
         } else {
             "dist/scripts/mcp-tunnel-anchor.js"
         });
-        let owner=root.join("dist/scripts/mcp-named-owner.js");
-        return Ok(NamedLauncher{root,bun,anchor,owner,anchor_native});
+        let owner=root.join(if owner_native {
+            "dist/scripts/mcp-named-owner.exe"
+        } else {
+            "dist/scripts/mcp-named-owner.js"
+        });
+        return Ok(NamedLauncher{root,bun,anchor,owner,anchor_native,owner_native});
     }
     Err("Installed Named MCP launcher bundle is missing, has a version mismatch, or failed SHA-256 verification".into())
 }
@@ -553,10 +575,17 @@ pub async fn action(dir: &Path, s: &NamedTunnelSettings, action: &str,
             if !port_unused(s.owner_port) {
                 return Err("Named private MCP owner port is occupied; no process adopted".into());
             }
-            let mut cmd=Command::new(&launcher.bun);
-            cmd.arg(&launcher.owner)
-                .args(["start-profile","--reviewed"])
-                .current_dir(&launcher.root).stdin(Stdio::null())
+            let mut cmd = if launcher.owner_native {
+                let mut c = Command::new(&launcher.owner);
+                c.args(["start-profile","--reviewed"]);
+                c
+            } else {
+                let mut c = Command::new(&launcher.bun);
+                c.arg(&launcher.owner)
+                    .args(["start-profile","--reviewed"]);
+                c
+            };
+            cmd.current_dir(&launcher.root).stdin(Stdio::null())
                 .stdout(Stdio::null()).stderr(Stdio::null());
             cmd.env_clear();
             for name in ["PATH","HOME","USERPROFILE","APPDATA","LOCALAPPDATA",

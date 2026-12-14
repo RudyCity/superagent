@@ -19,6 +19,7 @@ use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCRIPT: &str = include_str!("../../sa-core/src/core.rn");
+const MCP_SCRIPT: &str = include_str!("../../../../superagent-mcp/src/mcp.rn");
 const DEFAULT_PORT: u16 = 7888;
 
 struct Cli {
@@ -26,6 +27,14 @@ struct Cli {
     config_dir: Option<String>,
     db_path: Option<String>,
     chrome_extension: bool,
+    mcp_owner: bool,
+    mcp_nonce: Option<String>,
+    mcp_created_at: Option<i64>,
+    mcp_auth_mode: Option<String>,
+    mcp_allow_dangerous: bool,
+    mcp_tool_exposure: Option<String>,
+    mcp_external_url: Option<String>,
+    mcp_workspace: Option<String>,
 }
 
 fn parse_cli(args: &[String]) -> Cli {
@@ -33,6 +42,14 @@ fn parse_cli(args: &[String]) -> Cli {
     let mut config_dir: Option<String> = None;
     let mut db_path: Option<String> = None;
     let mut chrome_extension = false;
+    let mut mcp_owner = false;
+    let mut mcp_nonce: Option<String> = None;
+    let mut mcp_created_at: Option<i64> = None;
+    let mut mcp_auth_mode: Option<String> = None;
+    let mut mcp_allow_dangerous = false;
+    let mut mcp_tool_exposure: Option<String> = None;
+    let mut mcp_external_url: Option<String> = None;
+    let mut mcp_workspace: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -67,6 +84,34 @@ fn parse_cli(args: &[String]) -> Cli {
             }
         } else if arg == "--chrome-extension" {
             chrome_extension = true;
+        } else if arg == "--mcp-owner" {
+            mcp_owner = true;
+        } else if arg == "--mcp-nonce" {
+            mcp_nonce = next.cloned();
+        } else if let Some(v) = arg.strip_prefix("--mcp-nonce=") {
+            mcp_nonce = Some(v.to_string());
+        } else if arg == "--mcp-created-at" {
+            mcp_created_at = next.and_then(|v| v.parse::<i64>().ok());
+        } else if let Some(v) = arg.strip_prefix("--mcp-created-at=") {
+            mcp_created_at = v.parse::<i64>().ok();
+        } else if arg == "--mcp-auth-mode" {
+            mcp_auth_mode = next.cloned();
+        } else if let Some(v) = arg.strip_prefix("--mcp-auth-mode=") {
+            mcp_auth_mode = Some(v.to_string());
+        } else if arg == "--mcp-allow-dangerous" {
+            mcp_allow_dangerous = true;
+        } else if arg == "--mcp-tool-exposure" {
+            mcp_tool_exposure = next.cloned();
+        } else if let Some(v) = arg.strip_prefix("--mcp-tool-exposure=") {
+            mcp_tool_exposure = Some(v.to_string());
+        } else if arg == "--mcp-external-url" {
+            mcp_external_url = next.cloned();
+        } else if let Some(v) = arg.strip_prefix("--mcp-external-url=") {
+            mcp_external_url = Some(v.to_string());
+        } else if arg == "--workspace" {
+            mcp_workspace = next.cloned();
+        } else if let Some(v) = arg.strip_prefix("--workspace=") {
+            mcp_workspace = Some(v.to_string());
         } else if arg == "--help" || arg == "-h" {
             println!("superagent-core (Rune slice 1: read-only history API)");
             println!("  --server [port]   Listen port (default {DEFAULT_PORT})");
@@ -80,7 +125,7 @@ fn parse_cli(args: &[String]) -> Cli {
         }
         i += 1;
     }
-    Cli { port, config_dir, db_path, chrome_extension }
+    Cli { port, config_dir, db_path, chrome_extension, mcp_owner, mcp_nonce, mcp_created_at, mcp_auth_mode, mcp_allow_dangerous, mcp_tool_exposure, mcp_external_url, mcp_workspace }
 }
 
 fn default_config_dir() -> PathBuf {
@@ -396,6 +441,10 @@ fn run() -> i32 {
         .clone()
         .unwrap_or_else(|| config_dir.join("history.db").to_string_lossy().replace('\\', "/"));
 
+    if cli.mcp_owner {
+        return run_mcp_owner(&cli, &config_dir, &argv);
+    }
+
     let _token = ensure_token(&config_dir, cli.port);
     configure(
         CoreConfig {
@@ -463,6 +512,88 @@ fn run() -> i32 {
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
+}
+
+
+fn run_mcp_owner(cli: &Cli, config_dir: &PathBuf, argv: &[String]) -> i32 {
+    let auth_mode = cli.mcp_auth_mode.clone().unwrap_or_else(|| "static-bearer".to_string());
+    if auth_mode == "oauth" {
+        eprintln!("superagent-core mcp-owner: oauth mode is not available in the native gateway yet (static-bearer only)");
+        return 1;
+    }
+    if auth_mode != "static-bearer" {
+        eprintln!("superagent-core mcp-owner: unsupported auth mode '{auth_mode}'");
+        return 1;
+    }
+    let nonce = match &cli.mcp_nonce {
+        Some(n) if n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit()) => n.clone(),
+        Some(_) => {
+            eprintln!("superagent-core mcp-owner: --mcp-nonce must be 64 hex chars");
+            return 1;
+        }
+        None => {
+            use std::io::Read as _;
+            let mut buf = [0u8; 32];
+            match std::fs::File::open("/dev/urandom") {
+                Ok(mut f) => {
+                    let _ = f.read_exact(&mut buf);
+                }
+                Err(_) => {
+                    let seed = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    for (i, b) in buf.iter_mut().enumerate() {
+                        *b = ((seed >> ((i % 8) * 8)) & 0xff) as u8 ^ (i as u8).wrapping_mul(31);
+                    }
+                }
+            }
+            buf.iter().map(|b| format!("{b:02x}")).collect()
+        }
+    };
+    let created_at = cli.mcp_created_at.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    });
+    let workspace = cli
+        .mcp_workspace
+        .clone()
+        .or_else(|| std::env::var("SUPERAGENT_MCP_WORKSPACE").ok().filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default()
+        });
+    let db_path = cli
+        .db_path
+        .clone()
+        .unwrap_or_else(|| config_dir.join("history.db").to_string_lossy().replace('\\', "/"));
+    configure(
+        CoreConfig {
+            config_dir: config_dir.to_string_lossy().replace('\\', "/"),
+            db_path,
+            port: cli.port as i64,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            default_client_mode: "tline".to_string(),
+            supervised: false,
+        },
+        argv.to_vec(),
+    );
+    let config = sa_core::mcp_gateway::McpOwnerConfig {
+        port: cli.port,
+        nonce,
+        created_at,
+        workspace,
+        allow_dangerous: cli.mcp_allow_dangerous,
+        tool_exposure: cli
+            .mcp_tool_exposure
+            .clone()
+            .unwrap_or_else(|| "full".to_string()),
+        external_base_url: cli.mcp_external_url.clone(),
+    };
+    sa_core::mcp_gateway::run_mcp_owner_server(MCP_SCRIPT, config)
 }
 
 fn main() {

@@ -72,7 +72,7 @@ fn listener_owner_pid(port: u16) -> Option<u32> {
         .find(|pid| *pid > 0)
 }
 
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
@@ -223,11 +223,44 @@ pub(crate) fn http_loopback(
         .nth(1)
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(0);
-    let body_text = text
+    let (head_text, body_raw) = text
         .split_once("\r\n\r\n")
-        .map(|(_, rest)| rest.to_string())
+        .map(|(h, b)| (h.to_string(), b.to_string()))
         .unwrap_or_default();
+    let chunked = head_text
+        .lines()
+        .any(|l| l.to_lowercase().starts_with("transfer-encoding:") && l.to_lowercase().contains("chunked"));
+    let body_text = if chunked {
+        dechunk_bytes(body_raw.as_bytes())
+    } else {
+        body_raw
+    };
     Ok((status, body_text))
+}
+
+fn dechunk_bytes(data: &[u8]) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let Some(line_end_rel) = data[pos..].windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let line_end = pos + line_end_rel;
+        let size_str = String::from_utf8_lossy(&data[pos..line_end]).to_string();
+        let size_str = size_str.split(';').next().unwrap_or("0").trim();
+        let size = usize::from_str_radix(size_str, 16).unwrap_or(0);
+        pos = line_end + 2;
+        if size == 0 {
+            break;
+        }
+        let take = size.min(data.len() - pos);
+        out.extend_from_slice(&data[pos..pos + take]);
+        pos += take + 2;
+        if pos > data.len() {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -381,7 +414,7 @@ fn clean_anchor_lease(lease: &AnchorLease) {
     }
 }
 
-fn probe_anchor(lease: &AnchorLease) -> Result<Value, String> {
+pub(crate) fn probe_anchor(lease: &AnchorLease) -> Result<Value, String> {
     if listener_owner_pid(lease.port) != Some(lease.pid) {
         return Err("MCP_ANCHOR_OS_LISTENER_UNVERIFIED".to_string());
     }
@@ -486,7 +519,7 @@ pub(crate) fn read_managed_lease(port: u16) -> Result<Option<ManagedLease>, Stri
     }))
 }
 
-fn probe_owner_status(lease: &ManagedLease) -> Result<Value, String> {
+pub(crate) fn probe_owner_status(lease: &ManagedLease) -> Result<Value, String> {
     let (status, body) = http_loopback(
         lease.port,
         "GET",
@@ -504,7 +537,7 @@ fn probe_owner_status(lease: &ManagedLease) -> Result<Value, String> {
     serde_json::from_str(&body).map_err(|_| "MCP_ANCHOR_TARGET_STATUS_UNVERIFIED".to_string())
 }
 
-fn verify_managed_owner_identity(lease: &ManagedLease) -> Result<(), String> {
+pub(crate) fn verify_managed_owner_identity(lease: &ManagedLease) -> Result<(), String> {
     // Mirrors TS: state file pid + kernel listener pid + Windows birth.
     let state_file = home_state_dir().join(format!("mcp-{}.json", lease.port));
     let state_pid = std::fs::read_to_string(&state_file)
@@ -708,11 +741,11 @@ fn verify_staged_named(spec: &NamedSpec, port: u16) -> Result<String, String> {
 }
 
 #[derive(Clone, Debug)]
-struct RemoteProfile {
-    tunnel_id: String,
-    hostname: String,
-    anchor_port: u16,
-    owner_port: u16,
+pub(crate) struct RemoteProfile {
+    pub(crate) tunnel_id: String,
+    pub(crate) hostname: String,
+    pub(crate) anchor_port: u16,
+    pub(crate) owner_port: u16,
 }
 
 fn read_bounded_regular(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
@@ -726,7 +759,7 @@ fn read_bounded_regular(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| e.to_string())
 }
 
-fn verify_remote_profile() -> Result<RemoteProfile, String> {
+pub(crate) fn verify_remote_profile() -> Result<RemoteProfile, String> {
     let root = config_root();
     let file = root.join("mcp-named-tunnel-settings.json");
     let raw = read_bounded_regular(&file, 8192)?;
@@ -908,7 +941,7 @@ fn dirs_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn tunnel_state_path(port: u16) -> PathBuf {
+pub(crate) fn tunnel_state_path(port: u16) -> PathBuf {
     home_state_dir().join(format!("tunnel-{port}.json"))
 }
 
@@ -968,13 +1001,13 @@ fn scan_tunnel_url(buffer: &mut String, chunk: &str) -> Option<String> {
     None
 }
 
-struct QuickTunnel {
-    child_pid: u32,
-    public_url: String,
-    child: std::process::Child,
+pub(crate) struct QuickTunnel {
+    pub(crate) child_pid: u32,
+    pub(crate) public_url: String,
+    pub(crate) child: std::process::Child,
 }
 
-fn start_quick_tunnel(port: u16) -> Result<QuickTunnel, String> {
+pub(crate) fn start_quick_tunnel(port: u16) -> Result<QuickTunnel, String> {
     let binary = find_cloudflared_binary().ok_or_else(|| {
         "cloudflared binary not found. Please install Cloudflare Tunnel".to_string()
     })?;
@@ -1060,7 +1093,7 @@ fn start_quick_tunnel(port: u16) -> Result<QuickTunnel, String> {
     Ok(QuickTunnel { child_pid, public_url, child })
 }
 
-fn kill_process_tree(pid: u32) {
+pub(crate) fn kill_process_tree(pid: u32) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1217,7 +1250,7 @@ fn read_owner_status(state: &AnchorState, target: &OwnerTarget) -> Result<Value,
     Ok(s)
 }
 
-fn is_permitted_ingress(method: &str, raw_path: &str) -> bool {
+pub(crate) fn is_permitted_ingress(method: &str, raw_path: &str) -> bool {
     if raw_path.len() > 2048 {
         return false;
     }
@@ -1282,16 +1315,16 @@ fn sanitized_proxy_head(
     out
 }
 
-struct HttpRequestHead {
-    method: String,
-    raw_target: String,
-    version: String,
-    headers: Vec<(String, String)>,
-    content_length: usize,
-    chunked: bool,
+pub(crate) struct HttpRequestHead {
+    pub(crate) method: String,
+    pub(crate) raw_target: String,
+    pub(crate) version: String,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) content_length: usize,
+    pub(crate) chunked: bool,
 }
 
-fn read_until_head(stream: &mut TcpStream, limit: usize) -> Result<(String, Vec<u8>), String> {
+pub(crate) fn read_until_head(stream: &mut TcpStream, limit: usize) -> Result<(String, Vec<u8>), String> {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -1315,7 +1348,7 @@ fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-fn parse_head(head: &str) -> Result<HttpRequestHead, String> {
+pub(crate) fn parse_head(head: &str) -> Result<HttpRequestHead, String> {
     let mut lines = head.lines();
     let request_line = lines.next().ok_or("missing request line")?;
     let mut parts = request_line.split_whitespace();
@@ -1395,7 +1428,7 @@ fn read_chunked_body(stream: &mut TcpStream, prefix: &[u8]) -> Result<Vec<u8>, S
     Ok(out)
 }
 
-fn read_request_body(stream: &mut TcpStream, head: &HttpRequestHead, prefix: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn read_request_body(stream: &mut TcpStream, head: &HttpRequestHead, prefix: &[u8]) -> Result<Vec<u8>, String> {
     if head.chunked {
         read_chunked_body(stream, prefix)
     } else if head.content_length > 0 {

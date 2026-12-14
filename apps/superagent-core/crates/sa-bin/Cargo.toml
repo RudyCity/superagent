@@ -16,6 +16,10 @@ path = "src/bin/superagent-mcp.rs"
 name = "mcp-tunnel-anchor"
 path = "src/bin/mcp-tunnel-anchor.rs"
 
+[[bin]]
+name = "mcp-named-owner"
+path = "src/bin/mcp-named-owner.rs"
+
 [dependencies]
 sa-core = { path = "../sa-core" }
 serde_json = "1"

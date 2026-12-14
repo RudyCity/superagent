@@ -601,7 +601,9 @@ export async function runManagedMcpTunnelLauncher(args: string[]): Promise<never
 }
 
 export async function runManagedMcpTunnelOwner(args: string[]): Promise<never> {
-  if (process.env.SUPERAGENT_MCP_TUNNEL_OWNER_CHILD !== "1" || typeof process.send !== "function") {
+  const nativeLauncher = process.env.SUPERAGENT_MCP_NATIVE_LAUNCHER === "1";
+  if (process.env.SUPERAGENT_MCP_TUNNEL_OWNER_CHILD !== "1" ||
+      (typeof process.send !== "function" && !nativeLauncher)) {
     throw new Error("mcp tunnel-owner is an internal child-process command");
   }
   const options = parseStartOptions(args);
@@ -676,13 +678,26 @@ export async function runManagedMcpTunnelOwner(args: string[]): Promise<never> {
     }
     process.once("SIGINT", () => { void shutdown(); });
     process.once("SIGTERM", () => { void shutdown(); });
-    process.send?.({ type: "mcp-tunnel-owner-ready", pid: process.pid, info });
+    if (nativeLauncher) {
+      process.stdout.write(JSON.stringify({ type: "mcp-tunnel-owner-ready", pid: process.pid, info }) + "\n");
+    } else {
+      process.send?.({ type: "mcp-tunnel-owner-ready", pid: process.pid, info });
+    }
   } catch (error) {
-    process.send?.({
-      type: "mcp-tunnel-owner-error",
-      pid: process.pid,
-      error: error instanceof Error ? error.message : String(error),
-    });
+    const errText = error instanceof Error ? error.message : String(error);
+    if (nativeLauncher) {
+      process.stderr.write(JSON.stringify({
+        type: "mcp-tunnel-owner-error",
+        pid: process.pid,
+        error: errText,
+      }) + "\n");
+    } else {
+      process.send?.({
+        type: "mcp-tunnel-owner-error",
+        pid: process.pid,
+        error: errText,
+      });
+    }
     cleanManagedMcpTunnelLease(lease);
     process.exit(1);
   }
