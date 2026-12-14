@@ -1009,6 +1009,15 @@ contracts below, captured from source and live responses:
   to `bg_tools.rs` (~1,500 lines). The host re-exports
   `hidden_command`/`run_hidden`/`bg_poll_all`/`PROTECTED_PROCESS_NAMES`
   for existing consumers, and `HostState.background` is `pub(crate)`.
+- **C124 Modularization stage 3 (MCP family)** (slice 114): MCP
+  metrics/session helpers and the transport/management spans move to
+  `mcp_tools.rs` (~1,500 lines): session spawn over stdio JSON-RPC,
+  metrics recording/snapshot, disconnect/status, `manage_mcp`,
+  `list_mcp_tools` and `call_mcp_tool`, plus the `sa_mcp_status` Rune
+  native (registered from the module). Tray helpers that sat between
+  the two MCP spans stayed in the host. `HostState.mcp_sessions` and
+  `mcp_metrics` fields are `pub(crate)`; `McpSession`/`McpMetricEntry`
+  moved with the family.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1185,6 +1194,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U226** Modularization (slice 114): the module reads HostState
+  mcp fields directly (pub(crate)); splitting MCP into its own crate
+  still needs the executor-dispatch cycle broken. Remaining in host:
+  provider transport, dispatch hub/gates, permission infra, journal/
+  turn processing, compaction, schedule/tray/core lifecycle and misc
+  executors.
 - **U225** Modularization (slice 113): process-kill helpers
   (`kill_specific_process`, `proc_parent_pid`, taskkill) stay in the
   host; the module imports them. Remaining host concentration:
@@ -2781,6 +2796,14 @@ Slice 113 (measured 2026-12-14):
 | Live background family (release-fast binary + local stub) | — | real background echo process: start, tail log marker, process list over HTTP | ✓ |
 | Regression: slices 1–112 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 114 (measured 2026-12-14):
+
+| Target | Baseline | Slice 114 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `manage_mcp_flow` / `mcp_tools_roundtrip` | — | 2/2 pass after extraction (stub MCP server round-trip unchanged) | PARITY ✓ (refactor scope) |
+| Live MCP family (release-fast binary + local stub) | — | manage_mcp list, list_mcp_tools and call_mcp_tool echo over real HTTP against a bun stub server | ✓ |
+| Regression: slices 1–113 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` intermittent load flake) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2820,7 +2843,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–113 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–114 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

@@ -690,3 +690,11 @@ shared hidden-process helpers are re-exported from the host. Focused
 background tests, the full suite (78/78, desk_flow excluded) and a live
 run (real background echo process start/tail/list over HTTP) prove no
 behavior change.
+
+Slice 114 (modularization stage 3, MCP family) evidence: MCP metrics/
+session helpers and the stdio JSON-RPC transport plus manage/list/call
+executors moved to `mcp_tools.rs` (~1,500 lines across two spans; tray
+helpers between them stayed in the host). Focused MCP tests, the full
+suite (78/78, desk_flow excluded; one shared-memory load flake passed
+on rerun) and a live run against a bun stub MCP server prove no
+behavior change.

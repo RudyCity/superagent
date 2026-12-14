@@ -14,6 +14,7 @@ pub mod file_tools;
 pub mod git_tools;
 pub mod host;
 pub mod media_tools;
+pub mod mcp_tools;
 pub mod pdf_tools;
 pub mod plugin_tools;
 pub mod process_tools;
