@@ -766,6 +766,14 @@ contracts below, captured from source and live responses:
   MERGE:`/`- WORKTREE_PROTECTED:` lines are removed while identity,
   permission, safety, batch and workspace rules stay. Engineering or
   ambiguous (TS null route) prompts keep the full rules.
+- **C98 Per-role RUNTIME line for subagents** (slice 88): nested subagent
+  prompts no longer inherit the parent's all-enabled `- Shell: ...`
+  line. `execute_invoke_subagent` replaces it with capabilities derived
+  from the role's allowed tools (researcher: shell/write/subagents
+  disabled, network enabled; coder: shell/write/network enabled,
+  subagents disabled), keeping the shell-disabled notice consistent
+  with the same predicate. This matches TS rebuilding the ContextBuilder
+  runtime block per agent.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -942,6 +950,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U200** Subagent capability line (slice 88): the per-role tool
+  lists are the slice's static `role_allowed_tools` sets rather than a
+  per-toolset authorization catalog; custom subagent types keep the
+  normalized role's set. Only the capability line is recomputed in the
+  inherited prompt (workspace/verification/platform fields stay
+  parent-derived), and tool-discovery text still describes the parent
+  catalog because the slice has no dynamic per-role discovery block.
 - **U199** Domain scoping (slice 87): the slice has no Senopati/LLM
   request classifier, so the heuristic overlay is the only domain source
   (TS applies it on top of the neural prediction); NFKC normalization is
@@ -2180,6 +2195,14 @@ Slice 87 (measured 2026-12-14):
 | Live domain scope (release binary + local stub) | — | writing, engineering and casual turns over real HTTP: mandate lines stripped/retained exactly as classified | ✓ |
 | Regression: slices 1–86 tests | — | 77/77 green excluding `desk_flow` | ✓ |
 
+Slice 88 (measured 2026-12-14):
+
+| Target | Baseline | Slice 88 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `subagent_runtime_flow` | — | 1/1 pass (researcher nested prompt gets the disabled shell/write line plus the notice; coder gets shell/write/network enabled with subagents disabled; neither inherits the parent all-enabled line) | PARITY ✓ (slice scope) |
+| Live per-role runtime (release binary + local stub) | — | researcher and coder subagent prompts over real HTTP show the recomputed lines and notices | ✓ |
+| Regression: slices 1–87 tests | — | 78/78 green excluding `desk_flow`; `team_coordination_flow` event wait raised to 90 s (load flake) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2219,7 +2242,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–87 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–88 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

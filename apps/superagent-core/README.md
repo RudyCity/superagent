@@ -501,3 +501,11 @@ asserts that only the engineering-only mandate lines are stripped for
 the non-programming domains (identity, safety and batch rules stay).
 Live run repeated writing/engineering/casual turns over HTTP. Suite:
 77/77 green excluding the desk_flow env flake.
+
+Slice 88 (per-role subagent RUNTIME line) evidence: fixture test invokes
+the built-in researcher and coder and asserts each nested prompt carries
+its own capability line (researcher shell/write/subagents disabled,
+network enabled; coder shell/write/network enabled) plus the matching
+shell-disabled notice, never the parent all-enabled line. Live run
+repeated both roles over HTTP. Suite: 78/78 green excluding the
+desk_flow env flake (team_coordination_flow wait now 90 s).

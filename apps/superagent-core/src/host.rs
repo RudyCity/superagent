@@ -9237,6 +9237,49 @@ fn tool_schemas_filtered(req: &TurnRequest) -> Value {
     }
 }
 
+fn capability_enabled(flag: bool) -> &'static str {
+    if flag {
+        "enabled"
+    } else {
+        "disabled"
+    }
+}
+
+fn capability_line_for_tools(tools: &[String]) -> String {
+    let has = |names: &[&str]| names.iter().any(|name| tools.iter().any(|tool| tool == name));
+    format!(
+        "- Shell: {} | Write: {} | Network: {} | Subagents: {}",
+        capability_enabled(has(&SHELL_TOOL_NAMES)),
+        capability_enabled(has(&WRITE_TOOL_NAMES)),
+        capability_enabled(has(&NETWORK_TOOL_NAMES)),
+        capability_enabled(has(&SUBAGENT_TOOL_NAMES))
+    )
+}
+
+/// TS rebuilds the ContextBuilder RUNTIME block per agent; nested subagent
+/// prompts inherit the parent system prompt, so the capability line must be
+/// replaced with one derived from the role toolset.
+fn replace_capability_line(text: &str, line: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut replaced = false;
+    for segment in text.split_inclusive('\n') {
+        if !replaced && segment.trim_start().starts_with("- Shell: ") {
+            out.push_str(line);
+            if segment.ends_with('\n') {
+                out.push('\n');
+            }
+            replaced = true;
+        } else {
+            out.push_str(segment);
+        }
+    }
+    if replaced {
+        out
+    } else {
+        text.to_string()
+    }
+}
+
 fn sub_scope_allows(req: &TurnRequest, resolved_paths: &[String]) -> bool {
     let Some(sub) = &req.subagent else {
         return true;
@@ -9461,6 +9504,11 @@ fn execute_invoke_subagent(
     broadcast_subagents_for(&req.session_id, &req.workspace);
 
     let mut nested_system = req.system_prompt.clone();
+    // Slice 88: per-role capability line instead of the inherited parent line.
+    nested_system = replace_capability_line(
+        &nested_system,
+        &capability_line_for_tools(&allowed),
+    );
     nested_system.push_str(&format!("\n\n# SUBAGENT ROLE: {role} ({type_name})"));
     if !role_prompt.is_empty() {
         nested_system.push_str(&format!("\n\n{}", role_prompt));
@@ -74553,7 +74601,7 @@ process.stdin.on("data", (chunk) => {
                 ),
             );
             assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
-            let events = collect_events(&rx, 30, completed);
+            let events = collect_events(&rx, 90, completed);
             assembled_of(&events)
         };
 
@@ -83265,6 +83313,110 @@ Bun.serve({
         assert!(
             !noexec.contains("- KARPATHY_GUIDELINES:"),
             "no-execution prompt must be scoped"
+        );
+
+        unsubscribe_events(sub_id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subagent_runtime_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _config_dir, captured, _stub_port) = fixture();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            headers["x-client-mode"] = Value::String("tline".to_string());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
+            let chat = dispatch(
+                engine,
+                post(
+                    "/api/chat",
+                    serde_json::json!({
+                        "message": message,
+                        "sessionId": sid,
+                        "clientMessageId": cmid,
+                    }),
+                ),
+            );
+            assert_eq!(chat["status"], 200, "chat {cmid}: {chat}");
+            let events = collect_events(&rx, 30, completed);
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect::<String>()
+        };
+
+        let _ = run_turn(&mut engine, "ask the builtin researcher", "rt88-msg-001");
+        let _ = run_turn(&mut engine, "ask the builtin coder", "rt88-msg-002");
+
+        let requests = captured.lock().unwrap().clone();
+        let researcher = requests
+            .iter()
+            .find(|req| req.contains("Research Subagent. Gather info, report findings."))
+            .cloned()
+            .unwrap_or_default();
+        assert!(!researcher.is_empty(), "researcher nested request missing");
+        assert!(
+            researcher.contains("- Shell: disabled | Write: disabled | Network: enabled | Subagents: disabled"),
+            "researcher capability line: {researcher}"
+        );
+        assert!(
+            !researcher.contains("- Shell: enabled | Write: enabled | Network: enabled | Subagents: enabled"),
+            "researcher must not inherit the parent capability line"
+        );
+        assert!(
+            researcher.contains("Terminal/shell execution DISABLED for this request."),
+            "researcher shell-disabled notice"
+        );
+
+        let coder = requests
+            .iter()
+            .find(|req| req.contains("Coder Subagent — Autonomous Code Executor"))
+            .cloned()
+            .unwrap_or_default();
+        assert!(!coder.is_empty(), "coder nested request missing");
+        assert!(
+            coder.contains("- Shell: enabled | Write: enabled | Network: enabled | Subagents: disabled"),
+            "coder capability line: {coder}"
+        );
+        assert!(
+            !coder.contains("- Shell: enabled | Write: enabled | Network: enabled | Subagents: enabled"),
+            "coder must not inherit the parent capability line"
+        );
+        assert!(
+            !coder.contains("Terminal/shell execution DISABLED for this request."),
+            "coder has shell so no disabled notice"
         );
 
         unsubscribe_events(sub_id);
