@@ -8,6 +8,8 @@
 use rune::{Context, Module, Source, Sources, Vm};
 use crate::background_logs::{perform_list_logs, perform_log_grep, perform_log_slice, ResolvedLog};
 use crate::time_context::TimeSnapshot;
+use crate::action_errors::{format_unknown_action_error, format_unknown_action_error_note};
+use crate::git_tools::{execute_git_action, execute_git_worktree};
 use crate::process_tools::{
     execute_find_process, execute_inspect_port, free_port_impl, inspect_port_impl, port_arg,
 };
@@ -1174,7 +1176,7 @@ fn rand_hex(chars: usize) -> String {
         .collect()
 }
 
-fn session_granted(session_id: &str) -> bool {
+pub(crate) fn session_granted(session_id: &str) -> bool {
     state()
         .lock()
         .unwrap()
@@ -2206,8 +2208,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 
 #[allow(dead_code)]
 pub struct TurnRequest {
-    session_id: String,
-    workspace: String,
+    pub(crate) session_id: String,
+    pub(crate) workspace: String,
     client_mode: String,
     agent_profile: String,
     provider_base_url: String,
@@ -7390,7 +7392,7 @@ fn is_readonly_command(command: &str) -> bool {
         ))
 }
 
-fn resolve_against_workspace(workspace: &str, path: &str) -> String {
+pub(crate) fn resolve_against_workspace(workspace: &str, path: &str) -> String {
     let candidate = Path::new(path);
     if candidate.is_absolute() {
         resolve_path(path)
@@ -7399,7 +7401,7 @@ fn resolve_against_workspace(workspace: &str, path: &str) -> String {
     }
 }
 
-fn run_argv(workspace: &str, program: &str, argv: &[String]) -> (String, bool) {
+pub(crate) fn run_argv(workspace: &str, program: &str, argv: &[String]) -> (String, bool) {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(program);
     cmd.args(argv)
@@ -7529,401 +7531,13 @@ fn search_workspace(root: &str, pattern: &str) -> String {
     }
 }
 
-fn execute_git_action(
-    req: &TurnRequest,
-    tc: &ToolCallAccum,
-    args: &Value,
-    description: &str,
-) -> (String, bool) {
-    let get_str = |key: &str| {
-        args.get(key)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
-    let action = get_str("action");
-    let files: Vec<String> = args
-        .get("files")
-        .and_then(|v| v.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-    if action == "log" {
-        if let Some(limit) = args.get("limit").filter(|v| !v.is_null()) {
-            let valid = limit
-                .as_f64()
-                .map(|f| f.fract() == 0.0 && (1..=50).contains(&(f as i64)))
-                .unwrap_or(false);
-            if !valid {
-                return (
-                    "Git action error: log limit must be an integer between 1 and 50.".to_string(),
-                    true,
-                );
-            }
-        }
-    }
-    let targeted = matches!(action.as_str(), "add" | "restore" | "clean");
-    if targeted {
-        let bad = files.is_empty()
-            || files.len() > 50
-            || files.iter().any(|f| {
-                f.trim().is_empty()
-                    || Path::new(f).is_absolute()
-                    || f.contains(['*', '?', '[', ']', '!', ':'])
-                    || f.split(['\\', '/'])
-                        .any(|seg| matches!(seg.to_lowercase().as_str(), "." | ".." | ".git"))
-            });
-        if bad {
-            return (
-                "Git action error: explicit file paths are required for add/restore/clean."
-                    .to_string(),
-                true,
-            );
-        }
-    }
-    let message = get_str("message");
-    if action == "commit" && message.trim().is_empty() {
-        return ("Git action error: commit requires a message.".to_string(), true);
-    }
-    let readonly = matches!(action.as_str(), "status" | "diff" | "log");
-    if !files.is_empty() {
-        let resolved_files: Vec<String> = files
-            .iter()
-            .map(|f| resolve_against_workspace(&req.workspace, f))
-            .collect();
-        if !sub_scope_allows(req, &resolved_files) {
-            return scope_denied();
-        }
-    }
-    if !readonly && !matches!(action.as_str(), "commit" | "add" | "restore" | "clean") {
-        return (format!("Git action error: unsupported action '{action}'."), true);
-    }
-    if !readonly {
-        let mode = yolo_mode();
-        let allowed = session_granted(&req.session_id) || mode == "full" || mode == "scoped";
-        if !allowed && !ask_permission(req, tc, args, description, false) {
-            return ("Permission denied by user".to_string(), true);
-        }
-    }
-    let argv: Vec<String> = match action.as_str() {
-        "status" => vec!["status".to_string(), "--short".to_string()],
-        "diff" => vec!["diff".to_string()],
-        "log" => {
-            let n = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(5);
-            vec!["log".to_string(), "--oneline".to_string(), "-n".to_string(), n.to_string()]
-        }
-        "add" => {
-            let mut a = vec!["add".to_string(), "--".to_string()];
-            a.extend(files.iter().cloned());
-            a
-        }
-        "restore" => {
-            let mut a = vec!["restore".to_string(), "--".to_string()];
-            a.extend(files.iter().cloned());
-            a
-        }
-        "clean" => {
-            let mut a = vec!["clean".to_string(), "-n".to_string(), "--".to_string()];
-            a.extend(files.iter().cloned());
-            a
-        }
-        "commit" => vec!["commit".to_string(), "-m".to_string(), message],
-        _ => return (format!("Git action error: unsupported action '{action}'."), true),
-    };
-    run_argv(&req.workspace, "git", &argv)
-}
-
-fn suggest_closest_action(value: &str, options: &[&str]) -> Option<String> {
-    fn distance(a: &str, b: &str) -> usize {
-        let a_chars: Vec<char> = a.chars().collect();
-        let b_chars: Vec<char> = b.chars().collect();
-        let mut dp: Vec<Vec<usize>> = (0..=a_chars.len())
-            .map(|i| {
-                let mut row = vec![0usize; b_chars.len() + 1];
-                row[0] = i;
-                row
-            })
-            .collect();
-        for j in 0..=b_chars.len() {
-            dp[0][j] = j;
-        }
-        for i in 1..=a_chars.len() {
-            for j in 1..=b_chars.len() {
-                dp[i][j] = if a_chars[i - 1] == b_chars[j - 1] {
-                    dp[i - 1][j - 1]
-                } else {
-                    (dp[i - 1][j] + 1).min((dp[i][j - 1] + 1).min((dp[i - 1][j - 1] + 1)))
-                };
-            }
-        }
-        dp[a_chars.len()][b_chars.len()]
-    }
-    let mut best: Option<(&str, usize)> = None;
-    for option in options {
-        let score = distance(value, option);
-        match best {
-            Some((_, bs)) if bs <= score => {}
-            _ => best = Some((option, score)),
-        }
-    }
-    best.and_then(|(option, score)| {
-        let threshold = (2usize).max(option.chars().count() / 3);
-        if score <= threshold {
-            Some(option.to_string())
-        } else {
-            None
-        }
-    })
-}
-
-fn format_unknown_action_error(action: &str, valid_actions: &[&str]) -> String {
-    format_unknown_action_error_note(action, valid_actions, None)
-}
-
-fn format_unknown_action_error_note(
-    action: &str,
-    valid_actions: &[&str],
-    note: Option<&str>,
-) -> String {
-    let is_missing = action.is_empty();
-    let safe_action = if is_missing { "missing" } else { action };
-    let suggestion = if is_missing {
-        None
-    } else {
-        suggest_closest_action(safe_action, valid_actions)
-    };
-    let fix = match &suggestion {
-        Some(s) => format!(
-            "Use action \"{}\". Valid actions: {}.",
-            s,
-            valid_actions.join(", ")
-        ),
-        None => format!("Use one of: {}.", valid_actions.join(", ")),
-    };
-    let fix = match note {
-        Some(n) => format!("{} {}", fix, n),
-        None => fix,
-    };
-    let error_msg = if is_missing {
-        "Action parameter is required.".to_string()
-    } else {
-        format!("Unknown action \"{}\".", safe_action)
-    };
-    format!("Error: {}\nFix: {}", error_msg, fix)
-}
-
-fn git_worktree_run(workspace: &str, argv: &[String]) -> Result<String, String> {
-    use std::process::Command;
-    let output = Command::new("git")
-        .args(argv)
-        .current_dir(workspace)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Err(if !stderr.is_empty() {
-            stderr
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
-            format!("exit {}", output.status.code().unwrap_or(-1))
-        })
-    }
-}
-
-fn execute_git_worktree(
-    req: &TurnRequest,
-    tc: &ToolCallAccum,
-    args: &Value,
-    description: &str,
-) -> (String, bool) {
-    const VALID_ACTIONS: &[&str] = &["list", "add", "remove", "prune"];
-    let action = match args.get("action") {
-        Some(Value::String(s)) => s.clone(),
-        _ => String::new(),
-    };
-    if !VALID_ACTIONS.contains(&action.as_str()) {
-        return (format_unknown_action_error(&action, VALID_ACTIONS), true);
-    }
-    let get_str = |key: &str| {
-        args.get(key)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
-    let worktree_path = get_str("path");
-    let branch = get_str("branch");
-    let force = args.get("force") == Some(&Value::Bool(true));
-    if action != "list" {
-        let mode = yolo_mode();
-        let allowed = session_granted(&req.session_id) || mode == "full" || mode == "scoped";
-        if !allowed && !ask_permission(req, tc, args, description, false) {
-            return ("Permission denied by user".to_string(), true);
-        }
-    }
-    let trimmed = |s: String| s.trim_end_matches(['\r', '\n']).to_string();
-    match action.as_str() {
-        "list" => match git_worktree_run(&req.workspace, &["worktree".to_string(), "list".to_string()]) {
-            Ok(stdout) => {
-                let out = trimmed(stdout);
-                if out.is_empty() {
-                    ("No Git worktrees found.".to_string(), false)
-                } else {
-                    (out, false)
-                }
-            }
-            Err(e) => (format!("Git worktree error: {e}"), true),
-        },
-        "prune" => match git_worktree_run(&req.workspace, &["worktree".to_string(), "prune".to_string()]) {
-            Ok(stdout) => {
-                let out = trimmed(stdout);
-                if out.is_empty() {
-                    ("Git worktrees pruned successfully.".to_string(), false)
-                } else {
-                    (out, false)
-                }
-            }
-            Err(e) => (format!("Git worktree error: {e}"), true),
-        },
-        "add" => {
-            if worktree_path.is_empty() {
-                return (
-                    "Error: path parameter is required to add a worktree.".to_string(),
-                    true,
-                );
-            }
-            let absolute_path = resolve_against_workspace(&req.workspace, &worktree_path);
-            let mut argv: Vec<String> = vec![
-                "worktree".to_string(),
-                "add".to_string(),
-                absolute_path.clone(),
-            ];
-            if !branch.is_empty() {
-                argv.push(branch.clone());
-            }
-            match git_worktree_run(&req.workspace, &argv) {
-                Ok(stdout) => {
-                    let out = trimmed(stdout);
-                    if out.is_empty() {
-                        (format!("Worktree added at {absolute_path}"), false)
-                    } else {
-                        (out, false)
-                    }
-                }
-                Err(e) => (format!("Git worktree error: {e}"), true),
-            }
-        }
-        "remove" => {
-            if worktree_path.is_empty() {
-                return (
-                    "Error: path parameter is required to remove a worktree.".to_string(),
-                    true,
-                );
-            }
-            let absolute_path = resolve_against_workspace(&req.workspace, &worktree_path);
-            let mut argv: Vec<String> = vec![
-                "worktree".to_string(),
-                "remove".to_string(),
-                absolute_path.clone(),
-            ];
-            if force {
-                argv.push("--force".to_string());
-            }
-            let lower_contains = |msg: &str, needle: &str| msg.to_lowercase().contains(needle);
-            match git_worktree_run(&req.workspace, &argv) {
-                Ok(stdout) => {
-                    let out = trimmed(stdout);
-                    if out.is_empty() {
-                        (
-                            format!("Worktree at {absolute_path} removed successfully."),
-                            false,
-                        )
-                    } else {
-                        (out, false)
-                    }
-                }
-                Err(e) => {
-                    if force && lower_contains(&e, "not a working tree") {
-                        match git_worktree_run(
-                            &req.workspace,
-                            &["worktree".to_string(), "prune".to_string()],
-                        ) {
-                            Ok(stdout) => {
-                                let out = trimmed(stdout);
-                                if out.is_empty() {
-                                    (
-                                        "Worktree metadata pruned after stale remove.".to_string(),
-                                        false,
-                                    )
-                                } else {
-                                    (
-                                        format!(
-                                            "Worktree metadata pruned after stale remove.\n{out}"
-                                        ),
-                                        false,
-                                    )
-                                }
-                            }
-                            Err(pe) => (format!("Git worktree error: {pe}"), true),
-                        }
-                    } else if force
-                        && (lower_contains(&e, "filename too long")
-                            || lower_contains(&e, "directory not empty")
-                            || lower_contains(&e, "failed to delete"))
-                    {
-                        let resolved = resolve_path(&absolute_path);
-                        if inside_root(&req.workspace, &resolved) {
-                            let _ = std::fs::remove_dir_all(&resolved);
-                        }
-                        match git_worktree_run(
-                            &req.workspace,
-                            &["worktree".to_string(), "prune".to_string()],
-                        ) {
-                            Ok(stdout) => {
-                                let out = trimmed(stdout);
-                                if out.is_empty() {
-                                    (
-                                        format!(
-                                            "Worktree directory removed with filesystem fallback: {absolute_path}"
-                                        ),
-                                        false,
-                                    )
-                                } else {
-                                    (
-                                        format!(
-                                            "Worktree directory removed with filesystem fallback: {absolute_path}\n{out}"
-                                        ),
-                                        false,
-                                    )
-                                }
-                            }
-                            Err(pe) => (format!("Git worktree error: {pe}"), true),
-                        }
-                    } else {
-                        (format!("Git worktree error: {e}"), true)
-                    }
-                }
-            }
-        }
-        _ => (format!("Error: Unknown action \"{action}\""), true),
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Policy {
     Allow,
     Prompt,
 }
 
-fn yolo_mode() -> String {
+pub(crate) fn yolo_mode() -> String {
     // Mirrors getYoloModeState: persisted file is the authority, missing or
     // corrupt state fails closed to "off".
     let text = std::fs::read_to_string(
@@ -8046,7 +7660,7 @@ fn is_system_destructive(command: &str) -> bool {
     false
 }
 
-fn inside_root(root: &str, resolved: &str) -> bool {
+pub(crate) fn inside_root(root: &str, resolved: &str) -> bool {
     let r = normalize_cmp_path(resolved);
     let rootn = normalize_cmp_path(root);
     r == rootn || r.starts_with(&format!("{rootn}/"))
@@ -8662,7 +8276,7 @@ fn collect_writes(args: &Value) -> Vec<(String, String)> {
     out
 }
 
-fn ask_permission(
+pub(crate) fn ask_permission(
     req: &TurnRequest,
     tc: &ToolCallAccum,
     args: &Value,
@@ -9186,7 +8800,7 @@ fn tool_schemas_filtered(req: &TurnRequest) -> Value {
     }
 }
 
-fn sub_scope_allows(req: &TurnRequest, resolved_paths: &[String]) -> bool {
+pub(crate) fn sub_scope_allows(req: &TurnRequest, resolved_paths: &[String]) -> bool {
     let Some(sub) = &req.subagent else {
         return true;
     };
@@ -9212,7 +8826,7 @@ fn sub_scope_allows(req: &TurnRequest, resolved_paths: &[String]) -> bool {
     })
 }
 
-fn scope_denied() -> (String, bool) {
+pub(crate) fn scope_denied() -> (String, bool) {
     (
         "Error: Access denied by delegated fileScope. Operation touches files outside allowed scope."
             .to_string(),
@@ -66449,7 +66063,7 @@ fn parse_provider_url(url: &str) -> Result<(bool, String, u16, String), String> 
 
 #[allow(deprecated)]
 #[derive(Default)]
-struct ToolCallAccum {
+pub(crate) struct ToolCallAccum {
     id: String,
     name: String,
     args_text: String,

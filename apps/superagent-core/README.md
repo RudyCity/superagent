@@ -530,3 +530,11 @@ port helpers), with the permission-gated wrappers still in the host.
 Focused `process_flow`, the full suite (78/78, desk_flow excluded) and a
 live run (occupied-port inspection, bun process search, idle-port free)
 prove no behavior change.
+
+Slice 92 (modularization stage 3, git family) evidence: `git_action` and
+`git_worktree` executors moved to `git_tools.rs`, with shared
+action-suggestion/error formatting in `action_errors.rs`; the host
+exposes the pub(crate) permission/path helpers. Focused
+`git_worktree_flow`, the full suite (78/78, desk_flow excluded) and a
+live run (status/log/worktree lifecycle + unknown-action suggestion over
+HTTP) prove no behavior change.

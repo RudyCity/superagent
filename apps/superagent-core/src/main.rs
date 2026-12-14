@@ -9,7 +9,9 @@
 #![recursion_limit = "1024"]
 
 mod chrome_surface_prompt;
+mod action_errors;
 mod background_logs;
+mod git_tools;
 mod host;
 mod process_tools;
 mod prompt_capability;

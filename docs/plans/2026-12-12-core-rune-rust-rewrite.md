@@ -807,6 +807,16 @@ contracts below, captured from source and live responses:
   `is_protected_process`, `kill_process_tree`, `taskkill_sync`,
   `remove_background_record` and a `background_task_matches` accessor for
   the module. `host.rs` dropped ~473 lines (80,965 -> 80,492).
+- **C102 Modularization stage 3 (git family)** (slice 92): `git_action`
+  and `git_worktree` executors move to `git_tools.rs` (315 lines), and
+  the shared action-name helpers move to `action_errors.rs` (77 lines):
+  `suggest_closest_action`, `format_unknown_action_error` and
+  `format_unknown_action_error_note`. The host exposes `pub(crate)`
+  `run_argv`, `resolve_against_workspace`, `resolve_path`, `inside_root`,
+  `yolo_mode`, `session_granted`, `sub_scope_allows`, `scope_denied`,
+  `ask_permission`, `ToolCallAccum` and the `TurnRequest`
+  session/workspace fields. `host.rs` dropped ~380 lines
+  (80,492 -> 80,112).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -983,6 +993,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U204** Modularization (slice 92): the same bidirectional accessor
+  pattern as U203 (module imports host state/permission helpers; host
+  keeps dispatch). `git_worktree_run` stays in the git module; the
+  filesystem fallback and permission gates are unchanged. Remaining
+  families: files/shell, browser, PDF/office, media, studio, services,
+  desktop, cli_bridge, team, rmemory; then the Cargo workspace split.
 - **U203** Modularization (slice 91): tool-family extraction is
   bidirectional for now (the module imports host process/state helpers,
   and the host keeps the permission-gated wrappers), so moving further
@@ -2280,6 +2296,14 @@ Slice 91 (measured 2026-12-14):
 | Live process family (release-fast binary + local stub) | — | inspect_port on the occupied stub port, find_process for bun, free_port on an idle port — all responses unchanged over HTTP | ✓ |
 | Regression: slices 1–90 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 92 (measured 2026-12-14):
+
+| Target | Baseline | Slice 92 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `git_worktree_flow` | — | 1/1 pass after extraction (worktree create/list/remove/prune unchanged) | PARITY ✓ (refactor scope) |
+| Live git family (release-fast binary + local stub) | — | status shows dirty file, log shows init commit, worktree list/add/list/remove/prune over real HTTP, unknown action `lst` suggests `list` | ✓ |
+| Regression: slices 1–91 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2319,7 +2343,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–91 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–92 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
