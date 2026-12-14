@@ -1,6 +1,6 @@
 [package]
 name = "sa-core"
-version = "1.29.53"
+version = "1.30.0"
 edition = "2021"
 description = "SuperAgent Core library: Rust host + Rune application logic"
 

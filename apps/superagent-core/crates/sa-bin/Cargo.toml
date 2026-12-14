@@ -1,6 +1,6 @@
 [package]
 name = "superagent-core"
-version = "1.29.53"
+version = "1.30.0"
 edition = "2021"
 description = "SuperAgent Core binary: HTTP host for the Rune Core script"
 

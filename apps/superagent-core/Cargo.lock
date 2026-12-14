@@ -1057,7 +1057,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sa-core"
-version = "1.29.53"
+version = "1.30.0"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -1210,7 +1210,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "superagent-core"
-version = "1.29.53"
+version = "1.30.0"
 dependencies = [
  "sa-core",
  "serde_json",

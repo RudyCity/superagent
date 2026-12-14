@@ -3767,7 +3767,7 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
             config_dir: config_dir.clone(),
             db_path: db_path.to_string_lossy().replace('\\', "/"),
             port: 17931,
-            version: "1.29.53".to_string(),
+            version: "1.30.0".to_string(),
             default_client_mode: "tline".to_string(),
             supervised: false,
         },
@@ -3819,7 +3819,7 @@ fn ping_and_sessions_match_typescript_contract() {
     assert_eq!(ping["status"], 200);
     let ping_body: Value = serde_json::from_str(ping["body"].as_str().unwrap()).unwrap();
     assert_eq!(ping_body["status"], "ok");
-    assert_eq!(ping_body["version"], "1.29.53");
+    assert_eq!(ping_body["version"], "1.30.0");
     assert!(ping_body["timestamp"].as_i64().unwrap() > 0);
 
     // Auth gate.
@@ -4090,7 +4090,7 @@ fn config_route_matches_typescript_contract() {
     assert_eq!(presets[1]["id"], "p2");
     assert_eq!(body["activePresetId"]["single"], "p1");
     assert_eq!(body["activeProviderProfileId"], "stub-prov");
-    assert_eq!(body["superagentVersion"], "1.29.53");
+    assert_eq!(body["superagentVersion"], "1.30.0");
 
     // Trusted directories from workspaces.is_trusted = 1, rowid order.
     let trusted: Vec<&str> = body["trustedDirectories"]
@@ -4665,7 +4665,7 @@ fn supervised_receipt_resume_gates() {
         config_dir: config_dir.clone(),
         db_path: format!("{config_dir}/history.db"),
         port: 17931,
-        version: "1.29.53".to_string(),
+        version: "1.30.0".to_string(),
         default_client_mode: "tline".to_string(),
         supervised: true,
     };
