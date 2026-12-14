@@ -65,7 +65,6 @@ export interface StartNativeCoreOptions {
   detached?: boolean;
   timeoutMs?: number;
 }
-
 /**
  * Spawn the native Core with tray-style boot args and wait until it
  * answers /api/ping. Returns the child process, or null when the child
@@ -105,4 +104,56 @@ export async function startNativeCoreServer(
     return null;
   }
   return child;
+}
+
+/**
+ * Resolve the native attach client binary (Rune+Rust, apps/superagent-attach):
+ * SUPERAGENT_ATTACH_BIN env, installed sibling in ~/.superagent-r/bin,
+ * then in-repo release builds (dev).
+ */
+export function resolveNativeAttachBinary(): string | null {
+  const explicit = process.env.SUPERAGENT_ATTACH_BIN?.trim();
+  if (explicit && fs.existsSync(explicit)) return explicit;
+
+  const exeName = process.platform === "win32" ? "superagent-attach.exe" : "superagent-attach";
+  const candidates: string[] = [path.join(os.homedir(), ".superagent-r", "bin", exeName)];
+
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const roots = new Set<string>();
+    roots.add(path.resolve(here, ".."));
+    roots.add(path.resolve(here, "..", "..", ".."));
+    for (const root of roots) {
+      candidates.push(path.join(root, "apps", "superagent-attach", "target", "release", exeName));
+      candidates.push(path.join(root, "apps", "superagent-attach", "target", "release-fast", exeName));
+    }
+  } catch {}
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Run the native attach client in the foreground with inherited stdio
+ * (raw terminal). Returns its exit code. Throws when no binary resolves.
+ */
+export async function runNativeAttachForeground(args: string[]): Promise<number> {
+  const binary = resolveNativeAttachBinary();
+  if (!binary) {
+    throw new Error(
+      "Native attach binary (superagent-attach) not found. Build it with " +
+        "`cargo build --release --manifest-path apps/superagent-attach/Cargo.toml` " +
+        "or set SUPERAGENT_ATTACH_BIN to its path.",
+    );
+  }
+  const child = spawn(binary, args, { stdio: "inherit", windowsHide: false });
+  return await new Promise<number>((resolve) => {
+    child.once("error", () => resolve(1));
+    child.once("exit", (code, signal) => {
+      if (typeof code === "number") resolve(code);
+      else resolve(signal ? 130 : 1);
+    });
+  });
 }

@@ -580,10 +580,10 @@ if (process.argv[2] === "skill" || process.argv[2] === "skills") {
 
 const attachIndex = process.argv.findIndex(arg => arg === "--attach" || arg.startsWith("--attach="));
 if (attachIndex !== -1) {
-  // Thin-terminal mode: attach to an already-running Core instead of booting
-  // a full local runtime in this process.
-  const { runThinTerminal } = await import("./core/remote/thinTerminal.js");
-  process.exit(await runThinTerminal(process.argv.slice(attachIndex)));
+  // Thin-terminal mode: delegate to the native Rune+Rust attach client
+  // with the same argv surface the TS thin terminal used to parse.
+  const { runNativeAttachForeground } = await import("./core/runtime/nativeCoreSpawn.js");
+  process.exit(await runNativeAttachForeground(process.argv.slice(attachIndex)));
 }
 
 const serverIndex = process.argv.findIndex(arg => arg === "--server" || arg === "-s" || arg === "--server-only");

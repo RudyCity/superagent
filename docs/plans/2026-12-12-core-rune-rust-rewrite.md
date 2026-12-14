@@ -1191,6 +1191,17 @@ contracts below, captured from source and live responses:
   500 ms grace) closing the verified-shutdown gap the launcher E2E
   exposed (was 404). Tray-style args (`core boot --port N
   --client-mode tline`) verified against the release binary.
+- **C146 Production flip executed on main + attach cutover**
+  (slice 136): rewrite/core-rust-rune fast-forward merged to `main`
+  (940e7c54d, TS src untouched by the branch itself), attach branch
+  cherry-picked (92d02dda0). TS CLI --attach now delegates to the
+  native Rune attach binary (SUPERAGENT_ATTACH_BIN > installed
+  ~/.superagent-r/bin > dev release); TS thinTerminal/thinClientCore
+  deleted. Install script stages superagent-attach.exe next to the
+  tray/Core in the bin dir. Verified: TS build green on main, core
+  cargo check clean, attach release build 6.54 MB, live
+  `bun dist/cli.js --attach 18059 --attach-token <t> --list-sessions`
+  against a staging native Core exits 0 through the TS wiring.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1367,6 +1378,16 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U248** Post-flip state (slice 136): production launch (tray,
+  launcher, TS CLI core-boot/embedded/tunnel, --attach) all resolve
+  the native binaries first; installed ~/.superagent-r/bin holds the
+  flipped tray + superagent-core.exe (24.34 MB) + superagent-attach.exe
+  (6.54 MB), promoted via postbuild auto-install. Remaining TS:
+  CLI TUI/commands (client surface), 94 serving-orphan modules +
+  their tests (cascade deletion pending), MCP named launchers.
+  Installer packaging (NSIS embedding of the Core binary) pending
+  (U245). Rollback = revert flip commits / tray rollback-target
+  release promotion (kept in tray-releases).
 - **U247** Deletion cascade (slice 135): 94 serving-only modules +
   their 148 test files remain as dead code pending cascade slices
   (each batch: delete + bun build + relevant test run). Kept files
@@ -3257,6 +3278,15 @@ Slice 135 (measured 2026-12-15):
 | bun run build after deletion | — | green (57 s) | ✓ |
 | Installed tray promotion (postbuild auto-install) | pre-flip tray | flipped tray + staged ~/.superagent-r/bin/superagent-core.exe | ✓ |
 
+Slice 136 (measured 2026-12-15, on main):
+
+| Target | Baseline | Slice 136 after | Verdict |
+|:---|---:|:---|:---|
+| main fast-forward flip | main @ b75923682 (TS serving) | main @ 940e7c54d + attach 92d02dda0, server.ts gone | ✓ |
+| TS CLI --attach wiring | TS thinTerminal | native attach binary via SUPERAGENT_ATTACH_BIN; live --list-sessions exit 0 vs staging native Core | ✓ |
+| TS attach deletion | thinTerminal.ts/thinClientCore.ts | deleted; bun run build green on main | ✓ |
+| Installed bin staging | pre-flip tray | flipped tray + superagent-core.exe 24.34 MB + superagent-attach.exe 6.54 MB in ~/.superagent-r/bin | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3296,7 +3326,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–135 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–136 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
