@@ -853,6 +853,15 @@ contracts below, captured from source and live responses:
   PDF types (`PdfFail`/`PdfResult`/`PdfDocParsed`/`PdfPageInfo`);
   `media_probe` is re-imported for the host test. `host.rs` dropped
   ~2,800 lines.
+- **C107 Modularization stage 3 (desktop family)** (slice 97): the
+  `desktop_ui` executor and its discovery/capture/UIA/dispatch helpers
+  move to `desktop_tools.rs` (~1,750 lines), including the
+  `DeskSession`/`DeskRequest` stores (now `pub(crate)` with public
+  fields for the host tests). The host exposes `pub(crate)`
+  `hidden_command`, `run_ps_encoded`, `ms_to_iso8601`, `svc_now_ms`,
+  `svc_int_of`, `sa_uuid`, `yolo_mode` and `session_granted`.
+  `desk_sessions`/`desk_requests`/`desk_list_windows_raw`/
+  `desk_role_of`/`desk_uia_elements` are re-imported for the host tests.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1029,6 +1038,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U209** Modularization (slice 97): the desktop module still depends
+  on host PowerShell/process helpers, and the flaky live-desktop
+  `desk_flow` fixture remains environment-dependent (skipped in suite
+  gates). Remaining families: files/shell, browser, PDF authoring,
+  services, cli_bridge, team, rmemory; then the Cargo workspace split.
 - **U208** Modularization (slice 96): the media module still depends
   on the host PDF parser core for PDF inspection/conversion inputs
   (`pdf_doc_load` page counting, `pdf_root_dir` scoping), and the PDF
@@ -2398,6 +2412,14 @@ Slice 96 (measured 2026-12-14):
 | Live media family (release-fast binary + local stub) | — | PNG inspect (8x6), capabilities with ffmpeg, resize transform output over real HTTP | ✓ |
 | Regression: slices 1–95 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 97 (measured 2026-12-14):
+
+| Target | Baseline | Slice 97 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: full suite (desk_flow excluded) | — | 78/78 green after extraction (no behavior change) | PARITY ✓ (refactor scope) |
+| Live desktop family (release-fast binary + local stub) | — | probe/list_windows/list_monitors over real HTTP; unknown command and raw-coordinate guards return INVALID_ACTION | ✓ |
+| Regression: slices 1–96 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2437,7 +2459,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–96 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–97 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

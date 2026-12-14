@@ -566,3 +566,10 @@ helpers moved to `media_tools.rs` (~2,800 lines), on host pub(crate)
 PDF/path helpers. Focused `media_tools_flow`, the full suite (78/78,
 desk_flow excluded) and a live run (8x6 PNG inspect, ffmpeg
 capabilities, resize output) prove no behavior change.
+
+Slice 97 (modularization stage 3, desktop family) evidence: the
+`desktop_ui` executor plus window discovery/UIA/capture/dispatch helpers
+moved to `desktop_tools.rs` (~1,750 lines) with pub(crate) session
+stores for the host tests. The full suite (78/78, desk_flow excluded)
+and a live read-only run (probe, list_windows, list_monitors, unknown
+command and raw-coordinate guards) prove no behavior change.
