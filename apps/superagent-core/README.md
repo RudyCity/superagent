@@ -609,3 +609,10 @@ interleaved browser/selfdev items returned to the host. All five PDF
 fixture suites, the full suite (78/78, desk_flow excluded) and a live
 run (inspect/extract/verify on a generated PDF over HTTP) prove no
 behavior change.
+
+Slice 103 (modularization stage 3, selfdev family) evidence: the lesson
+store, injection block and selfdev_review/synthesize_skill executors
+moved to `selfdev_tools.rs` (~1,900 lines) on host pub(crate) helpers.
+Focused `selfdev_tools_flow`, the full suite (78/78, desk_flow excluded)
+and a live run (lesson list, skill synthesis over HTTP) prove no
+behavior change.

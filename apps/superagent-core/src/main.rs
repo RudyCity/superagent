@@ -21,6 +21,7 @@ mod process_tools;
 mod pdf_tools;
 mod prompt_capability;
 mod rmemory_tools;
+mod selfdev_tools;
 mod service_tools;
 mod team_tools;
 mod prompt_domain;

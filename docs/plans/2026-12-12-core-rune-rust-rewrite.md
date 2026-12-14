@@ -915,6 +915,15 @@ contracts below, captured from source and live responses:
   the module as `pub(crate)` for the vision path, and media_tools now
   imports the PDF helpers from `pdf_tools`. Host exposes `pub(crate)`
   `normalize_cmp_path`, `cdp_listening_pid` and `home_dir` (already pub).
+- **C113 Modularization stage 3 (selfdev family)** (slice 103): the
+  selfdev lesson store and executors move to `selfdev_tools.rs`
+  (~1,900 lines across two spans): injection block + config reads,
+  store read/mutate, lesson validation/decisions, `selfdev_review`
+  and `synthesize_skill`. The host exposes `pub(crate)` `new_uuid`,
+  `open_rw` and `redact_memory_secrets_cap`; `selfdev_config`,
+  `selfdev_event_get`, `SelfDevCfg`, `skill_to_kebab` and
+  `SELFDEV_EVENTS_SCHEMA` are re-exported from the host for the
+  rmemory/skills consumers. `host.rs` dropped ~1,900 lines.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1091,6 +1100,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U215** Modularization (slice 103): `selfdev_config` now lives in
+  the module but is re-exported through the host so rmemory_tools keeps
+  its import. Remaining families: files/shell (inline dispatch arms),
+  browser (CDP); then the Cargo workspace split.
 - **U214** Modularization (slice 102): `resolve_bundled_script*` lives
   in pdf_tools but is shared with the vision family (still in host);
   `pdf_page_text` is re-imported by host tests. Remaining families:
@@ -2537,6 +2550,14 @@ Slice 102 (measured 2026-12-14):
 | Live PDF family (release-fast binary + local stub) | — | inspect page count, extract marker text, verify over real HTTP on a PyMuPDF-generated PDF | ✓ |
 | Regression: slices 1–101 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 103 (measured 2026-12-14):
+
+| Target | Baseline | Slice 103 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `selfdev_tools_flow` | — | 1/1 pass after extraction (lesson store behavior unchanged) | PARITY ✓ (refactor scope) |
+| Live selfdev family (release-fast binary + local stub) | — | lesson list and skill synthesis over real HTTP | ✓ |
+| Regression: slices 1–102 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2576,7 +2597,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–102 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–103 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
