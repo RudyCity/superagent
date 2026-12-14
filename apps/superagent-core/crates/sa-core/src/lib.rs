@@ -29,6 +29,7 @@ pub mod shared_tools;
 mod skill_tools;
 pub mod studio_surface_prompt;
 pub mod studio_tools;
+pub mod subagent_tools;
 pub mod subagent_prompts;
 pub mod team_tools;
 pub mod time_context;

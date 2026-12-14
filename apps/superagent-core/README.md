@@ -712,3 +712,10 @@ discovery/gates, parent-approval/SSH gates and android_cli moved to
 (78/78, desk_flow excluded; load flakes passed on rerun) and a live
 read-only run (LAN discover/list, approval denial over HTTP) prove no
 behavior change.
+
+Slice 117 (modularization stage 3, subagent management family) evidence:
+define/invoke/manage/send_message executors and nested prompt assembly
+moved to `subagent_tools.rs` (~440 lines) on host pub(crate) turn
+runner and state types. Focused subagent/team tests, the full suite
+(78/78, desk_flow excluded) and a live run (built-in researcher/coder
+invocations over HTTP) prove no behavior change.

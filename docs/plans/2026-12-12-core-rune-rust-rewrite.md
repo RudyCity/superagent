@@ -1031,6 +1031,13 @@ contracts below, captured from source and live responses:
   (~530 lines). Dependencies are only host `yolo_mode`/`hidden_command`/
   `run_hidden`/`run_ps_encoded` (re-exported), `cdp_coord_sha_hex`,
   `pl_split_shell_words`, `pl_content_matches` and `rm_arg_string`.
+- **C127 Modularization stage 3 (subagent management family)** (slice 117):
+  `broadcast_subagents_for`, `finish_sub_record`, define/invoke/manage/
+  send_message executors and the DECISION RIGHTS / TEAM CONTRACT /
+  PARENT APPROVAL / SUBAGENT REPORT prompt consts move to
+  `subagent_tools.rs` (~440 lines). `TurnRequest` fields and
+  `SubTypeDef`/`SubRecord` are now `pub(crate)`; the nested turn runs
+  through host `run_provider_turn_inner`.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1207,6 +1214,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U229** Modularization (slice 117): team snapshot injection in
+  invoke_subagent still reads team state through team_tools; the
+  capability-line replacement uses prompt_capability helpers. Remaining
+  in host: provider transport, dispatch hub/gates, permission infra,
+  journal/turn processing, compaction, schedule, history/pinned
+  executors and misc tools.
 - **U228** Modularization (slice 116): LAN pairing/terminal operations
   remain fail-closed gates (unchanged slice 63 semantics); the module
   extraction does not change them. Remaining in host: provider
@@ -2846,6 +2859,14 @@ Slice 116 (measured 2026-12-14):
 | Live lan family (release-fast binary + local stub) | — | UDP discover, empty pair list and par_unavailable approval denial over real HTTP | ✓ |
 | Regression: slices 1–115 tests | — | 78/78 green excluding `desk_flow` on rerun (playwright/shared-memory load flakes passed focused/rerun) | ✓ |
 
+Slice 117 (measured 2026-12-14):
+
+| Target | Baseline | Slice 117 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `subagent_prompt_flow` / `builtin_subagent_roles_flow` / `team_coordination_flow` | — | 3/3 pass after extraction | PARITY ✓ (refactor scope) |
+| Live subagent family (release-fast binary + local stub) | — | built-in researcher/coder invocations with per-role runtime lines over real HTTP | ✓ |
+| Regression: slices 1–116 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2885,7 +2906,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–116 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–117 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
