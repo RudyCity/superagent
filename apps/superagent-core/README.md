@@ -824,3 +824,21 @@ Slice 132 (host import cleanup) evidence: ~190 unused-import names
 pruned from host.rs (869 -> ~730 lines, zero unused-import warnings;
 test-only names moved to a #[cfg(test)] block). Full suite 78/78
 (desk_flow excluded) and a live smoke prove no behavior change.
+
+Slice 133 (tray flip completion) evidence: tray GUI prefers the
+native Core (SUPERAGENT_CORE_BIN / sibling superagent-core.exe)
+before legacy TS paths; install script builds (--build) and stages
+the Core in ~/.superagent-r/bin. Native POST /api/shutdown added
+(auth-gated, TS-identical body, exit after 500 ms grace) — verified
+tray-style over raw socket (200 + port freed). Launcher E2E: sibling
+native and env override both spawn the native Core.
+
+Slice 134 (TS serving severance) evidence: cli.tsx core-boot,
+cliMain embedded 7888 server, and cloudflareTunnel now spawn the
+native Core via nativeCoreSpawn.ts; registerCliAgent removed;
+settings reads sessions over native HTTP. bun run build green.
+
+Slice 135 (TS serving deletion) evidence: src/server.ts and
+src/serverRoutes.ts deleted (+21 route test files); bun run build
+green; flipped tray + staged native Core promoted into
+~/.superagent-r/bin by postbuild auto-install.

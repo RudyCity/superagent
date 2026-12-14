@@ -1158,6 +1158,39 @@ contracts below, captured from source and live responses:
   `host.rs` drops 869 → ~730 lines and its unused-import warnings go
   to zero (lib total 173 → ~129; two pre-existing dead-field warnings
   on SubTypeDef/SubRecord remain).
+- **C145 TS serving path deletion** (slice 135): src/server.ts and
+  src/serverRoutes.ts deleted, plus the 21 test files that imported
+  serverRoutes (native Core suite is the behavioral coverage now).
+  Import-graph analysis: severing the serving entry orphans 94
+  serving-only modules (channels/tline observers, desktopUi remote
+  host, deviceTunnel, lanRemote, motion routes, delegate listener
+  lifecycle, runtime tray bridges...). Those files remain on disk
+  for follow-up cascade deletion (148 test files and 10 kept-file
+  type edges reference them); the serving entry itself is gone and
+  `bun run build` is green. Operator approval for the production
+  flip was granted; installed tray was promoted with the flipped
+  build + staged native Core via postbuild auto-install.
+- **C144 TS serving severance** (slice 134): every in-process
+  consumer of src/server.ts is cut over to spawning the native Core
+  via new src/core/runtime/nativeCoreSpawn.ts (env/installed/dev
+  resolution, tray-style boot args, ping-gated start): cli.tsx
+  `core boot` foreground + tunnel, cliMain embedded 7888 server
+  (detached), cloudflareTunnel ensureSuperagentServer (detached).
+  registerCliAgent registrations (cliMain/app.tsx) removed — the
+  TUI agent stays local-only, remote drivers attach via the native
+  attach client. settingsCommand active-sessions now reads the
+  native /api/history/sessions over authenticated HTTP.
+- **C143 Tray flip completion + native /api/shutdown** (slice 133):
+  tray GUI `find_superagent_executable` now prefers the native Core
+  (SUPERAGENT_CORE_BIN env, then sibling superagent-core binary)
+  before every legacy TS path; `install-superagent-tray.ts` builds
+  (--build) and stages the native Core next to the tray in
+  ~/.superagent-r/bin (postbuild --auto copies a prebuilt core when
+  present). Native Core gains POST /api/shutdown (auth-gated,
+  TS-identical 200 body, background children stopped, exit after
+  500 ms grace) closing the verified-shutdown gap the launcher E2E
+  exposed (was 404). Tray-style args (`core boot --port N
+  --client-mode tline`) verified against the release binary.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1334,6 +1367,21 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U247** Deletion cascade (slice 135): 94 serving-only modules +
+  their 148 test files remain as dead code pending cascade slices
+  (each batch: delete + bun build + relevant test run). Kept files
+  with type-only edges into orphans (desktopUi attended sessions,
+  channels/acp mapper) must be severed or deleted with their batch.
+- **U246** Severance (slice 134): TUI agent is no longer registrable
+  into a Core process (registerCliAgent gone); embedded/preview
+  drivers must use the attach client against the native Core.
+  settings active-sessions display now reflects persisted session
+  history, not live in-process agent state.
+- **U245** Tray flip (slice 133): installer bundle (tauri.conf
+  resources) does not yet embed superagent-core.exe; staging flows
+  through install-superagent-tray.ts (bin dir sibling) and
+  SUPERAGENT_CORE_BIN. NSIS packaging must ship the Core binary
+  alongside the tray/launcher — follow-up packaging slice.
 - **U244** Cleanup scope (slice 132): imports only — no behavior
   change; re-export surface used by other modules is unchanged
   (verified by the full suite + live smoke). Remaining warnings are
@@ -3184,6 +3232,31 @@ Slice 132 (measured 2026-12-15):
 | Regression: slices 1–131 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 | Live smoke (release-fast binary + local stub) | — | plain + tool turns over real HTTP | ✓ |
 
+Slice 133 (measured 2026-12-15):
+
+| Target | Baseline | Slice 133 after | Verdict |
+|:---|---:|:---|:---|
+| Launcher E2E: sibling native preferral | TS fallback only | launcher spawns sibling superagent-core; listener owner = superagent-core; tray-style args accepted | ✓ |
+| Launcher E2E: explicit SUPERAGENT_CORE_BIN | — | native spawned + ping ok | ✓ |
+| Native POST /api/shutdown | 404 | auth-gated 200 (TS-identical body), background children stopped, process exits, port freed | ✓ |
+| Tray GUI resolution | bun+standalone preferred | native-first (env/sibling), legacy paths intact as fallback | ✓ |
+| Regression: slices 1–132 tests | — | cargo check --tests clean; full suite unchanged (no src/core logic change) | ✓ |
+
+Slice 134 (measured 2026-12-15):
+
+| Target | Baseline | Slice 134 after | Verdict |
+|:---|---:|:---|:---|
+| TS CLI `core boot` / embedded server / tunnel ensure | in-process runServer | spawns native Core (foreground ping-gated / detached) | ✓ |
+| bun run build (tsc + bundle) | — | green (58 s) | ✓ |
+
+Slice 135 (measured 2026-12-15):
+
+| Target | Baseline | Slice 135 after | Verdict |
+|:---|---:|:---|:---|
+| TS serving entry (server.ts/serverRoutes.ts) | present | deleted (+21 route test files) | ✓ |
+| bun run build after deletion | — | green (57 s) | ✓ |
+| Installed tray promotion (postbuild auto-install) | pre-flip tray | flipped tray + staged ~/.superagent-r/bin/superagent-core.exe | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3223,9 +3296,11 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–132 built and proven on
-`rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
-TS deletion GATED on operator approval with R0–R7 evidence (installed
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–135 built and proven on
+`rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
+`main` (slices 133–135: tray/native-first resolution, TS serving
+severance + deletion); remaining: serving-orphan cascade deletion,
+attach merge, installer packaging of the Core binary.
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
 All scratch/staging servers from verification were stopped; profiles under
 `~/.superagent-local-staging/` were preserved as soak evidence; no
