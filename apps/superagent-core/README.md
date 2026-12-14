@@ -559,3 +559,10 @@ host service/time helpers are pub(crate). Focused `studio_flow`, the
 full suite (78/78, desk_flow excluded; one shared-memory load flake
 passed focused and on rerun) and a live run (seeded project list/inspect,
 desktop focus, generate validation) prove no behavior change.
+
+Slice 96 (modularization stage 3, media family) evidence: media
+inspect/capabilities/plan/transform/convert/batch executors and probe
+helpers moved to `media_tools.rs` (~2,800 lines), on host pub(crate)
+PDF/path helpers. Focused `media_tools_flow`, the full suite (78/78,
+desk_flow excluded) and a live run (8x6 PNG inspect, ffmpeg
+capabilities, resize output) prove no behavior change.

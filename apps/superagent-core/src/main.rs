@@ -14,6 +14,7 @@ mod background_logs;
 mod document_tools;
 mod git_tools;
 mod host;
+mod media_tools;
 mod process_tools;
 mod prompt_capability;
 mod prompt_domain;

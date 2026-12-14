@@ -843,6 +843,16 @@ contracts below, captured from source and live responses:
   `hidden_command`, `now_ms_i64`, `ms_to_iso8601`, `svc_now_ms`,
   `svc_int_of` and `sa_uuid`; `stu_normalize_path` is re-imported for
   the screenshot path. The extracted block is ~1,700 lines.
+- **C106 Modularization stage 3 (media family)** (slice 96): the media
+  executors and their probe/format/publish helpers move to
+  `media_tools.rs` (~2,800 lines): inspect, capabilities, plan,
+  transform, convert and batch over ffmpeg/ffprobe and the python
+  backends. The host exposes `pub(crate)` path/permission helpers
+  (`slash_norm_path`, `strip_extended_prefix`, `pdf_root_dir`,
+  `pdf_within`, `pdf_doc_load`, `pdf_sha_bytes`, `pdf_fmt_num`) and the
+  PDF types (`PdfFail`/`PdfResult`/`PdfDocParsed`/`PdfPageInfo`);
+  `media_probe` is re-imported for the host test. `host.rs` dropped
+  ~2,800 lines.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1019,6 +1029,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U208** Modularization (slice 96): the media module still depends
+  on the host PDF parser core for PDF inspection/conversion inputs
+  (`pdf_doc_load` page counting, `pdf_root_dir` scoping), and the PDF
+  authoring family itself remains in the host. Remaining families:
+  files/shell, browser, PDF authoring, services, desktop, cli_bridge,
+  team, rmemory; then the Cargo workspace split.
 - **U207** Modularization (slice 95): the studio module still depends
   on host service helpers (`svc_*`, ISO time), and `execute_screenshot`
   stays in the host while importing `stu_normalize_path` back. The
@@ -2374,6 +2390,14 @@ Slice 95 (measured 2026-12-14):
 | Live studio family (release-fast binary + local stub) | — | seeded project listed/inspected, desktop focus select_clip, generate validation error over real HTTP | ✓ |
 | Regression: slices 1–94 tests | — | 78/78 green excluding `desk_flow` (one `shared_memory_injection` load flake passed focused and on rerun) | ✓ |
 
+Slice 96 (measured 2026-12-14):
+
+| Target | Baseline | Slice 96 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `media_tools_flow` | — | 1/1 pass after extraction (inspect/transform behavior unchanged) | PARITY ✓ (refactor scope) |
+| Live media family (release-fast binary + local stub) | — | PNG inspect (8x6), capabilities with ffmpeg, resize transform output over real HTTP | ✓ |
+| Regression: slices 1–95 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2413,7 +2437,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–95 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–96 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**
