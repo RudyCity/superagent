@@ -771,3 +771,10 @@ kill/free-port wrappers moved to `proc_helpers.rs` (~290 lines),
 re-exported from the host. Focused process test, the full suite
 (78/78, desk_flow excluded) and a live read-only run (inspect busy
 port, find_process, bad-port error over HTTP) prove no behavior change.
+
+Slice 125 (modularization stage 3, exec helpers family) evidence:
+path resolution, argv/shell running and workspace search moved to
+`exec_helpers.rs` (~140 lines), re-exported from the host. Focused
+search test, the full suite (78/78, desk_flow excluded; load flake
+passed on rerun) and a live run (grep marker hit; bash echo relayed
+over HTTP) prove no behavior change.

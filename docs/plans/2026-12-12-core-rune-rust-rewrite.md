@@ -1095,6 +1095,13 @@ contracts below, captured from source and live responses:
   wrappers move to `proc_helpers.rs` (~290 lines). The host
   re-exports the family so process_tools and dispatch keep their
   imports; protected-process protection semantics are unchanged.
+- **C135 Modularization stage 3 (exec helpers family)** (slice 125):
+  `resolve_against_workspace`, `run_argv` (120s timeout, 100k-char
+  truncation), `run_shell_command` (cmd /C on Windows, /bin/sh
+  elsewhere) and `search_workspace` move to `exec_helpers.rs`
+  (~140 lines) with no host-state dependencies. The host re-exports
+  the family for the many tool modules that resolve paths and run
+  commands through it.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1271,6 +1278,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U237** Modularization (slice 125): command timeout/truncation
+  semantics are unchanged. Remaining in host: Rune natives (sa_*),
+  dispatch hub/gates, misc tail executors (remote-service status,
+  muse readiness, no-browser), path/iso/sha helpers and plugin
+  consts. Next stage is the Cargo workspace split per family crate.
 - **U236** Modularization (slice 124): kill/free wrappers remain
   permission-gated in the moved module (`session_granted` / yolo /
   `ask_permission` checks unchanged). Remaining in host: Rune
@@ -3019,6 +3031,14 @@ Slice 124 (measured 2026-12-15):
 | Live process family (release-fast binary + local stub) | — | inspect busy stub port, find_process for the server, bad-port error over real HTTP (read-only) | ✓ |
 | Regression: slices 1–123 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 125 (measured 2026-12-15):
+
+| Target | Baseline | Slice 125 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `search_list_git_tools` | — | 1/1 pass after extraction | PARITY ✓ (refactor scope) |
+| Live exec family (release-fast binary + local stub) | — | grep finds the workspace marker with its filename; bash echo output relayed over real HTTP | ✓ |
+| Regression: slices 1–124 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` load flake passed focused/rerun) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3058,7 +3078,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–124 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–125 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

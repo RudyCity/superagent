@@ -11,6 +11,7 @@ pub mod cli_bridge_tools;
 pub mod compaction;
 pub mod desktop_tools;
 pub mod document_tools;
+pub mod exec_helpers;
 pub mod file_tools;
 pub mod git_tools;
 pub mod history_tools;
