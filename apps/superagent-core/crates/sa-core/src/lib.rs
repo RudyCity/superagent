@@ -23,6 +23,7 @@ pub mod mcp_tools;
 pub mod pdf_tools;
 pub mod plugin_tools;
 pub mod policy;
+pub mod proc_helpers;
 pub mod process_tools;
 pub mod prompt_capability;
 pub mod provider;

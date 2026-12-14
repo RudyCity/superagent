@@ -1088,6 +1088,13 @@ contracts below, captured from source and live responses:
   the host re-exports the family (public `pub use` for the four
   bin-facing SSE entry points). `Subscriber` and the HostState
   subscriber/running fields become `pub(crate)`.
+- **C134 Modularization stage 3 (process helpers family)** (slice 124):
+  parent-pid lookup, protected-process checks, `get_process_details`,
+  background-record removal, `taskkill_sync`, tree termination and
+  the permission-gated `kill_specific_process` / `execute_free_port`
+  wrappers move to `proc_helpers.rs` (~290 lines). The host
+  re-exports the family so process_tools and dispatch keep their
+  imports; protected-process protection semantics are unchanged.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1264,6 +1271,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U236** Modularization (slice 124): kill/free wrappers remain
+  permission-gated in the moved module (`session_granted` / yolo /
+  `ask_permission` checks unchanged). Remaining in host: Rune
+  natives (sa_*), dispatch hub/gates, run/shell helpers, misc
+  executors and path/iso helpers. Next stage is the Cargo workspace
+  split per family crate.
 - **U235** Modularization (slice 123): journal id cursors, the
   256-frame replay limit and turn-state persistence are unchanged.
   Remaining in host: Rune natives (sa_*), dispatch hub/gates,
@@ -2998,6 +3011,14 @@ Slice 123 (measured 2026-12-15):
 | Live journal family (release-fast binary + local stub) | — | tool turn over SSE, then reconnect with `lastEventId=0` replays journal frames including the completed status over real HTTP | ✓ |
 | Regression: slices 1–122 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 124 (measured 2026-12-15):
+
+| Target | Baseline | Slice 124 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `process_flow` | — | 1/1 pass after extraction | PARITY ✓ (refactor scope) |
+| Live process family (release-fast binary + local stub) | — | inspect busy stub port, find_process for the server, bad-port error over real HTTP (read-only) | ✓ |
+| Regression: slices 1–123 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3037,7 +3058,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–123 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–124 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

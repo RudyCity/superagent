@@ -764,3 +764,10 @@ from the host (public re-export for the bin SSE entry points).
 Focused journal/stream/session tests, the full suite (78/78,
 desk_flow excluded) and a live run (SSE turn, then lastEventId=0
 replay of journal frames over HTTP) prove no behavior change.
+
+Slice 124 (modularization stage 3, process helpers family) evidence:
+process details/protection, taskkill/tree termination and the gated
+kill/free-port wrappers moved to `proc_helpers.rs` (~290 lines),
+re-exported from the host. Focused process test, the full suite
+(78/78, desk_flow excluded) and a live read-only run (inspect busy
+port, find_process, bad-port error over HTTP) prove no behavior change.
