@@ -8,6 +8,7 @@ pub mod bg_tools;
 pub mod browser_tools;
 pub mod chrome_surface_prompt;
 pub mod cli_bridge_tools;
+pub mod compaction;
 pub mod desktop_tools;
 pub mod document_tools;
 pub mod file_tools;

@@ -1053,6 +1053,15 @@ contracts below, captured from source and live responses:
   `ToolCallAccum`/`RoundOutcome`/`ProviderIo` are now `pub(crate)`
   and re-exported from the host for the remaining callers
   (summary/compaction, dispatch, subagent nested turns).
+- **C130 Modularization stage 3 (compaction family)** (slice 120):
+  token estimation, threshold computation, context checkpoint
+  building, heuristic summarization, provider-summary orchestration,
+  tool-output evidence/archival and history loading
+  (`load_history_messages`, `maybe_compact`, `strip_old_tool_results`)
+  move to `compaction.rs` (~1,250 lines). The host re-exports the
+  family (`pub(crate) use`) so provider.rs and the fixture tests
+  keep their imports; compaction internals are `pub(crate)` in the
+  module for test reach.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1229,6 +1238,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U232** Modularization (slice 120): compaction watermark and
+  `compaction_events` recording are unchanged (DB history untouched,
+  slice 73 semantics). Remaining in host: dispatch hub/gates,
+  permission infra, journal/turn processing, schedule, Rune natives
+  and misc executors. Next stage is the Cargo workspace split per
+  family crate.
 - **U231** Modularization (slice 119): `provider_http`,
   `parse_provider_url`, `connect_provider_io` and `ChunkedReaderG`
   are `pub(crate)` in the provider module; host keeps compaction,
@@ -2910,6 +2925,14 @@ Slice 119 (measured 2026-12-15):
 | Live provider transport (release-fast binary + local Anthropic stub) | — | Anthropic Messages request with x-api-key, max_tokens/cache_control, tool_result relay over real HTTP | ✓ |
 | Regression: slices 1–118 tests | — | 78/78 green excluding `desk_flow` | ✓ |
 
+Slice 120 (measured 2026-12-15):
+
+| Target | Baseline | Slice 120 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: focused `compaction_fidelity_unit` / `agent_context_and_compaction` / `compact_persist_flow` / `tool_evidence_flow` | — | 4/4 pass after extraction | PARITY ✓ (refactor scope) |
+| Live compaction (release-fast binary + local stub) | — | seeded oversized history triggers provider summary, `compaction_events` row with fallback=0 over real HTTP | ✓ |
+| Regression: slices 1–119 tests | — | 78/78 green excluding `desk_flow` on rerun (`shared_memory_injection` load flake passed focused/rerun) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -2949,7 +2972,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–119 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–120 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

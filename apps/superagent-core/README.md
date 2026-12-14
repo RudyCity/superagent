@@ -733,3 +733,11 @@ TLS/chunked decoding and usage parsing moved to `provider.rs`
 (~1,200 lines across two spans). Focused anthropic/gemini tests, the
 full suite (78/78, desk_flow excluded) and a live run (Anthropic
 Messages stub with tool relay over HTTP) prove no behavior change.
+
+Slice 120 (modularization stage 3, compaction family) evidence:
+thresholds, checkpoint building, heuristic/provider summarization,
+tool-output archival and history loading moved to `compaction.rs`
+(~1,250 lines), re-exported from the host. Focused compaction tests,
+the full suite (78/78, desk_flow excluded; load flake passed on
+rerun) and a live run (seeded oversized history -> provider summary +
+compaction_events row over HTTP) prove no behavior change.
