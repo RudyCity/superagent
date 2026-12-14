@@ -5,184 +5,67 @@
 //! resolution, the clock, and small string/JSON helpers. This mirrors the
 //! host split proven by the Rune attach client (`apps/superagent-attach`).
 
-use rune::{Context, Module, Source, Sources, Vm};
-use crate::background_logs::{perform_list_logs, perform_log_grep, perform_log_slice, ResolvedLog};
+use rune::{Context, Source, Sources, Vm};
 use crate::time_context::TimeSnapshot;
-use crate::action_errors::{format_unknown_action_error, format_unknown_action_error_note};
-use crate::git_tools::{execute_git_action, execute_git_worktree};
-use crate::web_tools::{execute_fetch_url, execute_search_journal, execute_web_search};
-use crate::studio_tools::{
-    execute_motion_generate, execute_motion_revise, execute_motion_status,
-    execute_motion_upscale, execute_studio_clip_edit, execute_studio_desktop_focus,
-    execute_studio_edit_project, execute_studio_inspect_project, execute_studio_list_projects,
-    stu_normalize_path,
-};
 pub(crate) use crate::service_tools::{svc_int_of, svc_now_ms};
-pub(crate) use crate::rmemory_tools::{rm_arg_string, RMEMORY_SCHEMA};
-pub(crate) use crate::selfdev_tools::{
-    selfdev_config, selfdev_event_get, skill_to_kebab, SelfDevCfg, SELFDEV_EVENTS_SCHEMA,
-};
-use crate::selfdev_tools::{execute_selfdev_review, execute_synthesize_skill, selfdev_injection_block};
-use crate::cli_bridge_tools::{cli_jobs_store, cli_sessions_store, execute_cli_bridge};
-pub(crate) use crate::browser_tools::{
-    vis_eval, vis_home_dir, NO_BROWSER_CONTROL_CONNECTION_MSG, NO_BROWSER_CONNECTION_MSG,
-};
+pub(crate) use crate::selfdev_tools::{selfdev_config, selfdev_event_get};
+pub(crate) use crate::browser_tools::{vis_home_dir};
 pub(crate) use crate::browser_tools::{
     cdp_coord_sha_hex, cdp_listening_pid, ms_to_iso8601, run_hidden_full, run_ps_encoded,
 };
-use crate::browser_tools::{
-    execute_capture_tab_fullpage_pdf, execute_chrome_extension_status, execute_close_chrome_profile,
-    execute_close_chrome_window, execute_control_browser_macro_run, execute_control_browser_macro_save,
-    execute_control_browser_tab, execute_control_chrome_vision, execute_extract_page_content_markdown,
-    execute_get_active_browser_tabs, execute_get_browser_console_logs, execute_get_browser_network_logs,
-    execute_launch_chrome_profile, execute_list_chrome_extensions, execute_list_chrome_profiles,
-    execute_list_running_chrome, execute_manage_browser_cookies_storage, execute_manage_chrome_bookmarks,
-    execute_manage_chrome_downloads, execute_manage_chrome_history, execute_playwright_screenshot,
-    execute_screenshot, execute_set_browser_emulation, execute_set_network_conditions,
-    execute_stop_browser_runtime, execute_vision_to_code,
-};
 pub(crate) use crate::plugin_tools::{pl_as_string, pl_content_matches, pl_split_shell_words};
-use crate::skill_tools::{execute_get_skills, execute_switch_mode, execute_use_skill};
-pub(crate) use crate::shared_tools::{
-    acquire_write_lock, import_legacy_pinned, redact_memory_secrets, redact_memory_secrets_cap,
-    release_write_lock, save_shared_entry, slash_norm_path, SharedEntry,
-};
-pub(crate) use crate::bg_tools::{
-    bg_poll_all, BgProc, BgSnapshot, hidden_command, run_hidden, PROTECTED_PROCESS_NAMES,
-};
-pub(crate) use crate::mcp_tools::{
-    mcp_disconnect, mcp_disconnect_all, mcp_metric_percentile, mcp_metrics_record,
-    mcp_metrics_snapshot, mcp_session_status, McpMetricEntry, McpSession,
-};
+pub(crate) use crate::shared_tools::{acquire_write_lock, redact_memory_secrets, redact_memory_secrets_cap, release_write_lock, slash_norm_path};
+pub(crate) use crate::bg_tools::{bg_poll_all, BgProc, BgSnapshot, hidden_command, run_hidden};
+pub(crate) use crate::mcp_tools::{McpMetricEntry, McpSession};
 pub(crate) use crate::lifecycle_tools::{
     core_control_lifecycle, core_http_read_response, core_prepare_lifecycle,
     core_supervisor_request, core_validate_operation_id,
 };
-use crate::lifecycle_tools::{execute_control_superagent_tray, execute_manage_core};
 pub(crate) use crate::provider::{run_provider_turn_inner, ToolCallAccum};
-use crate::provider::{connect_provider_io, parse_provider_url, provider_http, ChunkedReaderG};
 pub(crate) use crate::http_schedule::{http_get_full, http_get_text, schedule_num_fmt};
 pub(crate) use crate::turn_journal::*;
 pub use crate::turn_journal::{broadcast_event_json, replay_frames, subscribe_events, unsubscribe_events};
 pub(crate) use crate::rune_natives::*;
-pub(crate) use crate::misc_tools::{
-    execute_get_muse_direct_chat_readiness, execute_get_remote_service_status,
-    execute_no_browser_control, load_model_config_json, normalized_project_path,
-    path_last_segment, path_parent_segment, session_team_binding, sha256_hex,
-    team_actor_session_team, iso_canonical, iso_from_ms, iso_parse_ms,
-    PLUGIN_DEFAULT_TIMEOUT_MS, PLUGIN_KINDS, PLUGIN_KNOWN_EVENTS, PLUGIN_KNOWN_PROMPT_SLOTS,
-    PLUGIN_SCHEMA_V2,
-};
+pub(crate) use crate::misc_tools::{load_model_config_json, normalized_project_path, path_last_segment, path_parent_segment, session_team_binding, sha256_hex, team_actor_session_team, iso_canonical, iso_from_ms, iso_parse_ms, PLUGIN_DEFAULT_TIMEOUT_MS, PLUGIN_KINDS, PLUGIN_KNOWN_EVENTS, PLUGIN_KNOWN_PROMPT_SLOTS, PLUGIN_SCHEMA_V2};
 pub(crate) use crate::exec_helpers::{
     resolve_against_workspace, run_argv, run_shell_command, search_workspace,
 };
 pub(crate) use crate::dispatch::execute_tool;
-pub(crate) use crate::proc_helpers::{
-    execute_free_port, get_process_details, is_protected_process, kill_process_tree,
-    kill_specific_process, remove_background_record, taskkill_sync, ProcDetails,
-};
+pub(crate) use crate::proc_helpers::{get_process_details, is_protected_process, kill_process_tree, kill_specific_process, remove_background_record, taskkill_sync};
 pub(crate) use crate::http_schedule::execute_schedule;
 pub(crate) use crate::policy::*;
-pub(crate) use crate::compaction::{
-    archive_tool_output, content_text_of, format_tool_evidence, load_history_messages,
-    maybe_compact, read_archived_tool_output, session_file_path, strip_old_tool_results,
-};
+pub(crate) use crate::compaction::{content_text_of, load_history_messages, maybe_compact, read_archived_tool_output, session_file_path, strip_old_tool_results};
 #[cfg(test)]
 pub(crate) use crate::compaction::*;
-use crate::provider::run_provider_turn;
-use crate::history_tools::{
-    execute_inspect_session, execute_load_pinned_session, execute_search_history,
-    execute_search_pinned_knowledge,
-};
-use crate::subagent_tools::{
-    execute_define_subagent, execute_invoke_subagent, execute_manage_subagents, execute_send_message,
-};
-use crate::lan_tools::{
-    execute_android_cli, execute_lan_support, execute_request_parent_approval, execute_transfer_ssh_file,
-};
-use crate::mcp_tools::{execute_call_mcp_tool, execute_list_mcp_tools, execute_manage_mcp};
-use crate::bg_tools::{
-    execute_inspect_background_log, execute_kill_background_process,
-    execute_kill_process, execute_manage_background, execute_read_tool_archive,
-    bg_snapshot_of, execute_run_background, execute_view_background_processes,
-    session_working_dir_public,
-};
-use crate::shared_tools::{
-    execute_generate_lock_report, execute_get_lock_stats, execute_present_plan,
-    execute_read_shared_memory, execute_resolve_lock_conflict, execute_save_shared_memory,
-    execute_unlock_file,
-};
-use crate::plugin_tools::{
-    execute_plugin_diff, execute_plugin_enable, execute_plugin_scaffold, execute_plugin_test,
-    execute_plugin_validate,
-};
-use crate::tool_schemas::{
-    describe_tools_text, normalize_sub_role, resolve_sub_role, role_allowed_tools,
-    tool_catalog_text, tool_description, tool_schemas,
-};
-use crate::file_tools::{
-    execute_apply_patch, execute_glob, execute_grep, execute_list_directory, execute_multi_replace_file_content,
-    execute_read_file, execute_replace_file_content, execute_ripgrep_search, execute_run_command,
-    execute_write_file,
-};
-use crate::browser_tools::{
-    cdp_list_targets, cdp_loose_bool, cdp_num_fmt, cdp_page_client, cdp_port,
-    execute_browser_runtime_status, execute_control_chrome_cdp, execute_request_human_takeover,
-    execute_return_to_agent, execute_takeover_status, CdpClient, CdpDialogEntry,
-};
-use crate::pdf_tools::{
-    execute_pdf_edit, execute_pdf_edit_vector_exact, execute_pdf_extract, execute_pdf_inspect,
-    execute_pdf_ocr, execute_pdf_ocr_searchable, execute_pdf_redact_raster, execute_pdf_render,
-    execute_pdf_sign, execute_pdf_split, execute_pdf_verify, execute_pdf_verify_signature,
-    pdf_doc_load, pdf_fmt_num, pdf_page_text, pdf_root_dir, pdf_sha_bytes, pdf_within,
-    resolve_bundled_script,
-    resolve_bundled_script_dir, strip_extended_prefix, PdfFail,
-};
-use crate::rmemory_tools::{
-    execute_rmemory_archive_recovery, execute_rmemory_consolidate,
-    execute_rmemory_conversation_add, execute_rmemory_conversation_search,
-    execute_rmemory_delete, execute_rmemory_doctor, execute_rmemory_export,
-    execute_rmemory_inspect, execute_rmemory_migrate_legacy, execute_rmemory_native,
-    execute_rmemory_read_cos, execute_rmemory_retention_review, execute_rmemory_retry,
-    execute_rmemory_review, execute_rmemory_revise, execute_rmemory_save,
-    execute_rmemory_search, execute_rmemory_stats, execute_rmemory_status,
-    rmemory_project_id,
-    execute_rmemory_suggest, execute_rmemory_task_summary, rm_scan_archive,
-};
-pub(crate) use crate::team_tools::{
-    team_arg_i64, team_arg_string, team_arg_string_array, team_coordination_enabled, team_loose_value,
-};
-use crate::team_tools::{
-    execute_team_close, execute_team_create, execute_team_goal, execute_team_inbox,
-    execute_team_leave, execute_team_message, execute_team_pause, execute_team_resume,
-    execute_team_status, execute_team_task, open_team_db, team_build_snapshot, team_get_swept,
-};
-use crate::service_tools::{execute_manage_services, svc_http_get};
-use crate::desktop_tools::{
-    desk_list_windows_raw, desk_requests, desk_role_of, desk_sessions, desk_uia_elements,
-    execute_desktop_ui,
-};
-use crate::media_tools::{
-    execute_media_batch, execute_media_capabilities, execute_media_convert,
-    execute_media_inspect, execute_media_plan, execute_media_transform, media_probe,
-};
-use crate::document_tools::{
-    csv_escape, execute_office_cli, execute_read_document, find_subsequence, xlsx_shared_strings,
-    xlsx_sheet_rows, xlsx_to_sheets, zip_entry,
-    zip_read_entries,
-};
-use crate::process_tools::{
-    execute_find_process, execute_inspect_port, free_port_impl, inspect_port_impl, port_arg,
-};
-use crate::prompt_capability::{
-    capability_line_for_tools, replace_capability_line, STUDIO_TOOLSET_NAMES,
-};
-use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OpenFlags};
-use serde_json::{Map, Value};
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use crate::bg_tools::{bg_snapshot_of};
+use crate::browser_tools::{CdpDialogEntry};
+pub(crate) use crate::team_tools::{team_arg_string};
+use serde_json::{Value};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
+#[cfg(test)]
+use crate::cli_bridge_tools::{cli_jobs_store, cli_sessions_store};
+#[cfg(test)]
+use crate::rmemory_tools::RMEMORY_SCHEMA;
+#[cfg(test)]
+use crate::selfdev_tools::SELFDEV_EVENTS_SCHEMA;
+#[cfg(test)]
+use crate::shared_tools::{save_shared_entry, SharedEntry};
+#[cfg(test)]
+use crate::desktop_tools::{
+    desk_list_windows_raw, desk_requests, desk_role_of, desk_sessions, desk_uia_elements,
+};
+#[cfg(test)]
+use crate::media_tools::media_probe;
+#[cfg(test)]
+use crate::pdf_tools::{pdf_doc_load, pdf_page_text};
+#[cfg(test)]
+use crate::rmemory_tools::{rm_scan_archive, rmemory_project_id};
+#[cfg(test)]
+use rusqlite::Connection;
+#[cfg(test)]
+use std::io::BufReader;
+#[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone)]

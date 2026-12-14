@@ -1151,6 +1151,13 @@ contracts below, captured from source and live responses:
   binary: 30/30 turns complete, Working Set ~22 MB throughout.
   Per-session turn queues and journal isolation hold under
   concurrent-session load.
+- **C142 Host import cleanup** (slice 132): ~190 unused-import names
+  left in `host.rs` from the dispatch/natives extractions are pruned
+  (compiler-guided, three rounds); names the fixture tests reach via
+  `super::*` are re-imported under a compact `#[cfg(test)]` block.
+  `host.rs` drops 869 → ~730 lines and its unused-import warnings go
+  to zero (lib total 173 → ~129; two pre-existing dead-field warnings
+  on SubTypeDef/SubRecord remain).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1327,6 +1334,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U244** Cleanup scope (slice 132): imports only — no behavior
+  change; re-export surface used by other modules is unchanged
+  (verified by the full suite + live smoke). Remaining warnings are
+  pre-existing dead-code/lints in family modules, not host imports.
 - **U243** Soak scope (slice 131): turns are interleaved from one
   driver (stub provider, ~6 s of traffic); true parallel-fire load
   and multi-hour duration remain R-gate items for the production
@@ -3165,6 +3176,14 @@ Slice 131 (measured 2026-12-15):
 |:---|---:|:---|:---|
 | Multi-session soak: 6 sessions × 5 rounds on `--release` binary | — | 30/30 completed, WS ~22 MB | ✓ |
 
+Slice 132 (measured 2026-12-15):
+
+| Target | Baseline | Slice 132 after | Verdict |
+|:---|---:|:---|:---|
+| Host unused-import warnings | ~36 warning sites / ~190 names | 0 (2 pre-existing dead-field warnings remain) | ✓ |
+| Regression: slices 1–131 tests | — | 78/78 green excluding `desk_flow` | ✓ |
+| Live smoke (release-fast binary + local stub) | — | plain + tool turns over real HTTP | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -3204,7 +3223,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–131 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–132 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

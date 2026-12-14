@@ -819,3 +819,8 @@ Slice 131 (multi-session soak) evidence: 6 simultaneous sessions
 ran 5 interleaved plain/tool rounds each on the --release binary:
 30/30 turns completed, Working Set ~22 MB, per-session journal/SSE
 isolation intact.
+
+Slice 132 (host import cleanup) evidence: ~190 unused-import names
+pruned from host.rs (869 -> ~730 lines, zero unused-import warnings;
+test-only names moved to a #[cfg(test)] block). Full suite 78/78
+(desk_flow excluded) and a live smoke prove no behavior change.
