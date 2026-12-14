@@ -655,6 +655,12 @@ contracts below, captured from source and live responses:
   compaction_events (quality_passed/quality_score). Sources:
   `context/ContextContinuity.ts` buildContextCheckpoint /
   preserveContextFacts / validateCompaction.
+- **C88 Anthropic Messages transport** (slice 78): OpenAI→Anthropic
+  request translation (system+cache_control ephemeral, alternating
+  turns with tool_use/tool_result blocks, tools→input_schema,
+  max_tokens 8192), x-api-key + anthropic-version headers,
+  /messages path resolution, Anthropic SSE parsing (text/thinking/
+  tool_use deltas, usage incl. cache reads) and non-stream parsing.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -719,9 +725,11 @@ contracts below, captured from source and live responses:
   not Core-serving behavior.
 - **U20** Session `display_name` derivation on first persist is approximate
   (collapsed first user text capped at 50) vs TS `buildDisplayLabel`.
-- **U21** Provider types anthropic/gemini/chatgpt/antigravity fail the turn
-  with an explicit unsupported-type error; only OpenAI-compatible
-  chat-completions transports (custom/openai/openrouter/opencode) stream.
+- **U21** Provider types gemini/chatgpt/antigravity fail the turn
+  with an explicit unsupported-type error; `anthropic` is supported
+  since slice 78 (Messages API translation + SSE parsing, see
+  U190). OpenAI-compatible chat-completions transports
+  (custom/openai/openrouter/opencode) stream as before.
 - **U22** Replay cursor parsing approximates JS `Number()` semantics.
 - **U23** Provider stream EOF without `[DONE]` is treated as completion.
 - **U24** FTS rows for newly persisted messages index extracted text; TS
@@ -826,6 +834,14 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U190** Anthropic transport (slice 78): request translation merges
+  consecutive same-role turns and synthesizes a leading empty user
+  turn when history starts with assistant; max_tokens is fixed 8192
+  (TS leaves AI-SDK/provider defaults unset on the OpenAI path);
+  streaming errors surface as `Provider error: <message>`; no
+  prompt-caching beyond the system ephemeral block, no thinking/
+  signature block round-trip (thinking deltas are forwarded as
+  reasoning events only), no beta/tool-search features.
 - **U189** Compaction continuity (slice 77): checkpoint/preserve/
   validate semantics are ported and quality is recorded per event;
   TS ContextContinuityStore gzip snapshots (list/restore/undo,
@@ -1890,6 +1906,14 @@ Slice 77 (measured 2026-12-14):
 | Live continuity (real provider) | — | seeded decision/blocker facts compacted with quality_passed=1 score=100 recorded | ✓ |
 | Regression: slices 1–76 tests | — | still green (68/68 suite) | ✓ |
 
+Slice 78 (measured 2026-12-14):
+
+| Target | Baseline | Slice 78 after | Verdict |
+|:---|---:|:---|:---|
+| T3 Parity: `anthropic_flow` | — | 1/1 pass (2-round tool_use→tool_result over stub Anthropic SSE; headers/max_tokens/cache_control asserted) | PARITY ✓ (slice scope) |
+| Live anthropic (release binary + local stub) | — | real HTTP round-trip: read_file executed, tool_result with marker delivered, ANTHROPIC-LIVE-DONE relayed | ✓ (no live Anthropic key on this host) |
+| Regression: slices 1–77 tests | — | still green (69/69 suite) | ✓ |
+
 Slice 7 (measured 2026-12-12, same-session comparison):
 
 | Target | Baseline (TS Core) | Slice server | Verdict |
@@ -1929,7 +1953,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–77 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–78 built and proven on
 `rewrite/core-rust-rune`); Phase 6 branch flip done, production flip +
 TS deletion GATED on operator approval with R0–R7 evidence (installed
 desktop E2E via tray flip, extended soak, rollback rehearsal).**

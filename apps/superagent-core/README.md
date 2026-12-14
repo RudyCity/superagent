@@ -424,3 +424,7 @@ returned the SUBAGENT REPORT template with file:line evidence.
 Slice 77 (compaction continuity) evidence: unit tests pin checkpoint/
 preserve/validate semantics; live run compacted seeded decision/
 blocker facts with quality_passed=1 score=100 recorded.
+
+Slice 78 (Anthropic transport) evidence: fixture test drives a full
+tool_use→tool_result round over Anthropic SSE; live run repeated it
+against the release binary with a local Anthropic-shaped stub.

@@ -3945,7 +3945,10 @@ fn run_provider_turn_inner(
     } else {
         req.provider_type.as_str()
     };
-    if !matches!(ptype, "custom" | "openai" | "openrouter" | "opencode") {
+    if !matches!(
+        ptype,
+        "custom" | "openai" | "openrouter" | "opencode" | "anthropic"
+    ) {
         return Err(format!(
             "Unsupported provider type '{ptype}' in Rune slice (only OpenAI-compatible chat completions implemented)"
         ));
@@ -66971,6 +66974,158 @@ fn parse_usage(value: &Value) -> Option<(i64, i64, Option<i64>)> {
     Some((prompt, completion, cached))
 }
 
+fn anthropic_messages_path(prefix: &str) -> String {
+    let p = prefix.trim_end_matches('/');
+    if let Some(stripped) = p.strip_suffix("/chat/completions") {
+        return format!("{}/messages", stripped);
+    }
+    if p.ends_with("/messages") {
+        return if p.is_empty() { "/v1/messages".to_string() } else { p.to_string() };
+    }
+    if p.ends_with("/v1") {
+        return format!("{}/messages", p);
+    }
+    if p.is_empty() {
+        return "/v1/messages".to_string();
+    }
+    format!("{}/messages", p)
+}
+
+fn anthropic_translate_body(openai_body: &str) -> String {
+    let parsed: Value = serde_json::from_str(openai_body).unwrap_or(Value::Null);
+    let model = parsed.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let stream = parsed.get("stream") == Some(&Value::Bool(true));
+    let mut system_parts: Vec<String> = Vec::new();
+    let mut out_msgs: Vec<Value> = Vec::new();
+    let mut pending_results: Vec<Value> = Vec::new();
+    let push_msg = |out_msgs: &mut Vec<Value>, role: &str, content: Vec<Value>| {
+        if let Some(last) = out_msgs.last_mut() {
+            if last.get("role").and_then(|v| v.as_str()) == Some(role) {
+                if let Some(arr) = last.get_mut("content").and_then(|v| v.as_array_mut()) {
+                    arr.extend(content);
+                    return;
+                }
+            }
+        }
+        out_msgs.push(serde_json::json!({"role": role, "content": content}));
+    };
+    if let Some(messages) = parsed.get("messages").and_then(|v| v.as_array()) {
+        for m in messages {
+            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            let text = content_text_of(m);
+            match role {
+                "system" => {
+                    if !text.trim().is_empty() {
+                        system_parts.push(text);
+                    }
+                }
+                "tool" => {
+                    pending_results.push(serde_json::json!({
+                        "type": "tool_result",
+                        "tool_use_id": m.get("tool_call_id").cloned().unwrap_or(Value::Null),
+                        "content": text,
+                    }));
+                }
+                "assistant" => {
+                    if !pending_results.is_empty() {
+                        let blocks = std::mem::take(&mut pending_results);
+                        push_msg(&mut out_msgs, "user", blocks);
+                    }
+                    let mut blocks: Vec<Value> = Vec::new();
+                    if !text.is_empty() {
+                        blocks.push(serde_json::json!({"type": "text", "text": text}));
+                    }
+                    if let Some(calls) = m.get("tool_calls").and_then(|v| v.as_array()) {
+                        for tc in calls {
+                            let name = tc
+                                .get("name")
+                                .or_else(|| tc.pointer("/function/name"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let args_raw = tc
+                                .get("arguments")
+                                .cloned()
+                                .or_else(|| tc.pointer("/function/arguments").cloned());
+                            let input_value: Value = match &args_raw {
+                                Some(Value::String(s)) => {
+                                    serde_json::from_str(s).unwrap_or(Value::Object(Default::default()))
+                                }
+                                Some(v) => v.clone(),
+                                None => Value::Object(Default::default()),
+                            };
+                            blocks.push(serde_json::json!({
+                                "type": "tool_use",
+                                "id": tc.get("id").cloned().unwrap_or(Value::Null),
+                                "name": name,
+                                "input": input_value,
+                            }));
+                        }
+                    }
+                    if blocks.is_empty() {
+                        blocks.push(serde_json::json!({"type": "text", "text": ""}));
+                    }
+                    push_msg(&mut out_msgs, "assistant", blocks);
+                }
+                _ => {
+                    let mut blocks: Vec<Value> = std::mem::take(&mut pending_results);
+                    if !text.is_empty() || blocks.is_empty() {
+                        blocks.push(serde_json::json!({"type": "text", "text": text}));
+                    }
+                    push_msg(&mut out_msgs, "user", blocks);
+                }
+            }
+        }
+    }
+    if !pending_results.is_empty() {
+        push_msg(&mut out_msgs, "user", pending_results);
+    }
+    if out_msgs.is_empty()
+        || out_msgs[0].get("role").and_then(|v| v.as_str()) != Some("user")
+    {
+        out_msgs.insert(
+            0,
+            serde_json::json!({"role": "user", "content": [{"type": "text", "text": ""}]}),
+        );
+    }
+    let mut body = serde_json::json!({
+        "model": model,
+        "max_tokens": 8192,
+        "messages": out_msgs,
+        "stream": stream,
+    });
+    if !system_parts.is_empty() {
+        body["system"] = serde_json::json!([{
+            "type": "text",
+            "text": system_parts.join("\n"),
+            "cache_control": {"type": "ephemeral"},
+        }]);
+    }
+    if let Some(tools) = parsed.get("tools").and_then(|v| v.as_array()) {
+        if !tools.is_empty() {
+            let converted: Vec<Value> = tools
+                .iter()
+                .filter_map(|t| {
+                    let func = t.get("function").cloned().unwrap_or(Value::Null);
+                    let name = func
+                        .get("name")
+                        .or_else(|| t.get("name"))
+                        .and_then(|v| v.as_str())?
+                        .to_string();
+                    Some(serde_json::json!({
+                        "name": name,
+                        "description": func.get("description").cloned().unwrap_or(Value::Null),
+                        "input_schema": func.get("parameters").cloned().unwrap_or(Value::Null),
+                    }))
+                })
+                .collect();
+            if !converted.is_empty() {
+                body["tools"] = Value::Array(converted);
+            }
+        }
+    }
+    body.to_string()
+}
+
 fn provider_http(
     req: &TurnRequest,
     body: &str,
@@ -66978,13 +67133,26 @@ fn provider_http(
     on_event: &mut dyn FnMut(&str, &str),
 ) -> Result<RoundOutcome, String> {
     let (https, host, port, prefix) = parse_provider_url(&req.provider_base_url)?;
-    let mut path = prefix.trim_end_matches('/').to_string();
-    if !path.ends_with("/chat/completions") {
-        path.push_str("/chat/completions");
-    }
-    if path.is_empty() {
-        path = "/chat/completions".to_string();
-    }
+    let anthropic = req.provider_type.to_lowercase().contains("anthropic");
+    let body_owned: String;
+    let body_ref: &str = if anthropic {
+        body_owned = anthropic_translate_body(body);
+        &body_owned
+    } else {
+        body
+    };
+    let mut path = if anthropic {
+        anthropic_messages_path(&prefix)
+    } else {
+        let mut p = prefix.trim_end_matches('/').to_string();
+        if !p.ends_with("/chat/completions") {
+            p.push_str("/chat/completions");
+        }
+        if p.is_empty() {
+            p = "/chat/completions".to_string();
+        }
+        p
+    };
     let host_header = if (https && port == 443) || (!https && port == 80) {
         host.clone()
     } else {
@@ -66999,12 +67167,17 @@ fn provider_http(
             .chars()
             .filter(|c| *c != '\r' && *c != '\n')
             .collect();
-        head.push_str(&format!("Authorization: Bearer {safe_key}\r\n"));
+        if anthropic {
+            head.push_str(&format!("x-api-key: {safe_key}\r\n"));
+            head.push_str("anthropic-version: 2023-06-01\r\n");
+        } else {
+            head.push_str(&format!("Authorization: Bearer {safe_key}\r\n"));
+        }
     }
     head.push_str("Content-Type: application/json\r\nAccept: text/event-stream\r\nConnection: close\r\n");
-    head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+    head.push_str(&format!("Content-Length: {}\r\n\r\n", body_ref.len()));
     io.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
-    io.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+    io.write_all(body_ref.as_bytes()).map_err(|e| e.to_string())?;
     io.flush().map_err(|e| e.to_string())?;
 
     let mut reader = BufReader::with_capacity(8192, io);
@@ -67058,6 +67231,44 @@ fn provider_http(
         let _ = body_reader.by_ref().take(1_000_000).read_to_string(&mut full);
         let value: Value = serde_json::from_str(&full)
             .map_err(|e| format!("Provider returned invalid JSON: {e}"))?;
+        if anthropic {
+            let mut text_out = String::new();
+            let mut calls: Vec<ToolCallAccum> = Vec::new();
+            if let Some(blocks) = value.get("content").and_then(|v| v.as_array()) {
+                for block in blocks {
+                    match block.get("type").and_then(|v| v.as_str()) {
+                        Some("text") => {
+                            if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
+                                text_out.push_str(t);
+                            }
+                        }
+                        Some("tool_use") => {
+                            calls.push(ToolCallAccum {
+                                id: block.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                name: block.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                args_text: block
+                                    .get("input")
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "{}".to_string()),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let usage = value.get("usage").map(|u| {
+                (
+                    u.get("input_tokens").and_then(|v| v.as_i64()).unwrap_or(0),
+                    u.get("output_tokens").and_then(|v| v.as_i64()).unwrap_or(0),
+                    u.get("cache_read_input_tokens").and_then(|v| v.as_i64()),
+                )
+            });
+            return Ok(RoundOutcome {
+                text: text_out,
+                tool_calls: calls,
+                usage,
+            });
+        }
         let text_out = value
             .pointer("/choices/0/message/content")
             .and_then(|c| c.as_str())
@@ -67096,6 +67307,12 @@ fn provider_http(
     let _ = content_length;
 
     let mut tool_acc: Vec<ToolCallAccum> = Vec::new();
+    let mut anthropic_tools: std::collections::HashMap<usize, ToolCallAccum> =
+        std::collections::HashMap::new();
+    let mut anthropic_input_tokens: i64 = 0;
+    let mut anthropic_output_tokens: i64 = 0;
+    let mut anthropic_cached: Option<i64> = None;
+    let mut anthropic_seen_usage = false;
     let mut usage_captured: Option<(i64, i64, Option<i64>)> = None;
     let mut br = BufReader::with_capacity(8192, body_reader);
     let mut acc = String::new();
@@ -67116,6 +67333,89 @@ fn provider_http(
         let Ok(value) = serde_json::from_str::<Value>(payload) else {
             continue;
         };
+        if anthropic {
+            let mut stop_after = false;
+            match value.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+                "message_start" => {
+                    if let Some(u) = value.pointer("/message/usage") {
+                        anthropic_input_tokens =
+                            u.get("input_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+                        anthropic_cached =
+                            u.get("cache_read_input_tokens").and_then(|v| v.as_i64());
+                        anthropic_seen_usage = true;
+                    }
+                }
+                "content_block_start" => {
+                    let idx = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    if let Some(cb) = value.get("content_block") {
+                        if cb.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
+                            anthropic_tools.insert(
+                                idx,
+                                ToolCallAccum {
+                                    id: cb.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    name: cb.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    args_text: String::new(),
+                                },
+                            );
+                        }
+                    }
+                }
+                "content_block_delta" => {
+                    let idx = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    if let Some(delta) = value.get("delta") {
+                        match delta.get("type").and_then(|v| v.as_str()) {
+                            Some("text_delta") => {
+                                if let Some(t) = delta.get("text").and_then(|v| v.as_str()) {
+                                    if !t.is_empty() {
+                                        acc.push_str(t);
+                                        on_event("text", t);
+                                    }
+                                }
+                            }
+                            Some("thinking_delta") => {
+                                if let Some(t) = delta.get("thinking").and_then(|v| v.as_str()) {
+                                    if !t.is_empty() {
+                                        on_event("reasoning", t);
+                                    }
+                                }
+                            }
+                            Some("input_json_delta") => {
+                                if let Some(partial) =
+                                    delta.get("partial_json").and_then(|v| v.as_str())
+                                {
+                                    if let Some(entry) = anthropic_tools.get_mut(&idx) {
+                                        entry.args_text.push_str(partial);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                "message_delta" => {
+                    if let Some(u) = value.get("usage") {
+                        anthropic_output_tokens =
+                            u.get("output_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+                        anthropic_seen_usage = true;
+                    }
+                }
+                "error" => {
+                    let msg = value
+                        .pointer("/error/message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown provider error");
+                    return Err(format!("Provider error: {}", msg));
+                }
+                "message_stop" => {
+                    stop_after = true;
+                }
+                _ => {}
+            }
+            if stop_after {
+                break;
+            }
+            continue;
+        }
         if let Some(content) = value
             .pointer("/choices/0/delta/content")
             .and_then(|c| c.as_str())
@@ -67162,6 +67462,27 @@ fn provider_http(
                 }
             }
         }
+    }
+    if anthropic {
+        let mut indices: Vec<usize> = anthropic_tools.keys().copied().collect();
+        indices.sort_unstable();
+        let mut ordered: Vec<ToolCallAccum> = Vec::new();
+        for idx in indices {
+            if let Some(tc) = anthropic_tools.remove(&idx) {
+                if !tc.name.is_empty() || !tc.id.is_empty() {
+                    ordered.push(tc);
+                }
+            }
+        }
+        return Ok(RoundOutcome {
+            text: acc,
+            tool_calls: ordered,
+            usage: if anthropic_seen_usage {
+                Some((anthropic_input_tokens, anthropic_output_tokens, anthropic_cached))
+            } else {
+                None
+            },
+        });
     }
     Ok(RoundOutcome {
         text: acc,
@@ -67350,6 +67671,45 @@ process.stdin.on("data", (chunk) => {
                         .lock()
                         .unwrap()
                         .push(format!("{head}\r\n{body_text}"));
+                    if head.contains("/v1/messages") || head.contains("POST /messages") {
+                        let nth = captured
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|r| r.contains("/v1/messages") || r.contains("POST /messages"))
+                            .count();
+                        let ev = |name: &str, data: &Value| {
+                            format!("event: {}\ndata: {}\n\n", name, data.to_string())
+                        };
+                        let sse_body: String = if nth <= 1 {
+                            [
+                                ev("message_start", &serde_json::json!({"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "stub", "content": [], "stop_reason": null, "usage": {"input_tokens": 123, "output_tokens": 1}}})),
+                                ev("content_block_start", &serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {}}})),
+                                ev("content_block_delta", &serde_json::json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"filePaths\":[\"AGENTS.md\"]}"}})),
+                                ev("content_block_stop", &serde_json::json!({"type": "content_block_stop", "index": 0})),
+                                ev("message_delta", &serde_json::json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 7}})),
+                                ev("message_stop", &serde_json::json!({"type": "message_stop"})),
+                            ]
+                            .join("")
+                        } else {
+                            [
+                                ev("message_start", &serde_json::json!({"type": "message_start", "message": {"id": "msg_2", "type": "message", "role": "assistant", "model": "stub", "content": [], "stop_reason": null, "usage": {"input_tokens": 50, "output_tokens": 1}}})),
+                                ev("content_block_start", &serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})),
+                                ev("content_block_delta", &serde_json::json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ANTHROPIC-DONE"}})),
+                                ev("content_block_stop", &serde_json::json!({"type": "content_block_stop", "index": 0})),
+                                ev("message_delta", &serde_json::json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}})),
+                                ev("message_stop", &serde_json::json!({"type": "message_stop"})),
+                            ]
+                            .join("")
+                        };
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                            sse_body.len(),
+                            sse_body
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        continue;
+                    }
                     if head.starts_with("GET /page") {
                         let page_body = "FETCHED-PAGE-OK";
                         let response = format!(
@@ -80358,6 +80718,95 @@ Bun.serve({
         ] {
             assert!(reqs.contains(needle), "captured subagent prompt missing: {needle}");
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn anthropic_flow() {
+        let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, config_dir, captured, _stub_port) = fixture();
+        // Point the stub provider profile at the Anthropic transport.
+        let cfg_path = format!("{config_dir}/model-config.json");
+        let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        if let Some(providers) = cfg.get_mut("providers").and_then(|v| v.as_array_mut()) {
+            for p in providers.iter_mut() {
+                if p.get("id").and_then(|v| v.as_str()) == Some("stub-prov") {
+                    p["provider"] = Value::String("anthropic".to_string());
+                }
+            }
+        }
+        std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(dir.join("AGENTS.md"), "ANTHROPIC-MARKER-78\n").unwrap();
+
+        let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+        let post = |path: &str, body: Value| {
+            let mut headers = auth_headers(serde_json::json!({}));
+            headers["x-workspace-path"] = Value::String(ws.clone());
+            serde_json::json!({
+                "method": "POST",
+                "path": path,
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            })
+        };
+        let init = dispatch(
+            &mut engine,
+            post("/api/init", serde_json::json!({"workspace": ws})),
+        );
+        assert_eq!(init["status"], 200, "init: {init}");
+        let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+        let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+        let assembled_of = |events: &[Value]| -> String {
+            events
+                .iter()
+                .filter(|e| {
+                    event_type(e) == "agent_event"
+                        && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+                })
+                .filter_map(|e| {
+                    e.pointer("/event/content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        };
+        let completed = |e: &Value| {
+            event_type(e) == "chat_turn_status"
+                && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+        };
+        let chat_resp = dispatch(
+            &mut engine,
+            post(
+                "/api/chat",
+                serde_json::json!({
+                    "message": "anthropic check please",
+                    "sessionId": sid,
+                    "clientMessageId": "anthropic-001",
+                }),
+            ),
+        );
+        assert_eq!(chat_resp["status"], 200, "chat: {chat_resp}");
+        let events = collect_events(&rx, 30, completed);
+        let assembled = assembled_of(&events);
+        unsubscribe_events(sub_id);
+        assert!(assembled.contains("ANTHROPIC-DONE"), "assembled: {assembled}");
+
+        let reqs = captured.lock().unwrap().clone();
+        let anthropic_reqs: Vec<&String> = reqs
+            .iter()
+            .filter(|r| r.contains("/v1/messages"))
+            .collect();
+        assert_eq!(anthropic_reqs.len(), 2, "anthropic rounds: {}", anthropic_reqs.len());
+        let joined = anthropic_reqs.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n---REQ---\n");
+        assert!(joined.contains("x-api-key:"), "x-api-key header present");
+        assert!(joined.contains("\"max_tokens\":8192"), "max_tokens present");
+        assert!(joined.contains("\"cache_control\""), "cache_control present");
+        assert!(joined.contains("\"tool_result\""), "tool_result block present");
+        assert!(joined.contains("toolu_1"), "tool_use id carried");
+        assert!(joined.contains("ANTHROPIC-MARKER-78"), "tool result content carried");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
