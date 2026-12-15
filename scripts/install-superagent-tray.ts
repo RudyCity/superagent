@@ -265,6 +265,32 @@ try {
   console.warn("[SuperAgent Tray] Native MCP staging notice: " + (err?.message || err));
 }
 
+// 2f. Stage the native setup wizard next to the tray (slice 171).
+// The TS CLI resolves ~/.superagent-r/bin/superagent-wizard.exe for
+// setup launches (SUPERAGENT_WIZARD_BIN first); absence keeps Ink.
+try {
+  const wizardSource = path.join(root, "apps", "superagent-core", "target", "release", "superagent-wizard.exe");
+  if (fs.existsSync(wizardSource)) {
+    const wizardBinary = fs.readFileSync(wizardSource);
+    if (wizardBinary.subarray(0, 2).toString("ascii") === "MZ" && wizardBinary.length > 100_000) {
+      const wizardDestination = path.join(binDir, "superagent-wizard.exe");
+      const wizardTemporary = wizardDestination + "." + process.pid + ".tmp";
+      try {
+        fs.writeFileSync(wizardTemporary, wizardBinary, { flag: "w" });
+        fs.renameSync(wizardTemporary, wizardDestination);
+        console.log("[SuperAgent Tray] Installed native setup wizard to " + wizardDestination);
+      } catch (err: any) {
+        try { fs.rmSync(wizardTemporary, { force: true }); } catch {}
+        console.warn("[SuperAgent Tray] Native wizard binary is locked by a running process: " + wizardDestination);
+      }
+    }
+  } else if (!isAuto) {
+    console.warn("[SuperAgent Tray] No native wizard build found (apps/superagent-core/target/release/superagent-wizard.exe). Run with --build to build and stage it.");
+  }
+} catch (err: any) {
+  console.warn("[SuperAgent Tray] Native wizard staging notice: " + (err?.message || err));
+}
+
 // 3. Stage into immutable slot and promote activeDigest in tray-release-state.json
 try {
   const { stageTrustedTrayRelease, promoteTrayRelease, readTrayReleaseState } =

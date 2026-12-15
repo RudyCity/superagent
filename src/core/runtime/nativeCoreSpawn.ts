@@ -246,3 +246,33 @@ export function resolveNativeMcpBinary(): string | null {
   }
   return null;
 }
+
+/**
+ * Resolve the native first-run setup wizard binary (Rune+Rust,
+ * apps/superagent-core bin `superagent-wizard`, slice 171):
+ * SUPERAGENT_WIZARD_BIN env, installed sibling in
+ * ~/.superagent-r/bin, then in-repo release builds (dev).
+ */
+export function resolveNativeWizardBinary(): string | null {
+  const explicit = process.env.SUPERAGENT_WIZARD_BIN?.trim();
+  if (explicit && fs.existsSync(explicit)) return explicit;
+
+  const exeName = process.platform === "win32" ? "superagent-wizard.exe" : "superagent-wizard";
+  const candidates: string[] = [path.join(os.homedir(), ".superagent-r", "bin", exeName)];
+
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const roots = new Set<string>();
+    roots.add(path.resolve(here, ".."));
+    roots.add(path.resolve(here, "..", "..", ".."));
+    for (const root of roots) {
+      candidates.push(path.join(root, "apps", "superagent-core", "target", "release", exeName));
+      candidates.push(path.join(root, "apps", "superagent-core", "target", "release-fast", exeName));
+    }
+  } catch {}
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}

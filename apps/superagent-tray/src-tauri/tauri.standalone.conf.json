@@ -11,7 +11,8 @@
       "../../superagent-core/target/release/superagent-mcp.exe": "superagent-mcp.exe",
       "../../superagent-core/target/release/mcp-tunnel-anchor.exe": "mcp-tunnel-anchor.exe",
       "../../superagent-core/target/release/mcp-named-owner.exe": "mcp-named-owner.exe",
-      "../../superagent-attach/target/release/superagent-attach.exe": "superagent-attach.exe"
+      "../../superagent-attach/target/release/superagent-attach.exe": "superagent-attach.exe",
+      "../../superagent-core/target/release/superagent-wizard.exe": "superagent-wizard.exe"
     },
     "windows": {
       "nsis": {

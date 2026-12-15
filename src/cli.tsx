@@ -192,6 +192,19 @@ if (process.argv[2] === "setup") {
   // Launch login wizard in guided add mode
   const args = process.argv.slice(3);
   if (args.length === 0) {
+    // Native setup wizard (slice 171): interactive guided flow in the
+    // Rune wizard binary when it resolves; TS instructions remain fallback.
+    const { resolveNativeWizardBinary } = await import("./core/runtime/nativeCoreSpawn.js");
+    const nativeWizard = resolveNativeWizardBinary();
+    if (nativeWizard) {
+      const { spawn: spawnWizard } = await import("node:child_process");
+      const child = spawnWizard(nativeWizard, [], { stdio: "inherit", windowsHide: true });
+      const code = await new Promise<number>((resolve) => {
+        child.once("error", () => resolve(1));
+        child.once("exit", (c, signal) => resolve(typeof c === "number" ? c : signal ? 130 : 1));
+      });
+      process.exit(code);
+    }
     // If no args, print guided setup instructions and redirect to login add
     console.log(`
 Superagent Setup Wizard

@@ -1019,3 +1019,8 @@ list_tabs idle check, durable nudge reservation, send_message,
 confirmed settle). Live: stub extension bridge observed the
 exact protocol flow and persisted confirmed nudge.
 
+Slice 171 (setup wizard) evidence: native superagent-wizard
+(Rune flow + host upsert) writes TS-identical model-config
+provider+activation; CLI setup/startup delegation wired.
+Live: scripted save/merge/OAuth-refusal + PTY delegation banner.
+

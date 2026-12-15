@@ -651,8 +651,26 @@ export async function runCli() {
 
     let startWithWizard = false;
     const isSetupArg = process.argv.includes("setup") || process.argv.includes("--setup");
+    // Native setup wizard (slice 171): when the binary resolves, run it
+    // in the foreground and continue into the terminal without Ink wizard.
+    const tryRunNativeWizard = async (): Promise<boolean> => {
+      try {
+        const { resolveNativeWizardBinary } = await import("./core/runtime/nativeCoreSpawn.js");
+        const wizardBin = resolveNativeWizardBinary();
+        if (!wizardBin) return false;
+        const { spawn: spawnWizard } = await import("node:child_process");
+        const child = spawnWizard(wizardBin, [], { stdio: "inherit", windowsHide: true });
+        const code = await new Promise<number>((resolve) => {
+          child.once("error", () => resolve(1));
+          child.once("exit", (c) => resolve(typeof c === "number" ? c : 1));
+        });
+        return code === 0;
+      } catch {
+        return false;
+      }
+    };
     if (isSetupArg) {
-      startWithWizard = true;
+      startWithWizard = !(await tryRunNativeWizard());
     } else {
       const { shouldShowStartupPrompt } = await import("./core/config/providers.js");
       const { updateSettings } = await import("./core/config/jsonConfig.js");
@@ -678,7 +696,7 @@ export async function runCli() {
           );
         });
         if (choice === "wizard") {
-          startWithWizard = true;
+          startWithWizard = !(await tryRunNativeWizard());
         }
         updateSettings({ skipStartupPrompt: true });
       }

@@ -2540,6 +2540,7 @@ fn stage_native_binaries() {
         "mcp-tunnel-anchor.exe",
         "mcp-named-owner.exe",
         "superagent-attach.exe",
+        "superagent-wizard.exe",
     ] {
         let src = exe_dir.join(name);
         let Ok(src_meta) = std::fs::metadata(&src) else { continue };

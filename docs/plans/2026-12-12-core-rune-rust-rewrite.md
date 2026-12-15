@@ -1458,6 +1458,12 @@ contracts below, captured from source and live responses:
   list_tabs idle verification, durable single-use nudge
   reservation, send_message, confirmed/uncertain settle) —
   port of cdpWakeAdapter.ts against the existing bridge.
+- **C175 Native first-run setup wizard**
+  (slice 171): superagent-wizard bin (Rune flow + host
+  sa_upsert_provider atomic model-config merge/activation,
+  secret input via Read-Host on TTY) wired into cli.tsx
+  `setup` (guided mode) and cliMain --setup/startup-choice;
+  staged by install script, tray first-run, and NSIS bundle.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1634,6 +1640,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U277** Wizard tranche limits (slice 171): OAuth template
+  choices refuse with guidance to the TS browser flow; live
+  model fetch + connection test are not run (config still
+  written identically); interactive completion proven via
+  direct binary pipe input — through the bun parent the
+  delegation is banner-verified (cooked stdin forwarding
+  differs under bun). Remaining TS: SSH launches, Ink opt-out.
 - **U276** CDP wake limits (slice 170): the daemon connects as
   a bridge client using SUPERAGENT_DELEGATE_AUTH_TOKEN(_FILE);
   the bridge server itself (pairing, audit, receipts) remains
@@ -3956,6 +3969,14 @@ Slice 170 (measured 2026-12-15):
 | Durable reservation | TS reserve/settle | nudge requestId life_* state confirmed persisted in state.json | ✓ |
 | Auth gating | TS host token | wrong-token connection rejected by bridge before hello_ack (stub enforces) | ✓ |
 
+Slice 171 (measured 2026-12-15):
+
+| Target | Baseline | Slice 171 after | Verdict |
+|:---|---:|:---|:---|
+| Wizard save flow | Ink login wizard | deepseek profile appended w/ default baseUrl, preset activated, .bak created; re-run merges in place | ✓ |
+| OAuth refusal | TS browser OAuth | choice 24 prints guidance to TS wizard, no config write | ✓ |
+| CLI delegation | TS instructions-only setup | bun cli.tsx setup in PTY shows native banner + provider prompt | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -4013,7 +4034,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–170 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–171 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

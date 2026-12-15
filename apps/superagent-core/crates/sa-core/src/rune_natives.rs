@@ -59,6 +59,194 @@ pub(crate) fn sa_config_dir() -> String {
     current_config().config_dir
 }
 
+/// Wizard-safe config write (slice 171): atomic model-config.json
+/// replacement with a .bak snapshot of the previous file.
+#[rune::function(keep)]
+pub(crate) fn sa_write_config(filename: &str, content: &str) -> bool {
+    let name = std::path::Path::new(filename)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if name != "model-config.json" {
+        return false;
+    }
+    let dir = std::path::PathBuf::from(current_config().config_dir);
+    let target = dir.join(&name);
+    if std::fs::read_to_string(&target).is_ok() {
+        let _ = std::fs::copy(&target, dir.join(format!("{name}.bak")));
+    }
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, content).is_err() {
+        return false;
+    }
+    std::fs::rename(&tmp, &target).is_ok()
+}
+
+/// TS addProvider + switchActiveProvider port (slice 171): upsert a
+/// provider profile into model-config.json (atomic, .bak snapshot)
+/// and activate it on all preset tiers. Returns "ok" or an error.
+#[rune::function(keep)]
+pub(crate) fn sa_upsert_provider(
+    provider_id: &str,
+    name: &str,
+    ptype: &str,
+    api_key: &str,
+    base_url: &str,
+) -> String {
+    let dir = std::path::PathBuf::from(current_config().config_dir);
+    let target = dir.join("model-config.json");
+    let mut config: serde_json::Value = std::fs::read_to_string(&target)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .filter(|v: &serde_json::Value| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let Some(config_obj) = config.as_object_mut() else {
+        return "model-config.json is not an object; refusing wizard write.".to_string();
+    };
+    let mut base = base_url.trim().to_string();
+    if !base.is_empty()
+        && !base.to_lowercase().starts_with("http://")
+        && !base.to_lowercase().starts_with("https://")
+    {
+        base = format!("https://{base}");
+    }
+    let mut profile = serde_json::json!({
+        "id": provider_id,
+        "name": name,
+        "provider": ptype,
+        "apiKey": api_key,
+    });
+    if !base.is_empty() {
+        profile["baseUrl"] = serde_json::Value::String(base);
+    }
+    let providers = config_obj
+        .entry("providers".to_string())
+        .or_insert_with(|| serde_json::json!([]));
+    let Some(providers) = providers.as_array_mut() else {
+        return "providers array missing; refusing wizard write.".to_string();
+    };
+    let existing_idx = providers
+        .iter()
+        .position(|p: &serde_json::Value| p.get("id").and_then(|v: &serde_json::Value| v.as_str()) == Some(provider_id));
+    if let Some(idx) = existing_idx {
+        providers[idx] = profile;
+    } else {
+        providers.push(profile);
+    }
+    // Activate on the active single preset (all tiers), TS parity.
+    let active_id = config_obj
+        .get("activePresetId")
+        .and_then(|v| v.get("single"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default-single")
+        .to_string();
+    let presets = config_obj
+        .entry("presets".to_string())
+        .or_insert_with(|| serde_json::json!({ "single": [] }));
+    let Some(presets_obj) = presets.as_object_mut() else {
+        return "presets is not an object; refusing wizard write.".to_string();
+    };
+    let single = presets_obj
+        .entry("single".to_string())
+        .or_insert_with(|| serde_json::json!([]));
+    let Some(single_arr) = single.as_array_mut() else {
+        return "presets.single is not an array; refusing wizard write.".to_string();
+    };
+    let mut found_preset = false;
+    for preset in single_arr.iter_mut() {
+        let preset_id = preset.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let preset_name = preset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if preset_id == active_id || preset_name.eq_ignore_ascii_case(&active_id) {
+            found_preset = true;
+            if let Some(models) = preset.get_mut("models").and_then(|v| v.as_object_mut()) {
+                for tier in ["superagent", "subagentDefault"] {
+                    if let Some(tier_obj) = models.get_mut(tier).and_then(|v| v.as_object_mut()) {
+                        tier_obj.insert(
+                            "providerProfileId".to_string(),
+                            serde_json::Value::String(provider_id.to_string()),
+                        );
+                    }
+                }
+                if let Some(details) = models.get_mut("subagentDetails").and_then(|v| v.as_object_mut()) {
+                    for (_, tier_val) in details.iter_mut() {
+                        if let Some(tier_obj) = tier_val.as_object_mut() {
+                            tier_obj.insert(
+                                "providerProfileId".to_string(),
+                                serde_json::Value::String(provider_id.to_string()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !found_preset {
+        single_arr.push(serde_json::json!({
+            "id": active_id,
+            "name": active_id,
+            "models": { "superagent": { "providerProfileId": provider_id, "model": "" } },
+        }));
+    }
+    if let Ok(prev) = std::fs::read_to_string(&target) {
+        let _ = std::fs::write(dir.join("model-config.json.bak"), prev);
+    }
+    let serialized = serde_json::to_string(&config).unwrap_or_default();
+    let tmp = dir.join(format!(".model-config.json.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, &serialized).is_err() {
+        return "wizard write failed".to_string();
+    }
+    if std::fs::rename(&tmp, &target).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return "wizard write failed".to_string();
+    }
+    "ok".to_string()
+}
+
+/// Wizard line input (slice 171): echo-enabled TTY read.
+#[rune::function(keep)]
+pub(crate) fn sa_read_line() -> String {
+    let mut line = String::new();
+    let _ = io::stdin().read_line(&mut line);
+    line.trim().to_string()
+}
+
+/// Wizard secret input (slice 171): raw-mode read with no echo.
+#[rune::function(keep)]
+pub(crate) fn sa_read_line_secret() -> String {
+    use std::io::IsTerminal as _;
+    if !io::stdin().is_terminal() {
+        let mut line = String::new();
+        let _ = io::stdin().read_line(&mut line);
+        return line.trim().to_string();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // PowerShell Read-Host -AsSecureString roundtrip keeps the key out
+        // of the scrollback: echo is suppressed by the host console, and
+        // only the decoded value is returned to the wizard in-process.
+        let script = "$k = Read-Host -AsSecureString; $b = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($k); [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($b)";
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output();
+        if let Ok(o) = out {
+            return String::from_utf8_lossy(&o.stdout).trim().to_string();
+        }
+        String::new()
+    }
+    #[cfg(not(windows))]
+    {
+        use rpassword::read_password;
+        read_password().map(|s| s.trim().to_string()).unwrap_or_default()
+    }
+}
+
 #[rune::function(keep)]
 pub(crate) fn sa_db_path() -> String {
     current_config().db_path
@@ -1472,6 +1660,10 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_version__meta)?;
     m.function_meta(sa_port__meta)?;
     m.function_meta(sa_config_dir__meta)?;
+    m.function_meta(sa_write_config__meta)?;
+    m.function_meta(sa_upsert_provider__meta)?;
+    m.function_meta(sa_read_line__meta)?;
+    m.function_meta(sa_read_line_secret__meta)?;
     m.function_meta(sa_db_path__meta)?;
     m.function_meta(sa_home_dir__meta)?;
     m.function_meta(sa_cwd__meta)?;

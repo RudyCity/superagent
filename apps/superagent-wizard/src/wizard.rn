@@ -1,0 +1,265 @@
+// Native setup wizard (slice 171) — Rune port of the first-run provider
+// configuration flow (useLoginWizard + loginWizardLogic + StartupPrompt).
+//
+// The Rust host provides TTY/raw input + config write primitives; this
+// script owns the whole flow: template choice, profile name, base URL
+// override, API key, save to model-config.json, and activation in the
+// active preset — mirroring TS prompts and file shapes exactly.
+//
+// Documented limits vs TS: OAuth providers (chatgpt/antigravity) refuse
+// with guidance to use the TS wizard; live model fetch/connection test
+// are offered as optional post-save steps done by the TS `--prompt`
+// surface. Everything else matches TS behavior.
+
+const TEMPLATES = [
+    ["1", "OpenRouter", "openrouter", "https://openrouter.ai/api/v1"],
+    ["2", "OpenAI", "openai", ""],
+    ["3", "Anthropic", "anthropic", ""],
+    ["4", "Custom OpenAI Endpoint", "custom", ""],
+    ["5", "Custom Anthropic Endpoint", "custom-anthropic", ""],
+    ["6", "Google Gemini", "gemini", ""],
+    ["7", "OpenCode Zen (Free Models)", "opencode", "https://opencode.ai/zen/v1"],
+    ["8", "DeepSeek", "deepseek", "https://api.deepseek.com"],
+    ["9", "xAI (Grok)", "xai", "https://api.x.ai/v1"],
+    ["10", "Mistral", "mistral", "https://api.mistral.ai/v1"],
+    ["11", "Groq", "groq", "https://api.groq.com/openai/v1"],
+    ["12", "Azure OpenAI", "azure", ""],
+    ["13", "Z.AI (GLM)", "zai", "https://api.z.ai/v1"],
+    ["14", "Kimi (Moonshot)", "kimi", "https://api.moonshot.cn/v1"],
+    ["15", "Cerebras", "cerebras", "https://api.cerebras.ai/v1"],
+    ["16", "Together AI", "together", "https://api.together.xyz/v1"],
+    ["17", "Fireworks AI", "fireworks", "https://api.fireworks.ai/inference/v1"],
+    ["18", "Ollama (Local)", "ollama", "http://localhost:11434/v1"],
+    ["19", "LM Studio (Local)", "lmstudio", "http://localhost:1234/v1"],
+    ["20", "TokenRouter", "tokenrouter", "https://tokenrouter.me/v1"],
+    ["21", "CommandCode", "commandcode", "https://api.commandcode.ai/v1"],
+    ["22", "ZenMux", "zenmux", "https://zenmux.ai/api/v1"],
+    ["23", "Kilo Code", "kilo", "https://api.kilo.ai/api/gateway"],
+];
+
+fn is_local_provider(ptype) {
+    ptype == "ollama" || ptype == "lmstudio"
+}
+
+fn uses_oauth(ptype) {
+    ptype == "chatgpt" || ptype == "antigravity"
+}
+
+fn resolve_provider_type(choice) {
+    let lc = s_lower(choice);
+    if lc == "1" || s_contains(lc, "openrouter") { return "openrouter"; }
+    if lc == "2" || (s_contains(lc, "openai") && !s_contains(lc, "custom")) { return "openai"; }
+    if lc == "3" || (s_contains(lc, "anthropic") && !s_contains(lc, "custom")) { return "anthropic"; }
+    if lc == "20" || s_contains(lc, "tokenrouter") { return "tokenrouter"; }
+    if lc == "21" || s_contains(lc, "commandcode") { return "commandcode"; }
+    if lc == "22" || s_contains(lc, "zenmux") { return "zenmux"; }
+    if lc == "23" || s_contains(lc, "kilo") { return "kilo"; }
+    if lc == "24" || s_contains(lc, "chatgpt") { return "chatgpt"; }
+    if lc == "25" || s_contains(lc, "antigravity") { return "antigravity"; }
+    if lc == "7" || s_contains(lc, "opencode") || s_contains(lc, "zen") { return "opencode"; }
+    if lc == "8" || s_contains(lc, "deepseek") { return "deepseek"; }
+    if lc == "9" || s_contains(lc, "xai") || s_contains(lc, "grok") || s_contains(lc, "x.ai") { return "xai"; }
+    if lc == "10" || s_contains(lc, "mistral") || s_contains(lc, "codestral") { return "mistral"; }
+    if lc == "11" || s_contains(lc, "groq") { return "groq"; }
+    if lc == "12" || (s_contains(lc, "azure") && s_contains(lc, "openai")) || lc == "azure" { return "azure"; }
+    if lc == "13" || s_contains(lc, "z.ai") || s_contains(lc, "zai") || s_contains(lc, "glm") { return "zai"; }
+    if lc == "14" || s_contains(lc, "kimi") || s_contains(lc, "moonshot") { return "kimi"; }
+    if lc == "15" || s_contains(lc, "cerebras") { return "cerebras"; }
+    if lc == "16" || s_contains(lc, "together") { return "together"; }
+    if lc == "17" || s_contains(lc, "fireworks") { return "fireworks"; }
+    if lc == "18" || s_contains(lc, "ollama") { return "ollama"; }
+    if lc == "19" || s_contains(lc, "lmstudio") || s_contains(lc, "lm studio") { return "lmstudio"; }
+    if lc == "6" || s_contains(lc, "gemini") || s_contains(lc, "google") { return "gemini"; }
+    if s_contains(lc, "custom anthropic") || lc == "5" { return "custom-anthropic"; }
+    if s_contains(lc, "custom openai") || s_contains(lc, "custom") || lc == "4" { return "custom"; }
+    ""
+}
+
+fn load_config() {
+    let raw = sa_read_file(sa_config_dir() + "/model-config.json");
+    if raw == "" {
+        return "{}";
+    }
+    let parsed = jparse_any(raw);
+    if js(jget(parsed, "ok")) == "true" {
+        js(jget(parsed, "json"))
+    } else {
+        "{}"
+    }
+}
+
+// Stable JSON serialization for config writes (object key order is
+// insertion order, matching serde_json / TS JSON.stringify shapes
+// closely enough for readers of model-config.json).
+fn jcanonical_keyhelper(value) {
+    // jkeys expects a JSON string; re-serialize the object minimally.
+    let t = jtype(value);
+    if t == "object" {
+        let out = "{";
+        let keys_raw = jkeys(value);
+        let first = true;
+        let i = 0;
+        while i < jlen(keys_raw) {
+            let key = js(jat(keys_raw, i));
+            if !first {
+                out = out + ",";
+            }
+            out = out + jstr(key) + ":" + jcanonical(jget(value, key));
+            first = false;
+            i += 1;
+        }
+        out + "}"
+    } else {
+        jcanonical(value)
+    }
+}
+
+fn jcanonical(value) {
+    let t = jtype(value);
+    if t == "object" {
+        let out = "{";
+        let keys = jkeys(jcanonical_keyhelper(value));
+        let first = true;
+        let i = 0;
+        while i < jlen(keys) {
+            let key = js(jat(keys, i));
+            if !first {
+                out = out + ",";
+            }
+            out = out + jstr(key) + ":" + jcanonical(jget(value, key));
+            first = false;
+            i += 1;
+        }
+        out + "}"
+    } else if t == "array" {
+        let out = "[";
+        let first = true;
+        let i = 0;
+        while i < jlen(value) {
+            if !first {
+                out = out + ",";
+            }
+            out = out + jcanonical(jat(value, i));
+            first = false;
+            i += 1;
+        }
+        out + "]"
+    } else if t == "string" {
+        jstr(value)
+    } else if t == "null" {
+        "null"
+    } else {
+        js(value)
+    }
+}
+
+fn list_configured() {
+    let config = load_config();
+    let providers = jget(config, "providers");
+    let out = [];
+    if jtype(providers) == "array" {
+        let i = 0;
+        while i < jlen(jcanonical(providers)) {
+            let p = jat(jcanonical(providers), i);
+            let id = js(jget(p, "id"));
+            let key = js(jget(p, "apiKey"));
+            let base = js(jget(p, "baseUrl"));
+            if s_starts_with(id, "default-") && key == "" && base == "" {
+                i += 1;
+                continue;
+            }
+            out.push(p);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn save_provider(provider_id, name, ptype, api_key, base_url) {
+    // Host-side merge (TS addProvider + switchActiveProvider): atomic
+    // model-config.json rewrite with preset activation.
+    sa_upsert_provider(provider_id, name, ptype, api_key, base_url)
+}
+
+fn show_templates() {
+    sa_print("╔══[ 🚀 SUPERAGENT │ FIRST-RUN SETUP ]══╗\n");
+    sa_print("Configure a provider profile and API key. Saved to model-config.json.\n\n");
+    for t in TEMPLATES {
+        sa_print("  " + t[0] + ". " + t[1] + "\n");
+    }
+    sa_print("\nType the number (or name) of the provider, or press Enter to cancel: ");
+}
+
+pub fn handle_line(line) {
+    if s_trim(line) == "" {
+        return "";
+    }
+    let parsed = jparse_any(s_trim(line));
+    if js(jget(parsed, "ok")) != "true" {
+        return "";
+    }
+    let payload = js(jget(parsed, "json"));
+    if js(jget(payload, "wizard_action")) == "run" {
+        show_templates();
+        let choice = s_trim(sa_read_line());
+        if choice == "" {
+            sa_print("\nSetup cancelled.\n");
+            return "{\"status\":\"cancelled\"}";
+        }
+        let ptype = resolve_provider_type(choice);
+        if ptype == "" {
+            sa_print("\nUnrecognized provider choice; setup cancelled.\n");
+            return "{\"status\":\"cancelled\"}";
+        }
+        if uses_oauth(ptype) {
+            sa_print("\nOAuth providers (ChatGPT/Antigravity) need the interactive TS wizard for the browser sign-in flow.\nRun: bun src/cli.tsx  (choose 1. Run Setup Wizard)\n");
+            return "{\"status\":\"oauth_unsupported\"}";
+        }
+        let default_base = "";
+        for t in TEMPLATES {
+            if t[2] == ptype { default_base = t[3]; }
+        }
+        sa_print("\nProfile name (e.g. " + ptype + ", or press Enter for \"" + ptype + "\"): ");
+        let profile_name = s_trim(sa_read_line());
+        if profile_name == "" { profile_name = ptype; }
+        let base_hint = if default_base != "" { ": " + default_base } else { "" };
+        sa_print("\nBase URL (press Enter for default" + base_hint + "):\n> ");
+        let base_url = s_trim(sa_read_line());
+        if base_url == "" {
+            base_url = default_base;
+        }
+        if base_url != "" && !s_starts_with(s_lower(base_url), "http://") && !s_starts_with(s_lower(base_url), "https://") {
+            base_url = "https://" + base_url;
+        }
+        let api_key = "";
+        if !is_local_provider(ptype) {
+            sa_print("\nAPI key for " + ptype + " (input hidden, Enter to submit): ");
+            api_key = s_trim(sa_read_line_secret());
+            if api_key == "" {
+                sa_print("\nAPI key is required for " + ptype + ". Please paste your key.\n");
+                return "{\"status\":\"cancelled\"}";
+            }
+        }
+        let provider_id = "";
+        let i = 0;
+        while i < s_len(profile_name) {
+            let ch = s_slice(profile_name, i, 1);
+            let lower = s_lower(ch);
+            let b = s_byte(lower, 0);
+            let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45;
+            if ok {
+                provider_id = provider_id + lower;
+            }
+            i += 1;
+        }
+        if provider_id == "" { provider_id = ptype; }
+        let result = save_provider(provider_id, profile_name, ptype, api_key, base_url);
+        if result != "ok" {
+            sa_print("\n" + result + "\n");
+            return "{\"status\":\"error\"}";
+        }
+        sa_print("\nSuccessfully configured provider profile: " + profile_name + " (" + ptype + ")" + (if base_url != "" { "\nBase URL: " + base_url } else { "" }) + "\nSaved to model-config.json\n");
+        return "{\"status\":\"saved\",\"providerId\":\"" + provider_id + "\"}";
+    }
+    ""
+}
