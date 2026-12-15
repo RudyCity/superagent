@@ -271,6 +271,7 @@ fn parse_args(args) {
     let value = "";
     let token_arg = "";
     let session_arg = "";
+    let prompt_arg = "";
     let continue_latest = false;
     let list_sessions = false;
     let i = 0;
@@ -298,6 +299,15 @@ fn parse_args(args) {
             session_arg = s_slice(arg, 17, s_len(arg) - 17);
         } else if arg == "--continue" {
             continue_latest = true;
+        } else if arg == "--prompt" || arg == "--initial-prompt" {
+            if i + 1 < args.len() {
+                i += 1;
+                prompt_arg = args[i];
+            }
+        } else if s_starts_with(arg, "--prompt=") {
+            prompt_arg = s_slice(arg, 9, s_len(arg) - 9);
+        } else if s_starts_with(arg, "--initial-prompt=") {
+            prompt_arg = s_slice(arg, 17, s_len(arg) - 17);
         } else if arg == "--list-sessions" || arg == "--sessions" {
             list_sessions = true;
         }
@@ -325,6 +335,7 @@ fn parse_args(args) {
         session_arg: session_arg,
         continue_latest: continue_latest,
         list_sessions: list_sessions,
+        prompt_arg: prompt_arg,
     }
 }
 
@@ -1193,6 +1204,7 @@ fn print_usage() {
     sa_print("  --attach-token <token>      Core auth token (else read from ~/.superagent-r/server-info*.json)\n");
     sa_print("  --session <id>              Resume a stored session on start\n");
     sa_print("  --continue                  Resume the newest stored session\n");
+    sa_print("  --prompt <text>             Send an initial message after connecting\n");
     sa_print("  --list-sessions             Print stored sessions and exit\n");
 }
 
@@ -1280,6 +1292,9 @@ pub fn main() {
     subscribe(st);
     if cfg.session_arg != "" || cfg.continue_latest {
         resume_into(st, cfg.session_arg, cfg.continue_latest);
+    }
+    if cfg.prompt_arg != "" {
+        send_to_core(st, cfg.prompt_arg);
     }
     prompt(st);
 

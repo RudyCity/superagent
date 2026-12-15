@@ -1411,6 +1411,11 @@ contracts below, captured from source and live responses:
   tunnel-client manager against it (openai-tunnel:// info
   shape preserved), falling back to the TS fork on failure
   with full cleanup (tunnel-client stop + gateway kill).
+- **C168 TTY initial-prompt delegates to attach --prompt**
+  (slice 164): attach gains --prompt/--initial-prompt (sent
+  after startup resume via lazy-init send path); cliMain TTY
+  delegation now also covers positional initial prompts.
+  Remaining Ink-only paths: setup wizard and SSH workspaces.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1587,6 +1592,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U270** TUI tranche limits (slice 164): setup wizard and
+  SSH workspace launches remain on Ink; SUPERAGENT_TUI_NATIVE=0
+  still forces Ink everywhere. Ink retirement requires setup
+  wizard + SSH attach equivalents (not yet scoped).
 - **U269** OpenAI tranche limits (slice 163): successful
   control-plane registration is credential-gated and was not
   proven live (no OpenAI tunnel credentials in this
@@ -3822,6 +3831,12 @@ Slice 163 (measured 2026-12-15):
 | CLI openai start wiring | TS legacy server + tunnel-client | native attempt logged ([native-owner] openai tunnel start failed: Missing OpenAI runtime API key) then TS fallback same error, exit 1 | ✓ |
 | Failure cleanup | TS handle close | no orphan native owner: port free, lease removed | ✓ |
 
+Slice 164 (measured 2026-12-15):
+
+| Target | Baseline | Slice 164 after | Verdict |
+|:---|---:|:---|:---|
+| TTY initial prompt | Ink App with initialPrompt | PTY: `cli.tsx "initial prompt164"` -> attach UI echoes prompt, ATTACH164-REPLY received without typing | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3879,7 +3894,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–163 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–164 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

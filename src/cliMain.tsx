@@ -578,7 +578,6 @@ export async function runCli() {
     // workspace launches the attach client cannot express.
     if (
       process.env.SUPERAGENT_TUI_NATIVE !== "0" &&
-      !initialPrompt.trim() &&
       !sshVal &&
       !process.argv.includes("setup") &&
       !process.argv.includes("--setup")
@@ -588,6 +587,7 @@ export async function runCli() {
       if (resolveNativeAttachBinary()) {
         const attachTarget = process.env.SUPERAGENT_ATTACH_TARGET?.trim();
         const attachArgs = attachTarget ? ["--attach", attachTarget] : ["--attach"];
+        if (initialPrompt.trim()) attachArgs.push("--prompt", initialPrompt);
         if (typeof autoResume === "string") attachArgs.push("--session", autoResume);
         else if (autoResume === true) attachArgs.push("--continue");
         try {

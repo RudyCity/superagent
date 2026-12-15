@@ -981,3 +981,8 @@ back cleanly with no orphan owner. Live: skip-tunnel initialize
 + credential-failure cleanup verified (registration itself is
 credential-gated).
 
+Slice 164 (TTY initial-prompt delegation) evidence: attach
+--prompt flag + cliMain forwarding; PTY proof shows argv
+prompt echoed and answered by the native attach UI. Setup
+wizard and SSH launches remain Ink-only.
+
