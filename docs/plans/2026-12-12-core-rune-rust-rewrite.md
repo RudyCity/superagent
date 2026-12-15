@@ -1365,6 +1365,13 @@ contracts below, captured from source and live responses:
   the single-instance plugin can forward the launch. Bin dir
   derives from tray config_dir() (SUPERAGENT_CONFIG_DIR-aware),
   not dirs::home_dir (which ignores USERPROFILE overrides).
+- **C162 Native daemon memory-retention sweep**
+  (slice 158): system-memory-retention-sweep jobs now execute
+  natively — rmemory export (oldest-first) -> native
+  rm_preview_retention -> per-item CAS mark-expired against
+  slice-memories.db (marked_expired/conflict/not_found/
+  skipped-missing-token) -> history prune dry-run counts.
+  Output JSON mirrors TS {memory, history} shape.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1541,6 +1548,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U264** Sweep tranche limits (slice 158): export paging is
+  oldest-first via client re-sort (native export sorts desc);
+  checkpoints count is always 0 (no checkpoints table in the
+  native schema); CAS updates metadata.updatedAt in-place.
+  Remaining daemon TS gaps: pinned-skill injection/outcomes,
+  notifyGateway delivery, file-lock contention guard.
 - **U263** Staging tranche limits (slice 157): staging runs on
   every launch (cheap stat checks; copies only when stale);
   a running Core binary in bin/ keeps its old copy until a
@@ -3698,6 +3711,13 @@ Slice 157 (measured 2026-12-15):
 | Packaged install staging | binaries beside tray only; CLI bin lookup misses | built tray launched with isolated SUPERAGENT_CONFIG_DIR: core+daemon+anchor staged into bin/ with matching sizes | ✓ |
 | Single-instance interplay | staging in .setup never runs on forwarded launches | staging in main() before plugin init; second-instance launches still stage | ✓ |
 
+Slice 158 (measured 2026-12-15):
+
+| Target | Baseline | Slice 158 after | Verdict |
+|:---|---:|:---|:---|
+| Sweep execution | TS runMemoryRetentionSweep + prune dry-run | native daemon run: markedExpired=1, skippedQuarantined=1, missing-token skipped, durable untouched, DB lifecycle=expired | ✓ |
+| Ledger integration | TS executeJob ledger | two successes attempts 1-2 recorded | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3755,7 +3775,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–157 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–158 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

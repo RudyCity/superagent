@@ -947,3 +947,8 @@ sibling native binaries into <config_dir>/bin on every launch
 self-stage for CLI resolvers. Live: isolated-config launch
 staged core/daemon/anchor with matching sizes.
 
+Slice 158 (native daemon sweep) evidence: system-memory-
+retention-sweep executes natively (export -> preview -> CAS
+expire + history dry-run) instead of failing closed. Live:
+seeded temporary row expired, durable/quarantined preserved.
+

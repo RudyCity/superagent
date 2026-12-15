@@ -135,7 +135,7 @@ fn rmemory_db_path() -> std::path::PathBuf {
         .join("slice-memories.db")
 }
 
-fn open_rmemory_db() -> Result<Connection, String> {
+pub(crate) fn open_rmemory_db() -> Result<Connection, String> {
     let path = rmemory_db_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -2858,7 +2858,7 @@ pub(crate) fn execute_rmemory_review(req: &TurnRequest, args: &Value) -> (String
     }
 }
 
-fn rm_preview_retention(
+pub(crate) fn rm_preview_retention(
     records: &[(String, String, String, Value)],
     now_ms: i64,
     limit: i64,
