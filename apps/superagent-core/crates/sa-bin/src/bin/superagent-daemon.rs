@@ -1,0 +1,85 @@
+//! `superagent-daemon`: native daemon job CLI (slice 149 tranche 1).
+//!
+//! Implements the job-management subcommands (status/top/list/add/
+//! remove) over `daemon-jobs.json` in the config dir, mirroring
+//! daemonCli.ts output. Scheduler execution subcommands
+//! (start/stop/run/runs/inspect-run) remain with the TS runtime until
+//! the native scheduler tranche lands; the TS CLI only delegates the
+//! subcommands implemented here.
+
+use sa_core::daemon_jobs::run_daemon_cli;
+use sa_core::host::{configure, CoreConfig};
+use std::path::PathBuf;
+
+fn default_config_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("SUPERAGENT_CONFIG_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    sa_core::host::home_dir().join(".superagent-r")
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut config_dir: Option<String> = None;
+    let mut db_path: Option<String> = None;
+    let mut i = 0;
+    while i < argv.len() {
+        let arg = &argv[i];
+        if arg == "--config-dir" {
+            config_dir = argv.get(i + 1).cloned();
+        } else if let Some(v) = arg.strip_prefix("--config-dir=") {
+            config_dir = Some(v.to_string());
+        } else if arg == "--db" {
+            db_path = argv.get(i + 1).cloned();
+        } else if let Some(v) = arg.strip_prefix("--db=") {
+            db_path = Some(v.to_string());
+        } else if arg == "--help" || arg == "-h" {
+            println!("superagent-daemon (native daemon job CLI)");
+            println!("  subcommands: status | top | list | add | remove");
+            println!("  --config-dir <p>  Config dir (default ~/.superagent-r or $SUPERAGENT_CONFIG_DIR)");
+            println!("  --db <path>       history.db path override");
+            std::process::exit(0);
+        }
+        i += 1;
+    }
+
+    let config_dir = config_dir
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(default_config_dir);
+    let db_path = db_path
+        .unwrap_or_else(|| config_dir.join("history.db").to_string_lossy().replace('\\', "/"));
+
+    configure(
+        CoreConfig {
+            config_dir: config_dir.to_string_lossy().replace('\\', "/"),
+            db_path,
+            port: 0,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            default_client_mode: "tline".to_string(),
+            supervised: false,
+        },
+        argv.clone(),
+    );
+
+    // Strip bin-level flags so args[0] is the daemon subcommand.
+    let mut cli_args: Vec<String> = Vec::new();
+    let mut skip_next = false;
+    for a in &argv {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if a == "--config-dir" || a == "--db" {
+            skip_next = true;
+            continue;
+        }
+        if a.starts_with("--config-dir=") || a.starts_with("--db=") {
+            continue;
+        }
+        cli_args.push(a.clone());
+    }
+    std::process::exit(run_daemon_cli(&cli_args, &config_dir));
+}

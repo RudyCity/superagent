@@ -212,6 +212,33 @@ try {
   console.warn("[SuperAgent Tray] Native ACP staging notice: " + (err?.message || err));
 }
 
+// 2d. Stage the native daemon CLI next to the tray (slice 149).
+// The TS CLI resolves ~/.superagent-r/bin/superagent-daemon.exe for the
+// job-management subcommands (SUPERAGENT_DAEMON_BIN first); absence
+// keeps the TS daemonCli fallback.
+try {
+  const daemonSource = path.join(root, "apps", "superagent-core", "target", "release", "superagent-daemon.exe");
+  if (fs.existsSync(daemonSource)) {
+    const daemonBinary = fs.readFileSync(daemonSource);
+    if (daemonBinary.subarray(0, 2).toString("ascii") === "MZ" && daemonBinary.length > 100_000) {
+      const daemonDestination = path.join(binDir, "superagent-daemon.exe");
+      const daemonTemporary = daemonDestination + "." + process.pid + ".tmp";
+      try {
+        fs.writeFileSync(daemonTemporary, daemonBinary, { flag: "w" });
+        fs.renameSync(daemonTemporary, daemonDestination);
+        console.log("[SuperAgent Tray] Installed native daemon CLI to " + daemonDestination);
+      } catch (err: any) {
+        try { fs.rmSync(daemonTemporary, { force: true }); } catch {}
+        console.warn("[SuperAgent Tray] Native daemon binary is locked by a running process: " + daemonDestination);
+      }
+    }
+  } else if (!isAuto) {
+    console.warn("[SuperAgent Tray] No native daemon build found (apps/superagent-core/target/release/superagent-daemon.exe). Run with --build to build and stage it.");
+  }
+} catch (err: any) {
+  console.warn("[SuperAgent Tray] Native daemon staging notice: " + (err?.message || err));
+}
+
 // 3. Stage into immutable slot and promote activeDigest in tray-release-state.json
 try {
   const { stageTrustedTrayRelease, promoteTrayRelease, readTrayReleaseState } =

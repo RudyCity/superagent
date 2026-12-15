@@ -512,6 +512,24 @@ if (cmdFirst === "drain" || cmdFirst === "stop") {
 const daemonIndex = process.argv.findIndex(arg => arg === "daemon" || arg === "--daemon");
 if (daemonIndex !== -1) {
   const daemonArgs = process.argv.slice(daemonIndex + 1);
+  // Native daemon job CLI (slice 149) handles the job-management
+  // subcommands; start/stop/run/runs stay on the TS runtime until the
+  // native scheduler tranche lands.
+  const daemonSub = (daemonArgs[0] ?? "status").toLowerCase();
+  const nativeDaemonSubs = new Set(["status", "top", "dashboard", "dash", "list", "add", "remove", "delete"]);
+  if (nativeDaemonSubs.has(daemonSub)) {
+    const { resolveNativeDaemonBinary } = await import("./core/runtime/nativeCoreSpawn.js");
+    const nativeDaemon = resolveNativeDaemonBinary();
+    if (nativeDaemon) {
+      const { spawn: spawnDaemonChild } = await import("node:child_process");
+      const child = spawnDaemonChild(nativeDaemon, daemonArgs, { stdio: "inherit", windowsHide: true });
+      const code = await new Promise<number>((resolve) => {
+        child.once("error", () => resolve(1));
+        child.once("exit", (c, signal) => resolve(typeof c === "number" ? c : signal ? 130 : 1));
+      });
+      process.exit(code);
+    }
+  }
   const { handleDaemonCli } = await import("./core/daemon/daemonCli.js");
   await handleDaemonCli(daemonArgs);
   process.exit(0);

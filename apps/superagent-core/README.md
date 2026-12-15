@@ -893,3 +893,9 @@ Core. Live: initialize/session/prompt/goal/cancel semantics and the
 HTTP adapter verified end-to-end (17 checks); TS CLI `--acp`
 delegates to the native binary with TS fallback.
 
+Slice 149 (native daemon job CLI) evidence: `superagent-daemon`
+bin + `daemon_jobs.rs` host (cron port, atomic jobs store with
+backup recovery, TS-identical status/list/add/top/remove output).
+Live: 21 checks incl. legacy-file interop and TS CLI delegation.
+Scheduler execution (start/run/runs) remains the next tranche.
+

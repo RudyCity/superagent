@@ -186,3 +186,33 @@ export function resolveNativeAcpBinary(): string | null {
   }
   return null;
 }
+
+/**
+ * Resolve the native daemon CLI binary (Rune+Rust, apps/superagent-core
+ * bin `superagent-daemon`, slice 149): SUPERAGENT_DAEMON_BIN env,
+ * installed sibling in ~/.superagent-r/bin, then in-repo release
+ * builds (dev).
+ */
+export function resolveNativeDaemonBinary(): string | null {
+  const explicit = process.env.SUPERAGENT_DAEMON_BIN?.trim();
+  if (explicit && fs.existsSync(explicit)) return explicit;
+
+  const exeName = process.platform === "win32" ? "superagent-daemon.exe" : "superagent-daemon";
+  const candidates: string[] = [path.join(os.homedir(), ".superagent-r", "bin", exeName)];
+
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const roots = new Set<string>();
+    roots.add(path.resolve(here, ".."));
+    roots.add(path.resolve(here, "..", "..", ".."));
+    for (const root of roots) {
+      candidates.push(path.join(root, "apps", "superagent-core", "target", "release", exeName));
+      candidates.push(path.join(root, "apps", "superagent-core", "target", "release-fast", exeName));
+    }
+  } catch {}
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}

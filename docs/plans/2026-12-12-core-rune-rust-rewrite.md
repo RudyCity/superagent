@@ -1288,6 +1288,15 @@ contracts below, captured from source and live responses:
   binary (SUPERAGENT_ACP_BIN > ~/.superagent-r/bin > dev builds),
   TS runtime kept as fallback. Install script stages
   superagent-acp.exe next to the tray like core/attach.
+- **C153 Native daemon job CLI (`superagent-daemon` bin)**
+  (slice 149, tranche 1): cron parser/next-run/describe ported
+  bug-compatibly (incl. TS single-value-step quirk), jobs store
+  over `daemon-jobs.json` with .bak recovery, atomic writes and
+  TS hydrate/validation rules (`daemon_jobs.rs`). CLI subcommands
+  status/top/list/add/remove mirror daemonCli.ts output exactly.
+  TS CLI `daemon` delegates those subcommands to the native
+  binary (SUPERAGENT_DAEMON_BIN > ~/.superagent-r/bin > dev);
+  install script stages superagent-daemon.exe (0.42 MB release).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1464,6 +1473,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U255** Daemon scheduler execution still TS (slice 149):
+  start/stop/run/runs/inspect-run stay on the TS runtime (native
+  scheduler + run ledger execution is the next tranche). Status
+  from the standalone native CLI reports the CLI process itself
+  (Running: No, Uptime 0s) exactly like a standalone TS CLI
+  invocation. Next Run formatting uses en-US-style local format
+  rather than ICU locale strings.
 - **U254** ACP tranche limits (slice 148): session/cancel stops ACP
   forwarding but cannot abort the underlying Core turn (no native
   abort route yet — TS agent.abort() equivalent pending); terminal
@@ -3485,6 +3501,15 @@ Slice 148 (measured 2026-12-15):
 | HTTP POST /api/acp + SSE stream | TS AcpHttpServer | initialize 200; session/new; SSE saw text_chunk + done frames | ✓ |
 | CLI delegation | TS `--acp` server | native binary preferred (resolver + fallback), install staging block added | ✓ |
 
+Slice 149 (measured 2026-12-15):
+
+| Target | Baseline | Slice 149 after | Verdict |
+|:---|---:|:---|:---|
+| Cron validation | TS cronParser | invalid `61 * * * *` rejected pre-add; invalid skill rejected with TS message | ✓ |
+| Job add/list/top/status | TS daemonCli | add -> file shape (mode single, nextRun future), list, dashboard ACTIVE, status counts | ✓ |
+| Legacy file interop | TS hydrate | mode:multi + expired queued job loads (lastStatus error), remove rewrites valid array, .bak created | ✓ |
+| TS CLI delegation | TS daemonCli | `daemon add` via cli.tsx persisted through native binary | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3542,7 +3567,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–148 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–149 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
