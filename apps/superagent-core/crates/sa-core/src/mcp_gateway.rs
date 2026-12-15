@@ -40,6 +40,7 @@ pub struct McpOwnerConfig {
     pub tool_exposure: String,
     pub external_base_url: Option<String>,
     pub auth_mode: String,
+    pub skip_quick_tunnel: bool,
 }
 
 #[derive(Clone)]
@@ -1139,7 +1140,12 @@ pub fn run_mcp_owner_server(script: &str, config: McpOwnerConfig) -> i32 {
         owned_tunnel: false,
     };
 
-    // Quick tunnel when no external anchor base was provided.
+    // Quick tunnel when no external anchor base was provided (unless
+    // the caller manages the public ingress itself, e.g. OpenAI
+    // tunnel-client mode: --mcp-skip-tunnel).
+    if shared.base_url.is_empty() && config.skip_quick_tunnel {
+        shared.base_url = format!("http://127.0.0.1:{}", config.port);
+    }
     if shared.base_url.is_empty() {
         match start_quick_tunnel(config.port) {
             Ok(tunnel) => {

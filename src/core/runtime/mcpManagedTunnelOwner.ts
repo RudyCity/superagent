@@ -393,7 +393,8 @@ async function tryStartNativeManagedOwner(input: {
   const binary = resolveNativeCoreBinary();
   if (!binary) return null;
   const options = parseStartOptions(input.args);
-  if (options.tunnelProvider === "openai" || options.tunnelId) return null;
+  const isOpenAi = options.tunnelProvider === "openai" || Boolean(options.tunnelId);
+  if (isOpenAi && !options.tunnelId) return null;
   if (!options.tunnelProvider && !options.tunnelId && getOpenAiMcpTunnelConfig().tunnelId) return null;
   const authMode = options.authMode || "static-bearer";
   const nonce = crypto.randomBytes(32).toString("hex");
@@ -407,6 +408,10 @@ async function tryStartNativeManagedOwner(input: {
     "--config-dir", ownerRootDir(),
     "--workspace", input.workspacePath,
     ...(input.externalAnchorUrl ? ["--mcp-external-url", `${input.externalAnchorUrl}/mcp`] : []),
+    ...(isOpenAi ? ["--mcp-skip-tunnel"] : []),
+    ...(isOpenAi && authMode === "oauth" && options.oauthPublicBaseUrl
+      ? ["--mcp-external-url", options.oauthPublicBaseUrl]
+      : []),
     ...(options.allowDangerous ? ["--mcp-allow-dangerous"] : []),
     ...(options.toolExposure ? ["--mcp-tool-exposure", options.toolExposure] : []),
   ], {
@@ -459,6 +464,9 @@ async function tryStartNativeManagedOwner(input: {
   // tunnels read the gateway-owned public URL from its state file.
   let publicUrl: string;
   let oauthOrigin: string;
+  let openAiTunnelId: string | undefined;
+  let openAiAdminUrl: string | undefined;
+  let openAiReady: boolean | undefined;
   if (input.externalAnchorUrl) {
     const anchorPort = Number(option(input.args, "--anchor-port"));
     const anchorLease = Number.isSafeInteger(anchorPort) ? readMcpTunnelAnchorLease(anchorPort) : null;
@@ -539,6 +547,40 @@ async function tryStartNativeManagedOwner(input: {
     cleanup();
     return null;
   }
+  } else if (isOpenAi) {
+    // OpenAI Secure MCP Tunnel (slice 163): native gateway serves
+    // /mcp locally (--mcp-skip-tunnel); the TS tunnel-client manager
+    // spawns tunnel-client against it exactly like the legacy path.
+    const tunnelId = options.tunnelId!;
+    publicUrl = `openai-tunnel://${tunnelId}`;
+    oauthOrigin = options.oauthPublicBaseUrl ?? `http://127.0.0.1:${input.port}`;
+    openAiTunnelId = tunnelId;
+    try {
+      const { startOpenAiTunnel } = await import("../mcp/openaiTunnelClient.js");
+      let bearerToken: string | undefined;
+      if (authMode !== "oauth") {
+        try {
+          bearerToken = fs.readFileSync(path.join(ownerRootDir(), `mcp-owner-${input.port}.token`), "utf8").trim() || undefined;
+        } catch {}
+      }
+      const status = await startOpenAiTunnel({
+        tunnelId,
+        mcpPort: input.port,
+        apiKey: options.openAiApiKey,
+        profile: options.openAiProfile,
+        bearerToken,
+      });
+      openAiAdminUrl = status.adminUrl;
+      openAiReady = status.ready;
+    } catch (openAiError) {
+      console.error("[native-owner] openai tunnel start failed:", openAiError instanceof Error ? openAiError.message : String(openAiError));
+      try {
+        const { stopOpenAiTunnel } = await import("../mcp/openaiTunnelClient.js");
+        await stopOpenAiTunnel(input.port);
+      } catch {}
+      cleanup();
+      return null;
+    }
   } else {
     // Quick tunnel: the native gateway owns its cloudflared child and
     // publishes the trycloudflare URL into its state file at startup.
@@ -581,7 +623,14 @@ async function tryStartNativeManagedOwner(input: {
       ? MCP_TOOL_DEFINITIONS.filter((t) => !DISABLED_MCP_TOOLS.has(t.name)).length
       : getDefaultSafeTools().length,
     authMode,
-    tunnelProvider: "cloudflare",
+    tunnelProvider: isOpenAi ? "openai" : "cloudflare",
+    ...(isOpenAi
+      ? {
+          openAiTunnelId,
+          adminUrl: openAiAdminUrl,
+          ready: openAiReady,
+        }
+      : {}),
     ...(authMode === "oauth"
       ? {
           bootstrapCode: readTrimmed(path.join(root, `mcp-owner-${input.port}.bootstrap`)) || undefined,

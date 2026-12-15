@@ -1404,6 +1404,13 @@ contracts below, captured from source and live responses:
   turns settle cancelled (DB + SSE), pending prompts of the
   session resolve denied. ACP session/cancel now posts abort
   to the underlying Core turn (closes U254 cancel gap).
+- **C167 Native owner for OpenAI tunnel starts**
+  (slice 163): gateway gains --mcp-skip-tunnel (local-only
+  base URL, no cloudflared child); CLI openai starts spawn
+  the native gateway with skip-tunnel and drive the TS
+  tunnel-client manager against it (openai-tunnel:// info
+  shape preserved), falling back to the TS fork on failure
+  with full cleanup (tunnel-client stop + gateway kill).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1580,6 +1587,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U269** OpenAI tranche limits (slice 163): successful
+  control-plane registration is credential-gated and was not
+  proven live (no OpenAI tunnel credentials in this
+  environment); the wired path verifiably spawns the native
+  gateway, attempts tunnel-client start, and leaves no
+  orphan owner on failure. Remaining TS: Ink fallbacks only.
 - **U268** Abort tranche limits (slice 162): cancellation is
   cooperative between rounds/tool calls — a single long
   provider stream is not interrupted mid-response; subagent
@@ -3801,6 +3814,14 @@ Slice 162 (measured 2026-12-15):
 | Abort validation | TS guards | unknown session 400 TS message; all=true 200 scope all | ✓ |
 | ACP session/cancel | forwarding stop only (U254) | cancel posts abort; ACP sees Task aborted by user; DB turn cancelled | ✓ |
 
+Slice 163 (measured 2026-12-15):
+
+| Target | Baseline | Slice 163 after | Verdict |
+|:---|---:|:---|:---|
+| Gateway skip-tunnel mode | quick tunnel always spawned | --mcp-skip-tunnel serves /mcp initialize locally, lease pid == spawned core, no trycloudflare URL | ✓ |
+| CLI openai start wiring | TS legacy server + tunnel-client | native attempt logged ([native-owner] openai tunnel start failed: Missing OpenAI runtime API key) then TS fallback same error, exit 1 | ✓ |
+| Failure cleanup | TS handle close | no orphan native owner: port free, lease removed | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3858,7 +3879,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–162 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–163 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

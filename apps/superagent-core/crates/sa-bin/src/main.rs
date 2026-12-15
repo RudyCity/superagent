@@ -35,6 +35,7 @@ struct Cli {
     mcp_tool_exposure: Option<String>,
     mcp_external_url: Option<String>,
     mcp_workspace: Option<String>,
+    mcp_skip_tunnel: bool,
 }
 
 fn parse_cli(args: &[String]) -> Cli {
@@ -50,6 +51,7 @@ fn parse_cli(args: &[String]) -> Cli {
     let mut mcp_tool_exposure: Option<String> = None;
     let mut mcp_external_url: Option<String> = None;
     let mut mcp_workspace: Option<String> = None;
+    let mut mcp_skip_tunnel = false;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -108,6 +110,8 @@ fn parse_cli(args: &[String]) -> Cli {
             mcp_external_url = next.cloned();
         } else if let Some(v) = arg.strip_prefix("--mcp-external-url=") {
             mcp_external_url = Some(v.to_string());
+        } else if arg == "--mcp-skip-tunnel" {
+            mcp_skip_tunnel = true;
         } else if arg == "--workspace" {
             mcp_workspace = next.cloned();
         } else if let Some(v) = arg.strip_prefix("--workspace=") {
@@ -125,7 +129,7 @@ fn parse_cli(args: &[String]) -> Cli {
         }
         i += 1;
     }
-    Cli { port, config_dir, db_path, chrome_extension, mcp_owner, mcp_nonce, mcp_created_at, mcp_auth_mode, mcp_allow_dangerous, mcp_tool_exposure, mcp_external_url, mcp_workspace }
+    Cli { port, config_dir, db_path, chrome_extension, mcp_owner, mcp_nonce, mcp_created_at, mcp_auth_mode, mcp_allow_dangerous, mcp_tool_exposure, mcp_external_url, mcp_workspace, mcp_skip_tunnel }
 }
 
 fn default_config_dir() -> PathBuf {
@@ -589,6 +593,7 @@ fn run_mcp_owner(cli: &Cli, config_dir: &PathBuf, argv: &[String]) -> i32 {
             .unwrap_or_else(|| "full".to_string()),
         external_base_url: cli.mcp_external_url.clone(),
         auth_mode,
+        skip_quick_tunnel: cli.mcp_skip_tunnel,
     };
     sa_core::mcp_gateway::run_mcp_owner_server(MCP_SCRIPT, config)
 }

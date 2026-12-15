@@ -974,3 +974,10 @@ rounds/tools and pending prompts resolve denied. ACP
 session/cancel now drives Core abort end-to-end. Live: direct
 abort + ACP cancel both settle DB turns cancelled.
 
+Slice 163 (native OpenAI tunnel owner) evidence: gateway
+--mcp-skip-tunnel serves /mcp locally; CLI openai starts spawn
+the native gateway and drive tunnel-client against it, falling
+back cleanly with no orphan owner. Live: skip-tunnel initialize
++ credential-failure cleanup verified (registration itself is
+credential-gated).
+
