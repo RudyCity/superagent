@@ -1308,6 +1308,14 @@ contracts below, captured from source and live responses:
   with TS-identical formatting + secret redaction. TS CLI
   `daemon` now delegates every subcommand to the native binary.
   New dep: sha1 (getWorkspaceId parity, verified against TS hash).
+- **C155 TS CLI `--mcp` delegates to native MCP stdio server**
+  (slice 151): cli.tsx `--mcp`/`--mcp-server`/`mcp-server` now
+  spawns `superagent-mcp` (SUPERAGENT_MCP_BIN >
+  ~/.superagent-r/bin > dev builds) with inherited stdio,
+  TS server kept as fallback, tray auto-launch preserved.
+  Install script stages superagent-mcp.exe (2e block) like
+  core/attach/acp/daemon. All CLI server entrypoints now
+  resolve to native binaries first.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1484,6 +1492,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U257** Remaining TS tunnel orchestration (slice 151):
+  CLI-initiated `mcp tunnel start` still forks the TS managed
+  tunnel owner (mcpManagedTunnelOwner.ts, 1063 lines) instead
+  of the native mcp-named-owner launcher; tray-initiated
+  tunnels are already fully native. Next slice targets that
+  fork path, then TUI thin-client and NSIS packaging.
 - **U256** Daemon execution tranche limits (slice 150):
   system-memory-retention-sweep kind fails closed natively
   (TS runs the internal sweep); pinned-skill content is not
@@ -3543,6 +3557,15 @@ Slice 150 (measured 2026-12-15):
 | Scheduler tick | TS startDaemon loop | `start --tick-ms` executed every-minute job on tick; stop prints TS line exit0 | ✓ |
 | TS CLI delegation | TS daemonCli | `daemon runs` via cli.tsx served by native binary | ✓ |
 
+Slice 151 (measured 2026-12-15):
+
+| Target | Baseline | Slice 151 after | Verdict |
+|:---|---:|:---|:---|
+| CLI `--mcp` delegation | TS startSuperagentMcpServer in-process | bun src/cli.tsx --mcp -> native bin; initialize result native shape | ✓ |
+| tools/list parity | slice-142 catalog | 250 tools, singular read_file hidden | ✓ |
+| tools/call via CLI | TS dispatch | read_file marker + write_file persisted through native | ✓ |
+| Unknown method | -32601 | -32601 Method not found | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3600,7 +3623,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–150 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–151 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

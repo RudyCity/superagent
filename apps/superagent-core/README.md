@@ -905,3 +905,9 @@ headless Core execution with allowlist permissions, runs/
 inspect-run with redaction, and full TS CLI delegation.
 Live: 23 checks incl. TS-hash project_id parity and tick run.
 
+Slice 151 (CLI --mcp delegation) evidence: TS CLI spawns the
+native superagent-mcp binary (SUPERAGENT_MCP_BIN > staged > dev)
+with TS fallback; install script stages superagent-mcp.exe.
+Live: initialize/tools-list(250)/read/write calls through
+bun src/cli.tsx --mcp all pass.
+

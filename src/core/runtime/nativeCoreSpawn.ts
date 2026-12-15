@@ -216,3 +216,33 @@ export function resolveNativeDaemonBinary(): string | null {
   }
   return null;
 }
+
+/**
+ * Resolve the native MCP stdio server binary (Rune+Rust,
+ * apps/superagent-core bin `superagent-mcp`, slice 142):
+ * SUPERAGENT_MCP_BIN env, installed sibling in ~/.superagent-r/bin,
+ * then in-repo release builds (dev).
+ */
+export function resolveNativeMcpBinary(): string | null {
+  const explicit = process.env.SUPERAGENT_MCP_BIN?.trim();
+  if (explicit && fs.existsSync(explicit)) return explicit;
+
+  const exeName = process.platform === "win32" ? "superagent-mcp.exe" : "superagent-mcp";
+  const candidates: string[] = [path.join(os.homedir(), ".superagent-r", "bin", exeName)];
+
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const roots = new Set<string>();
+    roots.add(path.resolve(here, ".."));
+    roots.add(path.resolve(here, "..", "..", ".."));
+    for (const root of roots) {
+      candidates.push(path.join(root, "apps", "superagent-core", "target", "release", exeName));
+      candidates.push(path.join(root, "apps", "superagent-core", "target", "release-fast", exeName));
+    }
+  } catch {}
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}

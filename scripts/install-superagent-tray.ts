@@ -239,6 +239,32 @@ try {
   console.warn("[SuperAgent Tray] Native daemon staging notice: " + (err?.message || err));
 }
 
+// 2e. Stage the native MCP stdio server next to the tray (slice 151).
+// The TS CLI resolves ~/.superagent-r/bin/superagent-mcp.exe for --mcp
+// (SUPERAGENT_MCP_BIN first); absence keeps the TS MCP fallback.
+try {
+  const mcpSource = path.join(root, "apps", "superagent-core", "target", "release", "superagent-mcp.exe");
+  if (fs.existsSync(mcpSource)) {
+    const mcpBinary = fs.readFileSync(mcpSource);
+    if (mcpBinary.subarray(0, 2).toString("ascii") === "MZ" && mcpBinary.length > 100_000) {
+      const mcpDestination = path.join(binDir, "superagent-mcp.exe");
+      const mcpTemporary = mcpDestination + "." + process.pid + ".tmp";
+      try {
+        fs.writeFileSync(mcpTemporary, mcpBinary, { flag: "w" });
+        fs.renameSync(mcpTemporary, mcpDestination);
+        console.log("[SuperAgent Tray] Installed native MCP server to " + mcpDestination);
+      } catch (err: any) {
+        try { fs.rmSync(mcpTemporary, { force: true }); } catch {}
+        console.warn("[SuperAgent Tray] Native MCP binary is locked by a running process: " + mcpDestination);
+      }
+    }
+  } else if (!isAuto) {
+    console.warn("[SuperAgent Tray] No native MCP build found (apps/superagent-core/target/release/superagent-mcp.exe). Run with --build to build and stage it.");
+  }
+} catch (err: any) {
+  console.warn("[SuperAgent Tray] Native MCP staging notice: " + (err?.message || err));
+}
+
 // 3. Stage into immutable slot and promote activeDigest in tray-release-state.json
 try {
   const { stageTrustedTrayRelease, promoteTrayRelease, readTrayReleaseState } =

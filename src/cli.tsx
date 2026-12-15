@@ -365,6 +365,21 @@ if (
       process.chdir(resolvedWs);
     } catch {}
   }
+  // Native MCP stdio server (Rune+Rust, slice 142 bin) preferred;
+  // TS runtime is the fallback when no native binary resolves.
+  const { resolveNativeMcpBinary } = await import("./core/runtime/nativeCoreSpawn.js");
+  const nativeMcp = resolveNativeMcpBinary();
+  if (nativeMcp) {
+    void import("./core/runtime/trayAutoLauncher.js")
+      .then(({ autoLaunchSuperAgentTray }) => autoLaunchSuperAgentTray()).catch(() => {});
+    const { spawn: spawnMcpChild } = await import("node:child_process");
+    const child = spawnMcpChild(nativeMcp, ["--workspace", resolvedWs], { stdio: "inherit", windowsHide: true });
+    const code = await new Promise<number>((resolve) => {
+      child.once("error", () => resolve(1));
+      child.once("exit", (c, signal) => resolve(typeof c === "number" ? c : signal ? 130 : 1));
+    });
+    process.exit(code);
+  }
   const { startSuperagentMcpServer } = await import("./core/mcp/superagentMcpServer.js");
   await startSuperagentMcpServer({ workspace: resolvedWs });
   void import("./core/runtime/trayAutoLauncher.js")
