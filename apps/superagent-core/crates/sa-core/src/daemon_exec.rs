@@ -678,6 +678,170 @@ fn resolve_pinned_skill(
     Ok((content, content_sha))
 }
 
+fn skill_stats_path(workspace: &str) -> PathBuf {
+    let root = crate::host::current_config().config_dir;
+    Path::new(&root)
+        .join("workspaces")
+        .join(workspace_id_for(workspace))
+        .join("skill-stats.json")
+}
+
+fn skill_version_key(version: &str) -> String {
+    if version.len() == 12 && version.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        version.to_string()
+    } else {
+        "unversioned".to_string()
+    }
+}
+
+fn load_skill_stats(path: &Path) -> Value {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(|v| v.get("skills").map(|s| s.is_object()).unwrap_or(false))
+        .unwrap_or_else(|| json!({ "skills": {} }))
+}
+
+fn save_skill_stats(path: &Path, data: &Value) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = PathBuf::from(format!("{}.{}.tmp", path.to_string_lossy(), std::process::id()));
+    if std::fs::write(&tmp, serde_json::to_string_pretty(data).unwrap_or_default()).is_ok() {
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+fn skill_version_metric<'a>(entry: &'a mut Value, version: &str) -> &'a mut Value {
+    let key = skill_version_key(version);
+    let versions = entry
+        .as_object_mut()
+        .expect("skill entry object")
+        .entry("versions".to_string())
+        .or_insert_with(|| json!({}));
+    if !versions.as_object().map(|o| o.contains_key(&key)).unwrap_or(false) {
+        versions.as_object_mut().expect("versions object").insert(
+            key.clone(),
+            json!({
+                "version": key,
+                "executionCount": 0,
+                "successfulRuns": 0,
+                "failedRuns": 0,
+                "totalDurationMs": 0,
+                "retryCount": 0,
+                "validationRuns": 0,
+                "validationPassed": 0,
+                "validationFailed": 0,
+                "positiveFeedback": 0,
+                "negativeFeedback": 0,
+                "neutralFeedback": 0,
+                "feedbackSummaries": [],
+                "taskIds": [],
+            }),
+        );
+    }
+    let metric = versions.as_object_mut().expect("versions object").get_mut(&key).expect("version metric");
+    if metric.get("feedbackSummaries").is_none() {
+        metric.as_object_mut().expect("metric object").insert("feedbackSummaries".into(), json!([]));
+    }
+    if metric.get("taskIds").is_none() {
+        metric.as_object_mut().expect("metric object").insert("taskIds".into(), json!([]));
+    }
+    metric
+}
+
+fn apply_skill_context(metric: &mut Value, task_id: &str) {
+    if let Some(obj) = metric.as_object_mut() {
+        obj.insert("lastExecutionMode".to_string(), Value::String("background".to_string()));
+    }
+    if !task_id.is_empty() {
+        if let Some(ids) = metric.get_mut("taskIds").and_then(|v| v.as_array_mut()) {
+            if !ids.iter().any(|v| v.as_str() == Some(task_id)) {
+                ids.push(Value::String(task_id.to_string()));
+            }
+            let excess = ids.len().saturating_sub(20);
+            if excess > 0 {
+                ids.drain(..excess);
+            }
+        }
+    }
+}
+
+/// TS recordSkillExecution + recordSkillOutcome port (slice 166):
+/// persisted to <config>/workspaces/<workspaceId>/skill-stats.json.
+fn record_skill_metrics(
+    workspace: &str,
+    skill_name: &str,
+    version: &str,
+    task_id: &str,
+    succeeded: bool,
+    duration_ms: i64,
+) {
+    let normalized: String = skill_name.trim().to_lowercase().chars().take(120).collect();
+    if normalized.is_empty() {
+        return;
+    }
+    let path = skill_stats_path(workspace);
+    let mut data = load_skill_stats(&path);
+    let skills = data.as_object_mut().expect("stats object").entry("skills").or_insert_with(|| json!({}));
+    let entry = skills
+        .as_object_mut()
+        .expect("skills object")
+        .entry(normalized)
+        .or_insert_with(|| json!({ "executionCount": 0 }));
+    let now = now_ms_i64();
+    // recordSkillExecution
+    {
+        let obj = entry.as_object_mut().expect("entry object");
+        let count = obj.get("executionCount").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+        obj.insert("executionCount".into(), json!(count));
+        obj.insert("lastUsed".into(), json!(now));
+    }
+    {
+        let metric = skill_version_metric(entry, version);
+        let count = metric.get("executionCount").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+        metric.as_object_mut().expect("metric").insert("executionCount".into(), json!(count));
+        metric.as_object_mut().expect("metric").insert("lastUsed".into(), json!(now));
+        apply_skill_context(metric, task_id);
+    }
+    // recordSkillOutcome
+    let clamped_duration = duration_ms.clamp(0, 24 * 60 * 60 * 1000);
+    {
+        let obj = entry.as_object_mut().expect("entry object");
+        if succeeded {
+            let n = obj.get("successfulRuns").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+            obj.insert("successfulRuns".into(), json!(n));
+        } else {
+            let n = obj.get("failedRuns").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+            obj.insert("failedRuns".into(), json!(n));
+        }
+        let total = obj.get("totalDurationMs").and_then(|v| v.as_i64()).unwrap_or(0) + clamped_duration;
+        obj.insert("totalDurationMs".into(), json!(total));
+        obj.insert("lastOutcome".into(), json!(if succeeded { "succeeded" } else { "failed" }));
+    }
+    {
+        let metric = skill_version_metric(entry, version);
+        if succeeded {
+            let n = metric.get("successfulRuns").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+            metric.as_object_mut().expect("metric").insert("successfulRuns".into(), json!(n));
+        } else {
+            let n = metric.get("failedRuns").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+            metric.as_object_mut().expect("metric").insert("failedRuns".into(), json!(n));
+        }
+        let total = metric.get("totalDurationMs").and_then(|v| v.as_i64()).unwrap_or(0) + clamped_duration;
+        let obj = metric.as_object_mut().expect("metric");
+        obj.insert("totalDurationMs".into(), json!(total));
+        obj.insert("lastOutcome".into(), json!(if succeeded { "succeeded" } else { "failed" }));
+        if !obj.contains_key("lastUsed") {
+            obj.insert("lastUsed".into(), json!(now));
+        }
+        apply_skill_context(metric, task_id);
+    }
+    save_skill_stats(&path, &data);
+}
+
 fn history_prune_dry_run(db_path: &str) -> Value {
     let bytes_before = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
     let cutoff = now_ms_i64() - 90 * 24 * 60 * 60 * 1000;
@@ -1242,6 +1406,7 @@ pub fn execute_job(
     }
 
     // Workspace guard + canonicalization (after ledger insert, like TS).
+    let mut pinned_started = false;
     let work: Result<String, String> = (|| {
         if kind == "reminder" {
             return Ok(prompt.clone());
@@ -1318,6 +1483,7 @@ pub fn execute_job(
         // the ledger like every other execution error.
         let execution_prompt = if let Some(reference) = pinned.clone() {
             let (content, sha) = resolve_pinned_skill(&canonical, &reference)?;
+            pinned_started = true;
             let mut policy3 = policy2.clone();
             policy3["pinnedSkillSha256"] = json!(sha);
             policy_json = policy3.to_string();
@@ -1423,6 +1589,29 @@ pub fn execute_job(
             policy_json
         ],
     );
+    // Skill metrics (TS post-run recording, slice 166): advisory only —
+    // failures here never change the task outcome.
+    if pinned_started && pinned.is_some() && matches!(final_status, "success" | "error" | "timed_out") {
+        if let Some(reference) = pinned.clone() {
+            if let Some(separator) = reference.rfind('@') {
+                let (skill_name, skill_version) = reference.split_at(separator);
+                let skill_version = &skill_version[1..];
+                let job_workspace = store.jobs[job_index]
+                    .get("workspace")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                record_skill_metrics(
+                    &job_workspace,
+                    skill_name,
+                    skill_version,
+                    &run_id,
+                    final_status == "success",
+                    duration,
+                );
+            }
+        }
+    }
     if store.jobs[job_index].get("notifyGateway").and_then(|v| v.as_bool()) == Some(true) {
         let notify_text = if success {
             output.clone().unwrap_or_default()

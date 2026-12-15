@@ -992,3 +992,8 @@ tray check clean, TS build green. All inventoried surfaces have
 native Rune+Rust paths with live proof; residuals are Ink
 setup/SSH fallbacks and credential-gated OpenAI registration.
 
+Slice 166 (daemon skill metrics) evidence: pinned executions
+persist TS-identical skill-stats.json (versioned counters,
+background mode, run taskIds) after ledger finalize. Live:
+success + timeout outcomes recorded; refusals record nothing.
+

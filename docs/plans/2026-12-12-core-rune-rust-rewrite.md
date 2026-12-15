@@ -1426,6 +1426,13 @@ contracts below, captured from source and live responses:
   stdio+HTTP, daemon jobs+scheduler+sweep+pinned+lock+
   notify, CLI delegations (--mcp/--acp/daemon/tunnel/TUI),
   NSIS packaging with embedded binaries + tray staging.
+- **C170 Daemon skill outcome metrics**
+  (slice 166): pinned executions record TS-identical
+  skill-stats.json metrics (execution + outcome, versioned
+  counters, background mode, run taskIds) under
+  <config>/workspaces/<workspaceId>/ after ledger finalize;
+  resolve failures record nothing. Advisory-only: metrics
+  errors never change job outcomes (TS semantics).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1602,6 +1609,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U272** Metrics tranche limits (slice 166): repeated-
+  failure advisory bridge (skillLearningBridge) not ported;
+  validation/feedback recording unchanged. Remaining TS:
+  Ink setup wizard + SSH launches. Binary trim deferred.
 - **U271** Residual TS (documented, out of current scope):
   Ink setup wizard + SSH-workspace launches + opt-out path;
   OpenAI control-plane registration (credential-gated, wired
@@ -3863,6 +3874,14 @@ Slice 165 (measured 2026-12-15):
 | cargo check superagent-tray | clean |
 | bun run build | exit 0 |
 
+Slice 166 (measured 2026-12-15):
+
+| Target | Baseline | Slice 166 after | Verdict |
+|:---|---:|:---|:---|
+| Success metrics | TS recordSkillExecution/Outcome | skill-stats.json: executionCount/successfulRuns=1, version metric + daemon_run taskId + background mode | ✓ |
+| Timeout outcome | TS failed outcome | timed-out pinned run increments failedRuns (entry + version), lastOutcome=failed | ✓ |
+| Refusal isolation | TS pinnedExecutionStarted gate | unknown-version refusal records no metrics | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3920,7 +3939,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–165 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–166 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
