@@ -388,12 +388,13 @@ async function tryStartNativeManagedOwner(input: {
   args: string[];
   port: number;
   workspacePath: string;
-  externalAnchorUrl: string;
+  externalAnchorUrl?: string;
 }): Promise<ManagedMcpTunnelStartResult | null> {
   const binary = resolveNativeCoreBinary();
   if (!binary) return null;
   const options = parseStartOptions(input.args);
   if (options.tunnelProvider === "openai" || options.tunnelId) return null;
+  if (!options.tunnelProvider && !options.tunnelId && getOpenAiMcpTunnelConfig().tunnelId) return null;
   const authMode = options.authMode || "static-bearer";
   const nonce = crypto.randomBytes(32).toString("hex");
   const createdAt = Date.now();
@@ -405,7 +406,7 @@ async function tryStartNativeManagedOwner(input: {
     "--mcp-auth-mode", authMode,
     "--config-dir", ownerRootDir(),
     "--workspace", input.workspacePath,
-    "--mcp-external-url", `${input.externalAnchorUrl}/mcp`,
+    ...(input.externalAnchorUrl ? ["--mcp-external-url", `${input.externalAnchorUrl}/mcp`] : []),
     ...(options.allowDangerous ? ["--mcp-allow-dangerous"] : []),
     ...(options.toolExposure ? ["--mcp-tool-exposure", options.toolExposure] : []),
   ], {
@@ -454,13 +455,19 @@ async function tryStartNativeManagedOwner(input: {
     return null;
   }
   // Point the external anchor at the native owner (plan + activate,
-  // same contract as the native named-owner launcher).
-  const anchorPort = Number(option(input.args, "--anchor-port"));
-  const anchorLease = Number.isSafeInteger(anchorPort) ? readMcpTunnelAnchorLease(anchorPort) : null;
-  if (!anchorLease) {
-    cleanup();
-    return null;
-  }
+  // same contract as the native named-owner launcher), or for quick
+  // tunnels read the gateway-owned public URL from its state file.
+  let publicUrl: string;
+  let oauthOrigin: string;
+  if (input.externalAnchorUrl) {
+    const anchorPort = Number(option(input.args, "--anchor-port"));
+    const anchorLease = Number.isSafeInteger(anchorPort) ? readMcpTunnelAnchorLease(anchorPort) : null;
+    if (!anchorLease) {
+      cleanup();
+      return null;
+    }
+    publicUrl = `${input.externalAnchorUrl}/mcp`;
+    oauthOrigin = input.externalAnchorUrl;
   const anchorPost = (route: string, body: Record<string, unknown>): Promise<{ statusCode: number; body: Record<string, unknown> | null }> =>
     new Promise((resolve) => {
       let settled = false;
@@ -532,6 +539,27 @@ async function tryStartNativeManagedOwner(input: {
     cleanup();
     return null;
   }
+  } else {
+    // Quick tunnel: the native gateway owns its cloudflared child and
+    // publishes the trycloudflare URL into its state file at startup.
+    publicUrl = "";
+    oauthOrigin = "";
+    const stateFile = getMcpStateFile(input.port);
+    const urlDeadline = Date.now() + 45_000;
+    while (Date.now() < urlDeadline) {
+      const state = readMcpStateFile(stateFile);
+      if (state && state.pid === ownerPid && state.publicUrl) {
+        publicUrl = state.publicUrl;
+        try { oauthOrigin = new URL(state.publicUrl).origin; } catch { oauthOrigin = state.publicUrl; }
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    if (!publicUrl) {
+      cleanup();
+      return null;
+    }
+  }
   const root = ownerRootDir();
   const readTrimmed = (file: string): string => {
     try { return fs.readFileSync(file, "utf8").trim(); } catch { return ""; }
@@ -544,7 +572,7 @@ async function tryStartNativeManagedOwner(input: {
     }
   } catch {}
   const info: McpTunnelInfo = {
-    publicUrl: `${input.externalAnchorUrl}/mcp`,
+    publicUrl,
     bearerToken: authMode === "oauth" ? "" : readTrimmed(path.join(root, `mcp-owner-${input.port}.token`)),
     localUrl: `http://127.0.0.1:${input.port}/mcp`,
     auditLogPath: getMcpStateFile(input.port),
@@ -557,7 +585,7 @@ async function tryStartNativeManagedOwner(input: {
     ...(authMode === "oauth"
       ? {
           bootstrapCode: readTrimmed(path.join(root, `mcp-owner-${input.port}.bootstrap`)) || undefined,
-          oauthDiscoveryUrl: `${input.externalAnchorUrl}/.well-known/oauth-authorization-server`,
+          oauthDiscoveryUrl: `${oauthOrigin}/.well-known/oauth-authorization-server`,
           oauthStatePersistent,
         }
       : {}),
@@ -601,11 +629,13 @@ export async function startManagedMcpTunnelOwner(
   if (!stat.isFile() || stat.isSymbolicLink()) {
     throw new Error("Managed MCP tunnel requires a real SuperAgent CLI entry file");
   }
-  // Native owner spawn (slice 152): for external-anchor starts the
-  // Rune+Rust gateway (`superagent-core --mcp-owner`) owns the port
-  // directly, writing the identical lease/state shapes. Any failure
-  // before verified readiness cleans up and falls back to the TS fork.
-  if (externalAnchorUrl) {
+  // Native owner spawn (slice 152/155): external-anchor starts point
+  // the anchor at the native gateway; quick-tunnel starts let the
+  // native gateway own its cloudflared process. The Rune+Rust
+  // gateway (`superagent-core --mcp-owner`) writes the identical
+  // lease/state shapes. Any failure before verified readiness
+  // cleans up and falls back to the TS fork.
+  {
     const nativeResult = await tryStartNativeManagedOwner({
       args, port, workspacePath, externalAnchorUrl,
     });

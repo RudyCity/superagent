@@ -930,3 +930,9 @@ build-standalone-windows.ts prebuilds them fail-fast. Live:
 80.33 MiB installer silent-installed, binaries verified + run,
 clean uninstall.
 
+Slice 155 (CLI quick-tunnel native owner) evidence: `mcp tunnel
+start` (no anchor) spawns superagent-core --mcp-owner owning its
+cloudflared quick tunnel; parent reads URL from native state.
+Live: trycloudflare URL + native pid + clean stop. OpenAI path
+remains TS fork.
+

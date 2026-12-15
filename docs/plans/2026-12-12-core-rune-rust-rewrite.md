@@ -1343,6 +1343,13 @@ contracts below, captured from source and live responses:
   build-standalone-windows.ts cargo-builds --release first
   (core workspace + attach) so packaged installs always ship
   current native binaries. Installer 80.33 MiB.
+- **C159 CLI quick-tunnel start spawns native owner**
+  (slice 155): `mcp tunnel start` without --anchor-port now
+  also spawns `superagent-core --mcp-owner` (gateway owns its
+  cloudflared quick tunnel; parent reads public URL from the
+  native state file after lease+identity verification), with
+  the TS fork as pre-readiness fallback. OpenAI-provider starts
+  remain on the TS legacy path.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1519,6 +1526,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U261** Tunnel tranche limits (slice 155): native quick
+  tunnel URL is read from the gateway state file (45s poll);
+  reload remains generation-bump vs TS worker swap (U258);
+  OpenAI Secure MCP Tunnel starts still fork the TS child.
 - **U260** Packaging tranche limits (slice 154): installed
   binaries land beside the tray exe (tray sibling resolution
   hits them directly); CLI resolution via ~/.superagent-r/bin
@@ -3639,6 +3650,14 @@ Slice 154 (measured 2026-12-15):
 | Installed binaries run | n/a | installed core --help, daemon status, acp/mcp --help all execute; uninstall /S clean | ✓ |
 | Release prebuild wiring | manual cargo builds | build-standalone-windows.ts builds core+attach --release before bundling (fail-fast) | ✓ |
 
+Slice 155 (measured 2026-12-15):
+
+| Target | Baseline | Slice 155 after | Verdict |
+|:---|---:|:---|:---|
+| CLI quick tunnel start | TS reloadable owner + forked workers | owner pid is superagent-core.exe; trycloudflare URL from native gateway; banner identical | ✓ |
+| Owner status | TS ingress status | native status ingressMode=owner-quick-tunnel, backendHealthy, publicUrl trycloudflare | ✓ |
+| CLI stop | TS controls | graceful stop exit 0, lease cleaned (cloudflared child reaped by gateway) | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3696,7 +3715,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–154 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–155 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
