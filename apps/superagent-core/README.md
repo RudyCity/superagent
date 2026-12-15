@@ -1013,3 +1013,9 @@ negative-feedback advisory citing only the feedback id; TS CLI
 `skill feedback` delegates to the daemon binary. Live: negative
 +created, duplicate-safe, positive via CLI, unknown refused.
 
+Slice 170 (CDP wake dispatch) evidence: daemon tick dispatches
+wake notifications via the delegate bridge WS (hello auth,
+list_tabs idle check, durable nudge reservation, send_message,
+confirmed settle). Live: stub extension bridge observed the
+exact protocol flow and persisted confirmed nudge.
+

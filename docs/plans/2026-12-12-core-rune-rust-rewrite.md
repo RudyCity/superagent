@@ -1452,6 +1452,12 @@ contracts below, captured from source and live responses:
   only the feedback id) in superagent-daemon; TS CLI
   `skill feedback` delegates to it. Candidate integrity is
   re-checked via the shared load_candidate_record gates.
+- **C174 Native CDP wake dispatch**
+  (slice 170): daemon tick now dispatches wake notifications
+  over the delegate bridge WS protocol (hello auth,
+  list_tabs idle verification, durable single-use nudge
+  reservation, send_message, confirmed/uncertain settle) —
+  port of cdpWakeAdapter.ts against the existing bridge.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1628,6 +1634,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U276** CDP wake limits (slice 170): the daemon connects as
+  a bridge client using SUPERAGENT_DELEGATE_AUTH_TOKEN(_FILE);
+  the bridge server itself (pairing, audit, receipts) remains
+  TS as designed. list_tabs failure/absent tab leaves the
+  stage queued (not a delivery attempt, TS semantics).
+  Remaining TS: Ink setup wizard + SSH launches; binary trim.
 - **U275** Feedback tranche limits (slice 169): summary
   sanitization reuses redact_secrets + 400-char cap (TS
   safeLabel patterns subset); skill revise/compare/evaluate
@@ -3936,6 +3948,14 @@ Slice 169 (measured 2026-12-15):
 | CLI delegation | TS skillCliHandler feedback | `bun src/cli.tsx skill feedback` positive recorded via native daemon | ✓ |
 | Unknown candidate | TS getSkillCandidate throw | exit 1 metadata-invalid, no metrics pollution | ✓ |
 
+Slice 170 (measured 2026-12-15):
+
+| Target | Baseline | Slice 170 after | Verdict |
+|:---|---:|:---|:---|
+| Wake dispatch over bridge | TS cdpWakeAdapter | stub bridge got hello(list_tabs, send_message); message contains worker.claim guidance verbatim | ✓ |
+| Durable reservation | TS reserve/settle | nudge requestId life_* state confirmed persisted in state.json | ✓ |
+| Auth gating | TS host token | wrong-token connection rejected by bridge before hello_ack (stub enforces) | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3993,7 +4013,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–169 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–170 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

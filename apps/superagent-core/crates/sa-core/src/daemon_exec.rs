@@ -1255,6 +1255,347 @@ fn run_skill_feedback_cli(args: &[String], default_workspace: &str) -> i32 {
     0
 }
 
+/// Native CDP wake dispatch (slice 170): connects to the TS delegate
+/// bridge (ws://127.0.0.1:17341), performs the hello handshake with the
+/// host auth token, and for each wake candidate verifies an idle
+/// chatgpt.com tab (delegate.list_tabs), reserves the stage
+/// durably (state.json nudge), sends delegate.send_message, and
+/// settles success/uncertainty exactly like cdpWakeAdapter.ts.
+const DELEGATE_WS_PORT: u16 = 17341;
+
+struct DelegateClient {
+    socket: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    client_id: String,
+}
+
+impl DelegateClient {
+    fn read_message(&mut self, deadline: std::time::Instant) -> Option<Value> {
+        loop {
+            let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
+            if let tungstenite::stream::MaybeTlsStream::Plain(stream) = self.socket.get_ref() {
+                let _ = stream.set_read_timeout(Some(remaining));
+            }
+            match self.socket.read() {
+                Ok(tungstenite::Message::Text(text)) => {
+                    if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                        return Some(v);
+                    }
+                }
+                Ok(tungstenite::Message::Ping(_) | tungstenite::Message::Pong(_)) => continue,
+                Ok(_) => continue,
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn request(&mut self, id: &str, method: &str, params: Value, timeout_ms: u64) -> Result<String, String> {
+        let payload = json!({ "type": "request", "id": id, "method": method, "params": params }).to_string();
+        use tungstenite::Message;
+        self.socket
+            .send(Message::Text(payload.into()))
+            .map_err(|e| format!("DELEGATE_TRANSPORT_FAILED: {e}; not retried"))?;
+        let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+        loop {
+            let msg = self
+                .read_message(deadline)
+                .ok_or_else(|| "DELEGATE_TIMEOUT: Outcome may be uncertain; not retried.".to_string())?;
+            if msg.get("type").and_then(|v| v.as_str()) != Some("response") {
+                continue;
+            }
+            if msg.get("id").and_then(|v| v.as_str()) != Some(id) {
+                continue;
+            }
+            if msg.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                return Ok(msg
+                    .get("result")
+                    .cloned()
+                    .unwrap_or(Value::Null)
+                    .to_string());
+            }
+            let detail = msg.get("error").cloned().unwrap_or(Value::Null);
+            let code = detail.get("code").and_then(|v| v.as_str()).unwrap_or("DELEGATE_REMOTE_ERROR").to_string();
+            let message = detail.get("message").and_then(|v| v.as_str()).unwrap_or("Extension request failed").to_string();
+            return Err(format!("{code}: {message}"));
+        }
+    }
+}
+
+fn delegate_auth_token() -> String {
+    if let Ok(file) = std::env::var("SUPERAGENT_DELEGATE_AUTH_TOKEN_FILE") {
+        if !file.trim().is_empty() {
+            if let Ok(text) = std::fs::read_to_string(file.trim()) {
+                return text.trim().to_string();
+            }
+        }
+    }
+    std::env::var("SUPERAGENT_DELEGATE_AUTH_TOKEN")
+        .map(|t| t.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn delegate_connect(token: &str) -> Result<DelegateClient, String> {
+    use tungstenite::Message;
+    let (socket, _resp) =
+        tungstenite::connect(format!("ws://127.0.0.1:{DELEGATE_WS_PORT}"))
+            .map_err(|e| format!("DELEGATE_TRANSPORT_FAILED: {e}; not retried"))?;
+    let client_id = format!("daemon-{}", rand_bytes(8).iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let hello = json!({
+        "type": "hello",
+        "protocol": "superagent-delegate-v1",
+        "clientId": client_id,
+        "label": "SuperAgent Daemon",
+        "authToken": token,
+    });
+    let mut client = DelegateClient { socket, client_id: client_id.clone() };
+    client
+        .socket
+        .send(Message::Text(hello.to_string().into()))
+        .map_err(|e| format!("DELEGATE_TRANSPORT_FAILED: {e}; not retried"))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        let msg = client
+            .read_message(deadline)
+            .ok_or("DELEGATE_HELLO_TIMEOUT")?;
+        if msg.get("type").and_then(|v| v.as_str()) == Some("hello_ack") {
+            return Ok(client);
+        }
+    }
+}
+
+/// Reserve the stage nudge in external-lifecycle state.json (TS
+/// reserveCdpWake): single-use durable reservation; returns requestId.
+fn reserve_cdp_wake(
+    config_dir: &Path,
+    run_id: &str,
+    step_id: &str,
+    worker_id: &str,
+    client_id: &str,
+    tab_id: i64,
+) -> Option<String> {
+    let dir = config_dir.join("external-lifecycle");
+    let file = dir.join("state.json");
+    let lock_path = dir.join("state.lock");
+    if std::fs::create_dir(&lock_path).is_err() {
+        return None;
+    }
+    let result = (|| {
+        let raw = std::fs::read_to_string(&file).ok()?;
+        let mut state: Value = serde_json::from_str(&raw).ok()?;
+        let request_id = format!("life_{}", uuid_v4());
+        let now = now_ms_i64();
+        let runs = state.get_mut("runs")?.as_array_mut()?;
+        let run = runs.iter_mut().find(|r| r.get("id").and_then(|v| v.as_str()) == Some(run_id))?;
+        let stage = run
+            .get_mut("stages")?
+            .as_array_mut()?
+            .iter_mut()
+            .find(|s| s.get("id").and_then(|v| v.as_str()) == Some(step_id))?;
+        let ok = stage.get("state").and_then(|v| v.as_str()) == Some("queued")
+            && stage.get("nudge").is_none();
+        if !ok {
+            return None;
+        }
+        let obj = stage.as_object_mut()?;
+        obj.insert(
+            "nudge".to_string(),
+            json!({ "requestId": request_id, "state": "dispatching", "at": now, "workerId": worker_id, "clientId": client_id, "tabId": tab_id }),
+        );
+        std::fs::write(&file, serde_json::to_string(&state).ok()?).ok()?;
+        Some(request_id)
+    })();
+    let _ = std::fs::remove_dir(&lock_path);
+    result
+}
+
+/// Settle the reserved wake (TS settleCdpWake): confirmed on success,
+/// uncertain on failure. Never silently retried.
+fn settle_cdp_wake(config_dir: &Path, run_id: &str, step_id: &str, request_id: &str, success: bool, reason: &str) {
+    let dir = config_dir.join("external-lifecycle");
+    let file = dir.join("state.json");
+    let lock_path = dir.join("state.lock");
+    if std::fs::create_dir(&lock_path).is_err() {
+        return;
+    }
+    let result: Result<(), String> = (|| {
+        let raw = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        let mut state: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let now = now_ms_i64();
+        let stage = state
+            .get_mut("runs")
+            .and_then(|v| v.as_array_mut())
+            .and_then(|runs| runs.iter_mut().find(|r| r.get("id").and_then(|v| v.as_str()) == Some(run_id)))
+            .and_then(|run| run.get_mut("stages").and_then(|v| v.as_array_mut()))
+            .and_then(|stages| stages.iter_mut().find(|s| s.get("id").and_then(|v| v.as_str()) == Some(step_id)))
+            .ok_or("stage not found")?;
+        let nudge_state = stage
+            .get("nudge")
+            .and_then(|n| n.get("requestId"))
+            .and_then(|v| v.as_str())
+            .map(|rid| rid == request_id)
+            .unwrap_or(false);
+        if !nudge_state {
+            return Ok(());
+        }
+        if let Some(nudge) = stage.get_mut("nudge").and_then(|n| n.as_object_mut()) {
+            nudge.insert("state".to_string(), Value::String(if success { "confirmed" } else { "uncertain" }.to_string()));
+            if !success && !reason.is_empty() {
+                nudge.insert("reason".to_string(), Value::String(redact_secrets(reason).chars().take(200).collect()));
+            }
+        }
+        std::fs::write(&file, serde_json::to_string(&state).unwrap_or_default()).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir(&lock_path);
+    let _ = result;
+}
+
+/// Dispatch CDP wake notifications against the paired delegate bridge.
+fn dispatch_cdp_wake(config_dir: &Path) {
+    let token = delegate_auth_token();
+    let mut client = match delegate_connect(&token) {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let candidates = (|| {
+        let runs = list_wake_candidates(config_dir)?;
+        Some(runs)
+    })();
+    let Some(candidates) = candidates else { return };
+    for candidate in candidates {
+        let list_result = client.request(
+            &format!("req_{}", uuid_v4()),
+            "delegate.list_tabs",
+            json!({}),
+            10_000,
+        );
+        let tabs = match list_result.and_then(|raw| serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string())) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let Some(tabs_arr) = tabs.get("tabs").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let exact = tabs_arr.iter().any(|tab| {
+            tab.get("tabId").and_then(|v| v.as_i64()) == Some(candidate.tab_id)
+                && tab.get("url").and_then(|v| v.as_str()).map(|u| u.starts_with("https://chatgpt.com/")).unwrap_or(false)
+                && tab.get("ready").and_then(|v| v.as_bool()) == Some(true)
+                && tab.get("status").and_then(|v| v.as_str()) == Some("idle")
+        });
+        if !exact {
+            continue;
+        }
+        let Some(request_id) = reserve_cdp_wake(
+            config_dir,
+            &candidate.run_id,
+            &candidate.step_id,
+            &candidate.worker_id,
+            &candidate.client_id,
+            candidate.tab_id,
+        ) else {
+            continue;
+        };
+        let message = format!(
+            "SuperAgent scheduled external delegation is ready.\nWorker: {}\nWorkflow: {}\nRun: {}\nStep: {}\n\nIf you opted in as this worker, use your approved SuperAgent MCP connection.\nCall superagent_lifecycle(action=worker.claim, workerId={})\nto receive the scoped instructions and lease. Do not act before claiming.\nIf you reconnected, first resume the worker using your privately held resume token.\nWhen finished, return your result with worker.complete and the lease proof.\nThis does not grant any access to internal SuperAgent agents.",
+            candidate.worker_id, candidate.workflow_id, candidate.run_id, candidate.step_id, candidate.worker_id
+        );
+        match client.request(
+            &request_id,
+            "delegate.send_message",
+            json!({ "tabId": candidate.tab_id, "message": message }),
+            45_000,
+        ) {
+            Ok(_) => settle_cdp_wake(config_dir, &candidate.run_id, &candidate.step_id, &request_id, true, ""),
+            Err(e) => settle_cdp_wake(config_dir, &candidate.run_id, &candidate.step_id, &request_id, false, &e),
+        }
+    }
+}
+
+struct WakeCandidate {
+    run_id: String,
+    step_id: String,
+    worker_id: String,
+    workflow_id: String,
+    client_id: String,
+    tab_id: i64,
+}
+
+/// TS listCdpWakeCandidates read-only port.
+fn list_wake_candidates(config_dir: &Path) -> Option<Vec<WakeCandidate>> {
+    let file = config_dir.join("external-lifecycle").join("state.json");
+    let raw = std::fs::read_to_string(&file).ok()?;
+    let state: Value = serde_json::from_str(&raw).ok()?;
+    let now = now_ms_i64();
+    let workflows = state.get("workflows")?.as_array()?;
+    let workers = state.get("workers")?.as_array()?;
+    let runs = state.get("runs")?.as_array()?;
+    let mut suppressed: Vec<String> = Vec::new();
+    for run in runs {
+        for stage in run.get("stages")?.as_array()? {
+            if stage.get("state").and_then(|v| v.as_str()) == Some("leased") {
+                if let Some(w) = stage.get("workerId").and_then(|v| v.as_str()) {
+                    suppressed.push(w.to_string());
+                }
+            }
+            if stage.get("state").and_then(|v| v.as_str()) == Some("queued")
+                && stage.get("nudge").map(|n| !n.is_null()).unwrap_or(false)
+            {
+                // suppressed via selected worker below
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for run in runs {
+        let run_state = run.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        if run_state != "queued" && run_state != "running" {
+            continue;
+        }
+        let Some(flow) = workflows.iter().find(|w| w.get("id") == run.get("workflowId")) else {
+            continue;
+        };
+        for stage in run.get("stages")?.as_array()? {
+            if stage.get("state").and_then(|v| v.as_str()) != Some("queued") {
+                continue;
+            }
+            if stage.get("nudge").map(|n| !n.is_null()).unwrap_or(false) {
+                continue;
+            }
+            let step_id = stage.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(step) = flow.get("steps").and_then(|v| v.as_array()).and_then(|arr| arr.iter().find(|s| s.get("id").and_then(|v| v.as_str()) == Some(step_id))) else {
+                continue;
+            };
+            let Some(target_worker) = step.get("targetWorkerId").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(worker) = workers.iter().find(|w| {
+                w.get("id").and_then(|v| v.as_str()) == Some(target_worker)
+                    && w.get("workspace") == flow.get("workspace")
+                    && w.get("enabled").and_then(|v| v.as_bool()) == Some(true)
+                    && w.get("cdp").map(|c| !c.is_null()).unwrap_or(false)
+            }) else {
+                continue;
+            };
+            let cdp_client = worker.get("cdp").and_then(|c| c.get("clientId")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let cdp_tab = worker.get("cdp").and_then(|c| c.get("tabId")).and_then(|v| v.as_i64()).unwrap_or(0);
+            if cdp_client.is_empty() || suppressed.contains(&target_worker.to_string()) {
+                continue;
+            }
+            suppressed.push(target_worker.to_string());
+            out.push(WakeCandidate {
+                run_id: run.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                step_id: step_id.to_string(),
+                worker_id: target_worker.to_string(),
+                workflow_id: flow.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                client_id: cdp_client,
+                tab_id: cdp_tab,
+            });
+            if out.len() >= 12 {
+                return Some(out);
+            }
+        }
+    }
+    Some(out)
+}
+
 fn history_prune_dry_run(db_path: &str) -> Value {
     let bytes_before = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
     let cutoff = now_ms_i64() - 90 * 24 * 60 * 60 * 1000;
@@ -2312,6 +2653,8 @@ fn tick_once(cfg: &DaemonExecConfig, last_executed: &mut HashMap<String, String>
     if let Err(e) = tick_external_lifecycle(&cfg.config_dir) {
         store.log(&format!("External lifecycle tick failed closed: {e}"));
     }
+    // Outbound CDP wake notification (never executes the task).
+    dispatch_cdp_wake(&cfg.config_dir);
     let now = now_ms_i64();
     let mkey = minute_key(now);
     let job_ids: Vec<String> = store
