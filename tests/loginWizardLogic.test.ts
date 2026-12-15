@@ -117,6 +117,23 @@ describe("loginWizardLogic", () => {
       ]);
     });
 
+    it("returns tokenrouter fallback models including deepseek 1214 free", () => {
+      expect(getModelOptions("tokenrouter", [])).toEqual([
+        "deepseek/deepseek-v4.1-flash-1214-free",
+        "gpt-4o-mini",
+        "claude-3-5-haiku-20241022",
+      ]);
+      // The shared gateway fallback is unchanged for the other gateways.
+      expect(getModelOptions("commandcode", [])).toEqual([
+        "gpt-4o-mini",
+        "claude-3-5-haiku-20241022",
+      ]);
+      expect(getModelOptions("zenmux", [])).toEqual([
+        "gpt-4o-mini",
+        "claude-3-5-haiku-20241022",
+      ]);
+    });
+
     it("returns filtered cached models for gemini", () => {
       const cached = ["gemini-1.5-flash", "gpt-4o", "gemini-2.0-pro"];
       expect(getModelOptions("gemini", cached)).toEqual([

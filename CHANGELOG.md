@@ -1,3 +1,9 @@
+## [1.30.1] - 2026-12-16
+### TokenRouter: DeepSeek V4.1 Flash 1214 Free model
+- **Fallback models (`loginWizardLogic.ts`)**: the `tokenrouter` case is split out from the shared gateway fallback and now leads with `deepseek/deepseek-v4.1-flash-1214-free`, ahead of the previous `gpt-4o-mini` / `claude-3-5-haiku-20241022` entries. `commandcode` and `zenmux` keep the unchanged shared fallback; the live TokenRouter `/models` fetch still supersedes these offline fallbacks whenever the endpoint responds.
+- **Context limits (`model_limits.ts`)**: explicit `200000` entries for `deepseek/deepseek-v4.1-flash-1214-free` and the bare `deepseek-v4.1-flash-1214-free` form (the free variant is capped at 200k context / 32k output per models.dev, unlike the paid `deepseek-v4.1-flash-1214` at 1048576, which also gets an explicit entry). Without the `-free` entries the resolver strips the suffix and falls through to the generic `deepseek-v4` 1048576 fallback.
+- **Tests**: `loginWizardLogic` tokenrouter/commandcode/zenmux fallback expectations and `config` context-limit checks for the 1214 pair — **74 passed** across both suites; `bun run build` exit 0. Also aligns a stale `deepseek-chat` expectation (131072 → 163840) with the existing `MODEL_LIMITS` entry, which predated this change.
+
 ## [1.30.0] - 2026-12-15
 ### Production flip: Core and attach client rewritten in Rune + Rust
 - **Native Core (`apps/superagent-core`)**: the TypeScript HTTP/SSE Core is replaced by a Rust-host + Rune-script Core implementing the same REST+SSE contract, SQLite schema, `model-config.json`/`server-info*.json` formats, and CLI boot surface (`core boot --port --client-mode`, `--server`, positional port). Full `--release` binary: **24.34 MB** (LTO), idle/responding Working Set **21–25 MB** measured over a 60-turn soak (TS Core baseline ~136 MB idle).

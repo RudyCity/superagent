@@ -239,9 +239,12 @@ describe("config", () => {
 
   it("should fallback to rich static lookups if not cached", () => {
     expect(getContextWindowLimit("google/gemini-2.5-flash")).toBe(1048576);
-    expect(getContextWindowLimit("deepseek-chat")).toBe(131072);
+    expect(getContextWindowLimit("deepseek-chat")).toBe(163840);
     expect(getContextWindowLimit("deepseek-v4-flash-0731")).toBe(1048576);
     expect(getContextWindowLimit("deepseek/deepseek-v4-flash-0731")).toBe(1048576);
+    expect(getContextWindowLimit("deepseek/deepseek-v4.1-flash-1214")).toBe(1048576);
+    expect(getContextWindowLimit("deepseek/deepseek-v4.1-flash-1214-free")).toBe(200000);
+    expect(getContextWindowLimit("deepseek-v4.1-flash-1214-free")).toBe(200000);
     expect(getContextWindowLimit("meta-llama/llama-3.3-70b-instruct")).toBe(131072);
     
     // Claude Sonnet 4.5 1M tests

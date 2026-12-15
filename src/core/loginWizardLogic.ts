@@ -423,6 +423,11 @@ export function getFallbackModels(providerType: ProviderType): string[] {
     // Gateway providers: the live /models fetch supersedes these offline
     // fallbacks whenever the endpoint responds.
     case "tokenrouter":
+      return [
+        "deepseek/deepseek-v4.1-flash-1214-free",
+        "gpt-4o-mini",
+        "claude-3-5-haiku-20241022",
+      ];
     case "commandcode":
     case "zenmux":
       return ["gpt-4o-mini", "claude-3-5-haiku-20241022"];
