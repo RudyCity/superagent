@@ -1389,6 +1389,14 @@ contracts below, captured from source and live responses:
   file_locks_current rows exist for the normalized project
   path; read-only default jobs are unaffected. Guard runs
   after workspace canonicalization, before pinned resolve.
+- **C165 Daemon notifyGateway delivery**
+  (slice 161): native notify_gateway ports the TS lifecycle —
+  pending -> per-channel bounded attempts (2 tries, 10s
+  deadline, no retry after timeout) over telegram sendMessage
+  / discord webhook+bot / slack chat.postMessage from
+  gateway-config.json -> delivered/failed/not_configured on
+  the ledger row. Summary format + redaction mirror TS;
+  delivery never changes job outcome.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1565,6 +1573,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U267** Notify tranche limits (slice 161): no message
+  chunking (summary capped at 1000 chars by construction);
+  plugin channels unsupported; webhook channel not delivered
+  (TS notifyGateway also only telegram/discord/slack).
+  Remaining gaps: ACP cancel-abort, OpenAI tunnel fork,
+  Ink setup/SSH/initial-prompt fallbacks.
 - **U266** Guard tranche limits (slice 160): lock freshness is
   expires_at only (TS isStaleLock also considers heartbeat
   age); basename list capped at 5 like TS. Remaining daemon
@@ -3759,6 +3773,14 @@ Slice 160 (measured 2026-12-15):
 | Contention refusal | TS getLockStats guard | write_file-granted job withheld with TS message naming hello.txt; ledger error attempt recorded | ✓ |
 | Expiry release | TS stale cleanup | expired lock -> job executes via stub provider, ledger success attempt 2 | ✓ |
 
+Slice 161 (measured 2026-12-15):
+
+| Target | Baseline | Slice 161 after | Verdict |
+|:---|---:|:---|:---|
+| Discord webhook delivery | TS gatewayManager adapters | stub webhook received [DAEMON SCHEDULE NOTIFICATION] summary; ledger delivered | ✓ |
+| Telegram failure path | TS attempt x2 then failed | bogus token: job success kept, ledger failed with telegram reason | ✓ |
+| Gateway disabled / opt-out | TS lifecycle | disabled -> failed(gateway is disabled); notifyGateway=false -> not_configured untouched | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3816,7 +3838,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–160 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–161 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

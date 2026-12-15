@@ -869,6 +869,275 @@ fn run_memory_sweep(db_path: &str, workspace: &str) -> Result<String, String> {
     Ok(json!({ "memory": memory, "history": history }).to_string())
 }
 
+/// Minimal HTTPS/HTTP POST for gateway notification adapters
+/// (telegram/discord/slack), reusing the provider TLS transport.
+/// Returns (status, body); body truncated by caller bounds. Runs on a worker thread so the
+/// caller can enforce the TS 10s per-attempt deadline via channel.
+fn https_post_once(url: &str, headers: &[(&str, String)], body: &str) -> Result<(u16, String), String> {
+    use std::io::{Read as _, Write as _};
+    let (https, host, port, path) = crate::provider::parse_provider_url(url)?;
+    let mut io = crate::provider::connect_provider_io(https, &host, port)?;
+    let mut req = format!("POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    req.push_str(body);
+    io.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut raw: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match io.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if raw.len() > 65536 {
+                    break;
+                }
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let status: u16 = text.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let body_text = match text.find("\r\n\r\n") {
+        Some(pos) => {
+            let rest = &text[pos + 4..];
+            if text[..pos].to_lowercase().contains("transfer-encoding: chunked") {
+                dechunk_simple(rest)
+            } else {
+                rest.to_string()
+            }
+        }
+        None => String::new(),
+    };
+    Ok((status, body_text))
+}
+
+fn dechunk_simple(rest: &str) -> String {
+    let mut out = String::new();
+    let mut s = rest;
+    loop {
+        let Some(nl) = s.find("\r\n") else { break };
+        let size_str = s[..nl].split(';').next().unwrap_or("0").trim();
+        let Ok(size) = usize::from_str_radix(size_str, 16) else { break };
+        if size == 0 {
+            break;
+        }
+        let start = nl + 2;
+        if start + size > s.len() {
+            out.push_str(&s[start..]);
+            break;
+        }
+        out.push_str(&s[start..start + size]);
+        s = &s[start + size..];
+        if let Some(stripped) = s.strip_prefix("\r\n") {
+            s = stripped;
+        }
+    }
+    out
+}
+
+fn send_with_deadline(url: &str, headers: Vec<(String, String)>, body: String) -> Result<(u16, String), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let url_owned = url.to_string();
+    std::thread::spawn(move || {
+        let header_refs: Vec<(&str, String)> = headers.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let result = https_post_once(&url_owned, &header_refs, &body);
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(r) => r,
+        Err(_) => Err("notification timed out after 10000ms".to_string()),
+    }
+}
+
+/// TS `notifyGateway` port (slice 161): pending -> per-channel
+/// bounded attempts (2, no retry after timeout) -> delivered/failed/
+/// not_configured persisted on the ledger row. Best-effort: never
+/// changes the job outcome.
+fn notify_gateway(
+    store: &JobStore,
+    conn: &Connection,
+    job: &Value,
+    output: &str,
+    run_id: &str,
+    final_status: &str,
+) {
+    let job_id = job.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let job_name = job.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let _ = conn.execute(
+        "UPDATE daemon_runs SET notification_status = 'pending', notification_error = NULL WHERE run_id = ?1",
+        rusqlite::params![run_id],
+    );
+    let config_root = crate::host::current_config().config_dir;
+    let config_path = Path::new(&config_root).join("gateway-config.json");
+    let config: Value = std::fs::read_to_string(&config_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_else(|| json!({}));
+    let summary = redact_secrets(&format!(
+        "[DAEMON SCHEDULE NOTIFICATION]\nJob: {job_name} ({job_id})\nStatus: {final_status}\n\nResult:\n{}",
+        output.chars().take(1000).collect::<String>()
+    ));
+    let mut deliveries: Vec<(String, bool, Option<String>)> = Vec::new();
+    let enabled = config.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    let channel_cfg = |name: &str| config.get("channels").and_then(|c| c.get(name)).cloned().unwrap_or_else(|| json!({}));
+    let cfg_enabled = |c: &Value| c.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    let cfg_str = |c: &Value, k: &str| c.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let first_target = |c: &Value| -> String {
+        c.get("allowedUserIds")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            })
+            .unwrap_or_default()
+    };
+    let attempt = |deliveries: &mut Vec<(String, bool, Option<String>)>,
+                   channel: &str,
+                   url: String,
+                   headers: Vec<(String, String)>,
+                   body: String,
+                   slack: bool| {
+        let mut last_reason = "adapter returned an unsuccessful delivery result".to_string();
+        for _ in 0..2 {
+            match send_with_deadline(&url, headers.clone(), body.clone()) {
+                Ok((status, resp_body)) => {
+                    let ok = status >= 200 && status < 300
+                        && (!slack
+                            || serde_json::from_str::<Value>(&resp_body)
+                                .ok()
+                                .and_then(|v| v.get("ok").and_then(|x| x.as_bool()))
+                                .unwrap_or(false));
+                    if ok {
+                        deliveries.push((channel.to_string(), true, None));
+                        return;
+                    }
+                    last_reason = "adapter returned an unsuccessful delivery result".to_string();
+                }
+                Err(e) => {
+                    last_reason = redact_secrets(&e).chars().take(300).collect();
+                    if last_reason.to_lowercase().contains("timed out") {
+                        break;
+                    }
+                }
+            }
+        }
+        deliveries.push((channel.to_string(), false, Some(last_reason)));
+    };
+    if !enabled {
+        deliveries.push(("gateway".to_string(), false, Some("gateway is disabled".to_string())));
+    } else {
+        let telegram = channel_cfg("telegram");
+        if cfg_enabled(&telegram) {
+            let token = cfg_str(&telegram, "botToken");
+            let user = first_target(&telegram);
+            if token.is_empty() {
+                deliveries.push(("telegram".to_string(), false, Some("bot token is not configured".to_string())));
+            } else if user.is_empty() {
+                deliveries.push(("telegram".to_string(), false, Some("no allowed target user is configured".to_string())));
+            } else {
+                attempt(
+                    &mut deliveries,
+                    "telegram",
+                    format!("https://api.telegram.org/bot{token}/sendMessage"),
+                    vec![("Content-Type".to_string(), "application/json".to_string())],
+                    json!({ "chat_id": user, "text": summary }).to_string(),
+                    false,
+                );
+            }
+        }
+        let discord = channel_cfg("discord");
+        if cfg_enabled(&discord) {
+            let webhook = cfg_str(&discord, "webhookUrl");
+            let token = cfg_str(&discord, "botToken");
+            let user = first_target(&discord);
+            if !webhook.is_empty() {
+                attempt(
+                    &mut deliveries,
+                    "discord",
+                    webhook,
+                    vec![("Content-Type".to_string(), "application/json".to_string())],
+                    json!({ "content": summary }).to_string(),
+                    false,
+                );
+            } else if !token.is_empty() && !user.is_empty() {
+                attempt(
+                    &mut deliveries,
+                    "discord",
+                    format!("https://discord.com/api/v10/channels/{user}/messages"),
+                    vec![
+                        ("Content-Type".to_string(), "application/json".to_string()),
+                        ("Authorization".to_string(), format!("Bot {token}")),
+                    ],
+                    json!({ "content": summary }).to_string(),
+                    false,
+                );
+            } else {
+                deliveries.push(("discord".to_string(), false, Some("neither a webhook URL nor a bot token and target channel are configured".to_string())));
+            }
+        }
+        let slack = channel_cfg("slack");
+        if cfg_enabled(&slack) {
+            let token = cfg_str(&slack, "botToken");
+            let channel_id = first_target(&slack);
+            if token.is_empty() {
+                deliveries.push(("slack".to_string(), false, Some("bot token is not configured".to_string())));
+            } else if channel_id.is_empty() {
+                deliveries.push(("slack".to_string(), false, Some("no target channel is configured".to_string())));
+            } else {
+                attempt(
+                    &mut deliveries,
+                    "slack",
+                    "https://slack.com/api/chat.postMessage".to_string(),
+                    vec![
+                        ("Content-Type".to_string(), "application/json".to_string()),
+                        ("Authorization".to_string(), format!("Bearer {token}")),
+                    ],
+                    json!({ "channel": channel_id, "text": summary }).to_string(),
+                    true,
+                );
+            }
+        }
+    }
+    if deliveries.is_empty() {
+        let _ = conn.execute(
+            "UPDATE daemon_runs SET notification_status = 'not_configured', notification_error = NULL WHERE run_id = ?1",
+            rusqlite::params![run_id],
+        );
+        store.log(&format!("Run {run_id} has no enabled Telegram, Discord, or Slack notification target."));
+        return;
+    }
+    let failures: Vec<&(String, bool, Option<String>)> = deliveries.iter().filter(|d| !d.1).collect();
+    if failures.is_empty() {
+        let _ = conn.execute(
+            "UPDATE daemon_runs SET notification_status = 'delivered', notification_error = NULL WHERE run_id = ?1",
+            rusqlite::params![run_id],
+        );
+        store.log(&format!(
+            "Notification delivery succeeded for run {run_id} via {}.",
+            deliveries.iter().map(|d| d.0.as_str()).collect::<Vec<_>>().join(", ")
+        ));
+    } else {
+        let notification_error: String = failures
+            .iter()
+            .map(|d| format!("{}: {}", d.0, d.2.clone().unwrap_or_else(|| "delivery failed".to_string())))
+            .collect::<Vec<_>>()
+            .join("; ")
+            .chars()
+            .take(1000)
+            .collect();
+        let _ = conn.execute(
+            "UPDATE daemon_runs SET notification_status = 'failed', notification_error = ?2 WHERE run_id = ?1",
+            rusqlite::params![run_id, notification_error],
+        );
+        store.log(&format!("Notification delivery failed for run {run_id}: {notification_error}"));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // executeJob port
 // ---------------------------------------------------------------------------
@@ -1154,6 +1423,15 @@ pub fn execute_job(
             policy_json
         ],
     );
+    if store.jobs[job_index].get("notifyGateway").and_then(|v| v.as_bool()) == Some(true) {
+        let notify_text = if success {
+            output.clone().unwrap_or_default()
+        } else {
+            format!("[FAILURE ALERT] {}: {}", final_status, error.clone().unwrap_or_default())
+        };
+        let job_snapshot = store.jobs[job_index].clone();
+        notify_gateway(store, &conn, &job_snapshot, &notify_text, &run_id, final_status);
+    }
     if !success {
         if let Some(e) = &error {
             let _ = e;

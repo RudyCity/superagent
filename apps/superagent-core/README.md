@@ -963,3 +963,8 @@ jobs fail closed with DAEMON_FILE_LOCK_CONTENTION while active
 file locks exist for the project; expired locks release the job.
 Live: contention error then success after lock expiry, ledger-verified.
 
+Slice 161 (daemon notifyGateway) evidence: native delivery via
+telegram/discord/slack adapters with TS lifecycle semantics on
+the ledger row. Live: discord webhook delivered, telegram bogus
+token failed-not-fatal, disabled/opt-out states recorded.
+
