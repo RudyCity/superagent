@@ -110,7 +110,7 @@ fn rpc_result(id_raw: &str, result: &Value) -> String {
     .to_string()
 }
 
-fn resolve_core_endpoint(config: &AcpConfig) -> (u16, String) {
+pub(crate) fn resolve_core_endpoint(config: &AcpConfig) -> (u16, String) {
     // Explicit token wins; else newest server-info file in the config dir.
     let mut port: u16 = 7888;
     if let Some(url) = &config.core_url {

@@ -899,3 +899,9 @@ backup recovery, TS-identical status/list/add/top/remove output).
 Live: 21 checks incl. legacy-file interop and TS CLI delegation.
 Scheduler execution (start/run/runs) remains the next tranche.
 
+Slice 150 (native daemon scheduler) evidence: `daemon_exec.rs`
+ports executeJob/tick + daemon_runs ledger (identical DDL),
+headless Core execution with allowlist permissions, runs/
+inspect-run with redaction, and full TS CLI delegation.
+Live: 23 checks incl. TS-hash project_id parity and tick run.
+

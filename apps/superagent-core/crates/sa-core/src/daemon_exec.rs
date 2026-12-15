@@ -1,0 +1,1099 @@
+//! Native daemon scheduler execution (slice 150, tranche 2).
+//!
+//! Ports the TS `executeJob`/`tick` core path and the durable run
+//! ledger (`daemon_runs` table in history.db, DDL identical to
+//! historySchema.ts): policy snapshot, attempt numbering, workspace
+//! symlink guard, ledger insert/update, job counters, idempotent
+//! retries, and one-shot `run` plus read-only `runs`/`inspect-run`.
+//! Agent-kind jobs execute against a live native Core over HTTP
+//! chat + SSE (like the ACP host); permission prompts are answered
+//! from the headless allowlist (TS DEFAULT_HEADLESS_ALLOWED_TOOLS +
+//! job allowedTools), everything else is denied fail-closed.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::{Datelike, Local, TimeZone, Timelike};
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use sha1::{Digest, Sha1};
+
+use crate::acp_server::{resolve_core_endpoint, AcpConfig};
+use crate::daemon_jobs::{
+    matches_cron_now, next_cron_time_ms, resolve_path, JobStore, DEFAULT_JOB_TIMEOUT_MS,
+};
+use crate::mcp_anchor::http_loopback;
+use crate::rune_natives::{now_ms_i64, rand_bytes};
+
+const MAX_RETRY_DELAY_MS: i64 = 24 * 60 * 60 * 1000;
+const MAX_QUEUE_AGE_MS: i64 = 30 * 60 * 1000;
+
+const DEFAULT_HEADLESS_ALLOWED_TOOLS: &[&str] = &[
+    "read", "read_file", "view_file", "view", "glob", "grep", "ripgrep_search",
+    "list_directory", "list_dir", "find_files", "git_status", "git_diff", "get_git_diff",
+    "inspect_port", "find_process", "get_remote_service_status", "list_tools", "describe_tool",
+    "read_shared_memory", "rmemory_status", "rmemory_search", "search_history", "inspect_session",
+    "query_history", "rmemory_conversation_search", "rmemory_read_cos", "list_skills", "get_skill",
+    "get_tools", "describe_tools",
+];
+
+const LEDGER_DDL: &str = "\
+CREATE TABLE IF NOT EXISTS daemon_runs (\
+  run_id TEXT PRIMARY KEY,\
+  job_id TEXT NOT NULL,\
+  attempt_number INTEGER NOT NULL DEFAULT 1 CHECK (attempt_number >= 1),\
+  workspace_path TEXT NOT NULL,\
+  project_id TEXT NOT NULL,\
+  mode TEXT NOT NULL CHECK (mode IN ('single', 'multi')),\
+  status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'success', 'error', 'interrupted', 'timed_out', 'cancelled')),\
+  execution_policy_json TEXT NOT NULL,\
+  pinned_skill_version TEXT,\
+  started_at INTEGER NOT NULL,\
+  completed_at INTEGER,\
+  duration_ms INTEGER,\
+  output_summary TEXT,\
+  error_message TEXT,\
+  interruption_reason TEXT,\
+  notification_status TEXT NOT NULL DEFAULT 'not_configured' CHECK (notification_status IN ('not_configured', 'pending', 'delivered', 'failed')),\
+  notification_error TEXT,\
+  recovery_action TEXT NOT NULL DEFAULT 'none',\
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000)\
+);\
+CREATE INDEX IF NOT EXISTS idx_daemon_runs_job ON daemon_runs(job_id, started_at DESC);\
+CREATE INDEX IF NOT EXISTS idx_daemon_runs_status ON daemon_runs(status, started_at DESC);\
+CREATE INDEX IF NOT EXISTS idx_daemon_runs_project ON daemon_runs(project_id, started_at DESC);";
+
+// ---------------------------------------------------------------------------
+// Workspace identity (paths.ts getWorkspaceId: sha1(path)[..12])
+// ---------------------------------------------------------------------------
+
+pub fn workspace_id_for(workspace: &str) -> String {
+    let mut cwd = resolve_path(workspace);
+    #[cfg(windows)]
+    {
+        cwd = cwd.replace('/', "\\");
+        let bytes: Vec<u8> = cwd.bytes().collect();
+        if bytes.len() >= 2 && bytes[1] == b':' {
+            cwd = format!("{}{}", (bytes[0] as char).to_uppercase().collect::<String>(), &cwd[1..]);
+        }
+    }
+    let digest = Sha1::digest(cwd.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect::<String>()[..12].to_string()
+}
+
+fn canonical_workspace(workspace: &str) -> Result<String, String> {
+    // assertNoSymlinkWorkspacePath port: every existing segment must
+    // exist and not be a symlink; final must be a directory.
+    let absolute = resolve_path(workspace);
+    let path = Path::new(&absolute);
+    let components: Vec<std::ffi::OsString> =
+        path.components().map(|c| c.as_os_str().to_os_string()).collect();
+    let total = components.len();
+    let mut cursor = PathBuf::new();
+    for (idx, segment) in components.iter().enumerate() {
+        cursor.push(segment);
+        let shown = cursor.to_string_lossy().replace('\\', "/");
+        let meta = std::fs::symlink_metadata(&cursor).map_err(|e| {
+            format!("Scheduled job workspace must exist without symlink traversal: {shown} ({e})")
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "Scheduled job workspace contains a symbolic-link path segment; refusing unattended execution: {shown}"
+            ));
+        }
+        let is_final = idx + 1 == total;
+        if !is_final && !meta.is_dir() {
+            return Err(format!(
+                "Scheduled job workspace path contains a non-directory segment: {shown}"
+            ));
+        }
+    }
+    let meta = std::fs::metadata(&absolute).map_err(|e| e.to_string())?;
+    if !meta.is_dir() {
+        return Err("Scheduled job workspace must be an existing directory.".to_string());
+    }
+    let canonical = std::fs::canonicalize(&absolute).map_err(|e| e.to_string())?;
+    let text = canonical.to_string_lossy().to_string();
+    let stripped = text.strip_prefix("\\\\?\\").unwrap_or(&text).to_string();
+    Ok(stripped.replace('\\', "/"))
+}
+
+// ---------------------------------------------------------------------------
+// Ledger (daemon_runs)
+// ---------------------------------------------------------------------------
+
+pub struct RunRecord {
+    pub run_id: String,
+    pub job_id: String,
+    pub attempt_number: i64,
+    pub workspace_path: String,
+    pub project_id: String,
+    pub status: String,
+    pub execution_policy_json: String,
+    pub pinned_skill_version: Option<String>,
+    pub started_at: i64,
+    pub completed_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub output_summary: Option<String>,
+    pub error_message: Option<String>,
+    pub interruption_reason: Option<String>,
+    pub notification_status: String,
+    pub notification_error: Option<String>,
+    pub recovery_action: String,
+}
+
+fn open_ledger(db_path: &str) -> Result<Connection, String> {
+    if let Some(dir) = Path::new(db_path).parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    conn.execute_batch(LEDGER_DDL).map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<RunRecord> {
+    Ok(RunRecord {
+        run_id: row.get("run_id")?,
+        job_id: row.get("job_id")?,
+        attempt_number: row.get("attempt_number")?,
+        workspace_path: row.get("workspace_path")?,
+        project_id: row.get("project_id")?,
+        status: row.get("status")?,
+        execution_policy_json: row.get("execution_policy_json")?,
+        pinned_skill_version: row.get("pinned_skill_version")?,
+        started_at: row.get("started_at")?,
+        completed_at: row.get("completed_at")?,
+        duration_ms: row.get("duration_ms")?,
+        output_summary: row.get("output_summary")?,
+        error_message: row.get("error_message")?,
+        interruption_reason: row.get("interruption_reason")?,
+        notification_status: row.get("notification_status")?,
+        notification_error: row.get("notification_error")?,
+        recovery_action: row.get("recovery_action")?,
+    })
+}
+
+const RUN_COLUMNS: &str = "run_id, job_id, attempt_number, workspace_path, project_id, status, execution_policy_json, pinned_skill_version, started_at, completed_at, duration_ms, output_summary, error_message, interruption_reason, notification_status, notification_error, recovery_action";
+
+fn max_attempt(conn: &Connection, job_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(MAX(attempt_number), 0) FROM daemon_runs WHERE job_id = ?1",
+        params![job_id],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+}
+
+fn list_runs(
+    conn: &Connection,
+    job_id: Option<&str>,
+    status: Option<&str>,
+    project_id: Option<&str>,
+    limit: i64,
+) -> Result<Vec<RunRecord>, String> {
+    let mut clauses: Vec<String> = Vec::new();
+    if job_id.is_some() {
+        clauses.push("job_id = ?".to_string());
+    }
+    if status.is_some() {
+        clauses.push("status = ?".to_string());
+    }
+    if project_id.is_some() {
+        clauses.push("project_id = ?".to_string());
+    }
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    let sql = format!(
+        "SELECT {RUN_COLUMNS} FROM daemon_runs{where_sql} ORDER BY started_at DESC, run_id DESC LIMIT ?"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut values: Vec<Value> = Vec::new();
+    if let Some(v) = job_id {
+        values.push(json!(v));
+    }
+    if let Some(v) = status {
+        values.push(json!(v));
+    }
+    if let Some(v) = project_id {
+        values.push(json!(v));
+    }
+    values.push(json!(limit));
+    let rusqlite_values: Vec<rusqlite::types::Value> = values
+        .iter()
+        .map(|v| match v {
+            Value::String(s) => rusqlite::types::Value::Text(s.clone()),
+            Value::Number(n) => rusqlite::types::Value::Integer(n.as_i64().unwrap_or(0)),
+            _ => rusqlite::types::Value::Null,
+        })
+        .collect();
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(rusqlite_values.iter()), row_to_record)
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+fn get_run(conn: &Connection, run_id: &str) -> Result<Option<RunRecord>, String> {
+    let mut stmt = conn
+        .prepare(&format!("SELECT {RUN_COLUMNS} FROM daemon_runs WHERE run_id = ?1"))
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query_map(params![run_id], row_to_record).map_err(|e| e.to_string())?;
+    match rows.next() {
+        Some(r) => Ok(Some(r.map_err(|e| e.to_string())?)),
+        None => Ok(None),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Secret redaction (memoryLifecycle.redactMemorySecrets port)
+// ---------------------------------------------------------------------------
+
+pub fn redact_secrets(input: &str) -> String {
+    use regex::Regex;
+    let mut s = input.to_string();
+    let patterns: Vec<(Regex, &str)> = vec![
+        (Regex::new(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z]+ )?PRIVATE KEY|$)").unwrap(), "[REDACTED_PRIVATE_KEY]"),
+        (Regex::new(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=:-]+").unwrap(), "[REDACTED_AUTH]"),
+        (Regex::new(r#"(?i)\b(cookie|set-cookie)\b["']?\s*[:=]\s*[^\r\n]*"#).unwrap(), "$1 [REDACTED_COOKIE]"),
+        (Regex::new(r"(?i)(--(?:api-key|token|password|secret|cookie|authorization))\s+\S+").unwrap(), "$1 [REDACTED]"),
+        (Regex::new(r"(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^:\s/@]+:[^@\s/]+@[^\s]+").unwrap(), "[REDACTED_CONNECTION_STRING]"),
+        (Regex::new(r"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{8,})\b").unwrap(), "[REDACTED]"),
+        (Regex::new(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b").unwrap(), "[REDACTED_JWT]"),
+        (Regex::new(r#"(?i)\b(api[_-]?key|access[_-]?token|token|secret|password|passwd|authorization)(["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;&}]+)"#).unwrap(), "$1$2[REDACTED]"),
+    ];
+    for (re, replacement) in &patterns {
+        s = re.replace_all(&s, *replacement).to_string();
+    }
+    s.chars().take(4000).collect()
+}
+
+fn unified_status(status: &str) -> &'static str {
+    match status {
+        "success" => "succeeded",
+        "error" | "timed_out" => "failed",
+        "cancelled" => "cancelled",
+        "interrupted" => "interrupted",
+        "queued" => "queued",
+        "running" => "running",
+        _ => "failed",
+    }
+}
+
+fn unified_evidence(status: &str) -> &'static str {
+    match status {
+        "success" => "unverified",
+        "error" | "timed_out" => "failed",
+        _ => "not_applicable",
+    }
+}
+
+fn iso_ms(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+        .unwrap_or_else(|| "—".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Core execution (agent-kind jobs)
+// ---------------------------------------------------------------------------
+
+fn core_post(port: u16, token: &str, path: &str, body: &Value) -> Result<(u16, String), String> {
+    http_loopback(
+        port,
+        "POST",
+        path,
+        if token.is_empty() { None } else { Some(token) },
+        Some(&body.to_string()),
+        Duration::from_secs(30),
+    )
+}
+
+enum TurnOutcome {
+    Success(String),
+    Failed(String),
+    TimedOut,
+}
+
+fn run_core_turn(
+    port: u16,
+    token: &str,
+    workspace: &str,
+    prompt: &str,
+    allowed_tools: &[String],
+    deadline_ms: i64,
+) -> TurnOutcome {
+    let init_body = json!({ "workspace": workspace });
+    let session_id = match core_post(port, token, "/api/init", &init_body) {
+        Ok((200, body)) => {
+            let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            parsed
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        }
+        Ok((status, body)) => return TurnOutcome::Failed(format!("Core init failed ({status}): {}", truncate(&body, 200))),
+        Err(e) => return TurnOutcome::Failed(format!("Core init failed: {e}")),
+    };
+    if session_id.is_empty() {
+        return TurnOutcome::Failed("Core init returned no sessionId.".to_string());
+    }
+    let mut stream = match TcpStream::connect(("127.0.0.1", port)) {
+        Ok(s) => s,
+        Err(e) => return TurnOutcome::Failed(format!("Core SSE connect failed: {e}")),
+    };
+    stream.set_read_timeout(Some(Duration::from_millis(500))).ok();
+    let mut req = format!(
+        "GET /api/events?sessionId={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAccept: text/event-stream\r\nConnection: close\r\n",
+        session_id, port
+    );
+    if !token.is_empty() {
+        req.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    req.push_str(&format!(
+        "x-workspace-path: {}\r\nx-client-mode: tline\r\n\r\n",
+        workspace.replace('\\', "/")
+    ));
+    if stream.write_all(req.as_bytes()).is_err() {
+        return TurnOutcome::Failed("Core SSE subscribe failed.".to_string());
+    }
+    let mut reader = BufReader::new(stream);
+    // consume head
+    let mut head = String::new();
+    loop {
+        head.clear();
+        match reader.read_line(&mut head) {
+            Ok(0) => return TurnOutcome::Failed("Core SSE closed during subscribe.".to_string()),
+            Ok(_) => {
+                if head.trim().is_empty() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+                if now_ms_i64() > deadline_ms {
+                    return TurnOutcome::TimedOut;
+                }
+                continue;
+            }
+            Err(e) => return TurnOutcome::Failed(format!("Core SSE read failed: {e}")),
+        }
+    }
+    let chat_body = json!({
+        "message": prompt,
+        "sessionId": session_id,
+        "clientMessageId": format!("daemon_{}", now_ms_i64()),
+    });
+    if let Err(e) = core_post(port, token, "/api/chat", &chat_body) {
+        return TurnOutcome::Failed(format!("Core chat failed: {e}"));
+    }
+    let mut output = String::new();
+    let mut line = String::new();
+    loop {
+        if now_ms_i64() > deadline_ms {
+            return TurnOutcome::TimedOut;
+        }
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => return TurnOutcome::Failed("Core SSE stream ended before turn completion.".to_string()),
+            Ok(_) => {
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                let Some(data) = trimmed.strip_prefix("data:") else { continue };
+                let payload = data.trim();
+                if payload.is_empty() {
+                    continue;
+                }
+                let ev: Value = match serde_json::from_str(payload) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                match ev.get("type").and_then(|v| v.as_str()) {
+                    Some("chat_turn_status") => {
+                        match ev.get("state").and_then(|v| v.as_str()).unwrap_or("") {
+                            "completed" => return TurnOutcome::Success(output),
+                            "failed" => {
+                                let msg = ev
+                                    .get("error")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("Execution error")
+                                    .to_string();
+                                return TurnOutcome::Failed(msg);
+                            }
+                            "cancelled" => return TurnOutcome::Failed("Core turn cancelled.".to_string()),
+                            "interrupted" => return TurnOutcome::Failed("Core turn interrupted.".to_string()),
+                            _ => {}
+                        }
+                    }
+                    Some("permission_required") => {
+                        let tool_name = ev
+                            .get("toolCall")
+                            .and_then(|t| t.get("name"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let approved = allowed_tools.iter().any(|t| t == &tool_name);
+                        let body = json!({
+                            "permissionId": ev.get("permissionId").and_then(|v| v.as_str()).unwrap_or(""),
+                            "approval": approved,
+                            "sessionId": session_id,
+                        });
+                        let _ = core_post(port, token, "/api/approve", &body);
+                    }
+                    Some("question_required") => {
+                        let question = ev.get("question").and_then(|v| v.as_str()).unwrap_or("");
+                        let options: Vec<String> = ev
+                            .get("options")
+                            .and_then(|v| v.as_array())
+                            .map(|a| a.iter().filter_map(|o| o.as_str().map(|s| s.to_string())).collect())
+                            .unwrap_or_default();
+                        let answer = if (question.contains("maximum iteration limit") || question.contains("iteration limit"))
+                            && options.iter().any(|o| o == "Yes, continue")
+                        {
+                            "Yes, continue".to_string()
+                        } else {
+                            options.into_iter().next().unwrap_or_default()
+                        };
+                        let body = json!({
+                            "questionId": ev.get("questionId").and_then(|v| v.as_str()).unwrap_or(""),
+                            "answer": answer,
+                            "sessionId": session_id,
+                        });
+                        let _ = core_post(port, token, "/api/answer", &body);
+                    }
+                    Some("agent_event") => {
+                        if let Some(inner) = ev.get("event") {
+                            if inner.get("type").and_then(|v| v.as_str()) == Some("text") {
+                                if let Some(c) = inner.get("content").and_then(|v| v.as_str()) {
+                                    output.push_str(c);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+                continue;
+            }
+            Err(e) => return TurnOutcome::Failed(format!("Core SSE read failed: {e}")),
+        }
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn rand_base36(len: usize) -> String {
+    const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    rand_bytes(len).iter().map(|b| ALPHABET[(*b % 36) as usize] as char).collect()
+}
+
+fn job_field<'a>(job: &'a Value, key: &str) -> Option<&'a Value> {
+    job.get(key)
+}
+
+fn set_job_field(job: &mut Value, key: &str, value: Value) {
+    if let Some(obj) = job.as_object_mut() {
+        if value.is_null() {
+            obj.remove(key);
+        } else {
+            obj.insert(key.to_string(), value);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// executeJob port
+// ---------------------------------------------------------------------------
+
+pub struct ExecOutcome {
+    pub success: bool,
+    pub output: Option<String>,
+    pub error: Option<String>,
+    pub run_id: String,
+}
+
+pub fn execute_job(
+    store: &mut JobStore,
+    job_id: &str,
+    db_path: &str,
+    core_port: u16,
+    core_token: &str,
+) -> Result<ExecOutcome, String> {
+    let Some(job_index) = store.jobs.iter().position(|j| j.get("id").and_then(|v| v.as_str()) == Some(job_id)) else {
+        return Err(format!("Job not found: {job_id}"));
+    };
+    let start_time = now_ms_i64();
+    let run_id = format!("daemon_run_{}_{}", start_time, rand_base36(8));
+    let job_id_owned = job_id.to_string();
+    let kind = store.jobs[job_index]
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("agent")
+        .to_string();
+    let daemon_session_id = format!("sess_daemon_{}_{}", job_id_owned, start_time);
+    let timeout_ms = store.jobs[job_index]
+        .get("timeoutMs")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(DEFAULT_JOB_TIMEOUT_MS);
+    let configured_workspace = resolve_path(
+        store.jobs[job_index]
+            .get("workspace")
+            .and_then(|v| v.as_str())
+            .unwrap_or("."),
+    );
+    let explicit_tools: Vec<String> = store.jobs[job_index]
+        .get("allowedTools")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    let job_name = store.jobs[job_index].get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let prompt = store.jobs[job_index].get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let pinned = store.jobs[job_index].get("pinnedSkillVersion").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let mode = store.jobs[job_index].get("mode").and_then(|v| v.as_str()).unwrap_or("single").to_string();
+
+    // running state + nextRun advance (TS sets before ledger insert)
+    set_job_field(&mut store.jobs[job_index], "lastStatus", json!("running"));
+    set_job_field(&mut store.jobs[job_index], "lastRun", json!(start_time));
+    if let Some(expr) = store.jobs[job_index].get("cronExpression").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+        if let Ok(next) = next_cron_time_ms(&expr, start_time) {
+            set_job_field(&mut store.jobs[job_index], "nextRun", json!(next));
+        }
+    }
+    store.log(&format!("Executing job: {job_name} ({job_id_owned})"));
+    let _ = store.save();
+
+    let mut all_tools: Vec<String> = DEFAULT_HEADLESS_ALLOWED_TOOLS.iter().map(|s| s.to_string()).collect();
+    for t in &explicit_tools {
+        if !all_tools.contains(t) {
+            all_tools.push(t.clone());
+        }
+    }
+    let policy = json!({
+        "policyVersion": "daemon-headless-v1",
+        "runner": if kind == "reminder" { "desktop-reminder-no-agent" } else if kind == "system-memory-retention-sweep" { "system-memory-retention-sweep" } else { "default-headless" },
+        "workspacePath": configured_workspace,
+        "projectId": workspace_id_for(&configured_workspace),
+        "mode": mode,
+        "timeoutMs": timeout_ms,
+        "pinnedSkillVersion": pinned,
+        "daemonSessionId": daemon_session_id,
+        "fileLockGuard": if kind == "reminder" { "no-workspace-file-access" } else if kind == "system-memory-retention-sweep" { "internal-memory-maintenance-no-workspace-file-access" } else if explicit_tools.iter().any(|t| !DEFAULT_HEADLESS_ALLOWED_TOOLS.contains(&t.as_str())) { "block-write-capable-run-on-active-project-lock" } else { "read-only-run" },
+        "disableAmbientYoloMode": true,
+        "explicitAllowedTools": explicit_tools,
+        "allowedTools": all_tools,
+    });
+
+    let conn = open_ledger(db_path)?;
+    let attempt = max_attempt(&conn, &job_id_owned) + 1;
+    let mut policy_json = policy.to_string();
+    let insert_result = conn.execute(
+        "INSERT INTO daemon_runs (run_id, job_id, attempt_number, workspace_path, project_id, mode, status, execution_policy_json, pinned_skill_version, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9)",
+        params![
+            run_id,
+            job_id_owned,
+            attempt,
+            configured_workspace,
+            workspace_id_for(&configured_workspace),
+            "single",
+            policy_json,
+            pinned,
+            start_time
+        ],
+    );
+    if let Err(e) = insert_result {
+        return Err(format!("Failed to insert daemon run ledger row: {e}"));
+    }
+
+    // Workspace guard + canonicalization (after ledger insert, like TS).
+    let work: Result<String, String> = (|| {
+        if kind == "reminder" {
+            return Ok(prompt.clone());
+        }
+        let canonical = canonical_workspace(&configured_workspace)?;
+        // persist canonical workspace on the job (TS job.workspace = realpath)
+        set_job_field(&mut store.jobs[job_index], "workspace", json!(canonical));
+        set_job_field(&mut store.jobs[job_index], "allowedTools", json!(explicit_tools));
+        let mut policy2 = policy.clone();
+        policy2["workspacePath"] = json!(canonical);
+        policy2["projectId"] = json!(workspace_id_for(&canonical));
+        policy2["fileLockSnapshotAt"] = json!(now_ms_i64());
+        policy_json = policy2.to_string();
+        let _ = conn.execute(
+            "UPDATE daemon_runs SET workspace_path = ?2, project_id = ?3, execution_policy_json = ?4 WHERE run_id = ?1",
+            params![run_id, canonical, workspace_id_for(&canonical), policy_json],
+        );
+        if kind == "system-memory-retention-sweep" {
+            return Err("system-memory-retention-sweep is not supported by the native scheduler yet.".to_string());
+        }
+        let deadline = start_time + timeout_ms;
+        match run_core_turn(core_port, core_token, &canonical, &prompt, &all_tools, deadline) {
+            TurnOutcome::Success(text) => Ok(text),
+            TurnOutcome::Failed(msg) => Err(msg),
+            TurnOutcome::TimedOut => Err(format!("__TS_TIMED_OUT__:{timeout_ms}")),
+        }
+    })();
+
+    let (success, output, mut error, final_status): (bool, Option<String>, Option<String>, &'static str) = match &work {
+        Ok(text) => (true, Some(text.clone()), None, "success"),
+        Err(msg) => {
+            if let Some(ms) = msg.strip_prefix("__TS_TIMED_OUT__:") {
+                (false, None, Some(format!("Scheduled job timed out after {ms}ms.")), "timed_out")
+            } else {
+                (false, None, Some(msg.clone()), "error")
+            }
+        }
+    };
+
+    let completed_at = now_ms_i64();
+    let duration = (completed_at - start_time).max(0);
+    {
+        let idx = job_index;
+        set_job_field(&mut store.jobs[idx], "lastStatus", json!(final_status));
+        if success {
+            set_job_field(&mut store.jobs[idx], "lastError", Value::Null);
+            set_job_field(&mut store.jobs[idx], "retryCount", json!(0));
+            set_job_field(&mut store.jobs[idx], "retryAt", Value::Null);
+        } else {
+            set_job_field(&mut store.jobs[idx], "lastError", json!(error.clone().unwrap_or_default()));
+            let retries_used = store.jobs[idx].get("retryCount").and_then(|v| v.as_i64()).unwrap_or(0);
+            let retry_limit = store.jobs[idx].get("retryLimit").and_then(|v| v.as_i64()).unwrap_or(0);
+            let idempotent = store.jobs[idx].get("idempotent").and_then(|v| v.as_bool()) == Some(true);
+            if idempotent && retries_used < retry_limit {
+                let base = store.jobs[idx].get("retryDelayMs").and_then(|v| v.as_i64()).unwrap_or(1000);
+                let delay = (base * (1i64 << retries_used.min(30))).min(MAX_RETRY_DELAY_MS);
+                set_job_field(&mut store.jobs[idx], "retryCount", json!(retries_used + 1));
+                set_job_field(&mut store.jobs[idx], "retryAt", json!(now_ms_i64() + delay));
+                store.log(&format!(
+                    "Job {job_name} ({job_id_owned}) scheduled retry {}/{} in {}ms.",
+                    retries_used + 1,
+                    retry_limit,
+                    delay
+                ));
+            } else {
+                set_job_field(&mut store.jobs[idx], "retryAt", Value::Null);
+                set_job_field(&mut store.jobs[idx], "retryCount", json!(0));
+            }
+            store.log(&format!(
+                "Job ended: {job_name} ({job_id_owned}) status={} error: {}",
+                final_status,
+                error.clone().unwrap_or_default()
+            ));
+        }
+        set_job_field(&mut store.jobs[idx], "queuedAt", Value::Null);
+        let run_count = store.jobs[idx].get("runCount").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+        set_job_field(&mut store.jobs[idx], "runCount", json!(run_count));
+        set_job_field(&mut store.jobs[idx], "lastRunDurationMs", json!(duration));
+        if success {
+            store.log(&format!("Job completed successfully: {job_name} ({job_id_owned}) in {duration}ms"));
+        }
+    }
+    if let Err(e) = store.save() {
+        let message = format!("Job result could not be persisted: {e}");
+        store.log(&message);
+        return Err(message);
+    }
+    // finalize ledger
+    let output_summary: Option<String> = if success {
+        output.as_deref().map(|o| o.chars().take(1000).collect())
+    } else {
+        None
+    };
+    let error_message: Option<String> = if success {
+        None
+    } else {
+        Some(error.clone().unwrap_or_else(|| "Daemon job failed.".to_string()))
+    };
+    let _ = conn.execute(
+        "UPDATE daemon_runs SET status = ?2, completed_at = ?3, duration_ms = ?4, output_summary = ?5, error_message = ?6, workspace_path = ?7, project_id = ?8, execution_policy_json = ?9 WHERE run_id = ?1",
+        params![
+            run_id,
+            final_status,
+            completed_at,
+            duration,
+            output_summary,
+            error_message,
+            store.jobs[job_index].get("workspace").and_then(|v| v.as_str()).unwrap_or(""),
+            workspace_id_for(store.jobs[job_index].get("workspace").and_then(|v| v.as_str()).unwrap_or(".")),
+            policy_json
+        ],
+    );
+    if !success {
+        if let Some(e) = &error {
+            let _ = e;
+        }
+    }
+    Ok(ExecOutcome {
+        success,
+        output,
+        error,
+        run_id,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Scheduler loop + CLI subcommands (start/stop/run/runs/inspect-run)
+// ---------------------------------------------------------------------------
+
+pub struct DaemonExecConfig {
+    pub config_dir: PathBuf,
+    pub db_path: String,
+    pub core_url: Option<String>,
+    pub core_token: Option<String>,
+    pub tick_ms: i64,
+}
+
+fn resolve_endpoint(cfg: &DaemonExecConfig) -> (u16, String) {
+    resolve_core_endpoint(&AcpConfig {
+        workspace: String::new(),
+        agent_name: String::new(),
+        agent_version: String::new(),
+        core_url: cfg.core_url.clone(),
+        core_token: cfg.core_token.clone(),
+        http_port: None,
+        http_host: String::new(),
+    })
+}
+
+fn minute_key(now_ms: i64) -> String {
+    match Local.timestamp_millis_opt(now_ms).single() {
+        Some(t) => format!(
+            "{}-{}-{}-{}-{}",
+            t.year(),
+            t.month(),
+            t.day(),
+            t.hour(),
+            t.minute()
+        ),
+        None => now_ms.to_string(),
+    }
+}
+
+fn tick_once(cfg: &DaemonExecConfig, last_executed: &mut HashMap<String, String>) {
+    let (port, token) = resolve_endpoint(cfg);
+    let mut store = JobStore::new(&cfg.config_dir);
+    store.load();
+    let now = now_ms_i64();
+    let mkey = minute_key(now);
+    let job_ids: Vec<String> = store
+        .jobs
+        .iter()
+        .filter_map(|j| j.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .collect();
+    for job_id in job_ids {
+        let Some(job) = store.jobs.iter().find(|j| j.get("id").and_then(|v| v.as_str()) == Some(job_id.as_str())).cloned() else {
+            continue;
+        };
+        if job.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
+            continue;
+        }
+        let name = job.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if let Some(max_runs) = job.get("maxRuns").and_then(|v| v.as_i64()) {
+            if job.get("runCount").and_then(|v| v.as_i64()).unwrap_or(0) >= max_runs {
+                if let Some(slot) = store.jobs.iter_mut().find(|j| j.get("id").and_then(|v| v.as_str()) == Some(job_id.as_str())) {
+                    set_job_field(slot, "enabled", json!(false));
+                    set_job_field(slot, "queuedAt", Value::Null);
+                    set_job_field(slot, "retryAt", Value::Null);
+                }
+                let _ = store.save();
+                store.log(&format!("Job {name} ({job_id}) reached maxRuns ({max_runs}). Disabling."));
+                continue;
+            }
+        }
+        let queued_at = job.get("queuedAt").and_then(|v| v.as_i64());
+        let mut is_queued = queued_at.is_some();
+        if let Some(q) = queued_at {
+            if now - q > MAX_QUEUE_AGE_MS {
+                if let Some(slot) = store.jobs.iter_mut().find(|j| j.get("id").and_then(|v| v.as_str()) == Some(job_id.as_str())) {
+                    set_job_field(slot, "queuedAt", Value::Null);
+                    set_job_field(slot, "lastStatus", json!("error"));
+                    set_job_field(slot, "lastError", json!("Queued execution expired after the 30-minute queue window."));
+                }
+                let _ = store.save();
+                store.log(&format!("Queued job {name} ({job_id}) expired without execution."));
+                is_queued = false;
+            }
+        }
+        let retry_at = job.get("retryAt").and_then(|v| v.as_i64());
+        if let Some(r) = retry_at {
+            if now < r {
+                continue;
+            }
+        }
+        let retry_ready = retry_at.is_some() && now >= retry_at.unwrap();
+        let expr = job.get("cronExpression").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let cron_due = !retry_ready
+            && last_executed.get(&job_id).map(|k| k != &mkey).unwrap_or(true)
+            && matches_cron_now(&expr);
+        if !retry_ready && !is_queued && !cron_due {
+            continue;
+        }
+        if retry_ready {
+            if let Some(slot) = store.jobs.iter_mut().find(|j| j.get("id").and_then(|v| v.as_str()) == Some(job_id.as_str())) {
+                set_job_field(slot, "retryAt", Value::Null);
+            }
+        } else if is_queued {
+            if let Some(slot) = store.jobs.iter_mut().find(|j| j.get("id").and_then(|v| v.as_str()) == Some(job_id.as_str())) {
+                set_job_field(slot, "queuedAt", Value::Null);
+            }
+        } else {
+            last_executed.insert(job_id.clone(), mkey.clone());
+        }
+        let _ = store.save();
+        match execute_job(&mut store, &job_id, &cfg.db_path, port, &token) {
+            Ok(_) => {}
+            Err(e) => store.log(&format!("Job {name} execution error: {e}")),
+        }
+        // reload for next job decisions
+        store.load();
+    }
+}
+
+pub fn run_exec_subcommand(args: &[String], cfg: &DaemonExecConfig) -> i32 {
+    let subcommand = args.first().map(|s| s.to_lowercase()).unwrap_or_default();
+    match subcommand.as_str() {
+        "start" => {
+            let pid = std::process::id();
+            let mut store = JobStore::new(&cfg.config_dir);
+            store.load();
+            store.log(&format!("Daemon started. Ticking every {}ms", cfg.tick_ms));
+            println!("Superagent daemon scheduler started in background.");
+            println!("- Status: Running");
+            println!("- PID: {pid}");
+            let mut last_executed: HashMap<String, String> = HashMap::new();
+            tick_once(cfg, &mut last_executed);
+            loop {
+                std::thread::sleep(Duration::from_millis(cfg.tick_ms.max(50) as u64));
+                tick_once(cfg, &mut last_executed);
+            }
+        }
+        "stop" => {
+            println!("Superagent daemon scheduler stopped.");
+            0
+        }
+        "run" => {
+            let Some(id) = args.get(1) else {
+                println!("Error: Missing job ID.");
+                println!("Usage: superagent daemon run <job_id>");
+                return 1;
+            };
+            let (port, token) = resolve_endpoint(cfg);
+            let mut store = JobStore::new(&cfg.config_dir);
+            store.load();
+            println!("Triggering job {id} now...");
+            match execute_job(&mut store, id, &cfg.db_path, port, &token) {
+                Ok(outcome) => {
+                    if outcome.success {
+                        println!("Job completed successfully.");
+                        if let Some(out) = &outcome.output {
+                            if !out.is_empty() {
+                                println!("Output:");
+                                println!("{out}");
+                            }
+                        }
+                        0
+                    } else {
+                        println!("Job failed with error: {}", outcome.error.unwrap_or_default());
+                        1
+                    }
+                }
+                Err(e) => {
+                    println!("Job failed with error: {e}");
+                    1
+                }
+            }
+        }
+        "runs" => run_history(args, cfg),
+        "inspect-run" => inspect_run(args, cfg),
+        _ => {
+            println!("Unknown daemon command: {subcommand}");
+            1
+        }
+    }
+}
+
+const VALID_RUN_STATUSES: &[&str] = &["queued", "running", "success", "error", "interrupted", "timed_out", "cancelled"];
+
+fn run_history(args: &[String], cfg: &DaemonExecConfig) -> i32 {
+    // parseRunsArgs: pairs of --job/--status/--project/--limit
+    let mut job_id: Option<String> = None;
+    let mut status: Option<String> = None;
+    let mut project: Option<String> = None;
+    let mut limit: i64 = 100;
+    let rest = &args[1..];
+    let mut i = 0;
+    while i < rest.len() {
+        let flag = &rest[i];
+        let value = rest.get(i + 1);
+        let fail = |msg: &str| -> i32 {
+            eprintln!("Daemon diagnostics failed: {}", redact_secrets(msg));
+            2
+        };
+        match flag.as_str() {
+            "--job" | "--status" | "--project" | "--limit" => {}
+            _ => {
+                return fail("Usage: superagent daemon runs [--job <id>] [--status <status>] [--project <id>] [--limit <1-500>]");
+            }
+        }
+        let Some(value) = value else {
+            return fail("Usage: superagent daemon runs [--job <id>] [--status <status>] [--project <id>] [--limit <1-500>]");
+        };
+        if value.starts_with("--") {
+            return fail("Usage: superagent daemon runs [--job <id>] [--status <status>] [--project <id>] [--limit <1-500>]");
+        }
+        match flag.as_str() {
+            "--job" => {
+                if job_id.is_some() {
+                    return fail("Duplicate --job filter");
+                }
+                job_id = Some(value.clone());
+            }
+            "--status" => {
+                if status.is_some() {
+                    return fail("Duplicate --status filter");
+                }
+                if !VALID_RUN_STATUSES.contains(&value.as_str()) {
+                    return fail(&format!("Invalid daemon status: {value}"));
+                }
+                status = Some(value.clone());
+            }
+            "--project" => {
+                if project.is_some() {
+                    return fail("Duplicate --project filter");
+                }
+                project = Some(value.clone());
+            }
+            "--limit" => {
+                match value.parse::<i64>() {
+                    Ok(n) if (1..=500).contains(&n) && value.chars().all(|c| c.is_ascii_digit()) => limit = n,
+                    _ => return fail("--limit must be a whole number between 1 and 500."),
+                }
+            }
+            _ => unreachable!(),
+        }
+        i += 2;
+    }
+    let conn = match open_ledger(&cfg.db_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Daemon diagnostics failed: {}", redact_secrets(&e));
+            return 2;
+        }
+    };
+    match list_runs(&conn, job_id.as_deref(), status.as_deref(), project.as_deref(), limit) {
+        Ok(runs) => {
+            println!("Daemon run history ({}):", runs.len());
+            if runs.is_empty() {
+                println!("No matching runs.");
+            }
+            for run in &runs {
+                println!(
+                    "{} | job={} | attempt={} | status={} | unified={} | started={} | duration={}ms | notification={}",
+                    redact_secrets(&run.run_id),
+                    redact_secrets(&run.job_id),
+                    run.attempt_number,
+                    run.status,
+                    unified_status(&run.status),
+                    iso_ms(run.started_at),
+                    run.duration_ms.map(|d| d.to_string()).unwrap_or_else(|| "—".to_string()),
+                    run.notification_status
+                );
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("Daemon diagnostics failed: {}", redact_secrets(&e));
+            2
+        }
+    }
+}
+
+fn inspect_run(args: &[String], cfg: &DaemonExecConfig) -> i32 {
+    let run_id = args.get(1);
+    match run_id {
+        None => {
+            eprintln!("Daemon diagnostics failed: Usage: superagent daemon inspect-run <run-id>");
+            return 2;
+        }
+        Some(id) if id.starts_with("--") || args.len() != 2 => {
+            eprintln!("Daemon diagnostics failed: Usage: superagent daemon inspect-run <run-id>");
+            return 2;
+        }
+        _ => {}
+    }
+    let run_id = run_id.unwrap();
+    let conn = match open_ledger(&cfg.db_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Daemon diagnostics failed: {}", redact_secrets(&e));
+            return 2;
+        }
+    };
+    let run = match get_run(&conn, run_id) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Daemon diagnostics failed: {}", redact_secrets(&e));
+            return 2;
+        }
+    };
+    let Some(run) = run else {
+        eprintln!("No daemon run found with ID: {}", redact_secrets(run_id));
+        return 1;
+    };
+    let policy: Value = serde_json::from_str(&run.execution_policy_json)
+        .unwrap_or_else(|_| json!({"error": "Stored policy JSON cannot be decoded"}));
+    let policy_text = serde_json::to_string_pretty(&policy).unwrap_or_default();
+    println!("Daemon run: {}", redact_secrets(&run.run_id));
+    println!("Job: {} | Attempt: {}", redact_secrets(&run.job_id), run.attempt_number);
+    println!("Project: {}", redact_secrets(&run.project_id));
+    println!("Workspace: {}", redact_secrets(&run.workspace_path));
+    println!("Mode: single | Status: {}", run.status);
+    println!(
+        "Unified channel status: {} | Evidence: {}",
+        unified_status(&run.status),
+        unified_evidence(&run.status)
+    );
+    println!("Pinned skill: {}", redact_secrets(run.pinned_skill_version.as_deref().unwrap_or("—")));
+    println!("Started: {}", iso_ms(run.started_at));
+    println!(
+        "Completed: {}",
+        run.completed_at.map(iso_ms).unwrap_or_else(|| "—".to_string())
+    );
+    println!(
+        "Duration: {}ms",
+        run.duration_ms.map(|d| d.to_string()).unwrap_or_else(|| "—".to_string())
+    );
+    println!("Notification: {}", run.notification_status);
+    if let Some(e) = &run.notification_error {
+        if !e.is_empty() {
+            println!("Notification error: {}", redact_secrets(e));
+        }
+    }
+    if let Some(o) = &run.output_summary {
+        if !o.is_empty() {
+            println!("Output summary: {}", redact_secrets(o));
+        }
+    }
+    if let Some(e) = &run.error_message {
+        if !e.is_empty() {
+            println!("Error: {}", redact_secrets(e));
+        }
+    }
+    if let Some(r) = &run.interruption_reason {
+        if !r.is_empty() {
+            println!("Interruption: {}", redact_secrets(r));
+        }
+    }
+    println!("Recovery: {}", redact_secrets(&run.recovery_action));
+    println!("Execution policy: {}", redact_secrets(&policy_text));
+    0
+}

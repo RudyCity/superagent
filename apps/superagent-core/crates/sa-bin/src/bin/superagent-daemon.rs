@@ -7,6 +7,7 @@
 //! the native scheduler tranche lands; the TS CLI only delegates the
 //! subcommands implemented here.
 
+use sa_core::daemon_exec::{run_exec_subcommand, DaemonExecConfig};
 use sa_core::daemon_jobs::run_daemon_cli;
 use sa_core::host::{configure, CoreConfig};
 use std::path::PathBuf;
@@ -24,6 +25,9 @@ fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut config_dir: Option<String> = None;
     let mut db_path: Option<String> = None;
+    let mut core_url: Option<String> = None;
+    let mut core_token: Option<String> = None;
+    let mut tick_ms: i64 = 30_000;
     let mut i = 0;
     while i < argv.len() {
         let arg = &argv[i];
@@ -35,11 +39,26 @@ fn main() {
             db_path = argv.get(i + 1).cloned();
         } else if let Some(v) = arg.strip_prefix("--db=") {
             db_path = Some(v.to_string());
+        } else if arg == "--core-url" {
+            core_url = argv.get(i + 1).cloned();
+        } else if let Some(v) = arg.strip_prefix("--core-url=") {
+            core_url = Some(v.to_string());
+        } else if arg == "--core-token" {
+            core_token = argv.get(i + 1).cloned();
+        } else if let Some(v) = arg.strip_prefix("--core-token=") {
+            core_token = Some(v.to_string());
+        } else if arg == "--tick-ms" {
+            tick_ms = argv.get(i + 1).and_then(|v| v.parse::<i64>().ok()).unwrap_or(tick_ms);
+        } else if let Some(v) = arg.strip_prefix("--tick-ms=") {
+            tick_ms = v.parse::<i64>().unwrap_or(tick_ms);
         } else if arg == "--help" || arg == "-h" {
-            println!("superagent-daemon (native daemon job CLI)");
-            println!("  subcommands: status | top | list | add | remove");
+            println!("superagent-daemon (native daemon scheduler + job CLI)");
+            println!("  subcommands: status | top | list | add | remove | start | stop | run | runs | inspect-run");
             println!("  --config-dir <p>  Config dir (default ~/.superagent-r or $SUPERAGENT_CONFIG_DIR)");
             println!("  --db <path>       history.db path override");
+            println!("  --core-url <url>  Running Core base URL for execution (default: newest server-info)");
+            println!("  --core-token <t>  Core auth token (default: $SUPERAGENT_CORE_TOKEN / server-info)");
+            println!("  --tick-ms <n>     Scheduler tick interval for `start` (default 30000)");
             std::process::exit(0);
         }
         i += 1;
@@ -55,7 +74,7 @@ fn main() {
     configure(
         CoreConfig {
             config_dir: config_dir.to_string_lossy().replace('\\', "/"),
-            db_path,
+            db_path: db_path.clone(),
             port: 0,
             version: env!("CARGO_PKG_VERSION").to_string(),
             default_client_mode: "tline".to_string(),
@@ -72,14 +91,33 @@ fn main() {
             skip_next = false;
             continue;
         }
-        if a == "--config-dir" || a == "--db" {
+        if a == "--config-dir" || a == "--db" || a == "--core-url" || a == "--core-token" || a == "--tick-ms" {
             skip_next = true;
             continue;
         }
-        if a.starts_with("--config-dir=") || a.starts_with("--db=") {
+        if a.starts_with("--config-dir=")
+            || a.starts_with("--db=")
+            || a.starts_with("--core-url=")
+            || a.starts_with("--core-token=")
+            || a.starts_with("--tick-ms=")
+        {
             continue;
         }
         cli_args.push(a.clone());
     }
-    std::process::exit(run_daemon_cli(&cli_args, &config_dir));
+    let sub = cli_args.first().map(|s| s.to_lowercase()).unwrap_or_default();
+    let exec_subs = ["start", "stop", "run", "runs", "inspect-run"];
+    let code = if exec_subs.contains(&sub.as_str()) {
+        let cfg = DaemonExecConfig {
+            config_dir: config_dir.clone(),
+            db_path,
+            core_url,
+            core_token,
+            tick_ms,
+        };
+        run_exec_subcommand(&cli_args, &cfg)
+    } else {
+        run_daemon_cli(&cli_args, &config_dir)
+    };
+    std::process::exit(code);
 }

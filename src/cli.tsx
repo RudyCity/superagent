@@ -512,11 +512,10 @@ if (cmdFirst === "drain" || cmdFirst === "stop") {
 const daemonIndex = process.argv.findIndex(arg => arg === "daemon" || arg === "--daemon");
 if (daemonIndex !== -1) {
   const daemonArgs = process.argv.slice(daemonIndex + 1);
-  // Native daemon job CLI (slice 149) handles the job-management
-  // subcommands; start/stop/run/runs stay on the TS runtime until the
-  // native scheduler tranche lands.
+  // Native daemon CLI (slices 149-150) handles every subcommand;
+  // the TS runtime remains the fallback when no binary resolves.
   const daemonSub = (daemonArgs[0] ?? "status").toLowerCase();
-  const nativeDaemonSubs = new Set(["status", "top", "dashboard", "dash", "list", "add", "remove", "delete"]);
+  const nativeDaemonSubs = new Set(["status", "top", "dashboard", "dash", "list", "add", "remove", "delete", "start", "stop", "run", "runs", "inspect-run"]);
   if (nativeDaemonSubs.has(daemonSub)) {
     const { resolveNativeDaemonBinary } = await import("./core/runtime/nativeCoreSpawn.js");
     const nativeDaemon = resolveNativeDaemonBinary();

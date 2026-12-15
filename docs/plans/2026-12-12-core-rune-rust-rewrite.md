@@ -1297,6 +1297,17 @@ contracts below, captured from source and live responses:
   TS CLI `daemon` delegates those subcommands to the native
   binary (SUPERAGENT_DAEMON_BIN > ~/.superagent-r/bin > dev);
   install script stages superagent-daemon.exe (0.42 MB release).
+- **C154 Native daemon scheduler execution (`daemon_exec.rs`)**
+  (slice 150, tranche 2): tick loop (`start`, immediate first tick,
+  per-tick jobs reload), `executeJob` port — policy snapshot,
+  attempt numbering, workspace symlink guard, ledger
+  insert/update into `daemon_runs` (DDL identical to
+  historySchema.ts), counters/retries, headless permission
+  allowlist answered against the live Core over HTTP+SSE,
+  reminder no-agent path, and read-only `runs`/`inspect-run`
+  with TS-identical formatting + secret redaction. TS CLI
+  `daemon` now delegates every subcommand to the native binary.
+  New dep: sha1 (getWorkspaceId parity, verified against TS hash).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1473,6 +1484,16 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U256** Daemon execution tranche limits (slice 150):
+  system-memory-retention-sweep kind fails closed natively
+  (TS runs the internal sweep); pinned-skill content is not
+  injected and no skill outcome metrics are recorded; the
+  write-capable file-lock contention guard and notifyGateway
+  delivery are not ported; tick runs jobs sequentially
+  (TS allows maxConcurrentJobs=3) and skips external-lifecycle/
+  CDP-wake tick duties. Proof note: an early slice-150 failure
+  traced to the proof itself (spawnSync starving the in-process
+  stub provider's event loop), not the product.
 - **U255** Daemon scheduler execution still TS (slice 149):
   start/stop/run/runs/inspect-run stay on the TS runtime (native
   scheduler + run ledger execution is the next tranche). Status
@@ -3510,6 +3531,18 @@ Slice 149 (measured 2026-12-15):
 | Legacy file interop | TS hydrate | mode:multi + expired queued job loads (lastStatus error), remove rewrites valid array, .bak created | ✓ |
 | TS CLI delegation | TS daemonCli | `daemon add` via cli.tsx persisted through native binary | ✓ |
 
+Slice 150 (measured 2026-12-15):
+
+| Target | Baseline | Slice 150 after | Verdict |
+|:---|---:|:---|:---|
+| Agent job execution via Core | TS in-process headless agent | run -> success output marker; counters + ledger success/attempt1; project_id = TS sha1 workspace hash | ✓ |
+| Reminder kind | TS desktop-reminder-no-agent | prompt returned as output, success | ✓ |
+| Unsafe workspace | TS symlink guard (post-ledger) | missing workspace fails with TS message; ledger error row recorded | ✓ |
+| Timeout | TS abort deadline | 800ms job vs slow provider -> timed_out in job + ledger | ✓ |
+| runs/inspect-run | daemonRunCli | identical lines, unified mapping, exit2 validation, secret redaction ([REDACTED]) | ✓ |
+| Scheduler tick | TS startDaemon loop | `start --tick-ms` executed every-minute job on tick; stop prints TS line exit0 | ✓ |
+| TS CLI delegation | TS daemonCli | `daemon runs` via cli.tsx served by native binary | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3567,7 +3600,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–149 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–150 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

@@ -155,6 +155,18 @@ pub fn is_valid_cron(expression: &str) -> bool {
     parse_cron(expression).is_ok()
 }
 
+/// TS `matchesCron` against the current local time.
+pub fn matches_cron_now(expression: &str) -> bool {
+    let Ok(parsed) = parse_cron(expression) else { return false };
+    let now = Local::now();
+    let dow = now.weekday().num_days_from_sunday() as i64;
+    parsed.minutes.contains(&(now.minute() as i64))
+        && parsed.hours.contains(&(now.hour() as i64))
+        && parsed.days_of_month.contains(&(now.day() as i64))
+        && parsed.months.contains(&(now.month() as i64))
+        && parsed.days_of_week.contains(&dow)
+}
+
 /// Next whole-minute match strictly after `from_ms` (local time, TS
 /// `getNextCronTime` semantics). Returns epoch ms.
 pub fn next_cron_time_ms(expression: &str, from_ms: i64) -> Result<i64, String> {
@@ -498,7 +510,7 @@ fn rand_hex(bytes: usize) -> String {
     rand_bytes(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn resolve_path(p: &str) -> String {
+pub(crate) fn resolve_path(p: &str) -> String {
     let path = Path::new(p);
     if path.is_absolute() {
         path.to_string_lossy().replace('\\', "/")
