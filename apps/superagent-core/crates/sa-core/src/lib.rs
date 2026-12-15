@@ -2,6 +2,7 @@
 
 #![recursion_limit = "1024"]
 
+pub mod acp_server;
 pub mod action_errors;
 pub mod background_logs;
 pub mod bg_tools;

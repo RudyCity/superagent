@@ -1,0 +1,225 @@
+// Agent Client Protocol (ACP) — pure transforms in Rune.
+//
+// The Rust host (acp_server.rs) owns stdio/HTTP transport, the Core
+// HTTP/SSE client, session state, and outbound permission requests.
+// This script owns protocol shaping: initialize/session results, the
+// goal-mode prompt transform, and Core-event -> ACP-update mapping —
+// mirroring acpRuntime.ts / mapper.ts behavior.
+
+fn update_text_chunk(delta) {
+    "{\"kind\":\"text_chunk\",\"delta\":" + jstr(delta) + "}"
+}
+
+fn update_thought_chunk(delta) {
+    "{\"kind\":\"thought_chunk\",\"delta\":" + jstr(delta) + "}"
+}
+
+fn update_status(status, summary) {
+    "{\"kind\":\"status_change\",\"status\":" + jstr(status) + ",\"summary\":" + jstr(summary) + "}"
+}
+
+pub fn acp_initialize_result(agent_name, agent_version) {
+    "{\"protocolVersion\":\"1.0.0\""
+        + ",\"agentInfo\":{\"name\":" + jstr(agent_name) + ",\"version\":" + jstr(agent_version) + "}"
+        + ",\"capabilities\":{\"promptStreaming\":true,\"toolExecution\":true,\"multiTierAgents\":true,\"permissionEscalation\":true,\"supportedTools\":[\"read_files\",\"write_file\",\"execute_command\",\"mcp_tool\"]}"
+        + ",\"supportedMethods\":[\"initialize\",\"session/new\",\"session/prompt\",\"session/cancel\",\"session/request_permission\"]"
+        + "}"
+}
+
+pub fn acp_session_new_result(session_id, workspace_path, created_at) {
+    "{\"sessionId\":" + jstr(session_id)
+        + ",\"workspacePath\":" + jstr(workspace_path)
+        + ",\"status\":\"ready\",\"createdAt\":" + format!("{}", created_at) + "}"
+}
+
+// Map one Core SSE event JSON to an ACP update object JSON, a
+// {"__permission":{...}} marker, a {"__question":{...}} marker, or "".
+pub fn acp_map_event(event_json) {
+    let etype = js(jget(event_json, "type"));
+    if etype == "permission_required" {
+        return "{\"__permission\":{\"permissionId\":" + jstr(js(jget(event_json, "permissionId")))
+            + ",\"toolCall\":" + jget(event_json, "toolCall")
+            + ",\"description\":" + jstr(js(jget(event_json, "description")))
+            + ",\"sessionId\":" + jstr(js(jget(event_json, "sessionId")))
+            + ",\"workspace\":" + jstr(js(jget(event_json, "workspace"))) + "}}";
+    }
+    if etype == "question_required" {
+        let options = jget(event_json, "options");
+        let options_json = if jtype(options) == "array" { options } else { "[]" };
+        return "{\"__question\":{\"questionId\":" + jstr(js(jget(event_json, "questionId")))
+            + ",\"question\":" + jstr(js(jget(event_json, "question")))
+            + ",\"options\":" + options_json + "}}";
+    }
+    if etype == "error" {
+        let message = js(jget(event_json, "message"));
+        let summary = if message != "" { message } else { "Execution error" };
+        return update_status("error", summary);
+    }
+    if etype != "agent_event" {
+        return "";
+    }
+    let ev = jget(event_json, "event");
+    let kind = js(jget(ev, "type"));
+    if kind == "text" {
+        let content = js(jget(ev, "content"));
+        if content == "" {
+            return "";
+        }
+        return update_text_chunk(content);
+    }
+    if kind == "reasoning" {
+        let content = js(jget(ev, "content"));
+        if content == "" {
+            return "";
+        }
+        return update_thought_chunk(content);
+    }
+    if kind == "tool_start" {
+        let tc = jget(ev, "toolCall");
+        let call_id = js(jget(tc, "id"));
+        if call_id == "" {
+            call_id = "call_" + format!("{}", sa_now_ms());
+        }
+        let tool = js(jget(tc, "name"));
+        if tool == "" {
+            tool = "system_tool";
+        }
+        let description = js(jget(ev, "description"));
+        let out = "{\"kind\":\"tool_call_start\",\"callId\":" + jstr(call_id)
+            + ",\"tool\":" + jstr(tool) + ",\"actor\":\"agent\"";
+        if description != "" {
+            out = out + ",\"description\":" + jstr(description);
+        }
+        return out + "}";
+    }
+    if kind == "tool_end" {
+        let tr = jget(ev, "toolResult");
+        let call_id = js(jget(tr, "id"));
+        if call_id == "" {
+            call_id = "call_" + format!("{}", sa_now_ms());
+        }
+        let tool = js(jget(tr, "name"));
+        if tool == "" {
+            tool = "system_tool";
+        }
+        let status = if js(jget(tr, "isError")) == "true" { "failed" } else { "completed" };
+        return "{\"kind\":\"tool_call_end\",\"callId\":" + jstr(call_id)
+            + ",\"tool\":" + jstr(tool) + ",\"actor\":\"agent\",\"status\":" + jstr(status) + "}";
+    }
+    if kind == "done" {
+        return update_status("done", "Completed turn");
+    }
+    if kind == "goal_done" {
+        let st = js(jget(ev, "status"));
+        let status = if st == "complete" { "done" } else { "thinking" };
+        let label = if st != "" { st } else { "completed" };
+        return update_status(status, "Goal status: " + label);
+    }
+    if kind == "error" {
+        let message = js(jget(ev, "message"));
+        let summary = if message != "" { message } else { "Execution error" };
+        return update_status("error", summary);
+    }
+    ""
+}
+
+fn prompt_text_of(params) {
+    let prompt = jget(params, "prompt");
+    if jtype(prompt) == "string" {
+        return js(prompt);
+    }
+    if jtype(prompt) == "array" {
+        let parts = [];
+        let i = 0;
+        while i < jlen(prompt) {
+            let p = jat(prompt, i);
+            if jtype(p) == "string" {
+                if js(p) != "" {
+                    parts.push(js(p));
+                }
+            } else if jtype(p) == "object" {
+                let text = js(jget(p, "text"));
+                if text != "" {
+                    parts.push(text);
+                }
+            }
+            i += 1;
+        }
+        return s_join(parts, "\n");
+    }
+    js(prompt)
+}
+
+fn goal_prefix_match(text) {
+    // Mirrors /^\/(?:goal|loop)\s+(.+)/is manually.
+    // Returns an anonymous object #{matched, objective}.
+    let n = s_len(text);
+    if n < 6 {
+        return #{matched: false, objective: ""};
+    }
+    // Compare first 5 chars case-insensitively against "/goal" and "/loop".
+    let head5 = s_lower(s_slice(text, 0, 5));
+    let head4 = s_lower(s_slice(text, 0, 4));
+    let is_goal = head5 == "/goal";
+    let is_loop = head4 == "/loop";
+    if !is_goal && !is_loop {
+        return #{matched: false, objective: ""};
+    }
+    let idx = if is_goal { 5 } else { 4 };
+    // \s+ required
+    let ws_start = idx;
+    while idx < n {
+        let b = s_byte(text, idx);
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    if idx == ws_start || idx >= n {
+        return #{matched: false, objective: ""};
+    }
+    #{matched: true, objective: s_trim(s_slice(text, idx, n - idx))}
+}
+
+// Transform a session/prompt request. Returns JSON:
+// {prompt, goal:bool, objective, updates:[update,...]} where updates are
+// pre-turn status_change updates in runtime order (thinking first).
+pub fn acp_prompt_transform(params) {
+    let prompt_content = prompt_text_of(params);
+    let ctx = jget(params, "context");
+    let mode = js(jget(params, "mode"));
+    let ctx_mode = js(jget(ctx, "mode"));
+    let is_loop_requested = js(jget(params, "loop")) == "true"
+        || js(jget(ctx, "loop")) == "true"
+        || mode == "goal"
+        || mode == "loop"
+        || ctx_mode == "goal"
+        || ctx_mode == "loop";
+    let explicit_goal = if js(jget(params, "goalMode")) != "" {
+        js(jget(params, "goalMode"))
+    } else {
+        js(jget(ctx, "goalMode"))
+    };
+    let goal_match = goal_prefix_match(prompt_content);
+    let goal_text = goal_match.objective;
+    let updates = [update_status("thinking", "Processing prompt...")];
+    let goal = false;
+    let objective = "";
+    if goal_match.matched || explicit_goal != "" || is_loop_requested {
+        goal = true;
+        if goal_match.matched {
+            objective = goal_text;
+        } else if explicit_goal != "" {
+            objective = s_trim(explicit_goal);
+        } else {
+            objective = s_trim(prompt_content);
+        }
+        prompt_content = "GOAL MODE: Your primary objective is to achieve the following goal completely and verifiably:\n\n\"" + objective + "\"\n\nBegin immediately. Plan thoroughly, execute step by step, verify completion, and report back with GOAL_COMPLETE or GOAL_PARTIAL.";
+        updates.push(update_status("thinking", "🎯 Goal Mode Activated: " + s_slice(objective, 0, 80)));
+    }
+    "{\"prompt\":" + jstr(prompt_content)
+        + ",\"goal\":" + format!("{}", goal)
+        + ",\"objective\":" + jstr(objective)
+        + ",\"updates\":[" + s_join(updates, ",") + "]}"
+}

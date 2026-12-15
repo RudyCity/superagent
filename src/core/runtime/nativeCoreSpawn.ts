@@ -157,3 +157,32 @@ export async function runNativeAttachForeground(args: string[]): Promise<number>
     });
   });
 }
+
+/**
+ * Resolve the native ACP server binary (Rune+Rust, apps/superagent-core
+ * bin `superagent-acp`, slice 148): SUPERAGENT_ACP_BIN env, installed
+ * sibling in ~/.superagent-r/bin, then in-repo release builds (dev).
+ */
+export function resolveNativeAcpBinary(): string | null {
+  const explicit = process.env.SUPERAGENT_ACP_BIN?.trim();
+  if (explicit && fs.existsSync(explicit)) return explicit;
+
+  const exeName = process.platform === "win32" ? "superagent-acp.exe" : "superagent-acp";
+  const candidates: string[] = [path.join(os.homedir(), ".superagent-r", "bin", exeName)];
+
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const roots = new Set<string>();
+    roots.add(path.resolve(here, ".."));
+    roots.add(path.resolve(here, "..", "..", ".."));
+    for (const root of roots) {
+      candidates.push(path.join(root, "apps", "superagent-core", "target", "release", exeName));
+      candidates.push(path.join(root, "apps", "superagent-core", "target", "release-fast", exeName));
+    }
+  } catch {}
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}

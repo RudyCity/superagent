@@ -186,6 +186,32 @@ try {
   console.warn("[SuperAgent Tray] Native attach staging notice: " + (err?.message || err));
 }
 
+// 2c. Stage the native ACP server next to the tray (slice 148).
+// The TS CLI resolves ~/.superagent-r/bin/superagent-acp.exe for --acp
+// (SUPERAGENT_ACP_BIN first); absence keeps the TS ACP fallback.
+try {
+  const acpSource = path.join(root, "apps", "superagent-core", "target", "release", "superagent-acp.exe");
+  if (fs.existsSync(acpSource)) {
+    const acpBinary = fs.readFileSync(acpSource);
+    if (acpBinary.subarray(0, 2).toString("ascii") === "MZ" && acpBinary.length > 100_000) {
+      const acpDestination = path.join(binDir, "superagent-acp.exe");
+      const acpTemporary = acpDestination + "." + process.pid + ".tmp";
+      try {
+        fs.writeFileSync(acpTemporary, acpBinary, { flag: "w" });
+        fs.renameSync(acpTemporary, acpDestination);
+        console.log("[SuperAgent Tray] Installed native ACP server to " + acpDestination);
+      } catch (err: any) {
+        try { fs.rmSync(acpTemporary, { force: true }); } catch {}
+        console.warn("[SuperAgent Tray] Native ACP binary is locked by a running process: " + acpDestination);
+      }
+    }
+  } else if (!isAuto) {
+    console.warn("[SuperAgent Tray] No native ACP build found (apps/superagent-core/target/release/superagent-acp.exe). Run with --build to build and stage it.");
+  }
+} catch (err: any) {
+  console.warn("[SuperAgent Tray] Native ACP staging notice: " + (err?.message || err));
+}
+
 // 3. Stage into immutable slot and promote activeDigest in tray-release-state.json
 try {
   const { stageTrustedTrayRelease, promoteTrayRelease, readTrayReleaseState } =

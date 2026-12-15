@@ -391,6 +391,19 @@ if (
       process.chdir(resolvedWs);
     } catch {}
   }
+  // Native ACP server (Rune+Rust, slice 148) preferred; TS runtime is the
+  // fallback when no native binary resolves.
+  const { resolveNativeAcpBinary } = await import("./core/runtime/nativeCoreSpawn.js");
+  const nativeAcp = resolveNativeAcpBinary();
+  if (nativeAcp) {
+    const { spawn: spawnChild } = await import("node:child_process");
+    const child = spawnChild(nativeAcp, ["--workspace", resolvedWs], { stdio: "inherit", windowsHide: true });
+    const code = await new Promise<number>((resolve) => {
+      child.once("error", () => resolve(1));
+      child.once("exit", (c, signal) => resolve(typeof c === "number" ? c : signal ? 130 : 1));
+    });
+    process.exit(code);
+  }
   const { startSuperagentAcpServer } = await import("./core/channels/acp/acpRuntime.js");
   await startSuperagentAcpServer({ workspace: resolvedWs });
   // Keep process alive while Stdio transport runs

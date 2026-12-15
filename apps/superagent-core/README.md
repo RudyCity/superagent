@@ -885,3 +885,11 @@ Slice 147 (native owner spawn) evidence: mcp-named-owner now spawns
 superagent-core --mcp-owner (oauth) directly; verified attach
 lifecycle against the native anchor incl. drain/detach/stop/shutdown.
 Manifest v3 regenerated (both exes), bundle tests 5/5.
+
+Slice 148 (native ACP server) evidence: `superagent-acp` bin (Rust
+host `acp_server.rs` + Rune `apps/superagent-acp/src/acp.rn`) serves
+ACP over stdio and HTTP/SSE, executing turns against a live native
+Core. Live: initialize/session/prompt/goal/cancel semantics and the
+HTTP adapter verified end-to-end (17 checks); TS CLI `--acp`
+delegates to the native binary with TS fallback.
+

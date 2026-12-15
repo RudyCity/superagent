@@ -1276,6 +1276,18 @@ contracts below, captured from source and live responses:
   tunnel-owner child; TS IPC fallback remains for CLI-initiated
   tunnel starts. Manifest v3 (both exes native) regenerated and
   self-verified; bundle tests 5/5.
+- **C152 Native ACP server (`superagent-acp` bin)**
+  (slice 148): ACP stdio + HTTP/SSE transports in Rust host
+  (`acp_server.rs`) with protocol shaping in Rune (`acp.rn`:
+  initialize/session results, goal-mode prompt transform, Core-event
+  -> ACP-update mapping incl. permission/question forwarding).
+  Turns execute against a live native Core over HTTP chat + SSE
+  (one Core session per ACP session, reused across prompts);
+  endpoint resolved from --core-url / SUPERAGENT_CORE_TOKEN /
+  newest server-info file. TS CLI `--acp` delegates to the native
+  binary (SUPERAGENT_ACP_BIN > ~/.superagent-r/bin > dev builds),
+  TS runtime kept as fallback. Install script stages
+  superagent-acp.exe next to the tray like core/attach.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1452,6 +1464,16 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U254** ACP tranche limits (slice 148): session/cancel stops ACP
+  forwarding but cannot abort the underlying Core turn (no native
+  abort route yet — TS agent.abort() equivalent pending); terminal
+  done updates are deduped (TS runtime also re-sends done after
+  sendMessage, producing a duplicate); agentInfo version is the
+  package version 1.30.0 instead of TS's stale hardcoded 1.14.107;
+  session/new defaults workspace to the server workspace and echoes
+  it (TS echoes undefined when omitted); superagent-acp.exe is
+  ~25.7 MB release-fast because the sa-core lib links wholesale
+  (linker GC trim deferred, same class as superagent-mcp).
 - **U253** OAuth scope (slices 146–147): access-setup provider is
   projectless in the native gateway (no project registry/grants
   store — scope-based authorization only); consent/setup pages are
@@ -3453,6 +3475,16 @@ Slice 145 (measured 2026-12-15):
 | Anchor drain/detach/stop/shutdown sequence | TS control routes | drain 200, detach 200, owner stop 200, anchor shutdown 200, leases cleaned | ✓ |
 | Manifest v3 generation | v1 bun manifest | v3 native manifest written + self-verified; bundle tests 5/5; tray cargo check clean | ✓ |
 
+Slice 148 (measured 2026-12-15):
+
+| Target | Baseline | Slice 148 after | Verdict |
+|:---|---:|:---|:---|
+| ACP stdio initialize/session | TS acpServer defaults | protocolVersion/agentInfo/capabilities exact; session ready; unknown -32601; cancel unknown -32001 | ✓ |
+| Prompt turn over native Core | TS in-process agent | accepted prompt -> thinking/text_chunk(marker)/done updates via Core SSE | ✓ |
+| Goal-mode transform | TS acpRuntime regex | Goal Mode Activated update; provider received GOAL MODE prompt verbatim | ✓ |
+| HTTP POST /api/acp + SSE stream | TS AcpHttpServer | initialize 200; session/new; SSE saw text_chunk + done frames | ✓ |
+| CLI delegation | TS `--acp` server | native binary preferred (resolver + fallback), install staging block added | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3510,7 +3542,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–147 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–148 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
