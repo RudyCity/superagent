@@ -1326,6 +1326,16 @@ contracts below, captured from source and live responses:
   after exit, deadlocking past the pipe buffer (broke
   netstat-based listener verification on busy hosts); both
   now drain pipes concurrently.
+- **C157 Default TUI launch delegates to native attach**
+  (slice 153): interactive `superagent` launches (TTY, no
+  initial prompt, no setup wizard, no SSH workspace) now hand
+  off to the Rune+Rust attach client after trust confirmation
+  (SUPERAGENT_TUI_NATIVE=0 opts back into Ink;
+  SUPERAGENT_ATTACH_TARGET forwards an explicit attach
+  port/URL). Also fixes a real attach bug found by the PTY
+  proof: first-message chat never initialized a session
+  (native Core correctly rejects chat without sessionId);
+  send_to_core now lazy-inits via /api/init + subscribe.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1502,6 +1512,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U259** TUI tranche limits (slice 153): Ink remains the
+  fallback for setup wizard, initial-prompt launches, SSH
+  workspaces, and SUPERAGENT_TUI_NATIVE=0. The TS readline
+  non-TTY branch and in-process agent tooling behind
+  cliMain remain until the Ink app itself is retired; the
+  PTY proof required a node host (bun-hosted ConPTY crashes
+  children in this environment) — proof-only caveat.
 - **U258** Tunnel tranche limits (slice 152): CLI quick-tunnel
   starts (no --anchor-port) and the OpenAI provider path still
   fork the TS tunnel-owner child; native reload bumps the
@@ -3592,6 +3609,14 @@ Slice 152 (measured 2026-12-15):
 | CLI tunnel stop | TS owner controls | graceful stop exit 0, lease cleaned | ✓ |
 | run_hidden pipe deadlock | read-after-exit (netstat timeouts on busy host) | concurrent drain in run_hidden + run_hidden_full; anchor listener verification passes reliably | ✓ |
 
+Slice 153 (measured 2026-12-15):
+
+| Target | Baseline | Slice 153 after | Verdict |
+|:---|---:|:---|:---|
+| Default interactive launch | Ink TUI (in-process agent) | PTY: trust -> native attach banner on staging endpoint (SUPERAGENT_ATTACH_TARGET) | ✓ |
+| Attach first-message flow | chat w/o session -> Core 400 Session not initialized | lazy /api/init + subscribe; stub reply ATTACH153-REPLY rendered in PTY | ✓ |
+| Opt-outs | n/a | SUPERAGENT_TUI_NATIVE=0 / setup / initial-prompt / SSH keep Ink (code-gated) | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3649,7 +3674,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–152 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–153 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

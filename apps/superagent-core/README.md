@@ -918,3 +918,9 @@ Also fixes run_hidden/run_hidden_full stdout-drain deadlock that
 broke netstat listener checks on busy hosts. Live: CLI start/stop
 against native anchor, owner pid is superagent-core.exe.
 
+Slice 153 (TUI thin-client delegation) evidence: default TTY
+launch hands off to the native attach client after trust
+(SUPERAGENT_TUI_NATIVE=0 keeps Ink); attach lazy-inits its
+session on first message (bug fix). Live PTY proof via
+node-pty/ConPTY: banner on staging endpoint + chat reply.
+

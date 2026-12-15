@@ -570,6 +570,34 @@ export async function runCli() {
       await ensureDirectoryTrusted(currentDir);
     }
 
+    // Native thin-client TUI (slice 153): interactive sessions delegate
+    // to the Rune+Rust attach client when it resolves. The native Core
+    // auto-start above (detached, port 7888) already ran, so attach
+    // finds a live Core. Opt out with SUPERAGENT_TUI_NATIVE=0; Ink
+    // remains the fallback for setup wizard, initial-prompt, and SSH
+    // workspace launches the attach client cannot express.
+    if (
+      process.env.SUPERAGENT_TUI_NATIVE !== "0" &&
+      !initialPrompt.trim() &&
+      !sshVal &&
+      !process.argv.includes("setup") &&
+      !process.argv.includes("--setup")
+    ) {
+      const { resolveNativeAttachBinary, runNativeAttachForeground } =
+        await import("./core/runtime/nativeCoreSpawn.js");
+      if (resolveNativeAttachBinary()) {
+        const attachTarget = process.env.SUPERAGENT_ATTACH_TARGET?.trim();
+        const attachArgs = attachTarget ? ["--attach", attachTarget] : ["--attach"];
+        if (typeof autoResume === "string") attachArgs.push("--session", autoResume);
+        else if (autoResume === true) attachArgs.push("--continue");
+        try {
+          process.exit(await runNativeAttachForeground(attachArgs));
+        } catch {
+          // Native attach unavailable at spawn time: fall through to Ink.
+        }
+      }
+    }
+
     // Native media dependencies are optional and checked before the regular
     // startup wizard. System installation requires explicit operator consent.
     // Quick/headless/MCP/server modes never perform package-manager mutations.

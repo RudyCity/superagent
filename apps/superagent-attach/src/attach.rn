@@ -958,6 +958,15 @@ fn submit(st, raw) {
 }
 
 fn send_to_core(st, value) {
+    if st.session_id == "" {
+        let init = init_session(st, "");
+        if !init.ok {
+            print_line(st, "error", init.error);
+            return;
+        }
+        st.session_id = init.session_id;
+        subscribe(st);
+    }
     store_line(st, "user", value);
     print_line(st, "user", value);
     let r = send_chat_api(value, st.session_id);
