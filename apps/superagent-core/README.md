@@ -952,3 +952,9 @@ retention-sweep executes natively (export -> preview -> CAS
 expire + history dry-run) instead of failing closed. Live:
 seeded temporary row expired, durable/quarantined preserved.
 
+Slice 159 (daemon pinned skill) evidence: resolve_pinned_skill
+ports the TS candidate gates (integrity/status/approval/
+evaluation/replay/active-file) and injects validated content
+into the execution prompt. Live: seeded candidate executes,
+unknown version refused pre-provider.
+

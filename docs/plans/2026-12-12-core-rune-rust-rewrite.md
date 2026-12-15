@@ -1372,6 +1372,16 @@ contracts below, captured from source and live responses:
   slice-memories.db (marked_expired/conflict/not_found/
   skipped-missing-token) -> history prune dry-run counts.
   Output JSON mirrors TS {memory, history} shape.
+- **C163 Daemon pinned-skill resolution + injection**
+  (slice 159): resolve_pinned_skill ports TS gates against
+  the on-disk candidate store (<ws>/.superagent/
+  skill-candidates/<name>/<version>/record.json + SKILL.md):
+  schema/workspace/content-sha/metadata-digest integrity,
+  status, interactive-cli approval bound to latest evaluation,
+  passing evaluation, passing replay (fixture sha + uuid),
+  active-file equality with symlink walk. Validated content
+  is injected with the TS prompt wrapper and sha recorded in
+  the ledger policy snapshot; failures refuse execution.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1548,6 +1558,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U265** Pinned-skill tranche limits (slice 159): metadata
+  digest recomputed via serde re-serialization (key-order
+  sensitive vs TS JSON.stringify for digest-bearing records);
+  post-run skill execution/outcome metrics (skillTracker)
+  and failure-bridge advisories are not recorded natively.
+  Remaining daemon TS gaps: notifyGateway, file-lock guard.
 - **U264** Sweep tranche limits (slice 158): export paging is
   oldest-first via client re-sort (native export sorts desc);
   checkpoints count is always 0 (no checkpoints table in the
@@ -3718,6 +3734,13 @@ Slice 158 (measured 2026-12-15):
 | Sweep execution | TS runMemoryRetentionSweep + prune dry-run | native daemon run: markedExpired=1, skippedQuarantined=1, missing-token skipped, durable untouched, DB lifecycle=expired | ✓ |
 | Ledger integration | TS executeJob ledger | two successes attempts 1-2 recorded | ✓ |
 
+Slice 159 (measured 2026-12-15):
+
+| Target | Baseline | Slice 159 after | Verdict |
+|:---|---:|:---|:---|
+| Pinned skill execution | TS resolvePinnedSkill + prompt wrap | seeded candidate demo-skill@22fc622a3c51 injected verbatim into provider prompt; reply received | ✓ |
+| Unknown version refusal | TS integrity gates | demo-skill@000000000000 refused with metadata-invalid error before provider call | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3775,7 +3798,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–158 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–159 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
