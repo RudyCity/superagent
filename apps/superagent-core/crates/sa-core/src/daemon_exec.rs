@@ -993,6 +993,57 @@ pub fn execute_job(
         if kind == "system-memory-retention-sweep" {
             return run_memory_sweep(db_path, &canonical);
         }
+        // File-lock contention guard (TS getLockStats port, slice 160):
+        // write-capable explicit tool grants fail closed while an
+        // interactive session holds active locks in this project.
+        if explicit_tools
+            .iter()
+            .any(|t| !DEFAULT_HEADLESS_ALLOWED_TOOLS.contains(&t.as_str()))
+        {
+            let project_norm = crate::host::normalized_project_path(&canonical);
+            let locked: Vec<String> = (|| {
+                let conn = Connection::open(db_path).ok()?;
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT file_path FROM file_locks_current WHERE project_path = ?1 AND expires_at > ?2",
+                    )
+                    .ok()?;
+                let rows = stmt
+                    .query_map(
+                        rusqlite::params![project_norm, now_ms_i64()],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .ok()?;
+                let mut out = Vec::new();
+                for row in rows {
+                    if let Ok(p) = row {
+                        out.push(p);
+                    }
+                }
+                Some(out)
+            })()
+            .unwrap_or_default();
+            if !locked.is_empty() {
+                let names: Vec<String> = locked
+                    .iter()
+                    .take(5)
+                    .filter_map(|p| p.rsplit(['/', '\\']).next())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .collect();
+                let more = if locked.len() > names.len() {
+                    format!(" and {} more", locked.len() - names.len())
+                } else {
+                    String::new()
+                };
+                return Err(format!(
+                    "DAEMON_FILE_LOCK_CONTENTION: write-capable unattended execution was withheld because {} active file lock(s) exist in this workspace ({}{}). Release interactive locks and retry.",
+                    locked.len(),
+                    names.join(", "),
+                    more
+                ));
+            }
+        }
         // Pinned approved skill (TS resolvePinnedSkill + prompt wrap):
         // resolution failure refuses unattended execution, recorded in
         // the ledger like every other execution error.

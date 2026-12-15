@@ -1382,6 +1382,13 @@ contracts below, captured from source and live responses:
   active-file equality with symlink walk. Validated content
   is injected with the TS prompt wrapper and sha recorded in
   the ledger policy snapshot; failures refuse execution.
+- **C164 Daemon file-lock contention guard**
+  (slice 160): write-capable explicit tool grants (outside
+  DEFAULT_HEADLESS_ALLOWED_TOOLS) fail closed with the TS
+  DAEMON_FILE_LOCK_CONTENTION message while unexpired
+  file_locks_current rows exist for the normalized project
+  path; read-only default jobs are unaffected. Guard runs
+  after workspace canonicalization, before pinned resolve.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1558,6 +1565,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U266** Guard tranche limits (slice 160): lock freshness is
+  expires_at only (TS isStaleLock also considers heartbeat
+  age); basename list capped at 5 like TS. Remaining daemon
+  TS gap: notifyGateway delivery attempts.
 - **U265** Pinned-skill tranche limits (slice 159): metadata
   digest recomputed via serde re-serialization (key-order
   sensitive vs TS JSON.stringify for digest-bearing records);
@@ -3741,6 +3752,13 @@ Slice 159 (measured 2026-12-15):
 | Pinned skill execution | TS resolvePinnedSkill + prompt wrap | seeded candidate demo-skill@22fc622a3c51 injected verbatim into provider prompt; reply received | ✓ |
 | Unknown version refusal | TS integrity gates | demo-skill@000000000000 refused with metadata-invalid error before provider call | ✓ |
 
+Slice 160 (measured 2026-12-15):
+
+| Target | Baseline | Slice 160 after | Verdict |
+|:---|---:|:---|:---|
+| Contention refusal | TS getLockStats guard | write_file-granted job withheld with TS message naming hello.txt; ledger error attempt recorded | ✓ |
+| Expiry release | TS stale cleanup | expired lock -> job executes via stub provider, ledger success attempt 2 | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3798,7 +3816,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–159 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–160 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

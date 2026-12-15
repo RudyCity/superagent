@@ -958,3 +958,8 @@ evaluation/replay/active-file) and injects validated content
 into the execution prompt. Live: seeded candidate executes,
 unknown version refused pre-provider.
 
+Slice 160 (daemon lock guard) evidence: write-capable daemon
+jobs fail closed with DAEMON_FILE_LOCK_CONTENTION while active
+file locks exist for the project; expired locks release the job.
+Live: contention error then success after lock expiry, ledger-verified.
+
