@@ -875,3 +875,13 @@ fallback, attestation, verified attach JSON) and manifest v3
 lifecycle: anchor start-named -> owner verified attach -> drain ->
 detach -> stop -> anchor shutdown. Bundle tests 5/5, tray check
 clean.
+
+Slice 146 (native OAuth gateway) evidence: durable HMAC OAuth store
+(DPAPI/raw-test keys), discovery/register/authorize/token routes,
+PKCE, refresh rotation, bootstrap rotate, scope-gated tools/list
+and calls. Live: full OAuth flow + restart persistence; 26 checks.
+
+Slice 147 (native owner spawn) evidence: mcp-named-owner now spawns
+superagent-core --mcp-owner (oauth) directly; verified attach
+lifecycle against the native anchor incl. drain/detach/stop/shutdown.
+Manifest v3 regenerated (both exes), bundle tests 5/5.

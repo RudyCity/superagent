@@ -517,11 +517,7 @@ fn run() -> i32 {
 
 fn run_mcp_owner(cli: &Cli, config_dir: &PathBuf, argv: &[String]) -> i32 {
     let auth_mode = cli.mcp_auth_mode.clone().unwrap_or_else(|| "static-bearer".to_string());
-    if auth_mode == "oauth" {
-        eprintln!("superagent-core mcp-owner: oauth mode is not available in the native gateway yet (static-bearer only)");
-        return 1;
-    }
-    if auth_mode != "static-bearer" {
+    if auth_mode != "static-bearer" && auth_mode != "oauth" {
         eprintln!("superagent-core mcp-owner: unsupported auth mode '{auth_mode}'");
         return 1;
     }
@@ -592,6 +588,7 @@ fn run_mcp_owner(cli: &Cli, config_dir: &PathBuf, argv: &[String]) -> i32 {
             .clone()
             .unwrap_or_else(|| "full".to_string()),
         external_base_url: cli.mcp_external_url.clone(),
+        auth_mode,
     };
     sa_core::mcp_gateway::run_mcp_owner_server(MCP_SCRIPT, config)
 }

@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::rune_natives::{now_ms_i64, rand_bytes};
 use crate::mcp_anchor::{
     http_loopback, probe_anchor, probe_owner_status, read_anchor_lease,
     read_managed_lease, verify_managed_owner_identity, verify_remote_profile,
@@ -36,52 +37,27 @@ fn blocked() -> i32 {
     1
 }
 
-fn require_bundle_file(file: &Path) -> Result<(), String> {
-    let meta = std::fs::symlink_metadata(file).map_err(|_| "MCP_NAMED_OWNER_MISSING_VERIFIED_CLI".to_string())?;
-    if !meta.file_type().is_file() || meta.file_type().is_symlink() || meta.len() < 1024 {
-        return Err("MCP_NAMED_OWNER_MISSING_VERIFIED_CLI".to_string());
-    }
-    Ok(())
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn resolve_bun(exe_dir: &Path) -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("SUPERAGENT_BUN_BIN") {
+fn resolve_core_binary(exe_dir: &Path, home: &Path) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("SUPERAGENT_CORE_BIN") {
         let p = PathBuf::from(&explicit);
         if p.exists() {
             return Some(p);
         }
     }
-    let bun_name = if cfg!(windows) { "bun.exe" } else { "bun" };
-    let sibling = exe_dir.join(bun_name);
-    if sibling.exists() {
-        return Some(sibling);
-    }
-    let home = crate::host::home_dir();
-    let p = home.join(".bun").join("bin").join(bun_name);
-    if p.exists() {
-        return Some(p);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if let Ok(out) = std::process::Command::new("where.exe")
-            .arg("bun")
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .output()
-        {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                let candidate = line.trim();
-                if !candidate.is_empty() && Path::new(candidate).exists() {
-                    return Some(PathBuf::from(candidate));
-                }
-            }
-        }
-    }
-    None
+    let exe_name = if cfg!(windows) { "superagent-core.exe" } else { "superagent-core" };
+    let mut candidates: Vec<PathBuf> = vec![
+        exe_dir.join(exe_name),
+        exe_dir.join("..").join(exe_name),
+        crate::host::home_dir().join(".superagent-r").join("bin").join(exe_name),
+        home.join("apps").join("superagent-core").join("target").join("release").join(exe_name),
+        home.join("apps").join("superagent-core").join("target").join("release-fast").join(exe_name),
+    ];
+    candidates.dedup();
+    candidates.into_iter().find(|p| p.exists())
 }
 
 fn authenticated_anchor(
@@ -167,30 +143,38 @@ fn start() -> Result<(), String> {
         cursor = dir.parent().map(|p| p.to_path_buf());
     }
     let home = home.ok_or("MCP_NAMED_OWNER_MISSING_VERIFIED_CLI")?;
-    let cli = home.join("dist").join("cli.js");
-    require_bundle_file(&cli)?;
-    let bun = resolve_bun(&launcher_dir).ok_or("MCP_NAMED_OWNER_MISSING_VERIFIED_CLI".to_string())?;
-
-    let mut cmd = std::process::Command::new(&bun);
-    cmd.arg(&cli)
-        .args([
-            "mcp",
-            "tunnel-owner",
-            "--port",
-            &profile.owner_port.to_string(),
-            "--anchor-port",
-            &profile.anchor_port.to_string(),
-            "--provider",
-            "cloudflare",
-            "--mcp-auth",
-            "oauth",
-        ])
-        .current_dir(&home)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .env("SUPERAGENT_MCP_TUNNEL_OWNER_CHILD", "1")
-        .env("SUPERAGENT_MCP_NATIVE_LAUNCHER", "1");
+    let core_binary = resolve_core_binary(&launcher_dir, &home)
+        .ok_or_else(|| "MCP_NAMED_OWNER_MISSING_VERIFIED_CLI".to_string())?;
+    let owner_nonce = hex_encode(&rand_bytes(32));
+    let owner_created_at = now_ms_i64();
+    let anchor_origin = anchor
+        .public_url
+        .strip_suffix("/mcp")
+        .unwrap_or(&anchor.public_url)
+        .to_string();
+    let mut cmd = std::process::Command::new(&core_binary);
+    cmd.args([
+        "--mcp-owner",
+        "--port",
+        &profile.owner_port.to_string(),
+        "--mcp-nonce",
+        &owner_nonce,
+        "--mcp-created-at",
+        &owner_created_at.to_string(),
+        "--mcp-auth-mode",
+        "oauth",
+        "--mcp-external-url",
+        &anchor_origin,
+        "--config-dir",
+        &crate::host::current_config().config_dir,
+        "--workspace",
+        &home.to_string_lossy().replace('\\', "/"),
+    ])
+    .current_dir(&home)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .env("SUPERAGENT_CONFIG_DIR", crate::host::current_config().config_dir.clone());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -198,50 +182,28 @@ fn start() -> Result<(), String> {
     }
     let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
     let child_pid = child.id();
-    let mut stdout = child.stdout.take().ok_or("MCP_NAMED_OWNER_SPAWN_FAILED")?;
-    if let Some(mut stderr) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 8192];
-            loop {
-                match stderr.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if dbg_enabled() {
-                            eprint!("[owner-child] {}", String::from_utf8_lossy(&buf[..n]));
-                        }
-                    }
-                }
-            }
-        });
-    }
-    dbg_step!("spawned owner child pid={child_pid} bun={} cli={}", bun.display(), cli.display());
+    dbg_step!("spawned native owner child pid={} core={}", child_pid, core_binary.display());
 
     let mut spawned_port: Option<u16> = None;
     let result: Result<(), String> = (|| {
-        // Wait for ready line on stdout (60s, mirrors START_TIMEOUT_MS).
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        let _ = tx.send(line.clone());
-                    }
+        // Poll for the owner's lease (written by the gateway at startup),
+        // mirroring the TS launcher's ready wait (60s budget).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let spawned_pid = loop {
+            if let Ok(Some(lease)) = read_managed_lease(profile.owner_port) {
+                if lease.pid == child_pid && lease.nonce == owner_nonce {
+                    break lease.pid;
                 }
             }
-        });
-        let ready = rx.recv_timeout(Duration::from_secs(60)).map_err(|_| "MCP owner launcher did not report ready state within startup timeout".to_string())?;
-        let ready_value: Value = serde_json::from_str(ready.trim()).map_err(|_| "MCP owner ready message invalid".to_string())?;
-        if ready_value.get("type").and_then(|v| v.as_str()) != Some("mcp-tunnel-owner-ready") {
-            return Err("MCP owner launcher exited before ready".to_string());
-        }
-        let spawned_pid = ready_value.get("pid").and_then(|v| v.as_i64()).unwrap_or(0) as u32;
-        if spawned_pid == 0 {
-            return Err("MCP owner ready PID invalid".to_string());
-        }
+            if let Ok(Some(_)) = child.try_wait() {
+                return Err("MCP owner exited before ready".to_string());
+            }
+            if std::time::Instant::now() > deadline {
+                return Err("MCP owner did not report ready state within startup timeout".to_string());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        };
+        let _ = spawned_pid;
         spawned_port = Some(profile.owner_port);
 
         dbg_step!("step: lease read");

@@ -539,14 +539,15 @@ pub(crate) fn probe_owner_status(lease: &ManagedLease) -> Result<Value, String> 
 
 pub(crate) fn verify_managed_owner_identity(lease: &ManagedLease) -> Result<(), String> {
     // Mirrors TS: state file pid + kernel listener pid + Windows birth.
-    let state_file = home_state_dir().join(format!("mcp-{}.json", lease.port));
-    let state_pid = std::fs::read_to_string(&state_file)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| v.get("pid").and_then(|x| x.as_i64()))
-        .map(|p| p as u32);
+    // Polls until deadline (owner may still be writing state at call time).
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
+        let state_file = home_state_dir().join(format!("mcp-{}.json", lease.port));
+        let state_pid = std::fs::read_to_string(&state_file)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|v| v.get("pid").and_then(|x| x.as_i64()))
+            .map(|p| p as u32);
         let listener = listener_owner_pid(lease.port);
         if state_pid == Some(lease.pid) && listener == Some(lease.pid) {
             #[cfg(windows)]

@@ -25,6 +25,7 @@ pub mod mcp_anchor;
 pub mod mcp_catalog;
 pub mod mcp_gateway;
 pub mod mcp_named_owner;
+pub mod mcp_oauth;
 pub mod mcp_server;
 pub mod mcp_tools;
 pub mod misc_tools;

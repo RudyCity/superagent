@@ -26,6 +26,7 @@ use crate::mcp_anchor::{
     is_permitted_ingress, kill_process_tree, parse_head, read_request_body, read_until_head,
     start_quick_tunnel, tunnel_state_path, HttpRequestHead,
 };
+use crate::mcp_oauth::{generate_bootstrap_code, handle_oauth_route, OAuthService};
 use crate::mcp_catalog::MCP_TOOL_CLASSIFICATION;
 use crate::rune_natives::{grant_session, now_ms_i64, rand_bytes};
 
@@ -38,15 +39,19 @@ pub struct McpOwnerConfig {
     pub allow_dangerous: bool,
     pub tool_exposure: String,
     pub external_base_url: Option<String>,
+    pub auth_mode: String,
 }
 
 #[derive(Clone)]
 struct SessionInfo {
     workspace: String,
+    scopes: Vec<String>,
+    client_id: String,
 }
 
 struct OwnerShared {
     config: McpOwnerConfig,
+    oauth_service: Option<Arc<std::sync::Mutex<OAuthService>>>,
     bearer_token: String,
     base_url: String,
     sessions: HashMap<String, SessionInfo>,
@@ -124,6 +129,24 @@ fn clean_owner_lease(port: u16) {
     let _ = std::fs::remove_file(owner_token_path(port));
 }
 
+fn bootstrap_file_path(port: u16) -> PathBuf {
+    PathBuf::from(current_config().config_dir).join(format!("mcp-owner-{port}.bootstrap"))
+}
+
+fn write_bootstrap_file(port: u16, code: &str) {
+    let file = bootstrap_file_path(port);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(mut f) = opts.open(&file) {
+        let _ = f.write_all(format!("{code}\n").as_bytes());
+    }
+}
+
 fn write_owner_state(shared: &OwnerShared) {
     let cfg = &shared.config;
     let state = json!({
@@ -182,10 +205,14 @@ fn owner_status(shared: &OwnerShared) -> Value {
         "safeToolsOnly": !cfg.allow_dangerous,
         "toolMode": if cfg.allow_dangerous { "dangerous" } else { "safe" },
         "toolExposure": cfg.tool_exposure,
-        "oauthEnabled": false,
+        "oauthEnabled": cfg.auth_mode == "oauth",
         "publicTunnelStarted": cfg.external_base_url.is_some() || shared.owned_tunnel,
         "ingressMode": if cfg.external_base_url.is_some() { "external-anchor" } else { "owner-quick-tunnel" },
-        "oauthStatePersistent": true,
+        "oauthStatePersistent": shared
+            .oauth_service
+            .as_ref()
+            .map(|svc| svc.lock().unwrap().store.is_usable())
+            .unwrap_or(true),
         "backendPid": std::process::id(),
         "backendGenerations": 1,
         "backendHealthy": true,
@@ -399,9 +426,41 @@ fn handle_owner_connection(
         return;
     }
 
-    // OAuth/well-known paths are not served in static-bearer mode.
+    // OAuth/well-known paths: served only in oauth mode (static-bearer
+    // owners answer 404 like the TS static backend with no OAuth routes).
     if pathname.starts_with("/oauth/") || pathname.starts_with("/.well-known/") {
-        write_http_response(&mut stream, 404, "application/json", &[], "");
+        let oauth: Option<(
+            Arc<std::sync::Mutex<crate::mcp_oauth::OAuthService>>,
+            String,
+        )> = {
+            let st = shared.lock().unwrap();
+            if st.config.auth_mode == "oauth" {
+                st.oauth_service.clone().map(|svc| (svc, st.base_url.clone()))
+            } else {
+                None
+            }
+        };
+        match oauth {
+            Some((svc, base_url)) => {
+                let query = head.raw_target.split('?').nth(1).unwrap_or("").to_string();
+                match crate::mcp_oauth::handle_oauth_route(
+                    &method,
+                    &pathname,
+                    &query,
+                    &head.headers,
+                    &prefix,
+                    &svc,
+                    &base_url,
+                    std::time::Instant::now(),
+                ) {
+                    Some((status, hdrs, resp_body)) => {
+                        write_http_response(&mut stream, status, "application/json", &hdrs, &resp_body);
+                    }
+                    None => write_http_response(&mut stream, 404, "application/json", &[], ""),
+                }
+            }
+            None => write_http_response(&mut stream, 404, "application/json", &[], ""),
+        }
         return;
     }
 
@@ -410,17 +469,56 @@ fn handle_owner_connection(
         return;
     }
 
-    // Bearer auth for the MCP endpoint (static-bearer tranche).
+    // Bearer auth for the MCP endpoint: static token in static mode,
+    // OAuth access token (store-verified) in oauth mode.
     let bearer = header_value(&head.headers, "authorization")
         .map(|v| v.strip_prefix("Bearer ").unwrap_or(&v).trim().to_string())
         .unwrap_or_default();
-    let (expected_token, base_url) = {
+    let (expected_token, base_url, auth_mode, oauth_svc) = {
         let st = shared.lock().unwrap();
-        (st.bearer_token.clone(), st.base_url.clone())
+        (
+            st.bearer_token.clone(),
+            st.base_url.clone(),
+            st.config.auth_mode.clone(),
+            st.oauth_service.clone(),
+        )
     };
-    if !sha_equal(&bearer, &expected_token) {
+    let mut identity_scopes: Vec<String> = Vec::new();
+    let mut identity_client: String = String::new();
+    let authed = if auth_mode == "oauth" {
+        match &oauth_svc {
+            Some(svc) => {
+                let expected_resource = format!("{base_url}/mcp");
+                let verified = {
+                    let guard = svc.lock().unwrap();
+                    guard.store.verify_access_token(&bearer, Some(&expected_resource))
+                };
+                match verified {
+                    Ok(Some(rec)) => {
+                        identity_scopes = rec.scope.clone();
+                        identity_client = rec.client_id.clone();
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            None => false,
+        }
+    } else {
+        sha_equal(&bearer, &expected_token)
+    };
+    if authed {
+        if identity_scopes.is_empty() && auth_mode != "oauth" {
+            identity_scopes = vec![
+                "mcp:tools".to_string(),
+                "mcp:tools:write".to_string(),
+                "mcp:tools:admin".to_string(),
+            ];
+            identity_client = "static-bearer".to_string();
+        }
+    } else {
         let challenge = format!(
-            "Bearer resource_metadata=\"{base_url}/.well-known/oauth-protected-resource/mcp\", error=\"invalid_token\", error_description=\"Valid Bearer token required\""
+            "Bearer resource_metadata=\"{base_url}/.well-known/oauth-protected-resource\", error=\"invalid_token\", error_description=\"Valid Bearer token required\""
         );
         let body = json!({
             "jsonrpc": "2.0",
@@ -544,6 +642,55 @@ fn handle_owner_connection(
         }
     }
 
+    if rpc_method == "tools/call" {
+        let gate_tool = parsed
+            .get("params")
+            .and_then(|p| p.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if crate::mcp_catalog::MCP_DISABLED_TOOLS.contains(&gate_tool.as_str()) {
+            let body = json_rpc_error(
+                &rpc_id_raw,
+                -32602,
+                &format!("Tool '{gate_tool}' is disabled and not exposed by this MCP server."),
+            );
+            write_http_response(&mut stream, 200, "application/json", &[], &body);
+            return;
+        }
+        if auth_mode == "oauth" {
+            let level = MCP_TOOL_CLASSIFICATION
+                .iter()
+                .find(|(n, _)| *n == gate_tool.as_str())
+                .map(|(_, l)| *l);
+            let is_dangerous = level == Some("dangerous");
+            let allowed = if is_dangerous {
+                identity_scopes.iter().any(|s| s == "mcp:tools:write")
+            } else {
+                identity_scopes
+                    .iter()
+                    .any(|s| s == "mcp:tools" || s == "mcp:tools:read" || s == "mcp:tools:write")
+            };
+            let required: Option<&str> = if !allowed {
+                Some(if is_dangerous { "mcp:tools:write" } else { "mcp:tools" })
+            } else if crate::mcp_catalog::MCP_PRIVILEGED_TOOLS.contains(&gate_tool.as_str())
+                && !identity_scopes.iter().any(|s| s == "mcp:tools:admin")
+            {
+                Some("mcp:tools:admin")
+            } else {
+                None
+            };
+            if let Some(required_scope) = required {
+                let reason = format!(
+                    "Tool requires OAuth {required_scope} scope; Security Approval cannot elevate token permissions."
+                );
+                let body = json_rpc_error(&rpc_id_raw, -32600, &reason);
+                write_http_response(&mut stream, 200, "application/json", &[], &body);
+                return;
+            }
+        }
+    }
+
     // Workspace hint: params.workspace/roots on initialize, else stored.
     let hint_workspace = if is_initialize {
         pick_initialize_workspace(&parsed, &shared.lock().unwrap().config.workspace)
@@ -596,6 +743,40 @@ fn handle_owner_connection(
                 write_http_response(&mut stream, 202, "application/json", &[], "");
                 return;
             }
+            let mut resp_body = resp_body;
+            if auth_mode == "oauth" && rpc_method == "tools/list" {
+                if let Ok(mut value) = serde_json::from_str::<Value>(&resp_body) {
+                    let can_read = identity_scopes
+                        .iter()
+                        .any(|s| s == "mcp:tools" || s == "mcp:tools:read" || s == "mcp:tools:write");
+                    let can_write = identity_scopes.iter().any(|s| s == "mcp:tools:write");
+                    let can_admin = can_write && identity_scopes.iter().any(|s| s == "mcp:tools:admin");
+                    if let Some(tools) = value
+                        .get_mut("result")
+                        .and_then(|r| r.get_mut("tools"))
+                        .and_then(|t| t.as_array_mut())
+                    {
+                        tools.retain(|tool| {
+                            let tname = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                            if !can_read {
+                                return false;
+                            }
+                            let level = MCP_TOOL_CLASSIFICATION
+                                .iter()
+                                .find(|(n, _)| *n == tname)
+                                .map(|(_, l)| *l);
+                            if level == Some("dangerous") && !can_write {
+                                return false;
+                            }
+                            if crate::mcp_catalog::MCP_PRIVILEGED_TOOLS.contains(&tname) && !can_admin {
+                                return false;
+                            }
+                            true
+                        });
+                    }
+                    resp_body = value.to_string();
+                }
+            }
             let mut extra: Vec<(String, String)> = Vec::new();
             if is_initialize {
                 // Create session after successful initialize response.
@@ -605,7 +786,14 @@ fn handle_owner_connection(
                     let ws = hint_workspace.clone().unwrap_or_default();
                     grant_session(&sid);
                     let mut st = shared.lock().unwrap();
-                    st.sessions.insert(sid.clone(), SessionInfo { workspace: ws });
+                    st.sessions.insert(
+                        sid.clone(),
+                        SessionInfo {
+                            workspace: ws,
+                            scopes: identity_scopes.clone(),
+                            client_id: identity_client.clone(),
+                        },
+                    );
                     extra.push(("Mcp-Session-Id".to_string(), sid));
                 }
             }
@@ -673,12 +861,46 @@ fn handle_owner_control(
         }
         ("/_internal/owner/bootstrap/rotate", "POST") => {
             // OAuth-only operation; static-bearer owners fail closed.
+            let oauth = {
+                let st = shared.lock().unwrap();
+                st.config.auth_mode == "oauth" && st.oauth_service.is_some()
+            };
+            if !oauth {
+                write_http_response(
+                    stream,
+                    409,
+                    "application/json",
+                    &[],
+                    &json!({ "error": "MCP_BOOTSTRAP_OAUTH_REQUIRED" }).to_string(),
+                );
+                return;
+            }
+            let (code, _hash) = {
+                let st = shared.lock().unwrap();
+                let svc = st.oauth_service.as_ref().unwrap();
+                let (code, hash) = generate_bootstrap_code();
+                *svc.lock().unwrap().bootstrap_hash.lock().unwrap() = hash;
+                (code, ())
+            };
+            write_bootstrap_file(shared.lock().unwrap().config.port, &code);
+            let payload = {
+                let st = shared.lock().unwrap();
+                json!({
+                    "success": true,
+                    "code": code,
+                    "url": format!("{}/mcp", st.base_url),
+                    "backendPid": std::process::id(),
+                })
+            };
             write_http_response(
                 stream,
-                409,
+                200,
                 "application/json",
-                &[],
-                &json!({ "error": "MCP_BOOTSTRAP_OAUTH_REQUIRED" }).to_string(),
+                &[
+                    ("Pragma".to_string(), "no-cache".to_string()),
+                    ("Referrer-Policy".to_string(), "no-referrer".to_string()),
+                ],
+                &payload.to_string(),
             );
         }
         ("/_internal/owner/configure", "POST") => {
@@ -899,6 +1121,7 @@ pub fn run_mcp_owner_server(script: &str, config: McpOwnerConfig) -> i32 {
     let bearer_token = hex_encode(&rand_bytes(32));
     let mut shared = OwnerShared {
         config: config.clone(),
+        oauth_service: None,
         bearer_token,
         base_url: config
             .external_base_url
@@ -926,6 +1149,32 @@ pub fn run_mcp_owner_server(script: &str, config: McpOwnerConfig) -> i32 {
             }
             Err(e) => {
                 eprintln!("superagent-core mcp-owner: quick tunnel failed: {e}");
+                return 1;
+            }
+        }
+    }
+
+    // OAuth store init (issuer = public base url), mirrors TS backend
+    // startup failing closed on tampered/unusable durable state.
+    if config.auth_mode == "oauth" {
+        if shared.config.external_base_url.is_none() && shared.base_url.is_empty() {
+            eprintln!("superagent-core mcp-owner: oauth mode requires a public base URL");
+            cleanup_tunnel(&Arc::new(Mutex::new(shared)));
+            return 1;
+        }
+        let issuer = shared.base_url.clone();
+        let profile_dir = PathBuf::from(current_config().config_dir.clone());
+        match crate::mcp_oauth::DurableOAuthStore::load(&profile_dir, &issuer) {
+            Ok(store) => {
+                let (code, hash) = generate_bootstrap_code();
+                shared.oauth_service = Some(Arc::new(std::sync::Mutex::new(
+                    crate::mcp_oauth::OAuthService::new(store, hash),
+                )));
+                write_bootstrap_file(config.port, &code);
+            }
+            Err(e) => {
+                eprintln!("superagent-core mcp-owner: oauth store unavailable: {e}");
+                cleanup_tunnel(&Arc::new(Mutex::new(shared)));
                 return 1;
             }
         }
