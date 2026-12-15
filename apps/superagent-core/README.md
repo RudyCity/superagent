@@ -1007,3 +1007,9 @@ refreshes expired worker leases and schedules due workflow
 runs in the shared external-lifecycle store (locked, atomic).
 Live: seeded store transitions verified after tick.
 
+Slice 169 (skill feedback bridge) evidence: native feedback
+recording (versioned counters + read-back ids) and quarantined
+negative-feedback advisory citing only the feedback id; TS CLI
+`skill feedback` delegates to the daemon binary. Live: negative
++created, duplicate-safe, positive via CLI, unknown refused.
+

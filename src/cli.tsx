@@ -618,6 +618,21 @@ if (process.argv[2] === "selfdev") {
 }
 
 if (process.argv[2] === "skill" || process.argv[2] === "skills") {
+  // Native skill-feedback (slice 169): recording + negative-feedback
+  // advisory bridge in the daemon binary; other skill actions stay TS.
+  if (process.argv[3] === "feedback") {
+    const { resolveNativeDaemonBinary } = await import("./core/runtime/nativeCoreSpawn.js");
+    const nativeDaemon = resolveNativeDaemonBinary();
+    if (nativeDaemon) {
+      const { spawn: spawnSkillChild } = await import("node:child_process");
+      const child = spawnSkillChild(nativeDaemon, ["skill-feedback", ...process.argv.slice(4)], { stdio: "inherit", windowsHide: true });
+      const code = await new Promise<number>((resolve) => {
+        child.once("error", () => resolve(1));
+        child.once("exit", (c, signal) => resolve(typeof c === "number" ? c : signal ? 130 : 1));
+      });
+      process.exit(code);
+    }
+  }
   const { handleSkillCliCommand } = await import("./core/commands/skillCliHandler.js");
   await handleSkillCliCommand(process.argv.slice(3));
   process.exit(0);

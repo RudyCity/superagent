@@ -527,29 +527,14 @@ fn is_uuid(s: &str) -> bool {
 /// TS `resolvePinnedSkill` port (slice 159): validate the candidate
 /// record + artifact under `<ws>/.superagent/skill-candidates`, all
 /// unattended-execution gates, and active-file equality.
-fn resolve_pinned_skill(
+/// Load + integrity-check a skill candidate record/artifact
+/// (TS getSkillCandidate + readRecord gates, slices 159/169).
+fn load_candidate_record(
     canonical_workspace: &str,
-    reference: &str,
-) -> Result<(String, String), String> {
+    name: &str,
+    version: &str,
+) -> Result<(Value, String), String> {
     use sha2::{Digest, Sha256};
-    let reference = reference.trim();
-    let Some(separator) = reference.rfind('@') else {
-        return Err("Invalid pinned skill reference; expected skill-name@12-char-hash.".to_string());
-    };
-    if separator == 0 {
-        return Err("Invalid pinned skill reference; expected skill-name@12-char-hash.".to_string());
-    }
-    let name = &reference[..separator];
-    let version = &reference[separator + 1..];
-    let name_ok = !name.is_empty()
-        && name.len() <= 80
-        && name
-            .split('-')
-            .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
-    let version_ok = version.len() == 12 && version.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
-    if !name_ok || !version_ok {
-        return Err("Invalid pinned skill reference; expected skill-name@12-char-hash.".to_string());
-    }
     let root = canonical_workspace.replace('\\', "/");
     let candidate_dir = format!("{root}/.superagent/skill-candidates/{name}/{version}");
     let record_path = format!("{candidate_dir}/record.json");
@@ -577,6 +562,35 @@ fn resolve_pinned_skill(
     if digest_hex != content_sha || &content_sha[..12] != version {
         return Err("Skill candidate content integrity check failed.".to_string());
     }
+    Ok((record, content))
+}
+
+fn resolve_pinned_skill(
+    canonical_workspace: &str,
+    reference: &str,
+) -> Result<(String, String), String> {
+    use sha2::{Digest, Sha256};
+    let reference = reference.trim();
+    let Some(separator) = reference.rfind('@') else {
+        return Err("Invalid pinned skill reference; expected skill-name@12-char-hash.".to_string());
+    };
+    if separator == 0 {
+        return Err("Invalid pinned skill reference; expected skill-name@12-char-hash.".to_string());
+    }
+    let name = &reference[..separator];
+    let version = &reference[separator + 1..];
+    let name_ok = !name.is_empty()
+        && name.len() <= 80
+        && name
+            .split('-')
+            .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+    let version_ok = version.len() == 12 && version.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
+    if !name_ok || !version_ok {
+        return Err("Invalid pinned skill reference; expected skill-name@12-char-hash.".to_string());
+    }
+    let root = canonical_workspace.replace('\\', "/");
+    let (record, content) = load_candidate_record(canonical_workspace, name, version)?;
+    let content_sha = record.get("contentSha256").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if let Some(meta_sha) = record.get("metadataSha256").and_then(|v| v.as_str()) {
         // metadataDigest: sha256 of JSON.stringify(record minus the digest field).
         let mut payload = record.clone();
@@ -969,6 +983,276 @@ fn bridge_repeated_skill_failures(
         return Err("Skill learning advisory persistence could not be verified.".to_string());
     }
     Ok("created".to_string())
+}
+
+/// TS `recordSkillFeedback` port (slice 169): appends a versioned
+/// feedback summary to skill-stats.json and returns the feedback id
+/// only when it can be read back from disk (TS semantics).
+fn record_skill_feedback(
+    workspace: &str,
+    skill_name: &str,
+    version: &str,
+    sentiment: &str,
+    summary: &str,
+    task_id: Option<&str>,
+    execution_mode: Option<&str>,
+    provider: Option<&str>,
+    model: Option<&str>,
+) -> Option<String> {
+    let normalized: String = skill_name.trim().to_lowercase().chars().take(120).collect();
+    if normalized.is_empty() || !matches!(sentiment, "positive" | "negative" | "neutral") {
+        return None;
+    }
+    let clean_summary: String = redact_secrets(summary)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(400)
+        .collect();
+    if clean_summary.is_empty() {
+        return None;
+    }
+    let path = skill_stats_path(workspace);
+    let mut data = load_skill_stats(&path);
+    let feedback_id = format!("skill-feedback-{}", uuid_v4());
+    let now = now_ms_i64();
+    {
+        let entry = data
+            .as_object_mut()?
+            .entry("skills")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()?
+            .entry(normalized.clone())
+            .or_insert_with(|| json!({ "executionCount": 0 }));
+        let metric = skill_version_metric(entry, version);
+        let counter = match sentiment {
+            "positive" => "positiveFeedback",
+            "negative" => "negativeFeedback",
+            _ => "neutralFeedback",
+        };
+        let n = metric.get(counter).and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+        metric.as_object_mut()?.insert(counter.into(), json!(n));
+        let summaries = metric
+            .as_object_mut()?
+            .entry("feedbackSummaries")
+            .or_insert_with(|| json!([]));
+        if let Some(arr) = summaries.as_array_mut() {
+            arr.push(json!({ "id": feedback_id, "sentiment": sentiment, "summary": clean_summary, "at": now }));
+            let excess = arr.len().saturating_sub(20);
+            if excess > 0 {
+                arr.drain(..excess);
+            }
+        }
+        if let Some(p) = provider.filter(|s| !s.is_empty()) {
+            metric.as_object_mut()?.insert("lastProvider".into(), json!(p));
+        }
+        if let Some(m) = model.filter(|s| !s.is_empty()) {
+            metric.as_object_mut()?.insert("lastModel".into(), json!(m));
+        }
+        if let Some(mode) = execution_mode.filter(|m| matches!(*m, "single" | "multi" | "interactive" | "background" | "unknown")) {
+            metric.as_object_mut()?.insert("lastExecutionMode".into(), json!(mode));
+        }
+        if let Some(task) = task_id.filter(|s| !s.is_empty()) {
+            apply_skill_context(metric, task);
+        }
+    }
+    save_skill_stats(&path, &data);
+    let persisted = load_skill_stats(&path);
+    let found = persisted
+        .get("skills")?
+        .get(&normalized)?
+        .get("versions")?
+        .get(skill_version_key(version))?
+        .get("feedbackSummaries")?
+        .as_array()?
+        .iter()
+        .any(|item| item.get("id").and_then(|v| v.as_str()) == Some(feedback_id.as_str()));
+    if found {
+        Some(feedback_id)
+    } else {
+        None
+    }
+}
+
+/// TS `bridgeNegativeSkillFeedback` port (slice 169): quarantined
+/// candidate advisory citing the durable feedback id. Feedback text
+/// itself never enters memory content.
+fn bridge_negative_skill_feedback(
+    skill_name: &str,
+    skill_version: &str,
+    workspace: &str,
+    feedback_id: &str,
+) -> Result<String, String> {
+    let name_ok = !skill_name.is_empty()
+        && skill_name
+            .split('-')
+            .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+    let version_ok = skill_version.len() == 12
+        && skill_version.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
+    let feedback_ok = feedback_id.starts_with("skill-feedback-")
+        && feedback_id.len() == "skill-feedback-".len() + 36
+        && feedback_id["skill-feedback-".len()..]
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || c == '-');
+    if !name_ok || !version_ok || !feedback_ok {
+        return Err("Invalid version-bound negative feedback reference.".to_string());
+    }
+    let project_id = crate::rmemory_tools::rmemory_project_id(workspace);
+    let memory_id = format!("skill-feedback-{skill_name}-{skill_version}");
+    let rmconn = crate::rmemory_tools::open_rmemory_db()?;
+    let exists: bool = rmconn
+        .query_row(
+            "SELECT COUNT(*) FROM rmemory_atomic WHERE logical_id = ?1 AND scope = 'project' AND project_id = ?2",
+            rusqlite::params![memory_id, project_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+        .unwrap_or(false);
+    if exists {
+        return Ok("already_exists".to_string());
+    }
+    let now_ms = now_ms_i64();
+    let now_iso = crate::host::iso_from_ms(now_ms);
+    let metadata = json!({
+        "schemaVersion": 1,
+        "memoryId": memory_id,
+        "type": "memory",
+        "memoryType": "advisory_lesson",
+        "scope": "project",
+        "projectId": project_id,
+        "createdAt": now_iso,
+        "updatedAt": now_iso,
+        "validationStatus": "candidate",
+        "reviewState": "quarantined",
+        "lifecycleState": "active",
+        "retentionClass": "temporary",
+        "assertionKey": format!("skill_feedback_{skill_name}"),
+        "quarantineReason": "User feedback advisory: owner must review before recall or skill revision.",
+        "provenance": { "source": "owner-skill-feedback-learning-bridge" },
+        "evidence": [{
+            "id": feedback_id,
+            "kind": "user_feedback",
+            "status": "negative",
+            "summary": "Explicit negative feedback recorded for exact skill version",
+        }],
+    });
+    let content = format!(
+        "[project:{project_id}] Skill '{skill_name}' received negative user feedback on immutable version {skill_version}. Review the linked feedback evidence and preconditions before using or revising it."
+    );
+    let storage_id = format!("{project_id}:{memory_id}");
+    rmconn
+        .execute(
+            "INSERT INTO rmemory_atomic (storage_id, logical_id, scope, project_id, content, metadata_json, created_ms, updated_ms) VALUES (?1, ?2, 'project', ?3, ?4, ?5, ?6, ?6)",
+            rusqlite::params![storage_id, memory_id, project_id, content, metadata.to_string(), now_ms],
+        )
+        .map_err(|e| e.to_string())?;
+    let written_raw: String = rmconn
+        .query_row(
+            "SELECT metadata_json FROM rmemory_atomic WHERE logical_id = ?1 AND scope = 'project' AND project_id = ?2",
+            rusqlite::params![memory_id, project_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let written: Value = serde_json::from_str(&written_raw).map_err(|e| e.to_string())?;
+    let evidence_ok = written
+        .get("evidence")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().any(|e| e.get("id").and_then(|v| v.as_str()) == Some(feedback_id)))
+        .unwrap_or(false);
+    if written.get("validationStatus").and_then(|v| v.as_str()) != Some("candidate")
+        || written.get("reviewState").and_then(|v| v.as_str()) != Some("quarantined")
+        || !evidence_ok
+    {
+        return Err("Negative feedback advisory persistence could not be verified.".to_string());
+    }
+    Ok("created".to_string())
+}
+
+/// `superagent-daemon skill-feedback <name>@<version> <sentiment>
+/// --summary <text...> [--workspace <path>]` — TS skill feedback
+/// command port (candidate must exist, mirroring getSkillCandidate).
+fn run_skill_feedback_cli(args: &[String], default_workspace: &str) -> i32 {
+    let fail = |msg: &str| -> i32 {
+        eprintln!("{msg}");
+        1
+    };
+    let reference = args.get(1).cloned().unwrap_or_default();
+    let sentiment = args.get(2).cloned().unwrap_or_default();
+    if !matches!(sentiment.as_str(), "positive" | "negative" | "neutral") {
+        return fail("Usage: superagent skill feedback <name>@<version> <positive|negative|neutral> --summary <text>");
+    }
+    let mut summary_parts: Vec<String> = Vec::new();
+    let mut workspace: Option<String> = None;
+    let mut i = 3;
+    while i < args.len() {
+        if args[i] == "--summary" {
+            i += 1;
+            while i < args.len() && !args[i].starts_with("--") {
+                summary_parts.push(args[i].clone());
+                i += 1;
+            }
+            continue;
+        }
+        if args[i] == "--workspace" {
+            workspace = args.get(i + 1).cloned();
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    let summary = summary_parts.join(" ").trim().to_string();
+    if summary.is_empty() {
+        return fail("Feedback requires a non-empty --summary value.");
+    }
+    let Some(separator) = reference.rfind('@') else {
+        return fail("Usage: superagent skill feedback <name>@<version> <positive|negative|neutral> --summary <text>");
+    };
+    let (name, version_with_at) = reference.split_at(separator);
+    let version = &version_with_at[1..];
+    let workspace_raw = workspace.clone().unwrap_or_else(|| default_workspace.to_string());
+    let canonical = match canonical_workspace(&workspace_raw) {
+        Ok(c) => c,
+        Err(e) => return fail(&e),
+    };
+    let (record, _content) = match load_candidate_record(&canonical, name, version) {
+        Ok(v) => v,
+        Err(e) => return fail(&e),
+    };
+    let meta = record.get("metadata").cloned().unwrap_or(Value::Null);
+    let meta_str = |key: &str| meta.get(key).and_then(|v| v.as_str()).map(|s| s.to_string());
+    let feedback_id = record_skill_feedback(
+        &canonical,
+        name,
+        version,
+        &sentiment,
+        &summary,
+        meta_str("taskId").as_deref(),
+        meta_str("executionMode").as_deref(),
+        meta_str("provider").as_deref(),
+        meta_str("model").as_deref(),
+    );
+    println!("Recorded {sentiment} feedback for {name}@{version}. Feedback does not change evaluation or activation state.");
+    if sentiment == "negative" {
+        match feedback_id {
+            Some(fid) => match bridge_negative_skill_feedback(name, version, &canonical, &fid) {
+                Ok(status) if status == "created" => {
+                    println!("Created a quarantined, owner-review-only RMemory advisory linked to feedback ID {fid}.");
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    println!("RMemory learning advisory unavailable; feedback remains recorded in versioned metrics.");
+                }
+            },
+            None => {
+                println!("RMemory learning advisory unavailable; feedback remains recorded in versioned metrics.");
+            }
+        }
+    }
+    0
 }
 
 fn history_prune_dry_run(db_path: &str) -> Value {
@@ -2158,6 +2442,7 @@ pub fn run_exec_subcommand(args: &[String], cfg: &DaemonExecConfig) -> i32 {
                 }
             }
         }
+        "skill-feedback" => run_skill_feedback_cli(args, "."),
         "runs" => run_history(args, cfg),
         "inspect-run" => inspect_run(args, cfg),
         _ => {

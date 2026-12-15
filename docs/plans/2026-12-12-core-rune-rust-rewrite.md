@@ -1445,6 +1445,13 @@ contracts below, captured from source and live responses:
   expired-lease refresh to review_required, due-run
   scheduling (minute dedupe, stage waiting/queued,
   runCount/maxRuns, nextRun) with fail-closed errors.
+- **C173 Native skill feedback + negative-feedback bridge**
+  (slice 169): recordSkillFeedback port (versioned counters,
+  capped summaries, read-back-verified ids) and
+  bridgeNegativeSkillFeedback (quarantined candidate citing
+  only the feedback id) in superagent-daemon; TS CLI
+  `skill feedback` delegates to it. Candidate integrity is
+  re-checked via the shared load_candidate_record gates.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1621,6 +1628,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U275** Feedback tranche limits (slice 169): summary
+  sanitization reuses redact_secrets + 400-char cap (TS
+  safeLabel patterns subset); skill revise/compare/evaluate
+  actions remain TS. Remaining: Ink setup wizard + SSH.
 - **U274** Lifecycle tranche limits (slice 168): worker
   claim/lease actions and CDP wake dispatch remain TS;
   tick only schedules + refreshes. Remaining TS: Ink setup
@@ -3916,6 +3927,15 @@ Slice 168 (measured 2026-12-15):
 | Due scheduling | TS scheduleDue | daemon start tick creates run (queued + waiting stages), workflow runCount/lastDueMinute/nextRun updated | ✓ |
 | Lease expiry | TS refreshState | expired leased stage -> review_required with operator error, run updatedAt bumped | ✓ |
 
+Slice 169 (measured 2026-12-15):
+
+| Target | Baseline | Slice 169 after | Verdict |
+|:---|---:|:---|:---|
+| Negative feedback + bridge | TS recordSkillFeedback + bridge | metrics recorded; advisory row skill-feedback-demo-skill-<ver> quarantined candidate citing feedback id only (text absent from content) | ✓ |
+| Idempotence | TS already_exists | second negative increments counter, no duplicate advisory, no created line | ✓ |
+| CLI delegation | TS skillCliHandler feedback | `bun src/cli.tsx skill feedback` positive recorded via native daemon | ✓ |
+| Unknown candidate | TS getSkillCandidate throw | exit 1 metadata-invalid, no metrics pollution | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3973,7 +3993,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–168 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–169 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
