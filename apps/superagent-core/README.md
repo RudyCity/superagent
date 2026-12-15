@@ -997,3 +997,8 @@ persist TS-identical skill-stats.json (versioned counters,
 background mode, run taskIds) after ledger finalize. Live:
 success + timeout outcomes recorded; refusals record nothing.
 
+Slice 167 (skill learning bridge) evidence: two consecutive
+pinned failures create one quarantined advisory memory with
+evidence run ids; further failures are idempotent. Live:
+timeout jobs trigger advisory creation exactly once.
+

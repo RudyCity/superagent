@@ -1433,6 +1433,12 @@ contracts below, captured from source and live responses:
   <config>/workspaces/<workspaceId>/ after ledger finalize;
   resolve failures record nothing. Advisory-only: metrics
   errors never change job outcomes (TS semantics).
+- **C171 Skill learning bridge (repeated-failure advisory)**
+  (slice 167): two consecutive terminal failures of the same
+  pinned skill/job/workspace create a quarantined candidate
+  advisory memory in the native rmemory store (TS metadata
+  shape, evidence run ids, write-then-verify); further
+  failures return already_exists without duplicating.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1609,6 +1615,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U273** Bridge tranche limits (slice 167): negative-
+  feedback bridging not ported; advisory metadata is the
+  createMemoryRecordMetadata subset the verifier checks.
+  Remaining TS: Ink setup wizard + SSH launches; binary trim.
 - **U272** Metrics tranche limits (slice 166): repeated-
   failure advisory bridge (skillLearningBridge) not ported;
   validation/feedback recording unchanged. Remaining TS:
@@ -3882,6 +3892,13 @@ Slice 166 (measured 2026-12-15):
 | Timeout outcome | TS failed outcome | timed-out pinned run increments failedRuns (entry + version), lastOutcome=failed | ✓ |
 | Refusal isolation | TS pinnedExecutionStarted gate | unknown-version refusal records no metrics | ✓ |
 
+Slice 167 (measured 2026-12-15):
+
+| Target | Baseline | Slice 167 after | Verdict |
+|:---|---:|:---|:---|
+| Advisory creation | TS bridgeRepeatedSkillFailures | 2 consecutive timeouts -> 1 quarantined candidate row skill-regression-demo-skill-<ver> with 2 evidence run ids | ✓ |
+| Idempotence | TS already_exists | third failure keeps exactly 1 advisory row | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3939,7 +3956,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–166 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–167 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
