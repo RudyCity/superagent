@@ -306,6 +306,8 @@ pub(crate) fn process_session_turns(req: &TurnRequest) {
             "running",
         ));
         persist_user_message(req, &turn_id);
+        // Fresh turn: drop any stale abort flag from a previous turn.
+        crate::host::clear_session_abort(&req.session_id);
         match run_provider_turn(req) {
             Ok((text, tool_calls_json, tool_results_json)) => {
                 persist_assistant_message(req, &turn_id, &text, &tool_calls_json, &tool_results_json);
@@ -325,6 +327,19 @@ pub(crate) fn process_session_turns(req: &TurnRequest) {
                             &req.workspace,
                             &turn_id,
                             "completed",
+                        ));
+                    }
+                }
+            }
+            Err(message) if message == "__ABORTED__" => {
+                crate::host::clear_session_abort(&req.session_id);
+                if let Ok(conn) = open_rw() {
+                    if change_turn_state(&conn, &turn_id, "cancelled", None) {
+                        broadcast_event_json(&status_event_json(
+                            &req.session_id,
+                            &req.workspace,
+                            &turn_id,
+                            "cancelled",
                         ));
                     }
                 }

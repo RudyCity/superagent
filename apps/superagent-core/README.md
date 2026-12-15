@@ -968,3 +968,9 @@ telegram/discord/slack adapters with TS lifecycle semantics on
 the ledger row. Live: discord webhook delivered, telegram bogus
 token failed-not-fatal, disabled/opt-out states recorded.
 
+Slice 162 (cooperative abort) evidence: POST /api/abort flags
+the session; provider loop settles turns cancelled between
+rounds/tools and pending prompts resolve denied. ACP
+session/cancel now drives Core abort end-to-end. Live: direct
+abort + ACP cancel both settle DB turns cancelled.
+

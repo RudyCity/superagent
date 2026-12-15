@@ -1397,6 +1397,13 @@ contracts below, captured from source and live responses:
   gateway-config.json -> delivered/failed/not_configured on
   the ledger row. Summary format + redaction mirror TS;
   delivery never changes job outcome.
+- **C166 Cooperative turn abort (core route + ACP cancel)**
+  (slice 162): POST /api/abort (session + all scopes, chrome
+  guards, TS response shapes) sets per-session cancel flags
+  polled by the provider loop between rounds/tool calls;
+  turns settle cancelled (DB + SSE), pending prompts of the
+  session resolve denied. ACP session/cancel now posts abort
+  to the underlying Core turn (closes U254 cancel gap).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1573,6 +1580,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U268** Abort tranche limits (slice 162): cancellation is
+  cooperative between rounds/tool calls — a single long
+  provider stream is not interrupted mid-response; subagent
+  owned-agent tree abort approximates via shared session flag.
+  Remaining TS: OpenAI tunnel fork, Ink fallbacks.
 - **U267** Notify tranche limits (slice 161): no message
   chunking (summary capped at 1000 chars by construction);
   plugin channels unsupported; webhook channel not delivered
@@ -3781,6 +3793,14 @@ Slice 161 (measured 2026-12-15):
 | Telegram failure path | TS attempt x2 then failed | bogus token: job success kept, ledger failed with telegram reason | ✓ |
 | Gateway disabled / opt-out | TS lifecycle | disabled -> failed(gateway is disabled); notifyGateway=false -> not_configured untouched | ✓ |
 
+Slice 162 (measured 2026-12-15):
+
+| Target | Baseline | Slice 162 after | Verdict |
+|:---|---:|:---|:---|
+| POST /api/abort session | TS route | 200 {scope:session}; DB turn cancelled; no tool executed post-abort | ✓ |
+| Abort validation | TS guards | unknown session 400 TS message; all=true 200 scope all | ✓ |
+| ACP session/cancel | forwarding stop only (U254) | cancel posts abort; ACP sees Task aborted by user; DB turn cancelled | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3838,7 +3858,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–161 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–162 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

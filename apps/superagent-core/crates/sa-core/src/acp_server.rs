@@ -431,14 +431,11 @@ impl AcpRuntime {
             }
             "session/cancel" => {
                 let session_id = params.get("sessionId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let exists = {
+                let (exists, core_session) = {
                     let mut inner = self.inner.lock().unwrap();
                     match inner.sessions.get_mut(&session_id) {
-                        Some(sess) => {
-                            sess.cancelled = true;
-                            true
-                        }
-                        None => false,
+                        Some(sess) => (true, sess.core_session.clone()),
+                        None => (false, None),
                     }
                 };
                 if !exists {
@@ -447,7 +444,17 @@ impl AcpRuntime {
                 }
                 {
                     let mut inner = self.inner.lock().unwrap();
+                    if let Some(sess) = inner.sessions.get_mut(&session_id) {
+                        sess.cancelled = true;
+                    }
                     inner.cancelled_turns.lock().unwrap().insert(session_id.clone());
+                }
+                // Cooperative abort of the underlying Core turn (slice
+                // 162): the Core loop observes the flag between rounds
+                // and settles the turn as cancelled over SSE.
+                if let Some(core_sid) = core_session.filter(|s| !s.is_empty()) {
+                    let (port, token) = self.core_port.clone();
+                    let _ = core_post(port, &token, "/api/abort", &json!({ "sessionId": core_sid }));
                 }
                 self.emit_line(&rpc_result(
                     &id_raw,

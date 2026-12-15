@@ -161,6 +161,7 @@ pub(crate) struct HostState {
     pub(crate) mcp_metrics: Vec<McpMetricEntry>,
     pub(crate) session_grants: Vec<String>,
     pub(crate) running_sessions: Vec<String>,
+    pub(crate) cancelled_sessions: Vec<String>,
     pub(crate) sub_counter: u64,
     stale_cleaned: i64,
     pub(crate) session_teams: Vec<(String, String)>,
@@ -175,6 +176,53 @@ pub(crate) struct HostState {
 }
 
 static STATE: OnceLock<Mutex<HostState>> = OnceLock::new();
+
+/// Cooperative turn-abort flags (slice 162): set by /api/abort (or ACP
+/// cancel), polled by the provider loop between rounds/tool calls.
+pub(crate) fn request_session_abort(session_id: &str) {
+    let mut guard = state().lock().unwrap();
+    if !guard.cancelled_sessions.iter().any(|s| s == session_id) {
+        guard.cancelled_sessions.push(session_id.to_string());
+    }
+}
+
+pub(crate) fn session_abort_requested(session_id: &str) -> bool {
+    state()
+        .lock()
+        .unwrap()
+        .cancelled_sessions
+        .iter()
+        .any(|s| s == session_id)
+}
+
+pub(crate) fn clear_session_abort(session_id: &str) {
+    state()
+        .lock()
+        .unwrap()
+        .cancelled_sessions
+        .retain(|s| s != session_id);
+}
+
+/// Flag every currently running session for cooperative abort.
+/// Returns (sessionId, workspace) pairs for route broadcasts.
+pub(crate) fn abort_all_running_sessions() -> Vec<(String, String)> {
+    let mut guard = state().lock().unwrap();
+    let running: Vec<String> = guard.running_sessions.clone();
+    let mut out = Vec::new();
+    for sid in &running {
+        if !guard.cancelled_sessions.iter().any(|s| s == sid) {
+            guard.cancelled_sessions.push(sid.clone());
+        }
+        let workspace = guard
+            .sessions
+            .iter()
+            .find(|s| &s.session_id == sid)
+            .map(|s| s.workspace.clone())
+            .unwrap_or_default();
+        out.push((sid.clone(), workspace));
+    }
+    out
+}
 
 pub(crate) fn session_mode_set(session_id: &str, mode: &str) -> String {
     let mut guard = state().lock().unwrap();
@@ -330,6 +378,7 @@ pub(crate) fn state() -> &'static Mutex<HostState> {
             mcp_metrics: Vec::new(),
             session_grants: Vec::new(),
             running_sessions: Vec::new(),
+            cancelled_sessions: Vec::new(),
             sub_counter: 0,
             stale_cleaned: 0,
             session_teams: Vec::new(),

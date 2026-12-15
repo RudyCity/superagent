@@ -985,6 +985,75 @@ pub(crate) fn sa_resolve_permission(permission_id: &str, decision: &str) -> bool
     }
 }
 
+/// Flag a session for cooperative turn abort (slice 162). Returns true
+/// when the session is known (live or running).
+#[rune::function(keep)]
+pub(crate) fn sa_request_abort(session_id: &str) -> bool {
+    let known = {
+        let guard = state().lock().unwrap();
+        guard.sessions.iter().any(|s| s.session_id == session_id)
+            || guard.running_sessions.iter().any(|s| s == session_id)
+    };
+    if known {
+        crate::host::request_session_abort(session_id);
+    }
+    known
+}
+
+/// Flag every running session; returns JSON [{sessionId, workspace}].
+#[rune::function(keep)]
+pub(crate) fn sa_abort_all_sessions() -> String {
+    let pairs = crate::host::abort_all_running_sessions();
+    let items: Vec<Value> = pairs
+        .into_iter()
+        .map(|(session_id, workspace)| serde_json::json!({ "sessionId": session_id, "workspace": workspace }))
+        .collect();
+    Value::Array(items).to_string()
+}
+
+/// Resolve every pending prompt owned by a session as denied (slice
+/// 162, TS prompts.cancelForSession): permissions false, questions
+/// empty answer, plans reject. Returns resolved count.
+#[rune::function(keep)]
+pub(crate) fn sa_cancel_session_prompts(session_id: &str) -> i64 {
+    let mut guard = state().lock().unwrap();
+    let mut resolved: i64 = 0;
+    let perm_txs: Vec<_> = guard
+        .permissions
+        .iter()
+        .filter(|p| p.session_id == session_id)
+        .map(|p| p.tx.clone())
+        .collect();
+    guard.permissions.retain(|p| p.session_id != session_id);
+    for tx in perm_txs {
+        let _ = tx.send("false".to_string());
+        resolved += 1;
+    }
+    let question_txs: Vec<_> = guard
+        .questions
+        .iter()
+        .filter(|q| q.session_id == session_id)
+        .map(|q| q.tx.clone())
+        .collect();
+    guard.questions.retain(|q| q.session_id != session_id);
+    for tx in question_txs {
+        let _ = tx.send("\"\"".to_string());
+        resolved += 1;
+    }
+    let plan_txs: Vec<_> = guard
+        .plans
+        .iter()
+        .filter(|p| p.session_id == session_id)
+        .map(|p| p.tx.clone())
+        .collect();
+    guard.plans.retain(|p| p.session_id != session_id);
+    for tx in plan_txs {
+        let _ = tx.send("reject".to_string());
+        resolved += 1;
+    }
+    resolved
+}
+
 #[rune::function(keep)]
 pub(crate) fn sa_pending_question(question_id: &str) -> String {
     let guard = state().lock().unwrap();
@@ -1424,6 +1493,9 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_shutdown__meta)?;
     m.function_meta(sa_pending_permission__meta)?;
     m.function_meta(sa_resolve_permission__meta)?;
+    m.function_meta(sa_request_abort__meta)?;
+    m.function_meta(sa_abort_all_sessions__meta)?;
+    m.function_meta(sa_cancel_session_prompts__meta)?;
     m.function_meta(sa_pending_question__meta)?;
     m.function_meta(sa_resolve_question__meta)?;
     m.function_meta(sa_pending_plan__meta)?;

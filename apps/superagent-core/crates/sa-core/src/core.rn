@@ -1857,6 +1857,42 @@ fn answer_route(req) {
     resp(200, "{\"success\":true}")
 }
 
+fn abort_route(req) {
+    let body_text = js(jget(req, "body"));
+    let parsed = jparse_any(body_text);
+    let body = if js(jget(parsed, "ok")) == "true" { js(jget(parsed, "json")) } else { "{}" };
+    let query = jget(req, "query");
+    let abort_all = js(jget(body, "all")) == "true" || js(jget(query, "all")) == "true";
+    let chrome = resolve_client_mode(req, body) == "chrome-extension";
+    if abort_all && chrome {
+        return resp(403, "{\"error\":\"Global abort is not available from a Chrome chat session.\"}");
+    }
+    let requested = js(jget(body, "sessionId"));
+    let requested = if requested != "" { requested } else { js(jget(query, "sessionId")) };
+    if chrome && !abort_all && requested == "" {
+        return resp(400, "{\"error\":\"Abort requires an explicit sessionId.\"}");
+    }
+    if abort_all {
+        let aborted = sa_abort_all_sessions();
+        let i = 0;
+        while i < jlen(aborted) {
+            let entry = jat(aborted, i);
+            sa_cancel_session_prompts(js(jget(entry, "sessionId")));
+            i += 1;
+        }
+        sa_broadcast("{\"type\":\"status\",\"text\":\"Agent execution aborted by user.\"}");
+        return resp(200, "{\"success\":true,\"scope\":\"all\"}");
+    }
+    let session = resolve_session_rune(req, requested);
+    if !session.found {
+        return resp(400, "{\"error\":\"No matching session to abort. Pass a sessionId, an x-workspace-path header, or all=true to abort every session.\"}");
+    }
+    sa_request_abort(session.session_id);
+    sa_cancel_session_prompts(session.session_id);
+    sa_broadcast("{\"type\":\"status\",\"text\":\"Agent execution aborted by user.\",\"sessionId\":" + jstr(session.session_id) + ",\"workspace\":" + jstr(session.workspace) + "}");
+    resp(200, "{\"success\":true,\"scope\":\"session\",\"sessionId\":" + jstr(session.session_id) + "}")
+}
+
 fn plan_route(req) {
     let body_text = js(jget(req, "body"));
     let parsed = jparse_any(body_text);
@@ -2024,6 +2060,12 @@ pub fn handle_request(req) {
             return resp(401, "{\"error\":\"Unauthorized\"}");
         }
         return plan_route(req);
+    }
+    if method == "POST" && path == "/api/abort" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return abort_route(req);
     }
     if method == "POST" && path == "/api/shutdown" {
         if !authorized(req) {

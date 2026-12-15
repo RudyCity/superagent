@@ -88,6 +88,11 @@ pub(crate) fn run_provider_turn_inner(
     let mut all_calls: Vec<Value> = Vec::new();
     let mut all_results: Vec<Value> = Vec::new();
     for round in 0..25 {
+        // Cooperative abort (slice 162): /api/abort or ACP cancel sets
+        // the session flag; checked between rounds and tool calls.
+        if crate::host::session_abort_requested(&req.session_id) {
+            return Err("__ABORTED__".to_string());
+        }
         if round > 0 {
             let sp = session_file_path(req);
             strip_old_tool_results(sp.as_deref(), &mut messages);
@@ -157,6 +162,9 @@ pub(crate) fn run_provider_turn_inner(
             "tool_calls": provider_tc,
         }));
         for tc in &outcome.tool_calls {
+            if crate::host::session_abort_requested(&req.session_id) {
+                return Err("__ABORTED__".to_string());
+            }
             let args_value: Value =
                 serde_json::from_str(&tc.args_text).unwrap_or(Value::Object(Default::default()));
             let description = tool_description(&tc.name, &args_value);
