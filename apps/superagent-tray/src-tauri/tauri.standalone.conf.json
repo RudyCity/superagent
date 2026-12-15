@@ -4,7 +4,14 @@
       "binaries/bun"
     ],
     "resources": {
-      "resources/standalone/": "standalone/"
+      "resources/standalone/": "standalone/",
+      "../../superagent-core/target/release/superagent-core.exe": "superagent-core.exe",
+      "../../superagent-core/target/release/superagent-acp.exe": "superagent-acp.exe",
+      "../../superagent-core/target/release/superagent-daemon.exe": "superagent-daemon.exe",
+      "../../superagent-core/target/release/superagent-mcp.exe": "superagent-mcp.exe",
+      "../../superagent-core/target/release/mcp-tunnel-anchor.exe": "mcp-tunnel-anchor.exe",
+      "../../superagent-core/target/release/mcp-named-owner.exe": "mcp-named-owner.exe",
+      "../../superagent-attach/target/release/superagent-attach.exe": "superagent-attach.exe"
     },
     "windows": {
       "nsis": {

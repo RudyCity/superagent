@@ -924,3 +924,9 @@ launch hands off to the native attach client after trust
 session on first message (bug fix). Live PTY proof via
 node-pty/ConPTY: banner on staging endpoint + chat reply.
 
+Slice 154 (NSIS packaging) evidence: standalone Tauri installer
+embeds all seven native release binaries beside the tray exe;
+build-standalone-windows.ts prebuilds them fail-fast. Live:
+80.33 MiB installer silent-installed, binaries verified + run,
+clean uninstall.
+

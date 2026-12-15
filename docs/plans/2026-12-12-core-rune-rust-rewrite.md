@@ -1336,6 +1336,13 @@ contracts below, captured from source and live responses:
   proof: first-message chat never initialized a session
   (native Core correctly rejects chat without sessionId);
   send_to_core now lazy-inits via /api/init + subscribe.
+- **C158 NSIS standalone installer embeds native binaries**
+  (slice 154): tauri.standalone.conf.json resources now map
+  all seven release binaries (core, acp, daemon, mcp, anchor,
+  named-owner, attach) next to the tray exe at install root;
+  build-standalone-windows.ts cargo-builds --release first
+  (core workspace + attach) so packaged installs always ship
+  current native binaries. Installer 80.33 MiB.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1512,6 +1519,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U260** Packaging tranche limits (slice 154): installed
+  binaries land beside the tray exe (tray sibling resolution
+  hits them directly); CLI resolution via ~/.superagent-r/bin
+  staging remains the dev/postbuild flow — an installed-app
+  first-run staging step is not yet implemented. Tauri build
+  needs a free target dir while a dev tray process runs
+  (CARGO_TARGET_DIR override used for the proof build).
 - **U259** TUI tranche limits (slice 153): Ink remains the
   fallback for setup wizard, initial-prompt launches, SSH
   workspaces, and SUPERAGENT_TUI_NATIVE=0. The TS readline
@@ -3617,6 +3631,14 @@ Slice 153 (measured 2026-12-15):
 | Attach first-message flow | chat w/o session -> Core 400 Session not initialized | lazy /api/init + subscribe; stub reply ATTACH153-REPLY rendered in PTY | ✓ |
 | Opt-outs | n/a | SUPERAGENT_TUI_NATIVE=0 / setup / initial-prompt / SSH keep Ink (code-gated) | ✓ |
 
+Slice 154 (measured 2026-12-15):
+
+| Target | Baseline | Slice 154 after | Verdict |
+|:---|---:|:---|:---|
+| Installer contents | tray + dist JS only (native core via postbuild staging only) | SuperAgent_1.30.0_x64-setup.exe (80.33 MiB) silent-installs all 7 native exes at install root | ✓ |
+| Installed binaries run | n/a | installed core --help, daemon status, acp/mcp --help all execute; uninstall /S clean | ✓ |
+| Release prebuild wiring | manual cargo builds | build-standalone-windows.ts builds core+attach --release before bundling (fail-fast) | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3674,7 +3696,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–153 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–154 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
