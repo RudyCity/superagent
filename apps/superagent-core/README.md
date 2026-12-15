@@ -936,3 +936,8 @@ cloudflared quick tunnel; parent reads URL from native state.
 Live: trycloudflare URL + native pid + clean stop. OpenAI path
 remains TS fork.
 
+Slice 156 (native pipe mode) evidence: non-TTY cliMain drives
+turns over HTTP+SSE to the native Core with TS event formatting
+and permission policies; TS Agent fallback preserved. Live:
+one-shot + tool_call + readline round-trips through stub provider.
+

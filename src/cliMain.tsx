@@ -838,6 +838,226 @@ export async function runCli() {
       return firstOpt;
     };
 
+    // Native pipe/one-shot mode (slice 156): when the native Core binary
+    // resolves, drive turns over HTTP+SSE against the auto-started Core
+    // (preamble above) instead of the in-process TS Agent, reusing the
+    // TS permission/question policies defined above. Any failure before
+    // the first turn returns null and falls through to the TS Agent.
+    const runNativePipeMode = async (): Promise<number | null> => {
+      try {
+        const port = Number(process.env.SUPERAGENT_CORE_PORT || 7888) || 7888;
+        const configRoot = process.env.SUPERAGENT_CONFIG_DIR?.trim()
+          ? path.resolve(process.env.SUPERAGENT_CONFIG_DIR.trim())
+          : path.join(process.env.USERPROFILE || process.env.HOME || "", ".superagent-r");
+        const readToken = (): string => {
+          for (const name of [`server-info-${port}.json`, "server-info.json"]) {
+            try {
+              const raw = JSON.parse(fs.readFileSync(path.join(configRoot, name), "utf8"));
+              if (raw?.authToken) return String(raw.authToken);
+            } catch {}
+          }
+          return "";
+        };
+        const base = `http://127.0.0.1:${port}`;
+        let up = false;
+        for (let i = 0; i < 120 && !up; i++) {
+          try { const r = await fetch(`${base}/api/ping`); up = r.ok; } catch {}
+          if (!up) await new Promise((r) => setTimeout(r, 250));
+        }
+        if (!up) return null;
+        const token = readToken();
+        const headers: Record<string, string> = {
+          "content-type": "application/json",
+          "x-client-mode": "tline",
+          "x-workspace-path": process.cwd().replace(/\\/g, "/"),
+        };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const postJson = async (p: string, body: any): Promise<{ status: number; body: any }> => {
+          const r = await fetch(`${base}${p}`, { method: "POST", headers, body: JSON.stringify(body) });
+          return { status: r.status, body: await r.json().catch(() => ({})) };
+        };
+        let sessionId = "";
+        const events: any[] = [];
+        const waiters: Array<(e: any) => void> = [];
+        let streamDone = true;
+        let pumpAbort: AbortController | null = null;
+        const pushEvent = (e: any) => {
+          const w = waiters.shift();
+          if (w) w(e); else events.push(e);
+        };
+        const nextEvent = async (timeoutMs: number): Promise<any | null> => {
+          if (events.length) return events.shift();
+          if (streamDone) return null;
+          return await new Promise<any | null>((resolve) => {
+            const w = (e: any) => { clearTimeout(t); resolve(e); };
+            const t = setTimeout(() => {
+              const idx = waiters.indexOf(w);
+              if (idx >= 0) waiters.splice(idx, 1);
+              resolve(null);
+            }, timeoutMs);
+            waiters.push(w);
+          });
+        };
+        const startPump = (sid: string) => {
+          pumpAbort?.abort();
+          events.length = 0;
+          streamDone = false;
+          const controller = new AbortController();
+          pumpAbort = controller;
+          void (async () => {
+            try {
+              const r = await fetch(`${base}/api/events?sessionId=${encodeURIComponent(sid)}`, { headers, signal: controller.signal });
+              const reader = (r.body as any)?.getReader();
+              if (!reader) throw new Error("no SSE reader");
+              const dec = new TextDecoder();
+              let buf = "";
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buf += dec.decode(value, { stream: true });
+                let idx: number;
+                while ((idx = buf.indexOf("\n\n")) >= 0) {
+                  const frame = buf.slice(0, idx);
+                  buf = buf.slice(idx + 2);
+                  for (const line of frame.split("\n")) {
+                    if (!line.startsWith("data:")) continue;
+                    try { pushEvent(JSON.parse(line.slice(5).trim())); } catch {}
+                  }
+                }
+              }
+            } catch {}
+            if (pumpAbort === controller) {
+              streamDone = true;
+              while (waiters.length) { const w = waiters.shift()!; w(null); }
+            }
+          })();
+        };
+        const initSession = async (resumeId: string): Promise<boolean> => {
+          const initBody: any = { workspace: process.cwd() };
+          if (resumeId) initBody.resume = resumeId;
+          const init = await postJson("/api/init", initBody);
+          if (init.status !== 200 || !init.body?.sessionId) return false;
+          sessionId = String(init.body.sessionId);
+          startPump(sessionId);
+          return true;
+        };
+        if (!(await initSession(typeof autoResume === "string" ? autoResume : ""))) return null;
+        let inReasoning = false;
+        const closeReasoning = () => {
+          if (inReasoning) { process.stdout.write("\n[/Reasoning]\n"); inReasoning = false; }
+        };
+        const renderEvent = (event: any) => {
+          switch (event?.type) {
+            case "text":
+              closeReasoning();
+              process.stdout.write(String(event.content ?? ""));
+              break;
+            case "reasoning":
+              if (!inReasoning) { process.stdout.write("\n [Reasoning]\n   "); inReasoning = true; }
+              process.stdout.write(String(event.content ?? "").replace(/\n/g, "\n   "));
+              break;
+            case "tool_start":
+              closeReasoning();
+              console.log(`\n⚡ ${event.description ?? event.toolCall?.name ?? "tool"}`);
+              break;
+            case "tool_end": {
+              const r = event.toolResult ?? {};
+              const resultText = String(r.result ?? "");
+              if (r.isError) console.log(`✗ Failed - ${event.description ?? r.name ?? "tool"}\nDetail: ${resultText}`);
+              else console.log(`✓ Completed - ${event.description ?? r.name ?? "tool"}\nOutput: ${resultText.slice(0, 200)}${resultText.length > 200 ? "..." : ""}`);
+              break;
+            }
+            case "error":
+              closeReasoning();
+              console.error(`\nError: ${event.message ?? "Unknown error"}`);
+              break;
+          }
+        };
+        const runTurn = async (message: string): Promise<{ ok: boolean; error?: string }> => {
+          const chat = await postJson("/api/chat", { message, sessionId, clientMessageId: `cli_${Date.now()}` });
+          if (chat.status !== 200) return { ok: false, error: String(chat.body?.error ?? `HTTP ${chat.status}`) };
+          for (;;) {
+            const e = await nextEvent(500);
+            if (e === null) {
+              if (streamDone) return { ok: false, error: "Core stream ended before turn completion" };
+              continue;
+            }
+            if (e.type === "chat_turn_status") {
+              if (e.state === "completed") return { ok: true };
+              if (e.state === "failed") return { ok: false, error: String(e.error ?? "Execution error") };
+              if (e.state === "cancelled" || e.state === "interrupted") return { ok: false, error: `Turn ${e.state}` };
+              continue;
+            }
+            if (e.type === "permission_required") {
+              const ok = await onPermission(e.toolCall, String(e.description ?? ""));
+              await postJson("/api/approve", { permissionId: e.permissionId, approval: ok, sessionId }).catch(() => {});
+              continue;
+            }
+            if (e.type === "question_required") {
+              const ans = await onQuestion(e.question, e.options);
+              await postJson("/api/answer", { questionId: e.questionId, answer: ans, sessionId }).catch(() => {});
+              continue;
+            }
+            if (e.type === "agent_event") renderEvent(e.event);
+            else if (e.type === "error") renderEvent(e);
+          }
+        };
+        if (initialPrompt) {
+          const r = await runTurn(initialPrompt);
+          if (!r.ok) {
+            console.error(`\nExecution error: ${r.error}`);
+            return 1;
+          }
+          return 0;
+        }
+        const rl2 = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: false });
+        process.stdout.write("❯ ");
+        for await (const line of rl2) {
+          const trimmed = line.trim();
+          if (!trimmed) { process.stdout.write("❯ "); continue; }
+          if (trimmed === "/exit" || trimmed === "/quit") break;
+          if (trimmed === "/clear" || trimmed === "/new") {
+            await initSession("");
+            console.log("Conversation cleared.");
+            process.stdout.write("❯ ");
+            continue;
+          }
+          if (trimmed === "/help") {
+            console.log("Commands:\n  /new     - Start a new session\n  /clear   - Start a new session\n  /quit    - Exit the app");
+            process.stdout.write("❯ ");
+            continue;
+          }
+          if (trimmed.startsWith("/advisor")) {
+            console.log("\nAdvisor metrics are unavailable in native pipe mode.\n");
+            process.stdout.write("❯ ");
+            continue;
+          }
+          const r = await runTurn(trimmed);
+          if (!r.ok) console.error(`\nExecution error: ${r.error}`);
+          process.stdout.write("\n❯ ");
+        }
+        return 0;
+      } catch {
+        return null;
+      }
+    };
+    {
+      const { resolveNativeCoreBinary } = await import("./core/runtime/nativeCoreSpawn.js");
+      if (resolveNativeCoreBinary()) {
+        let museActive = false;
+        if (initialPrompt) {
+          try {
+            const { isMuseRunnerActive } = await import("./core/remoteAgent/config.js");
+            museActive = isMuseRunnerActive();
+          } catch {}
+        }
+        if (!museActive) {
+          const code = await runNativePipeMode().catch(() => null);
+          if (code !== null) process.exit(code);
+        }
+      }
+    }
+
     const agent = new Agent(
       onEvent,
       onPermission,

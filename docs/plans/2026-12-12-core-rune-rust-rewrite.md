@@ -1350,6 +1350,13 @@ contracts below, captured from source and live responses:
   native state file after lease+identity verification), with
   the TS fork as pre-readiness fallback. OpenAI-provider starts
   remain on the TS legacy path.
+- **C160 Non-TTY CLI delegates to native Core**
+  (slice 156): piped/one-shot cliMain now drives turns over
+  HTTP+SSE against the (auto-started or SUPERAGENT_CORE_PORT)
+  native Core — identical ⚡/✓/✗ event formatting, TS
+  permission/question policies reused, /exit /new /clear /help
+  handled locally; TS in-process Agent remains fallback when
+  no native binary/Core resolves (or Muse runner active).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1526,6 +1533,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U262** Pipe-mode tranche limits (slice 156): /advisor is
+  unavailable in native pipe mode; bare --resume (latest)
+  starts fresh instead of loading newest history; advisor/
+  model-download/token-usage events are not rendered.
 - **U261** Tunnel tranche limits (slice 155): native quick
   tunnel URL is read from the gateway state file (45s poll);
   reload remains generation-bump vs TS worker swap (U258);
@@ -3658,6 +3669,14 @@ Slice 155 (measured 2026-12-15):
 | Owner status | TS ingress status | native status ingressMode=owner-quick-tunnel, backendHealthy, publicUrl trycloudflare | ✓ |
 | CLI stop | TS controls | graceful stop exit 0, lease cleaned (cloudflared child reaped by gateway) | ✓ |
 
+Slice 156 (measured 2026-12-15):
+
+| Target | Baseline | Slice 156 after | Verdict |
+|:---|---:|:---|:---|
+| One-shot prompt | TS Agent in-process | piped `cli.tsx "say marker"` -> PIPE156-REPLY via native Core, exit 0 | ✓ |
+| Tool events | TS onEvent format | ⚡ + ✓ Completed with file content, then final reply | ✓ |
+| Readline loop | TS agent loop | piped line -> reply, /exit exit 0 | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3715,7 +3734,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–155 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–156 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
