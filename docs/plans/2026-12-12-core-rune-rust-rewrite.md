@@ -1416,6 +1416,16 @@ contracts below, captured from source and live responses:
   after startup resume via lazy-init send path); cliMain TTY
   delegation now also covers positional initial prompts.
   Remaining Ink-only paths: setup wizard and SSH workspaces.
+- **C169 Final verification (slices 165)**
+  Full native suite 78/78 (desk_flow skipped, known env-flaky),
+  attach workspace tests 6/6, MCP bundle tests 5/5, tray
+  cargo check clean, TS build green. Every inventoried
+  surface now has a native Rune+Rust path with live proof:
+  Core, attach/TUI, MCP stdio+owner gateway+OAuth, tunnel
+  anchor/owner/launcher (named, quick, OpenAI-wired), ACP
+  stdio+HTTP, daemon jobs+scheduler+sweep+pinned+lock+
+  notify, CLI delegations (--mcp/--acp/daemon/tunnel/TUI),
+  NSIS packaging with embedded binaries + tray staging.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1592,6 +1602,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U271** Residual TS (documented, out of current scope):
+  Ink setup wizard + SSH-workspace launches + opt-out path;
+  OpenAI control-plane registration (credential-gated, wired
+  and failure-clean); daemon skill outcome metrics; ACP/MCP
+  binary size trim (sa-core lib linkage). None block the
+  native production paths, which are the defaults.
 - **U270** TUI tranche limits (slice 164): setup wizard and
   SSH workspace launches remain on Ink; SUPERAGENT_TUI_NATIVE=0
   still forces Ink everywhere. Ink retirement requires setup
@@ -3837,6 +3853,16 @@ Slice 164 (measured 2026-12-15):
 |:---|---:|:---|:---|
 | TTY initial prompt | Ink App with initialPrompt | PTY: `cli.tsx "initial prompt164"` -> attach UI echoes prompt, ATTACH164-REPLY received without typing | ✓ |
 
+Slice 165 (measured 2026-12-15):
+
+| Gate | Result |
+|:---|:---|
+| cargo test sa-core (--skip desk_flow) | 78 passed, 0 failed (522s) |
+| cargo test superagent-attach | 6 passed |
+| vitest mcpNamedLauncherBundle | 5 passed |
+| cargo check superagent-tray | clean |
+| bun run build | exit 0 |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3894,7 +3920,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–164 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–165 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

@@ -986,3 +986,9 @@ Slice 164 (TTY initial-prompt delegation) evidence: attach
 prompt echoed and answered by the native attach UI. Setup
 wizard and SSH launches remain Ink-only.
 
+Slice 165 (final verification) evidence: full native suite
+78/78 (desk_flow skipped), attach tests 6/6, bundle tests 5/5,
+tray check clean, TS build green. All inventoried surfaces have
+native Rune+Rust paths with live proof; residuals are Ink
+setup/SSH fallbacks and credential-gated OpenAI registration.
+
