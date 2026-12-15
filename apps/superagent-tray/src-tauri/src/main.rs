@@ -2517,6 +2517,60 @@ async fn prune_terminal_tasks() -> Result<Value, String> {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+/// First-run staging for packaged installs (slice 157): when the
+/// standalone installer places native binaries next to this tray exe,
+/// mirror any that are missing or stale into
+/// `~/.superagent-r/bin`, where the TS CLI resolvers
+/// (SUPERAGENT_*_BIN > staged bin > dev builds) look first. Best
+/// effort: a running binary's destination cannot be replaced on
+/// Windows and is simply kept until a later launch.
+fn stage_native_binaries() {
+    let Ok(current_exe) = std::env::current_exe() else { return };
+    let Some(exe_dir) = current_exe.parent() else { return };
+    let Ok(root) = config_dir() else { return };
+    let bin_dir = root.join("bin");
+    if std::fs::create_dir_all(&bin_dir).is_err() {
+        return;
+    }
+    for name in [
+        "superagent-core.exe",
+        "superagent-acp.exe",
+        "superagent-daemon.exe",
+        "superagent-mcp.exe",
+        "mcp-tunnel-anchor.exe",
+        "mcp-named-owner.exe",
+        "superagent-attach.exe",
+    ] {
+        let src = exe_dir.join(name);
+        let Ok(src_meta) = std::fs::metadata(&src) else { continue };
+        if !src_meta.is_file() || src_meta.len() == 0 {
+            continue;
+        }
+        let dst = bin_dir.join(name);
+        let stale = match std::fs::metadata(&dst) {
+            Ok(dst_meta) => {
+                dst_meta.len() != src_meta.len()
+                    || dst_meta
+                        .modified()
+                        .ok()
+                        .zip(src_meta.modified().ok())
+                        .map(|(d, s)| s > d)
+                        .unwrap_or(true)
+            }
+            Err(_) => true,
+        };
+        if !stale {
+            continue;
+        }
+        let tmp = bin_dir.join(format!(".{name}.{}.tmp", std::process::id()));
+        if std::fs::copy(&src, &tmp).is_ok() {
+            if std::fs::rename(&tmp, &dst).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+}
+
 fn find_superagent_executable() -> Result<(PathBuf, Vec<String>), String> {
     if let Some(exe) = std::env::var_os("SUPERAGENT_EXECUTABLE") {
         let p = PathBuf::from(exe);
@@ -4532,6 +4586,10 @@ fn is_background_launch() -> bool {
 }
 
 fn main() {
+    // Stage packaged native binaries before the single-instance plugin
+    // can forward (and exit) this launch: first-run staging must run
+    // even when another tray instance is already alive (slice 157).
+    stage_native_binaries();
     #[cfg(windows)]
     {
         // Prevent GPU driver injection crashes (e.g. NVIDIA NvMemMapStoragex.dll access violation)

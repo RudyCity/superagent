@@ -941,3 +941,9 @@ turns over HTTP+SSE to the native Core with TS event formatting
 and permission policies; TS Agent fallback preserved. Live:
 one-shot + tool_call + readline round-trips through stub provider.
 
+Slice 157 (tray first-run staging) evidence: tray mirrors
+sibling native binaries into <config_dir>/bin on every launch
+(before single-instance forwarding), so packaged installs
+self-stage for CLI resolvers. Live: isolated-config launch
+staged core/daemon/anchor with matching sizes.
+

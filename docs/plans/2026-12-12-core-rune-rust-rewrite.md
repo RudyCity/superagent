@@ -1357,6 +1357,14 @@ contracts below, captured from source and live responses:
   permission/question policies reused, /exit /new /clear /help
   handled locally; TS in-process Agent remains fallback when
   no native binary/Core resolves (or Muse runner active).
+- **C161 Tray first-run staging of native binaries**
+  (slice 157): tray main() mirrors sibling native exes
+  (core/acp/daemon/mcp/anchor/named-owner/attach) into
+  <config_dir>/bin when missing or stale (size/mtime,
+  atomic tmp+rename, best-effort over running exes), before
+  the single-instance plugin can forward the launch. Bin dir
+  derives from tray config_dir() (SUPERAGENT_CONFIG_DIR-aware),
+  not dirs::home_dir (which ignores USERPROFILE overrides).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1533,6 +1541,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U263** Staging tranche limits (slice 157): staging runs on
+  every launch (cheap stat checks; copies only when stale);
+  a running Core binary in bin/ keeps its old copy until a
+  later launch replaces it. Remaining TS: OpenAI tunnel fork,
+  daemon sweep-kind/pinned-skill/notify/lock-guard, ACP
+  cancel-abort, Ink setup/SSH/initial-prompt fallbacks.
 - **U262** Pipe-mode tranche limits (slice 156): /advisor is
   unavailable in native pipe mode; bare --resume (latest)
   starts fresh instead of loading newest history; advisor/
@@ -3677,6 +3691,13 @@ Slice 156 (measured 2026-12-15):
 | Tool events | TS onEvent format | ⚡ + ✓ Completed with file content, then final reply | ✓ |
 | Readline loop | TS agent loop | piped line -> reply, /exit exit 0 | ✓ |
 
+Slice 157 (measured 2026-12-15):
+
+| Target | Baseline | Slice 157 after | Verdict |
+|:---|---:|:---|:---|
+| Packaged install staging | binaries beside tray only; CLI bin lookup misses | built tray launched with isolated SUPERAGENT_CONFIG_DIR: core+daemon+anchor staged into bin/ with matching sizes | ✓ |
+| Single-instance interplay | staging in .setup never runs on forwarded launches | staging in main() before plugin init; second-instance launches still stage | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3734,7 +3755,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–156 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–157 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
