@@ -847,27 +847,36 @@ pub(crate) fn hidden_command(program: &str) -> std::process::Command {
 
 pub(crate) fn run_hidden(program: &str, args: &[String], timeout_ms: u64) -> Option<(bool, String)> {
     let mut child = hidden_command(program).args(args).spawn().ok()?;
+    // Drain stdout concurrently: reading only after exit deadlocks when
+    // output exceeds the pipe buffer (e.g. netstat -ano on a busy host),
+    // which previously made inspect_port time out and return nothing.
+    let reader = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf: Vec<u8> = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_status)) => {
-                let output = child.wait_with_output().ok()?;
-                return Some((
-                    _status.success(),
-                    String::from_utf8_lossy(&output.stdout).into_owned(),
-                ));
-            }
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(reader) = reader {
+                        let _ = reader.join();
+                    }
                     return None;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             Err(_) => return None,
         }
-    }
+    };
+    let bytes = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+    Some((status.success(), String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 pub(crate) const PROTECTED_PROCESS_NAMES: &[&str] = &[

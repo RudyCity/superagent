@@ -1316,6 +1316,16 @@ contracts below, captured from source and live responses:
   Install script stages superagent-mcp.exe (2e block) like
   core/attach/acp/daemon. All CLI server entrypoints now
   resolve to native binaries first.
+- **C156 CLI tunnel start spawns native gateway owner**
+  (slice 152): `mcp tunnel start --anchor-port` now spawns
+  `superagent-core --mcp-owner` directly (parent-generated
+  nonce/createdAt, lease poll, TS identity verification,
+  anchor plan+activate), falling back to the TS fork child on
+  any pre-readiness failure. Also fixes a real host bug found
+  en route: `run_hidden`/`run_hidden_full` read stdout only
+  after exit, deadlocking past the pipe buffer (broke
+  netstat-based listener verification on busy hosts); both
+  now drain pipes concurrently.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1492,6 +1502,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U258** Tunnel tranche limits (slice 152): CLI quick-tunnel
+  starts (no --anchor-port) and the OpenAI provider path still
+  fork the TS tunnel-owner child; native reload bumps the
+  gateway generation in-process instead of swapping TS backend
+  workers under a stable ingress. Anchor detach after a
+  CLI stop returns 409 (owner already stopped) — cleanup then
+  relies on anchor shutdown/kill, same as tray teardown.
 - **U257** Remaining TS tunnel orchestration (slice 151):
   CLI-initiated `mcp tunnel start` still forks the TS managed
   tunnel owner (mcpManagedTunnelOwner.ts, 1063 lines) instead
@@ -3566,6 +3583,15 @@ Slice 151 (measured 2026-12-15):
 | tools/call via CLI | TS dispatch | read_file marker + write_file persisted through native | ✓ |
 | Unknown method | -32601 | -32601 Method not found | ✓ |
 
+Slice 152 (measured 2026-12-15):
+
+| Target | Baseline | Slice 152 after | Verdict |
+|:---|---:|:---|:---|
+| CLI tunnel start (external anchor) | TS fork tunnel-owner child | bun cli.tsx mcp tunnel start -> owner pid is superagent-core.exe; startup banner + bearer from native token file | ✓ |
+| Anchor attach | TS reloadable ingress activation | anchor status currentOwnerPid == native pid, ready | ✓ |
+| CLI tunnel stop | TS owner controls | graceful stop exit 0, lease cleaned | ✓ |
+| run_hidden pipe deadlock | read-after-exit (netstat timeouts on busy host) | concurrent drain in run_hidden + run_hidden_full; anchor listener verification passes reliably | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3623,7 +3649,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–151 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–152 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

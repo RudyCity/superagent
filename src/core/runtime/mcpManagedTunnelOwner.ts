@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fork } from "node:child_process";
+import { fork, spawn } from "node:child_process";
 import {
   DEFAULT_MCP_PORT,
   getMcpStateFile,
@@ -21,6 +21,9 @@ import { readListenerOwners } from "./coreMcpOwnershipAudit.js";
 import { verifyWindowsProcessBirth } from "./mcpProcessBirth.js";
 import { copyTextToClipboard, isProcessRunning } from "../remoteAgent/cloudflareTunnel.js";
 import { readMcpTunnelAnchorLease, probeMcpTunnelAnchor } from "./mcpTunnelAnchorLease.js";
+import { resolveNativeCoreBinary } from "./nativeCoreSpawn.js";
+import { MCP_TOOL_DEFINITIONS, DISABLED_MCP_TOOLS } from "../mcp/superagentMcpServer.js";
+import { getDefaultSafeTools } from "../mcp/mcpHttpTransport.js";
 
 const OWNER_KIND = "managed_mcp_tunnel_owner" as const;
 const OWNER_MODE = "managed-tunnel" as const;
@@ -374,6 +377,194 @@ export async function verifyManagedOwnerIdentity(
   throw lastError ?? new Error("MCP tunnel owner identity does not match state and kernel listener");
 }
 
+/**
+ * Spawn the native gateway owner for external-anchor tunnel starts
+ * (slice 152). Returns the start result once the native lease is
+ * written and identity-verified, or null (after cleanup) when the
+ * native binary is unavailable or fails before readiness so the
+ * caller can fall back to the TS fork child.
+ */
+async function tryStartNativeManagedOwner(input: {
+  args: string[];
+  port: number;
+  workspacePath: string;
+  externalAnchorUrl: string;
+}): Promise<ManagedMcpTunnelStartResult | null> {
+  const binary = resolveNativeCoreBinary();
+  if (!binary) return null;
+  const options = parseStartOptions(input.args);
+  if (options.tunnelProvider === "openai" || options.tunnelId) return null;
+  const authMode = options.authMode || "static-bearer";
+  const nonce = crypto.randomBytes(32).toString("hex");
+  const createdAt = Date.now();
+  const child = spawn(binary, [
+    "--mcp-owner",
+    "--port", String(input.port),
+    "--mcp-nonce", nonce,
+    "--mcp-created-at", String(createdAt),
+    "--mcp-auth-mode", authMode,
+    "--config-dir", ownerRootDir(),
+    "--workspace", input.workspacePath,
+    "--mcp-external-url", `${input.externalAnchorUrl}/mcp`,
+    ...(options.allowDangerous ? ["--mcp-allow-dangerous"] : []),
+    ...(options.toolExposure ? ["--mcp-tool-exposure", options.toolExposure] : []),
+  ], {
+    cwd: input.workspacePath,
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    env: { ...process.env, SUPERAGENT_CONFIG_DIR: ownerRootDir() },
+  });
+  if (!child.pid) return null;
+  const ownerPid = child.pid;
+  let exited = false;
+  child.once("error", () => { exited = true; });
+  child.once("exit", () => { exited = true; });
+  const cleanup = () => {
+    try {
+      const lease = readManagedMcpTunnelLease(input.port);
+      if (lease && lease.pid === ownerPid) cleanManagedMcpTunnelLease(lease);
+    } catch {}
+    try { if (isProcessRunning(ownerPid)) process.kill(ownerPid, "SIGTERM"); } catch {}
+  };
+  const deadline = Date.now() + START_TIMEOUT_MS;
+  let lease: ManagedMcpTunnelLease | null = null;
+  while (Date.now() < deadline) {
+    if (exited) break;
+    try {
+      const current = readManagedMcpTunnelLease(input.port);
+      if (current && current.pid === ownerPid && current.nonce === nonce) {
+        lease = current;
+        break;
+      }
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  if (!lease) {
+    cleanup();
+    return null;
+  }
+  try {
+    child.unref();
+  } catch {}
+  try {
+    await verifyManagedOwnerIdentity(lease);
+  } catch {
+    cleanup();
+    return null;
+  }
+  // Point the external anchor at the native owner (plan + activate,
+  // same contract as the native named-owner launcher).
+  const anchorPort = Number(option(input.args, "--anchor-port"));
+  const anchorLease = Number.isSafeInteger(anchorPort) ? readMcpTunnelAnchorLease(anchorPort) : null;
+  if (!anchorLease) {
+    cleanup();
+    return null;
+  }
+  const anchorPost = (route: string, body: Record<string, unknown>): Promise<{ statusCode: number; body: Record<string, unknown> | null }> =>
+    new Promise((resolve) => {
+      let settled = false;
+      const finish = (statusCode: number, parsed: Record<string, unknown> | null) => {
+        if (settled) return;
+        settled = true;
+        resolve({ statusCode, body: parsed });
+      };
+      const payload = JSON.stringify(body);
+      const req = http.request({
+        hostname: "127.0.0.1",
+        port: anchorPort,
+        path: route,
+        method: "POST",
+        timeout: 10_000,
+        agent: false,
+        headers: {
+          Authorization: `Bearer ${anchorLease.nonce}`,
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(payload),
+        },
+      }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c) => chunks.push(c as Buffer));
+        res.on("end", () => {
+          try { finish(res.statusCode ?? 0, JSON.parse(Buffer.concat(chunks).toString("utf8"))); }
+          catch { finish(res.statusCode ?? 0, null); }
+        });
+      });
+      req.on("error", () => finish(0, null));
+      req.on("timeout", () => { req.destroy(); finish(0, null); });
+      req.end(payload);
+    });
+  try {
+    const proof = await probeMcpTunnelAnchor(anchorLease);
+    const expectedPublicUrl = `${input.externalAnchorUrl}/mcp`;
+    // The anchor verifies the owner listener via netstat; retry briefly
+    // to absorb listener-table propagation delay after spawn.
+    let plan: { statusCode: number; body: Record<string, unknown> | null } = { statusCode: 0, body: null };
+    const planDeadline = Date.now() + 15_000;
+    while (Date.now() < planDeadline) {
+      plan = await anchorPost("/_internal/anchor/plan", {
+        target: { pid: ownerPid, port: input.port, startedAt: lease.createdAt, nonce: lease.nonce },
+        expectedAnchorPid: anchorLease.pid,
+        expectedPublicUrl,
+        expectedPreviousPid: proof.currentOwnerPid,
+      });
+      if (plan.statusCode === 200) break;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    const planId = plan.body?.planId;
+    if (plan.statusCode !== 200 || typeof planId !== "string") {
+      throw new Error(`anchor plan failed status=${plan.statusCode} body=${JSON.stringify(plan.body)}`);
+    }
+    const activated = await anchorPost("/_internal/anchor/activate", {
+      planId,
+      reviewed: true,
+      expectedAnchorPid: anchorLease.pid,
+      expectedPublicUrl,
+      expectedPreviousPid: proof.currentOwnerPid,
+      expectedNextOwnerPid: ownerPid,
+      expectedNextOwnerPort: input.port,
+    });
+    if (activated.statusCode !== 200) {
+      throw new Error(`anchor activate failed status=${activated.statusCode} body=${JSON.stringify(activated.body)}`);
+    }
+  } catch (anchorError) {
+    console.error("[native-owner] anchor plan/activate failed:", anchorError instanceof Error ? anchorError.message : String(anchorError));
+    cleanup();
+    return null;
+  }
+  const root = ownerRootDir();
+  const readTrimmed = (file: string): string => {
+    try { return fs.readFileSync(file, "utf8").trim(); } catch { return ""; }
+  };
+  let oauthStatePersistent: boolean | undefined;
+  try {
+    const { body } = await requestOwner(lease, "status");
+    if (body && typeof body.oauthStatePersistent === "boolean") {
+      oauthStatePersistent = body.oauthStatePersistent;
+    }
+  } catch {}
+  const info: McpTunnelInfo = {
+    publicUrl: `${input.externalAnchorUrl}/mcp`,
+    bearerToken: authMode === "oauth" ? "" : readTrimmed(path.join(root, `mcp-owner-${input.port}.token`)),
+    localUrl: `http://127.0.0.1:${input.port}/mcp`,
+    auditLogPath: getMcpStateFile(input.port),
+    dangerous: Boolean(options.allowDangerous),
+    toolCount: options.allowDangerous
+      ? MCP_TOOL_DEFINITIONS.filter((t) => !DISABLED_MCP_TOOLS.has(t.name)).length
+      : getDefaultSafeTools().length,
+    authMode,
+    tunnelProvider: "cloudflare",
+    ...(authMode === "oauth"
+      ? {
+          bootstrapCode: readTrimmed(path.join(root, `mcp-owner-${input.port}.bootstrap`)) || undefined,
+          oauthDiscoveryUrl: `${input.externalAnchorUrl}/.well-known/oauth-authorization-server`,
+          oauthStatePersistent,
+        }
+      : {}),
+  };
+  return { pid: ownerPid, info, workspace: lease.workspace };
+}
+
 export async function startManagedMcpTunnelOwner(
   args: string[],
   cliEntry = process.argv[1] || "",
@@ -381,10 +572,11 @@ export async function startManagedMcpTunnelOwner(
 ): Promise<ManagedMcpTunnelStartResult> {
   const parsedOptions = parseStartOptions(args);
   const port = assertPort(parsedOptions.port ?? DEFAULT_MCP_PORT);
+  let externalAnchorUrl: string | undefined;
   if(args.includes("--anchor-port")){
     if(parsedOptions.tunnelProvider==="openai"||parsedOptions.tunnelId)
       throw Error("MCP_EXTERNAL_ANCHOR_CLOUDFLARE_ONLY");
-    await resolveExternalMcpAnchor(args,port);
+    externalAnchorUrl = await resolveExternalMcpAnchor(args,port);
   }
   if (listActiveMcpServers().some((server) => server.port === port) || readListenerOwners()?.has(port)) {
     throw new Error(`MCP port ${port} is already active; refusing duplicate owner`);
@@ -408,6 +600,16 @@ export async function startManagedMcpTunnelOwner(
   const stat = fs.lstatSync(entry);
   if (!stat.isFile() || stat.isSymbolicLink()) {
     throw new Error("Managed MCP tunnel requires a real SuperAgent CLI entry file");
+  }
+  // Native owner spawn (slice 152): for external-anchor starts the
+  // Rune+Rust gateway (`superagent-core --mcp-owner`) owns the port
+  // directly, writing the identical lease/state shapes. Any failure
+  // before verified readiness cleans up and falls back to the TS fork.
+  if (externalAnchorUrl) {
+    const nativeResult = await tryStartNativeManagedOwner({
+      args, port, workspacePath, externalAnchorUrl,
+    });
+    if (nativeResult) return nativeResult;
   }
   const useWindowsTrampoline = process.platform === "win32";
   const child = fork(entry, ["mcp", useWindowsTrampoline ? "tunnel-launcher" : "tunnel-owner", ...args], {

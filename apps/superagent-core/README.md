@@ -911,3 +911,10 @@ with TS fallback; install script stages superagent-mcp.exe.
 Live: initialize/tools-list(250)/read/write calls through
 bun src/cli.tsx --mcp all pass.
 
+Slice 152 (CLI tunnel native owner) evidence: `mcp tunnel start
+--anchor-port` spawns superagent-core --mcp-owner with lease
+poll + identity verify + anchor plan/activate (TS fork fallback).
+Also fixes run_hidden/run_hidden_full stdout-drain deadlock that
+broke netstat listener checks on busy hosts. Live: CLI start/stop
+against native anchor, owner pid is superagent-core.exe.
+
