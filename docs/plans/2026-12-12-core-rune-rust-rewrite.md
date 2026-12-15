@@ -1439,6 +1439,12 @@ contracts below, captured from source and live responses:
   advisory memory in the native rmemory store (TS metadata
   shape, evidence run ids, write-then-verify); further
   failures return already_exists without duplicating.
+- **C172 Daemon external-lifecycle tick**
+  (slice 168): tick_external_lifecycle ports TS
+  tickExternalLifecycle — mkdir-locked state.json store,
+  expired-lease refresh to review_required, due-run
+  scheduling (minute dedupe, stage waiting/queued,
+  runCount/maxRuns, nextRun) with fail-closed errors.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1615,6 +1621,10 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U274** Lifecycle tranche limits (slice 168): worker
+  claim/lease actions and CDP wake dispatch remain TS;
+  tick only schedules + refreshes. Remaining TS: Ink setup
+  wizard + SSH launches; binary trim.
 - **U273** Bridge tranche limits (slice 167): negative-
   feedback bridging not ported; advisory metadata is the
   createMemoryRecordMetadata subset the verifier checks.
@@ -3899,6 +3909,13 @@ Slice 167 (measured 2026-12-15):
 | Advisory creation | TS bridgeRepeatedSkillFailures | 2 consecutive timeouts -> 1 quarantined candidate row skill-regression-demo-skill-<ver> with 2 evidence run ids | ✓ |
 | Idempotence | TS already_exists | third failure keeps exactly 1 advisory row | ✓ |
 
+Slice 168 (measured 2026-12-15):
+
+| Target | Baseline | Slice 168 after | Verdict |
+|:---|---:|:---|:---|
+| Due scheduling | TS scheduleDue | daemon start tick creates run (queued + waiting stages), workflow runCount/lastDueMinute/nextRun updated | ✓ |
+| Lease expiry | TS refreshState | expired leased stage -> review_required with operator error, run updatedAt bumped | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -3956,7 +3973,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–167 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–168 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

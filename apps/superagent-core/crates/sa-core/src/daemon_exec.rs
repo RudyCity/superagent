@@ -1825,10 +1825,209 @@ fn minute_key(now_ms: i64) -> String {
     }
 }
 
+/// TS `tickExternalLifecycle` port (slice 168): refresh expired
+/// leases and schedule due workflow runs in the external-lifecycle
+/// store (<config>/external-lifecycle/state.json), under the same
+/// mkdir lock + atomic rename discipline. Errors fail closed (no
+/// save), mirroring withStore.
+fn tick_external_lifecycle(config_dir: &Path) -> Result<(), String> {
+    use crate::daemon_jobs::{matches_cron_now, next_cron_time_ms};
+    let dir = config_dir.join("external-lifecycle");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let lock_path = dir.join("state.lock");
+    let mut acquired = false;
+    for _ in 0..60 {
+        match std::fs::create_dir(&lock_path) {
+            Ok(()) => {
+                acquired = true;
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if !acquired {
+        return Err("Lifecycle store is locked; manual owner verification required.".to_string());
+    }
+    let result = (|| -> Result<(), String> {
+        let file = dir.join("state.json");
+        let mut state: Value = match std::fs::symlink_metadata(&file) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || meta.len() > 8_000_000 {
+                    return Err("Lifecycle store is invalid; fail closed.".to_string());
+                }
+                let raw = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+                let parsed: Value = serde_json::from_str(&raw).map_err(|_| "Lifecycle store is corrupt.".to_string())?;
+                if parsed.get("version").and_then(|v| v.as_i64()) != Some(1)
+                    || !parsed.get("workflows").map(|v| v.is_array()).unwrap_or(false)
+                    || !parsed.get("runs").map(|v| v.is_array()).unwrap_or(false)
+                    || !parsed.get("workers").map(|v| v.is_array()).unwrap_or(false)
+                {
+                    return Err("Lifecycle store has an unsupported schema.".to_string());
+                }
+                if parsed["workflows"].as_array().map(|a| a.len()).unwrap_or(0) > 500
+                    || parsed["runs"].as_array().map(|a| a.len()).unwrap_or(0) > 3000
+                    || parsed["workers"].as_array().map(|a| a.len()).unwrap_or(0) > 200
+                {
+                    return Err("Lifecycle store exceeds bounds.".to_string());
+                }
+                parsed
+            }
+            Err(_) => json!({ "version": 1, "workflows": [], "runs": [], "workers": [] }),
+        };
+        let now = now_ms_i64();
+        // refreshState: expire stale leases on running runs.
+        if let Some(runs) = state.get_mut("runs").and_then(|v| v.as_array_mut()) {
+            for run in runs.iter_mut() {
+                if run.get("state").and_then(|v| v.as_str()) != Some("running") {
+                    continue;
+                }
+                let mut uncertain = false;
+                if let Some(stages) = run.get_mut("stages").and_then(|v| v.as_array_mut()) {
+                    for stage in stages.iter_mut() {
+                        let leased = stage.get("state").and_then(|v| v.as_str()) == Some("leased");
+                        let lease_until = stage.get("leaseUntil").and_then(|v| v.as_i64()).unwrap_or(0);
+                        if leased && lease_until < now {
+                            if let Some(obj) = stage.as_object_mut() {
+                                obj.insert("state".to_string(), Value::String("review_required".to_string()));
+                                obj.remove("leaseDigest");
+                                obj.remove("leaseUntil");
+                                obj.insert(
+                                    "error".to_string(),
+                                    Value::String("Worker lease expired; operator must reconcile before any retry.".to_string()),
+                                );
+                            }
+                            uncertain = true;
+                        }
+                    }
+                }
+                if uncertain {
+                    if let Some(obj) = run.as_object_mut() {
+                        obj.insert("state".to_string(), Value::String("review_required".to_string()));
+                        obj.insert("updatedAt".to_string(), json!(now));
+                    }
+                }
+            }
+        }
+        // scheduleDue: create runs for due enabled workflows.
+        let minute_key = {
+            let t = chrono::Local::now();
+            format!(
+                "{}-{}-{}-{}-{}",
+                t.format("%Y"),
+                t.month(),
+                t.day(),
+                t.hour(),
+                t.minute()
+            )
+        };
+        let workflows_snapshot: Vec<Value> = state
+            .get("workflows")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for flow_snapshot in &workflows_snapshot {
+            let enabled = flow_snapshot.get("enabled").and_then(|v| v.as_bool()) == Some(true);
+            if !enabled {
+                continue;
+            }
+            if flow_snapshot.get("lastDueMinute").and_then(|v| v.as_str()) == Some(minute_key.as_str()) {
+                continue;
+            }
+            let expr = flow_snapshot.get("cronExpression").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if !matches_cron_now(&expr) {
+                continue;
+            }
+            let flow_id = flow_snapshot.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let runs_len = state.get("runs").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+            if runs_len >= 3000 {
+                return Err("Lifecycle run ledger is full; archive before scheduling more jobs.".to_string());
+            }
+            let steps: Vec<Value> = flow_snapshot
+                .get("steps")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let stages: Vec<Value> = steps
+                .iter()
+                .map(|step| {
+                    let deps_len = step.get("dependsOn").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+                    json!({
+                        "id": step.get("id").cloned().unwrap_or(Value::Null),
+                        "state": if deps_len > 0 { "waiting" } else { "queued" },
+                        "attempts": 0,
+                    })
+                })
+                .collect();
+            let run = json!({
+                "id": format!("life_run_{}", uuid_v4()),
+                "workflowId": flow_id,
+                "workspace": flow_snapshot.get("workspace").cloned().unwrap_or(Value::Null),
+                "createdAt": now,
+                "updatedAt": now,
+                "state": "queued",
+                "stages": stages,
+            });
+            if let Some(runs) = state.get_mut("runs").and_then(|v| v.as_array_mut()) {
+                runs.push(run);
+            }
+            if let Some(flows) = state.get_mut("workflows").and_then(|v| v.as_array_mut()) {
+                if let Some(flow) = flows.iter_mut().find(|f| f.get("id").and_then(|v| v.as_str()) == Some(flow_id.as_str())) {
+                    if let Some(obj) = flow.as_object_mut() {
+                        obj.insert("lastDueMinute".to_string(), Value::String(minute_key.clone()));
+                        let run_count = obj.get("runCount").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+                        obj.insert("runCount".to_string(), json!(run_count));
+                        let max_runs = obj.get("maxRuns").and_then(|v| v.as_i64());
+                        if let Some(max) = max_runs {
+                            if run_count >= max {
+                                obj.insert("enabled".to_string(), Value::Bool(false));
+                            }
+                        }
+                        let still_enabled = obj.get("enabled").and_then(|v| v.as_bool()) == Some(true);
+                        if still_enabled {
+                            if let Ok(next) = next_cron_time_ms(&expr, now) {
+                                obj.insert("nextRun".to_string(), json!(next));
+                            }
+                        } else {
+                            obj.insert("nextRun".to_string(), Value::Null);
+                        }
+                    }
+                }
+            }
+        }
+        // Atomic save (tmp wx + rename), mirroring withStore.
+        let tmp = dir.join(format!("state.{}.tmp", uuid_v4()));
+        std::fs::write(&tmp, serde_json::to_string(&state).unwrap_or_default())
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = std::fs::rename(&tmp, &file) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir(&lock_path);
+    result
+}
+
+fn uuid_v4() -> String {
+    let mut b = rand_bytes(16);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
 fn tick_once(cfg: &DaemonExecConfig, last_executed: &mut HashMap<String, String>) {
     let (port, token) = resolve_endpoint(cfg);
     let mut store = JobStore::new(&cfg.config_dir);
     store.load();
+    if let Err(e) = tick_external_lifecycle(&cfg.config_dir) {
+        store.log(&format!("External lifecycle tick failed closed: {e}"));
+    }
     let now = now_ms_i64();
     let mkey = minute_key(now);
     let job_ids: Vec<String> = store

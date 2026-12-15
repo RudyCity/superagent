@@ -1002,3 +1002,8 @@ pinned failures create one quarantined advisory memory with
 evidence run ids; further failures are idempotent. Live:
 timeout jobs trigger advisory creation exactly once.
 
+Slice 168 (external lifecycle tick) evidence: daemon start now
+refreshes expired worker leases and schedules due workflow
+runs in the shared external-lifecycle store (locked, atomic).
+Live: seeded store transitions verified after tick.
+
