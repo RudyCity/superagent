@@ -6,6 +6,7 @@ resolver = "2"
 lto = true
 codegen-units = 1
 strip = true
+opt-level = "s"
 
 # Faster release profile for local proofs: thin LTO and parallel codegen.
 # Production distribution still uses `--release` (size-checked at cutover).

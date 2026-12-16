@@ -1043,3 +1043,8 @@ Live vs scripted stub provider: passed replay with
 json/js/ts syntax postconditions, TS seal readback,
 negative/invalid fixture handling, sandbox cleanup.
 
+Slice 175 (size trim) evidence: opt-level="s" release
+profiles; core 20.25 MB, mcp 19.48, acp 19.20, wizard
+18.99, daemon 4.92 MB (all <=25 MB). Bundle manifest
+regenerated 5/5; tray staging installs trimmed binaries.
+

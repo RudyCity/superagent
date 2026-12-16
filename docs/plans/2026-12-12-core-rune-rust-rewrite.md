@@ -1484,6 +1484,14 @@ contracts below, captured from source and live responses:
   preflight/re-evaluate/validation-metrics flow; TS CLI
   delegates skill replay natively-first. All nine skill
   lifecycle actions are now native-first.
+- **C179 Release binary size trim** (slice 175):
+  opt-level="s" on both release profiles (core
+  workspace + attach). Measured --release sizes:
+  core 25.75->20.25 MB, mcp 19.48, acp 19.20, wizard
+  18.99, daemon 4.92, attach 6.54->4.51 MB; anchor
+  0.64, named-owner 0.45 MB. All <=25 MB target;
+  named-launcher manifest regenerated, bundle 5/5,
+  tray staging installs trimmed binaries.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1660,6 +1668,11 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U281 Size tranche note (slice 175)**: opt-level="s"
+  trades some peak throughput for ~21% smaller
+  binaries (panic=unwind kept: ACP threads rely on
+  panic isolation). Remaining residual: SSH-workspace
+  launches only.
 - **U280 Replay tranche limits (slice 174)**: fixture
   sha256 sorts initialFiles keys (TS preserves input
   order; gates only format-check); JS/TS syntax verify
@@ -4045,6 +4058,14 @@ Slice 174 (measured 2026-12-16):
 | Negative fixture | TS | failed replay exit 1 + ineligible; invalid action refused; sandbox cleaned | ✓ |
 | CLI delegation | skillLifecycleCli TS | bun cli.tsx skill replay via native daemon passed | ✓ |
 
+Slice 175 (measured 2026-12-16):
+
+| Target | Baseline | Slice 175 after | Verdict |
+|:---|---:|:---|:---|
+| Core release size | 25.75 MB | 20.25 MB (<=25 MB gate) | ✓ |
+| ACP/MCP/wizard sizes | 24.2-24.7 MB | 19.0-19.5 MB | ✓ |
+| Bundle + staging | manifest v3 | regenerated SHA manifest, bundle 5/5, install staging ok | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -4102,7 +4123,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–174 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–175 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
