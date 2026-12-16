@@ -1031,3 +1031,9 @@ delegates natively-first. Live: TS-seeded candidates ->
 native evaluate passed + TS seal readback, compare parity
 (5 regressions), revise + TS interop, CLI delegation.
 
+Slice 173 (skill lifecycle tranche 2) evidence: native
+daemon skill-candidates/promote/rollback/disable/retire
+with TTY exact-match confirmation and TS-identical gates.
+Live PTY: promote->active, rollback->supersede, disable,
+retire, cancel/no-TTY refusals, TS seal readbacks.
+

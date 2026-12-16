@@ -1471,6 +1471,12 @@ contracts below, captured from source and live responses:
   version-effectiveness), skill-revise (guided candidate
   creation with TS-identical record/seal); TS CLI delegates
   evaluate/compare/revise/feedback natively-first.
+- **C177 Native skill lifecycle candidates/promote/**
+  **rollback/disable/retire** (slice 173): daemon
+  skill-candidates list + TTY-confirmed promote/rollback
+  (evaluation+replay+evidence gates, active-file manage,
+  supersede), disable, retire; TS CLI delegates all five
+  natively-first (replay remains TS).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1647,6 +1653,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U279 Lifecycle tranche-2 limits (slice 173)**:
+  readRecord legacy reseal-on-read not reproduced in
+  native list/get; promote proof seeds replayRuns with a
+  resealed record (real sandbox replay execution stays TS
+  in skill-replay). Remaining TS: skill replay, SSH
+  launches, ACP/MCP size trim.
 - **U278 Lifecycle tranche limits (slice 172)**: selfdev
   config read via native approximation (TS settings-persist
   side effect not reproduced; legacy-migration nuance
@@ -4000,6 +4012,15 @@ Slice 172 (measured 2026-12-16):
 | Revise from feedback | TS lifecycle | native candidate, TS getSkillCandidate interop (parent/feedback ids) | ✓ |
 | CLI delegation | skillCliHandler TS | bun cli.tsx skill compare via native daemon | ✓ |
 
+Slice 173 (measured 2026-12-16):
+
+| Target | Baseline | Slice 173 after | Verdict |
+|:---|---:|:---|:---|
+| Promote | TS interactive | PTY native promote -> active file + approval, TS readback active | ✓ |
+| Rollback | TS interactive | PTY native rollback -> B active, A superseded (TS readback) | ✓ |
+| Disable/retire | TS interactive | PTY native flows; TS readback disabled/retired; non-TTY refused; cancel no-op | ✓ |
+| Candidates | TS list | native list lines match seeded statuses; CLI delegation | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -4057,7 +4078,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–172 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–173 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

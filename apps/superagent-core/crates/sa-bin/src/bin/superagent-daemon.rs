@@ -106,7 +106,7 @@ fn main() {
         cli_args.push(a.clone());
     }
     let sub = cli_args.first().map(|s| s.to_lowercase()).unwrap_or_default();
-    let exec_subs = ["start", "stop", "run", "runs", "inspect-run", "skill-feedback", "skill-evaluate", "skill-compare", "skill-revise"];
+    let exec_subs = ["start", "stop", "run", "runs", "inspect-run", "skill-feedback", "skill-evaluate", "skill-compare", "skill-revise", "skill-candidates", "skill-promote", "skill-rollback", "skill-disable", "skill-retire"];
     let code = if exec_subs.contains(&sub.as_str()) {
         let cfg = DaemonExecConfig {
             config_dir: config_dir.clone(),

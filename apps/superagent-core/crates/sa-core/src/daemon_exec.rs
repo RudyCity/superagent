@@ -3084,6 +3084,605 @@ fn run_skill_revise_cli(args: &[String], _cfg: &DaemonExecConfig) -> i32 {
 }
 
 
+// ---------------------------------------------------------------------------
+// Skill lifecycle CLI ports tranche 2 (slice 173): candidates /
+// promote / rollback / disable / retire. TS sources:
+// skillLifecycleCli.ts interactive flows + skillLifecycle.ts
+// listSkillCandidates/promoteSkillCandidate/disableActiveSkill/
+// retireSkillCandidate. Tranche notes: TS readRecord reseals legacy
+// records on read; native list/get does not (load_candidate_record
+// content integrity only). Seal verification on list matches the
+// existing native load path.
+// ---------------------------------------------------------------------------
+
+/// TS confirmInTerminal port: TTY-gated exact-match confirmation.
+fn skl_confirm(prompt: &str, expected: &str) -> Result<bool, String> {
+    use std::io::IsTerminal as _;
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err(
+            "Interactive terminal required. Non-interactive approval is denied.".to_string(),
+        );
+    }
+    use std::io::Write as _;
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    Ok(line.trim() == expected)
+}
+
+/// TS listSkillCandidates port: sorted createdAt desc, name asc;
+/// corrupted/symlinked entries are skipped silently.
+fn skl_list_candidates(root: &str) -> Result<Vec<Value>, String> {
+    let base = format!("{root}/.superagent/skill-candidates");
+    if !Path::new(&base).exists() {
+        return Ok(Vec::new());
+    }
+    skl_assert_no_symlink_segments(root, &base)?;
+    let mut out: Vec<Value> = Vec::new();
+    let read_dir = match std::fs::read_dir(&base) {
+        Ok(rd) => rd,
+        Err(_) => return Ok(Vec::new()),
+    };
+    let mut skill_names: Vec<String> = Vec::new();
+    for entry in read_dir.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if !ft.is_dir() || ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if skl_validate_name(&name).is_err() || name != name.trim().to_lowercase() {
+            continue;
+        }
+        skill_names.push(name);
+    }
+    for name in skill_names {
+        let skill_dir = format!("{base}/{name}");
+        let Ok(rd) = std::fs::read_dir(&skill_dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if !ft.is_dir() || ft.is_symlink() {
+                continue;
+            }
+            let version = entry.file_name().to_string_lossy().to_string();
+            if !skl_is_version_12(&version) {
+                continue;
+            }
+            if let Ok((record, _content)) = skl_get_candidate(root, &name, &version) {
+                out.push(record);
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        let ca = a.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0);
+        let cb = b.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0);
+        let na = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let nb = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        cb.cmp(&ca).then_with(|| na.cmp(nb))
+    });
+    Ok(out)
+}
+
+fn skl_latest_evaluation<'a>(record: &'a Value, version: Option<&str>) -> Option<&'a Value> {
+    let latest_id = record.get("latestEvaluationId").and_then(|v| v.as_str())?;
+    record.get("evaluations")?.as_array()?.iter().find(|e| {
+        e.get("evaluationId").and_then(|v| v.as_str()) == Some(latest_id)
+            && match version {
+                Some(v) => e.get("skillVersion").and_then(|x| x.as_str()) == Some(v),
+                None => true,
+            }
+    })
+}
+
+/// TS promoteSkillCandidate port (approvedBy/method are the fixed
+/// interactive-cli constants from the CLI layer).
+fn skl_promote_candidate(
+    root: &str,
+    raw_name: &str,
+    version: &str,
+    db_path: &str,
+) -> Result<String, String> {
+    let approved_by = "interactive-cli-owner";
+    let (mut record, content) = skl_get_candidate(root, raw_name, version)?;
+    let evaluation = skl_latest_evaluation(&record, Some(version)).cloned();
+    let record_status = record
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let Some(evaluation) = evaluation else {
+        return Err(
+            "Only a non-retired candidate with a passing latest evaluation can be promoted."
+                .to_string(),
+        );
+    };
+    if evaluation.get("status").and_then(|v| v.as_str()) != Some("passed")
+        || record_status == "retired"
+    {
+        return Err(
+            "Only a non-retired candidate with a passing latest evaluation can be promoted."
+                .to_string(),
+        );
+    }
+    let latest_replay = record
+        .get("replayRuns")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .filter(|r| r.get("skillVersion").and_then(|v| v.as_str()) == Some(version))
+                .last()
+        });
+    let replay_ok = latest_replay
+        .map(|r| {
+            r.get("status").and_then(|v| v.as_str()) == Some("passed")
+                && r.get("fixtureSha256")
+                    .and_then(|v| v.as_str())
+                    .map(is_hex64)
+                    .unwrap_or(false)
+                && r.get("runId")
+                    .and_then(|v| v.as_str())
+                    .map(is_uuid)
+                    .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    if !replay_ok {
+        return Err(
+            "A passing sandbox replay for this exact immutable version is required before activation."
+                .to_string(),
+        );
+    }
+    let evaluation_id = evaluation
+        .get("evaluationId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let source_ids: Vec<String> = record
+        .get("sourceEvidenceIds")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let evidence = skl_verify_task_evidence(root, &source_ids, db_path);
+    if !evidence.ok {
+        return Err("Source evidence is no longer valid; evaluate again before activation.".to_string());
+    }
+    let record_name = record
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let content_sha = record
+        .get("contentSha256")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let active_dir = format!("{root}/.agents/skills/{record_name}");
+    let active_path = format!("{active_dir}/SKILL.md");
+    skl_safe_mkdir(root, &active_dir)?;
+    let active_hash: Option<String> =
+        match skl_assert_no_symlink_segments(root, &active_path) {
+            Ok(()) => {
+                if Path::new(&active_path).exists() {
+                    match std::fs::read_to_string(&active_path) {
+                        Ok(existing) => Some(skl_sha256_hex(&existing)),
+                        Err(_) => {
+                            return Err(
+                                "Refusing promotion: active skill path is unsafe or uses a symbolic link."
+                                    .to_string(),
+                            )
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
+            Err(_) => {
+                return Err(
+                    "Refusing promotion: active skill path is unsafe or uses a symbolic link."
+                        .to_string(),
+                )
+            }
+        };
+    let previous = skl_list_candidates(root)?
+        .into_iter()
+        .find(|r| {
+            r.get("name").and_then(|v| v.as_str()) == Some(record_name.as_str())
+                && r.get("status").and_then(|v| v.as_str()) == Some("active")
+        });
+    if let Some(active_hash) = &active_hash {
+        if *active_hash != content_sha {
+            let previous_matches = previous
+                .as_ref()
+                .map(|p| {
+                    p.get("contentSha256").and_then(|v| v.as_str())
+                        == Some(active_hash.as_str())
+                })
+                .unwrap_or(false);
+            if !previous_matches {
+                return Err(
+                    "An unmanaged skill already occupies this name; refusing to overwrite it."
+                        .to_string(),
+                );
+            }
+        }
+    }
+    let active_hash_now = if Path::new(&active_path).exists() {
+        std::fs::read_to_string(&active_path)
+            .ok()
+            .map(|c| skl_sha256_hex(&c))
+    } else {
+        None
+    };
+    if active_hash_now.as_deref() != Some(content_sha.as_str()) {
+        skl_atomic_write(root, &active_path, &content)?;
+        if let Some(previous) = &previous {
+            let prev_version = previous
+                .get("version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if prev_version != version {
+                let (mut prior_record, _c) =
+                    skl_get_candidate(root, &record_name, &prev_version)?;
+                skl_add_history(
+                    &mut prior_record,
+                    "superseded",
+                    "superseded",
+                    approved_by,
+                    Some(&format!("Replaced by version {version}.")),
+                    now_ms_i64(),
+                );
+                skl_write_record(root, &mut prior_record)?;
+            }
+        }
+    }
+    let now = now_ms_i64();
+    if let Some(obj) = record.as_object_mut() {
+        obj.insert(
+            "approval".into(),
+            json!({
+                "approvedBy": approved_by.chars().take(120).collect::<String>(),
+                "approvedAt": now,
+                "method": "interactive-cli",
+                "evaluationId": evaluation_id,
+            }),
+        );
+    }
+    skl_add_history(
+        &mut record,
+        "promoted",
+        "active",
+        approved_by,
+        Some(&format!("Approved evaluation {evaluation_id}.")),
+        now,
+    );
+    skl_write_record(root, &mut record)?;
+    Ok(active_path)
+}
+
+/// TS disableActiveSkill port.
+fn skl_disable_active(
+    root: &str,
+    raw_name: &str,
+    actor: &str,
+    reason: &str,
+) -> Result<Value, String> {
+    let name = skl_validate_name(raw_name)?;
+    let active = skl_list_candidates(root)?
+        .into_iter()
+        .find(|r| {
+            r.get("name").and_then(|v| v.as_str()) == Some(name.as_str())
+                && r.get("status").and_then(|v| v.as_str()) == Some("active")
+        });
+    let Some(active) = active else {
+        return Err(format!("No managed active skill found for {name}."));
+    };
+    let active_version = active
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let active_sha = active
+        .get("contentSha256")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let active_path = format!("{root}/.agents/skills/{name}/SKILL.md");
+    skl_assert_no_symlink_segments(root, &active_path)?;
+    let current = std::fs::read_to_string(&active_path).ok();
+    if current.as_deref().map(skl_sha256_hex) != Some(active_sha.clone()) {
+        return Err(
+            "Active skill changed outside lifecycle manager; refusing to delete it.".to_string(),
+        );
+    }
+    std::fs::remove_file(&active_path).map_err(|e| e.to_string())?;
+    if let Some(parent) = Path::new(&active_path).parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+    let (mut updated, _c) = skl_get_candidate(root, &name, &active_version)?;
+    skl_add_history(
+        &mut updated,
+        "disabled",
+        "disabled",
+        actor,
+        Some(reason),
+        now_ms_i64(),
+    );
+    skl_write_record(root, &mut updated)?;
+    Ok(updated)
+}
+
+/// TS retireSkillCandidate port.
+fn skl_retire_candidate(
+    root: &str,
+    raw_name: &str,
+    version: &str,
+    actor: &str,
+    reason: &str,
+) -> Result<Value, String> {
+    let (current, _c) = skl_get_candidate(root, raw_name, version)?;
+    if reason.trim().is_empty() {
+        return Err("A retirement reason is required.".to_string());
+    }
+    let status = current.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    let name = current
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if status == "active" {
+        skl_disable_active(root, &name, actor, &format!("Retired: {reason}"))?;
+    }
+    let (mut updated, _c2) = skl_get_candidate(root, raw_name, version)?;
+    skl_add_history(
+        &mut updated,
+        "retired",
+        "retired",
+        actor,
+        Some(reason),
+        now_ms_i64(),
+    );
+    skl_write_record(root, &mut updated)?;
+    Ok(updated)
+}
+
+/// `superagent-daemon skill-candidates [--workspace <path>]` —
+/// TS candidates list port.
+fn run_skill_candidates_cli(args: &[String], _cfg: &DaemonExecConfig) -> i32 {
+    let root = match skl_workspace(args) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let candidates = match skl_list_candidates(&root) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    if candidates.is_empty() {
+        println!("No skill candidates found in this workspace.");
+    }
+    for item in &candidates {
+        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let version = item.get("version").and_then(|v| v.as_str()).unwrap_or("");
+        let status = item.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        let evaluation_status = skl_latest_evaluation(item, None)
+            .and_then(|e| e.get("status").and_then(|v| v.as_str()))
+            .unwrap_or("not-run");
+        let replay_status = item
+            .get("replayRuns")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .filter(|r| r.get("skillVersion").and_then(|v| v.as_str()) == Some(version))
+                    .last()
+            })
+            .and_then(|r| r.get("status").and_then(|v| v.as_str()))
+            .unwrap_or("not-run");
+        let evidence_count = item
+            .get("sourceEvidenceIds")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let description = item
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let description: String = description.chars().take(100).collect();
+        println!(
+            "- {name}@{version} | {status} | evaluation: {evaluation_status} | replay: {replay_status} | evidence: {evidence_count} | {description}"
+        );
+    }
+    0
+}
+
+/// `superagent-daemon skill-promote|skill-rollback <name>@<version>
+/// [--workspace <path>]` — TS interactive approval flow port.
+fn run_skill_promote_cli(args: &[String], cfg: &DaemonExecConfig, action: &str) -> i32 {
+    let fail = |msg: &str| -> i32 {
+        eprintln!("{msg}");
+        1
+    };
+    let parsed = match skl_parse_reference(args.get(1)) {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+    let (name, version) = (parsed.0, parsed.1);
+    let root = match skl_workspace(args) {
+        Ok(r) => r,
+        Err(e) => return fail(&e),
+    };
+    let (record, content) = match skl_get_candidate(&root, &name, &version) {
+        Ok(v) => v,
+        Err(e) => return fail(&e),
+    };
+    let evaluation = skl_latest_evaluation(&record, None).cloned();
+    let Some(evaluation) = evaluation else {
+        return fail("Candidate must have a passing latest evaluation before approval.");
+    };
+    if evaluation.get("status").and_then(|v| v.as_str()) != Some("passed") {
+        return fail("Candidate must have a passing latest evaluation before approval.");
+    }
+    let file_path = format!(
+        "{root}/.superagent/skill-candidates/{}/{}/SKILL.md",
+        record.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+        version
+    );
+    println!("Review target: {file_path}");
+    println!(
+        "Evaluation: {} ({})",
+        evaluation.get("evaluationId").and_then(|v| v.as_str()).unwrap_or(""),
+        evaluation.get("status").and_then(|v| v.as_str()).unwrap_or("")
+    );
+    println!(
+        "Verified evidence IDs: {}",
+        evaluation
+            .get("verifiedEvidenceIds")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0)
+    );
+    println!("---- Candidate content for review ----");
+    println!("{content}");
+    println!("---- End candidate content ----");
+    let expected = format!("{action} {name}@{version}");
+    match skl_confirm(
+        &format!("Type exactly '{expected}' to explicitly approve activation: "),
+        &expected,
+    ) {
+        Ok(true) => {}
+        Ok(false) => {
+            println!("Cancelled; candidate remains inactive.");
+            return 0;
+        }
+        Err(e) => return fail(&e),
+    }
+    match skl_promote_candidate(&root, &name, &version, &cfg.db_path) {
+        Ok(active_path) => {
+            if action == "rollback" {
+                println!("Rollback activated: {name}@{version}");
+            } else {
+                println!("Promoted: {name}@{version}");
+            }
+            println!("Active path: {active_path}");
+            0
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// `superagent-daemon skill-disable <active-skill-name>
+/// [--workspace <path>]` — TS interactive disable port.
+fn run_skill_disable_cli(args: &[String], _cfg: &DaemonExecConfig) -> i32 {
+    let fail = |msg: &str| -> i32 {
+        eprintln!("{msg}");
+        1
+    };
+    let Some(name) = args.get(1) else {
+        return fail("Usage: superagent skill disable <active-skill-name>");
+    };
+    if name.is_empty() || name.contains('@') {
+        return fail("Usage: superagent skill disable <active-skill-name>");
+    }
+    let root = match skl_workspace(args) {
+        Ok(r) => r,
+        Err(e) => return fail(&e),
+    };
+    let expected = format!("disable {name}");
+    match skl_confirm(
+        &format!("Type exactly '{expected}' to disable: "),
+        &expected,
+    ) {
+        Ok(true) => {}
+        Ok(false) => {
+            println!("Cancelled; no change made.");
+            return 0;
+        }
+        Err(e) => return fail(&e),
+    }
+    match skl_disable_active(&root, name, "interactive-cli-owner", "Explicit owner disable.") {
+        Ok(record) => {
+            println!(
+                "Disabled {}@{}; history retained.",
+                record.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                record.get("version").and_then(|v| v.as_str()).unwrap_or("")
+            );
+            0
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// `superagent-daemon skill-retire <name>@<version>
+/// --reason <reason...> [--workspace <path>]` — TS retire port.
+fn run_skill_retire_cli(args: &[String], _cfg: &DaemonExecConfig) -> i32 {
+    let fail = |msg: &str| -> i32 {
+        eprintln!("{msg}");
+        1
+    };
+    let parsed = match skl_parse_reference(args.get(1)) {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+    let (name, version) = (parsed.0, parsed.1);
+    let root = match skl_workspace(args) {
+        Ok(r) => r,
+        Err(e) => return fail(&e),
+    };
+    // Candidate load mirrors the CLI layer (throws before reason checks).
+    if let Err(e) = skl_get_candidate(&root, &name, &version) {
+        return fail(&e);
+    }
+    let mut reason_parts: Vec<String> = Vec::new();
+    if let Some(idx) = args.iter().position(|a| a == "--reason") {
+        let mut i = idx + 1;
+        while i < args.len() {
+            if args[i].starts_with("--") {
+                break;
+            }
+            reason_parts.push(args[i].clone());
+            i += 1;
+        }
+    }
+    let reason = reason_parts.join(" ").trim().to_string();
+    if reason.is_empty() {
+        return fail(&format!(
+            "Usage: superagent skill retire {name}@{version} --reason <reason>"
+        ));
+    }
+    let expected = format!("retire {name}@{version}");
+    match skl_confirm(
+        &format!("Type exactly '{expected}' to retire: "),
+        &expected,
+    ) {
+        Ok(true) => {}
+        Ok(false) => {
+            println!("Cancelled; no change made.");
+            return 0;
+        }
+        Err(e) => return fail(&e),
+    }
+    match skl_retire_candidate(&root, &name, &version, "interactive-cli-owner", &reason) {
+        Ok(_) => {
+            println!("Retired {name}@{version}; history retained.");
+            0
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+
 /// Native CDP wake dispatch (slice 170): connects to the TS delegate
 /// bridge (ws://127.0.0.1:17341), performs the hello handshake with the
 /// host auth token, and for each wake candidate verifies an idle
@@ -4618,6 +5217,11 @@ pub fn run_exec_subcommand(args: &[String], cfg: &DaemonExecConfig) -> i32 {
         "skill-evaluate" => run_skill_evaluate_cli(args, cfg),
         "skill-compare" => run_skill_compare_cli(args, cfg),
         "skill-revise" => run_skill_revise_cli(args, cfg),
+        "skill-candidates" => run_skill_candidates_cli(args, cfg),
+        "skill-promote" => run_skill_promote_cli(args, cfg, "promote"),
+        "skill-rollback" => run_skill_promote_cli(args, cfg, "rollback"),
+        "skill-disable" => run_skill_disable_cli(args, cfg),
+        "skill-retire" => run_skill_retire_cli(args, cfg),
         "runs" => run_history(args, cfg),
         "inspect-run" => inspect_run(args, cfg),
         _ => {
