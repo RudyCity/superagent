@@ -76,5 +76,7 @@ fn main() {
         argv,
     );
 
-    std::process::exit(sa_core::mcp_server::run_stdio_server(SCRIPT, workspace));
+    let code = sa_core::mcp_server::run_stdio_server(SCRIPT, workspace);
+    sa_core::rmemory_tools::shutdown_remember_runtime();
+    std::process::exit(code);
 }

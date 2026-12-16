@@ -35,8 +35,10 @@ const DEFAULT_HEADLESS_ALLOWED_TOOLS: &[&str] = &[
     "read", "read_file", "view_file", "view", "glob", "grep", "ripgrep_search",
     "list_directory", "list_dir", "find_files", "git_status", "git_diff", "get_git_diff",
     "inspect_port", "find_process", "get_remote_service_status", "list_tools", "describe_tool",
-    "read_shared_memory", "rmemory_status", "rmemory_search", "search_history", "inspect_session",
-    "query_history", "rmemory_conversation_search", "rmemory_read_cos", "list_skills", "get_skill",
+    "read_shared_memory", "remember_recall", "remember_recall_multi_hop", "remember_list",
+    "remember_get", "remember_stats", "remember_doctor", "remember_audit", "search_history",
+    "inspect_session", "query_history", "search_pinned_knowledge", "load_pinned_session",
+    "list_skills", "get_skill",
     "get_tools", "describe_tools",
 ];
 
@@ -858,7 +860,7 @@ fn record_skill_metrics(
 
 /// TS `bridgeRepeatedSkillFailures` port (slice 167): two consecutive
 /// terminal failures of the same pinned skill/job/workspace create a
-/// quarantined advisory memory in the native rmemory store.
+/// quarantined advisory memory in the remember memory service.
 /// Returns Ok(status) with "created" | "already_exists" |
 /// "insufficient_evidence".
 fn bridge_repeated_skill_failures(
@@ -902,16 +904,7 @@ fn bridge_repeated_skill_failures(
     }
     let memory_project_id = crate::rmemory_tools::rmemory_project_id(workspace);
     let memory_id = format!("skill-regression-{name}-{version}");
-    let rmconn = crate::rmemory_tools::open_rmemory_db()?;
-    let exists: bool = rmconn
-        .query_row(
-            "SELECT COUNT(*) FROM rmemory_atomic WHERE logical_id = ?1 AND scope = 'project' AND project_id = ?2",
-            rusqlite::params![memory_id, memory_project_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .map(|n| n > 0)
-        .unwrap_or(false);
-    if exists {
+    if crate::rmemory_tools::remember_get_entry(workspace, &memory_id)?.is_some() {
         return Ok("already_exists".to_string());
     }
     let now_ms = now_ms_i64();
@@ -950,22 +943,16 @@ fn bridge_repeated_skill_failures(
     let content = format!(
         "[project:{memory_project_id}] Skill '{name}' encountered repeated execution failures. Review project-specific preconditions and the linked run IDs before invoking or revising this skill. This is unverified advisory evidence."
     );
-    let storage_id = format!("{memory_project_id}:{memory_id}");
-    rmconn
-        .execute(
-            "INSERT INTO rmemory_atomic (storage_id, logical_id, scope, project_id, content, metadata_json, created_ms, updated_ms) VALUES (?1, ?2, 'project', ?3, ?4, ?5, ?6, ?6)",
-            rusqlite::params![storage_id, memory_id, memory_project_id, content, metadata.to_string(), now_ms],
-        )
-        .map_err(|e| e.to_string())?;
-    // Verify persistence like TS inspectAtomic gate.
-    let written_raw: String = rmconn
-        .query_row(
-            "SELECT metadata_json FROM rmemory_atomic WHERE logical_id = ?1 AND scope = 'project' AND project_id = ?2",
-            rusqlite::params![memory_id, memory_project_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    let written: Value = serde_json::from_str(&written_raw).map_err(|e| e.to_string())?;
+    let stored = crate::rmemory_tools::remember_add_entry(
+        workspace,
+        &memory_id,
+        &content,
+        "semantic",
+        &["skill-regression", "advisory", "quarantined"],
+        metadata,
+        Some("superagent-daemon"),
+    )?;
+    let written = stored.get("metadata").cloned().unwrap_or(Value::Null);
     let evidence_ok = written
         .get("evidence")
         .and_then(|v| v.as_array())
@@ -1103,16 +1090,7 @@ fn bridge_negative_skill_feedback(
     }
     let project_id = crate::rmemory_tools::rmemory_project_id(workspace);
     let memory_id = format!("skill-feedback-{skill_name}-{skill_version}");
-    let rmconn = crate::rmemory_tools::open_rmemory_db()?;
-    let exists: bool = rmconn
-        .query_row(
-            "SELECT COUNT(*) FROM rmemory_atomic WHERE logical_id = ?1 AND scope = 'project' AND project_id = ?2",
-            rusqlite::params![memory_id, project_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .map(|n| n > 0)
-        .unwrap_or(false);
-    if exists {
+    if crate::rmemory_tools::remember_get_entry(workspace, &memory_id)?.is_some() {
         return Ok("already_exists".to_string());
     }
     let now_ms = now_ms_i64();
@@ -1143,21 +1121,16 @@ fn bridge_negative_skill_feedback(
     let content = format!(
         "[project:{project_id}] Skill '{skill_name}' received negative user feedback on immutable version {skill_version}. Review the linked feedback evidence and preconditions before using or revising it."
     );
-    let storage_id = format!("{project_id}:{memory_id}");
-    rmconn
-        .execute(
-            "INSERT INTO rmemory_atomic (storage_id, logical_id, scope, project_id, content, metadata_json, created_ms, updated_ms) VALUES (?1, ?2, 'project', ?3, ?4, ?5, ?6, ?6)",
-            rusqlite::params![storage_id, memory_id, project_id, content, metadata.to_string(), now_ms],
-        )
-        .map_err(|e| e.to_string())?;
-    let written_raw: String = rmconn
-        .query_row(
-            "SELECT metadata_json FROM rmemory_atomic WHERE logical_id = ?1 AND scope = 'project' AND project_id = ?2",
-            rusqlite::params![memory_id, project_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    let written: Value = serde_json::from_str(&written_raw).map_err(|e| e.to_string())?;
+    let stored = crate::rmemory_tools::remember_add_entry(
+        workspace,
+        &memory_id,
+        &content,
+        "semantic",
+        &["skill-feedback", "advisory", "quarantined"],
+        metadata,
+        Some("superagent-daemon"),
+    )?;
+    let written = stored.get("metadata").cloned().unwrap_or(Value::Null);
     let evidence_ok = written
         .get("evidence")
         .and_then(|v| v.as_array())
@@ -1240,15 +1213,15 @@ fn run_skill_feedback_cli(args: &[String], default_workspace: &str) -> i32 {
         match feedback_id {
             Some(fid) => match bridge_negative_skill_feedback(name, version, &canonical, &fid) {
                 Ok(status) if status == "created" => {
-                    println!("Created a quarantined, owner-review-only RMemory advisory linked to feedback ID {fid}.");
+                    println!("Created a quarantined, owner-review-only remember advisory linked to feedback ID {fid}.");
                 }
                 Ok(_) => {}
                 Err(_) => {
-                    println!("RMemory learning advisory unavailable; feedback remains recorded in versioned metrics.");
+                    println!("remember learning advisory unavailable; feedback remains recorded in versioned metrics.");
                 }
             },
             None => {
-                println!("RMemory learning advisory unavailable; feedback remains recorded in versioned metrics.");
+                println!("remember learning advisory unavailable; feedback remains recorded in versioned metrics.");
             }
         }
     }
@@ -5720,164 +5693,10 @@ fn history_prune_dry_run(db_path: &str) -> Value {
     })
 }
 
-/// TS `runMemoryRetentionSweep(apply: true)` + history prune dry-run
-/// port (slice 158): export -> preview (native rm_preview_retention)
-/// -> CAS mark-expired per item against the native rmemory store.
+/// Maintenance pass backed by remember reflect: consolidate related memories and prune
+/// superseded entries older than 30 days, followed by the history-retention dry run.
 fn run_memory_sweep(db_path: &str, workspace: &str) -> Result<String, String> {
-    use crate::host::{iso_parse_ms, TurnRequest};
-    use crate::rmemory_tools::{
-        execute_rmemory_export, open_rmemory_db, rm_preview_retention, rmemory_project_id,
-    };
-    let req = TurnRequest {
-        session_id: "daemon-sweep".to_string(),
-        workspace: workspace.to_string(),
-        client_mode: "tline".to_string(),
-        agent_profile: String::new(),
-        provider_base_url: String::new(),
-        provider_api_key: String::new(),
-        provider_model: String::new(),
-        provider_type: String::new(),
-        provider_error: String::new(),
-        system_prompt: String::new(),
-        model_limit: 0,
-        working_limit: 0,
-        subagent: None,
-    };
-    let project_id = rmemory_project_id(workspace);
-    let (text, is_err) = execute_rmemory_export(&req, &json!({ "includeGlobal": true, "limit": 500 }));
-    if is_err || text.starts_with("Error:") || text.contains("Memory export failed") {
-        return Err(text);
-    }
-    let exported: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let mut items: Vec<Value> = exported
-        .get("items")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    // TS exportAtomic sortBy updatedAtAsc (oldest first paging).
-    items.sort_by_key(|it| {
-        it.get("metadata")
-            .and_then(|m| m.get("updatedAt"))
-            .and_then(|v| v.as_str())
-            .and_then(iso_parse_ms)
-            .unwrap_or(0)
-    });
-    let records: Vec<(String, String, String, Value)> = items
-        .iter()
-        .map(|it| {
-            (
-                it.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                it.get("scope").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                it.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                it.get("metadata").cloned().unwrap_or(Value::Null),
-            )
-        })
-        .collect();
-    let preview = rm_preview_retention(&records, now_ms_i64(), 200);
-    let preview_items = preview
-        .get("items")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let conn = open_rmemory_db()?;
-    let mut results: Vec<Value> = Vec::new();
-    let mut marked_expired = 0i64;
-    let mut conflicts = 0i64;
-    let mut skipped = 0i64;
-    let mut failed = 0i64;
-    for item in &preview_items {
-        let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let scope = item.get("scope").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let reason = item.get("reason").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let Some(expected) = item.get("expectedUpdatedAt").and_then(|v| v.as_str()) else {
-            results.push(json!({ "id": id, "scope": scope, "status": "skipped", "reason": "missing_updated_at_compare_token" }));
-            skipped += 1;
-            continue;
-        };
-        let apply_result: Result<String, String> = (|| {
-            let mut stmt = conn
-                .prepare("SELECT storage_id, scope, metadata_json FROM rmemory_atomic WHERE logical_id = ?1")
-                .map_err(|e| e.to_string())?;
-            let rows: Vec<(String, String, String)> = stmt
-                .query_map(rusqlite::params![id], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
-                })
-                .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-            drop(stmt);
-            if rows.is_empty() {
-                return Ok("not_found".to_string());
-            }
-            let mut saw_scope = false;
-            for (storage_id, row_scope, meta_raw) in &rows {
-                if *row_scope != scope {
-                    continue;
-                }
-                saw_scope = true;
-                let mut meta: Value = serde_json::from_str(meta_raw).unwrap_or(Value::Null);
-                if meta.get("updatedAt").and_then(|v| v.as_str()) != Some(expected) {
-                    continue;
-                }
-                if let Some(obj) = meta.as_object_mut() {
-                    obj.insert("lifecycleState".to_string(), Value::String("expired".to_string()));
-                    obj.insert(
-                        "expiredReason".to_string(),
-                        Value::String(format!("system-memory-retention-sweep:{reason}")),
-                    );
-                }
-                let now = now_ms_i64();
-                if let Some(obj) = meta.as_object_mut() {
-                    obj.insert("updatedAt".to_string(), Value::String(crate::host::iso_from_ms(now)));
-                }
-                conn.execute(
-                    "UPDATE rmemory_atomic SET metadata_json = ?1, updated_ms = ?2 WHERE storage_id = ?3",
-                    rusqlite::params![meta.to_string(), now, storage_id],
-                )
-                .map_err(|e| e.to_string())?;
-                return Ok("marked_expired".to_string());
-            }
-            Ok(if saw_scope { "conflict".to_string() } else { "not_found".to_string() })
-        })();
-        match apply_result {
-            Ok(status) => {
-                let mut entry = json!({ "id": id, "scope": scope, "status": status });
-                if status == "conflict" {
-                    conflicts += 1;
-                    entry["reason"] = json!("memory_changed_since_sweep_preview");
-                } else if status == "marked_expired" {
-                    marked_expired += 1;
-                } else {
-                    skipped += 1;
-                }
-                results.push(entry);
-            }
-            Err(e) => {
-                failed += 1;
-                results.push(json!({
-                    "id": id,
-                    "scope": scope,
-                    "status": "failed",
-                    "reason": redact_secrets(&e).chars().take(240).collect::<String>(),
-                }));
-            }
-        }
-    }
-    let memory = json!({
-        "mode": "applied",
-        "projectId": project_id,
-        "scanned": preview.get("scanned").cloned().unwrap_or(json!(0)),
-        "eligibleToExpire": preview.get("eligibleToMarkStale").cloned().unwrap_or(json!(0)),
-        "skippedQuarantined": preview.get("skippedQuarantined").cloned().unwrap_or(json!(0)),
-        "byScope": preview.get("byScope").cloned().unwrap_or(json!({ "global": 0, "project": 0 })),
-        "exportTruncated": exported.get("truncated").cloned().unwrap_or(json!(false)),
-        "items": preview_items,
-        "results": results,
-        "markedExpired": marked_expired,
-        "conflicts": conflicts,
-        "skipped": skipped,
-        "failed": failed,
-    });
+    let memory = crate::rmemory_tools::remember_reflect_store(workspace, 30)?;
     let history = history_prune_dry_run(db_path);
     Ok(json!({ "memory": memory, "history": history }).to_string())
 }

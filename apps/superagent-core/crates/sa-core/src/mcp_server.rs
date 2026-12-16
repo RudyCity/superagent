@@ -957,7 +957,7 @@ fn mcp_execute_inner(name: &str, args: &Value, depth: u32, workspace_hint: Optio
             }
             Some(("team_task", Value::Object(m)))
         }
-        "superagent_memory_search" => Some(("rmemory_search", strip_routing_keys(args))),
+        "superagent_memory_search" => Some(("remember_recall", strip_routing_keys(args))),
         "superagent_memory_save" => {
             let mut a = strip_routing_keys(args);
             if let Value::Object(map) = &mut a {
@@ -969,8 +969,20 @@ fn mcp_execute_inner(name: &str, args: &Value, depth: u32, workspace_hint: Optio
                         .unwrap_or(Value::Null);
                     map.insert("content".to_string(), content);
                 }
+                if !map.contains_key("tags") {
+                    if let Some(Value::String(tag)) = map.remove("tag") {
+                        if !tag.trim().is_empty() {
+                            map.insert(
+                                "tags".to_string(),
+                                Value::Array(vec![Value::String(tag)]),
+                            );
+                        }
+                    }
+                } else {
+                    map.remove("tag");
+                }
             }
-            Some(("rmemory_save", a))
+            Some(("remember_add", a))
         }
         _ => None,
     };

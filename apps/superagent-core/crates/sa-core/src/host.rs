@@ -46,7 +46,6 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 #[cfg(test)]
 use crate::cli_bridge_tools::{cli_jobs_store, cli_sessions_store};
 #[cfg(test)]
-use crate::rmemory_tools::RMEMORY_SCHEMA;
 #[cfg(test)]
 use crate::selfdev_tools::SELFDEV_EVENTS_SCHEMA;
 #[cfg(test)]
@@ -59,8 +58,6 @@ use crate::desktop_tools::{
 use crate::media_tools::media_probe;
 #[cfg(test)]
 use crate::pdf_tools::{pdf_doc_load, pdf_page_text};
-#[cfg(test)]
-use crate::rmemory_tools::{rm_scan_archive, rmemory_project_id};
 #[cfg(test)]
 use rusqlite::Connection;
 #[cfg(test)]

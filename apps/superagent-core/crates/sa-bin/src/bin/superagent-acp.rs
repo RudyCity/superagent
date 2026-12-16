@@ -111,5 +111,6 @@ fn main() {
         Some(port) => run_acp_http(SCRIPT, config, port, http_host),
         None => run_acp_stdio(SCRIPT, config),
     };
+    sa_core::rmemory_tools::shutdown_remember_runtime();
     std::process::exit(code);
 }

@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 pub(crate) fn tool_schemas() -> Value {
-    serde_json::json!([
+    let mut schemas = serde_json::json!([
         {
             "type": "function",
             "function": {
@@ -1068,239 +1068,6 @@ pub(crate) fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
-                "name": "rmemory_status",
-                "description": "Read-only diagnostic for the configured RMemory provider, embedding model/dimensions, local index readiness, migration state, and safe degraded-mode status. Never returns API keys or filesystem paths.",
-                "parameters": {"type": "object", "properties": {}}
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_retry",
-                "description": "Retry RMemory initialization after a degraded failure (for example a corrupt local embedding model cache). Clears the failed-initialization latch, re-initializes once, and returns updated diagnostics. Restricted to the primary agent tier; subagents are read-only.",
-                "parameters": {"type": "object", "properties": {}}
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_search",
-                "description": "Search through the user's long-term structured memories (L1). Use this to recall specific facts, user preferences, instructions, or context from previous conversations.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string"},
-                        "limit": {"type": "number"},
-                        "projectOnly": {"type": "boolean"}
-                    },
-                    "required": ["query"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_inspect",
-                "description": "Inspect one atomic memory by logical ID in the active project or explicit global scope. Defaults to active project and never returns another project's records.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "string"},
-                        "scope": {"type": "string", "enum": ["project", "global"]}
-                    },
-                    "required": ["id"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_export",
-                "description": "Export a bounded JSON snapshot of active-project atomic memories and explicitly global memories. Excludes other projects, raw conversations, skills and vector embeddings.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "limit": {"type": "number"},
-                        "includeGlobal": {"type": "boolean"}
-                    }
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_delete",
-                "description": "Delete one atomic memory in project or explicit global scope. Requires interactive owner confirmation; headless/non-interactive calls fail closed.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "string"},
-                        "scope": {"type": "string", "enum": ["project", "global"]}
-                    },
-                    "required": ["id"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_save",
-                "description": "Save a structured atomic memory (L1) to long-term storage. Specify scope as 'project' (default, workspace-specific) or 'global' (universal preference).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "string"},
-                        "content": {"type": "string"},
-                        "type": {"type": "string"},
-                        "scope": {"type": "string", "enum": ["project", "global"]},
-                        "assertionKey": {"type": "string"},
-                        "retentionClass": {"type": "string", "enum": ["durable", "temporary", "environment", "decision", "task-summary"]},
-                        "expiresAt": {"type": "string"}
-                    },
-                    "required": ["id", "content"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_conversation_add",
-                "description": "Record a conversation message (L0) into the conversation history store. Use to log exchanges for future context retrieval.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "session_id": {"type": "string"},
-                        "role": {"type": "string", "enum": ["user", "assistant", "system"]},
-                        "content": {"type": "string"}
-                    },
-                    "required": ["session_id", "role", "content"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_conversation_search",
-                "description": "Search raw past conversation history (L0). Use this to find specific messages, exact words, or dialogue details that the user said previously.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string"},
-                        "limit": {"type": "number"},
-                        "projectOnly": {"type": "boolean"}
-                    },
-                    "required": ["query"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_revise",
-                "description": "Owner-controlled, scope-checked revision workflow for atomic memory. Preview first; apply and restore use optimistic updatedAt tokens, interactive confirmation, preserved history, and verified rollback. Legacy/ambiguous records require migration before revision.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "action": {"type": "string", "enum": ["preview", "apply", "history", "restore"]},
-                        "id": {"type": "string"},
-                        "content": {"type": "string"},
-                        "scope": {"type": "string", "enum": ["project", "global"]},
-                        "expectedUpdatedAt": {"type": "string"},
-                        "revisionId": {"type": "string"},
-                        "reason": {"type": "string"},
-                        "limit": {"type": "number"}
-                    },
-                    "required": ["action", "id"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_review",
-                "description": "Owner review for memory quality: preview only deterministic same-scope explicit-key conflicts, flag a confirmed conflict pair, verify a memory, quarantine/unquarantine ambiguous content, or resolve one reviewed conflict. Mutations require confirmation and updatedAt compare-and-swap.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "action": {"type": "string", "enum": ["conflicts", "mark_conflicted", "verify", "quarantine", "unquarantine", "resolve_conflict"]},
-                        "id": {"type": "string"},
-                        "withId": {"type": "string"},
-                        "scope": {"type": "string", "enum": ["project", "global"]},
-                        "expectedUpdatedAt": {"type": "string"},
-                        "reason": {"type": "string"},
-                        "limit": {"type": "number"}
-                    },
-                    "required": ["action"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_retention_review",
-                "description": "Preview type-aware memory retention candidates, or explicitly mark one scoped memory stale after owner confirmation. Never deletes memory. Durable and ambiguous records are not auto-expired; update tokens protect against concurrent changes.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "action": {"type": "string", "enum": ["preview", "mark_stale"]},
-                        "id": {"type": "string"},
-                        "scope": {"type": "string", "enum": ["project", "global"]},
-                        "expectedUpdatedAt": {"type": "string"},
-                        "reason": {"type": "string"},
-                        "limit": {"type": "number"}
-                    }
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_suggest",
-                "description": "Extract up to 8 conservative candidate facts, decisions and preferences from explicit text. Preview only; cannot save or verify memories automatically.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "text": {"type": "string"},
-                        "limit": {"type": "number"}
-                    },
-                    "required": ["text"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_stats",
-                "description": "Return native r-memory v3 engine statistics and memory count for the local index. Read-only.",
-                "parameters": {"type": "object", "properties": {}}
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_doctor",
-                "description": "Run native r-memory v3 doctor health checks on the local index (schema, vectors, orphans, integrity). Read-only diagnostic.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"options": {"type": "object"}}
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_read_cos",
-                "description": "Read a scenario file details (L2 index) using a path from Scene Navigation (e.g. 'scene_blocks/xxx.md').",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"path": {"type": "string"}},
-                    "required": ["path"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
                 "name": "browser_runtime_status",
                 "description": "Inspect active Chromium/Chrome browser runtime health, listening CDP port, process ownership PID, and target count.",
                 "parameters": {
@@ -1617,82 +1384,6 @@ pub(crate) fn tool_schemas() -> Value {
                     "properties": {
                         "filterPattern": {"type": "string"},
                         "instanceId": {"type": "string"}
-                    }
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_migrate_legacy",
-                "description": "Preview or migrate legacy atomic memories only when an exact [global] or [project:<canonical-project-id>] prefix proves scope. Read-only preview is the default; changes require interactive owner confirmation. Ambiguous records and conflicts are preserved.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "dryRun": {"type": "boolean"},
-                        "includeGlobal": {"type": "boolean"},
-                        "limit": {"type": "number"}
-                    }
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_task_summary",
-                "description": "Preview or save a candidate project memory derived only from a persisted task_completed event and its persisted same-task evidence. The saved memory remains a candidate/unverified until separately reviewed; task summaries never auto-promote to verified durable facts.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "action": {"type": "string", "enum": ["preview", "save"]},
-                        "taskId": {"type": "string"},
-                        "terminalEventId": {"type": "string"}
-                    },
-                    "required": ["action", "taskId", "terminalEventId"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_archive_recovery",
-                "description": "List/preview old RMemory embedding-model archives, or selectively re-embed eligible atomic memories with interactive owner confirmation. Original backups remain untouched.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "action": {"type": "string", "enum": ["list", "preview", "apply"]},
-                        "archive": {"type": "string"},
-                        "fingerprint": {"type": "string"},
-                        "limit": {"type": "number"}
-                    },
-                    "required": ["action"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_native",
-                "description": "Call any native r-memory v3 engine method directly (remember/recall/search/get/list/update/forget, rooms, documents, skills, capture queue, lifecycle, maintenance, health, export/import). Pass method name and args array. Mutating methods are restricted to the primary agent tier; subagents are read-only.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "method": {"type": "string"},
-                        "args": {"type": "array", "items": {}}
-                    },
-                    "required": ["method"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "rmemory_consolidate",
-                "description": "Run native r-memory v3 consolidation (merge duplicates, lifecycle cleanup) on the local index. Restricted to the primary agent tier; subagents are read-only.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "options": {"type": "object"}
                     }
                 }
             }
@@ -2926,7 +2617,11 @@ pub(crate) fn tool_schemas() -> Value {
                 }
             }
         }
-    ])
+    ]);
+    if let Some(items) = schemas.as_array_mut() {
+        items.extend(crate::rmemory_tools::remember_tool_schemas());
+    }
+    schemas
 }
 
 pub(crate) fn tool_description(name: &str, args: &Value) -> String {
@@ -3007,22 +2702,6 @@ pub(crate) fn tool_description(name: &str, args: &Value) -> String {
         "team_pause" => "Pause team".to_string(),
         "team_resume" => "Resume team".to_string(),
         "team_start" => "Start team".to_string(),
-        "rmemory_status" => "RMemory status".to_string(),
-        "rmemory_retry" => "Retry RMemory init".to_string(),
-        "rmemory_search" => format!("Search memories: {}", get("query")),
-        "rmemory_inspect" => format!("Inspect memory: {}", get("id")),
-        "rmemory_export" => "Export memories".to_string(),
-        "rmemory_delete" => format!("Delete memory: {}", get("id")),
-        "rmemory_save" => format!("Save memory: {}", get("id")),
-        "rmemory_conversation_add" => "Add conversation memory".to_string(),
-        "rmemory_conversation_search" => format!("Search conversation memory: {}", get("query")),
-        "rmemory_revise" => format!("Revise memory ({}): {}", get("action"), get("id")),
-        "rmemory_review" => format!("Review memory ({}): {}", get("action"), get("id")),
-        "rmemory_retention_review" => format!("Retention review ({})", get("action")),
-        "rmemory_suggest" => "Suggest memories".to_string(),
-        "rmemory_stats" => "RMemory stats".to_string(),
-        "rmemory_doctor" => "RMemory doctor".to_string(),
-        "rmemory_read_cos" => format!("Read scenario: {}", get("path")),
         "browser_runtime_status" => {
             let p = get("port");
             if p.is_empty() {
@@ -3055,11 +2734,6 @@ pub(crate) fn tool_description(name: &str, args: &Value) -> String {
         "set_network_conditions" => format!("Set network conditions ({})", get("throttling")),
         "get_browser_console_logs" => "Get browser console logs".to_string(),
         "get_browser_network_logs" => "Get browser network logs".to_string(),
-        "rmemory_migrate_legacy" => "Preview/migrate legacy memories".to_string(),
-        "rmemory_task_summary" => format!("Task summary memory ({})", get("action")),
-        "rmemory_archive_recovery" => format!("Archive recovery ({})", get("action")),
-        "rmemory_native" => format!("Native RMemory call ({})", get("method")),
-        "rmemory_consolidate" => "Consolidate RMemory index".to_string(),
         "kill_background_process" => format!("Kill background process {}", get("processId")),
         "view_background_processes" => "View background processes".to_string(),
         "get_remote_service_status" => format!("Remote service status ({})", get("service")),
@@ -3149,6 +2823,21 @@ pub(crate) fn tool_description(name: &str, args: &Value) -> String {
                     .join(", "))
                 .unwrap_or_default()
         ),
+        "remember_add" => "Save memory".to_string(),
+        "remember_recall" => format!("Recall memories: {}", get("query")),
+        "remember_recall_multi_hop" => format!("Recall memories (multi-hop): {}", get("query")),
+        "remember_list" => "List memories".to_string(),
+        "remember_get" => format!("Get memory: {}", get("id")),
+        "remember_forget" => format!("Delete memory: {}", get("id")),
+        "remember_forget_where" => "Delete memories by filter".to_string(),
+        "remember_forget_agent" => format!("Delete memories by agent: {}", get("agent")),
+        "remember_clear" => "Clear memories".to_string(),
+        "remember_supersede" => format!("Supersede memory: {}", get("old_id")),
+        "remember_stats" => "Memory stats".to_string(),
+        "remember_audit" => "Memory audit".to_string(),
+        "remember_doctor" => "Memory doctor".to_string(),
+        "remember_consolidate" => "Consolidate memories".to_string(),
+        "remember_reflect" => "Memory maintenance".to_string(),
         other => format!("Call tool {other}"),
     }
 }
@@ -3296,14 +2985,13 @@ pub(crate) fn role_allowed_tools(role: &str) -> Vec<String> {
             "team_message",
             "team_inbox",
             "team_leave",
-            "rmemory_status",
-            "rmemory_search",
-            "rmemory_inspect",
-            "rmemory_conversation_search",
-            "rmemory_suggest",
-            "rmemory_stats",
-            "rmemory_doctor",
-            "rmemory_read_cos",
+            "remember_recall",
+            "remember_recall_multi_hop",
+            "remember_list",
+            "remember_get",
+            "remember_stats",
+            "remember_audit",
+            "remember_doctor",
             "browser_runtime_status",
             "read_document",
             "pdf_inspect",
@@ -3388,27 +3076,21 @@ pub(crate) fn role_allowed_tools(role: &str) -> Vec<String> {
             "team_pause",
             "team_resume",
             "team_start",
-            "rmemory_status",
-            "rmemory_retry",
-            "rmemory_search",
-            "rmemory_inspect",
-            "rmemory_export",
-            "rmemory_delete",
-            "rmemory_save",
-            "rmemory_conversation_add",
-            "rmemory_conversation_search",
-            "rmemory_revise",
-            "rmemory_review",
-            "rmemory_retention_review",
-            "rmemory_suggest",
-            "rmemory_stats",
-            "rmemory_doctor",
-            "rmemory_read_cos",
-            "rmemory_migrate_legacy",
-            "rmemory_task_summary",
-            "rmemory_archive_recovery",
-            "rmemory_native",
-            "rmemory_consolidate",
+            "remember_add",
+            "remember_recall",
+            "remember_recall_multi_hop",
+            "remember_list",
+            "remember_get",
+            "remember_forget",
+            "remember_forget_where",
+            "remember_forget_agent",
+            "remember_clear",
+            "remember_supersede",
+            "remember_stats",
+            "remember_audit",
+            "remember_doctor",
+            "remember_consolidate",
+            "remember_reflect",
             "kill_background_process",
             "view_background_processes",
             "get_remote_service_status",
@@ -3507,4 +3189,3 @@ pub(crate) fn role_allowed_tools(role: &str) -> Vec<String> {
         .collect(),
     }
 }
-

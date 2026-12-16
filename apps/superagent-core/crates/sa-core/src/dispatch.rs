@@ -16,7 +16,7 @@ use crate::studio_tools::{
     stu_normalize_path,
 };
 pub(crate) use crate::service_tools::{svc_int_of, svc_now_ms};
-pub(crate) use crate::rmemory_tools::{rm_arg_string, RMEMORY_SCHEMA};
+pub(crate) use crate::rmemory_tools::rm_arg_string;
 pub(crate) use crate::selfdev_tools::{
     selfdev_config, selfdev_event_get, skill_to_kebab, SelfDevCfg, SELFDEV_EVENTS_SCHEMA,
 };
@@ -135,17 +135,7 @@ use crate::pdf_tools::{
     resolve_bundled_script,
     resolve_bundled_script_dir, strip_extended_prefix, PdfFail,
 };
-use crate::rmemory_tools::{
-    execute_rmemory_archive_recovery, execute_rmemory_consolidate,
-    execute_rmemory_conversation_add, execute_rmemory_conversation_search,
-    execute_rmemory_delete, execute_rmemory_doctor, execute_rmemory_export,
-    execute_rmemory_inspect, execute_rmemory_migrate_legacy, execute_rmemory_native,
-    execute_rmemory_read_cos, execute_rmemory_retention_review, execute_rmemory_retry,
-    execute_rmemory_review, execute_rmemory_revise, execute_rmemory_save,
-    execute_rmemory_search, execute_rmemory_stats, execute_rmemory_status,
-    rmemory_project_id,
-    execute_rmemory_suggest, execute_rmemory_task_summary, rm_scan_archive,
-};
+use crate::rmemory_tools::execute_remember_tool;
 pub(crate) use crate::team_tools::{
     team_arg_i64, team_arg_string, team_arg_string_array, team_coordination_enabled, team_loose_value,
 };
@@ -297,7 +287,13 @@ pub(crate) fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
                 "search_history",
                 "search_pinned_knowledge",
                 "load_pinned_session",
-                "rmemory_search",
+                "remember_recall",
+                "remember_recall_multi_hop",
+                "remember_list",
+                "remember_get",
+                "remember_stats",
+                "remember_audit",
+                "remember_doctor",
                 "git_status",
                 "git_diff",
                 "git_log",
@@ -410,27 +406,7 @@ pub(crate) fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
         "team_pause" => execute_team_pause(req, args),
         "team_resume" => execute_team_resume(req, args),
         "team_start" => execute_team_resume(req, args),
-        "rmemory_status" => execute_rmemory_status(),
-        "rmemory_retry" => execute_rmemory_retry(req),
-        "rmemory_search" => execute_rmemory_search(req, args),
-        "rmemory_inspect" => execute_rmemory_inspect(req, args),
-        "rmemory_export" => execute_rmemory_export(req, args),
-        "rmemory_delete" => execute_rmemory_delete(req, args),
-        "rmemory_save" => execute_rmemory_save(req, args),
-        "rmemory_conversation_add" => execute_rmemory_conversation_add(req, args),
-        "rmemory_conversation_search" => execute_rmemory_conversation_search(req, args),
-        "rmemory_revise" => execute_rmemory_revise(req, args),
-        "rmemory_review" => execute_rmemory_review(req, args),
-        "rmemory_retention_review" => execute_rmemory_retention_review(req, args),
-        "rmemory_suggest" => execute_rmemory_suggest(args),
-        "rmemory_stats" => execute_rmemory_stats(),
-        "rmemory_doctor" => execute_rmemory_doctor(),
-        "rmemory_read_cos" => execute_rmemory_read_cos(args),
-        "rmemory_migrate_legacy" => execute_rmemory_migrate_legacy(req, tc, args, description),
-        "rmemory_task_summary" => execute_rmemory_task_summary(req, tc, args, description),
-        "rmemory_archive_recovery" => execute_rmemory_archive_recovery(req, tc, args, description),
-        "rmemory_native" => execute_rmemory_native(req, args),
-        "rmemory_consolidate" => execute_rmemory_consolidate(req),
+        name if name.starts_with("remember_") => execute_remember_tool(req, name, args),
         "kill_background_process" => execute_kill_background_process(args),
         "view_background_processes" => execute_view_background_processes(args),
         "get_remote_service_status" => execute_get_remote_service_status(args),
@@ -531,4 +507,3 @@ pub(crate) fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
         other => (format!("Unknown tool '{other}' in Rune slice"), true),
     }
 }
-

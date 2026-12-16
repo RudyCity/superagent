@@ -119,5 +119,6 @@ fn main() {
     } else {
         run_daemon_cli(&cli_args, &config_dir)
     };
+    sa_core::rmemory_tools::shutdown_remember_runtime();
     std::process::exit(code);
 }
