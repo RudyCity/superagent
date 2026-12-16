@@ -2775,16 +2775,43 @@ export function App({
     let cancelled = false;
     let sigintHandler: (() => void) | null = null;
     void (async () => {
-      const { Agent: AgentCtor } = await import("./core/agent.js");
+      let agent: any;
+      let usedFallback = false;
+      const backend = (process.env.SUPERAGENT_TUI_BACKEND || "core").toLowerCase();
+      if (backend !== "ts") {
+        try {
+          const [{ RemoteCoreAgent, waitForCoreReady }, { resolveNativeCoreBinary }] = await Promise.all([
+            import("./core/remoteCoreAgent.js"),
+            import("./core/runtime/nativeCoreSpawn.js"),
+          ]);
+          const hasCoreBinary = Boolean(resolveNativeCoreBinary());
+          const coreReady = await waitForCoreReady(hasCoreBinary ? 15000 : 750);
+          if (coreReady) {
+            agent = new RemoteCoreAgent(handleEvent, permissionHandler, questionHandler);
+          }
+        } catch {}
+      }
       if (cancelled) return;
-      const agent = new AgentCtor(handleEvent, permissionHandler, questionHandler);
+      if (!agent) {
+        const { Agent: AgentCtor } = await import("./core/agent.js");
+        if (cancelled) return;
+        agent = new AgentCtor(handleEvent, permissionHandler, questionHandler);
+        usedFallback = backend !== "ts";
+      }
       agent.tier = "single";
       if (pendingPreferParallelOverrideRef.current !== undefined) {
         agent.preferParallelOverride = pendingPreferParallelOverrideRef.current;
         agent.initialPreferParallel = pendingPreferParallelOverrideRef.current;
         agent.initialPreferParallelReason = "user-toggle";
       }
-      agentRef.current = agent;
+      agentRef.current = agent as Agent;
+      if (usedFallback) {
+        addLine({
+          type: "system",
+          content: "Native Core unavailable; using the in-process fallback engine.",
+          timestamp: Date.now(),
+        });
+      }
       void reloadInputHistoryForWorkspace();
       try {
         const initPath = agent.getCurrentHistoryFilePath();
@@ -2793,8 +2820,8 @@ export function App({
         }
       } catch {}
 
-      // No extension-server registration: the native Core owns sessions
-      // and remote drivers attach through the native attach client.
+      // The native Rust Core owns sessions, evidence, and the turn engine;
+      // this Ink process is its terminal frontend.
 
       const handleSigint = () => {
         if (stopRunningSubagents() > 0) {

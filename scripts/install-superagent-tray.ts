@@ -70,17 +70,6 @@ if (shouldBuild) {
     process.exit(coreRes.status ?? 1);
   }
 
-  console.log("[SuperAgent Tray] Building native attach client (release) with Cargo...");
-  const attachManifest = path.join(root, "apps", "superagent-attach", "Cargo.toml");
-  const attachRes = spawnSync(cargoExe, [
-    "build", "--release",
-    "--manifest-path", attachManifest,
-  ], { stdio: "inherit", env });
-
-  if (attachRes.status !== 0) {
-    console.error("[SuperAgent Tray] Native attach build failed with exit code: " + (attachRes.status ?? 1));
-    process.exit(attachRes.status ?? 1);
-  }
 }
 
 const sourcePaths = [
@@ -158,32 +147,6 @@ try {
   }
 } catch (err: any) {
   console.warn("[SuperAgent Tray] Native Core staging notice: " + (err?.message || err));
-}
-
-// 2b. Stage the native attach client next to the tray (production flip).
-// The TS CLI resolves ~/.superagent-r/bin/superagent-attach.exe for
-// --attach; absence is a warning (postbuild --auto stays cheap).
-try {
-  const attachSource = path.join(root, "apps", "superagent-attach", "target", "release", "superagent-attach.exe");
-  if (fs.existsSync(attachSource)) {
-    const attachBinary = fs.readFileSync(attachSource);
-    if (attachBinary.subarray(0, 2).toString("ascii") === "MZ" && attachBinary.length > 100_000) {
-      const attachDestination = path.join(binDir, "superagent-attach.exe");
-      const attachTemporary = attachDestination + "." + process.pid + ".tmp";
-      try {
-        fs.writeFileSync(attachTemporary, attachBinary, { flag: "w" });
-        fs.renameSync(attachTemporary, attachDestination);
-        console.log("[SuperAgent Tray] Installed native attach client to " + attachDestination);
-      } catch (err: any) {
-        try { fs.rmSync(attachTemporary, { force: true }); } catch {}
-        console.warn("[SuperAgent Tray] Native attach binary is locked by a running process: " + attachDestination);
-      }
-    }
-  } else if (!isAuto) {
-    console.warn("[SuperAgent Tray] No native attach build found (apps/superagent-attach/target/release/superagent-attach.exe). Run with --build to build and stage it.");
-  }
-} catch (err: any) {
-  console.warn("[SuperAgent Tray] Native attach staging notice: " + (err?.message || err));
 }
 
 // 2c. Stage the native ACP server next to the tray (slice 148).

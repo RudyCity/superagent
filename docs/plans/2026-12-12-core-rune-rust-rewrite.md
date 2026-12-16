@@ -1492,6 +1492,23 @@ contracts below, captured from source and live responses:
   0.64, named-owner 0.45 MB. All <=25 MB target;
   named-launcher manifest regenerated, bundle 5/5,
   tray staging installs trimmed binaries.
+- **C185 Ink TUI primary + Rust Core bridge; archive superagent-attach**
+  (slice 181): restored the full Ink React TUI as the default
+  interactive client and replaced its in-process TS Agent with
+  `RemoteCoreAgent` (`src/core/remoteCoreAgent.ts`) over the Rust
+  Core HTTP+SSE contract (`/api/init`, `/api/chat`, `/api/events`,
+  `/api/approve`, `/api/answer`, `/api/abort`, `/api/plan/respond`,
+  `/api/history`, `/api/history/sessions`). Bridges Core events into
+  Ink's `AgentEvent` stream, reuses Ink permission/question wizards
+  with prompt-route replies, mirrors history into a local
+  `Conversation` + compatibility context manager for the command
+  layer, supports `-r` resume, `/new`, `/sessions`, `/help`, and
+  `--workspace-ssh` via `SUPERAGENT_TUI_WORKSPACE`. Core auto-start
+  honors `SUPERAGENT_CORE_PORT` and awaits readiness; `--attach` is
+  an archived guard (exit 1); `SUPERAGENT_TUI_BACKEND=ts` is the
+  explicit in-process fallback. `apps/superagent-attach` moved to
+  `archive/superagent-attach` and was removed from build scripts,
+  tray staging, installer resources, and `nativeCoreSpawn.ts`.
 - **C184 Native attach visual parity** (slice 180): ported the
   Ink TUI chrome into the Rune attach script while keeping Rust
   host-only. Added host primitives `sa_term_width` /
@@ -4187,6 +4204,17 @@ Slice 180 (measured 2026-12-16):
 | Contracts | y/n/s + number selectors + local slash commands | permission arrow+Enter -> `{"approval":"session"}`; question `2` -> `production`; free-text answer; `/help` `/sessions` `/resume` replay; `--list-sessions`; Ctrl+C exit 0 | ok |
 | Real isolated Core | stub only | temp profile + ephemeral loopback port: real `/api/config` version/model/preset + git branch footer, `/help`+`/sessions`, exit 0; production PIDs/listeners untouched | ok |
 | Suite + files | attach.rn 1324 lines | cargo test 6/6; 5 Rune fragments 784/255/562/544/514 lines, host.rs/main.rs updated | ok |
+
+Slice 181 (measured 2026-12-16):
+
+| Target | Baseline | Slice 181 after | Verdict |
+|:---|---:|:---|:---|
+| Default interactive client | native attach thin TUI (`SUPERAGENT_TUI_NATIVE` gate) | Ink React TUI is default; `RemoteCoreAgent` drives Rust Core over HTTP+SSE | ok |
+| Streaming + history | TS in-process Agent for Ink; Core unused by TUI | isolated temp-profile Core on ephemeral port + stub provider: streamed markdown/reasoning reply persisted in Core history DB | ok |
+| Tool + prompt bridge | n/a | `run_command` -> Ink permission wizard -> `mkdir tool-proof-dir` side effect; `ask_question` -> Ink question wizard arrow+Enter -> `blue` | ok |
+| Local UI + resume | TS-only Ink commands | `/sessions` `/help`/`/exit` exit 0; `-r` replays stored Core history; `--attach` archive guard exit 1 | ok |
+| Archive attach | built/staged/shipped | moved to `archive/superagent-attach`; removed from build, tray staging, installer resources, CLI delegation | ok |
+| Build + safety | - | tsc --noEmit + `bun run build` exit 0; production Core PID 24200/port 7888 untouched; isolated Core shut down via temp token | ok |
 
 Slice 178 (measured 2026-12-16):
 

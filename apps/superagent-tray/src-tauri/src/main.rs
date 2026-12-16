@@ -2539,7 +2539,6 @@ fn stage_native_binaries() {
         "superagent-mcp.exe",
         "mcp-tunnel-anchor.exe",
         "mcp-named-owner.exe",
-        "superagent-attach.exe",
         "superagent-wizard.exe",
     ] {
         let src = exe_dir.join(name);

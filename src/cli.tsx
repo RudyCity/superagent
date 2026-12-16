@@ -484,10 +484,6 @@ Options:
   -q, --quick             Fast startup path, bypass interactive progress UI
   --skip-startup-check    Alias for --quick
   -s, --server [P]        Start API server (default port: 7888)
-  --attach [P|URL]        Attach thin terminal to a running Core (default port: 7888)
-  --session <id>          With --attach: resume a stored session on start
-  --continue              With --attach: resume the newest stored session
-  --list-sessions         With --attach: print stored sessions and exit
   -t, --tunnel            Pair with --server to expose API server via Cloudflare HTTPS quick tunnel
   -m, --client-mode <M>   Client mode for server: 'chrome-extension' or 'tline' (default: tline)
   -v, --version           Show version number and exit
@@ -656,10 +652,8 @@ if (process.argv[2] === "skill" || process.argv[2] === "skills") {
 
 const attachIndex = process.argv.findIndex(arg => arg === "--attach" || arg.startsWith("--attach="));
 if (attachIndex !== -1) {
-  // Thin-terminal mode: delegate to the native Rune+Rust attach client
-  // with the same argv surface the TS thin terminal used to parse.
-  const { runNativeAttachForeground } = await import("./core/runtime/nativeCoreSpawn.js");
-  process.exit(await runNativeAttachForeground(process.argv.slice(attachIndex)));
+  console.error("superagent-attach is archived. The Ink TUI now connects to the Rust Core directly; run `superagent` without --attach.");
+  process.exit(1);
 }
 
 const serverIndex = process.argv.findIndex(arg => arg === "--server" || arg === "-s" || arg === "--server-only");

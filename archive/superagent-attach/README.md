@@ -1,3 +1,10 @@
+# superagent-attach (ARCHIVED)
+
+> **Archived (slice 181).** The primary terminal client is now the Ink TUI
+> talking to the Rust Core over HTTP + SSE (`src/core/remoteCoreAgent.ts`).
+> This app is kept for reference only: it is no longer built, staged,
+> embedded in installers, or delegated to by the `superagent` CLI.
+>
 # superagent-attach (Rune + Rust host)
 
 Thin attach terminal for an already-running SuperAgent Core. The Core does

@@ -18,7 +18,6 @@ const cargoExe = fs.existsSync(path.join(os.homedir(), ".cargo", "bin", "cargo.e
   : "cargo";
 for (const manifest of [
   path.join(root, "apps", "superagent-core", "Cargo.toml"),
-  path.join(root, "apps", "superagent-attach", "Cargo.toml"),
 ]) {
   const built = spawnSync(cargoExe, ["build", "--release", "--manifest-path", manifest], {
     cwd: root, stdio: "inherit", timeout: 1_800_000, windowsHide: false,
