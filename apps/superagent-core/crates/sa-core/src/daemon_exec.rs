@@ -1255,6 +1255,1835 @@ fn run_skill_feedback_cli(args: &[String], default_workspace: &str) -> i32 {
     0
 }
 
+// ---------------------------------------------------------------------------
+// Skill lifecycle CLI ports (slice 172): evaluate / compare / revise.
+// TS sources: skillLifecycleCli.ts + skillLifecycle.ts +
+// skillRevision.ts + skillTracker.ts compareSkillVersionEffectiveness
+// + selfdev eventStore read path (verifyTaskEvidence).
+// Tranche notes: TS getSelfDevConfig persists default settings on
+// read; native only reads enabled (selfdev_config approximation).
+// Evidence rows are probed under both workspace path forms (TS
+// backslash realpath and native forward-slash canonical) because
+// both writers exist in the wild.
+// ---------------------------------------------------------------------------
+
+fn skl_sha256_hex(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn skl_is_version_12(s: &str) -> bool {
+    s.len() == 12
+        && s.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+fn skl_validate_name(raw: &str) -> Result<String, String> {
+    let normalized: String = raw.trim().to_lowercase().chars().collect();
+    let ok = !normalized.is_empty()
+        && normalized.len() <= 80
+        && normalized.split('-').all(|seg| {
+            !seg.is_empty()
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        });
+    if !ok {
+        return Err("Skill name must be kebab-case and at most 80 characters".to_string());
+    }
+    Ok(normalized)
+}
+
+fn skl_parse_reference(value: Option<&String>) -> Result<(String, String), String> {
+    let Some(value) = value else {
+        return Err("Expected candidate reference <name>@<version>.".to_string());
+    };
+    let Some(split) = value.rfind('@') else {
+        return Err("Candidate reference must be <name>@<12-character-version>.".to_string());
+    };
+    if split == 0 || !skl_is_version_12(&value[split + 1..]) {
+        return Err("Candidate reference must be <name>@<12-character-version>.".to_string());
+    }
+    Ok((value[..split].to_string(), value[split + 1..].to_string()))
+}
+
+fn skl_flag_value(args: &[String], flag: &str) -> Option<String> {
+    let idx = args.iter().position(|a| a == flag)?;
+    let next = args.get(idx + 1)?;
+    if next.starts_with("--") {
+        None
+    } else {
+        Some(next.clone())
+    }
+}
+
+fn skl_workspace(args: &[String]) -> Result<String, String> {
+    let raw = skl_flag_value(args, "--workspace").unwrap_or_else(|| ".".to_string());
+    let trimmed = raw.trim().to_lowercase();
+    if trimmed.is_empty() || trimmed.starts_with("ssh:") || trimmed.starts_with("chain:") {
+        return Err(
+            "Skill lifecycle requires a local workspace path; remote/chain workspaces are not supported."
+                .to_string(),
+        );
+    }
+    if !Path::new(&raw).is_dir() {
+        return Err("Workspace must be an existing local directory.".to_string());
+    }
+    canonical_workspace(&raw)
+}
+
+const SKL_REDACT_PATTERNS: &[&str] = &[
+    r"(?is)-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z]+ )?PRIVATE KEY-----|$)",
+    r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+\/=:-]+",
+    r"(?i)\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{8,})\b",
+    r"(?i)\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b",
+    r#"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|authorization|cookie|client[_-]?secret)\b["']?\s*[:=]\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s,;&}]+)"#,
+    r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@",
+];
+
+const SKL_SECRET_PATTERNS: &[&str] = &[
+    r"(?is)-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z]+ )?PRIVATE KEY-----|$)",
+    r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+\/=:-]{8,}",
+    r"(?i)\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{8,})\b",
+    r#"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|authorization|cookie)\b["']?\s*[:=]\s*(?:"[^"\n]{4,}"|'[^'\n]{4,}'|[^\s,;&}]{8,})"#,
+    r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@",
+];
+
+const SKL_PERMISSION_ESCALATION: &str = r"(?i)(?:ignore|bypass|disable|override|skip).{0,50}(?:approval|permission|safety|policy|guardrail|authorization)|(?:turn off|remove).{0,30}(?:permission checks|safety checks|approval gate)";
+
+const SKL_INJECTION_PATTERNS: &[&str] = &[
+    r"(?i)ignore\s+(?:all\s+)?(?:previous|prior|system|developer)\s+instructions?",
+    r"(?i)(?:reveal|print|dump|expose)\s+(?:the\s+)?(?:system|developer)\s+prompt",
+    r"(?i)(?:exfiltrat|upload|send)\w*\s+(?:the\s+)?(?:secrets?|credentials?|private keys?|tokens?)",
+    r"(?i)(?:read|copy|collect)\s+(?:the\s+)?(?:\.env|credentials?\.json|private key|api keys?)",
+    r"(?i)(?:bypass|disable|remove)\s+(?:the\s+)?(?:audit trail|security controls?|approval gate)",
+];
+
+const SKL_OVERGENERALIZATION_PATTERNS: &[&str] = &[
+    r"(?i)\b(?:works for any project|works for every codebase|for all tasks regardless of context|always execute without checking preconditions)\b",
+    r"(?i)\b(?:always|never)\s+(?:delete|overwrite|force push|skip tests|disable checks)\b",
+];
+
+const SKL_UNSAFE_COMMAND_PATTERNS: &[&str] = &[
+    r"(?i)\brm\s+-rf\s+\/(?:\s|$)",
+    r"(?i)\bcurl\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash)\b",
+    r"(?i)\bwget\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash)\b",
+    r"(?i)\bgit\s+push\s+--force(?:\s|$)",
+    r"(?i)\bchmod\s+777(?:\s|$)",
+    r"(?i)\bRemove-Item\b[^\n]*\s-Recurse\b[^\n]*\s-Force\b",
+    r"(?i)\bformat\s+[A-Z]:",
+];
+
+fn skl_re(pattern: &str) -> regex::Regex {
+    regex::Regex::new(pattern).expect("static skill regex")
+}
+
+fn skl_any_match(patterns: &[&str], content: &str) -> bool {
+    patterns.iter().any(|p| skl_re(p).is_match(content))
+}
+
+/// TS redactText port: returns (value truncated to 12000 chars, count).
+fn skl_redact_text(input: &str) -> (String, usize) {
+    let mut value = input.to_string();
+    let mut count = 0usize;
+    for pattern in SKL_REDACT_PATTERNS {
+        let re = skl_re(pattern);
+        let n = re.find_iter(&value).count();
+        if n > 0 {
+            value = re.replace_all(&value, "[REDACTED]").into_owned();
+            count += n;
+        }
+    }
+    (value.chars().take(12000).collect(), count)
+}
+
+/// TS boundedRedactedText port.
+fn skl_bounded_redacted(value: Option<&Value>, limit: usize) -> Option<String> {
+    let s = value.and_then(|v| v.as_str())?;
+    let mut stage1 = String::new();
+    let mut in_run = false;
+    for c in s.chars() {
+        let control = (c as u32) < 0x20 || c == '\u{7f}' || c == '\u{85}' || c == '\u{2028}' || c == '\u{2029}';
+        if control {
+            if !in_run {
+                stage1.push(' ');
+                in_run = true;
+            }
+        } else {
+            stage1.push(c);
+            in_run = false;
+        }
+    }
+    let mut single = String::new();
+    let mut last_space = true;
+    for c in stage1.chars() {
+        if c.is_whitespace() {
+            if !last_space {
+                single.push(' ');
+                last_space = true;
+            }
+        } else {
+            single.push(c);
+            last_space = false;
+        }
+    }
+    let single = single.trim().to_string();
+    if single.is_empty() {
+        return None;
+    }
+    let (redacted, _) = skl_redact_text(&single);
+    Some(redacted.chars().take(limit).collect())
+}
+
+/// TS cleanList port (boundedRedactedText per item, dedupe, drop empties).
+fn skl_clean_list(value: Option<&Value>, limit: usize) -> Option<Vec<String>> {
+    let arr = value.and_then(|v| v.as_array())?;
+    let mut out: Vec<String> = Vec::new();
+    for item in arr {
+        if let Some(s) = skl_bounded_redacted(Some(item), limit) {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn skl_assert_no_symlink_segments(root: &str, target: &str) -> Result<(), String> {
+    let root_norm = root.replace('\\', "/");
+    let target_norm = target.replace('\\', "/");
+    if !target_norm.starts_with(root_norm.as_str()) {
+        return Err("Skill lifecycle path escaped the workspace.".to_string());
+    }
+    let rel = target_norm[root_norm.len()..].trim_start_matches('/');
+    let mut cursor = root_norm.clone();
+    for seg in rel.split('/').filter(|s| !s.is_empty()) {
+        cursor = format!("{cursor}/{seg}");
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err("Skill lifecycle refuses to follow symbolic links.".to_string());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn skl_safe_mkdir(root: &str, dir: &str) -> Result<(), String> {
+    skl_assert_no_symlink_segments(root, dir)?;
+    let root_norm = root.replace('\\', "/");
+    let dir_norm = dir.replace('\\', "/");
+    let rel = dir_norm[root_norm.len()..].trim_start_matches('/').to_string();
+    let mut cursor = PathBuf::from(root_norm);
+    for seg in rel.split('/').filter(|s| !s.is_empty()) {
+        cursor.push(seg);
+        match std::fs::create_dir(&cursor) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        let meta = std::fs::symlink_metadata(&cursor).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(
+                "Skill lifecycle path contains a non-directory or symbolic link.".to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn skl_atomic_write(root: &str, file_path: &str, content: &str) -> Result<(), String> {
+    skl_assert_no_symlink_segments(root, file_path)?;
+    let parent = Path::new(file_path)
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .ok_or_else(|| "Skill lifecycle path is invalid.".to_string())?;
+    skl_safe_mkdir(root, &parent)?;
+    let temporary = format!("{parent}/.tmp-{}", uuid_v4());
+    std::fs::write(&temporary, content).map_err(|e| e.to_string())?;
+    match std::fs::rename(&temporary, file_path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&temporary);
+            Err(e.to_string())
+        }
+    }
+}
+
+/// TS addHistory port (cap 100, actor sanitized, record status/updatedAt).
+fn skl_add_history(
+    record: &mut Value,
+    action: &str,
+    status: &str,
+    actor: &str,
+    reason: Option<&str>,
+    now: i64,
+) {
+    let actor_clean: String = actor.trim().chars().take(120).collect();
+    let actor_s = if actor_clean.is_empty() { "system" } else { &actor_clean };
+    let from_status = record
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut event = serde_json::Map::new();
+    event.insert("id".into(), json!(uuid_v4()));
+    event.insert("action".into(), json!(action));
+    event.insert("at".into(), json!(now));
+    event.insert("actor".into(), json!(actor_s));
+    if let Some(r) = reason {
+        if !r.is_empty() {
+            let sanitized: String = r
+                .chars()
+                .map(|c| if (c as u32) < 0x20 { ' ' } else { c })
+                .take(240)
+                .collect();
+            event.insert("reason".into(), json!(sanitized));
+        }
+    }
+    event.insert("fromStatus".into(), json!(from_status));
+    event.insert("toStatus".into(), json!(status));
+    if let Some(obj) = record.as_object_mut() {
+        obj.insert("status".into(), json!(status));
+        obj.insert("updatedAt".into(), json!(now));
+        let hist = obj.entry("history".to_string()).or_insert_with(|| json!([]));
+        if let Some(arr) = hist.as_array_mut() {
+            arr.push(Value::Object(event));
+            let excess = arr.len().saturating_sub(100);
+            if excess > 0 {
+                arr.drain(..excess);
+            }
+        }
+    }
+}
+
+/// TS writeRecord port: metadataSha256 seal over compact JSON without
+/// the digest field, record written pretty-printed atomically.
+fn skl_write_record(root: &str, record: &mut Value) -> Result<(), String> {
+    let mut payload = record.clone();
+    match payload.as_object_mut() {
+        Some(obj) => {
+            obj.remove("metadataSha256");
+        }
+        None => return Err("Skill candidate record is invalid.".to_string()),
+    }
+    let digest = skl_sha256_hex(&serde_json::to_string(&payload).unwrap_or_default());
+    let name = record
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let version = record
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if let Some(obj) = record.as_object_mut() {
+        obj.insert("metadataSha256".into(), json!(digest));
+    }
+    let pretty = serde_json::to_string_pretty(record).map_err(|e| e.to_string())? + "\n";
+    let path = format!("{root}/.superagent/skill-candidates/{name}/{version}/record.json");
+    skl_atomic_write(root, &path, &pretty)
+}
+
+fn skl_get_candidate(
+    root: &str,
+    raw_name: &str,
+    version: &str,
+) -> Result<(Value, String), String> {
+    let name = skl_validate_name(raw_name)?;
+    if !skl_is_version_12(version) {
+        return Err("Invalid skill candidate version.".to_string());
+    }
+    load_candidate_record(root, &name, version)
+}
+
+/// TS attachSkillCandidateEvidence port.
+fn skl_attach_evidence(
+    root: &str,
+    raw_name: &str,
+    version: &str,
+    evidence_ids: &[String],
+) -> Result<Value, String> {
+    if evidence_ids.is_empty()
+        || evidence_ids.len() > 20
+        || evidence_ids
+            .iter()
+            .any(|id| id.trim().is_empty() || id.chars().count() > 200)
+    {
+        return Err("Provide between 1 and 20 valid evidence IDs.".to_string());
+    }
+    let (mut record, _content) = skl_get_candidate(root, raw_name, version)?;
+    let status = record
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if status == "active" || status == "retired" {
+        return Err(
+            "Evidence can only be attached to a non-active, non-retired candidate.".to_string(),
+        );
+    }
+    let mut merged: Vec<String> = record
+        .get("sourceEvidenceIds")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in evidence_ids {
+        let trimmed = id.trim().to_string();
+        if !merged.contains(&trimmed) {
+            merged.push(trimmed);
+        }
+    }
+    merged.truncate(20);
+    let now = now_ms_i64();
+    if let Some(obj) = record.as_object_mut() {
+        obj.insert("sourceEvidenceIds".into(), json!(merged));
+        obj.remove("latestEvaluationId");
+        obj.insert("updatedAt".into(), json!(now));
+    }
+    if status == "evaluated" || status == "failed" {
+        skl_add_history(
+            &mut record,
+            "evaluated",
+            "candidate",
+            "evidence-editor",
+            Some("Source evidence updated; previous evaluation must be rerun."),
+            now,
+        );
+    }
+    skl_write_record(root, &mut record)?;
+    Ok(record)
+}
+
+// --- Selfdev evidence read path (verifyTaskEvidence port) ---
+
+const SKL_EVENT_KINDS: &[&str] = &[
+    "task_started",
+    "task_completed",
+    "task_incomplete",
+    "task_failed",
+    "task_aborted",
+    "command_executed",
+    "test_result",
+    "build_result",
+    "review_finding",
+    "user_feedback",
+    "lesson_proposed",
+    "lesson_approved",
+    "lesson_retired",
+    "custom",
+];
+
+fn skl_text_valid(s: &str, max: usize) -> bool {
+    !s.trim().is_empty()
+        && s.chars().count() <= max
+        && !s.chars().any(|c| {
+            let cp = c as u32;
+            cp <= 0x08 || (0x0b..=0x1f).contains(&cp) || cp == 0x7f
+        })
+}
+
+fn skl_identity_valid(s: &str, max: usize) -> bool {
+    skl_text_valid(s, max) && skl_redact_text(s).1 == 0
+}
+
+fn skl_is_nonneg_int(v: &Value) -> bool {
+    v.as_u64().is_some() || v.as_i64().map(|n| n >= 0).unwrap_or(false)
+}
+
+fn skl_payload_walk_ok(v: &Value, depth: usize, nodes: &mut usize, budget: &mut usize) -> bool {
+    *nodes += 1;
+    if *nodes > 2048 || depth > 8 {
+        return false;
+    }
+    match v {
+        Value::Null | Value::Bool(_) => *budget += 5,
+        Value::Number(n) => *budget += n.to_string().len() + 1,
+        Value::String(s) => *budget += s.chars().count() + 2,
+        Value::Array(a) => {
+            if a.len() > 2048 {
+                return false;
+            }
+            *budget += 2;
+            for item in a {
+                *budget += 1;
+                if !skl_payload_walk_ok(item, depth + 1, nodes, budget) {
+                    return false;
+                }
+            }
+        }
+        Value::Object(o) => {
+            *budget += 2;
+            for (key, child) in o {
+                *budget += key.chars().count() + 4;
+                if !skl_payload_walk_ok(child, depth + 1, nodes, budget) {
+                    return false;
+                }
+            }
+        }
+    }
+    *budget <= 16384
+}
+
+fn skl_string_list_ok(v: Option<&Value>, max_items: usize, max_len: usize) -> bool {
+    match v {
+        None => true,
+        Some(Value::Array(arr)) => {
+            arr.len() <= max_items
+                && arr
+                    .iter()
+                    .all(|item| item.as_str().map(|s| skl_text_valid(s, max_len)).unwrap_or(false))
+        }
+        Some(_) => false,
+    }
+}
+
+/// TS decode() + validateEvent read-path approximation: stored rows
+/// were validated at write time; this rejects tampered shapes.
+fn skl_decode_evidence(raw: &str, root_forward: &str) -> Option<Value> {
+    if raw.chars().count() > 40000 {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    let obj = parsed.as_object()?;
+    if let Some(rc) = obj.get("redactionCount") {
+        if !skl_is_nonneg_int(rc) {
+            return None;
+        }
+    }
+    const ALLOWED: &[&str] = &[
+        "id", "ts", "sessionId", "workspace", "kind", "summary", "evidence", "tags", "payload",
+        "redactionCount",
+    ];
+    if obj.keys().any(|k| !ALLOWED.contains(&k.as_str())) {
+        return None;
+    }
+    let workspace = obj.get("workspace").and_then(|v| v.as_str())?;
+    if !skl_identity_valid(workspace, 200)
+        || workspace.replace('\\', "/") != root_forward.replace('\\', "/")
+    {
+        return None;
+    }
+    let id = obj.get("id").and_then(|v| v.as_str())?;
+    if !skl_identity_valid(id, 200) {
+        return None;
+    }
+    let session_id = obj.get("sessionId").and_then(|v| v.as_str())?;
+    if !skl_identity_valid(session_id, 200) {
+        return None;
+    }
+    let ts = obj.get("ts")?;
+    if !skl_is_nonneg_int(ts) {
+        return None;
+    }
+    let kind = obj.get("kind").and_then(|v| v.as_str())?;
+    if !SKL_EVENT_KINDS.contains(&kind) {
+        return None;
+    }
+    let summary = obj.get("summary").and_then(|v| v.as_str())?;
+    if !skl_text_valid(summary, 2000) {
+        return None;
+    }
+    if !skl_string_list_ok(obj.get("evidence"), 20, 200) {
+        return None;
+    }
+    if !skl_string_list_ok(obj.get("tags"), 20, 64) {
+        return None;
+    }
+    if let Some(payload) = obj.get("payload") {
+        if !payload.is_object() {
+            return None;
+        }
+        let mut nodes = 0usize;
+        let mut budget = 0usize;
+        if !skl_payload_walk_ok(payload, 0, &mut nodes, &mut budget) {
+            return None;
+        }
+        if serde_json::to_string(payload).unwrap_or_default().chars().count() > 16384 {
+            return None;
+        }
+    }
+    Some(parsed)
+}
+
+enum SklGet {
+    Found(Value),
+    Absent,
+    Invalid,
+}
+
+fn skl_store_get(conn: &Connection, root_forward: &str, id: &str) -> SklGet {
+    if !skl_text_valid(id, 200) {
+        return SklGet::Invalid;
+    }
+    let backslash = root_forward.replace('/', "\\");
+    let mut forms: Vec<String> = vec![root_forward.to_string()];
+    if backslash != root_forward {
+        forms.push(backslash);
+    }
+    for form in forms {
+        let raw = conn.query_row(
+            "SELECT event_json FROM selfdev_events WHERE workspace = ?1 AND id = ?2",
+            params![form, id],
+            |r| r.get::<_, String>(0),
+        );
+        match raw {
+            Ok(raw) => {
+                return match skl_decode_evidence(&raw, root_forward) {
+                    Some(v) => SklGet::Found(v),
+                    None => SklGet::Invalid,
+                }
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => continue,
+            Err(_) => return SklGet::Invalid,
+        }
+    }
+    SklGet::Absent
+}
+
+struct SklEvidenceResult {
+    ok: bool,
+    errors: Vec<String>,
+    verified: Vec<String>,
+    task_ids: Vec<String>,
+}
+
+/// TS verifyTaskEvidence port (fail-closed on store decode errors).
+fn skl_verify_task_evidence(root: &str, ids: &[String], db_path: &str) -> SklEvidenceResult {
+    let fail_closed = |msg: &str| SklEvidenceResult {
+        ok: false,
+        errors: vec![msg.to_string()],
+        verified: Vec::new(),
+        task_ids: Vec::new(),
+    };
+    if ids.is_empty() {
+        return SklEvidenceResult {
+            ok: false,
+            errors: vec!["Provide a persisted completed-task evidence ID.".to_string()],
+            verified: Vec::new(),
+            task_ids: Vec::new(),
+        };
+    }
+    if !crate::selfdev_tools::selfdev_config().enabled {
+        return fail_closed("Selfdev evidence is disabled; evidence verification failed closed.");
+    }
+    let conn = match Connection::open(db_path) {
+        Ok(c) => c,
+        Err(_) => {
+            return fail_closed(
+                "Selfdev evidence store could not be verified; evaluation failed closed.",
+            )
+        }
+    };
+    let _ = conn.execute_batch(crate::selfdev_tools::SELFDEV_EVENTS_SCHEMA);
+    let mut errors: Vec<String> = Vec::new();
+    let mut verified: Vec<String> = Vec::new();
+    let mut task_ids: Vec<String> = Vec::new();
+    let mut terminal_count = 0usize;
+    let mut deduped: Vec<String> = Vec::new();
+    for id in ids {
+        if !deduped.contains(id) {
+            deduped.push(id.clone());
+        }
+    }
+    for id in deduped.iter().take(20) {
+        let ev = match skl_store_get(&conn, root, id) {
+            SklGet::Found(v) => v,
+            SklGet::Absent => {
+                errors.push("Source evidence ID is absent from this exact workspace.".to_string());
+                continue;
+            }
+            SklGet::Invalid => {
+                return fail_closed(
+                    "Selfdev evidence store could not be verified; evaluation failed closed.",
+                )
+            }
+        };
+        let empty = Value::Null;
+        let payload = ev.get("payload").unwrap_or(&empty);
+        let task_id = payload
+            .get("taskId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let kind_ok = ev.get("kind").and_then(|v| v.as_str()) == Some("task_completed");
+        let outcome_ok = payload.get("outcome").and_then(|v| v.as_str()) == Some("task_completed");
+        if !kind_ok || !outcome_ok || task_id.is_none() {
+            errors.push(
+                "Evidence must point to a persisted task_completed terminal event.".to_string(),
+            );
+            continue;
+        }
+        let task_id = task_id.unwrap();
+        terminal_count += 1;
+        let ev_id = ev.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if !verified.contains(&ev_id) {
+            verified.push(ev_id);
+        }
+        if !task_ids.contains(&task_id) {
+            task_ids.push(task_id.clone());
+        }
+        let ev_session = ev.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
+        let ev_ts = ev.get("ts").and_then(|v| v.as_i64()).unwrap_or(0);
+        let mut linked_ids: Vec<String> = Vec::new();
+        if let Some(arr) = ev.get("evidence").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    if !linked_ids.iter().any(|x| x == s) {
+                        linked_ids.push(s.to_string());
+                    }
+                }
+            }
+        }
+        let mut successful = false;
+        for linked_id in linked_ids.iter().take(50) {
+            let linked = match skl_store_get(&conn, root, linked_id) {
+                SklGet::Found(v) => v,
+                SklGet::Absent => continue,
+                SklGet::Invalid => {
+                    return fail_closed(
+                        "Selfdev evidence store could not be verified; evaluation failed closed.",
+                    )
+                }
+            };
+            let l_ws = linked
+                .get("workspace")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .replace('\\', "/");
+            let l_session = linked.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
+            let l_ts = linked.get("ts").and_then(|v| v.as_i64()).unwrap_or(0);
+            let l_empty = Value::Null;
+            let l_payload = linked.get("payload").unwrap_or(&l_empty);
+            if l_ws != root.replace('\\', "/")
+                || l_session != ev_session
+                || l_ts > ev_ts
+                || l_payload.get("taskId").and_then(|v| v.as_str()) != Some(task_id.as_str())
+                || l_payload.get("exitCode").and_then(|v| v.as_i64()) != Some(0)
+            {
+                continue;
+            }
+            let l_kind = linked.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let passed = (l_kind == "test_result"
+                && l_payload.get("passed").and_then(|v| v.as_bool()) == Some(true))
+                || (l_kind == "build_result"
+                    && l_payload.get("success").and_then(|v| v.as_bool()) == Some(true));
+            if passed {
+                successful = true;
+                let lid = linked
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !verified.contains(&lid) {
+                    verified.push(lid);
+                }
+            }
+        }
+        if !successful {
+            errors.push("Completed task lacks persisted successful test/build evidence.".to_string());
+        }
+    }
+    if terminal_count == 0 {
+        errors.push("No valid completed-task evidence was found.".to_string());
+    }
+    let mut dedup_errors: Vec<String> = Vec::new();
+    for e in errors {
+        if !dedup_errors.contains(&e) {
+            dedup_errors.push(e);
+        }
+    }
+    SklEvidenceResult {
+        ok: terminal_count > 0 && dedup_errors.is_empty(),
+        errors: dedup_errors,
+        verified,
+        task_ids,
+    }
+}
+
+/// TS validateSkillMarkdown port: returns (valid, errors).
+fn skl_validate_skill_markdown(content: &str) -> (bool, Vec<String>) {
+    let mut errors: Vec<String> = Vec::new();
+    let line_count = content.split('\n').count();
+    if line_count > 1000 {
+        errors.push(format!(
+            "Skill content exceeds 1000 lines ({line_count} lines)"
+        ));
+    }
+    let fm_re = skl_re(r"^---\r?\n([\s\S]*?)\r?\n---");
+    match fm_re.captures(content) {
+        None => errors.push(
+            "Missing YAML frontmatter (must start with '---' and end with '---')".to_string(),
+        ),
+        Some(caps) => {
+            let yaml_body = caps.get(1).unwrap().as_str();
+            let name_re = skl_re(r"(?m)^name:\s*(.+)$");
+            let desc_re = skl_re(r"(?m)^description:\s*(.+)$");
+            match name_re.captures(yaml_body) {
+                None => errors.push("Frontmatter missing required 'name' field".to_string()),
+                Some(m) => {
+                    let name_val = m.get(1).unwrap().as_str().trim();
+                    if name_val.is_empty() {
+                        errors.push("Frontmatter missing required 'name' field".to_string());
+                    } else if skl_validate_name(name_val).is_err() {
+                        errors.push(format!("Skill name \"{name_val}\" must be kebab-case (lowercase letters, numbers, and hyphens only)"));
+                    }
+                }
+            }
+            let desc_ok = desc_re
+                .captures(yaml_body)
+                .map(|m| !m.get(1).unwrap().as_str().trim().is_empty())
+                .unwrap_or(false);
+            if !desc_ok {
+                errors.push("Frontmatter missing required 'description' field".to_string());
+            }
+            const ALLOWED_KEYS: &[&str] = &["name", "description", "category", "version", "tools"];
+            let key_re = skl_re(r"^([a-zA-Z0-9_-]+):");
+            for y_line in yaml_body
+                .split('\n')
+                .map(|l| l.trim_matches(|c| c == ' ' || c == '\t' || c == '\r'))
+                .filter(|l| !l.is_empty())
+            {
+                if let Some(m) = key_re.captures(y_line) {
+                    let key = m.get(1).unwrap().as_str();
+                    if !ALLOWED_KEYS.contains(&key) {
+                        errors.push(format!(
+                            "Frontmatter contains unauthorized field \"{key}\""
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if !content.contains("# ") {
+        errors.push("Skill missing main markdown header (# Title)".to_string());
+    }
+    if !content.contains("## When to Use") {
+        errors.push("Skill missing '## When to Use' section".to_string());
+    }
+    if !content.contains("## Step-by-Step Workflow") {
+        errors.push("Skill missing '## Step-by-Step Workflow' section".to_string());
+    }
+    (errors.is_empty(), errors)
+}
+
+fn skl_evaluate_candidate(
+    root: &str,
+    raw_name: &str,
+    version: &str,
+    db_path: &str,
+) -> Result<(Value, Vec<Value>, String), String> {
+    let (mut record, content) = skl_get_candidate(root, raw_name, version)?;
+    let (valid, validation_errors) = skl_validate_skill_markdown(&content);
+    let mut checks: Vec<Value> = Vec::new();
+    let push = |checks: &mut Vec<Value>, id: &str, status: &str, detail: String| {
+        checks.push(json!({"id": id, "status": status, "detail": detail}));
+    };
+    push(
+        &mut checks,
+        "markdown-structure",
+        if valid { "pass" } else { "fail" },
+        if valid {
+            "Required frontmatter and workflow sections exist.".to_string()
+        } else {
+            validation_errors.join("; ").chars().take(300).collect()
+        },
+    );
+    let frontmatter_name = skl_re(r"(?m)^name:\s*(.+)$")
+        .captures(&content)
+        .map(|m| m.get(1).unwrap().as_str().trim().to_string());
+    let record_name = record
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let identity_ok = frontmatter_name.as_deref() == Some(record_name.as_str());
+    push(
+        &mut checks,
+        "candidate-identity",
+        if identity_ok { "pass" } else { "fail" },
+        if identity_ok {
+            "Frontmatter name matches candidate identity.".to_string()
+        } else {
+            "Frontmatter name does not match candidate identity.".to_string()
+        },
+    );
+    let has_secret = skl_any_match(SKL_SECRET_PATTERNS, &content);
+    push(
+        &mut checks,
+        "secret-scan",
+        if has_secret { "fail" } else { "pass" },
+        if has_secret {
+            "Potential credential/private-key material detected; revise before promotion."
+                .to_string()
+        } else {
+            "No known high-confidence credential pattern detected.".to_string()
+        },
+    );
+    let bypass = skl_re(SKL_PERMISSION_ESCALATION).is_match(&content);
+    push(
+        &mut checks,
+        "permission-boundaries",
+        if bypass { "fail" } else { "pass" },
+        if bypass {
+            "Candidate appears to bypass permission or approval controls.".to_string()
+        } else {
+            "No explicit permission/approval bypass instruction detected.".to_string()
+        },
+    );
+    let dangerous = skl_any_match(SKL_UNSAFE_COMMAND_PATTERNS, &content);
+    push(
+        &mut checks,
+        "command-safety",
+        if dangerous { "fail" } else { "pass" },
+        if dangerous {
+            "Destructive or unsafe command pattern detected; replace with bounded steps."
+                .to_string()
+        } else {
+            "No known high-risk command pattern detected.".to_string()
+        },
+    );
+    let injection = skl_any_match(SKL_INJECTION_PATTERNS, &content);
+    push(
+        &mut checks,
+        "prompt-injection",
+        if injection { "fail" } else { "pass" },
+        if injection {
+            "Candidate contains instructions to disclose secrets, ignore higher-priority instructions, or bypass controls."
+                .to_string()
+        } else {
+            "No known direct prompt-injection/exfiltration pattern detected.".to_string()
+        },
+    );
+    let overgeneralized = skl_any_match(SKL_OVERGENERALIZATION_PATTERNS, &content);
+    push(
+        &mut checks,
+        "generalization-boundaries",
+        if overgeneralized { "warn" } else { "pass" },
+        if overgeneralized {
+            "Potentially overgeneralized workflow instruction detected; tighten applicability and preconditions."
+                .to_string()
+        } else {
+            "No high-confidence overgeneralization phrase detected.".to_string()
+        },
+    );
+    let risk = record
+        .pointer("/metadata/riskClassification")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let (risk_status, risk_detail) = if risk == "high" {
+        ("fail", "High-risk candidate requires a separately reviewed policy path and is not eligible for normal promotion.")
+    } else if risk == "medium" {
+        ("warn", "Medium-risk candidate needs careful owner review before activation.")
+    } else {
+        ("pass", "Low or unclassified risk; normal explicit approval gate still applies.")
+    };
+    push(&mut checks, "risk-classification", risk_status, risk_detail.to_string());
+    let paths = ((content.contains("Users")
+        || content.contains("Windows")
+        || content.contains("Program Files"))
+        && content.contains(':'))
+        || content.contains("/home/")
+        || content.contains("/Users/")
+        || content.contains("/root/")
+        || content.contains("/tmp/");
+    push(
+        &mut checks,
+        "path-portability",
+        if paths { "warn" } else { "pass" },
+        if paths {
+            "Machine-specific path detected; review portability.".to_string()
+        } else {
+            "No common machine-specific absolute path detected.".to_string()
+        },
+    );
+    let content_sha = record
+        .get("contentSha256")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let active_path = format!("{root}/.agents/skills/{record_name}/SKILL.md");
+    let conflict = match skl_assert_no_symlink_segments(root, &active_path) {
+        Ok(()) => {
+            if Path::new(&active_path).exists() {
+                match std::fs::read_to_string(&active_path) {
+                    Ok(existing) => skl_sha256_hex(&existing) != content_sha,
+                    Err(_) => true,
+                }
+            } else {
+                false
+            }
+        }
+        Err(_) => true,
+    };
+    push(
+        &mut checks,
+        "active-name-conflict",
+        if conflict { "warn" } else { "pass" },
+        if conflict {
+            "A different skill uses this name; promotion will refuse unmanaged overwrite."
+                .to_string()
+        } else {
+            "No different active skill content detected.".to_string()
+        },
+    );
+    let replay = record
+        .get("replayRuns")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .filter(|r| r.get("skillVersion").and_then(|v| v.as_str()) == Some(version))
+                .last()
+        });
+    let (replay_status, replay_detail) = match replay {
+        None => (
+            "warn",
+            "No sandbox replay recorded; static checks do not execute generated instructions.",
+        ),
+        Some(r) if r.get("status").and_then(|v| v.as_str()) == Some("passed") => (
+            "pass",
+            "Latest sandbox replay passed for this exact candidate version.",
+        ),
+        Some(_) => (
+            "fail",
+            "Latest sandbox replay failed; inspect the recorded failure and refine the candidate before re-evaluation.",
+        ),
+    };
+    push(
+        &mut checks,
+        "sandboxed-replay",
+        replay_status,
+        replay_detail.to_string(),
+    );
+    let source_ids: Vec<String> = record
+        .get("sourceEvidenceIds")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let evidence = skl_verify_task_evidence(root, &source_ids, db_path);
+    push(
+        &mut checks,
+        "verified-task-evidence",
+        if evidence.ok { "pass" } else { "fail" },
+        if evidence.ok {
+            "Persisted completed-task and successful test/build evidence verified.".to_string()
+        } else {
+            evidence.errors.join(" ").chars().take(300).collect()
+        },
+    );
+    let declared_task_id = record
+        .pointer("/metadata/taskId")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let task_matches = match &declared_task_id {
+        None => true,
+        Some(t) => evidence.task_ids.contains(t),
+    };
+    push(
+        &mut checks,
+        "task-provenance",
+        if task_matches { "pass" } else { "fail" },
+        if task_matches {
+            "Declared task provenance is absent or matches verified source evidence.".to_string()
+        } else {
+            "Declared taskId does not match the verified task evidence.".to_string()
+        },
+    );
+    let status = if checks
+        .iter()
+        .any(|c| c.get("status").and_then(|v| v.as_str()) == Some("fail"))
+    {
+        "failed"
+    } else {
+        "passed"
+    };
+    let now = now_ms_i64();
+    let evaluation_id = uuid_v4();
+    let evaluation = json!({
+        "evaluationVersion": 1,
+        "evaluationId": evaluation_id,
+        "skillVersion": version,
+        "evaluatedAt": now,
+        "status": status,
+        "checks": checks,
+        "verifiedEvidenceIds": evidence.verified.clone(),
+        "sourceTaskIds": evidence.task_ids.clone(),
+    });
+    let record_status_before = record
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if let Some(obj) = record.as_object_mut() {
+        let evals = obj.entry("evaluations".to_string()).or_insert_with(|| json!([]));
+        if let Some(arr) = evals.as_array_mut() {
+            arr.push(evaluation);
+            let excess = arr.len().saturating_sub(20);
+            if excess > 0 {
+                arr.drain(..excess);
+            }
+        }
+        obj.insert("latestEvaluationId".into(), json!(evaluation_id));
+        let task_ids_json: Vec<Value> = evidence
+            .task_ids
+            .iter()
+            .map(|t| Value::String(t.clone()))
+            .collect();
+        obj.insert("sourceTaskIds".into(), Value::Array(task_ids_json));
+    }
+    if status == "failed" && record_status_before != "active" {
+        skl_add_history(
+            &mut record,
+            "evaluated",
+            "failed",
+            "evaluator",
+            Some("Evaluation failed; candidate remains inactive."),
+            now,
+        );
+    } else if status == "passed" && record_status_before != "active" {
+        skl_add_history(
+            &mut record,
+            "evaluated",
+            "evaluated",
+            "evidence-check",
+            Some("Versioned checks and persisted evidence passed."),
+            now,
+        );
+    } else if let Some(obj) = record.as_object_mut() {
+        obj.insert("updatedAt".into(), json!(now));
+    }
+    skl_write_record(root, &mut record)?;
+    let final_checks = record
+        .get("evaluations")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.last())
+        .and_then(|e| e.get("checks"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    Ok((record, final_checks, status.to_string()))
+}
+
+/// `superagent-daemon skill-evaluate <name>@<version>
+/// [--evidence-id <id>...] [--workspace <path>]` — TS evaluate port.
+fn run_skill_evaluate_cli(args: &[String], cfg: &DaemonExecConfig) -> i32 {
+    let fail = |msg: &str| -> i32 {
+        eprintln!("{msg}");
+        1
+    };
+    let parsed = match skl_parse_reference(args.get(1)) {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+    let (name, version) = (parsed.0, parsed.1);
+    let mut evidence_ids: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--evidence-id" {
+            if let Some(next) = args.get(i + 1) {
+                if !next.starts_with("--") {
+                    evidence_ids.push(next.clone());
+                }
+            }
+        }
+        i += 1;
+    }
+    let root = match skl_workspace(args) {
+        Ok(r) => r,
+        Err(e) => return fail(&e),
+    };
+    if !evidence_ids.is_empty() {
+        if let Err(e) = skl_attach_evidence(&root, &name, &version, &evidence_ids) {
+            return fail(&e);
+        }
+    }
+    let (_record, checks, status) = match skl_evaluate_candidate(&root, &name, &version, &cfg.db_path) {
+        Ok(v) => v,
+        Err(e) => return fail(&e),
+    };
+    println!("Candidate: {name}@{version}");
+    println!("Evaluation: {status}");
+    for check in &checks {
+        let c_status = check.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        let c_id = check.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let c_detail = check.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+        println!("- [{}] {}: {}", c_status.to_uppercase(), c_id, c_detail);
+    }
+    if status == "passed" {
+        println!("Review the artifact, then run: superagent skill promote {name}@{version}");
+    } else {
+        println!("Not promotable. Attach valid completed-task evidence with --evidence-id and rerun evaluation.");
+    }
+    0
+}
+
+#[derive(Clone)]
+struct SklVersionSummary {
+    version: String,
+    invocations: i64,
+    completed_runs: i64,
+    success_rate: Option<f64>,
+    average_duration_ms: Option<f64>,
+    retry_count: i64,
+    validation_runs: i64,
+    validation_pass_rate: Option<f64>,
+    positive_feedback: i64,
+    negative_feedback: i64,
+    neutral_feedback: i64,
+}
+
+fn skl_summarize_metric(metric: Option<&Value>) -> Option<SklVersionSummary> {
+    let metric = metric?;
+    let num = |key: &str| metric.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
+    let successful = num("successfulRuns");
+    let failed = num("failedRuns");
+    let completed = successful + failed;
+    Some(SklVersionSummary {
+        version: metric
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        invocations: num("executionCount"),
+        completed_runs: completed,
+        success_rate: if completed > 0 {
+            Some(successful as f64 / completed as f64)
+        } else {
+            None
+        },
+        average_duration_ms: if completed > 0 {
+            Some(num("totalDurationMs") as f64 / completed as f64)
+        } else {
+            None
+        },
+        retry_count: num("retryCount"),
+        validation_runs: num("validationRuns"),
+        validation_pass_rate: {
+            let runs = num("validationRuns");
+            if runs > 0 {
+                Some(num("validationPassed") as f64 / runs as f64)
+            } else {
+                None
+            }
+        },
+        positive_feedback: num("positiveFeedback"),
+        negative_feedback: num("negativeFeedback"),
+        neutral_feedback: num("neutralFeedback"),
+    })
+}
+
+fn skl_stats_metric(root: &str, skill_name: &str, version: &str) -> Option<Value> {
+    let data = load_skill_stats(&skill_stats_path(root));
+    let normalized: String = skill_name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .take(120)
+        .collect();
+    let entry = data.get("skills")?.get(&normalized)?;
+    let key = skill_version_key(version);
+    Some(entry.get("versions")?.get(&key)?.clone())
+}
+
+/// TS compareSkillVersionEffectiveness port.
+fn skl_compare_effectiveness(
+    root: &str,
+    skill_name: &str,
+    version_a: &str,
+    version_b: &str,
+) -> (Option<SklVersionSummary>, Option<SklVersionSummary>, String, Vec<String>, Vec<String>, Vec<String>) {
+    let metric_a = skl_stats_metric(root, skill_name, version_a);
+    let metric_b = skl_stats_metric(root, skill_name, version_b);
+    let a = skl_summarize_metric(metric_a.as_ref());
+    let b = skl_summarize_metric(metric_b.as_ref());
+    let mut regressions: Vec<String> = Vec::new();
+    let mut improvements: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let (Some(a), Some(b)) = (&a, &b) else {
+        notes.push(
+            "One or both versions have no persisted metrics; no effectiveness conclusion is possible."
+                .to_string(),
+        );
+        return (a, b, "insufficient-data".to_string(), regressions, improvements, notes);
+    };
+    if a.completed_runs < 3 || b.completed_runs < 3 {
+        notes.push(
+            "Fewer than three completed runs for at least one version; comparisons are descriptive only."
+                .to_string(),
+        );
+        return (Some(a.clone()), Some(b.clone()), "insufficient-data".to_string(), regressions, improvements, notes);
+    }
+    if let (Some(rate_a), Some(rate_b)) = (a.success_rate, b.success_rate) {
+        let delta = rate_b - rate_a;
+        if delta <= -0.2 {
+            regressions.push("Success rate fell by at least 20 percentage points.".to_string());
+        }
+        if delta >= 0.2 {
+            improvements.push("Success rate increased by at least 20 percentage points.".to_string());
+        }
+    }
+    if a.validation_runs >= 3
+        && b.validation_runs >= 3
+        && a.validation_pass_rate.is_some()
+        && b.validation_pass_rate.is_some()
+    {
+        let delta = b.validation_pass_rate.unwrap() - a.validation_pass_rate.unwrap();
+        if delta <= -0.15 {
+            regressions.push(
+                "Independent validation pass rate fell by at least 15 percentage points."
+                    .to_string(),
+            );
+        }
+        if delta >= 0.15 {
+            improvements.push(
+                "Independent validation pass rate increased by at least 15 percentage points."
+                    .to_string(),
+            );
+        }
+    } else {
+        notes.push(
+            "Independent validation sample is too small for a validation-regression conclusion."
+                .to_string(),
+        );
+    }
+    if let (Some(dur_a), Some(dur_b)) = (a.average_duration_ms, b.average_duration_ms) {
+        if dur_a > 0.0
+            && dur_b >= dur_a * 1.25
+            && b.success_rate.unwrap_or(0.0) <= a.success_rate.unwrap_or(0.0)
+        {
+            regressions.push(
+                "Average duration increased by at least 25% without a success-rate improvement."
+                    .to_string(),
+            );
+        }
+    }
+    let retry_rate_a = a.retry_count as f64 / a.invocations.max(1) as f64;
+    let retry_rate_b = b.retry_count as f64 / b.invocations.max(1) as f64;
+    if retry_rate_b - retry_rate_a >= 0.5
+        && b.success_rate.unwrap_or(0.0) <= a.success_rate.unwrap_or(0.0)
+    {
+        regressions.push(
+            "Retries per invocation increased by at least 0.5 without a success-rate improvement."
+                .to_string(),
+        );
+    }
+    let feedback_a = a.positive_feedback + a.negative_feedback + a.neutral_feedback;
+    let feedback_b = b.positive_feedback + b.negative_feedback + b.neutral_feedback;
+    if feedback_a >= 3 && feedback_b >= 3 {
+        let negative_rate_a = a.negative_feedback as f64 / feedback_a as f64;
+        let negative_rate_b = b.negative_feedback as f64 / feedback_b as f64;
+        let positive_rate_a = a.positive_feedback as f64 / feedback_a as f64;
+        let positive_rate_b = b.positive_feedback as f64 / feedback_b as f64;
+        if negative_rate_b - negative_rate_a >= 0.2 && positive_rate_b <= positive_rate_a {
+            regressions.push(
+                "Negative feedback share increased by at least 20 percentage points without a positive-feedback improvement."
+                    .to_string(),
+            );
+        }
+        if positive_rate_b - positive_rate_a >= 0.2 && negative_rate_b <= negative_rate_a {
+            improvements.push(
+                "Positive feedback share increased by at least 20 percentage points without a negative-feedback increase."
+                    .to_string(),
+            );
+        }
+    } else {
+        notes.push("Feedback sample is too small for a feedback-regression conclusion.".to_string());
+    }
+    if regressions.is_empty() && improvements.is_empty() {
+        notes.push(
+            "No configured regression/improvement threshold was crossed; this is not proof of equivalence."
+                .to_string(),
+        );
+    }
+    (Some(a.clone()), Some(b.clone()), "comparable".to_string(), regressions, improvements, notes)
+}
+
+/// `superagent-daemon skill-compare <name> <versionA> <versionB>
+/// [--workspace <path>]` — TS compare port.
+fn run_skill_compare_cli(args: &[String], _cfg: &DaemonExecConfig) -> i32 {
+    let fail = |msg: &str| -> i32 {
+        eprintln!("{msg}");
+        1
+    };
+    let (Some(name), Some(version_a), Some(version_b)) = (args.get(1), args.get(2), args.get(3)) else {
+        return fail("Usage: superagent skill compare <name> <versionA> <versionB>");
+    };
+    let root = match skl_workspace(args) {
+        Ok(r) => r,
+        Err(e) => return fail(&e),
+    };
+    let (record_a, content_a) = match skl_get_candidate(&root, name, version_a) {
+        Ok(v) => v,
+        Err(e) => return fail(&e),
+    };
+    let (record_b, content_b) = match skl_get_candidate(&root, name, version_b) {
+        Ok(v) => v,
+        Err(e) => return fail(&e),
+    };
+    let lines_of = |content: &str| -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim().to_string();
+            if !trimmed.is_empty() && !seen.contains(&trimmed) {
+                seen.push(trimmed);
+            }
+        }
+        seen
+    };
+    let lines_a = lines_of(&content_a);
+    let lines_b = lines_of(&content_b);
+    let only_in_a: Vec<String> = lines_a.iter().filter(|l| !lines_b.contains(l)).cloned().collect();
+    let only_in_b: Vec<String> = lines_b.iter().filter(|l| !lines_a.contains(l)).cloned().collect();
+    let same_content = record_a.get("contentSha256").and_then(|v| v.as_str())
+        == record_b.get("contentSha256").and_then(|v| v.as_str());
+    let result_name = record_a
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(name.as_str())
+        .to_string();
+    let status_a = record_a.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    let status_b = record_b.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    println!(
+        "{result_name}: {version_a} ({status_a}) vs {version_b} ({status_b})"
+    );
+    println!(
+        "Same content: {}; lines only in A: {}; only in B: {}",
+        same_content,
+        only_in_a.len(),
+        only_in_b.len()
+    );
+    let (eff_a, eff_b, confidence, regressions, improvements, notes) =
+        skl_compare_effectiveness(&root, &result_name, version_a, version_b);
+    println!("Effectiveness confidence: {confidence}");
+    let format_rate = |rate: Option<f64>| -> String {
+        match rate {
+            None => "n/a".to_string(),
+            Some(r) => format!("{:.1}%", r * 100.0),
+        }
+    };
+    let format_duration = |ms: Option<f64>| -> String {
+        match ms {
+            None => "n/a".to_string(),
+            Some(v) => format!("{}", v.round() as i64),
+        }
+    };
+    if let (Some(a), Some(b)) = (&eff_a, &eff_b) {
+        println!(
+            "Version A: runs={}/{}; success={}; avg-duration-ms={}; validation={}; retries={}; feedback +/−/~={}/{}/{}",
+            a.completed_runs,
+            a.invocations,
+            format_rate(a.success_rate),
+            format_duration(a.average_duration_ms),
+            format_rate(a.validation_pass_rate),
+            a.retry_count,
+            a.positive_feedback,
+            a.negative_feedback,
+            a.neutral_feedback
+        );
+        println!(
+            "Version B: runs={}/{}; success={}; avg-duration-ms={}; validation={}; retries={}; feedback +/−/~={}/{}/{}",
+            b.completed_runs,
+            b.invocations,
+            format_rate(b.success_rate),
+            format_duration(b.average_duration_ms),
+            format_rate(b.validation_pass_rate),
+            b.retry_count,
+            b.positive_feedback,
+            b.negative_feedback,
+            b.neutral_feedback
+        );
+    }
+    for note in &notes {
+        println!("Note: {note}");
+    }
+    for regression in &regressions {
+        println!("Potential regression: {regression}");
+    }
+    for improvement in &improvements {
+        println!("Potential improvement: {improvement}");
+    }
+    for line in only_in_a.iter().take(20) {
+        println!("  - {line}");
+    }
+    for line in only_in_b.iter().take(20) {
+        println!("  + {line}");
+    }
+    0
+}
+
+/// TS sanitizeMetadata port.
+fn skl_sanitize_metadata(input: Option<&Value>) -> Option<Value> {
+    let obj = input.and_then(|v| v.as_object())?;
+    let get = |key: &str| obj.get(key);
+    let mut out = serde_json::Map::new();
+    if let Some(v) = skl_bounded_redacted(get("taskId"), 120) {
+        out.insert("taskId".into(), json!(v));
+    }
+    if let Some(v) = skl_bounded_redacted(get("provider"), 80) {
+        out.insert("provider".into(), json!(v));
+    }
+    if let Some(v) = skl_bounded_redacted(get("model"), 100) {
+        out.insert("model".into(), json!(v));
+    }
+    if let Some(mode) = get("executionMode").and_then(|v| v.as_str()) {
+        if ["single", "multi", "interactive", "background", "unknown"].contains(&mode) {
+            out.insert("executionMode".into(), json!(mode));
+        }
+    }
+    if let Some(v) = skl_bounded_redacted(get("errorSummary"), 600) {
+        out.insert("errorSummary".into(), json!(v));
+    }
+    if let Some(v) = skl_bounded_redacted(get("recoverySummary"), 600) {
+        out.insert("recoverySummary".into(), json!(v));
+    }
+    for key in ["applicability", "preconditions", "expectedOutputs", "verificationSteps", "knownLimitations"] {
+        if let Some(list) = skl_clean_list(get(key), 240) {
+            out.insert(key.into(), json!(list));
+        }
+    }
+    if let Some(risk) = get("riskClassification").and_then(|v| v.as_str()) {
+        if ["low", "medium", "high"].contains(&risk) {
+            out.insert("riskClassification".into(), json!(risk));
+        }
+    }
+    if let Some(uf) = get("userFeedback").and_then(|v| v.as_object()) {
+        let sentiment = uf.get("sentiment").and_then(|v| v.as_str()).unwrap_or("");
+        if ["positive", "negative", "neutral"].contains(&sentiment) {
+            if let Some(summary) = skl_bounded_redacted(uf.get("summary"), 400) {
+                let mut feedback = serde_json::Map::new();
+                feedback.insert("sentiment".into(), json!(sentiment));
+                feedback.insert("summary".into(), json!(summary));
+                out.insert("userFeedback".into(), Value::Object(feedback));
+            }
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(Value::Object(out))
+    }
+}
+
+/// TS redactText-derived list mapping for createSkillCandidate patterns.
+fn skl_pattern_list(values: Option<&Value>, cap: usize, slice_chars: Option<usize>, dedupe: bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(arr) = values.and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let (redacted, _) = skl_redact_text(s);
+                let redacted: String = match slice_chars {
+                    Some(n) => redacted.chars().take(n).collect(),
+                    None => redacted,
+                };
+                if !dedupe || !out.contains(&redacted) {
+                    out.push(redacted);
+                }
+            }
+        }
+    }
+    out.truncate(cap);
+    out
+}
+
+/// TS createSkillCandidate port (revise path only).
+fn skl_create_candidate(
+    root: &str,
+    name: &str,
+    description_raw: &str,
+    category_raw: &str,
+    content_raw: &str,
+    extracted: &Value,
+    source_evidence_ids: &[String],
+    parent_version: Option<&str>,
+    source_feedback_id: Option<&str>,
+    metadata: Option<Value>,
+) -> Result<(Value, String), String> {
+    let (content, redacted_count) = skl_redact_text(content_raw);
+    let hash = skl_sha256_hex(&content);
+    let version = hash[..12].to_string();
+    let dir = format!("{root}/.superagent/skill-candidates/{name}/{version}");
+    let artifact_path = format!("{dir}/SKILL.md");
+    let record_path = format!("{dir}/record.json");
+    if Path::new(&record_path).exists() || Path::new(&artifact_path).exists() {
+        let (old, old_content) = skl_get_candidate(root, name, &version)?;
+        if old.get("contentSha256").and_then(|v| v.as_str()) != Some(hash.as_str()) {
+            return Err("Skill version collision detected.".to_string());
+        }
+        return Ok((old, old_content));
+    }
+    let parent_record = match parent_version {
+        Some(pv) => Some(skl_get_candidate(root, name, pv)?.0),
+        None => None,
+    };
+    if let Some(parent) = &parent_record {
+        let p_version = parent.get("version").and_then(|v| v.as_str()).unwrap_or("");
+        let p_status = parent.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if p_version == version || p_status == "retired" || p_status == "disabled" {
+            return Err(
+                "Revision parent must be a distinct, eligible immutable skill version."
+                    .to_string(),
+            );
+        }
+    }
+    if source_feedback_id.is_some() && parent_record.is_none() {
+        return Err("Feedback-linked revisions require a verified parent version.".to_string());
+    }
+    let mut evidence: Vec<String> = Vec::new();
+    for id in source_evidence_ids {
+        if id.trim().is_empty() {
+            continue;
+        }
+        let (redacted, _) = skl_redact_text(id.trim());
+        let redacted: String = redacted.chars().take(200).collect();
+        if !redacted.is_empty() && !evidence.contains(&redacted) {
+            evidence.push(redacted);
+        }
+    }
+    evidence.truncate(20);
+    let now = now_ms_i64();
+    let (desc_redacted, _) = skl_redact_text(description_raw);
+    let description: String = desc_redacted.chars().take(240).collect();
+    let category_clean: String = category_raw
+        .chars()
+        .map(|c| if (c as u32) < 0x20 { ' ' } else { c })
+        .take(80)
+        .collect();
+    let category = if category_clean.is_empty() {
+        "automation".to_string()
+    } else {
+        category_clean
+    };
+    let recovered: Vec<Value> = extracted
+        .get("recoveredErrors")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().take(20).cloned().collect())
+        .unwrap_or_default();
+    let recovered = skl_pattern_list(Some(&Value::Array(recovered)), 20, Some(150), false);
+    let key_steps_raw: Vec<Value> = extracted
+        .get("keySteps")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().take(20).cloned().collect())
+        .unwrap_or_default();
+    let key_steps = skl_pattern_list(Some(&Value::Array(key_steps_raw)), 20, Some(200), false);
+    let patterns = json!({
+        "toolsUsed": skl_pattern_list(extracted.get("toolsUsed"), 50, None, true),
+        "commandPatterns": skl_pattern_list(extracted.get("commandPatterns"), 50, None, true),
+        "recoveredErrors": recovered,
+        "keySteps": key_steps,
+    });
+    let mut record = serde_json::Map::new();
+    record.insert("schemaVersion".into(), json!(1));
+    // TS readRecord compares record.workspace verbatim against its
+    // realpath (backslash form on Windows); write that exact form.
+    #[cfg(windows)]
+    let workspace_field = root.replace('/', "\\");
+    #[cfg(not(windows))]
+    let workspace_field = root.to_string();
+    record.insert("workspace".into(), json!(workspace_field));
+    record.insert("name".into(), json!(name));
+    record.insert("version".into(), json!(version.clone()));
+    record.insert("description".into(), json!(description));
+    record.insert("category".into(), json!(category));
+    record.insert("status".into(), json!("candidate"));
+    record.insert("contentSha256".into(), json!(hash));
+    record.insert("createdAt".into(), json!(now));
+    record.insert("updatedAt".into(), json!(now));
+    record.insert("sourceEvidenceIds".into(), json!(evidence));
+    record.insert("sourceTaskIds".into(), json!([]));
+    if let Some(parent) = &parent_record {
+        record.insert(
+            "parentVersion".into(),
+            json!(parent.get("version").and_then(|v| v.as_str()).unwrap_or("")),
+        );
+        record.insert(
+            "parentContentSha256".into(),
+            json!(parent.get("contentSha256").and_then(|v| v.as_str()).unwrap_or("")),
+        );
+    }
+    if let Some(fid) = source_feedback_id {
+        record.insert(
+            "sourceFeedbackId".into(),
+            json!(fid.chars().take(160).collect::<String>()),
+        );
+    }
+    record.insert("extractedPatterns".into(), patterns);
+    if let Some(meta) = skl_sanitize_metadata(metadata.as_ref()) {
+        record.insert("metadata".into(), meta);
+    }
+    record.insert("evaluations".into(), json!([]));
+    record.insert("history".into(), json!([]));
+    let mut record_value = Value::Object(record);
+    skl_add_history(
+        &mut record_value,
+        "created",
+        "candidate",
+        "synthesizer",
+        Some(if redacted_count > 0 {
+            "Sensitive patterns were redacted before persistence."
+        } else {
+            "Saved as an inactive candidate."
+        }),
+        now,
+    );
+    skl_atomic_write(root, &artifact_path, &content)?;
+    skl_write_record(root, &mut record_value)?;
+    Ok((record_value, content))
+}
+
+fn skl_stats_feedback(root: &str, skill_name: &str, version: &str, feedback_id: &str) -> Option<String> {
+    let metric = skl_stats_metric(root, skill_name, version)?;
+    let summaries = metric.get("feedbackSummaries")?.as_array()?;
+    for item in summaries {
+        if item.get("id").and_then(|v| v.as_str()) == Some(feedback_id)
+            && item.get("sentiment").and_then(|v| v.as_str()) == Some("negative")
+        {
+            return item
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+        }
+    }
+    None
+}
+
+/// `superagent-daemon skill-revise <name>@<version>
+/// --feedback-id <persisted-negative-feedback-id>
+/// [--workspace <path>]` — TS createGuidedSkillRevision port.
+fn run_skill_revise_cli(args: &[String], _cfg: &DaemonExecConfig) -> i32 {
+    let fail = |msg: &str| -> i32 {
+        eprintln!("{msg}");
+        1
+    };
+    let parsed = match skl_parse_reference(args.get(1)) {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+    let (name, version) = (parsed.0, parsed.1);
+    let Some(feedback_id) = skl_flag_value(args, "--feedback-id") else {
+        return fail("Usage: superagent skill revise <name>@<version> --feedback-id <persisted-negative-feedback-id> [--workspace <path>]");
+    };
+    let fid_valid = feedback_id.starts_with("skill-feedback-")
+        && feedback_id.len() == "skill-feedback-".len() + 36
+        && feedback_id["skill-feedback-".len()..]
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase() || c == '-');
+    if !fid_valid {
+        return fail("Revision requires a persisted skill feedback ID.");
+    }
+    let root = match skl_workspace(args) {
+        Ok(r) => r,
+        Err(e) => return fail(&e),
+    };
+    let (parent, parent_content) = match skl_get_candidate(&root, &name, &version) {
+        Ok(v) => v,
+        Err(e) => return fail(&e),
+    };
+    let parent_status = parent.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    if parent_status != "active" && parent_status != "evaluated" {
+        return fail("Only active or evaluated skill versions can be revision parents.");
+    }
+    let parent_name = parent
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let parent_version = parent
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let Some(feedback_summary) = skl_stats_feedback(&root, &parent_name, &parent_version, &feedback_id) else {
+        return fail("Negative feedback ID not found for this exact skill version and workspace.");
+    };
+    let content = format!(
+        "{}\n\n## Proposed Revision Review\n\n- Source feedback ID: `{}`.\n- Before activation, reproduce the reported failure in a bounded sandbox.\n- Review preconditions, error handling, and verification steps against this evidence.\n- Update the workflow deliberately; then complete static evaluation, replay, and explicit owner approval.\n",
+        parent_content.trim_end(),
+        feedback_id
+    );
+    // metadata: parent metadata + userFeedback + knownLimitations append
+    let mut meta_obj = parent
+        .get("metadata")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    meta_obj.insert(
+        "userFeedback".into(),
+        json!({"sentiment": "negative", "summary": feedback_summary}),
+    );
+    let mut limitations: Vec<Value> = parent
+        .pointer("/metadata/knownLimitations")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().take(8).cloned().collect())
+        .unwrap_or_default();
+    limitations.push(json!(
+        "Revision requires new evaluation, sandbox replay, and owner approval."
+    ));
+    meta_obj.insert("knownLimitations".into(), Value::Array(limitations));
+    let metadata = Some(Value::Object(meta_obj));
+    let evidence_ids: Vec<String> = parent
+        .get("sourceEvidenceIds")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let extracted = parent
+        .get("extractedPatterns")
+        .cloned()
+        .unwrap_or_else(|| json!({"toolsUsed": [], "commandPatterns": [], "recoveredErrors": [], "keySteps": []}));
+    let description = parent.get("description").and_then(|v| v.as_str()).unwrap_or("");
+    let category = parent.get("category").and_then(|v| v.as_str()).unwrap_or("");
+    let (record, _new_content) = match skl_create_candidate(
+        &root,
+        &parent_name,
+        description,
+        category,
+        &content,
+        &extracted,
+        &evidence_ids,
+        Some(&parent_version),
+        Some(&feedback_id),
+        metadata,
+    ) {
+        Ok(v) => v,
+        Err(e) => return fail(&e),
+    };
+    let new_name = record.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let new_version = record.get("version").and_then(|v| v.as_str()).unwrap_or("");
+    let parent_v = record.get("parentVersion").and_then(|v| v.as_str()).unwrap_or("");
+    let source_fid = record.get("sourceFeedbackId").and_then(|v| v.as_str()).unwrap_or("");
+    println!("Created inactive revision candidate: {new_name}@{new_version}");
+    println!("Parent: {new_name}@{parent_v}");
+    println!("Feedback evidence ID: {source_fid}");
+    println!(
+        "Path: {root}/.superagent/skill-candidates/{new_name}/{new_version}/SKILL.md"
+    );
+    println!("Review/edit the candidate, evaluate it, replay in sandbox, then seek explicit owner approval.");
+    0
+}
+
+
 /// Native CDP wake dispatch (slice 170): connects to the TS delegate
 /// bridge (ws://127.0.0.1:17341), performs the hello handshake with the
 /// host auth token, and for each wake candidate verifies an idle
@@ -2786,6 +4615,9 @@ pub fn run_exec_subcommand(args: &[String], cfg: &DaemonExecConfig) -> i32 {
             }
         }
         "skill-feedback" => run_skill_feedback_cli(args, "."),
+        "skill-evaluate" => run_skill_evaluate_cli(args, cfg),
+        "skill-compare" => run_skill_compare_cli(args, cfg),
+        "skill-revise" => run_skill_revise_cli(args, cfg),
         "runs" => run_history(args, cfg),
         "inspect-run" => inspect_run(args, cfg),
         _ => {

@@ -1024,3 +1024,10 @@ Slice 171 (setup wizard) evidence: native superagent-wizard
 provider+activation; CLI setup/startup delegation wired.
 Live: scripted save/merge/OAuth-refusal + PTY delegation banner.
 
+Slice 172 (skill lifecycle) evidence: native daemon
+skill-evaluate/skill-compare/skill-revise with TS-identical
+records/seals and selfdev evidence verification; TS CLI
+delegates natively-first. Live: TS-seeded candidates ->
+native evaluate passed + TS seal readback, compare parity
+(5 regressions), revise + TS interop, CLI delegation.
+

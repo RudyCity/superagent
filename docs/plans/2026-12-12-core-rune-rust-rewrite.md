@@ -1464,6 +1464,13 @@ contracts below, captured from source and live responses:
   secret input via Read-Host on TTY) wired into cli.tsx
   `setup` (guided mode) and cliMain --setup/startup-choice;
   staged by install script, tray first-run, and NSIS bundle.
+- **C176 Native skill lifecycle evaluate/compare/revise**
+  (slice 172): superagent-daemon skill-evaluate
+  (static checks + selfdev evidence verification + sealed
+  record rewrite), skill-compare (line diff +
+  version-effectiveness), skill-revise (guided candidate
+  creation with TS-identical record/seal); TS CLI delegates
+  evaluate/compare/revise/feedback natively-first.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1640,6 +1647,13 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U278 Lifecycle tranche limits (slice 172)**: selfdev
+  config read via native approximation (TS settings-persist
+  side effect not reproduced; legacy-migration nuance
+  differs); evidence decode is a read-path approximation of
+  validateEvent (payload masking not applied); printed
+  revise Path uses forward slashes; replay/promote/
+  rollback/disable/retire/candidates remain TS.
 - **U277** Wizard tranche limits (slice 171): OAuth template
   choices refuse with guidance to the TS browser flow; live
   model fetch + connection test are not run (config still
@@ -3977,6 +3991,15 @@ Slice 171 (measured 2026-12-15):
 | OAuth refusal | TS browser OAuth | choice 24 prints guidance to TS wizard, no config write | ✓ |
 | CLI delegation | TS instructions-only setup | bun cli.tsx setup in PTY shows native banner + provider prompt | ✓ |
 
+Slice 172 (measured 2026-12-16):
+
+| Target | Baseline | Slice 172 after | Verdict |
+|:---|---:|:---|:---|
+| Evaluate w/ evidence | TS lifecycle | native passed (11 checks), TS readback sees sealed passed evaluation | ✓ |
+| Compare regressions | TS lifecycle | native+TS identical 5 regression lines on seeded metrics | ✓ |
+| Revise from feedback | TS lifecycle | native candidate, TS getSkillCandidate interop (parent/feedback ids) | ✓ |
+| CLI delegation | skillCliHandler TS | bun cli.tsx skill compare via native daemon | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -4034,7 +4057,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–171 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–172 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

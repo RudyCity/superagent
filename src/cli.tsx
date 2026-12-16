@@ -631,14 +631,17 @@ if (process.argv[2] === "selfdev") {
 }
 
 if (process.argv[2] === "skill" || process.argv[2] === "skills") {
-  // Native skill-feedback (slice 169): recording + negative-feedback
-  // advisory bridge in the daemon binary; other skill actions stay TS.
-  if (process.argv[3] === "feedback") {
+  // Native skill lifecycle actions (slice 169 feedback; slice 172
+  // evaluate/compare/revise): daemon binary first, TS remains the
+  // fallback when no native binary resolves. Other skill actions
+  // (candidates/replay/promote/rollback/disable/retire) stay TS.
+  const skillAction = process.argv[3];
+  if (skillAction && ["feedback", "compare", "revise", "evaluate"].includes(skillAction)) {
     const { resolveNativeDaemonBinary } = await import("./core/runtime/nativeCoreSpawn.js");
     const nativeDaemon = resolveNativeDaemonBinary();
     if (nativeDaemon) {
       const { spawn: spawnSkillChild } = await import("node:child_process");
-      const child = spawnSkillChild(nativeDaemon, ["skill-feedback", ...process.argv.slice(4)], { stdio: "inherit", windowsHide: true });
+      const child = spawnSkillChild(nativeDaemon, ["skill-" + skillAction, ...process.argv.slice(4)], { stdio: "inherit", windowsHide: true });
       const code = await new Promise<number>((resolve) => {
         child.once("error", () => resolve(1));
         child.once("exit", (c, signal) => resolve(typeof c === "number" ? c : signal ? 130 : 1));
