@@ -360,24 +360,27 @@ pub(crate) fn redact_memory_secrets_cap(input: &str, cap: usize) -> String {
             None => text2.push_str(line),
         }
     }
-    // 3) Token scan.
-    let bytes = text2.as_bytes();
+    // 3) Token scan. Iterate char boundaries: byte-wise slicing can split
+    // multi-byte UTF-8 (e.g. an emoji whose trailing byte reads as NEL
+    // whitespace) and panic.
     let mut out = String::with_capacity(text2.len());
-    let mut i = 0usize;
     let mut prev_core_lower = String::new();
-    while i < bytes.len() {
-        if (bytes[i] as char).is_whitespace() {
-            out.push(bytes[i] as char);
-            i += 1;
-            continue;
+    let mut token_start: Option<usize> = None;
+    for (idx, ch) in text2.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(start) = token_start.take() {
+                let token = &text2[start..idx];
+                out.push_str(&redact_token(token, &prev_core_lower));
+                prev_core_lower = token_core(token).to_lowercase();
+            }
+            out.push(ch);
+        } else if token_start.is_none() {
+            token_start = Some(idx);
         }
-        let start = i;
-        while i < bytes.len() && !(bytes[i] as char).is_whitespace() {
-            i += 1;
-        }
-        let token = &text2[start..i];
+    }
+    if let Some(start) = token_start {
+        let token = &text2[start..];
         out.push_str(&redact_token(token, &prev_core_lower));
-        prev_core_lower = token_core(token).to_lowercase();
     }
     out.chars().take(cap).collect()
 }
@@ -2103,4 +2106,17 @@ pub(crate) fn register(m: &mut rune::Module) -> Result<(), rune::ContextError> {
     m.function_meta(sa_running_processes_notice__meta)?;
     m.function_meta(sa_task_modules__meta)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_memory_secrets_cap;
+
+    #[test]
+    fn redact_multibyte_utf8_does_not_panic() {
+        let input = "### GLOBAL AGENT MEMORIES:\n- [single] note: ✅ verified — done.\n- token sk-abcdefgh12345678 ✅\n";
+        let out = redact_memory_secrets_cap(input, 4000);
+        assert!(out.contains('✅'), "emoji must survive: {out}");
+        assert!(!out.contains("sk-abcdefgh12345678"), "secret must be redacted: {out}");
+    }
 }

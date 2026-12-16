@@ -1492,6 +1492,18 @@ contracts below, captured from source and live responses:
   0.64, named-owner 0.45 MB. All <=25 MB target;
   named-launcher manifest regenerated, bundle 5/5,
   tray staging installs trimmed binaries.
+- **C187 Core UTF-8 redaction panic fix** (slice 183):
+  `shared_tools::redact_memory_secrets_cap` scanned tokens by raw
+  bytes and treated bytes as `char` for whitespace; UTF-8
+  continuation bytes like `0x85` inside `✅` split a codepoint and
+  panicked (`byte index is not a char boundary`), killing the Core
+  dispatch loop (`500 dispatch closed`) on the first chat turn
+  when prompt memory contained emoji. Replaced with
+  `char_indices()` scanning at real boundaries; added regression
+  test `redact_multibyte_utf8_does_not_panic`; release Core
+  rebuilt. Verified against a copy of the real profile DB: two
+  consecutive turns returned 200 accepted with Core alive (provider
+  401 then surfaced cleanly; key itself returns 401 from TokenRouter).
 - **C186 Profile-owned Core fallback on occupied port** (slice 182):
   `ensureNativeCoreForProfile` probes `/api/ping` + authenticated
   `/api/config` before reusing an existing listener; if default port
@@ -4232,6 +4244,14 @@ Slice 182 (measured 2026-12-16):
 | `bun run start` against occupied 7888 | `Error: Unauthorized` (leftover profile Core rejected ~/.superagent-r token) | authenticated probe detects foreign owner, starts profile-owned Core on free 7889 and sets `SUPERAGENT_CORE_PORT`; Ink prompt reached with real profile footer | ok |
 | Foreign owner safety | - | PID 24200 on 7888 left untouched; temp 7889 Core stopped via its token `/api/shutdown` | ok |
 | Explicit env error | silent swap risk | explicit `SUPERAGENT_CORE_PORT` with failed auth reports clear configuration error | ok |
+
+Slice 183 (measured 2026-12-16):
+
+| Target | Baseline | Slice 183 after | Verdict |
+|:---|---:|:---|:---|
+| Real-profile chat turn | Core panic `byte index 5047 is not a char boundary` on emoji `✅`; `500 dispatch closed` then process exit | `char_indices()` token scan; same copied real DB + config dir: two consecutive `/api/chat` turns `200 accepted`, Core process alive | ok |
+| Unicode + redaction test | byte loop panicked | `redact_multibyte_utf8_does_not_panic` passes; emoji preserved and secret redacted | ok |
+| Follow-up provider error | masked by crash / next turn `Unable to connect` | Core reports clean provider failure (`Provider HTTP 401`); direct TokenRouter `/models` with TS-decrypted key also 401 (credential refresh needed via `/login`/`/model`) | ok |
 
 Slice 178 (measured 2026-12-16):
 
