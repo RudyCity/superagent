@@ -133,6 +133,22 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
         format!("{}/pinned-transcript.json", dir.to_string_lossy().replace('\\', "/"));
     {
         let captured = captured.clone();
+        // Accept on a dedicated thread and hand sockets to the sequential
+        // worker below via a channel. Previously accept+serve shared one
+        // thread: a single slow/stalled connection (10s read timeout)
+        // blocked accept(), and the production client's connect() then
+        // timed out at the OS level (Windows os error 10060) under suite
+        // load - the recurring full-suite flakes. The worker still
+        // processes connections strictly in accept order, preserving the
+        // nth-request stub semantics.
+        let (conn_tx, conn_rx) = std::sync::mpsc::channel::<std::net::TcpStream>();
+        std::thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                if conn_tx.send(stream).is_err() {
+                    break;
+                }
+            }
+        });
         std::thread::spawn(move || {
             use std::io::{BufRead as _, Read as _, Write as _};
             fn sse_text(text: &str) -> String {
@@ -145,11 +161,9 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                 let third = serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]});
                 format!("data: {first}\n\ndata: {second}\n\ndata: {third}\n\ndata: [DONE]\n\n")
             }
-            loop {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    break;
-                };
+            for mut stream in conn_rx.iter() {
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut head = String::new();
                 let mut content_length = 0usize;
@@ -1182,7 +1196,7 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                     sse_tool(
                         "call_33",
                         "fetch_url",
-                        &serde_json::json!({"url": format!("http://127.0.0.1:{}/page", listener.local_addr().unwrap().port())}),
+                        &serde_json::json!({"url": format!("http://127.0.0.1:{}/page", stub_port)}),
                     )
                 } else if last_content.contains("start log process") {
                     sse_tool(
@@ -4319,6 +4333,7 @@ fn collect_events<F: Fn(&Value) -> bool>(
     while std::time::Instant::now() < deadline {
         match rx.recv_timeout(std::time::Duration::from_millis(250)) {
             Ok(frame) => {
+                let frame_start = out.len();
                 for line in frame.lines() {
                     if let Some(rest) = line.strip_prefix("data: ") {
                         if let Ok(event) = serde_json::from_str::<Value>(rest) {
@@ -4326,10 +4341,12 @@ fn collect_events<F: Fn(&Value) -> bool>(
                         }
                     }
                 }
-                if let Some(last) = out.last() {
-                    if pred(last) {
-                        break;
-                    }
+                // Check every event in this frame, not just the last:
+                // a completed status mid-frame (followed by a trailing
+                // event in the same flush) must still end collection
+                // instead of burning the whole deadline.
+                if out[frame_start..].iter().any(|e| pred(e)) {
+                    break;
                 }
             }
             Err(_) => continue,
@@ -8026,11 +8043,13 @@ fn web_search_flow() {
     let ddg_port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         use std::io::{Read as _, Write as _};
-        loop {
-            let Ok((mut stream, _)) = listener.accept() else {
-                break;
-            };
+        while let Ok((mut stream, _)) = listener.accept() {
+            // Thread-per-connection + write timeout: one stalled client
+            // must not block accept() (client connect os error 10060
+            // flakes under suite load). Responses are stateless here.
+            std::thread::spawn(move || {
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
             let mut buf = vec![0u8; 8192];
             let n = stream.read(&mut buf).unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -8047,6 +8066,7 @@ fn web_search_flow() {
                 body.len()
             );
             let _ = stream.write_all(response.as_bytes());
+            });
         }
     });
     std::env::set_var(
@@ -8753,11 +8773,13 @@ fn journal_flow() {
     let jport = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         use std::io::{Read as _, Write as _};
-        loop {
-            let Ok((mut stream, _)) = listener.accept() else {
-                break;
-            };
+        while let Ok((mut stream, _)) = listener.accept() {
+            // Thread-per-connection + write timeout: one stalled client
+            // must not block accept() (client connect os error 10060
+            // flakes under suite load). Responses are stateless here.
+            std::thread::spawn(move || {
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
             let mut buf = vec![0u8; 16384];
             let n = stream.read(&mut buf).unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -8793,6 +8815,7 @@ fn journal_flow() {
                 body.len()
             );
             let _ = stream.write_all(response.as_bytes());
+            });
         }
     });
     let base = format!("http://127.0.0.1:{jport}");
