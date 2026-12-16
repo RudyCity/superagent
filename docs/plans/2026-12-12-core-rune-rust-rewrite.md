@@ -1492,6 +1492,15 @@ contracts below, captured from source and live responses:
   0.64, named-owner 0.45 MB. All <=25 MB target;
   named-launcher manifest regenerated, bundle 5/5,
   tray staging installs trimmed binaries.
+- **C186 Profile-owned Core fallback on occupied port** (slice 182):
+  `ensureNativeCoreForProfile` probes `/api/ping` + authenticated
+  `/api/config` before reusing an existing listener; if default port
+  7888 belongs to another profile/stale Core, it reuses an own Core
+  from `server-info-<port>.json` or starts one on the next free
+  loopback port and sets `SUPERAGENT_CORE_PORT` for the Ink adapter,
+  leaving the foreign owner untouched. Explicit env port with failed
+  auth now reports a clear error. Fixed `bun run start` Unauthorized
+  against leftover slice-153 Core PID 24200 on 7888.
 - **C185 Ink TUI primary + Rust Core bridge; archive superagent-attach**
   (slice 181): restored the full Ink React TUI as the default
   interactive client and replaced its in-process TS Agent with
@@ -4215,6 +4224,14 @@ Slice 181 (measured 2026-12-16):
 | Local UI + resume | TS-only Ink commands | `/sessions` `/help`/`/exit` exit 0; `-r` replays stored Core history; `--attach` archive guard exit 1 | ok |
 | Archive attach | built/staged/shipped | moved to `archive/superagent-attach`; removed from build, tray staging, installer resources, CLI delegation | ok |
 | Build + safety | - | tsc --noEmit + `bun run build` exit 0; production Core PID 24200/port 7888 untouched; isolated Core shut down via temp token | ok |
+
+Slice 182 (measured 2026-12-16):
+
+| Target | Baseline | Slice 182 after | Verdict |
+|:---|---:|:---|:---|
+| `bun run start` against occupied 7888 | `Error: Unauthorized` (leftover profile Core rejected ~/.superagent-r token) | authenticated probe detects foreign owner, starts profile-owned Core on free 7889 and sets `SUPERAGENT_CORE_PORT`; Ink prompt reached with real profile footer | ok |
+| Foreign owner safety | - | PID 24200 on 7888 left untouched; temp 7889 Core stopped via its token `/api/shutdown` | ok |
+| Explicit env error | silent swap risk | explicit `SUPERAGENT_CORE_PORT` with failed auth reports clear configuration error | ok |
 
 Slice 178 (measured 2026-12-16):
 

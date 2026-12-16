@@ -182,17 +182,17 @@ export async function runCli() {
     .then(({ startDelegateBridgeForAgentHost }) => startDelegateBridgeForAgentHost())
     .catch((error) => console.warn("[Delegate] CLI bridge bootstrap failed:", error));
 
-  // Start the native Rust Core silently in the background. When another
-  // SuperAgent process already owns the port, reuse it instead of importing
-  // the serving graph. SUPERAGENT_CORE_PORT selects an isolated Core target
-  // (used by tests/staging; default 7888).
+  // Start or reuse a native Rust Core owned by this profile. When the default
+  // port is held by another profile/leftover Core that rejects our token, this
+  // selects the next free loopback port instead of touching the existing owner.
   try {
-    const corePort = Number(process.env.SUPERAGENT_CORE_PORT || 7888) || 7888;
-    if (!(await isPortInUse(corePort))) {
-      const { startNativeCoreServer } = await import("./core/runtime/nativeCoreSpawn.js");
-      await startNativeCoreServer(corePort, "tline", { silent: true, detached: true }).catch(() => {});
-    }
-  } catch {}
+    const preferredPort = Number(process.env.SUPERAGENT_CORE_PORT || 7888) || 7888;
+    const { ensureNativeCoreForProfile } = await import("./core/runtime/nativeCoreSpawn.js");
+    const resolvedPort = await ensureNativeCoreForProfile(preferredPort);
+    process.env.SUPERAGENT_CORE_PORT = String(resolvedPort);
+  } catch (error) {
+    console.error(`[Core] ${error instanceof Error ? error.message : String(error)}`);
+  }
 
   // Register live process in global journal for MCP discovery
   try {
