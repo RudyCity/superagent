@@ -1056,3 +1056,8 @@ native attach. Live vs paramiko server (WSL bash exec):
 init/read/write/run/boundary/list/transfer + PTY banner.
 Also fixes Windows accepted-socket nonblocking race.
 
+Slice 177 (SSH patch tools) evidence: replace_file_content,
+multi_replace_file_content and apply_patch over SSH
+workspaces via proxy read_bytes/write_bytes/delete_file,
+reusing local apply logic. Live proof edits remote files
+through Core chat + stub provider (diff/create/delete ok).

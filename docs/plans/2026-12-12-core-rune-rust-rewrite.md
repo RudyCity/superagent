@@ -1492,6 +1492,14 @@ contracts below, captured from source and live responses:
   0.64, named-owner 0.45 MB. All <=25 MB target;
   named-launcher manifest regenerated, bundle 5/5,
   tray staging installs trimmed binaries.
+- **C181 Native SSH patch tools** (slice 177):
+  replace_file_content, multi_replace_file_content
+  and apply_patch over SSH workspaces reuse the local
+  edit/patch algorithms (apply_edit_to_content,
+  apply_search_replace_blocks, apply_unified_diff) with
+  IO through the proxy (read_bytes / write_bytes /
+  new delete_file); write locks, file_policy prompts
+  and creation/deletion markers behave like local.
 - **C180 Native SSH workspace** (slice 176):
   parseSshTarget port + OpenSSH-subprocess proxy
   (exec/read/write/list/stat/realpath, remoteCwd
@@ -1688,9 +1696,10 @@ contracts below, captured from source and live responses:
   password auth best-effort via SUPERAGENT_SSH_PASSWORD
   askpass helper (proof used key auth vs paramiko
   server in WSL), ssh:// URLs with unencoded Windows
-  key paths misparse exactly like TS. This closes the
-  last documented feature residual; remaining TS is
-  fallback-by-design plus tranche-limit fidelity.
+  key paths misparse exactly like TS. Patch tools
+  (replace/multi-replace/apply_patch) over SSH landed in
+  slice 177. Remaining TS is fallback-by-design plus
+  tranche-limit fidelity.
 - **U281 Size tranche note (slice 175)**: opt-level="s"
   trades some peak throughput for ~21% smaller
   binaries (panic=unwind kept: ACP threads rely on
@@ -4098,6 +4107,14 @@ Slice 176 (measured 2026-12-16):
 | Launch delegation | Ink-only | PTY bun cli.tsx --workspace-ssh -> native attach banner | ✓ |
 | HTTP race fix | socket inherit nonblocking | handler forced blocking; aborts gone | ✓ |
 
+Slice 177 (measured 2026-12-16):
+
+| Target | Baseline | Slice 177 after | Verdict |
+|:---|---:|:---|:---|
+| replace_file_content over SSH | guard-refused (U282) | remote patchme.txt edited via Core chat + stub provider | ok |
+| multi_replace over SSH | guard-refused (U282) | both chunks applied remotely | ok |
+| apply_patch over SSH | guard-refused (U282) | diff edit, file create, file delete verified on remote fs | ok |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -4155,7 +4172,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–176 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–177 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

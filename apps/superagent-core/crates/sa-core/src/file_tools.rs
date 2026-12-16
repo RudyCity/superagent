@@ -92,6 +92,143 @@ fn edit_item_from_value(v: &Value, fallback_path: &str) -> TextEdit {
     }
 }
 
+/// SSH-workspace apply_patch branch (slice 177): same patch
+/// application as the local executor, IO through the proxy.
+fn apply_patch_ssh(
+    req: &TurnRequest,
+    proxy: &crate::ssh_proxy::SshProxy,
+    patches: &[(String, String)],
+) -> (String, bool) {
+    let mut lines: Vec<String> = Vec::new();
+    let mut any_error = false;
+    for (fp, patch_content) in patches {
+        if let Err(msg) = acquire_write_lock(req, fp) {
+            any_error = true;
+            lines.push(msg);
+            continue;
+        }
+        let is_creation = patch_content.contains("--- /dev/null");
+        let is_deletion = patch_content.contains("+++ /dev/null");
+        let content = if is_creation {
+            String::new()
+        } else {
+            match proxy
+                .read_bytes(fp)
+                .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()))
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    any_error = true;
+                    lines.push(format!("Error patching {fp}: {e}"));
+                    release_write_lock(req, fp);
+                    continue;
+                }
+            }
+        };
+        let applied = if patch_content.contains("<<<<<<< SEARCH") {
+            apply_search_replace_blocks(&content, patch_content)
+        } else {
+            apply_unified_diff(&content, patch_content)
+        };
+        match applied {
+            Ok(new_content) => {
+                if is_deletion {
+                    let _ = proxy.delete_file(fp);
+                    lines.push(format!("Patched {fp} (deleted)"));
+                } else {
+                    match proxy.write_bytes(fp, new_content.as_bytes()) {
+                        Ok(()) => lines.push(format!("Patched {fp}")),
+                        Err(e) => {
+                            any_error = true;
+                            lines.push(format!("Error patching {fp}: {e}"));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                any_error = true;
+                lines.push(format!("Error patching {fp}: {e}"));
+            }
+        }
+        release_write_lock(req, fp);
+    }
+    (lines.join("\n"), any_error)
+}
+
+/// SSH-workspace grouped-edits branch (slice 177): shared by
+/// replace_file_content and multi_replace_file_content.
+fn apply_edits_grouped_ssh(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+    proxy: &crate::ssh_proxy::SshProxy,
+    groups: Vec<(String, Vec<TextEdit>)>,
+) -> (String, bool) {
+    let remote_paths: Vec<String> = groups
+        .iter()
+        .map(|(p, _)| proxy.normalize_posix_path(p).unwrap_or_else(|_| p.clone()))
+        .collect();
+    if file_policy(req, &remote_paths, true) == Policy::Prompt
+        && !ask_permission(
+            req,
+            tc,
+            args,
+            description,
+            remote_paths.iter().any(|p| is_protected_config_path(p)),
+        )
+    {
+        return ("Permission denied by user".to_string(), true);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut any_error = false;
+    for (display, edits) in &groups {
+        if let Err(msg) = acquire_write_lock(req, display) {
+            any_error = true;
+            lines.push(msg);
+            continue;
+        }
+        let content = match proxy
+            .read_bytes(display)
+            .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()))
+        {
+            Ok(c) => c,
+            Err(e) => {
+                any_error = true;
+                lines.push(format!("Error editing {display}: {e}"));
+                release_write_lock(req, display);
+                continue;
+            }
+        };
+        let mut current = content;
+        let mut failed: Option<String> = None;
+        for edit in edits {
+            match apply_edit_to_content(&current, edit) {
+                Ok(next) => current = next,
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        }
+        match failed {
+            Some(e) => {
+                any_error = true;
+                lines.push(format!("Error editing {display}: {e}"));
+            }
+            None => match proxy.write_bytes(display, current.as_bytes()) {
+                Ok(()) => lines.push(format!("Edited {display}")),
+                Err(e) => {
+                    any_error = true;
+                    lines.push(format!("Error editing {display}: {e}"));
+                }
+            },
+        }
+        release_write_lock(req, display);
+    }
+    (lines.join("\n"), any_error)
+}
+
 fn apply_edits_grouped(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -293,9 +430,6 @@ pub(crate) fn execute_apply_patch(
     args: &Value,
     description: &str,
 ) -> (String, bool) {
-    if crate::ssh_proxy::current_for_workspace(&req.workspace).is_some() {
-        return ("Error: apply_patch over an SSH workspace is not supported yet by the native SSH tranche (U282); use write_file or run_command.".to_string(), true);
-    }
     let mut patches: Vec<(String, String)> = Vec::new();
     if let Some(items) = args.get("patches").and_then(|v| v.as_array()) {
         for item in items {
@@ -382,6 +516,9 @@ pub(crate) fn execute_apply_patch(
         )
     {
         return ("Permission denied by user".to_string(), true);
+    }
+    if let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace) {
+        return apply_patch_ssh(req, &proxy, &patches);
     }
     let mut lines: Vec<String> = Vec::new();
     let mut any_error = false;
@@ -1146,9 +1283,6 @@ pub(crate) fn execute_list_directory(req: &TurnRequest, tc: &ToolCallAccum, args
 }
 
 pub(crate) fn execute_replace_file_content(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
-    if crate::ssh_proxy::current_for_workspace(&req.workspace).is_some() {
-        return ("Error: replace_file_content over an SSH workspace is not supported yet by the native SSH tranche (U282); use write_file or run_command.".to_string(), true);
-    }
     let get_str = |key: &str| {
         args.get(key)
             .and_then(|v| v.as_str())
@@ -1205,13 +1339,13 @@ pub(crate) fn execute_replace_file_content(req: &TurnRequest, tc: &ToolCallAccum
             groups.push((edit.file_path.clone(), vec![edit]));
         }
     }
+    if let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace) {
+        return apply_edits_grouped_ssh(req, tc, args, description, &proxy, groups);
+    }
     apply_edits_grouped(req, tc, args, description, groups)
 }
 
 pub(crate) fn execute_multi_replace_file_content(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
-    if crate::ssh_proxy::current_for_workspace(&req.workspace).is_some() {
-        return ("Error: multi_replace_file_content over an SSH workspace is not supported yet by the native SSH tranche (U282); use write_file or run_command.".to_string(), true);
-    }
     let get_str = |key: &str| {
         args.get(key)
             .and_then(|v| v.as_str())
@@ -1260,6 +1394,9 @@ pub(crate) fn execute_multi_replace_file_content(req: &TurnRequest, tc: &ToolCal
                 .to_string(),
             true,
         );
+    }
+    if let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace) {
+        return apply_edits_grouped_ssh(req, tc, args, description, &proxy, groups);
     }
     apply_edits_grouped(req, tc, args, description, groups)
 }

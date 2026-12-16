@@ -675,6 +675,16 @@ impl SshProxy {
         })
     }
 
+    pub fn delete_file(&self, remote_path: &str) -> Result<(), String> {
+        let target = self.normalize_posix_path(remote_path)?;
+        let command = format!("rm -f -- {}", escape_shell_arg(&target));
+        let (_o, err, code) = self.exec_capture(&command, self.op_timeout())?;
+        if code != 0 {
+            return Err(String::from_utf8_lossy(&err).trim().to_string());
+        }
+        Ok(())
+    }
+
     pub fn realpath(&self, remote_path: &str) -> Result<String, String> {
         let target = self.normalize_posix_path(remote_path)?;
         let command = format!(
