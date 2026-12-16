@@ -22,6 +22,7 @@ import {
 
 import { workspaceMode } from "../ssh/workspaceMode.js";
 import { createCommandLog, formatOutputWithLogReference } from "./commandLogger.js";
+import { assessShellDeleteCommand } from "./shellDeleteGuard.js";
 import { rollingCommandOutput } from "./commandOutputPaging.js";
 import { agentLocalStorage } from "../agentLocalStorage.js";
 import { classifyVerificationCommand, queueTaskVerificationEvidence } from "../selfdev/taskEvidence.js";
@@ -35,6 +36,11 @@ function queueVerificationEvidence(command: string, toolName: "bash" | "run_comm
   const agent = agentLocalStorage.getStore();
   if (!agent) return;
   queueTaskVerificationEvidence(agent, { ...classification, toolName, exitCode });
+}
+
+function blockedShellDeleteMessage(command: string, cwd: string, workspaceRoot: string): string | null {
+  const assessment = assessShellDeleteCommand(command, { cwd, workspaceRoot });
+  return assessment.action === "block" ? `Error: Blocked destructive command: ${assessment.reason}` : null;
 }
 
 async function isPortAvailable(port: number): Promise<boolean> {
@@ -171,6 +177,9 @@ export const bashTool: Tool = {
         command = formatCommandForPowerShell(command);
       }
     }
+
+    const blockedDelete = blockedShellDeleteMessage(command, cwd, cwd);
+    if (blockedDelete) return blockedDelete;
 
     const cmdLogger = createCommandLog(command, cwd);
 
@@ -378,6 +387,9 @@ export const runCommandTool: Tool = {
     const timeout = (args.timeout as number) || 120000;
 
     command = await adjustCommandPorts(command);
+
+    const blockedDelete = blockedShellDeleteMessage(command, targetCwd, cwd);
+    if (blockedDelete) return blockedDelete;
 
     let releaseLock: (() => void) | undefined;
     if (command.includes("npm install") || command.includes("npm i") || command.includes("yarn install") || command.includes("bun install") || command.includes("bun i")) {
@@ -664,6 +676,9 @@ export const runBackgroundProcessTool: Tool = {
     const onExit = args.onExit as string | undefined;
 
     let commandToRun = normalizeGitPaths(rawCommand).replace(/\r\n/g, "\n");
+
+    const blockedDelete = blockedShellDeleteMessage(commandToRun, targetCwd, cwd);
+    if (blockedDelete) return blockedDelete;
 
     let shellPath: string | boolean = true;
     if (process.platform === "win32") {
