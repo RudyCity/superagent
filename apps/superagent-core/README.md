@@ -1037,3 +1037,9 @@ with TTY exact-match confirmation and TS-identical gates.
 Live PTY: promote->active, rollback->supersede, disable,
 retire, cancel/no-TTY refusals, TS seal readbacks.
 
+Slice 174 (skill replay) evidence: native sandbox engine
++ provider-loop executor restricted to the 5 replay tools.
+Live vs scripted stub provider: passed replay with
+json/js/ts syntax postconditions, TS seal readback,
+negative/invalid fixture handling, sandbox cleanup.
+

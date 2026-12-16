@@ -632,11 +632,11 @@ if (process.argv[2] === "selfdev") {
 
 if (process.argv[2] === "skill" || process.argv[2] === "skills") {
   // Native skill lifecycle actions (slice 169 feedback; slices
-  // 172-173 evaluate/compare/revise/candidates/promote/rollback/
-  // disable/retire): daemon binary first, TS remains the fallback
-  // when no native binary resolves. Only replay stays TS.
+  // 172-174 evaluate/compare/revise/candidates/promote/rollback/
+  // disable/retire/replay): daemon binary first, TS remains the
+  // fallback when no native binary resolves.
   const skillAction = process.argv[3];
-  if (skillAction && ["feedback", "compare", "revise", "evaluate", "candidates", "promote", "rollback", "disable", "retire"].includes(skillAction)) {
+  if (skillAction && ["feedback", "compare", "revise", "evaluate", "candidates", "promote", "rollback", "disable", "retire", "replay"].includes(skillAction)) {
     const { resolveNativeDaemonBinary } = await import("./core/runtime/nativeCoreSpawn.js");
     const nativeDaemon = resolveNativeDaemonBinary();
     if (nativeDaemon) {

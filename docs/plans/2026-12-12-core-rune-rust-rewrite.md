@@ -1477,6 +1477,13 @@ contracts below, captured from source and live responses:
   (evaluation+replay+evidence gates, active-file manage,
   supersede), disable, retire; TS CLI delegates all five
   natively-first (replay remains TS).
+- **C178 Native skill replay** (slice 174): sandbox
+  engine + fixture validation + postcondition checks +
+  bounded provider-loop executor (5 replay tools only,
+  <=12 steps) over provider_http; replay CLI mirrors TS
+  preflight/re-evaluate/validation-metrics flow; TS CLI
+  delegates skill replay natively-first. All nine skill
+  lifecycle actions are now native-first.
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1653,6 +1660,14 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U280 Replay tranche limits (slice 174)**: fixture
+  sha256 sorts initialFiles keys (TS preserves input
+  order; gates only format-check); JS/TS syntax verify
+  shells to node (vm / repo typescript) and fails closed
+  when unresolvable; executor provider label = profile
+  provider type; model resolution omits
+  getEffectiveMasterModel fallback. Remaining residuals:
+  SSH-workspace launches, ACP/MCP size trim.
 - **U279 Lifecycle tranche-2 limits (slice 173)**:
   readRecord legacy reseal-on-read not reproduced in
   native list/get; promote proof seeds replayRuns with a
@@ -4021,6 +4036,15 @@ Slice 173 (measured 2026-12-16):
 | Disable/retire | TS interactive | PTY native flows; TS readback disabled/retired; non-TTY refused; cancel no-op | ✓ |
 | Candidates | TS list | native list lines match seeded statuses; CLI delegation | ✓ |
 
+Slice 174 (measured 2026-12-16):
+
+| Target | Baseline | Slice 174 after | Verdict |
+|:---|---:|:---|:---|
+| Sandbox replay | TS AI SDK executor | native loop vs stub provider: passed, 6/6 postconditions (json/js/ts syntax) | ✓ |
+| Tool boundary | 5 replay tools TS | stub captured offered tools = exactly the 5 replay tools | ✓ |
+| Negative fixture | TS | failed replay exit 1 + ineligible; invalid action refused; sandbox cleaned | ✓ |
+| CLI delegation | skillLifecycleCli TS | bun cli.tsx skill replay via native daemon passed | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -4078,7 +4102,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–173 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–174 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,
